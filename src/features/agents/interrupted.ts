@@ -26,6 +26,9 @@ type InterruptedEntry =
       mention?: InterruptedMention;
       /** A change of harness stopped it, so any harness takes it again. */
       switched?: true;
+      /** Its conversation went on without it after a lost connection stopped
+       * it, so it asks. An older client ignores this. */
+      superseded?: true;
     }>;
 export type InterruptedTurns = Readonly<Record<string, InterruptedEntry>>;
 export type Interrupted = Readonly<Record<string, InterruptedTurns>>;
@@ -59,6 +62,7 @@ function interruptedEntry(value: unknown): value is InterruptedEntry {
       typeof value.channel === "string" &&
       (!("placement" in value) || value.placement === "pending") &&
       (!("switched" in value) || value.switched === true) &&
+      (!("superseded" in value) || value.superseded === true) &&
       (!("mention" in value) || interruptedMention(value.mention)))
   );
 }
@@ -74,6 +78,23 @@ export const switchedEntry = (entry: InterruptedEntry): InterruptedEntry =>
   typeof entry === "string"
     ? { channel: entry, switched: true }
     : { ...entry, switched: true };
+/** Whether its conversation went on without the turn. */
+export const interruptedSuperseded = (entry: InterruptedEntry | undefined) =>
+  typeof entry === "object" && entry.superseded === true;
+/** The entry, marked so or not. */
+export function supersededEntry(
+  entry: InterruptedEntry,
+  superseded: boolean,
+): InterruptedEntry {
+  if (interruptedSuperseded(entry) === superseded) return entry;
+  if (superseded)
+    return typeof entry === "string"
+      ? { channel: entry, superseded }
+      : { ...entry, superseded };
+  if (typeof entry === "string") return entry;
+  const { superseded: _, ...rest } = entry;
+  return rest;
+}
 /** What a plugin gave the mention's turn, when anything. */
 export const interruptedMentionOf = (entry: InterruptedEntry | undefined) =>
   typeof entry === "object" ? entry.mention : undefined;

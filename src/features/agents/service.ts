@@ -1507,6 +1507,17 @@ export class AgentsService extends Service implements Agents {
           this.channelOf(agent, { tags: [["h", channelId]] }) ?? {};
         return channelType === "dm" || channelType === "solo";
       },
+      conversation: (agent, channelId, root) => {
+        const type = this.types().find((kind) => kind.key === agent.type);
+        const room = isHuddleRoom(
+          this.channelOf(agent, { tags: [["h", channelId]] })?.description,
+        );
+        const source = { channelId, ...(root && !room ? { root } : {}) };
+        const place = type ? this.sessionPlace(agent, type, source) : source;
+        return "community" in place && place.community
+          ? ""
+          : `${channelId}:${place.root ?? ""}`;
+      },
       starting: (agent, channelId) =>
         this.connectionOf(agent)?.session.channelWrites.starting(channelId),
       community: (agent) => this.connectionOf(agent)?.community,

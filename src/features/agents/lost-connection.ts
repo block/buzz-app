@@ -22,7 +22,7 @@ const FAILURES_KEPT = 50;
 /** Where the relay connection stood as a turn failed. Times are in seconds. */
 export type RelayAtFailure = Readonly<{
   /** `checking`: it looked connected, but had not answered a probe yet. */
-  relay: "connected" | "checking" | "down";
+  relay: "connected" | "checking" | "down" | "reloading";
   /** When it last connected, while it is. */
   since?: number;
   /** When it last dropped, if it did in this session. */
@@ -59,7 +59,10 @@ export function relayAtFailure(
   /** When the turn started, in seconds. */
   started: number,
   now: number,
+  /** Its community reloads in place, so having no connection says nothing. */
+  reloading = false,
 ): RelayAtFailure {
+  if (!connection && reloading) return { relay: "reloading" };
   const { since, dropped } = connection ?? {};
   const last = dropped === undefined ? {} : { dropped };
   if (!connection || since === undefined) return { relay: "down", ...last };
@@ -78,7 +81,7 @@ export function relayAtFailure(
 
 /** Whether the relay's connection says the turn's was lost too. */
 export const relayLost = ({ relay, reconnected }: RelayAtFailure) =>
-  relay !== "connected" || !!reconnected;
+  relay === "down" || relay === "checking" || !!reconnected;
 
 /** Adds a failed turn to those kept for `agent`, dropping the oldest. */
 export function saveTurnFailure(

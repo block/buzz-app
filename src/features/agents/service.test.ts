@@ -14954,6 +14954,295 @@ describe("a turn closing or reloading the app stopped", () => {
       expect(resumedOf(app.run).at(-1)).toBe("Echo, do not deploy");
     });
 
+    describe("however it starts again", () => {
+      const done = ({ workingUntil }: Delivery<Config>) =>
+        workingUntil(Promise.resolve({ ok: true }));
+      const firsts = {
+        "its owner's Retry": ["queued", "working", "done"],
+        "its owner's Resume": ["being read", "queued", "working", "done"],
+        "resuming by itself": ["being read", "queued", "working", "done"],
+      } as const;
+      type Way = keyof typeof firsts;
+      const ways = Object.keys(firsts) as Way[];
+      const pairs = ways.flatMap((first) =>
+        firsts[first].flatMap((stage) =>
+          ways.map((second) => [first, stage, second] as const),
+        ),
+      );
+      it.each(pairs)(
+        "runs a turn once by %s, while %s, then %s",
+        async (first, stage, second) => {
+          const { app, ask } = await open(first === "resuming by itself");
+          const random = vi.spyOn(Math, "random").mockReturnValue(0);
+          const gates: (() => void)[] = [];
+          const gate = () =>
+            new Promise<void>((resolve) => gates.push(resolve));
+          try {
+            app.live({ status: "retrying" });
+            app.live({ status: "connected" });
+            const asked = await ask();
+            const start = async (way: Way) => {
+              if (way === "its owner's Resume") app.service.resumeInterrupted();
+              else if (way === "its owner's Retry") {
+                const row = app.activity.reader
+                  .work()
+                  .find(({ messageId }) => messageId === asked.id);
+                try {
+                  if (row) app.activity.reader.retry?.(row);
+                } catch {
+                  // It offers no Retry now.
+                }
+              } else {
+                await app.storage.set(AUTO_RESUME_KEY, "on");
+                app.live({ status: "retrying" });
+                app.live({ status: "connected" });
+                await vi.advanceTimersByTimeAsync(RELAY_STEADY_MS + 1_000);
+              }
+              await vi.advanceTimersByTimeAsync(100);
+            };
+            if (first === "its owner's Resume")
+              await vi.advanceTimersByTimeAsync(RELAY_STEADY_MS + 1_000);
+            if (stage === "being read") {
+              const read = vi.mocked(app.session.readRemote);
+              const found = read.getMockImplementation();
+              read.mockImplementationOnce(async (...args) => {
+                await gate();
+                return (await found?.(...args)) ?? [];
+              });
+            }
+            if (stage === "working")
+              app.run.mockImplementation(({ workingUntil }) =>
+                workingUntil(gate().then(() => ({ ok: true }))),
+              );
+            else app.run.mockImplementation(done);
+            if (stage === "queued") {
+              app.run.mockImplementationOnce(gate);
+              await ask("Echo, elsewhere");
+            }
+            const before = app.run.mock.calls.length;
+            await start(first);
+            expect(app.run.mock.calls.length - before).toBe(
+              stage === "working" || stage === "done" ? 1 : 0,
+            );
+            await start(second);
+            for (const open of gates) open();
+            await vi.advanceTimersByTimeAsync(5 * 60_000);
+            app.service.resumeInterrupted();
+            await vi.advanceTimersByTimeAsync(60_000);
+            for (const open of gates) open();
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(
+              app.run.mock.calls.filter(
+                ([{ trigger }]) =>
+                  trigger.type === "mention" && trigger.event.id === asked.id,
+              ),
+            ).toHaveLength(2);
+            expect(readInterrupted(app.storage)).toEqual({});
+          } finally {
+            random.mockRestore();
+          }
+        },
+      );
+
+      it("runs a turn once when its owner retries it after a change of harness offered it", async () => {
+        const identities: AgentIdentity[] = [echo];
+        const { app, ask, offered } = await open(false, { identities });
+        const other = vi.fn(done);
+        app.ctx
+          .extend({
+            pluginOwner: Object.freeze({ id: "other", revision: "one" }),
+          })
+          .agents.register<Config>({
+            id: "relay",
+            title: "Relay",
+            resumes: true,
+            defaults: () => ({ config: { reply: "" } }),
+            run: other,
+          });
+        app.live({ status: "retrying" });
+        await ask();
+        identities[0] = { ...echo, type: "other/relay" };
+        await app.service.refresh();
+        await vi.advanceTimersByTimeAsync(100);
+        expect(offered()).toEqual(["Echo"]);
+        app.live({ status: "connected" });
+        const [row] = app.activity.reader.work();
+        if (!row) throw new Error("No work is shown");
+        app.activity.reader.retry?.(row);
+        await vi.advanceTimersByTimeAsync(100);
+        app.service.resumeInterrupted();
+        await vi.advanceTimersByTimeAsync(STEADY);
+        expect(other).toHaveBeenCalledOnce();
+      });
+    });
+
+    describe("when its conversation went on", () => {
+      const done = ({ workingUntil }: Delivery<Config>) =>
+        workingUntil(Promise.resolve({ ok: true }));
+      const flap = (app: Awaited<ReturnType<typeof setup>>) => {
+        app.live({ status: "retrying" });
+        app.live({ status: "connected" });
+      };
+      const runs = (app: Awaited<ReturnType<typeof setup>>) =>
+        resumedOf(app.run);
+
+      it("asks when the newer request began before it failed", async () => {
+        const { app, ask, offered } = await open(true);
+        let end = (_: unknown) => {};
+        app.run.mockImplementation(done);
+        app.run.mockImplementationOnce(({ workingUntil }) =>
+          workingUntil(new Promise((resolve) => (end = resolve))),
+        );
+        const first = await ask("Echo, deploy");
+        await ask("Echo, do not deploy", bot, first.id);
+        flap(app);
+        end({ ok: false, error: "Lost" });
+        await vi.advanceTimersByTimeAsync(STEADY + 1_000);
+        expect(offered()).toEqual(["Echo"]);
+        expect(runs(app)).toEqual(["Echo, deploy", "Echo, do not deploy"]);
+        expect(app.service.snapshot().resumedAutomatically ?? []).toEqual([]);
+      });
+
+      it.each([
+        ["before the older one is read", true],
+        ["behind the older one", false],
+      ])(
+        "asks when the newer request still waits in the queue, %s",
+        async (_, ahead) => {
+          const { app, ask, offered } = await open(true);
+          const random = vi.spyOn(Math, "random").mockReturnValue(0);
+          try {
+            flap(app);
+            const first = await ask("Echo, deploy");
+            await vi.advanceTimersByTimeAsync(RELAY_STEADY_MS - 2_000);
+            let handed = () => {};
+            app.run.mockImplementation(done);
+            app.run.mockImplementationOnce(
+              () => new Promise<void>((resolve) => (handed = resolve)),
+            );
+            await ask("Echo, elsewhere");
+            const correct = () => ask("Echo, do not deploy", bot, first.id);
+            if (ahead) await correct();
+            await vi.advanceTimersByTimeAsync(3_000);
+            if (!ahead) await correct();
+            handed();
+            await vi.advanceTimersByTimeAsync(STEADY);
+            expect(offered()).toEqual(["Echo"]);
+            expect(runs(app)).toEqual([
+              "Echo, deploy",
+              "Echo, elsewhere",
+              "Echo, do not deploy",
+            ]);
+            // Its owner can still have it.
+            app.service.resumeInterrupted();
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(runs(app).at(-1)).toBe("Echo, deploy (resumed)");
+          } finally {
+            random.mockRestore();
+          }
+        },
+      );
+
+      it.each([
+        ["asks", true],
+        ["resumes one whose conversation did not go on", false],
+      ])("%s after a restart during the wait", async (_, corrected) => {
+        const { app, ask } = await open(true);
+        flap(app);
+        const first = await ask("Echo, deploy");
+        app.run.mockImplementation(done);
+        await ask("Echo, do not deploy", bot, corrected ? first.id : undefined);
+        app.connect(false);
+        const next = await setup({
+          storage: reopen(app.storage),
+          identities: [echo],
+          resumes: true,
+          history: app.history,
+          answer: done,
+        });
+        await vi.advanceTimersByTimeAsync(STEADY + 60_000);
+        expect(names(next.service.snapshot().interrupted)).toEqual(
+          corrected ? ["Echo"] : [],
+        );
+        expect(resumedOf(next.run)).toEqual(
+          corrected ? [] : ["Echo, deploy (resumed)"],
+        );
+      });
+
+      it.each([
+        ["asks", "in a Huddle's chat", true],
+        ["asks", "a plugin placed at the channel's top level", true],
+        ["asks", "in an agent's one session for the channel", true],
+        ["resumes", "in another thread of the channel", false],
+      ])("%s for a newer top-level request %s", async (_, where, asks) => {
+        const { app, ask, offered } = await open(true, {
+          ...(where.includes("session")
+            ? {
+                sessionControls: {
+                  scope: () => "channel" as const,
+                  state: () => "idle" as const,
+                  run: async () => {},
+                },
+              }
+            : {}),
+          extend: ({ session }) => {
+            if (!where.includes("Huddle")) return;
+            const list = session.channels.list;
+            const description = huddleDescription(crypto.randomUUID());
+            Object.assign(session.channels, {
+              list: () => {
+                const { channels, ...rest } = list();
+                return {
+                  ...rest,
+                  channels: channels.map((row) => ({ ...row, description })),
+                };
+              },
+            });
+          },
+        });
+        if (where.includes("plugin"))
+          await app.ctx
+            .extend({ pluginOwner: { id: "where", revision: "one" } })
+            .plugin((plugin) => {
+              plugin.agents.registerMentionPlacement?.({
+                id: "where",
+                place: async () => ({ topLevel: true }),
+              });
+            })
+            .await();
+        flap(app);
+        await ask("Echo, deploy");
+        app.run.mockImplementation(done);
+        await ask("Echo, do not deploy");
+        await vi.advanceTimersByTimeAsync(STEADY + 1_000);
+        expect(offered()).toEqual(asks ? ["Echo"] : []);
+        expect(runs(app)).toHaveLength(asks ? 2 : 3);
+      });
+    });
+
+    it("does not take reloading Buzz for a lost connection", async () => {
+      const { app, ask, offered } = await open(true);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      await ask();
+      app.reload();
+      await vi.advanceTimersByTimeAsync(1_000);
+      app.connect(true);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(app.run).toHaveBeenCalledOnce();
+      // One that fails as it reloads is no different.
+      app.run.mockImplementationOnce((delivery) => {
+        app.reload();
+        fail(delivery);
+      });
+      await ask("Echo, again");
+      await vi.advanceTimersByTimeAsync(1_000);
+      app.connect(true);
+      await vi.advanceTimersByTimeAsync(STEADY + 1_000);
+      expect(app.run).toHaveBeenCalledTimes(2);
+      expect(offered()).toEqual([]);
+      expect(readInterrupted(app.storage)).toEqual({});
+    });
+
     it("keeps another thread's turn when its owner stops one from the composer", async () => {
       const { app, ask, offered } = await open(false, {
         sessionControls: { state: () => "active", run: async () => {} },

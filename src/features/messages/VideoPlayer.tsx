@@ -6,6 +6,7 @@ import { useMediaCorners } from "./use-media-corners";
 import { useReleasedVideo, useVideoBuffering } from "./use-video-loading";
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
@@ -580,6 +581,12 @@ export function VideoPlayer({
   // Callers render their unavailable state instead of a player when
   // `useMediaElementSource(source).unavailable`.
   const { src: elementSource } = useMediaElementSource(source);
+  useLayoutEffect(() => {
+    // Autoplay can wait for a slow clip to buffer to the end. Request
+    // playback as soon as the source is attached so pausing while it loads
+    // (including to write a comment) cancels that same request.
+    if (elementSource) void videoRef.current?.play()?.catch(() => {});
+  }, [elementSource, videoRef]);
   const { recover: recoverMedia } = useMediaReadRecovery(
     elementSource,
     onError,
@@ -626,9 +633,6 @@ export function VideoPlayer({
             if (element.currentTime !== position)
               element.currentTime = position;
             onTime(element.currentTime);
-            // `autoPlay` alone waits until the browser expects to reach the end
-            // without a pause, which on a slow connection may be never.
-            void element.play()?.catch(() => {});
           }}
           onTimeUpdate={(event) => onTime(event.currentTarget.currentTime)}
           onError={(event) => {

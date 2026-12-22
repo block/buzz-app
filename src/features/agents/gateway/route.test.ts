@@ -585,6 +585,13 @@ describe("GatewayRoutes", () => {
     expect(listener).not.toHaveBeenCalled();
     expect(request).toHaveBeenCalledTimes(1);
 
+    // The reload is over: another replaced session is checked again.
+    routes.setMembership(member("b1", {}));
+    expect(routes.routeFor(key("b1"))).toMatchObject({
+      reason: "readiness_pending",
+    });
+    await answer('{"harnesses":["goose"]}');
+
     // The relay refused the reload, so no session is coming.
     reload();
     routes.setMembership(member("b1", undefined));

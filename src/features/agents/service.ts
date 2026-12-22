@@ -5590,12 +5590,7 @@ export class AgentsService extends Service implements Agents {
         throw new Error("The agent's harness changed. Try again.");
       const actual = this.sessionPlace(current, type, place);
       if (action === "interrupt")
-        runnersOf(this).noteStop(
-          key,
-          type.sessionControls?.scope(current) === "community"
-            ? undefined
-            : place.channelId,
-        );
+        runnersOf(this).noteStop(key, actual.community ? undefined : actual);
       await type.sessionControls?.run(
         current,
         actual,

@@ -140,6 +140,7 @@ import {
   switchedEntry,
 } from "./interrupted";
 import {
+  RECENTLY_SECONDS,
   RELAY_STEADY_MS,
   RESUME_SPREAD_MS,
   relayAtFailure,
@@ -428,6 +429,23 @@ type Job = {
     settle(): void;
   };
 };
+/** A failed turn that may be given again. */
+type FailedTurn = {
+  readonly key: AgentKey;
+  readonly id: string;
+  readonly type: string | undefined;
+  readonly entry: InterruptedTurns[string];
+  /** When it failed, in seconds. */
+  readonly at: number;
+  readonly startedAt: number;
+  readonly conversation: string;
+  /** Turns its conversation started since that were not cut off too. */
+  readonly newer: Set<number>;
+  /** It counts as cut off by a lost connection. */
+  kept?: true;
+};
+const stopKey = (key: AgentKey, channel?: string, root?: string) =>
+  [key, channel, root].filter((part) => part !== undefined).join(":");
 type WatchTrigger = Extract<Trigger, { type: "watch" }>;
 type CatchUpTrigger = Extract<Trigger, { type: "catch-up" }>;
 type SourceTrigger = Extract<Trigger, { type: "source" }>;
@@ -1154,7 +1172,8 @@ export class AgentRunners {
     AgentKey,
     {
       ids: Set<string>;
-      at: number;
+      /** When the relay was last found connected, while it is. */
+      at?: number;
       type: string | undefined;
       wait?: {
         timer: ReturnType<typeof setTimeout>;
@@ -1165,8 +1184,15 @@ export class AgentRunners {
   /** Those offered so, for the notice's wording, and to ask if one fails
    * once more. */
   private readonly offeredReconnected = new Set<string>();
-  /** The `turnCount` at the owner's last Stop, by agent and channel, or by
-   * agent alone when it covers every channel. */
+  /** Turns that failed and may resume, by agent and message: as the
+   * connection was lost, until each settles, or otherwise, for a while, as
+   * the relay may be found down only later. */
+  private readonly failedTurns = new Map<string, FailedTurn>();
+  /** Resumes still reading their turns from the relay, each with the turns
+   * the owner retried meanwhile. */
+  private readonly reads = new Set<{ key: AgentKey; retried: Set<string> }>();
+  /** The `turnCount` at the owner's last Stop, by what it covers: a thread, a
+   * whole channel, or everywhere the agent works (`stopKey`). */
   private readonly stops = new Map<string, number>();
   private turnCount = 0;
   /** Per pubkey: native custody is one lock for an agent in every
@@ -1309,12 +1335,12 @@ export class AgentRunners {
     );
   }
   /** The owner pressed Stop: no turn of the agent working now, there or
-   * anywhere without `channel`, resumes as cut off by a lost connection. */
-  noteStop(key: AgentKey, channel?: string) {
-    this.stops.set(
-      channel === undefined ? key : `${key}:${channel}`,
-      this.turnCount,
-    );
+   * anywhere without `place`, resumes as cut off by a lost connection. */
+  noteStop(
+    key: AgentKey,
+    place?: Readonly<{ channelId: string; root?: string }>,
+  ) {
+    this.stops.set(stopKey(key, place?.channelId, place?.root), this.turnCount);
   }
   /** The mentions the app left `key` working on, each with its channel or
    * "" without one. */
@@ -1566,7 +1592,40 @@ export class AgentRunners {
   /** The relay connected, dropped or answered a probe, or a session replaced
    * another: turns a lost connection stopped wait for it again. */
   relayChanged() {
+    this.keepRecent();
     for (const key of this.cutOff.keys()) this.awaitRelay(key);
+  }
+  /** The relay can be found down some time after a turn failed for it: turns
+   * that failed shortly before a drop count as cut off by it too. */
+  private keepRecent() {
+    const now = seconds();
+    for (const [at, turn] of this.failedTurns) {
+      if (turn.kept) continue;
+      if (now - turn.at > RECENTLY_SECONDS) {
+        this.failedTurns.delete(at);
+        continue;
+      }
+      const { key, id } = turn;
+      const agent = this.host.agent(key);
+      const connection = agent && this.host.community(agent)?.connection;
+      if (
+        !agent ||
+        connection?.since !== undefined ||
+        !this.runs(key) ||
+        this.runners.get(key)?.type?.key !== turn.type
+      )
+        continue;
+      void this.mark(key, id, turn.entry);
+      this.keepCutOff(turn);
+      this.host.failed?.(key, {
+        ...relayAtFailure(connection, false, turn.at, now),
+        at: turn.at,
+        trigger: "mention",
+        id,
+        later: true,
+        lost: true,
+      });
+    }
   }
   /** Whether a reload in place holds the runner's custody: only while its
    * type and protection are those it had when its community was last ready. */
@@ -2081,6 +2140,7 @@ export class AgentRunners {
     this.renewals.clear();
     for (const { wait } of this.cutOff.values()) clearTimeout(wait?.timer);
     this.cutOff.clear();
+    this.failedTurns.clear();
   }
 
   private runner(
@@ -2145,6 +2205,8 @@ export class AgentRunners {
   private retire(runner: Runner) {
     clearTimeout(this.cutOff.get(runner.key)?.wait?.timer);
     this.cutOff.delete(runner.key);
+    for (const [at, { key }] of this.failedTurns)
+      if (key === runner.key) this.failedTurns.delete(at);
     this.releaseFollowUps(runner.key);
     for (const lane of PASSES) {
       const key = passKey(runner.key, lane);
@@ -2853,13 +2915,13 @@ export class AgentRunners {
    * stays saved until the harness that starts it takes over recovery. A
    * failed read leaves the missing mentions for the next try. */
   private resumeTurns(runner: Runner) {
-    const left = this.left[runner.key];
+    const saved = this.left[runner.key];
     const agent = this.host.ready(runner.key);
     const community = agent && this.host.community(agent);
     const retry = this.resumeRetries.get(runner.key);
     if (
       !this.resuming.has(runner.key) ||
-      !left ||
+      !saved ||
       !this.runs(runner.key) ||
       !agent ||
       !runner.type ||
@@ -2870,6 +2932,7 @@ export class AgentRunners {
     )
       return;
     const generation = this.custodyGeneration(runner.key);
+    let left = saved;
     const { [runner.key]: _, ...rest } = this.left;
     this.left = rest;
     const switched = new Set(
@@ -2953,8 +3016,19 @@ export class AgentRunners {
         off: false,
       };
     };
+    const reading = { key: runner.key, retried: new Set<string>() };
+    this.reads.add(reading);
+    // One its owner retried meanwhile runs already.
+    const dropRetried = () => {
+      this.reads.delete(reading);
+      const waits = ([id]: [string, unknown]) => !reading.retried.has(id);
+      left = Object.fromEntries(Object.entries(left).filter(waits));
+      channels = Object.fromEntries(Object.entries(channels).filter(waits));
+    };
     void read().then(
-      ({ events, retry, off }) => {
+      ({ events, retry: unread, off }) => {
+        dropRetried();
+        const retry = unread.filter((id) => !reading.retried.has(id));
         // Another copy held it during the read, even if this one holds it
         // again: that copy may have run these turns.
         const lost = this.custodyGeneration(runner.key) !== generation;
@@ -3014,7 +3088,10 @@ export class AgentRunners {
                   .filter(
                     (event) =>
                       channels[event.id] !== undefined &&
-                      !this.autoResumable(agent, event),
+                      (!this.autoResumable(agent, event) ||
+                        // Its conversation went on without it.
+                        !!this.failedTurns.get(`${runner.key}:${event.id}`)
+                          ?.newer.size),
                   )
                   .map(({ id }) => id),
               ]
@@ -3084,6 +3161,7 @@ export class AgentRunners {
         this.unmark(runner.key, Object.keys(forgotten));
       },
       (error) => {
+        dropRetried();
         this.restoreInterrupted(runner.key, left);
         if (!community.controller.signal.aborted)
           console.warn(`Agent ${agent.name} could not resume its turns`, error);
@@ -3125,11 +3203,19 @@ export class AgentRunners {
    * harness stopped them, as `leave` offers a running one. A type missing
    * for a while, or registered again, is no change. */
   private switchKept(
-    waiting: Map<AgentKey, { ids: Set<string>; type: string | undefined }>,
+    waiting: Map<
+      AgentKey,
+      {
+        ids: Set<string>;
+        type: string | undefined;
+        wait?: { timer: ReturnType<typeof setTimeout> };
+      }
+    >,
   ) {
     for (const [key, kept] of waiting) {
       const type = this.runners.get(key)?.type?.key;
       if (!type || type === kept.type) continue;
+      clearTimeout(kept.wait?.timer);
       waiting.delete(key);
       for (const id of kept.ids) {
         const entry = this.turns[key]?.[id];
@@ -3210,7 +3296,12 @@ export class AgentRunners {
   }
   /** Keeps a turn that failed as the connection was lost saved until the
    * relay is back. */
-  private keepCutOff(key: AgentKey, id: string) {
+  private keepCutOff(turn: FailedTurn) {
+    const { key, id } = turn;
+    turn.kept = true;
+    // Cut off as well, it is no sign the conversation went on.
+    for (const { newer } of this.failedTurns.values())
+      newer.delete(turn.startedAt);
     const kept = this.cutOff.get(key);
     clearTimeout(kept?.wait?.timer);
     this.cutOff.set(key, {
@@ -3240,18 +3331,20 @@ export class AgentRunners {
     if (wait && wait.connection === connection) return;
     clearTimeout(wait?.timer);
     delete kept.wait;
-    if (connection?.since === undefined) return;
+    // Counted from when this connection came up, or last answered a probe.
+    if (wait || !connection) delete kept.at;
+    if (!connection) return;
     const now = Date.now();
+    kept.at ??= now;
     const due =
-      Math.max(
-        Math.max(kept.at, connection.since * 1000) + RELAY_STEADY_MS,
-        now,
-      ) + Math.floor(Math.random() * RESUME_SPREAD_MS);
+      kept.at + RELAY_STEADY_MS + Math.floor(Math.random() * RESUME_SPREAD_MS);
     const timer = setTimeout(() => {
       delete kept.wait;
       // Long overdue, the machine slept meanwhile: the wait starts over.
-      if (Date.now() - due > RELAY_STEADY_MS) kept.at = Date.now();
-      else if (this.steady(key) === connection) return this.reconnected([key]);
+      const slept = Date.now() - due > RELAY_STEADY_MS;
+      if (!slept && this.steady(key) === connection)
+        return this.reconnected([key]);
+      delete kept.at;
       this.awaitRelay(key);
     }, due - now);
     kept.wait = { timer, connection };
@@ -3266,7 +3359,10 @@ export class AgentRunners {
     this.host.interrupted.changed();
   }
   private unmark(key: AgentKey, ids: readonly string[]) {
-    for (const id of ids) this.offeredReconnected.delete(`${key}:${id}`);
+    for (const id of ids) {
+      this.offeredReconnected.delete(`${key}:${id}`);
+      this.failedTurns.delete(`${key}:${id}`);
+    }
     this.dropCutOff(key, ids);
     const waiting = this.signedOut.get(key);
     for (const id of ids) {
@@ -3296,10 +3392,12 @@ export class AgentRunners {
     clearTimeout(kept.wait?.timer);
     this.cutOff.delete(key);
   }
-  /** A turn starts, as when its owner retries it: one a lost connection
-   * stopped no longer waits, or asks, to be given again. */
-  private begunAgain(key: AgentKey, id: string) {
+  /** The owner's Retry queued a turn: one a lost connection stopped no longer
+   * waits, or asks, to be given again, which would run it twice. */
+  private retried(key: AgentKey, id: string) {
+    for (const read of this.reads) if (read.key === key) read.retried.add(id);
     this.dropCutOff(key, [id]);
+    this.failedTurns.delete(`${key}:${id}`);
     const { [id]: offered, ...others } = this.left[key] ?? {};
     if (!offered || !this.offeredReconnected.has(`${key}:${id}`)) return;
     const { [key]: _, ...rest } = this.left;
@@ -5223,7 +5321,7 @@ export class AgentRunners {
               throw new Error(
                 "The agent is busy and could not retry this request",
               );
-            this.enqueue(runner, {
+            const queued = this.enqueue(runner, {
               trigger:
                 trigger.type === "mention"
                   ? { type: "mention", event: trigger.event }
@@ -5234,6 +5332,8 @@ export class AgentRunners {
               ...(job.note ? { note: job.note } : {}),
               ...(job.placed ? { placed: job.placed } : {}),
             });
+            if (queued && trigger.type === "mention")
+              this.retried(runner.key, trigger.event.id);
           }
         : undefined,
       trigger.type === "mention"
@@ -6345,10 +6445,8 @@ export class AgentRunners {
         : native
           ? (channel ?? "")
           : { channel: channel ?? "", placement: "pending" };
-    if (resumable) {
-      this.begunAgain(runner.key, resumable);
-      this.mark(runner.key, resumable, entry(!!nativePlacement));
-    } else if (trigger.type === "mention" && trigger.resumed)
+    if (resumable) this.mark(runner.key, resumable, entry(!!nativePlacement));
+    else if (trigger.type === "mention" && trigger.resumed)
       this.unmark(runner.key, [trigger.event.id]);
     const beginTyping = () => {
       if (typing || !event || !channel) return;
@@ -6389,6 +6487,20 @@ export class AgentRunners {
     let failure: "lost" | "failed" | undefined;
     const began = seconds();
     const startedAt = ++this.turnCount;
+    // Its thread, or the whole of a flat channel.
+    const root =
+      event && channel && !this.host.flat(agent, channel)
+        ? (threadReference(event)?.rootId ?? event.id)
+        : undefined;
+    const conversation = `${channel}:${root ?? ""}`;
+    if (trigger.type === "mention" && !trigger.resumed)
+      for (const turn of this.failedTurns.values())
+        if (
+          turn.key === runner.key &&
+          turn.conversation === conversation &&
+          turn.id !== mentionId
+        )
+          turn.newer.add(startedAt);
     const halted = runner.turns.signal;
     let stopped!: () => void;
     const settled = new Promise<void>((resolve) => {
@@ -6410,16 +6522,33 @@ export class AgentRunners {
         this.keepSignedOut(runner.key, resumable);
       else if (resumable && failure && givenAgain)
         this.askAgain(runner.key, resumable);
-      else if (resumable && failure === "lost")
-        this.keepCutOff(runner.key, resumable);
-      else if (resumable) this.unmark(runner.key, [resumable]);
+      else if (resumable && failure) {
+        const turn: FailedTurn = {
+          key: runner.key,
+          id: resumable,
+          type: runner.type?.key,
+          entry: this.turns[runner.key]?.[resumable] ?? entry(true),
+          at: seconds(),
+          startedAt,
+          conversation,
+          newer: new Set(),
+        };
+        if (failure === "failed") this.unmark(runner.key, [resumable]);
+        this.failedTurns.set(`${runner.key}:${resumable}`, turn);
+        if (failure === "lost") this.keepCutOff(turn);
+      } else if (resumable) this.unmark(runner.key, [resumable]);
     };
     /** Whether the settled turn failed, and as the connection was lost. */
     const failed = () => {
       if (outcome.ok) return undefined;
+      const placed = place && "root" in place ? place.root : undefined;
       const stoppedAt = Math.max(
-        this.stops.get(runner.key) ?? 0,
-        this.stops.get(`${runner.key}:${channel}`) ?? 0,
+        ...[
+          stopKey(runner.key),
+          stopKey(runner.key, channel),
+          stopKey(runner.key, channel, root),
+          stopKey(runner.key, place?.channel ?? channel, placed),
+        ].map((covers) => this.stops.get(covers) ?? 0),
       );
       const community = this.host.community(agent);
       const relay = relayAtFailure(
@@ -6429,8 +6558,8 @@ export class AgentRunners {
         seconds(),
       );
       // A folder that can't be used fails the same way on any connection.
-      const lost =
-        !signedOut && !outcome.errorCode && (harnessLost || relayLost(relay));
+      const other = signedOut || !!outcome.errorCode;
+      const lost = !other && (harnessLost || relayLost(relay));
       const stopped = ownerStopped || stoppedAt >= startedAt;
       if (!stopped)
         this.host.failed?.(runner.key, {
@@ -6442,7 +6571,9 @@ export class AgentRunners {
           ...(givenAgain ? { again: true as const } : {}),
           lost,
         });
-      return stopped ? undefined : lost ? "lost" : "failed";
+      if (stopped) return undefined;
+      if (lost) return "lost";
+      return other && !givenAgain ? undefined : "failed";
     };
     const abort = () => {
       work?.remove();

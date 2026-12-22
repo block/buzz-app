@@ -5,9 +5,10 @@
 import type { AgentKey } from "./membership";
 import type { AgentStore } from "./store";
 
-/** A turn failing this soon after a reconnect counts as cut off by the drop:
- * a harness can take a while to give up on its own connection. */
-const RECONNECTED_SECONDS = 2 * 60;
+/** A turn failing this soon after a reconnect, or before a drop, counts as cut
+ * off by it: a harness can take a while to give up on its own connection, and
+ * the app a while to find the relay's dead. */
+export const RECENTLY_SECONDS = 2 * 60;
 /** How long the relay stays connected before such turns come back, so they
  * don't start on a connection that is still dropping. */
 export const RELAY_STEADY_MS = 20_000;
@@ -39,6 +40,8 @@ export type TurnFailure = RelayAtFailure &
     harness?: true;
     /** The turn had already been given again after a lost connection. */
     again?: true;
+    /** Recorded once more, as the relay dropped shortly after. */
+    later?: true;
     /** It counted as a lost connection. */
     lost: boolean;
   }>;
@@ -67,7 +70,7 @@ export function relayAtFailure(
     relay: checking ? "checking" : "connected",
     since,
     ...last,
-    ...(again && now - since <= RECONNECTED_SECONDS
+    ...(again && now - since <= RECENTLY_SECONDS
       ? { reconnected: true as const }
       : {}),
   };

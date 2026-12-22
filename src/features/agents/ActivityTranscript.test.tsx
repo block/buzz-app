@@ -1969,3 +1969,164 @@ it("starts prompts, plans, and replies collapsed with Attention origin badges fo
   await user.click(replyDetails?.querySelector("summary") as HTMLElement);
   expect(screen.getByText(/Second paragraph detail/)).toBeVisible();
 });
+
+it("keeps failed-send or interrupted automated turns expanded and keeps an opened note visible when a later tool starts", async () => {
+  const user = userEvent.setup();
+  const at = Date.UTC(2026, 10, 5, 22, 0, 0);
+  const mkTool = (
+    id: string,
+    status: "completed" | "in_progress" = "completed",
+  ) => ({
+    id,
+    toolCallId: id,
+    at,
+    completedAt: at + 500,
+    type: "tool" as const,
+    title: `Run echo ${id}`,
+    kind: "execute",
+    status,
+    input: "{}",
+    output: `out-${id}`,
+    paths: [],
+    diffs: [],
+    truncated: false,
+  });
+
+  // Failed send (status row) and stopReason: "interrupted" must not collapse into a quiet row
+  const { container: quietBox } = render(
+    <ActivityTranscript
+      transcript={{
+        turns: [
+          {
+            turnId: "t-failed-send",
+            channelId: "ch",
+            threadRootId: null,
+            triggeringEventIds: [],
+            startedAt: at,
+            endedAt: at + 1000,
+            newSession: false,
+            partial: false,
+            config: [],
+            items: [
+              {
+                id: "p-fs",
+                at,
+                type: "prompt",
+                text: "<context>\nScope: thread\n</context>",
+                sections: [{ tag: "buzz-timer", body: "Prompt: Check deploy" }],
+                steer: false,
+              },
+              {
+                id: "m-fs",
+                at: at + 500,
+                type: "message",
+                text: "Unsent draft",
+                posted: false,
+              },
+              {
+                id: "s-fs",
+                at: at + 600,
+                type: "status",
+                text: "The message above was not posted: relay unavailable",
+              },
+            ],
+          },
+          {
+            turnId: "t-interrupted",
+            channelId: "ch",
+            threadRootId: null,
+            triggeringEventIds: [],
+            startedAt: at + 2000,
+            endedAt: at + 3000,
+            stopReason: "interrupted",
+            newSession: false,
+            partial: false,
+            config: [],
+            items: [
+              {
+                id: "p-int",
+                at: at + 2000,
+                type: "prompt",
+                text: "<context>\nScope: thread\n</context>",
+                sections: [
+                  { tag: "buzz-timer", body: "Prompt: Interrupted poll" },
+                ],
+                steer: false,
+              },
+            ],
+          },
+        ],
+      }}
+      agentName="Atlas"
+      state={() => "ended"}
+    />,
+  );
+  expect(
+    quietBox.querySelector(
+      'article[data-entry="turn:t-failed-send"] > details',
+    ),
+  ).toBeNull();
+  expect(
+    screen.getByText("The message above was not posted: relay unavailable"),
+  ).toBeVisible();
+  expect(
+    quietBox.querySelector(
+      'article[data-entry="turn:t-interrupted"] > details',
+    ),
+  ).toBeNull();
+
+  // Opening a trailing note after a closed 3-tool cluster keeps it open and visible when a new call starts
+  const note = {
+    id: "n1",
+    at: at + 1500,
+    type: "message" as const,
+    text: "Checking the next step in detail",
+  };
+  const renderNoteTurn = (items: TranscriptTurn["items"]) => (
+    <ActivityTranscript
+      transcript={{
+        turns: [
+          {
+            turnId: "t-note",
+            channelId: "ch",
+            threadRootId: null,
+            triggeringEventIds: [],
+            startedAt: at,
+            newSession: false,
+            partial: false,
+            config: [],
+            items,
+          },
+        ],
+      }}
+      agentName="Atlas"
+      state={() => "working"}
+    />
+  );
+  const { container: noteBox, rerender: rerenderNote } = render(
+    renderNoteTurn([mkTool("c1"), mkTool("c2"), mkTool("c3"), note]),
+  );
+  const noteDetails = noteBox.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:n1"]',
+  );
+  if (!noteDetails) throw new Error("Missing note details");
+  await user.click(noteDetails.querySelector("summary") as HTMLElement);
+  expect(noteDetails.open).toBe(true);
+  expect(screen.getByText("Checking the next step in detail")).toBeVisible();
+
+  rerenderNote(
+    renderNoteTurn([
+      mkTool("c1"),
+      mkTool("c2"),
+      mkTool("c3"),
+      note,
+      mkTool("c4", "in_progress"),
+    ]),
+  );
+  const noteAfter = noteBox.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:n1"]',
+  );
+  expect(noteAfter).toBe(noteDetails);
+  expect(noteAfter?.open).toBe(true);
+  expect(screen.getByText("Checking the next step in detail")).toBeVisible();
+});

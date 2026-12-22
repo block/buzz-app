@@ -880,7 +880,12 @@ export function quietAutomatedTurnSummary(
   headerPrompt: Extract<TranscriptItem, { type: "prompt" }> | undefined,
   state: "working" | "unknown" | "ended",
 ): Readonly<{ origin: PromptOrigin; preview: string }> | undefined {
-  if (!headerPrompt || turnStatus(turn, state).status !== "completed") {
+  if (
+    !headerPrompt ||
+    turnStatus(turn, state).status !== "completed" ||
+    turn.stopReason === "interrupted" ||
+    turn.stopReason === "stopped"
+  ) {
     return undefined;
   }
   const origin = describePromptOrigin(headerPrompt);
@@ -889,7 +894,9 @@ export function quietAutomatedTurnSummary(
   let hasVisibleOutcome = false;
   let lastUnpostedMessage = "";
   walkItems(turn.items, (item) => {
-    if (item.type === "message") {
+    if (item.type === "status") {
+      hasVisibleOutcome = true;
+    } else if (item.type === "message") {
       if (item.posted) hasVisibleOutcome = true;
       else if (item.text.trim()) lastUnpostedMessage = item.text;
     } else if (item.type === "tool") {
@@ -1088,7 +1095,7 @@ export function segmentTurn(
         item.posted === true ||
         (index === lastMessageIndex &&
           !items.slice(index + 1).some((next) => next.type === "tool"));
-      if (!isFinalAnswer) {
+      if (!isFinalAnswer && !pinnedIds?.has(item.id)) {
         pendingWork.push(item);
         return;
       }

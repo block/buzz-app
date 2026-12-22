@@ -779,7 +779,13 @@ function Turn({
                 agentName={agentName}
                 isFinalAnswer={segment.isFinalAnswer}
                 initialOpen={openedIds.current.has(segment.item.id)}
-                onOpenChange={(open) => trackOpen(segment.item.id, open)}
+                onOpenChange={(open) =>
+                  trackOpen(
+                    segment.item.id,
+                    open,
+                    segment.item.type === "message",
+                  )
+                }
               />
             ),
           )}

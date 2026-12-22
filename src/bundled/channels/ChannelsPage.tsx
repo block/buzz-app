@@ -1541,14 +1541,15 @@ function ChannelWorkspace({
   // The channel whose list has shown since it opened. Hold only until then,
   // so the list mounts once, at the root; a later attempt, as when Members
   // closes, seeks with the list in place and reveals the root there.
-  const listed = useRef<string>(undefined);
-  useLayoutEffect(() => {
-    if (listed.current !== currentId) listed.current = undefined;
-  }, [currentId]);
+  const [listed, setListed] = useState<string>();
   const contextHolding =
-    !!contextRoot &&
-    contextInTimeline === undefined &&
-    listed.current !== currentId;
+    !!contextRoot && contextInTimeline === undefined && listed !== current?.id;
+  const listing =
+    listed === current?.id ||
+    (!contextHolding && contentReadyChannel === current?.id)
+      ? current?.id
+      : undefined;
+  if (listing !== listed) setListed(listing);
   const conversationIcon = (item: (typeof channels)[number]) => {
     const person = item.participants?.[0];
     return (
@@ -3505,18 +3506,6 @@ function ChannelWorkspace({
     (current.archived ||
       (current.readOnly &&
         (!current.cached || current.viewerRole === "guest")));
-  // For members, showing the first rows only matters to a future seek.
-  // A join notice and guest focus need a render as soon as content arrives.
-  const needsReady = channelNotice || current?.viewerRole === "guest";
-  if (contentReadyChannel && contentReadyChannel !== currentId)
-    setContentReadyChannel(undefined);
-  const onContentReady = useCallback(
-    (channelId: string) => {
-      if (!contextHolding) listed.current = channelId;
-      if (needsReady) setContentReadyChannel(channelId);
-    },
-    [contextHolding, needsReady],
-  );
   const archivedMessage =
     current?.readOnly && !current.cached && current.viewerRole !== "guest"
       ? "This channel is archived and read-only."
@@ -3669,7 +3658,7 @@ function ChannelWorkspace({
       >
         {current ? (
           <ChannelBody
-            onContentReady={onContentReady}
+            onContentReady={setContentReadyChannel}
             offerMessageLinks={
               solo || secondary.selectedMain === "conversation"
             }

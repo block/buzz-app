@@ -3334,11 +3334,11 @@ function Timeline({
           edge.current?.clientWidth === size.width &&
           element.clientHeight === size.height
         ) {
-          recordPosition(
-            element,
-            layoutCorrection.current && !pointerHeld.current,
-          );
-          updateJumpToLatest(element);
+          const adjusting = layoutCorrection.current && !pointerHeld.current;
+          recordPosition(element, adjusting);
+          // Rows can grow before the pending scroll catches up. A gap
+          // during that adjustment must not dismiss a live gutter preview.
+          if (!adjusting || !follow.current) updateJumpToLatest(element);
         }
         if (upwardGesture.current)
           observePace(pace.current, element.scrollTop, performance.now());

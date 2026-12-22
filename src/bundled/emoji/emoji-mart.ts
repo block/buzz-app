@@ -968,17 +968,6 @@ ${[1, 2, 3, 4, 5, 6].map((tone) => `    .menu .skin-tone-${tone}::before { conte
     container.appendChild(picker);
     const input = searchInput();
     if (component && input) {
-      if (failedThumbnail) {
-        failedThumbnail = false;
-        for (const image of root?.querySelectorAll("img") ?? []) {
-          const src = image.getAttribute("src");
-          if (src && image.complete && !image.naturalWidth) {
-            // WebKit ignores a direct reassignment of the same URL.
-            image.removeAttribute("src");
-            image.src = src;
-          }
-        }
-      }
       const menuRoot = root?.querySelector<HTMLElement>("#root");
       for (const name of toneOptions) menuRoot?.style.removeProperty(name);
       input.value = "";
@@ -1000,6 +989,18 @@ ${[1, 2, 3, 4, 5, 6].map((tone) => `    .menu .skin-tone-${tone}::before { conte
           component.register?.();
           if (scroll) scroll.scrollTop = 0;
           reconnectSkinTone?.();
+          // Only now: the reset above drops old results and scrolled rows.
+          if (failedThumbnail) {
+            failedThumbnail = false;
+            for (const image of root?.querySelectorAll("img") ?? []) {
+              const src = image.getAttribute("src");
+              if (src && image.complete && !image.naturalWidth) {
+                // WebKit ignores a direct reassignment of the same URL.
+                image.removeAttribute("src");
+                image.src = src;
+              }
+            }
+          }
           restoreQuery(input, owner);
         },
       );

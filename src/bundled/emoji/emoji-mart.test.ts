@@ -637,6 +637,60 @@ it("restores a custom keyboard choice but never a stale thumbnail or removed res
   }
 });
 
+it("refreshes Frequently used and its keyboard target when usage changes while closed", async () => {
+  stubObservers();
+  const host = document.body.appendChild(document.createElement("div"));
+  const entries = Object.freeze([
+    { shortcode: "stamp", url: "https://example.org/stamp.png" },
+  ]);
+  const media = Object.assign((url: string) => url, { stable: true as const });
+  const select = vi.fn();
+  const open = () =>
+    mountEmojiMart({
+      host,
+      autoFocus: false,
+      scope: "usage-change",
+      perLine: 8,
+      emojiSize: 24,
+      emojiButtonSize: 36,
+      search: "",
+      searchSelection: { current: undefined },
+      searchChange() {},
+      entries,
+      media,
+      select,
+      close() {},
+    });
+  const root = () => host.querySelector("em-emoji-picker")?.shadowRoot;
+  const frequent = (state = "") =>
+    root()?.querySelector(`.category[data-id="frequent"] button${state}`);
+  const press = (key: string) =>
+    root()
+      ?.querySelector("input")
+      ?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  let dispose = open();
+  try {
+    await vi.waitFor(() => expect(frequent()).toBeTruthy());
+    dispose();
+    localStorage.setItem(
+      "buzz.emoji-usage.v1",
+      JSON.stringify({ rocket: 3, tada: 2, fire: 1 }),
+    );
+    dispose = open();
+    await vi.waitFor(() =>
+      expect(frequent()).toHaveAttribute("aria-label", "🚀"),
+    );
+    press("ArrowDown");
+    await vi.waitFor(() =>
+      expect(frequent("[aria-selected]")).toHaveAttribute("aria-label", "🚀"),
+    );
+    press("Enter");
+    expect(select).toHaveBeenCalledWith("🚀");
+  } finally {
+    dispose();
+  }
+});
+
 it("clears skin-tone prompt overrides and keeps search focus when detached with the tone menu open", async () => {
   stubObservers();
   const hostA = document.body.appendChild(document.createElement("div"));

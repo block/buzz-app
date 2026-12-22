@@ -42,6 +42,7 @@ type FollowStore = Pick<
   "supportsFollowSync" | "readFollows" | "sendFollows" | "refresh"
 >;
 
+const TIES = ["followed", "auto", "unfollowed"];
 const keyOf = (follow: Pick<RelayFollow, "channelId" | "rootId">) =>
   `${follow.channelId}:${follow.rootId}`;
 const channelOf = (key: string) => key.slice(0, key.indexOf(":"));
@@ -91,11 +92,17 @@ export function createFollowRelay({
   let closed = false;
 
   const dated = (at: number) => at <= now() / 1000 + AHEAD_SECONDS;
-  /** Keeps the newer choice: a read and a write's answer can cross. */
+  /** Keeps the newer choice, or at the same second the later in `TIES`: a read
+   * and a write's answer can cross. */
   const learn = (follow: RelayFollow) => {
     const key = keyOf(follow);
-    const entry = { follow: follow.follow !== "unfollowed", at: follow.at };
-    if (!outdates(entry, known.get(key)) || !dated(follow.at)) return;
+    const held = known.get(key);
+    const newer =
+      !held ||
+      follow.at > held.at ||
+      (follow.at === held.at &&
+        TIES.indexOf(follow.follow) > TIES.indexOf(held.follow));
+    if (!newer || !dated(follow.at)) return;
     known.set(key, follow);
     changed = true;
   };

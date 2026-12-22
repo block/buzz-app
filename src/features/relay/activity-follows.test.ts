@@ -234,6 +234,17 @@ it("sends an unfollow made in the same second as a follow already sent", async (
   ]);
 });
 
+it("takes a reset made in the same second as a follow already sent", async () => {
+  const h = harness({ [KEY]: { follow: true, at: 80 } });
+  h.relay.read(page([], 3));
+  h.relay.write({ outcomes: ["applied"], rows: [] });
+  await h.follows.read();
+  await h.settle();
+  h.relay.read(page([wire("auto", 80)], 4));
+  await h.follows.read();
+  expect(h.known()).toEqual({ [KEY]: { follow: "auto", at: 80 } });
+});
+
 it("waits longer after each failed write, though the read before it works", async () => {
   const h = harness({ [KEY]: { follow: true, at: 80 } });
   h.relay.host.request = async (path, body) => {

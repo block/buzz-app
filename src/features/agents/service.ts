@@ -7152,6 +7152,22 @@ export class AgentsService extends Service implements Agents {
                 attest: () => native.publishProfile(member, true),
               }
             : undefined,
+          // A channel only it owns goes to its owner, and to nobody else.
+          member.owner === binding.viewer
+            ? {
+                owner: member.owner,
+                publish: (id) =>
+                  native.publish(member, {
+                    kind: 9000,
+                    content: "",
+                    tags: [
+                      ["h", id],
+                      ["p", member.owner],
+                      ["role", "owner"],
+                    ],
+                  }),
+              }
+            : undefined,
         );
         unchecked?.push(...skipped);
         await unshare(binding.session, binding.viewer, pubkey, signal);
@@ -10618,8 +10634,15 @@ async function leaveCommunity(
   signal: AbortSignal,
   leave: (channelId: string) => Promise<unknown>,
   owner?: OwnerConsent,
+  promote?: Parameters<typeof removeAgentFromChannels>[4],
 ) {
-  const result = await removeAgentFromChannels(session, pubkey, signal, leave);
+  const result = await removeAgentFromChannels(
+    session,
+    pubkey,
+    signal,
+    leave,
+    promote,
+  );
   await archiveAgent(session, pubkey, signal, owner);
   return result?.unchecked ?? [];
 }

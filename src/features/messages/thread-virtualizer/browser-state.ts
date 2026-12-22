@@ -13,10 +13,10 @@ import type { LayoutItem } from "./types";
  */
 export function watchThreadMotion(
   pane: HTMLElement,
-  input: () => void,
+  input: (source: "relative" | "scrollbar") => void,
   settle: (generation: number) => void,
   signal: AbortSignal,
-) {
+): (intent: number) => void {
   let wheel = 0;
   let offset = 0;
   let timer = 0;
@@ -25,7 +25,6 @@ export function watchThreadMotion(
   let pending = false;
   let generation = 0;
   const pointers = new Set<number>();
-  let scrollbarPointer: number | undefined;
 
   const delay = () => {
     const edge =
@@ -87,32 +86,30 @@ export function watchThreadMotion(
     "wheel",
     () => {
       wheel = performance.now();
-      input();
+      input("relative");
     },
     options,
   );
   pane.addEventListener(
     "pointerdown",
     (e) => {
-      if (e.button === 0) {
-        pointers.add(e.pointerId);
-        if (e.target === pane && e.pointerType === "mouse")
-          scrollbarPointer = e.pointerId;
-      }
-      input();
+      if (e.button === 0) pointers.add(e.pointerId);
+      input(
+        e.button === 0 && e.target === pane && e.pointerType === "mouse"
+          ? "scrollbar"
+          : "relative",
+      );
     },
     options,
   );
   const release = (e: PointerEvent) => {
     pointers.delete(e.pointerId);
-    if (scrollbarPointer === e.pointerId) scrollbarPointer = undefined;
     check();
   };
   window.addEventListener("pointerup", release, options);
   window.addEventListener("pointercancel", release, options);
   const clearPointers = () => {
     pointers.clear();
-    scrollbarPointer = undefined;
     check();
   };
   for (const event of ["blur", "contextmenu", "dragstart"]) {
@@ -127,7 +124,7 @@ export function watchThreadMotion(
   );
   const touch = (e: TouchEvent) => {
     touches = e.touches?.length ?? 0;
-    if (touches || e.type === "touchmove") input();
+    if (touches || e.type === "touchmove") input("relative");
     else check();
   };
   for (const event of [
@@ -152,16 +149,11 @@ export function watchThreadMotion(
     { once: true },
   );
 
-  return {
-    get draggingScrollbar() {
-      return scrollbarPointer !== undefined;
-    },
-    record(intent: number) {
-      generation = intent;
-      offset = performance.now();
-      pending = true;
-      check();
-    },
+  return (intent: number) => {
+    generation = intent;
+    offset = performance.now();
+    pending = true;
+    check();
   };
 }
 

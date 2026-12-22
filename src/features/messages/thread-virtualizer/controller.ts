@@ -85,7 +85,9 @@ function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
  */
 export class ThreadScrollController {
   mode: ThreadScrollMode = "positioning";
-  activeInput = false;
+  // A native thumb's last move can arrive after pointerup. Keep the source
+  // until motion settles or another gesture takes over.
+  private activeInput: "relative" | "scrollbar" | "jump" | undefined;
   intentGen = 0;
   scrollShift = 0;
   visible = false;
@@ -203,10 +205,10 @@ export class ThreadScrollController {
     let remeasureSheet = false;
     this.motion = watchThreadMotion(
       pane,
-      () => this.onReaderInput(),
+      this.onReaderInput,
       (generation) => {
         if (generation !== this.intentGen) return;
-        this.activeInput = false;
+        this.activeInput = undefined;
         const needsReconcile =
           this.scrollShift !== 0 ||
           this.dragDeferredGeometry ||
@@ -281,7 +283,7 @@ export class ThreadScrollController {
       cancelAnimationFrame(contentResizeRaf);
       contentResizeRaf = 0;
       events.abort();
-      this.activeInput = false;
+      this.activeInput = undefined;
       this.visible = false;
       this.appliedHeight = 0;
       this.holdSheetHeight = false;
@@ -643,7 +645,7 @@ export class ThreadScrollController {
     this.onNavigate?.();
     this.intentGen++;
     this.flushShift();
-    this.activeInput = false;
+    this.activeInput = undefined;
     this.dragDeferredGeometry = false;
     this.unreadSettling = false;
     this.positioningTargetId = undefined;
@@ -688,22 +690,24 @@ export class ThreadScrollController {
     this.publish();
   };
 
-  // Home, End and the scrollbar need the whole scroll range before the
-  // browser handles them. A subsequent scroll alone cannot tell us whether
-  // the reader asked for the top or just ran out of space mid-fling.
+  // Expose the full range before a jump key. Writing directly leaves the
+  // scrollbar available for WebKit to perform its native key action.
   prepareAbsoluteScroll(): void {
+    if (!this.visible) return;
+    this.beginInput();
+    this.activeInput = "jump";
     this.flushPending(true);
-    if (!this.visible || (!this.scrollShift && !this.dragDeferredGeometry))
-      return;
-    this.flushShift();
+    if (!this.scrollShift && !this.dragDeferredGeometry) return;
+    this.flushShift("instant");
     if (this.dragDeferredGeometry) this.applyHeight(true);
     this.publish();
   }
 
-  onReaderInput = (): void => {
+  onReaderInput = (source?: "scrollbar" | "relative"): void => {
     this.flushPending(true);
     if (!this.visible) return;
     this.beginInput();
+    if (source) this.activeInput = source;
     const pane = this.pane;
     const glide = pane ? glideTarget(pane) : undefined;
     if (
@@ -729,7 +733,7 @@ export class ThreadScrollController {
     this.unreadSettling = false;
     this.positioningTargetId = undefined;
     this.remounted = undefined;
-    this.activeInput = false;
+    this.activeInput = undefined;
     this.dragDeferredGeometry = false;
     this.capture(preferredAnchor, false);
     this.publish();
@@ -842,11 +846,16 @@ export class ThreadScrollController {
     const maxScroll = this.max();
     const next = Math.min(maxScroll, Math.max(0, Math.round(target)));
     const currentLegal = this.legal();
+    // Even a single offset correction interrupts WebKit's animated Home
+    // or End. Let that gesture finish or be replaced by new reader input.
     if (
-      next !== Math.round(currentLegal) ||
-      (kind === "instant" && next === maxScroll && el.scrollTop < maxScroll)
+      (kind === "instant" || this.activeInput !== "jump") &&
+      (next !== Math.round(currentLegal) ||
+        (kind === "instant" && next === maxScroll && el.scrollTop < maxScroll))
     ) {
-      if (kind === "correct") {
+      // Mac WebKit's momentum correction hides overflow for a task, which
+      // destroys a native scrollbar the reader is currently holding.
+      if (kind === "correct" && this.activeInput !== "scrollbar") {
         correctScrollTop(el, next - el.scrollTop);
       } else {
         el.scrollTop = next;
@@ -885,8 +894,19 @@ export class ThreadScrollController {
   private classify(reshown = false): number {
     const delta = this.takeMovement();
     if (!delta || reshown || this.mode === "positioning") return 0;
-    this.motion?.record(this.intentGen);
+    this.motion?.(this.intentGen);
     this.beginInput();
+    // A measurement can see the drag before the scroll event. At the thumb's
+    // top the reader wants the new page. A wheel hitting zero keeps its offset.
+    if (
+      delta < 0 &&
+      this.activeInput === "scrollbar" &&
+      this.legal() <= 0.5 &&
+      this.scrollShift > 0
+    ) {
+      this.clearShift();
+      this.ledger.maxScroll = this.max();
+    }
     this.followMovement(delta, this.effectiveRemaining());
     return delta;
   }
@@ -1011,7 +1031,7 @@ export class ThreadScrollController {
       el.scrollTop !== this.ledger.physical &&
       (wasVisible || this.hadLayout)
     ) {
-      this.activeInput = false;
+      this.activeInput = undefined;
       this.writeScroll(
         this.mode === "reading" ? "correct" : "instant",
         this.ledger.physical,
@@ -1119,9 +1139,6 @@ export class ThreadScrollController {
     }
     const deferCorrection =
       !unlaidOut &&
-      // A page can arrive between thumb press and release. Expose its full
-      // range now so dragging to the top reaches the newly loaded rows.
-      !this.motion?.draggingScrollbar &&
       // A newly revealed root is outside the shifted list. Moving only
       // the replies would place them over the root.
       Math.abs(this.origin - oldOrigin) < 0.5 &&
@@ -1194,7 +1211,7 @@ export class ThreadScrollController {
       scrollShift: this.scrollShift,
       origin: this.origin,
       total: this.layout.total,
-      activeInput: this.activeInput,
+      activeInput: !!this.activeInput,
       deferCorrection,
       followGap: this.followGap,
       desiredLandmark,
@@ -1342,15 +1359,19 @@ export class ThreadScrollController {
     );
   }
 
-  private flushShift(): void {
-    if (!this.scrollShift || !this.visible) return;
-    const absolute = this.legal() + this.scrollShift;
+  private clearShift(): void {
     this.scrollShift = 0;
     if (!this.isUnlaidOut()) {
       this.positionRows();
       this.applyHeight(true);
     }
-    this.writeScroll("correct", absolute);
+  }
+
+  private flushShift(kind: "instant" | "correct" = "correct"): void {
+    if (!this.scrollShift || !this.visible) return;
+    const absolute = this.legal() + this.scrollShift;
+    this.clearShift();
+    this.writeScroll(kind, absolute);
     if (absolute < 0 || absolute > this.max()) this.capture();
   }
 
@@ -1380,9 +1401,9 @@ export class ThreadScrollController {
     }
     if (!this.activeInput) {
       this.intentGen++;
-      this.motion?.record(this.intentGen);
+      this.motion?.(this.intentGen);
     }
-    this.activeInput = true;
+    this.activeInput ??= "relative";
   }
 
   private navigate(mode: ThreadScrollMode): void {
@@ -1390,7 +1411,7 @@ export class ThreadScrollController {
     this.flushShift();
     this.mode = mode;
     this.followGap = 0;
-    this.activeInput = false;
+    this.activeInput = undefined;
     this.dragDeferredGeometry = false;
     this.unreadSettling = false;
     if (mode !== "positioning") this.positioningTargetId = undefined;

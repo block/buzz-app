@@ -645,16 +645,30 @@ for (const reading of [false, true, "exact"])
     }
   });
 
-for (const gesture of ["fling", "Home", "scrollbar"])
+const jumpKeys =
+  process.platform === "darwin" ? ["Home", "Meta+ArrowUp"] : ["Home"];
+for (const gesture of ["fling", "scrollbar", ...jumpKeys])
   test(
     gesture === "fling"
       ? "a fling reaching the old top during a prepend keeps the page seam in view"
       : `${gesture} during a prepend reaches the new top`,
-    async ({ page }) => {
+    async ({ page, browserName }) => {
       await page.goto("/tests/fixtures/messages.html?threadWindow=1");
       const history = page.getByRole("region", { name: "Thread messages" });
       await opened(page, history);
       await reopen(page, 40);
+      const nativeDrag =
+        gesture === "scrollbar" &&
+        browserName === "webkit" &&
+        process.platform === "darwin";
+      // Give Mac WebKit a real, hittable thumb even with overlay scrollbars.
+      if (nativeDrag)
+        await page.addStyleTag({
+          content: `
+            [aria-label="Thread messages"] { scrollbar-width: auto !important; scrollbar-color: auto !important; }
+            [aria-label="Thread messages"]::-webkit-scrollbar { width: 16px; }
+          `,
+        });
       await expect.poll(() => asked(page)).toBe(2);
       await expect(reply(history, 302)).toBeInViewport();
       await history.evaluate((pane) => {
@@ -668,10 +682,11 @@ for (const gesture of ["fling", "Home", "scrollbar"])
       await expect(reply(history, 243)).toBeInViewport();
 
       await page.evaluate(() => document.fonts.ready);
+      await history.focus();
       await settle(page, history);
       // Start just below the page seam. Model the compositor step separately
       // from wheel dispatch so both engines deliver the same clamped distance.
-      const drift = await history.evaluate(async (pane, gesture) => {
+      const grip = await history.evaluate(async (pane) => {
         const frame = () => new Promise(requestAnimationFrame);
         const byId = (id) => pane.querySelector(`[data-message-id="${id}"]`);
         const fixture = window.messagesFixture;
@@ -681,6 +696,31 @@ for (const gesture of ["fling", "Home", "scrollbar"])
         pane.scrollTop = y() - pane.getBoundingClientRect().top;
         await frame();
         await frame();
+        const rect = pane.getBoundingClientRect();
+        const width = pane.offsetWidth - pane.clientWidth;
+        return {
+          width,
+          x: rect.right - width / 2,
+          y:
+            rect.top +
+            ((pane.scrollTop + pane.clientHeight / 2) * pane.clientHeight) /
+              pane.scrollHeight,
+          top: rect.top,
+        };
+      });
+      if (nativeDrag) {
+        expect(grip.width).toBeGreaterThan(0);
+        await page.mouse.move(grip.x, grip.y);
+        await page.mouse.down();
+      }
+      const action = nativeDrag ? "native drag" : gesture;
+      const drift = await history.evaluate(async (pane, gesture) => {
+        const frame = () => new Promise(requestAnimationFrame);
+        const fixture = window.messagesFixture;
+        const ids = fixture.replyIds(fixture.report.rootId);
+        const byId = (id) => pane.querySelector(`[data-message-id="${id}"]`);
+        const anchor = byId(ids.at(-53));
+        const y = () => anchor.getBoundingClientRect().top;
         const step = pane.scrollTop;
         const expected = y();
         const samples = [];
@@ -707,7 +747,7 @@ for (const gesture of ["fling", "Home", "scrollbar"])
             }),
           );
         if (gesture === "scrollbar") pointer("pointerdown");
-        else wheel();
+        else if (gesture !== "native drag") wheel();
         fixture.releaseOlderPage();
         do {
           await frame();
@@ -716,26 +756,37 @@ for (const gesture of ["fling", "Home", "scrollbar"])
         if (!byId(ids.at(-61))) throw new Error("Older page did not arrive");
         fixture.holdOlderPage();
         if (gesture === "scrollbar") {
-          // The thumb is still down when the older page arrives.
+          // Release before the browser delivers the scroll event.
           pane.scrollTop = 0;
-        } else if (gesture === "Home") {
-          pane.dispatchEvent(
-            new KeyboardEvent("keydown", { key: "Home", bubbles: true }),
-          );
-          pane.scrollTop = 0;
-        } else {
+          pointer("pointerup");
+        } else if (gesture === "fling") {
           wheel();
           pane.scrollTop -= step;
-        }
+        } else return samples;
         for (let i = 0; i < 3; i++) {
           await frame();
           samples.push(
             gesture === "fling" ? y() - expected - step : pane.scrollTop,
           );
         }
-        if (gesture === "scrollbar") pointer("pointerup");
         return samples;
-      }, gesture);
+      }, action);
+      // Setting scrollTop directly misses an interrupted native drag or key.
+      if (nativeDrag) {
+        try {
+          await page.mouse.move(grip.x, grip.top + 1, { steps: 12 });
+        } finally {
+          // A fast release can precede the last native scroll event.
+          await page.mouse.up();
+        }
+      } else if (jumpKeys.includes(gesture)) {
+        await page.keyboard.press(gesture);
+      }
+      if (nativeDrag || jumpKeys.includes(gesture)) {
+        await expect
+          .poll(() => history.evaluate((p) => p.scrollTop))
+          .toBeLessThan(2);
+      }
       expect(
         Math.max(...drift.map(Math.abs)),
         JSON.stringify(drift),

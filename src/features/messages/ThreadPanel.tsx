@@ -3323,16 +3323,17 @@ function ThreadMessages({
             keepReadingPosition();
             loadOlder();
           }}
-          onPointerDown={(event) => {
-            if (event.target === event.currentTarget)
-              controller.prepareAbsoluteScroll();
-            keepReadingPosition();
-          }}
+          onPointerDown={keepReadingPosition}
           onKeyDown={(event) => {
             // Every key is reader intent, including one message selection takes.
             // Selection scrolls the scroller itself, so it moves from the
             // place the reader sees only after waiting commits position.
-            if (event.key === "Home" || event.key === "End")
+            if (
+              event.key === "Home" ||
+              event.key === "End" ||
+              (event.metaKey &&
+                (event.key === "ArrowUp" || event.key === "ArrowDown"))
+            )
               controller.prepareAbsoluteScroll();
             else controller.flushPending(true);
             intent.current++;

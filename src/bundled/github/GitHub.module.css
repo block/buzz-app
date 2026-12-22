@@ -519,6 +519,7 @@
   text-overflow: ellipsis;
 }
 .directory {
+  white-space: pre;
   /* Clip the leading directories while the isolated path keeps its order. */
   direction: rtl;
   color: var(--text-subtle);

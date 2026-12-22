@@ -167,7 +167,8 @@ export function bindRelayActivity({
     live: liveObserver(store, source.viewer, sentHere),
     /** Takes deleted messages' text off the rows that preview them, replayed
      * deletions too: `live` leaves out one whose message is not held here.
-     * What a replay changes is read with the reconnect's read. */
+     * What a replay changes is read with the reconnect's read, also while
+     * that read is running. */
     deleted(events: readonly RelayEvent[], phase: "live" | "replay") {
       const live = phase === "live";
       if (store.retract(deletions(events), live) && !live && !reconnectTimer)

@@ -517,16 +517,29 @@ class ActivityList {
     let changed = false;
     if (!deleted.size) return changed;
     for (const [key, row] of this.rows) {
-      if (row.kind === "channel" || row.preview?.text === undefined) continue;
-      if (!deleted.has(row.preview.id)) continue;
-      const channelId = deleted.get(row.preview.id);
-      if (channelId && channelId !== row.channelId) continue;
+      if (!row.preview || row.preview.text === undefined) continue;
+      if (!previewsDeleted(row, deleted)) continue;
       const { text: _, ...preview } = row.preview;
       this.rows.set(key, { ...row, preview });
       changed = true;
     }
     return changed;
   }
+
+  /** Whether a row still previews one of these messages, with text or not. */
+  previews(deleted: Deleted) {
+    return (
+      deleted.size > 0 &&
+      [...this.rows.values()].some((row) => previewsDeleted(row, deleted))
+    );
+  }
+}
+
+function previewsDeleted(row: ActivityRow, deleted: Deleted) {
+  if (row.kind === "channel" || !row.preview || !deleted.has(row.preview.id))
+    return false;
+  const channelId = deleted.get(row.preview.id);
+  return !channelId || channelId === row.channelId;
 }
 
 /** When a failed read may run again: exponential backoff with jitter, or
@@ -1297,10 +1310,11 @@ export class ActivityStore {
         if (readSeq > applied.readSeq) this.appliedStates.delete(channelId);
         else this.restate(applied);
       this.holdMarker();
-      const retracted = this.list.retract(this.deleted);
+      this.list.retract(this.deleted);
       const accessChanged = this.hideLost();
       // Answered from before the loss: ask what is there now.
-      if (losses !== this.losses && retracted) this.again = true;
+      if (losses !== this.losses && this.list.previews(this.deleted))
+        this.again = true;
       if (page) {
         // Removed keys keep their `readSeq` too, so a slower POST echo cannot
         // re-insert a row this read removed.
@@ -1992,7 +2006,8 @@ export class ActivityStore {
 
   /** Drops the text of listed messages the relay deleted, here and on disk,
    * then, unless `read` is false, asks what their rows show now. Returns
-   * whether any was listed. */
+   * whether any was listed and no read is running: one that is reads again by
+   * itself if its answer leaves a deleted message on a row. */
   retract(deleted: Deleted, read = true) {
     if (this.closed || !deleted.size) return false;
     this.losses++;
@@ -2004,7 +2019,7 @@ export class ActivityStore {
     }
     const changed = this.list.retract(deleted);
     this.changed(changed, changed && read);
-    return changed;
+    return changed && !this.reading;
   }
 
   /** Hides the rows of channels the viewer can no longer read, and takes them

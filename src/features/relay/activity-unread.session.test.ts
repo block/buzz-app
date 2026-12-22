@@ -1114,6 +1114,8 @@ function unheld(
     refuses: false as boolean | string,
     fails: false,
     offline: false,
+    /** Holds a list read until it resolves with the rows to answer. */
+    page: undefined as Promise<typeof rows> | undefined,
   };
   const requests = { read: 0, write: 0 };
   const activityApi: ActivityApiHost = {
@@ -1121,7 +1123,11 @@ function unheld(
       requests[body === undefined ? "read" : "write"]++;
       if (relay.offline) return new Response(null, { status: 503 });
       if (body === undefined)
-        return Response.json({ rows: [], totals: null, marker: "100.6" });
+        return Response.json({
+          rows: (await relay.page) ?? [],
+          totals: null,
+          marker: "100.6",
+        });
       const { intents } = body as { intents: Mark[] };
       marks.push(...intents);
       if (relay.fails) return new Response(null, { status: 503 });
@@ -1762,6 +1768,50 @@ it("a reconnect that replays deletions of listed messages reads the list once", 
   expect(h.saved()).not.toMatch(/"(one|two)"/);
   expect(h.requests.read).toBe(1);
 });
+
+it.each([
+  ["replaces its preview", { preview: hex("2"), text: "next" }, 1],
+  ["still previews it", { preview: hex("1"), text: "one" }, 2],
+  ["leaves its row out", undefined, 2],
+])(
+  "a deletion replayed during the reconnect's read is read again only if needed: the answer %s",
+  async (_, answer, reads) => {
+    const h = unheld([
+      conversationRow(DM, { kind: "dm", preview: hex("1"), text: "one" }),
+    ]);
+    await h.session.unread.ensure();
+    vi.useFakeTimers();
+    await vi.advanceTimersByTimeAsync(0);
+    h.requests.read = 0;
+    let respond = (_rows: ReturnType<typeof conversationRow>[]) => {};
+    h.relay.page = new Promise((resolve) => {
+      respond = resolve;
+    });
+    h.establish(undefined, { route: "membership", continuous: true });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.requests.read).toBe(1);
+    h.relay.page = undefined;
+    h.receive(
+      [
+        signed(h.peer, {
+          kind: 5,
+          created_at: 40,
+          content: "",
+          tags: [
+            ["h", DM],
+            ["e", hex("1")],
+          ],
+        }),
+      ],
+      { phase: "replay", channelId: DM },
+    );
+    expect(h.saved()).not.toContain('"one"');
+    respond(answer ? [conversationRow(DM, { kind: "dm", ...answer })] : []);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(h.saved()).not.toContain('"one"');
+    expect(h.requests.read).toBe(reads);
+  },
+);
 
 it("a relay-only read fails unless the relay applies it, and is refused after a newer Mark as unread, a lost channel or a thread listed elsewhere", async () => {
   const h = unheld([

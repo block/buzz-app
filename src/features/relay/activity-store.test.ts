@@ -633,27 +633,27 @@ test.each([true, false])(
   },
 );
 
-test("a reply for people in an unlisted DM thread asks the relay for it", async () => {
+test("a reply for people that lists its thread asks the relay only while it is unlisted", async () => {
   const { relay, store } = loaded([
     conversationRow(CHANNEL, { unread: false }),
-    conversationRow(DM, { kind: "dm", unread: false }),
   ]);
+  const reply = { ...message, rootId: ROOT, listsThread: true };
   relay.read({
-    rows: [threadRow(ROOT, DM, { unread: true })],
+    rows: [threadRow(ROOT, CHANNEL, { unread: true })],
     totals: totals({ thread: 1 }),
     marker: "100.6",
   });
   await store.sync();
-  store.observe({ ...message, rootId: ROOT });
-  store.observe({ ...message, channelId: DM, rootId: ROOT, agents: true });
+  store.observe({ ...reply, listsThread: false });
+  store.observe({ ...reply, agents: true });
   await Promise.resolve();
   expect(relay.reads()).toHaveLength(1);
-  store.observe({ ...message, channelId: DM, rootId: ROOT });
+  store.observe(reply);
   await vi.waitFor(() =>
     expect(row(store, `thread:${ROOT}`)?.unread).toBe(true),
   );
   // Now that it is listed, the next reply asks nothing.
-  store.observe({ ...message, id: hex("d"), channelId: DM, rootId: ROOT });
+  store.observe({ ...reply, id: hex("d") });
   await store.whenRead();
   expect(relay.reads()).toHaveLength(2);
 });

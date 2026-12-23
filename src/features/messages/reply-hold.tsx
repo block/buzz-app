@@ -310,12 +310,14 @@ function append(
       .addToEnd(composerSchema.nodes.paragraph.create())
       .append(second.content),
   );
-  const merged = projectComposerDocument(doc).draft;
+  const projected = projectComposerDocument(doc).draft;
   // Together they can be longer than a saved document may be, which leaves only
   // the text to open. Older builds find no one in a team's name there, so name
   // each member instead.
-  const { pending: _pending, ...draft } = readComposerSnapshot(merged.document)
-    ? merged
+  const { pending: _pending, ...draft } = readComposerSnapshot(
+    projected.document,
+  )
+    ? projected
     : projectComposerDocument(splitTeams(doc)).draft;
   const chatCards = [
     ...new Set([...(saved.chatCards ?? []), ...(held.chatCards ?? [])]),

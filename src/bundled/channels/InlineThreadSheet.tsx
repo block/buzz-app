@@ -253,13 +253,19 @@ export function InlineThreadSheet({
           placeholder,
           onReveal: () => {
             const focused = document.activeElement;
+            // Search and Settings restore focus to main as they close.
+            const returnedFromDialog = Boolean(
+              openingFocus?.closest('[role="dialog"]') &&
+                document.getElementById("main-content")?.contains(focused),
+            );
             // A channel's automatic composer handoff may finish during reveal;
             // another control's focus belongs to its owner.
             if (
               revealFocus.current &&
               !openedBy.current?.interrupted &&
               pendingFocus &&
-              (focused === openingFocus ||
+              (returnedFromDialog ||
+                focused === openingFocus ||
                 focused === document.body ||
                 host.composer.contains(focused))
             )

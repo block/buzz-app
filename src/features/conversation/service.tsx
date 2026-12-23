@@ -1,11 +1,5 @@
 // FOUNDATION: Shared conversation UI and plugin-owned tools/renderers; never another data owner.
-import type {
-  ComponentType,
-  ForwardRefExoticComponent,
-  ReactNode,
-} from "react";
-import { SubtaskIcon } from "../../shared/design-system/icons";
-import type { IconProps } from "../../shared/design-system/icons/createDecorativeIcon";
+import type { ComponentType, ReactNode } from "react";
 import {
   EmbeddedConversation,
   EmbeddedThread,
@@ -194,13 +188,6 @@ export type Conversation = {
      * through `Composer`'s `submission`; see `DraftMessage`. Hosts that have it
      * also call `submission.onDraftRestore`. Absent on older hosts. */
     readonly draftMessage?: typeof draftMessage | undefined;
-    /**
-     * @deprecated Pass your own artwork as a gutter mark's `badge` or a
-     * message action's `icon`. Kept so plugins built against it keep their
-     * badge; it was never a general icon set. Absent on hosts from before
-     * gutter contributions.
-     */
-    readonly SubtaskIcon?: ForwardRefExoticComponent<IconProps> | undefined;
     /** Host member picker, with optional plugin-owned actions, settings and link. */
     MembersDialog: ComponentType<ChannelMembersDialogProps>;
     /** Signed General access editor with optional resource wording and policy. */
@@ -538,7 +525,6 @@ export class ConversationService extends Service implements Conversation {
       { supportsActionHeaderRef: true as const },
     );
     this.ui = {
-      SubtaskIcon,
       MembersDialog: ChannelMembersDialog,
       GeneralAccess: ChannelGeneralAccess,
       DocumentEditor,

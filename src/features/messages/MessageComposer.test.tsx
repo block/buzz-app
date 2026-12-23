@@ -18546,6 +18546,25 @@ it("holds an automatic restart while a submission draft could not be saved, unti
   expect(unsavedEditsHeld()).toBe(false);
 });
 
+it("reports the saved draft a submission composer opens with, and nothing when it is empty", () => {
+  const onDraftRestore = vi.fn();
+  const submission = (draftKey: string) => ({
+    draftKey,
+    locked: false,
+    disabled: false,
+    onDraftRestore,
+    submit: vi.fn(),
+  });
+  mount({ submission: submission("empty-draft") }).unmount();
+  expect(onDraftRestore).not.toHaveBeenCalled();
+
+  writeView("scope", "saved-draft", { text: "Kept answer", recipients: [] });
+  mount({ submission: submission("saved-draft") });
+  expect(onDraftRestore).toHaveBeenLastCalledWith(
+    expect.objectContaining({ text: "Kept answer" }),
+  );
+});
+
 it("does not apply ordinary draft reconciliation to submission-owned recovery", () => {
   const submit = vi.fn();
   const h = mount({

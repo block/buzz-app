@@ -24,6 +24,7 @@ import {
   type MessageComposerProps,
 } from "../messages/MessageComposer";
 import { MessageBubble } from "../messages/MessageBubble";
+import { draftMessage } from "../messages/draft-message";
 import { MessageRow, type MessageRowProps } from "../messages/MessageRow";
 import {
   PluginMessageBody,
@@ -189,6 +190,10 @@ export type Conversation = {
    * composer's checks. Rejects when the session can't send it. */
   publish(session: RelaySession, message: OutgoingMessage): Promise<string>;
   ui: {
+    /** A composer draft as Send would publish it, for a plugin that delivers it
+     * through `Composer`'s `submission`; see `DraftMessage`. Hosts that have it
+     * also call `submission.onDraftRestore`. Absent on older hosts. */
+    readonly draftMessage?: typeof draftMessage | undefined;
     /**
      * @deprecated Pass your own artwork as a gutter mark's `badge` or a
      * message action's `icon`. Kept so plugins built against it keep their
@@ -557,6 +562,7 @@ export class ConversationService extends Service implements Conversation {
       ),
       Message,
       MessageBubble,
+      draftMessage,
       MessageBody: Object.assign(
         (props: MessageBodyProps) => (
           <PluginMessageBody

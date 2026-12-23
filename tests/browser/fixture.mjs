@@ -891,22 +891,6 @@ export const test = base.extend({
         ),
       );
     let searchTarget;
-    if (openSearch) {
-      const root = histories
-        .get("primary/alpha")
-        .find((event) => event.content === "Thread root 0");
-      searchTarget = sign(
-        9,
-        [
-          ["h", "alpha"],
-          ["e", root.id, "", "reply"],
-        ],
-        "crew-search exact public reply",
-        userKey,
-        1699999001,
-      );
-      targetEvents.push(searchTarget);
-    }
     let exact;
     if (exactMessages) {
       const exactChannelId = guestChannelId ?? "alpha";
@@ -1039,13 +1023,6 @@ export const test = base.extend({
     const threadReplies = new Map(
       exact ? [[exact.root.id, exact.replies]] : [],
     );
-    if (searchTarget) {
-      const rootId = searchTarget.tags.find(([key]) => key === "e")[1];
-      threadReplies.set(rootId, [
-        ...(threadReplies.get(rootId) ?? []),
-        searchTarget,
-      ]);
-    }
     const threadSummaries = [];
     // Viewer replies older than the unread sample: the thread view and the
     // conversation lookup return them, but channel unread evidence never does.
@@ -1107,6 +1084,29 @@ export const test = base.extend({
           ),
         );
       }
+    }
+    if (openSearch) {
+      const history = histories.get("primary/alpha");
+      let root = history.find((event) => event.content === "Thread root 0");
+      if (!root) {
+        root = sign(9, [["h", "alpha"]], "Thread root 0", userKey, 1699999000);
+        history.push(root);
+      }
+      searchTarget = sign(
+        9,
+        [
+          ["h", "alpha"],
+          ["e", root.id, "", "reply"],
+        ],
+        "crew-search exact public reply",
+        userKey,
+        root.created_at + 1,
+      );
+      targetEvents.push(searchTarget);
+      threadReplies.set(root.id, [
+        ...(threadReplies.get(root.id) ?? []),
+        searchTarget,
+      ]);
     }
     if (threadUnread) {
       const history = histories.get("primary/alpha");

@@ -32,6 +32,12 @@ import { postEvent } from "./profiles";
 const FIRST_CONFIG_MS = 30_000;
 /** How many agents connect at once when the host starts. */
 const STARTING = 4;
+/** Where the host notes that it is running, and how often. */
+const RUNNING_KEY = "buzz.agent-host.running.v1";
+const RUNNING_MS = 15_000;
+/** A host down longer than this starts afresh: older mentions are never
+ * answered late anyway. */
+const RESTART_MAX_SECONDS = 60 * 60;
 
 /** Runs every paired agent, each on its own relay connection, until SIGTERM. */
 export async function run(root: string) {
@@ -99,6 +105,21 @@ export async function run(root: string) {
       : "Decisions: off; message watch classifiers let matching messages through",
   );
   const state = fileStore(join(root, "state.json"));
+  // A host that stopped or crashed a short while ago picks up where it was:
+  // its agents answer the mentions posted while it was down.
+  const now = () => Math.floor(Date.now() / 1000);
+  const ran = Number(state.get(RUNNING_KEY));
+  const since =
+    Number.isSafeInteger(ran) && ran > 0 && now() - ran <= RESTART_MAX_SECONDS
+      ? ran
+      : undefined;
+  // A note that can't be saved costs only what a restart picks up.
+  const running = () =>
+    state
+      .set(RUNNING_KEY, String(now()))
+      .catch((error: unknown) =>
+        console.warn("The host's running note was not saved", error),
+      );
   const { supported: onRelay, kept } = await attentionOnRelay(
     state,
     agents.map((agent) => agent.pubkey),
@@ -233,6 +254,7 @@ export async function run(root: string) {
         ...live,
         memoryListing: native.memoryListing(agent.pubkey),
         attentionSupported: onRelay,
+        ...(since !== undefined && { since }),
       },
     );
     let stopped: Promise<void> | undefined;
@@ -274,10 +296,14 @@ export async function run(root: string) {
     }
   };
   await Promise.all(Array.from({ length: STARTING }, starter));
+  await running();
+  const noting = setInterval(() => void running(), RUNNING_MS);
   await new Promise<void>((resolve) => {
     process.once("SIGTERM", resolve);
     process.once("SIGINT", resolve);
   });
+  clearInterval(noting);
+  await running();
   await Promise.all(stops.map((stop) => stop()));
   await ctx.fiber.dispose();
 }

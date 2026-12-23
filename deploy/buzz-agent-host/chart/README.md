@@ -41,3 +41,9 @@ its context and the classifier's instructions, as the Buzz app's Jev does,
 and agents also get the `decisions_ask` tool, which sends TypeSafe whatever state and questions the agent passes it, apart from any watch. Without it, or when TypeSafe
 fails, a classified watch wakes its agent on every matching message, and the
 watch reports why it wasn't filtered.
+
+## Restarts
+
+Timers and watches survive a restart. An agent also answers the mentions
+posted while the host was stopped or restarting, when it was down for less
+than an hour; after a longer stop it starts from the present.

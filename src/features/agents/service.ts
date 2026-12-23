@@ -804,6 +804,10 @@ type OwnLive = Readonly<{
   /** False when the relay lacks NIP-AP attention support, though it may
    * still sync config: its attention then neither syncs nor saves there. */
   attentionSupported?: boolean;
+  /** When the host last ran the agent, in seconds, if it restarted: the
+   * agent listens from then, so mentions posted while the host was down are
+   * caught up like those posted during an owner's reload. */
+  since?: number;
 }>;
 type OwnAgent = Pick<Member, "key" | "owner" | "pubkey">;
 let bindOwn: (
@@ -9028,10 +9032,15 @@ export class AgentsService extends Service implements Agents {
     const previous = own.get(agent.key);
     // Like an owner reload, a replacement listens from where the replaced
     // connection did, so replay and catch-up keep what was posted between.
-    const start =
-      previous?.scope === live.scope
-        ? previous.start
-        : Math.floor(Date.now() / 1000);
+    const now = Math.floor(Date.now() / 1000);
+    const since =
+      live.since !== undefined &&
+      Number.isSafeInteger(live.since) &&
+      live.since > 0 &&
+      live.since <= now
+        ? live.since
+        : now;
+    const start = previous?.scope === live.scope ? previous.start : since;
     const connection: Connection = { epoch: 0, start };
     const community = {
       origin: live.origin,

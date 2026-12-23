@@ -444,6 +444,41 @@ it("answers a mention posted while its connection was replaced, once", async () 
   }
 });
 
+it("answers a mention posted while its host was down, but none from before it last ran", async () => {
+  const f = await setup({
+    identities: agents.slice(0, 1).map((a) => ({ ...a })),
+  });
+  await vi.waitFor(() => expect(f.service.snapshot().running).toHaveLength(1));
+  const now = Math.floor(Date.now() / 1000);
+  const posted = (id: string, created_at: number) =>
+    event(id, {
+      pubkey: viewer,
+      created_at,
+      tags: [
+        ["h", channel],
+        ["p", bot],
+      ],
+    });
+  // The host last ran a minute ago and has only now started again.
+  const mine = own(bot);
+  connectAgent(
+    f.service,
+    { key: bot, owner: viewer, pubkey: bot },
+    { ...mine, since: now - 60 },
+  );
+  mine.fake.emit({
+    events: [posted("earlier", now - 90), posted("down", now - 30)],
+    replay: true,
+  });
+  await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(f.run).toHaveBeenCalledTimes(1);
+  const trigger = f.run.mock.calls[0]?.[0].trigger;
+  expect(
+    trigger?.type === "mention" && trigger.event.id.replace(/0+$/, ""),
+  ).toBe("down");
+});
+
 it("loads attention stored on the relay through its own connection, and runs its watches", async () => {
   const home = "5e1f2a3b-4c5d-4e6f-8a7b-9c0d1e2f3a4b";
   const storage = memoryStorage() as AgentStore;

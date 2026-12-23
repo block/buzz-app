@@ -738,13 +738,27 @@ it.each([
       within(menu).getByRole("menuitem", { name: "Invite to community" }),
     ).toHaveAttribute("aria-disabled", "true");
     const row = screen.getByRole("button", { name, hidden: true });
-    expect(row).toBeDisabled();
+    expect(row).toHaveAttribute("aria-disabled", "true");
 
     finish();
     await waitFor(() => expect(row).not.toBeInTheDocument());
     expect(
       within(menu).queryByRole("menuitem", { name: "Invite to community" }),
     ).toBeNull();
+
+    // The next open reads again, and a confirmed role brings both back.
+    h.read.mockResolvedValue([roster]);
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    const reopened = await openMenu("Primary");
+    await waitFor(() =>
+      expect(
+        within(reopened).getByRole("menuitem", { name: "Invite to community" }),
+      ).not.toHaveAttribute("aria-disabled"),
+    );
+    expect(
+      screen.getByRole("button", { name, hidden: true }),
+    ).not.toHaveAttribute("aria-disabled", "true");
   },
 );
 

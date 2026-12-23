@@ -514,6 +514,8 @@ export function CommunityPicker({
                   label={`Invite people to ${label(active)}`}
                   icon={<UserPlusIcon size={20} />}
                   disabled={role.refreshing}
+                  // Focus returns here from the row's menu mid-read.
+                  focusableWhenDisabled
                   onClick={() => {
                     navigated.current = true;
                     setSwitcherOpen(false);

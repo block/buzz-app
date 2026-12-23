@@ -68,6 +68,13 @@ it("opens a link in the community its relay= names", () => {
   const href = example + relay("wss://other.example");
   expect(buzzLinkKind(href)).toBe("message");
   expect(buzzLinkTarget(href, scope)).toEqual(there);
+  // An HTTPS link's `relay=` counts too, whichever host serves it.
+  expect(
+    buzzLinkTarget(
+      href.replace("buzz://", `${scope.communityOrigin}/open/`),
+      scope,
+    ),
+  ).toEqual(there);
   expect(
     deepLinkStep(href, {
       viewer: scope.viewer,

@@ -12,7 +12,6 @@ import {
   parseOpenTarget,
   type PluginLinkSource,
   type NavigationScope,
-  type OpenTarget,
 } from "./targets";
 
 /** A published agent card's id: one path segment on the avatars CDN, such as
@@ -482,18 +481,14 @@ export function buzzLinkKind(href: string, communityOrigin?: string) {
   return link.threadRootId ? "thread" : link.messageId ? "message" : "channel";
 }
 
-export function buzzLinkTarget(
-  href: string,
-  scope: NavigationScope,
-): OpenTarget | null {
-  const link = parseBuzzLink(href, scope.communityOrigin);
-  if (!link) return null;
+export function buzzLinkTarget(href: string, receiving: NavigationScope) {
+  const parsed = parseBuzzLink(href, receiving.communityOrigin);
+  if (!parsed) return null;
   // Navigation switches to a joined community and refuses any other.
-  if (link.format === "elsewhere")
-    return buzzLinkTarget(href, {
-      ...scope,
-      communityOrigin: link.communityOrigin,
-    });
+  const [link, scope] =
+    parsed.format === "elsewhere"
+      ? [parsed.link, { ...receiving, communityOrigin: parsed.communityOrigin }]
+      : [parsed, receiving];
   if (link.format === "plugin-install")
     return parseOpenTarget({
       version: 1,

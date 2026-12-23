@@ -8350,7 +8350,7 @@ export class AgentsService extends Service implements Agents {
     // A newer record from elsewhere may have arrived while this was sent.
     const row = Object.freeze({ ...entry, ...written });
     const listed = this.rowOf(origin, entry.pubkey);
-    if (listed && listed.head.created_at > row.head.created_at) return;
+    if (!supersedesListing(listed, row)) return;
     this.setRow(origin, entry.pubkey, row);
     this.update();
   }

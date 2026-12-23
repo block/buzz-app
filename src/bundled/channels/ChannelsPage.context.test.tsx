@@ -254,8 +254,12 @@ async function channelsPage({
     to: OpenTarget,
     entryId: string,
     traversal = false,
+    rebinds = false,
   ): PageNavigation => {
     const lifetime = new AbortController();
+    // As the navigation service does, a `rebinds` opening binds anew, with its
+    // own signal, to each connection the page renders.
+    const bound = new WeakMap<object, PageNavigation>();
     const navigation: PageNavigation = {
       entryId,
       openingId: entryId,
@@ -264,7 +268,17 @@ async function channelsPage({
       ...(traversal && { traversal: true as const }),
       position: () => undefined,
       savePosition() {},
-      forSession: () => navigation,
+      forSession: (_relay, connection) => {
+        if (!rebinds) return navigation;
+        const existing = bound.get(connection);
+        if (existing) return existing;
+        const next = {
+          ...navigation,
+          signal: AbortSignal.any([lifetime.signal]),
+        };
+        bound.set(connection, next);
+        return next;
+      },
       passThrough: () => () => {},
       resolve: vi.fn(() => true),
       complete: () => true,
@@ -310,6 +324,18 @@ async function channelsPage({
     },
     /** Hand off to a live session in the same generation, as reconnecting
      * does once it has loaded the list and alpha's head. */
+    /** Messages that reach the relay after the device saved alpha's head. */
+    arrive(...events: RelayEvent[]) {
+      alpha.push(...events);
+    },
+    /** The connection publishes again, as each failed reconnect does; a new
+     * `generation` is a new session. */
+    retry(generation = snapshot.generation) {
+      snapshot = { ...snapshot, generation };
+      act(() => {
+        for (const listener of listeners) listener();
+      });
+    },
     async connect() {
       const live = createRelaySession(transport, { outboxStorage });
       owners.push(live);
@@ -559,6 +585,83 @@ it("shows a message its saved head holds while the relay can't be reached", asyn
   expect(latest("alpha")?.inlineTarget).toBeUndefined();
   expect(screen.queryByRole("tab")).not.toBeInTheDocument();
 });
+
+/** A saved message revealed while the relay was out of reach. A `rebinds`
+ * opening binds anew, with its own signal, to each connection. */
+async function savedReveal(rebinds = true) {
+  const h = await channelsPage({ cached: true });
+  const saved = fixture.newer.at(-1);
+  if (!saved) throw new Error("No saved message");
+  h.go(
+    h.visit(
+      h.target("alpha", { messageId: saved.id }),
+      "visit",
+      false,
+      rebinds,
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(latest("alpha")?.navigation?.target).toMatchObject({
+      messageId: saved.id,
+    }),
+  );
+  const revealed = latest("alpha")?.navigation?.signal;
+  const shown = renders("alpha").length;
+  return {
+    h,
+    saved,
+    /** Whether no render since has asked to reveal it again: a reveal runs
+     * once per request signal. */
+    once: () =>
+      renders("alpha").length > shown &&
+      renders("alpha")
+        .slice(shown)
+        .every(
+          (body) => !body.navigation || body.navigation.signal === revealed,
+        ),
+  };
+}
+
+it("reveals a saved message once per opening, across reconnects and a new session", async () => {
+  const { h, saved, once } = await savedReveal();
+  h.retry();
+  h.retry(2);
+  await act(flush);
+  expect(once()).toBe(true);
+  // A new opening of the same message reveals it again.
+  h.go(h.visit(h.target("alpha", { messageId: saved.id }), "again"));
+  await vi.waitFor(() =>
+    expect(latest("alpha")?.navigation?.openingId).toBe("again"),
+  );
+});
+
+it("keeps a saved message where it was revealed while the live head holds it", async () => {
+  const { h, saved, once } = await savedReveal();
+  await h.connect();
+  await act(flush);
+  expect(once()).toBe(true);
+  expect(latest("alpha")?.inlineTarget).toBeUndefined();
+  expect(screen.queryByText(saved.content)).toBeNull();
+});
+
+it.each([
+  ["the same", false],
+  ["a rebound", true],
+])(
+  "hands a saved message to the exact reader once the live head drops it, on %s opening",
+  async (_, rebinds) => {
+    const { h, saved, once } = await savedReveal(rebinds);
+    // More than a live head of messages arrived since the device saved it.
+    h.arrive(
+      ...Array.from({ length: 120 }, (_, index) =>
+        message(keypair(), "alpha", `Arrived ${index}`, 1_700_001_000 + index),
+      ),
+    );
+    await h.connect();
+    expect(await screen.findByText(saved.content)).toBeInTheDocument();
+    expect(once()).toBe(true);
+  },
+);
 
 it("keeps channel settings opened from cached content through live hydration", async () => {
   const h = await channelsPage({ cached: true });

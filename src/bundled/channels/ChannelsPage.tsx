@@ -286,6 +286,10 @@ export function ChannelsPage({
   const session = useRelayConnection(relay);
   const openSwitcher = useContext(OpenCommunitySwitcher);
   const sessionNavigation = navigation?.forSession(relay, session);
+  // The openings whose message the saved timeline already revealed. Each
+  // connection rebinds the opening and may remount the workspace; neither
+  // reveals it again.
+  const [savedReveals] = useState(() => new Set<string>());
   // An opening visit's deadline bounds Connecting; once it has settled, a
   // retrying connection is a failure that keeps trying, not a connection.
   // Only that case reads the visit, so only it follows the visit settling.
@@ -440,6 +444,7 @@ export function ChannelsPage({
           seen={seen}
           claimsMessageLinks={claimsMessageLinks}
           claimsThreadOpens={claimsThreadOpens}
+          savedReveals={savedReveals}
         />
       )}
     </section>
@@ -499,6 +504,7 @@ function ChannelWorkspace({
   seen,
   claimsMessageLinks,
   claimsThreadOpens,
+  savedReveals,
 }: {
   extensions?: ConversationExtensions | undefined;
   chatMenus?: Conversation["chatMenus"] | undefined;
@@ -523,6 +529,8 @@ function ChannelWorkspace({
   seen?: Seen | undefined;
   claimsMessageLinks?: (() => boolean) | undefined;
   claimsThreadOpens?: (() => boolean) | undefined;
+  /** Openings whose saved message this page has revealed. */
+  savedReveals: Set<string>;
 }) {
   const messageDraft =
     navigation?.target.kind === "page"
@@ -1385,6 +1393,8 @@ function ChannelWorkspace({
     rootId?: string;
     /** Revealed from the saved timeline before the relay could confirm it. */
     saved?: true;
+    /** Already revealed for this opening: shown where it is, not again. */
+    quiet?: true;
   }>();
   useEffect(() => {
     if (
@@ -1397,6 +1407,7 @@ function ChannelWorkspace({
     )
       return;
     const saved = cached || current?.cached;
+    const opening = navigation.openingId;
     let selected = false;
     const choose = () => {
       if (selected || navigation.signal.aborted) return;
@@ -1405,7 +1416,14 @@ function ChannelWorkspace({
         const placement = placeSavedOpening(window, requestedMessage);
         if (!placement) return;
         selected = true;
-        setExactOpening({ request: navigation, ...placement, saved: true });
+        const quiet = savedReveals.has(opening);
+        savedReveals.add(opening);
+        setExactOpening({
+          request: navigation,
+          ...placement,
+          saved: true,
+          ...(quiet && { quiet }),
+        });
         return;
       }
       // A reply that names its root opens its thread at once rather than wait
@@ -1417,13 +1435,21 @@ function ChannelWorkspace({
         !requestedThread
       )
         return;
+      // A message the saved timeline revealed stays where it is until the live
+      // head replaces the saved rows, and stays while that head holds it; one
+      // the live head dropped goes to the exact reader.
+      const revealed = savedReveals.has(opening);
+      const kept = revealed && !!placeSavedOpening(window, requestedMessage);
+      if (kept && window.freshness === "cached") {
+        setExactOpening({ request: navigation, inTimeline: true, quiet: true });
+        return;
+      }
       selected = true;
       // Freeze the presentation for this attempt. An isolated lookup or later
-      // live event must not move an already-opened thread into the timeline,
-      // nor the relay a message its saved copy already revealed.
-      setExactOpening((shown) =>
-        shown?.request === navigation && shown.saved
-          ? shown
+      // live event must not move an already-opened thread into the timeline.
+      setExactOpening(
+        kept
+          ? { request: navigation, inTimeline: true, quiet: true }
           : {
               request: navigation,
               ...placeExactOpening(window, requestedMessage),
@@ -1442,6 +1468,7 @@ function ChannelWorkspace({
     requestedInChannel,
     currentId,
     queries,
+    savedReveals,
   ]);
   // A live connection can still be confirming its restored membership. Keep
   // the pending intent; an exact reader cannot use display-only authority.
@@ -3753,7 +3780,7 @@ function ChannelWorkspace({
               !inlineLinkNavigation &&
               heldThread !== navigation &&
               (!requestedMessage ||
-                exact?.inTimeline ||
+                (exact?.inTimeline && !exact.quiet) ||
                 (contextTarget &&
                   !detailReply &&
                   navigation?.target.kind === "conversation" &&

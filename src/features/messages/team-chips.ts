@@ -178,7 +178,9 @@ function runNames(
 
 /** `row`'s text as `flatten` reads its Markdown, with each team it shows as `@`
  * and the team's name, for text that can't hold a chip. A team with a member
- * these names don't include stays as written.
+ * these names don't include stays as written. So does a run that could contain
+ * Markdown syntax: removing even one delimiter can expose a spoiler. An
+ * underscore between letters or digits can't delimit emphasis.
  *
  * A stand-in holds each team's place while the Markdown is read, and it starts
  * and ends in the same kind of character as the names it replaces. So a team's
@@ -204,7 +206,11 @@ export function flattenWithTeamNames(
   const names = new Map<string, string>();
   const content = parts
     .map(({ team, text }) => {
-      if (!team) return text;
+      if (
+        !team ||
+        /[*~`[\]()<>|\\&]|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/u.test(text)
+      )
+        return text;
       // The parser reads one UTF-16 unit, so an emoji ends in half a pair,
       // which it takes for a letter.
       const end = /[\p{P}\p{S}]/u.test(text.slice(-1)) ? "\ufffc" : "";
@@ -215,6 +221,7 @@ export function flattenWithTeamNames(
       return standIn;
     })
     .join("");
+  if (!names.size) return flatten(row.content);
   return flatten(content).replace(
     new RegExp([...names.keys()].join("|"), "g"),
     (standIn) => names.get(standIn) ?? standIn,

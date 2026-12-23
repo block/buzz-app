@@ -273,6 +273,7 @@ it("names a tagged team instead of listing its members, once it has all their na
 });
 
 it.each([
+  ["Crew!", "Ada*", "@Ada**||Rosebud* later||", "@Ada**[Spoiler]"],
   ["Crew!", "Ada", "@Ada*||Rosebud* later||", "@Crew!*[Spoiler]"],
   ["Crew", "Ada", "@Ada*||Rosebud* later||", "@Crew*[Spoiler]"],
   ["Crew", "Ada😀", "@Ada😀*||Rosebud* later||", "@Crew*[Spoiler]"],
@@ -300,3 +301,31 @@ it.each([
     ).toBe(expected);
   },
 );
+
+it("still names other teams when a member's name contains Markdown", () => {
+  const ada = "a".repeat(64);
+  const bot = "b".repeat(64);
+  expect(
+    messageNotificationText(
+      {
+        ...message,
+        previewContent: "@Ada* and @code_bot",
+        teams: {
+          mentions: [ada, bot],
+          teamMentions: [
+            { name: "Crew!", members: [ada] },
+            { name: "Tools", members: [bot] },
+          ],
+        },
+      },
+      "mention",
+      undefined,
+      undefined,
+      undefined,
+      new Map([
+        [ada, { name: "Ada*" }],
+        [bot, { name: "code_bot" }],
+      ]),
+    ).body,
+  ).toBe("@Ada* and @Tools");
+});

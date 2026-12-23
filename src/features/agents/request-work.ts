@@ -1,17 +1,15 @@
 import { isStableArray } from "../../shared/freeze-array.ts";
 import type { WorkStep } from "./local-activity";
 import type { LocalWorkState } from "./local-activity";
-import type { createAgentActivity } from "./activity";
-import type { ChannelMessage } from "../relay/contracts";
+import type { RelaySession } from "../relay/session";
 import {
   requestActivity,
   requestActivityState,
   triggeredAgents,
+  ownsIndicator,
 } from "./request-activity";
 
-type Snapshot = ReturnType<
-  ReturnType<typeof createAgentActivity>["queries"]["snapshot"]
->;
+type Snapshot = ReturnType<RelaySession["agentActivity"]["snapshot"]>;
 export type RequestWork = {
   agent: string;
   state: LocalWorkState | ReturnType<typeof requestActivityState>;
@@ -101,6 +99,30 @@ function localRequests(
   return hits.map((hit) => hit.entry);
 }
 
+/** Keep exact request evidence for outcomes and control, but give each
+ * local session or observed turn just one live row in its thread. */
+export function indicatorWork(
+  snapshot: Snapshot,
+  channelId: string,
+  messageId: string | readonly string[],
+) {
+  return requestWork(snapshot, channelId, messageId).filter((work) => {
+    if (work.state !== "working" && work.state !== "waiting") return true;
+    // Older observers can carry the triggers only in the raw start record.
+    if (
+      work.turns.some(
+        (turn) => turn.state === "working" && !turn.triggeringEventIds?.length,
+      )
+    )
+      return true;
+    const matches = (id: string) =>
+      ownsIndicator(snapshot, channelId, work.agent, id);
+    return typeof messageId === "string"
+      ? matches(messageId)
+      : messageId.some(matches);
+  });
+}
+
 /** Only explicit triggering IDs associate work with a message. Typing is not
  * message evidence, and a sibling request must never inherit the same bubble. */
 export function requestWork(
@@ -180,31 +202,5 @@ export function requestWork(
         working: snapshot.status === "listening" && state === "working",
       },
     ];
-  });
-}
-
-/** A live response on the preceding message, in the conversation where the
- * author is following up. A mention can run in a different thread. */
-export function hasInterveningAgent(
-  snapshot: Snapshot,
-  previous: ChannelMessage,
-): boolean {
-  const { channelId, id, authorId, threadRootId } = previous;
-  return requestWork(snapshot, channelId, id).some((entry) => {
-    if (!entry.working || entry.agent === authorId) return false;
-    if (entry.lifecycle)
-      return snapshot.local?.some(
-        (work) =>
-          work.agent === entry.agent &&
-          work.channelId === channelId &&
-          work.messageId === id &&
-          work.state === "working" &&
-          (!work.thread || work.threadRootId === threadRootId),
-      );
-    return entry.turns.some(
-      (turn) =>
-        turn.state === "working" &&
-        (!turn.threadRootId || turn.threadRootId === threadRootId),
-    );
   });
 }

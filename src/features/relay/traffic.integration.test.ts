@@ -1,11 +1,10 @@
 import { assert, afterEach, expect, it, vi } from "vitest";
 import type { EventTemplate } from "nostr-tools";
-import { createLocalAgentActivity } from "../agents/local-activity";
-import { SOLO_LABEL } from "../solo/labels";
 import { createRelaySession } from "./session";
+import { foldMessages } from "./fold";
 import { PublishRejected, type OutgoingEvent } from "./outbox";
-import { transportPartition } from "./partition";
-import { eventDto, type RelayEvent } from "./events";
+import { ReadError, RelayReadTooLarge } from "./errors";
+import type { RelayEvent } from "./events";
 import {
   bounds,
   flush,
@@ -34,7 +33,7 @@ function deferred<T>() {
 }
 function fixture(
   history: RelayEvent[] = [],
-  options: Parameters<typeof createRelaySession>[1] = {},
+  options: import("./store").ChannelStoreOptions = {},
 ) {
   let records: readonly OutgoingEvent[] = [];
   const storage = {
@@ -52,16 +51,19 @@ function fixture(
     result: ReturnType<typeof deferred<void>>;
   }[] = [];
   let resetTraffic = () => {};
+  let retrying = () => {};
   let incoming!: (events: readonly RelayEvent[]) => void;
   const stop = vi.fn();
   const accepted = new Map<string, RelayEvent>();
   let stale: ReturnType<typeof deferred<RelayEvent[]>> | undefined;
+  let failure: unknown;
   const transport = {
     viewer: viewer.pubkey,
     relayAuthor: relay.pubkey,
     media: () => undefined,
     subscribe(callbacks: import("./live").LiveCallbacks) {
       incoming = callbacks.receive;
+      retrying = () => callbacks.state({ status: "retrying", routes: [] });
       resetTraffic = () => {
         callbacks.state({ status: "connected", routes: [] });
         callbacks.state({ status: "retrying", routes: [] });
@@ -98,6 +100,7 @@ function fixture(
           roster(relay, "other", [viewer.pubkey]),
           metadata(relay, "other", "Other"),
         ];
+      if (failure) throw failure;
       if (stale) {
         const pending = stale;
         stale = undefined;
@@ -153,7 +156,9 @@ function fixture(
     stop,
     emit: (events: readonly RelayEvent[]) => incoming(events),
     reconnect: () => resetTraffic(),
+    retrying: () => retrying(),
     staleRead: () => (stale = deferred<RelayEvent[]>()),
+    failReads: (error: unknown) => (failure = error),
     async open() {
       owner.session.channels.ensureList();
       await flush();
@@ -497,187 +502,6 @@ it("merges incoming traffic, stale reads, own echoes, and edit rollback through 
   expect(h.stop).toHaveBeenCalledTimes(1);
 });
 
-it.each([
-  { place: "Solo chat", activity: "working here", keepsBreak: true },
-  { place: "thread", activity: "working here", keepsBreak: true },
-  { place: "thread", activity: "waiting", keepsBreak: false },
-  { place: "thread", activity: "working elsewhere", keepsBreak: false },
-])(
-  "signs the grouping break in a $place only for work shown there ($activity)",
-  async ({ place, activity, keepsBreak }) => {
-    const root =
-      place === "thread" ? message(other, "c", "root", 1) : undefined;
-    const destination =
-      activity === "working elsewhere"
-        ? message(other, "c", "Other thread", 2)
-        : undefined;
-    const history = [root, destination].filter((event) => event !== undefined);
-    const room = root
-      ? []
-      : [
-          metadata(relay, "c", "Solo chat", 1_700_000_001, [
-            ["t", "stream"],
-            ["t", SOLO_LABEL],
-          ]),
-        ];
-    const local = createLocalAgentActivity();
-    const h = fixture(history, { localAgents: local.reader });
-    await h.open();
-    h.emit(room);
-    if (!root) expect(h.session.channels.get?.("c")?.channelType).toBe("solo");
-    const thread = root && h.session.thread("c", root.id);
-    const send = (content: string) =>
-      root
-        ? h.session.messages.reply("c", root.id, content)
-        : h.session.messages.send("c", content);
-    const rows = () =>
-      thread?.snapshot().replies ?? h.session.channels.window("c").rows;
-
-    const firstId = send("First request");
-    const first = await h.sign();
-    h.emit([first]);
-    await h.acknowledge(first);
-
-    const work = local.begin(
-      {
-        scope: transportPartition(h.transport),
-        agent: other.pubkey,
-        channelId: "c",
-        messageId: firstId,
-        threadRootId: root?.id ?? firstId,
-        sourceRootId: root?.id ?? null,
-        ...(root ? { thread: true } : { soloChat: true }),
-      },
-      undefined,
-      { author: viewer.pubkey, text: first.content },
-    );
-    if (destination) work.placed(destination.id);
-    if (activity !== "waiting") {
-      work.started();
-      work.acknowledged();
-    }
-
-    const secondId = send("Follow-up while the agent works");
-    const groupAfter = keepsBreak ? firstId : undefined;
-    expect(rows().find((row) => row.id === secondId)?.groupAfter).toBe(
-      groupAfter,
-    );
-    work.finish({ ok: true });
-
-    const second = await h.sign();
-    expect(second.tags.filter(([name]) => name === "buzz:group-after")).toEqual(
-      keepsBreak ? [["buzz:group-after", firstId]] : [],
-    );
-    h.emit([second]);
-    await h.acknowledge(second);
-    expect(rows().find((row) => row.id === secondId)?.groupAfter).toBe(
-      groupAfter,
-    );
-
-    const thirdId = send("Another message after work ends");
-    const third = await h.sign();
-    expect(third.tags.filter(([name]) => name === "buzz:group-after")).toEqual(
-      [],
-    );
-    h.emit([third]);
-    await h.acknowledge(third);
-
-    const reopened = fixture(history);
-    await reopened.open();
-    const reopenedThread = root && reopened.session.thread("c", root.id);
-    reopened.emit([...room, first, second, third]);
-    const reopenedRows =
-      reopenedThread?.snapshot().replies ??
-      reopened.session.channels.window("c").rows;
-    expect(reopenedRows.map(({ id, groupAfter }) => [id, groupAfter])).toEqual([
-      [firstId, undefined],
-      [secondId, groupAfter],
-      [thirdId, undefined],
-    ]);
-  },
-);
-
-it.each(["channel forward", "deep reply"])(
-  "signs a grouping break after the displayed predecessor of a %s",
-  async (place) => {
-    const time = Math.floor(Date.now() / 1000) - 5;
-    const root =
-      place === "deep reply" ? message(other, "c", "Root", time) : undefined;
-    const parent =
-      root &&
-      message(other, "c", "Branch", time + 1, [["e", root.id, "", "reply"]]);
-    const sourceEvent = eventDto(
-      message(other, "c", "Source to forward", time),
-    );
-    const first = message(
-      viewer,
-      "c",
-      "First request",
-      time + 2,
-      root && parent
-        ? [
-            ["e", root.id, "", "root"],
-            ["e", parent.id, "", "reply"],
-          ]
-        : [],
-    );
-    const history =
-      root && parent ? [root, parent, first] : [sourceEvent, first];
-    const local = createLocalAgentActivity();
-    const h = fixture(history, { localAgents: local.reader });
-    await h.open();
-    const thread = root && h.session.thread("c", root.id);
-    if (thread) h.emit(history);
-    else
-      h.emit([
-        metadata(relay, "c", "Solo chat", 1_700_000_001, [
-          ["t", "stream"],
-          ["t", SOLO_LABEL],
-        ]),
-      ]);
-
-    const work = local.begin(
-      {
-        scope: transportPartition(h.transport),
-        agent: other.pubkey,
-        channelId: "c",
-        messageId: first.id,
-        threadRootId: root?.id ?? first.id,
-        sourceRootId: root?.id ?? null,
-        ...(root ? { thread: true } : { soloChat: true }),
-      },
-      undefined,
-      { author: viewer.pubkey, text: first.content },
-    );
-    work.started();
-    work.acknowledged();
-
-    if (root) {
-      expect(thread?.snapshot().replies.at(-1)?.id).toBe(first.id);
-      h.session.messages.reply("c", root.id, "Follow up", [], [], first.id);
-    } else {
-      const coordination = message(
-        viewer,
-        "c",
-        "Agent coordination",
-        first.created_at + 1,
-        [["audience", "agents"]],
-      );
-      h.emit([coordination]);
-      const rows = h.session.channels.window("c").rows;
-      expect(rows.at(-1)?.id).toBe(coordination.id);
-      const source = rows.find((row) => row.id === sourceEvent.id);
-      assert.exists(source);
-      h.session.messages.forward("c", source, "You", "Follow up");
-    }
-
-    const followUp = await h.sign();
-    expect(
-      followUp.tags.filter(([name]) => name === "buzz:group-after"),
-    ).toEqual([["buzz:group-after", first.id]]);
-  },
-);
-
 it("makes a thread title from the body the relay holds, never an edit the relay refused", async () => {
   const now = Math.floor(Date.now() / 1000);
   const root = message(viewer, "c", "Find the flaky test\n\nLogs", now - 100);
@@ -753,6 +577,108 @@ it("makes a thread title from the body the relay holds, never an edit the relay 
   });
   expect(claim.created_at).toBeGreaterThan(corrected.created_at);
 });
+
+it.each([
+  [5, "", /deleted/, "open"],
+  [40003, "Redacted", /changed/, "open"],
+  [5, "", /deleted/, "closed"],
+])(
+  "does not copy a reply to its channel when kind %i of it arrives during the check (thread %s)",
+  async (kind, content, error, view) => {
+    const root = message(other, "c", "A thread", 10);
+    const reply = message(viewer, "c", "Draft", 11, [
+      ["e", root.id, "", "reply"],
+    ]);
+    const edit = signed(viewer, {
+      kind: 40003,
+      content: "Edited",
+      created_at: 12,
+      tags: [
+        ["h", "c"],
+        ["e", reply.id],
+      ],
+    });
+    const h = fixture([root, reply, edit]);
+    await h.open();
+    h.reconnect();
+    const thread = h.session.thread("c", root.id);
+    await flush();
+    await flush();
+    const row = foldMessages("c", relay.pubkey, [root, reply, edit], {
+      includeReplies: true,
+    }).find((item) => item.id === reply.id);
+    assert.exists(row);
+    // The copy lookup is still out when another device's change arrives;
+    // the relay's later reads don't have it yet.
+    const lookup = h.staleRead();
+    const sending = h.session.messages.sendToChannel(row);
+    await flush();
+    h.emit([
+      signed(viewer, {
+        kind,
+        content,
+        created_at: 13,
+        tags: [
+          ["h", "c"],
+          ["e", reply.id],
+        ],
+      }),
+    ]);
+    if (view === "closed") thread.dispose();
+    lookup.resolve([]);
+    await expect(sending).rejects.toThrow(error);
+    expect(h.signings).toHaveLength(0);
+    thread.dispose();
+  },
+);
+
+it("finds a reply's channel copy over HTTP while the socket retries", async () => {
+  const root = message(other, "c", "A thread", 10);
+  const reply = message(viewer, "c", "Draft", 11, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const history = [root, reply];
+  const h = fixture(history);
+  await h.open();
+  const row = foldMessages("c", relay.pubkey, [root, reply], {
+    includeReplies: true,
+  }).find((item) => item.id === reply.id);
+  assert.exists(row);
+  // Another device's copy, which this session never loaded.
+  history.push(message(viewer, "c", "Draft", 12, [["buzz:copy-of", reply.id]]));
+  h.retrying();
+  await flush();
+  await expect(h.session.messages.sendToChannel(row)).rejects.toThrow(
+    /already in the channel/,
+  );
+  expect(h.signings).toHaveLength(0);
+});
+
+it.each([
+  ["an over-budget read", new RelayReadTooLarge()],
+  ["an HTTP 503", new ReadError("unavailable", "query timed out", 503, 60_000)],
+])(
+  "asks for a retry when %s fails while the socket retries",
+  async (_, failure) => {
+    const root = message(other, "c", "A thread", 10);
+    const reply = message(viewer, "c", "Draft", 11, [
+      ["e", root.id, "", "reply"],
+    ]);
+    const h = fixture([root, reply]);
+    await h.open();
+    const row = foldMessages("c", relay.pubkey, [root, reply], {
+      includeReplies: true,
+    }).find((item) => item.id === reply.id);
+    assert.exists(row);
+    h.retrying();
+    await flush();
+    h.failReads(failure);
+    await expect(h.session.messages.sendToChannel(row)).rejects.toThrow(
+      /Try again/,
+    );
+    expect(h.signings).toHaveLength(0);
+  },
+);
 
 it("removes a visible h-less reaction when its owner deletion arrives from live traffic", async () => {
   const root = message(other, "c", "reacted", 1);

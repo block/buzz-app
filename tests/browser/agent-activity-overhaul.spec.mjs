@@ -15,106 +15,114 @@ test.use({
   developmentReact: true,
 });
 
-test("a different speaker's visible activity restores the next message's author", async ({
-  page,
-  app,
-}) => {
-  const author = generateSecretKey();
-  const other = generateSecretKey();
-  const agents = [
-    { pubkey: getPublicKey(author), name: "Message author" },
-    { pubkey: getPublicKey(other), name: "Other agent" },
-  ];
-  await page.route("**/agent-library", (route) =>
-    route.fulfill({ json: { definitions: [], identities: agents } }),
-  );
-  app.serveProfile(author, { name: agents[0].name, is_agent: true });
-  app.serveProfile(other, { name: agents[1].name, is_agent: true });
-  await open(page, app);
-  await expect.poll(() => app.relay.hasRoute("primary", "observer")).toBe(true);
-  const timeline = page.getByRole("region", {
-    name: "Channel message history",
-  });
-  const root = app.histories
-    .get("primary/alpha")
-    .find((entry) => entry.content.startsWith("Thread root"));
-  const rootRow = timeline.locator(`[data-message-id="${root.id}"]`);
-  await rootRow.hover();
-  await rootRow.getByRole("button", { name: /^View thread:/ }).click();
-  const thread = page.getByRole("region", { name: "Thread messages" });
-  await expect(thread).toBeVisible();
+test.describe("author grouping across agent activity", () => {
+  test.use({ sendChannels: ["alpha"] });
 
-  for (const [surface, view, extraTags] of [
-    ["channel", timeline, []],
-    [
-      "thread",
-      thread,
-      [
-        ["e", root.id, "", "root"],
-        ["e", root.id, "", "reply"],
-      ],
-    ],
-  ]) {
-    const time = Math.floor(Date.now() / 1000) - 2;
-    const send = (content, created_at) => {
-      const entry = finalizeEvent(
-        { kind: 9, content, created_at, tags: [["h", "alpha"], ...extraTags] },
-        author,
-      );
-      app.relay.publish("primary", entry);
-      return view.locator(`[data-message-id="${entry.id}"]`);
+  test("a follow-up shows its author while an agent works on the previous message", async ({
+    page,
+    app,
+  }) => {
+    const key = generateSecretKey();
+    const agent = { pubkey: getPublicKey(key), name: "Harbor" };
+    await page.route("**/agent-library", (route) =>
+      route.fulfill({ json: { definitions: [], identities: [agent] } }),
+    );
+    app.serveProfile(key, { name: agent.name, is_agent: true });
+    await open(page, app);
+    await expect
+      .poll(() => app.relay.hasRoute("primary", "observer"))
+      .toBe(true);
+
+    const history = app.histories.get("primary/alpha");
+    const root = history.find((entry) => entry.content === "Thread root 0");
+    const timeline = page.getByRole("region", {
+      name: "Channel message history",
+    });
+    const thread = page.getByRole("region", { name: "Thread messages" });
+    const openThread = async () => {
+      const rootRow = timeline.locator(`[data-message-id="${root.id}"]`);
+      await rootRow.hover();
+      await rootRow.getByRole("button", { name: /^View thread:/ }).click();
+      await expect(thread).toBeVisible();
     };
-    const request = send(`First ${surface} message`, time);
-    const requestId = await request.getAttribute("data-message-id");
-    const followUp = send(`Second ${surface} message`, time + 1);
-    const byline = followUp.getByRole("button", {
-      name: agents[0].name,
-      exact: true,
-    });
-    const avatar = followUp.getByRole("button", {
-      name: `View ${agents[0].name} profile`,
-      exact: true,
-    });
-    const activity = request.getByRole("region", {
-      name: "Agent activity on this message",
-    });
-    const report = (key, kind, seq) =>
-      app.observer(
-        {
-          kind,
-          seq,
-          timestamp: new Date().toISOString(),
-          channelId: "alpha",
-          sessionId: surface,
-          turnId: `${surface}-${getPublicKey(key)}`,
-          payload:
-            kind === "turn_started" ? { triggeringEventIds: [requestId] } : {},
-        },
-        key,
-      );
+    const reader = app.ownProfile("primary").name;
+    const byline = (row) =>
+      row.getByRole("button", { name: reader, exact: true });
+    const avatar = (row) =>
+      row.getByRole("button", { name: `View ${reader} profile`, exact: true });
+    const assertGrouped = async (request, followUp) => {
+      await expect(byline(request)).toBeVisible();
+      await expect(followUp).toBeVisible();
+      await expect(byline(followUp)).toHaveCount(0);
+      await expect(avatar(followUp)).toHaveCount(0);
+    };
 
-    await expect(followUp).toBeVisible();
-    await expect(byline).toHaveCount(0);
-    await expect(avatar).toHaveCount(0);
-    const authorWorking = page.getByRole("img", {
-      name: "Message author working in Alpha",
-    });
-    report(author, "turn_started", 1);
-    await expect(authorWorking).toBeVisible();
-    await expect(byline).toHaveCount(0);
-    report(author, "turn_completed", 2);
-    await expect(authorWorking).toHaveCount(0);
-    report(other, "turn_started", 1);
-    await expect(
-      activity.getByText(agents[1].name, { exact: true }),
-    ).toBeVisible();
-    await expect(byline).toBeVisible();
-    await expect(avatar).toBeVisible();
-    report(other, "turn_completed", 2);
-    await expect(activity).toHaveCount(0);
-    await expect(byline).toHaveCount(0);
-    await expect(avatar).toHaveCount(0);
-  }
+    const writeWhileAgentWorks = async (view, composerName, conversation) => {
+      const composer = page.getByRole("textbox", {
+        name: composerName,
+        exact: true,
+      });
+      const send = async (content) => {
+        await composer.fill(content);
+        await composer.press("Enter");
+        const published = () =>
+          history.find((event) => event.content === content);
+        await expect.poll(() => published()?.pubkey).toBe(app.viewer);
+        return published().id;
+      };
+      const requestId = await send(`Review the ${conversation} notes`);
+      const request = view.locator(`[data-message-id="${requestId}"]`);
+      const activity = request.getByRole("region", {
+        name: "Agent activity on this message",
+      });
+      const report = (kind, seq, payload) =>
+        app.observer(
+          {
+            kind,
+            seq,
+            timestamp: new Date().toISOString(),
+            channelId: "alpha",
+            sessionId: conversation,
+            turnId: conversation,
+            payload,
+          },
+          key,
+        );
+      await expect(byline(request)).toBeVisible();
+      report("turn_started", 1, { triggeringEventIds: [requestId] });
+      const working = activity.getByText(agent.name, { exact: true });
+      await expect(working).toBeVisible();
+
+      const followUpId = await send(
+        `Check the dates in the ${conversation} notes`,
+      );
+      const followUp = view.locator(`[data-message-id="${followUpId}"]`);
+      await expect(working).toBeVisible();
+      await expect(byline(followUp)).toBeVisible();
+      await expect(avatar(followUp)).toBeVisible();
+
+      report("turn_completed", 2, {});
+      await expect(activity).toHaveCount(0);
+      await assertGrouped(request, followUp);
+      return [request, followUp];
+    };
+
+    const channelRows = await writeWhileAgentWorks(
+      timeline,
+      "Message #Alpha",
+      "channel",
+    );
+    await openThread();
+    const threadRows = await writeWhileAgentWorks(
+      thread,
+      "Reply to thread",
+      "thread",
+    );
+
+    await page.reload();
+    await assertGrouped(...channelRows);
+    await assertGrouped(...threadRows);
+  });
 });
 
 // Native focus and virtual-list scroll anchoring need the real conversation.

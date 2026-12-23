@@ -18,9 +18,9 @@ export const ResponseOwner = createContext<
 >(undefined);
 
 /** A response by another speaker ends the group at the message it follows. */
-export function useResponseSpeaker(speaker: string | undefined) {
+export function useResponseSpeakers(entries: readonly { agent: string }[]) {
   const { messageId, authorId, register } = useContext(ResponseOwner) ?? {};
-  const foreign = !!speaker && speaker !== authorId;
+  const foreign = entries.some((entry) => entry.agent !== authorId);
   useLayoutEffect(() => {
     if (messageId && foreign) return register?.(messageId);
   }, [messageId, foreign, register]);

@@ -53,6 +53,11 @@ function sameRow(left: ChannelMessage, right: ChannelMessage) {
     sameArray(left.mentions, right.mentions) &&
     sameArray(left.mentionReferences ?? [], right.mentionReferences ?? []) &&
     sameArray(
+      left.teamMentions ?? [],
+      right.teamMentions ?? [],
+      (a, b) => a.name === b.name && sameArray(a.members, b.members),
+    ) &&
+    sameArray(
       left.attachments,
       right.attachments,
       (a, b) =>
@@ -92,7 +97,6 @@ function sameRow(left: ChannelMessage, right: ChannelMessage) {
     left.replyParentId === right.replyParentId &&
     left.channelBroadcast === right.channelBroadcast &&
     left.mediaTargetUrl === right.mediaTargetUrl &&
-    left.groupAfter === right.groupAfter &&
     left.sentFromThread?.rootId === right.sentFromThread?.rootId &&
     left.sentFromThread?.excerpt === right.sentFromThread?.excerpt &&
     left.replyCount === right.replyCount &&

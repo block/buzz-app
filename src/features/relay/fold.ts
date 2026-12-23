@@ -8,6 +8,7 @@ import { relayedFromClaim, relayNotice } from "./relayed-from";
 import { threadTitleSource } from "./thread-title";
 import { pluginRequestId } from "./plugin-request";
 import { emojiTags } from "./emoji";
+import { readTeamMentions } from "./team-mentions";
 import { objectBody } from "./body";
 import { huddleRoom } from "../huddle/lifecycle";
 import { newer } from "./events";
@@ -565,10 +566,6 @@ export function foldMessages(
       mediaTargets.length === 1
         ? safeMessageUrl(mediaTargets[0]?.[1] ?? "")
         : undefined;
-    const groupAfter =
-      event.kind === 9
-        ? event.tags.find(([name]) => name === "buzz:group-after")?.[1]
-        : undefined;
     const pluginRequest = pluginRequestId(event);
     const summary = parseSummary(summaries.get(event.id));
     const pending = includeReplies
@@ -587,6 +584,7 @@ export function foldMessages(
     const audience = messageAudience(event);
     const relayed = relayedFromClaim(event);
     const thread = threadReference(event);
+    const teams = readTeamMentions(event.tags);
     rows.push(
       Object.freeze({
         id: event.id,
@@ -595,7 +593,6 @@ export function foldMessages(
         replyParentId: thread?.parentId,
         ...(broadcast && thread ? { channelBroadcast: true as const } : {}),
         ...(mediaTargetUrl ? { mediaTargetUrl } : {}),
-        ...(groupAfter && HEX64.test(groupAfter) ? { groupAfter } : {}),
         sentFromThread: sentFromThread(event),
         authorId,
         ...(authorId !== event.pubkey ? { signerId: event.pubkey } : {}),
@@ -726,6 +723,7 @@ export function foldMessages(
             ),
           ),
         ]),
+        ...(teams.length ? { teamMentions: freezeArray(teams) } : {}),
         ...(attachmentEvent !== event
           ? { attachmentSourceId: attachmentEvent.id }
           : {}),

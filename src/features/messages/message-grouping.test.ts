@@ -43,11 +43,6 @@ it("breaks groups at missing history, author/channel changes, time gaps and reve
     expect(continuesMessageGroup(first, { ...first, ...change })).toBe(false);
   }
 });
-it("shows the author again after an intervening turn and groups their next message", () => {
-  const second = { ...first, id: "second", groupAfter: first.id };
-  expect(continuesMessageGroup(first, second)).toBe(false);
-  expect(continuesMessageGroup(second, { ...first, id: "third" })).toBe(true);
-});
 it("breaks at local midnight even within five minutes", () => {
   const before = {
     ...first,
@@ -119,6 +114,11 @@ it.each([-1, 1] as const)(
     expect(publicMessageNeighbor(rows, index, direction)?.id).toBe(
       direction === 1 ? "followup" : "first",
     );
+    // Opening the same author's coordination line can reveal someone else's work.
+    const responses = new Map([["work", 1]]);
+    expect(
+      publicMessageNeighbor(rows, index, direction, undefined, responses),
+    ).toBeUndefined();
   },
 );
 

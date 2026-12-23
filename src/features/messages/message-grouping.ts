@@ -7,6 +7,7 @@ import { calendarDay } from "../../shared/datetime";
 export function continuesMessageGroup(
   previous: ChannelMessage | undefined,
   current: ChannelMessage,
+  minimized?: ReadonlyMap<string, unknown>,
 ): boolean {
   return (
     !!previous &&
@@ -23,9 +24,10 @@ export function continuesMessageGroup(
     // A thread title is its own line, the way its thread is its own topic.
     !previous.threadTitle &&
     !current.threadTitle &&
+    !minimized?.has(previous.id) &&
+    !minimized?.has(current.id) &&
     previous.channelId === current.channelId &&
     previous.authorId === current.authorId &&
-    current.groupAfter !== previous.id &&
     // Agent activity stacks under anything; details are for people too, so
     // they stack with the author's messages.
     (current.audience === "agents" || previous.audience !== "agents") &&
@@ -41,7 +43,7 @@ export function publicMessageNeighbor(
   index: number,
   direction: -1 | 1,
   gutterIds?: ReadonlySet<string>,
-  authorId = rows[index]?.authorId,
+  responseBoundaries?: ReadonlyMap<string, number>,
 ) {
   for (
     let next = index + direction;
@@ -49,9 +51,13 @@ export function publicMessageNeighbor(
     next += direction
   ) {
     const row = rows[next];
+    // A named response is drawn after its owning row, including one revealed
+    // inside a coordination message that the normal grouping scan skips.
+    const before = direction === 1 ? rows[next - 1] : row;
+    if (before && responseBoundaries?.has(before.id)) return undefined;
     if (!row || gutterIds?.has(row.id)) continue;
     if (row.audience !== "agents") return row;
-    if (authorId !== undefined && row.authorId !== authorId) return undefined;
+    if (rows[index] && row.authorId !== rows[index]?.authorId) return undefined;
   }
   return undefined;
 }

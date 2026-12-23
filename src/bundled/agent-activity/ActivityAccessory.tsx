@@ -82,7 +82,7 @@ import styles from "./ActivityAccessory.module.css";
 import messageStyles from "../../features/messages/Messages.module.css";
 import { avatarMedia } from "../../shared/avatar-source";
 import { AgentResponsePreview } from "../../features/messages/AgentResponsePreview";
-import { useResponseSpeaker } from "../../features/messages/response-boundaries";
+import { useResponseSpeakers } from "../../features/messages/response-boundaries";
 import {
   AgentOwnerHint,
   RemoteAgentHint,
@@ -281,15 +281,48 @@ function MessageWork(
     hasWork && !!places?.size,
   );
   const following = props.followingAgents;
+  const snapshot = useChannelActivitySnapshot(
+    hasWork ? session.agentActivity : undefined,
+    channelId,
+  );
+  // In a flat conversation (DM or Solo), when another live request for the
+  // same agent is queued or active alongside this row, let the end-of-chat cue
+  // own the single live indicator once it shows the agent.
+  const sharedFlat = useMemo(() => {
+    if (conversation || !messageId || !snapshot) return undefined;
+    const agents = new Set<string>();
+    for (const row of snapshot.local ?? [])
+      if (
+        row.channelId === channelId &&
+        row.sourceRootId === null &&
+        row.messageId !== messageId &&
+        (row.state === "working" || row.state === "waiting")
+      )
+        agents.add(row.agent);
+    for (const turn of snapshot.turns)
+      if (
+        turn.state === "working" &&
+        !turn.ambiguous &&
+        turn.channelId === channelId &&
+        turn.flat &&
+        !turn.threadRootId &&
+        (turn.requests?.some(
+          (request) =>
+            request.threadRootId === request.messageId &&
+            request.messageId !== messageId,
+        ) ||
+          (!turn.requests?.length &&
+            !!turn.pendingTrigger &&
+            turn.pendingTrigger !== messageId))
+      )
+        agents.add(turn.agent);
+    return agents.size ? agents : undefined;
+  }, [conversation, messageId, snapshot, channelId]);
   const cued = useEndCueAgents(
     session,
     channelId,
     conversation,
-    hasWork && !!following?.length,
-  );
-  const snapshot = useChannelActivitySnapshot(
-    hasWork ? session.agentActivity : undefined,
-    channelId,
+    hasWork && (!!following?.length || !!sharedFlat?.size),
   );
   const work = useMemo(
     () =>
@@ -418,9 +451,10 @@ function MessageWork(
         !props.released &&
         !handed.includes(entry) &&
         !(
-          entry.state === "working" &&
-          following?.includes(entry.agent) &&
-          cued.has(entry.agent)
+          cued.has(entry.agent) &&
+          ((entry.state === "working" && following?.includes(entry.agent)) ||
+            ((entry.state === "working" || entry.state === "waiting") &&
+              sharedFlat?.has(entry.agent)))
         ),
     )
     .map((entry) => {
@@ -522,7 +556,7 @@ function MessageWork(
   );
   const handedClaims = handed.map((entry) => claim(entry, true));
   const primary = bubble[0];
-  useResponseSpeaker(primary?.agent);
+  useResponseSpeakers(bubble);
   const compact = bubble.every(settledOutcome);
   const view = primary && (
     <section

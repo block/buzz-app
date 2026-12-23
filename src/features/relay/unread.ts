@@ -377,14 +377,14 @@ export interface UnreadCapability {
    * unread on a later step's target, even one queued behind an earlier step,
    * rejects that step and stops the rest. */
   markReadThrough(
-    steps: readonly Readonly<{ target: ReadTarget; messageId: string }>[],
+    steps: InboxItem["readThrough"],
   ): Promise<readonly ReadMutationResult[]>;
   /** `markReadThrough`'s steps, each saved when its caller runs it, so a
    * caller can check between steps and retry one. The cut is still the
    * preparing call's: running a step again cannot clear a newer Mark as
    * unread on its target. Run them in order. */
   prepareReadThrough(
-    steps: readonly Readonly<{ target: ReadTarget; messageId: string }>[],
+    steps: InboxItem["readThrough"],
   ): readonly (() => Promise<ReadMutationResult>)[];
   /** Explicit read of these verified top-level messages in one save, as the
    * reader's catch-up reads a channel bottom: the channel catch-up mark reads
@@ -2827,7 +2827,10 @@ export function createUnread({
                   };
             // A DM reads its channel, and a session's top-level timeline reads
             // with one catch-up (`markTimelineRead`), not a step per message.
-            const readThrough: { target: ReadTarget; messageId: string }[] =
+            const messageIds = freezeArray(
+              entries.map((entry) => entry.event.id),
+            );
+            const readThrough: InboxItem["readThrough"][number][] =
               dm || timeline
                 ? []
                 : entries
@@ -2852,6 +2855,7 @@ export function createUnread({
                   rootId: lastReply.rootId,
                 },
                 messageId: lastReply.event.id,
+                messageIds,
               });
             const shownRow = rowsById.get(shown.id);
             return Object.freeze({
@@ -2860,7 +2864,7 @@ export function createUnread({
               target: Object.freeze(target),
               messageId: representative.event.id,
               latestMessageId: latest.event.id,
-              messageIds: freezeArray(entries.map((entry) => entry.event.id)),
+              messageIds,
               ...(representative.rootId
                 ? { rootId: representative.rootId }
                 : representative.parentId

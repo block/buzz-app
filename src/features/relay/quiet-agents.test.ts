@@ -744,19 +744,27 @@ it("a thread and a Solo chat marked unread elsewhere show in Activity when your 
   ).toEqual(["room", "solo"]);
 });
 
-it.each(["thread", "solo"])(
-  "a quiet %s only resurfaces for a mark its Activity action can clear",
+it.each(["thread", "solo", "mention"])(
+  "a quiet conversation reads only the reminder in the selected %s item",
   async (kind) => {
     const rows: Record<string, unknown>[] = [];
     const relay = scriptedRelay();
-    const relayPage = firstPage(rows, { totals: totals({ [kind]: 1 }) });
-    const h = setup({ relayPage, writes: relay });
     const solo = kind === "solo";
+    const relayPage = firstPage(rows, {
+      totals: totals(solo ? { solo: 1 } : { thread: 1 }),
+    });
+    const h = setup({ relayPage, writes: relay });
     const channelId = solo ? "solo" : "room";
     const root = message(h.viewer, channelId, "question", 10);
     const tags = solo ? [] : [["e", root.id, "", "reply"]];
     const reply = message(h.person, channelId, "answer", 11, tags);
-    const quiet = message(h.agent, channelId, "status", 12, tags);
+    // Outside the Solo skew window. The marked reply arrived after this
+    // newer-written one, so reading only through this one would miss it.
+    const newer = message(h.person, channelId, "update", 2000, [
+      ...tags,
+      ["p", h.viewer.pubkey],
+    ]);
+    const quiet = message(h.agent, channelId, "status", 2001, tags);
     const row = solo
       ? conversationRow(channelId, { kind, preview: quiet.id })
       : threadRow(root.id, channelId, { preview: quiet.id });
@@ -772,17 +780,32 @@ it.each(["thread", "solo"])(
     await h.profiles();
     h.lists.add("example-ci", [{ channelId }]);
     await h.unread.ensure();
-    h.emit([root, reply, quiet]);
+    h.emit([root, newer, reply, quiet]);
+    relay.write(applied(1, rows));
+    await h.unread.markMessageRead(channelId, newer.id);
+    await vi.waitFor(() => expect(relay.writes()).toHaveLength(1));
     relay.write(applied(1, rows));
     await h.unread.markMessageRead(channelId, reply.id);
-    await vi.waitFor(() => expect(relay.writes()).toHaveLength(1));
+    await vi.waitFor(() => expect(relay.writes()).toHaveLength(2));
     const unread = () =>
       h.unread.inbox().items.filter((item) => item.unreadCount);
     const item = unread()[0];
 
     assert(item);
+    if (kind === "mention") {
+      // The mention projection only shows the update, not the reminder.
+      assert(item.mention);
+      relay.write(applied(1, rows));
+      await h.unread.markReadThrough(item.mention.readThrough);
+      await vi.waitFor(() =>
+        expect(relay.writes()[2]?.body).toMatchObject({
+          intents: [{ type: "mark_through", message_id: newer.id }],
+        }),
+      );
+      return;
+    }
     relay.write(
-      applied(1, [
+      applied(2, [
         { ...row, unread: false, read_through: { id: reply.id, at: 11 } },
       ]),
     );
@@ -792,8 +815,11 @@ it.each(["thread", "solo"])(
       for (const save of h.unread.prepareReadThrough(item.readThrough))
         await save();
     await vi.waitFor(() =>
-      expect(relay.writes()[1]?.body).toMatchObject({
-        intents: [{ type: "mark_through", message_id: reply.id }],
+      expect(relay.writes()[2]?.body).toMatchObject({
+        intents: [newer.id, reply.id].map((message_id) => ({
+          type: "mark_through",
+          message_id,
+        })),
       }),
     );
     const key = solo ? "solo:solo" : `thread:${root.id}`;
@@ -822,7 +848,7 @@ it.each(["thread", "solo"])(
       ],
       { phase: "live", channelId },
     );
-    const later = message(h.agent, channelId, "later status", 14, tags);
+    const later = message(h.agent, channelId, "later status", 2002, tags);
     h.emit([later], { phase: "live", channelId });
     expect(current()).toMatchObject({
       preview: { id: later.id },

@@ -487,7 +487,7 @@ const ROW_TRUSTED_MS = 10_000;
 const SENT_ROWS = 256;
 const SENT_IDS = 128;
 
-/** Maximum `mark_through` anchors sent for one `markTimelineRead` batch:
+/** Maximum ordinary timeline anchors, before a separate reminder:
  * covers ±15 min author clock skew (`1_800` s) without turning a 152-message
  * Solo Inbox item into 152 relay transactions. */
 const MAX_TIMELINE_ANCHORS = 4;
@@ -500,6 +500,25 @@ class ActivityIntents {
     private readonly base: UnreadCapability,
     private readonly event: EventLookup,
   ) {}
+
+  /** The marked message may have reached the relay after the newest
+   * authored message. Keep the ordinary prefixes and cover it explicitly
+   * only when it belongs to the clicked item (Mentions has its own IDs). */
+  private prefixes(
+    target: ReadTarget,
+    anchors: string[],
+    ids?: readonly string[],
+  ): ReadIntent[] {
+    const row = this.rows.row(target);
+    const mark = row?.unreadFrom;
+    if (row?.unread && mark && ids?.includes(mark) && !anchors.includes(mark))
+      anchors.push(mark);
+    return anchors.map((messageId) => ({
+      type: "mark_through",
+      target: activityTarget(target),
+      messageId,
+    }));
+  }
 
   /** Anchors for a timeline batch mark: the relay row's preview when `ids`
    * holds it (so the true latest arrival is never dropped behind fast-clock
@@ -532,15 +551,12 @@ class ActivityIntents {
     const recent = known.filter(
       (entry) => newest.createdAt - entry.createdAt <= TIMELINE_SKEW_SECS,
     );
-    return (
+    const anchors = (
       preview ? [preview, ...recent.filter((e) => e !== preview)] : recent
     )
       .slice(0, MAX_TIMELINE_ANCHORS)
-      .map(({ id }) => ({
-        type: "mark_through",
-        target: { channelId },
-        messageId: id,
-      }));
+      .map(({ id }) => id);
+    return this.prefixes({ kind: "channel", channelId }, anchors, ids);
   }
 
   /** A whole-row read prefers a relay anchor to the latest local message,
@@ -693,7 +709,11 @@ class ActivityIntents {
   /** A read through `messageId`. The local read covers every message with an
    * earlier author time, but the relay reads by arrival: when the row previews
    * one of those, a late arrival, it is read through that too. */
-  through(target: ReadTarget, messageId: string): ReadIntent[] {
+  through(
+    target: ReadTarget,
+    messageId: string,
+    ids?: readonly string[],
+  ): ReadIntent[] {
     if (target.kind === "message") return this.messages([target.messageId]);
     const last = this.event(messageId);
     const previewId = this.rows.row(target)?.preview?.id;
@@ -703,11 +723,11 @@ class ActivityIntents {
       preview &&
       preview.id !== messageId &&
       preview.created_at <= last.created_at;
-    return [messageId, ...(late ? [preview.id] : [])].map((id) => ({
-      type: "mark_through",
-      target: activityTarget(target),
-      messageId: id,
-    }));
+    return this.prefixes(
+      target,
+      [messageId, ...(late ? [preview.id] : [])],
+      ids,
+    );
   }
 }
 
@@ -934,7 +954,6 @@ class MessageMarks {
  * something they read changes. */
 function rowViews(
   base: UnreadCapability,
-  intents: ActivityIntents,
   rows: RelayRows,
   store: ActivityStore,
   event: EventLookup,
@@ -965,19 +984,7 @@ function rowViews(
     // A reminder overrides silence only if this item's Mark as read can
     // reach it. A quiet or missing message can outlive every click.
     const id = row.unreadFrom;
-    if (!id || !item.messageIds.includes(id)) return true;
-    if (item.timeline)
-      return !intents
-        .timeline(item.channelId, item.messageIds)
-        .some(
-          (intent) => intent.type === "mark_through" && intent.messageId === id,
-        );
-    return !item.readThrough.some(
-      ({ target, messageId }) =>
-        target.kind === "thread" &&
-        target.rootId === row.id &&
-        messageId === id,
-    );
+    return !id || !item.messageIds.includes(id);
   };
   const inboxView = memo(
     (inbox: InboxSnapshot, index: RowIndex, _quietRevision: number) =>
@@ -1255,8 +1262,10 @@ function readMarks(
     `${scopeKeyOf(intent.target)}:${"messageId" in intent && intent.messageId}`;
   /** The rows `step` reads. Worked out before it is saved, so a message that
    * arrives meanwhile is not read unseen. */
-  const rowsOf = ({ target, messageId }: Steps[number]) =>
-    target.kind === "message" ? [] : intents.through(target, messageId);
+  const rowsOf = ({ target, messageId, messageIds }: Steps[number]) =>
+    target.kind === "message"
+      ? []
+      : intents.through(target, messageId, messageIds);
   /** Call before saving `steps`, and the result with how many were saved.
    * `rows` is what each step reads; `action` is that of every step of the
    * click, when each is saved on its own. */
@@ -1577,7 +1586,7 @@ export function createActivityUnread({
   return Object.freeze<UnreadCapability>({
     ...base,
     ...(display === "relay"
-      ? rowViews(base, intents, rows, store, event, projection, quietAgents)
+      ? rowViews(base, rows, store, event, projection, quietAgents)
       : {}),
     reading: relayReading(
       store,

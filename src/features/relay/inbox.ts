@@ -60,7 +60,12 @@ export type InboxItem = Readonly<{
    * `markTimelineRead` over `messageIds`, and `readThrough` is empty. */
   timeline?: true;
   /** Explicit prefixes; a thread prefix never acknowledges its top-level root. */
-  readThrough: readonly Readonly<{ target: ReadTarget; messageId: string }>[];
+  readThrough: readonly Readonly<{
+    target: ReadTarget;
+    messageId: string;
+    /** Only messages in this projection can supply an extra thread read anchor. */
+    messageIds?: readonly string[];
+  }>[];
 }>;
 /** Whether a conversation counts as unread in Activity. */
 export const hasUnread = (item: InboxItem) =>

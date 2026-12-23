@@ -132,33 +132,48 @@ export function createInboxFeed({
     });
     for (const listener of listeners) notify(listener);
   }
-  /** Admits every stored update of `ids`; resolves to the edits' ids. */
-  async function overlays(
+  /** Settles the stored updates of `ids`, halving a group that is too large.
+   * One that still fails joins `failed` without holding up the others;
+   * resolves to the first such error. */
+  async function settle(
     ids: readonly string[],
-    kinds: readonly number[],
+    failed: string[],
     signal: AbortSignal,
     priority: Priority,
-  ): Promise<readonly string[]> {
-    if (!ids.length) return [];
+  ): Promise<unknown> {
+    if (!ids.length) return;
     if (ids.length <= UPDATE_IDS)
       try {
-        return await walk(ids, kinds, signal, priority);
+        const found = await walk(ids, [40003, 5, 9005], signal, priority);
+        // Read after the walk, so edits that arrived live meanwhile count.
+        const edits = [...new Set([...retainedEditIds(ids), ...found])];
+        for (let at = 0; at < edits.length; at += UPDATE_IDS)
+          await walk(
+            edits.slice(at, at + UPDATE_IDS),
+            [5, 9005],
+            signal,
+            priority,
+          );
+        return;
       } catch (error) {
+        if (signal.aborted || isTransientFailure(error)) throw error;
         if (
           ids.length <= SMALLEST_READ ||
           !(
             error instanceof UpdatesTooLarge ||
             error instanceof RelayReadTooLarge
           )
-        )
-          throw error;
+        ) {
+          failed.push(...ids);
+          return error;
+        }
       }
     const middle = Math.ceil(ids.length / 2);
-    return [
-      ...(await overlays(ids.slice(0, middle), kinds, signal, priority)),
-      ...(await overlays(ids.slice(middle), kinds, signal, priority)),
-    ];
+    const first = await settle(ids.slice(0, middle), failed, signal, priority);
+    const second = await settle(ids.slice(middle), failed, signal, priority);
+    return first ?? second;
   }
+  /** Admits every stored update of `ids`; resolves to the edits' ids. */
   async function walk(
     ids: readonly string[],
     kinds: readonly number[],
@@ -206,6 +221,8 @@ export function createInboxFeed({
     // Do not clear incomplete targets on retry: the new first read can re-admit
     // the old body before its stored overlays are checked again.
     let initial = true;
+    /** What stays incomplete when only some groups failed. */
+    let unsettled: readonly string[] | undefined;
     work = (async () => {
       try {
         // Bounded addressed chat history; nonchat and approvals belong elsewhere.
@@ -249,18 +266,12 @@ export function createInboxFeed({
             ...project(mentions).map((event) => event.id),
           ]),
         ];
-        const edits = await overlays(
-          targets,
-          [40003, 5, 9005],
-          owned.signal,
-          priority,
-        );
-        await overlays(
-          [...new Set([...retainedEditIds(targets), ...edits])],
-          [5, 9005],
-          owned.signal,
-          priority,
-        );
+        const failed: string[] = [];
+        const failure = await settle(targets, failed, owned.signal, priority);
+        if (failure) {
+          unsettled = freezeArray(failed);
+          throw failure;
+        }
         if (closed || generation !== epoch) return;
         publish({
           status: "ready",
@@ -272,6 +283,7 @@ export function createInboxFeed({
         if (closed || generation !== epoch || owned.signal.aborted) return;
         publish({
           status: "error",
+          ...(unsettled && { incomplete: unsettled }),
           error:
             error instanceof Error
               ? error.message

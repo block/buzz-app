@@ -4118,9 +4118,18 @@ export function createUnread({
   function accept(received: readonly RelayEvent[], added?: Set<string>) {
     return admit(withDeletions(received), added);
   }
-  /** Adds exactly `batch`, so a caller can check first that it fits. */
-  function admit(batch: readonly RelayEvent[], added?: Set<string>) {
+  /** Adds exactly `received`, so a caller can check first that it fits. */
+  function admit(received: readonly RelayEvent[], added?: Set<string>) {
     if (closed) return false;
+    // Evict before a batch that overflows, and add its newest rows last, so
+    // making room does not drop the rows it just added.
+    const batch = [...received].sort(order);
+    const fresh = batch.filter(
+      (event) => ACCEPTED_KINDS.has(event.kind) && !events.has(event.id),
+    );
+    let fits =
+      events.size + fresh.length <= EVIDENCE_EVENTS &&
+      bytes + listByteSize(fresh) <= EVIDENCE_BYTES;
     retract(batch);
     const changed = new Set<string>();
     const incoming = new Map(batch.map((event) => [event.id, event]));
@@ -4155,7 +4164,12 @@ export function createUnread({
         publish();
         return false;
       }
-      if (events.size >= EVIDENCE_EVENTS || bytes + size > EVIDENCE_BYTES) {
+      if (
+        !fits ||
+        events.size >= EVIDENCE_EVENTS ||
+        bytes + size > EVIDENCE_BYTES
+      ) {
+        fits = true;
         verifyHeldRoots();
         for (const pending of batch.slice(index)) {
           if (pendingRoots.has(pending.id) || events.has(pending.id)) continue;

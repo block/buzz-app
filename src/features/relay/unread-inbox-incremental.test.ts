@@ -707,6 +707,24 @@ it("matches a rebuild when another owner unfollows an automatic follow", async (
   expect(rows()).toBe(0);
 });
 
+it.each([3600, 3800, 3950])(
+  "keeps a large page's newest mentions when %i newer messages are held",
+  async (held) => {
+    const h = await setup();
+    h.accept(
+      ...Array.from({ length: held }, (_, i) =>
+        event(peer, "room", BASE + 1000 + i),
+      ),
+    );
+    const page = Array.from({ length: 500 }, (_, i) =>
+      event(peer, "room", BASE + 500 - i, mention),
+    );
+    h.accept(...page);
+    const shown = new Set(h.same().items.map((item) => item.messageId));
+    expect(page.slice(0, 50).filter(({ id }) => !shown.has(id))).toEqual([]);
+  },
+);
+
 it("keeps Inbox deferral and unaffected channels intact during steady-state 4096-event eviction", async () => {
   vi.useFakeTimers();
   const h = await setup();

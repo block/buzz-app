@@ -201,7 +201,7 @@ it.each([
       signed(h.alice, {
         kind: 40003,
         created_at: 9000 - i * each - n,
-        content: "e".repeat(size),
+        content: `edit ${n} ${"e".repeat(size)}`,
         tags: [
           ["h", "room"],
           ["e", target.id],
@@ -209,9 +209,9 @@ it.each([
       }),
     ),
   );
-  const last = edits.at(-1);
+  // The last mention's newest edit, so its preview falls back to the one before.
+  const last = edits.at(-each);
   if (!last) throw Error("Missing fixture edit");
-  // Only the deletion lookup for the final batch of edits returns this.
   const deletion = signed(h.alice, {
     kind: 5,
     created_at: 9500,
@@ -239,12 +239,43 @@ it.each([
     status: "ready",
     incomplete: [],
   });
-  const previews = rows(h).map((item) => item.preview);
+  const previews = rows(h).map((item) => item.preview?.slice(0, 6));
   expect(previews).toHaveLength(250);
-  // Every mention shows its edit; the last one lost its newest or only edit.
-  expect(previews.filter((text) => text?.startsWith("mention"))).toEqual(
-    each === 1 ? ["mention 249"] : [],
+  expect(previews.filter((text) => text !== "edit 0")).toEqual([
+    each === 1 ? "mentio" : "edit 1",
+  ]);
+});
+it("keeps one mention's oversized edits from failing the other groups", async () => {
+  const h = setup();
+  h.admit([h.viewer.pubkey, h.alice.pubkey]);
+  const mentions = Array.from({ length: 500 }, (_, i) =>
+    addressed(h, `mention ${i}`, 1000 - i),
   );
+  const heavy = mentions[200];
+  if (!heavy) throw Error("Missing fixture mention");
+  // Four pages of long edits pass the update budget.
+  const edits = Array.from({ length: 45 }, (_, n) =>
+    signed(h.alice, {
+      kind: 40003,
+      created_at: 9000 - n,
+      content: "e".repeat(100 * 1024),
+      tags: [
+        ["h", "room"],
+        ["e", heavy.id],
+      ],
+    }),
+  );
+  h.query.mockImplementation(async ([filter]) => {
+    if (filter?.["#p"]) return mentions;
+    if (!filter?.["#e"]?.includes(heavy.id)) return [];
+    const { until = Number.POSITIVE_INFINITY } = filter;
+    return edits.filter((edit) => edit.created_at < until).slice(0, 12);
+  });
+  await h.session.inboxFeed.ensure();
+  const { status, incomplete } = h.session.inboxFeed.snapshot();
+  expect(status).toBe("error");
+  expect(incomplete).toContain(heavy.id);
+  expect(incomplete.length).toBeLessThanOrEqual(50);
 });
 it("reconciles live addressed updates and drops membership-revoked history before listeners", async () => {
   const h = setup();

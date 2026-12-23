@@ -10,6 +10,7 @@ import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Button } from "../../shared/design-system/ui/Button";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
+import { SwitchPreferenceRow } from "../../shared/design-system/ui/SwitchPreferenceRow";
 import { AttentionStatus, StaticStatus } from "./AttentionStatus";
 import {
   createHostedAttention,
@@ -360,6 +361,19 @@ function createAttentionComponents({
               }
             />
           </section>
+          {!readOnly && watches.some(({ value }) => value.type === "timer") && (
+            <SwitchPreferenceRow
+              label="New session for each timer"
+              description="Each run starts without earlier context. A timer that responds in a conversation still posts there."
+              checked={agent.newTimerSessions === true}
+              disabled={action.pending}
+              onCheckedChange={(checked) =>
+                void action.run(() =>
+                  agents.save(agent.key, { newTimerSessions: checked }),
+                )
+              }
+            />
+          )}
         </SettingsGroup>
         {agent.attentionProblem && (
           <p role="status" className="text-body-sm text-subtle">

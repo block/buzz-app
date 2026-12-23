@@ -175,6 +175,13 @@ export type Agent<Config = unknown> = Readonly<{
   /** Why the attention shown may not be its current attention: on the relay,
    * while this device is still reading it or can't. */
   attentionProblem?: string;
+  /** Each of its timers starts a new session every time it fires, also one
+   * with a delivery address, which then only says where its turn posts.
+   * Absent, a timer with a delivery address continues that conversation's
+   * session. Its harness runs it as any standalone turn (`runOnce`), so one
+   * that keeps a single session for the community still uses that. Kept on
+   * this device. */
+  newTimerSessions?: true;
   /** Its type's settings, the same in each of its communities. */
   config: Config;
   /** How the owner sends and views mentions of this agent on this device. */
@@ -192,6 +199,9 @@ export type AgentChange<Config = unknown> = Readonly<{
   /** @deprecated A no-op: Attention runs for every agent while a plugin
    * shows it. Still stored, but nothing reads it. */
   attentionEnabled?: boolean;
+  /** Whether each of its timers starts a new session every time it fires
+   * (`Agent.newTimerSessions`). */
+  newTimerSessions?: boolean;
   /** Slug to new value; `null` deletes the object. */
   attention?: Readonly<Record<string, AttentionValue | null>>;
   /** Rejects an Attention edit if any displayed object changed before saving. */

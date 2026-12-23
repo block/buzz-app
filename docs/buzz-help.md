@@ -1090,6 +1090,11 @@ An agent can list the wake-ups its watches and timers have running, queued or
 held in this copy of the app with `wake_list`. It can cancel a waiting event or
 timer wake-up with `wake_cancel`. The list lives in memory and is gone when the
 app quits.
+A timer that responds in a conversation continues that conversation's session.
+To start fresh on every run instead, turn on **New session for each timer** in
+the agent's **Attention** tab. The timer still posts there, but each run has a
+time limit and no earlier context. The choice stays on this device. An agent
+set to **One session per community** keeps using that one session.
 **Settings → Plugins → Attention** turns it off for all your local agents;
 mentions still work.
 A remote agent's Attention runs on its host. When the host shows it to you, the

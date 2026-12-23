@@ -5876,10 +5876,18 @@ export class AgentRunners {
       lifetime,
       AbortSignal.timeout(type.timeoutMs ?? 60_000),
     ]);
-    const anchor = conversationWake(job.trigger, "");
+    const address = conversationWake(job.trigger, "");
+    // A timer of an agent whose timers each start a new session runs alone,
+    // as one with no delivery address does; its address then only says where
+    // its turn posts.
+    const alone =
+      job.trigger.type === "timer" &&
+      agent.newTimerSessions === true &&
+      !!type.runOnce;
+    const anchor = alone ? undefined : address;
     this.showWork(runner, job, anchor);
     const handle = this.handleFor(runner, agent, true, job.work, lifetime);
-    const destination = !addressed(job.trigger) ? anchor : undefined;
+    const destination = !addressed(job.trigger) ? address : undefined;
     const working = this.working(
       runner,
       anchor ? { ...job, trigger: anchor, channelId: anchor.channel } : job,
@@ -6277,23 +6285,26 @@ export class AgentRunners {
         if (job.guardedWake && !delivery.current()) return;
         return invoke(delivery);
       }
-      if (anchor) {
-        if (!delivery.current()) return;
-        if (anchor.root) {
-          if (
-            !(await this.wakeRoot(
-              agent,
-              anchor.channel,
-              anchor.root,
-              signal,
-              delivery.current,
-            ))
-          ) {
-            rootRefused = true;
-            throw new Error("The delivery root is not in its channel");
-          }
-          if (!delivery.current()) return;
+      // Whether a wake with a delivery address may still go there.
+      const deliverable = async (to: ConversationWake) => {
+        if (!delivery.current()) return false;
+        if (!to.root) return true;
+        if (
+          !(await this.wakeRoot(
+            agent,
+            to.channel,
+            to.root,
+            signal,
+            delivery.current,
+          ))
+        ) {
+          rootRefused = true;
+          throw new Error("The delivery root is not in its channel");
         }
+        return delivery.current();
+      };
+      if (anchor) {
+        if (!(await deliverable(anchor))) return;
         const wakeText = async () => {
           const text = await wakePrompt(
             handle,
@@ -6331,6 +6342,7 @@ export class AgentRunners {
           return;
         return invoke(delivery);
       }
+      if (destination && !(await deliverable(destination))) return;
       // A watch or timer is a standalone turn; this lane is held until it ends.
       delivery.workingUntil(
         wake(
@@ -6352,6 +6364,10 @@ export class AgentRunners {
               return runOnce({ delivery, key, signal, prompt });
             }),
           type.title,
+          destination && {
+            channel: destination.channel,
+            ...(destination.root ? { root: destination.root } : {}),
+          },
         ),
       );
     });

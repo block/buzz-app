@@ -528,6 +528,10 @@ function changed(record: AgentRecord, change: AgentChange): AgentRecord {
     const { attentionEnabled: _, ...rest } = next;
     next = change.attentionEnabled ? { ...rest, attentionEnabled: true } : rest;
   }
+  if (change.newTimerSessions !== undefined) {
+    const { newTimerSessions: _, ...rest } = next;
+    next = change.newTimerSessions ? { ...rest, newTimerSessions: true } : rest;
+  }
   for (const [slug, value] of Object.entries(change.attention ?? {}))
     next = setAttention(
       next,
@@ -5446,7 +5450,8 @@ export class AgentsService extends Service implements Agents {
       own.config !== undefined ||
       own.attention ||
       own.watchEnabled ||
-      own.attentionEnabled !== undefined
+      own.attentionEnabled !== undefined ||
+      own.newTimerSessions !== undefined
     )
       await this.change(
         key,
@@ -5563,7 +5568,8 @@ export class AgentsService extends Service implements Agents {
       change.config !== undefined ||
       change.attention ||
       change.watchEnabled ||
-      change.attentionEnabled !== undefined
+      change.attentionEnabled !== undefined ||
+      change.newTimerSessions !== undefined
     )
       throw new Error("A hosted agent's settings save through its provider");
     const name = change.name === undefined ? agent.name : change.name.trim();
@@ -9379,6 +9385,7 @@ export class AgentsService extends Service implements Agents {
         attentionPending: true,
       }),
       ...(attentionProblem && { attentionProblem }),
+      ...(record.newTimerSessions && { newTimerSessions: true }),
       config: editor?.config ?? record.config,
       sharedChannels: this.sharedChannelsFor(identity),
       ...(editor && { configBase: editor.base }),
@@ -10375,6 +10382,7 @@ export class AgentsService extends Service implements Agents {
           prior.sourceRuns === record.sourceRuns &&
           prior.attentionHistory === record.attentionHistory &&
           prior.attentionEnabled === this.attentionRuns(identity.key, record) &&
+          !!prior.newTimerSessions === !!record.newTimerSessions &&
           !!prior.attentionPending ===
             this.attentionPending(identity.key, record) &&
           prior.attentionProblem ===

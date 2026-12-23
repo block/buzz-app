@@ -239,6 +239,9 @@ export type AgentRecord = Readonly<{
   /** Where its attention is stored: absent for this record, "relay" for its
    * attention channel, whose set `attention` and `skipped` then mirror. */
   attentionStorage?: "relay";
+  /** Set when each of its timers starts a new session every time it fires.
+   * A choice for this device, which runs them. */
+  newTimerSessions?: true;
 }>;
 type Stored = { version: 1; agents: Record<string, AgentRecord> };
 
@@ -521,6 +524,7 @@ function readRecord(
     ...(record.attentionStorage === "relay"
       ? { attentionStorage: "relay" as const }
       : {}),
+    ...(record.newTimerSessions === true ? { newTimerSessions: true } : {}),
   };
 }
 

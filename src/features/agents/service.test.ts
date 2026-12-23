@@ -10678,6 +10678,63 @@ it.each([
   }
 });
 
+it("never runs again a timer's new-session turn that a desktop restart cut short", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const disk = new Map<string, string>();
+  const open = (files: Map<string, string>) =>
+    fileStore(
+      new Map(files),
+      async (key, value) => {
+        if (value === null) files.delete(key);
+        else files.set(key, value);
+      },
+      undefined,
+      async (key) => files.get(key) ?? null,
+    );
+  const started = vi.fn();
+  const launch = (files: Map<string, string>) =>
+    setup({
+      identities: [echo],
+      storage: open(files),
+      // A turn still working when Buzz closes.
+      runOnce: async (turn) => {
+        if ((await turn.prompt()) !== undefined) started();
+        return new Promise(() => {});
+      },
+    });
+  const first = await launch(disk);
+  let crashDisk: Map<string, string>;
+  try {
+    await first.service.save(bot, {
+      attentionEnabled: true,
+      newTimerSessions: true,
+      attention: { "watch/tick": { ...tick["watch/tick"], channel } },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(started).toHaveBeenCalledOnce());
+    crashDisk = new Map(disk);
+  } finally {
+    await first.ctx.fiber.dispose();
+  }
+  const second = await launch(crashDisk);
+  try {
+    // The choice is kept, and the occurrence is shown, not run again.
+    expect(second.service.find(bot)?.newTimerSessions).toBe(true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(started).toHaveBeenCalledOnce();
+    expect(second.run).not.toHaveBeenCalled();
+    expect(second.service.find(bot)?.timers["watch/tick"]).toMatchObject({
+      used: 1,
+      delivery: "uncertain",
+    });
+    // Its next occurrence runs on time.
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(started).toHaveBeenCalledTimes(2));
+  } finally {
+    await second.ctx.fiber.dispose();
+  }
+});
+
 it("shows uncertainty when a desktop reminder's active runner is replaced", async () => {
   vi.useFakeTimers({ now: 1_000_000 });
   const identities: AgentIdentity[] = [echo];
@@ -12409,6 +12466,68 @@ it("runs a type's wakes as standalone turns, one at a time per Interest, and dro
   expect(turns).toHaveLength(2);
   expect(run).not.toHaveBeenCalled();
 });
+
+it.each([undefined, "e".repeat(64)])(
+  "starts a new session for each run of a timer with a delivery address, when its agent's timers do (root: %s)",
+  async (root) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const prompts: string[] = [];
+    const releases: (() => void)[] = [];
+    const { service, run, native } = await setup({
+      runOnce: async (turn) => {
+        const text = await turn.prompt();
+        if (text === undefined) return { ok: true };
+        prompts.push(text);
+        await new Promise<void>((resolve) => releases.push(resolve));
+        return { ok: true };
+      },
+    });
+    await service.create({ type: "example/echo", name: "Echo" });
+    if (root)
+      native.query.mockResolvedValue([event(root, { tags: [["h", channel]] })]);
+    await service.save(bot, {
+      attentionEnabled: true,
+      newTimerSessions: true,
+      attention: {
+        "watch/report": {
+          type: "timer",
+          interest_id: "default",
+          prompt: "Write the report",
+          enabled: true,
+          interval_secs: 60,
+          armed_at: 1_000,
+          max_occurrences: null,
+          expires_at: null,
+          channel,
+          ...(root ? { root } : {}),
+        },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    // A standalone turn, told where to post; the conversation gets none.
+    await vi.waitFor(() => expect(prompts).toHaveLength(1));
+    expect(run).not.toHaveBeenCalled();
+    expect(prompts[0]).toContain("Write the report");
+    expect(prompts[0]).toContain(`channel: "${channel}"`);
+    if (root) expect(prompts[0]).toContain(`reply: "${root}"`);
+    else expect(prompts[0]).not.toContain("reply:");
+    // Later occurrences fall due while it works: none starts until it ends.
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(prompts).toHaveLength(1);
+    releases[0]?.();
+    await vi.waitFor(() => expect(prompts).toHaveLength(2));
+    // Turned off, its next run continues the conversation's session.
+    await service.save(bot, { newTimerSessions: false });
+    releases[1]?.();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    expect(run.mock.calls[0]?.[0].trigger).toMatchObject({
+      type: "attention",
+      channel,
+    });
+    expect(prompts).toHaveLength(2);
+  },
+);
 
 it("aborts a standalone turn's signal at its deadline, counted from when it starts", async () => {
   vi.useFakeTimers({ now: 1_000_000 });

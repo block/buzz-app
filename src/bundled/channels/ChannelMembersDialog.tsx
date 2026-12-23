@@ -15,6 +15,7 @@ import { NeedsHistoryChoice } from "../../features/relay/direct-messages";
 import { Button as BaseButton } from "@base-ui/react/button";
 import referenceStyles from "../../shared/InlineReference.module.css";
 import { SEARCH_MIN_CHARS } from "../../shared/search-debounce";
+import { RequestedReceipt } from "../../shared/RequestedReceipt";
 import { npubEncode } from "nostr-tools/nip19";
 import {
   memo,
@@ -907,6 +908,9 @@ export function ChannelMembersDialog({
       if (item.error) refuse(key, item.error, key);
   }
   const [notice, setNotice] = useState("");
+  // A change the channel's membership authority has yet to decide. Unlike
+  // `notice`, whose result shows in the roster, this is all the person sees.
+  const [requestedReceipt, setRequestedReceipt] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
   const copyFailure = copyStatus && copyStatus !== "Link copied";
   const [rosterReadError, setRosterReadError] = useState("");
@@ -1078,6 +1082,7 @@ export function ChannelMembersDialog({
     messagePending.current = false;
     setOpeningMessage(false);
     setMessageError("");
+    setRequestedReceipt("");
     return () => {
       controller.abort();
       lifetime.current = undefined;
@@ -1790,23 +1795,28 @@ export function ChannelMembersDialog({
       (changeError?.session === session &&
         changeError.channelId === channelId &&
         changeError.message));
-  // A confirmed change's own error appears above the list and shortens it.
-  // When the change settles, keep its member's Actions in view, unless focus
-  // or the list has moved since the return.
+  // A confirmed change's own error, or the receipt of a requested one, appears
+  // above the list and shortens it. When the change settles and that line has
+  // rendered, keep its member's Actions in view, unless focus or the list has
+  // moved since the return.
   const operationStatus = memberPending
     ? "pending"
     : administration.operation?.status;
   useLayoutEffect(() => {
     const kept = keepInView.current;
     if (!kept || operationStatus === "pending") return;
+    // The receipt renders just after the request settles; its line is what
+    // pushes the row. A host that applies changes itself shows none.
+    if (operationStatus === "requested" && !requestedReceipt && !memberActions)
+      return;
     keepInView.current = undefined;
     if (
-      administrationError &&
+      (administrationError || requestedReceipt) &&
       document.activeElement === kept.button &&
       scrollport.current?.scrollTop === kept.scrollTop
     )
       kept.button.scrollIntoView({ block: "nearest" });
-  }, [administrationError, operationStatus]);
+  }, [administrationError, operationStatus, requestedReceipt, memberActions]);
   const refreshMembers = () => {
     if (refreshing || mutationPending) return;
     setChangeError(undefined);
@@ -1857,6 +1867,7 @@ export function ChannelMembersDialog({
   const [invitation, setInvitation] = useState<{
     people: readonly string[];
     done?: string;
+    nameOf?: (key: string) => string;
   }>();
   // Suffix search scans the whole roster; redo it only when the keys change.
   const candidateKeyList = [...candidates.keys()].join(":");
@@ -1949,6 +1960,9 @@ export function ChannelMembersDialog({
         setChangingMember(true);
       }
       setChangeError(undefined);
+      // The next change retires the last receipt, so it never sits beside a
+      // later failure.
+      setRequestedReceipt("");
       try {
         if (memberActions) {
           if (change.expectedRole === "absent") {
@@ -1962,7 +1976,22 @@ export function ChannelMembersDialog({
             );
           }
           await memberActions.change(change, signal);
-        } else await session.memberAdministration.run(channelId, change);
+        } else {
+          await session.memberAdministration.run(channelId, change);
+          // The channel's membership authority decides; nothing changed yet.
+          if (
+            !signal.aborted &&
+            session.memberAdministration.snapshot(channelId).operation
+              ?.status === "requested"
+          )
+            setRequestedReceipt(
+              change.role === "remove"
+                ? "Removal requested."
+                : change.expectedRole === "absent"
+                  ? "Addition requested."
+                  : "Role change requested.",
+            );
+        }
         // The relay counts every membership, including post-only and removed members.
         if (channel?.visibility === "private" && privateReader(change.pubkey))
           rememberPrivateHistory(session.scope, channelId);
@@ -1986,8 +2015,9 @@ export function ChannelMembersDialog({
   );
   const admit = useCallback(
     async (key: string) => {
-      await session.memberAdditions.add(channelId, key);
+      const outcome = await session.memberAdditions.add(channelId, key);
       if (privateReader(key)) rememberPrivateHistory(session.scope, channelId);
+      return outcome;
     },
     [session, channelId, privateReader],
   );
@@ -2001,6 +2031,7 @@ export function ChannelMembersDialog({
         return;
       }
       setNotice("");
+      setRequestedReceipt("");
       if (memberActions) {
         // Plugin writes disable Add. Hand off before the dialog trap can queue
         // a recovery that would overwrite a later deliberate focus move.
@@ -2049,15 +2080,20 @@ export function ChannelMembersDialog({
               signal,
             )
           : channelId;
-        if (!dm && direct) {
-          await session.channelWrites.addAgents(
-            channelId,
-            [key],
-            () => !signal.aborted,
-          );
-          if (privateReader(key))
-            rememberPrivateHistory(session.scope, channelId);
-        } else if (!dm) await admit(key);
+        // NIP-MA: the channel's membership authority decides; nothing changed yet.
+        const requested =
+          !dm &&
+          (direct
+            ? (
+                await session.channelWrites.addAgents(
+                  channelId,
+                  [key],
+                  () => !signal.aborted,
+                )
+              ).includes(key)
+            : (await admit(key)) === "requested");
+        if (!dm && direct && privateReader(key))
+          rememberPrivateHistory(session.scope, channelId);
         if (!signal.aborted) {
           recordChoice(session.scope, typed, personKey(key));
           if (direct) {
@@ -2081,9 +2117,12 @@ export function ChannelMembersDialog({
             }
             openingDestination.current = false;
           }
-          setNotice(
-            `${name}${destination !== channelId ? " is in another DM." : direct ? " added." : ` is in the ${place}.`}`,
-          );
+          // A request leaves the roster as it was: its receipt is the visible one.
+          if (requested) setRequestedReceipt(`Addition requested for ${name}.`);
+          else
+            setNotice(
+              `${name}${destination !== channelId ? " is in another DM." : direct ? " added." : ` is in the ${place}.`}`,
+            );
         }
       } catch (error: unknown) {
         if (error instanceof NeedsHistoryChoice && !signal.aborted) {
@@ -2130,17 +2169,38 @@ export function ChannelMembersDialog({
   // Adds a team or retries a refused group; `done` is announced only once
   // every addition lands. Failed members share one alert and Retry per reason.
   const addAll = useCallback(
-    async (keys: readonly string[], done: string, confirmed = false) => {
+    async (
+      keys: readonly string[],
+      done: string,
+      nameOf: (key: string) => string,
+      confirmed = false,
+    ) => {
       const signal = lifetime.current?.signal;
       if (!signal || memberActions || memberPending) return;
       if (!confirmed && keys.some(privateReader)) {
-        setInvitation({ people: keys, done });
+        setInvitation({ people: keys, done, nameOf });
         return;
       }
       setNotice("");
+      setRequestedReceipt("");
       const added = await Promise.allSettled(keys.map(admit));
-      if (!signal.aborted && added.every((item) => item.status === "fulfilled"))
-        setNotice(done);
+      if (signal.aborted) return;
+      // NIP-MA: a request stored for the authority shows as its receipt, beside
+      // whatever else in the team was refused.
+      const requested = keys.filter(
+        (_, index) =>
+          added[index]?.status === "fulfilled" &&
+          added[index].value === "requested",
+      );
+      if (requested.length)
+        setRequestedReceipt(
+          `Addition requested for ${requested.map(nameOf).join(", ")}.`,
+        );
+      if (added.every((item) => item.status === "fulfilled")) {
+        const joined = added.length - requested.length;
+        if (!requested.length) setNotice(done);
+        else if (joined) setNotice(`${joined} added.`);
+      }
     },
     [memberActions, memberPending, privateReader, admit],
   );
@@ -2673,6 +2733,11 @@ export function ChannelMembersDialog({
               {administrationError}
             </p>
           )}
+          {/* Above the list, not in it: a request leaves the roster as it was,
+              so the result must show wherever the list is scrolled to. */}
+          <RequestedReceipt className="shrink-0">
+            {requestedReceipt}
+          </RequestedReceipt>
           {(refusals.size > 0 ||
             openingMessage ||
             messageError ||
@@ -2697,7 +2762,11 @@ export function ChannelMembersDialog({
                         const [only] = keys;
                         void (only && keys.length === 1
                           ? add(only, label(only))
-                          : addAll(keys, `${names} are in the ${place}.`));
+                          : addAll(
+                              keys,
+                              `${names} are in the ${place}.`,
+                              label,
+                            ));
                       }}
                     >
                       Retry
@@ -2966,6 +3035,7 @@ export function ChannelMembersDialog({
                           void addAll(
                             missing,
                             `${team.name} is in the channel.`,
+                            (key) => label(key, teamNames.get(key)),
                           )
                         }
                       />
@@ -3251,9 +3321,9 @@ export function ChannelMembersDialog({
                   )
                 }
                 onClick={() => {
-                  const { people, done } = invitation;
+                  const { people, done, nameOf = label } = invitation;
                   setInvitation(undefined);
-                  if (done) void addAll(people, done, true);
+                  if (done) void addAll(people, done, nameOf, true);
                   else if (people[0])
                     void add(people[0], label(people[0]), true);
                 }}

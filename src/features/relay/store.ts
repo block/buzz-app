@@ -2832,8 +2832,8 @@ export function createChannelStore(
   async function readCreations(
     events: readonly RelayEvent[],
     settings?: ChannelReadOptions,
-    /** An agent's lookup asked for it: what it applies leaves a list in
-     * `error` as it is (see `applyDiscovery`). */
+    /** An agent's lookup or a listing asked for it: what it applies leaves a
+     * list in `error` as it is (see `applyDiscovery`). */
     agentLookup = false,
   ) {
     if (!transport || !discovery || options.cachedOnly) return;
@@ -3201,8 +3201,10 @@ export function createChannelStore(
         if (windows.has(channel.id)) queries.ensure(channel.id);
       }
     }
+    // What this apply reads next leaves the list's status as this one did.
+    const keepsStatus = agentLookup || exact;
     if (!cached && !disposed && readProof)
-      void readCreations(events, undefined, agentLookup).catch(() => {});
+      void readCreations(events, undefined, keepsStatus).catch(() => {});
     if (!cached && !disposed && follow !== false)
       followAuthorities(
         events,
@@ -3214,7 +3216,7 @@ export function createChannelStore(
               .undecidedMembership()
               .filter((id) => !completeScope || completeScope.has(id))
           : [],
-        agentLookup,
+        keepsStatus,
       );
     if (!disposed && appliedEpoch === epoch) {
       for (const id of unreadable) {
@@ -3274,7 +3276,8 @@ export function createChannelStore(
     for (let offset = 0; offset < ids.length; offset += 128)
       void settle(ids.slice(offset, offset + 128), {
         priority: "background",
-        // The follow an agent's lookup starts is the agent's too.
+        // The follow an agent's lookup or a listing starts keeps the list's
+        // status too.
         ...(agentLookup ? { agentLookup: true } : {}),
       }).catch(() => {});
   }
@@ -4698,7 +4701,7 @@ export function createChannelStore(
           return current ? [current] : [];
         }),
         settings,
-        agentRead,
+        agentRead || unnamed,
       );
   }
   /** Find active public channels the viewer has not joined, by name.

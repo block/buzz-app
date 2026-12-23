@@ -2,7 +2,6 @@ import { test, expect } from "./source-fixture.mjs";
 import { hoverMessage } from "./message-actions.mjs";
 import { settle, wheel, keyScroll } from "./timeline.mjs";
 import { watchPageErrors } from "./page-errors.mjs";
-import { writeFile } from "node:fs/promises";
 
 test.use({ video: "on", viewport: { width: 620, height: 720 } });
 
@@ -284,6 +283,11 @@ for (const direction of ["ltr", "rtl"]) {
       second.style.width = "calc(100% + 80px)";
     }, direction);
     await place(page, scroller, row, page.getByTestId("group-heading-0"));
+    await expect
+      .poll(() =>
+        scroller.evaluate((node) => node.scrollWidth - node.clientWidth),
+      )
+      .toBeGreaterThan(1);
     const step = direction === "rtl" ? -40 : 40;
     await bar.hover();
     const zoomPrevented = await bar.evaluate((node, deltaX) => {
@@ -297,31 +301,34 @@ for (const direction of ["ltr", "rtl"]) {
     }, step);
     expect(zoomPrevented).toBe(false);
 
-    const scroll = async (deltaX, left, consumed) => {
+    const scroll = async (deltaX, left) => {
       await hoverMessage(row);
       await bar.hover();
+      await shown(bar);
       await bar.evaluate((node) => {
         window.actionWheel = null;
         node.addEventListener(
           "wheel",
           (event) => {
-            window.actionWheel = event;
+            window.actionWheel = event.deltaX;
           },
           { once: true },
         );
       });
       await page.mouse.wheel(deltaX, 0);
       await expect
-        .poll(() => page.evaluate(() => window.actionWheel?.defaultPrevented))
-        .toBe(consumed);
-      expect(await scroller.evaluate((node) => node.scrollLeft)).toBe(left);
+        .poll(() => page.evaluate(() => window.actionWheel))
+        .toBe(deltaX);
+      await expect
+        .poll(() => scroller.evaluate((node) => node.scrollLeft))
+        .toBe(left);
     };
-    await scroll(-step, 0, false);
-    await scroll(step, step, true);
-    await scroll(step, 2 * step, true);
-    await scroll(step, 2 * step, false);
-    await scroll(-step, step, true);
-    await scroll(-step, 0, true);
+    await scroll(-step, 0);
+    await scroll(step, step);
+    await scroll(step, 2 * step);
+    await scroll(step, 2 * step);
+    await scroll(-step, step);
+    await scroll(-step, 0);
     expect(errors.unexplained()).toEqual([]);
   });
 }

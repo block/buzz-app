@@ -5,7 +5,9 @@ import { open } from "./timeline.mjs";
 
 // Both fixture communities list an Alpha with the same ID.
 test.use({
-  historyCounts: { alpha: 3, beta: 0 },
+  historyCounts: { alpha: 3, beta: 1 },
+  // A thread linked from another channel here would open over the reader's.
+  threadPlacement: "inline",
 });
 
 test("a link that names its community opens there, never here", async ({
@@ -25,8 +27,9 @@ test("a link that names its community opens there, never here", async ({
   const link = (host) =>
     `<buzz://message?channel=alpha&id=${linked.id}&relay=${encodeURIComponent(`wss://${host}`)}>`;
   await open(page, app);
+  await page.locator('button[data-channel-id="beta"]').click();
   const post = async (text) => {
-    const { id } = app.append("primary", "alpha", text);
+    const { id } = app.append("primary", "beta", text);
     return page
       .locator(`[data-channel-timeline] [data-message-id="${id}"]`)
       .getByRole("link");

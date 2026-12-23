@@ -491,6 +491,8 @@ if that desktop app is up and running.
   set the folders and default agents for new chats started in it. Your own
   agents running on this computer can create, rename and remove workspaces,
   move conversations into them and reorder the sidebar's sections for you.
+  Besides **New → New workspace**, the composer's workspace control offers
+  **New workspace**, which creates a workspace and puts the chat in it.
 - **Sidebar actions.** Hover over a workspace or channel heading, or press Tab
   to reach its actions. On touch, tap **⋯**. When a plugin adds a create
   action, such as a **+** button, to a workspace or Solo channel heading,

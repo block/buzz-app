@@ -4,10 +4,11 @@ import type { RelayData } from "../relay/service";
 import type { ChannelSummary } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 import { viewerMember } from "../relay/membership";
-import { rowUnread } from "../relay/unread";
+import { rowAttention, rowUnread } from "../relay/unread";
 import type { ReadTarget } from "../relay/read-state-model";
 import type { OpenTarget } from "../navigation/targets";
 import type { ActivityState } from "../relay/activity-store";
+import type { ActivityTotals } from "../relay/activity-api";
 
 /** Notification gates: only conversations they allow count as unread. */
 export type UnreadGates = Readonly<{
@@ -34,17 +35,42 @@ export function relayCommunityUnread(
   return { unread: attention + totals.channel > 0, attention };
 }
 
+/** The relay's totals for `channelIds` alone, counted from its rows. Its
+ * mention total names no conversation, so mentions show only as their
+ * unread rows. */
+function totalsWithin(
+  rows: ActivityState["rows"],
+  channelIds: ReadonlyMap<string, unknown>,
+  hidden: ReadonlySet<string>,
+  limit: ActivityTotals,
+): ActivityTotals {
+  const totals = { channel: 0, dm: 0, solo: 0, thread: 0, mention: 0 };
+  // Hidden DMs retain unread rows. Before visibility arrives, the relay's
+  // whole-list totals still bound how many rows of each kind can count.
+  for (const { unread, channelId, kind } of rows.values())
+    if (
+      unread &&
+      channelIds.has(channelId) &&
+      !hidden.has(channelId) &&
+      totals[kind] < limit[kind]
+    )
+      totals[kind]++;
+  return totals;
+}
+
 /** What the relay's totals publish while its list has loaded, or `undefined`
  * to leave it to the NIP-RS count. A stale list an observer waits on
- * (`known`) publishes unknown instead of a count that may be old. */
+ * (`known`) publishes unknown instead of a count that may be old. `count`
+ * reads the unread from the list's state. */
 function relayPublication(
   session: RelaySession,
   known: boolean,
+  count: (state: ActivityState) => CommunityUnread | undefined,
 ): { value: CommunityUnread | undefined } | undefined {
   if (session.relayActivity?.mode !== "on") return;
   if (session.relayActivity.carried === false) return;
   const state = session.relayActivity.snapshot();
-  const counted = relayCommunityUnread(state);
+  const counted = count(state);
   return (
     counted && {
       value: known && state.status === "stale" ? undefined : counted,
@@ -90,6 +116,7 @@ export function observeCommunityUnread(
   const channels = new Map<string, Watch>();
   let watches: Watch[] = [];
   const dms = new Set<string>();
+  const solos = new Set<string>();
   const scope = { viewer, communityOrigin };
   let mutedList: readonly string[] | undefined;
   let muted: ReadonlySet<string> = new Set();
@@ -103,16 +130,49 @@ export function observeCommunityUnread(
   let unsampledCount = 0;
   let staleCount = 0;
   let current = false;
+  // Whether a gate leaves out a conversation the relay's totals include.
+  let gated = false;
+  // Every watch hears each relay change, so one count serves them all.
+  let relayCount:
+    | {
+        state: ActivityState;
+        watches: Watch[];
+        value: CommunityUnread | undefined;
+      }
+    | undefined;
+  const visibility =
+    gates && session.relayActivity?.mode === "on"
+      ? session.channelLifecycle
+      : undefined;
+  let hidden = new Set(visibility?.snapshot().hidden);
+  const countRelay = (state: ActivityState) => {
+    if (!gated || !state.totals) return relayCommunityUnread(state);
+    if (relayCount?.state !== state || relayCount.watches !== watches)
+      relayCount = {
+        state,
+        watches,
+        value: relayCommunityUnread({
+          ...state,
+          totals: totalsWithin(state.rows, channels, hidden, state.totals),
+        }),
+      };
+    return relayCount.value;
+  };
   const recount = (watch: Watch) => {
     const snapshot = session.unread.snapshot(watch.target);
     const stale = known && snapshot.freshness === "stale";
     const counted = !stale && (!known || snapshot.coverage === "observed");
+    const isMuted = muted.has(watch.id);
     const unread =
       counted &&
-      !(excludeMuted && muted.has(watch.id)) &&
-      rowUnread(snapshot, dms.has(watch.id), muted.has(watch.id));
+      !(excludeMuted && isMuted) &&
+      rowUnread(snapshot, dms.has(watch.id), isMuted);
     const attention = counted
-      ? ((snapshot.row ?? snapshot).attentionCount ?? 0)
+      ? rowAttention(
+          snapshot,
+          dms.has(watch.id) || solos.has(watch.id),
+          isMuted,
+        )
       : 0;
     const observed = known && counted;
     const unsampled = observed && !snapshot.sampled;
@@ -154,7 +214,7 @@ export function observeCommunityUnread(
     // The relay's totals decide while its list has loaded. The watches'
     // contributions aren't kept then, so `current` stays false and every
     // channel's change comes back here.
-    const relay = relayPublication(session, known);
+    const relay = relayPublication(session, known, countRelay);
     if (relay) {
       current = false;
       return publish(relay.value, known);
@@ -194,29 +254,35 @@ export function observeCommunityUnread(
         viewerMember(channel, viewer);
       rowEligibility.set(channel, row);
     }
-    return (
-      row &&
-      (!gates ||
-        gates.allows({
-          version: 1,
-          kind: "conversation",
-          scope,
-          channelId: channel.id,
-        }))
-    );
+    return row;
   };
+  const allowed = (channelId: string) =>
+    !gates ||
+    gates.allows({ version: 1, kind: "conversation", scope, channelId });
   const roster = () => {
     if (closed) return;
     const ids = new Set<string>();
-    let dmsChanged = false;
+    let typesChanged = false;
+    const wasGated = gated;
+    gated = false;
     for (const channel of session.channels.list().channels) {
       if (!eligible(channel)) continue;
+      if (!allowed(channel.id)) {
+        gated = true;
+        continue;
+      }
       if (channel.channelType === "dm") {
         if (!dms.has(channel.id)) {
           dms.add(channel.id);
-          dmsChanged = true;
+          typesChanged = true;
         }
-      } else if (dms.delete(channel.id)) dmsChanged = true;
+      } else if (dms.delete(channel.id)) typesChanged = true;
+      if (channel.channelType === "solo") {
+        if (!solos.has(channel.id)) {
+          solos.add(channel.id);
+          typesChanged = true;
+        }
+      } else if (solos.delete(channel.id)) typesChanged = true;
       ids.add(channel.id);
     }
     let membership = false;
@@ -225,6 +291,8 @@ export function observeCommunityUnread(
       watch.stop();
       uncount(watch);
       channels.delete(id);
+      dms.delete(id);
+      solos.delete(id);
       membership = true;
     }
     for (const channelId of ids)
@@ -247,8 +315,15 @@ export function observeCommunityUnread(
         membership = true;
       }
     if (membership) watches = [...channels.values()];
-    if (membership || dmsChanged || !current) changed();
+    if (membership || typesChanged || gated !== wasGated || !current) changed();
   };
+  const stopVisibility = visibility?.subscribe(() => {
+    const ids = visibility.snapshot().hidden;
+    if (ids.length === hidden.size && ids.every((id) => hidden.has(id))) return;
+    hidden = new Set(ids);
+    relayCount = undefined;
+    if (gated && !current) changed();
+  });
   const stopPreferences = session.sidebarPreferences.subscribe(changed);
   const stopRoster = session.channels.subscribeList(roster, { traffic: false });
   const stopGates = gates?.subscribe(roster) ?? (() => {});
@@ -261,6 +336,7 @@ export function observeCommunityUnread(
   return () => {
     if (closed) return;
     closed = true;
+    stopVisibility?.();
     stopPreferences();
     stopRoster();
     stopGates();

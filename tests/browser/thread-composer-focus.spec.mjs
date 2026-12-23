@@ -25,6 +25,9 @@ test.describe("inline reveal", () => {
     const root = app.histories
       .get("primary/alpha")
       .find((row) => row.content === "Thread root 0");
+    const scope = await page.evaluate(
+      () => window.fixtureNavigation.snapshot().entry.target.scope,
+    );
     await page.evaluate(() =>
       window.fixtureNavigation.open({ version: 1, kind: "settings" }),
     );
@@ -33,17 +36,19 @@ test.describe("inline reveal", () => {
       exact: true,
     });
     await expect(settings).toBeVisible();
-    await page.evaluate((messageId) => {
-      const scope = window.fixtureNavigation.snapshot().entry.target.scope;
-      window.fixtureNavigation.open({
-        version: 1,
-        kind: "conversation",
-        scope,
-        channelId: "alpha",
-        messageId,
-        threadRootId: messageId,
-      });
-    }, root.id);
+    await page.evaluate(
+      ({ messageId, scope }) => {
+        window.fixtureNavigation.open({
+          version: 1,
+          kind: "conversation",
+          scope,
+          channelId: "alpha",
+          messageId,
+          threadRootId: messageId,
+        });
+      },
+      { messageId: root.id, scope },
+    );
     const sheet = page.getByRole("dialog", { name: "Thread", exact: true });
     const target = sheet.locator(`[data-message-id="${root.id}"]`);
     await expect(settings).toBeHidden();
@@ -232,71 +237,73 @@ test.describe("inline reveal", () => {
     });
   }
 
-  test("a closing Search dialog does not cancel a late reply focus handoff", async ({
-    page,
-    app,
-  }) => {
-    await open(page, app);
-    const root = app.histories
-      .get("primary/alpha")
-      .find((row) => row.content === "Thread root 0");
-    let release;
-    let started;
-    const held = new Promise((resolve) => {
-      release = resolve;
-    });
-    const pending = new Promise((resolve) => {
-      started = resolve;
-    });
-    await page.route("**/api/relay/primary/query", async (route) => {
-      if (
-        route
-          .request()
-          .postDataJSON()
-          .some(
-            (filter) => filter.thread_window && filter["#e"]?.includes(root.id),
-          )
-      ) {
-        started();
-        await held;
-      }
-      await route.continue().catch(() => {});
-    });
-    try {
-      await page
-        .getByRole("button", { name: "Search Buzz", exact: true })
-        .click();
-      const search = page.getByRole("dialog", {
-        name: "Search Buzz",
-        exact: true,
-      });
-      await search
-        .getByRole("combobox", { name: "Search Buzz", exact: true })
-        .fill(root.content);
-      const result = search
-        .locator("[data-search-result]")
-        .filter({ hasText: root.content })
-        .first();
-      await expect(result).toBeVisible();
-      await result.click();
-      await pending;
-      const sheet = page.getByRole("dialog", {
-        name: "Thread",
-        exact: true,
-      });
-      await expect(sheet).toBeVisible();
-      await expect(search).toBeHidden();
-      await expect(page.locator("#main-content")).toBeFocused();
+  test.describe("Search", () => {
+    test.use({ openSearch: true });
 
-      const reply = sheet.locator(
-        '[role="textbox"][aria-label="Reply to thread"]',
-      );
-      release();
-      await expect(sheet).toHaveAttribute("data-revealed", "");
-      await expect(reply).toBeFocused();
-    } finally {
-      release();
-    }
+    test("a closing Search dialog does not cancel a late reply focus handoff", async ({
+      page,
+      app,
+    }) => {
+      await open(page, app);
+      const replyEvent = app.searchTarget;
+      const rootId = replyEvent.tags.find(([key]) => key === "e")[1];
+      let release;
+      let started;
+      const held = new Promise((resolve) => {
+        release = resolve;
+      });
+      const pending = new Promise((resolve) => {
+        started = resolve;
+      });
+      await page.route("**/api/relay/primary/query", async (route) => {
+        if (
+          route
+            .request()
+            .postDataJSON()
+            .some(
+              (filter) =>
+                filter.thread_window && filter["#e"]?.includes(rootId),
+            )
+        ) {
+          started();
+          await held;
+        }
+        await route.continue().catch(() => {});
+      });
+      try {
+        await page
+          .getByRole("button", { name: "Search Buzz", exact: true })
+          .click();
+        const search = page.getByRole("dialog", {
+          name: "Search Buzz",
+          exact: true,
+        });
+        await search
+          .getByRole("combobox", { name: "Search Buzz", exact: true })
+          .fill(replyEvent.content);
+        const result = search
+          .locator("[data-search-result]")
+          .filter({ hasText: replyEvent.content })
+          .first();
+        await expect(result).toBeVisible();
+        await result.click();
+        await pending;
+        const sheet = page.getByRole("dialog", {
+          name: "Thread",
+          exact: true,
+        });
+        await expect(sheet).toBeVisible();
+        await expect(search).toBeHidden();
+        await expect(page.locator("#main-content")).toBeFocused();
+
+        const reply = sheet.locator(`[data-message-id="${replyEvent.id}"]`);
+        release();
+        await expect(sheet).toHaveAttribute("data-revealed", "");
+        await expect(reply).toBeFocused();
+      } finally {
+        release();
+      }
+    });
   });
 });
 

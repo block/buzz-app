@@ -2397,11 +2397,33 @@ it("accepts same-community HTTPS /open/ links in read and search and rejects oth
     query: "hello",
   })) as string;
   expect(byChannel).toContain("hello chan");
-  await expect(
-    callTool(scoped, {}, "read", {
-      message_url: `https://other.example/open/message?channel=chan&id=${nested}`,
+  // A hit cites its relay's HTTPS link, which reads back here.
+  const hit = `${origin}/open/message?channel=chan&id=${"9".repeat(64)}`;
+  expect(byChannel).toContain(`] ${hit} · `);
+  expect(await callTool(scoped, {}, "read", { message_url: hit })).toContain(
+    "hello chan",
+  );
+  expect(
+    await callTool(scoped, {}, "read", {
+      message_url: `buzz://message?channel=chan&id=${nested}&thread=${root}&relay=${encodeURIComponent(origin)}`,
     }),
-  ).rejects.toThrow("message_url must be a Buzz message link.");
+  ).toContain(`thread ${root} in chan`);
+  // A link to another relay is never read as one of this relay's.
+  for (const other of [
+    `https://other.example/open/message?channel=chan&id=${nested}`,
+    `buzz://message?channel=chan&id=${nested}&relay=${encodeURIComponent("https://other.example")}`,
+  ])
+    await expect(
+      callTool(scoped, {}, "read", { message_url: other }),
+    ).rejects.toThrow(
+      "That link is to https://other.example; this relay, https://community.example, can't read it.",
+    );
+  await expect(
+    callTool(scoped, {}, "search", {
+      in: "https://other.example/open/channel/chan",
+      query: "hello",
+    }),
+  ).rejects.toThrow("That link is to https://other.example");
 });
 
 it("shows a message's meaningful tags in a read, but not its bookkeeping", async () => {

@@ -1227,8 +1227,11 @@ it("keeps a linked chat draft in Back history until its source is used", async (
     link,
   });
   f.mount();
+  // The message names the source's community; the stored source stays as it is.
   await waitFor(() =>
-    expect(screen.getByRole("textbox")).toHaveTextContent(link),
+    expect(screen.getByRole("textbox")).toHaveTextContent(
+      link.replace("buzz://", "https://test.example/open/"),
+    ),
   );
   const passes = vi.mocked(f.navigation.passThrough).mock.lastCall?.[0];
   expect(
@@ -2092,7 +2095,9 @@ it("finishes a linked chat across roster updates without appending source prose"
   expect(screen.queryByText("Draft unavailable")).toBeNull();
   expect(f.send.mock.calls[0]?.[1]).not.toContain("Source:");
   expect(f.session.channelWrites.start).toHaveBeenCalledOnce();
-  expect(f.send.mock.calls[0]?.[1]).toContain(source.link);
+  expect(f.send.mock.calls[0]?.[1]).toContain(
+    source.link.replace("buzz://", "https://test.example/open/"),
+  );
 });
 
 it("marks the open conversation read from Escape while it shows unread", async () => {

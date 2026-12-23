@@ -15,7 +15,11 @@ const note: AddedTool = {
   call: vi.fn(async (_client, _context, args) => `note ${String(args.slug)}`),
 };
 
-function fixture(events: BuzzEvent[] = [], settings = false) {
+function fixture(
+  events: BuzzEvent[] = [],
+  settings = false,
+  communityOrigin?: string,
+) {
   const query = vi.fn(async (_filters: readonly Filter[]) => events);
   const publish = vi.fn(async (event: Template) => ({
     ...event,
@@ -31,6 +35,7 @@ function fixture(events: BuzzEvent[] = [], settings = false) {
     query,
     publish,
     read,
+    ...(communityOrigin && { communityOrigin }),
     ...(settings
       ? { settings: { list: () => [], get: () => undefined, set: vi.fn() } }
       : {}),
@@ -212,6 +217,20 @@ it("posts as the selected agent with explicit targets only", async () => {
   ).toHaveProperty(
     "result.content.0.text",
     `sent ${"d".repeat(64)} · buzz://message?channel=chan&id=${"d".repeat(64)}&thread=${parent.id}`,
+  );
+});
+
+it("cites a sent message by its relay's link when the relay is known", async () => {
+  const { call } = fixture([], false, "https://community.example");
+  expect(
+    await call("send", {
+      channel: "chan",
+      text: "Test message",
+      audience: "agents",
+    }),
+  ).toHaveProperty(
+    "result.content.0.text",
+    `sent ${"d".repeat(64)} · https://community.example/open/message?channel=chan&id=${"d".repeat(64)}`,
   );
 });
 

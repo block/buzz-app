@@ -51,6 +51,16 @@ it("opens a message link that names its community only in that joined community"
     open: buzzLinkTarget(example, other),
   });
   expect(buzzLinkTarget(named, other)).toEqual(buzzLinkTarget(example, other));
+  // Named, it needs no selected community, as in Personal space; bare, it does.
+  expect(deepLinkStep(named, { ...client, selected: null })).toEqual(
+    deepLinkStep(named, client),
+  );
+  expect(deepLinkStep(example, { ...client, selected: null })).toEqual({
+    fail: "unavailable",
+  });
+  // An HTTPS link's own authority names its community, whatever `relay` says.
+  const served = `${other.communityOrigin}/open/message${example.slice("buzz://message".length)}&relay=${encodeURIComponent(scope.communityOrigin)}`;
+  expect(buzzLinkTarget(served, other)).toEqual(buzzLinkTarget(example, other));
   // Never in the community the reader is in, nor anywhere they haven't joined.
   expect(buzzLinkTarget(named, scope)).toBeNull();
   expect(

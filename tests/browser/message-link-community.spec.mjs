@@ -31,12 +31,13 @@ function seededMessage(
   return event;
 }
 
-/** Every exact read of message `id` in `community`. */
-async function readsOf(page, community, id) {
+/** The exact reads of messages `ids` in `community`, as they happen. */
+async function readsOf(page, community, ...ids) {
   const reads = [];
   await page.route(`**/api/relay/${community}/query`, async (route) => {
     const filters = route.request().postDataJSON() ?? [];
-    if (filters.some((filter) => filter.ids?.includes(id))) reads.push(id);
+    for (const id of ids)
+      if (filters.some((filter) => filter.ids?.includes(id))) reads.push(id);
     await route.fallback();
   });
   return reads;
@@ -113,10 +114,7 @@ test("a desktop link that names a joined community opens its thread there, at la
   const warm = seededMessage(app, "secondary", "Delivered while running", {
     root: root.id,
   });
-  const primaryReads = [
-    ...(await readsOf(page, "primary", cold.id)),
-    ...(await readsOf(page, "primary", warm.id)),
-  ];
+  const primaryReads = await readsOf(page, "primary", cold.id, warm.id);
   await nativeLinks(page, [
     `buzz://message?channel=alpha&id=${cold.id}&relay=${secondary}`,
   ]);
@@ -138,10 +136,8 @@ test("a desktop link that names a community the reader hasn't joined opens nothi
   app,
 }) => {
   const target = seededMessage(app, "secondary", "Not for an unknown relay");
-  const reads = [
-    ...(await readsOf(page, "primary", target.id)),
-    ...(await readsOf(page, "secondary", target.id)),
-  ];
+  const reads = await readsOf(page, "primary", target.id);
+  const secondaryReads = await readsOf(page, "secondary", target.id);
   await nativeLinks(page);
   await open(page, app);
   await page.evaluate(
@@ -151,6 +147,7 @@ test("a desktop link that names a community the reader hasn't joined opens nothi
   await expect(page.getByText("This link doesn’t work")).toBeVisible();
   await expect(communitySwitcher(page, "Primary")).toBeVisible();
   expect(reads).toEqual([]);
+  expect(secondaryReads).toEqual([]);
 });
 
 test("a link without a community opens in the one the reader is in", async ({

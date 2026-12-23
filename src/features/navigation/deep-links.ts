@@ -92,7 +92,19 @@ export function deepLinkStep(
         }),
       };
     if (link.format === "settings") return { open: settingsTarget(link) };
-    if (!client.viewer || !client.selected) return { fail: "unavailable" };
+    if (!client.viewer) return { fail: "unavailable" };
+    // A message link that names its community opens only there, selected or
+    // not; every other link binds to the selected community.
+    const named = link.format === "legacy" ? link.communityOrigin : undefined;
+    const scope = named
+      ? joinedScope(client.memberships ?? [], client.viewer, named)
+      : client.selected
+        ? {
+            viewer: client.viewer,
+            communityOrigin: communityDestination(client.selected).url,
+          }
+        : undefined;
+    if (!scope) return { fail: named ? "invalid-target" : "unavailable" };
     if (link.format === "removed")
       return {
         open: {
@@ -100,48 +112,21 @@ export function deepLinkStep(
           kind: "page",
           pluginId: "buzz.repos",
           pageId: "repos",
-          scope: {
-            viewer: client.viewer,
-            communityOrigin: communityDestination(client.selected).url,
-          },
+          scope,
         },
       };
     if (link.format === "agent-card")
       return {
-        open: agentCardTarget(link.card, {
-          viewer: client.viewer,
-          communityOrigin: communityDestination(client.selected).url,
-        }),
+        open: agentCardTarget(link.card, scope),
       };
     if (link.format === "new-message")
       return {
-        open: newMessageTarget(
-          {
-            viewer: client.viewer,
-            communityOrigin: communityDestination(client.selected).url,
-          },
-          link.to,
-        ),
+        open: newMessageTarget(scope, link.to),
       };
     if (link.format === "entity")
       return {
-        open: entityTarget(link.route, {
-          viewer: client.viewer,
-          communityOrigin: communityDestination(client.selected).url,
-        }),
+        open: entityTarget(link.route, scope),
       };
-    const scope =
-      link.format === "legacy" && link.communityOrigin
-        ? joinedScope(
-            client.memberships ?? [],
-            client.viewer,
-            link.communityOrigin,
-          )
-        : {
-            viewer: client.viewer,
-            communityOrigin: communityDestination(client.selected).url,
-          };
-    if (!scope) return { fail: "invalid-target" };
     return {
       open: parseOpenTarget({
         version: 1,

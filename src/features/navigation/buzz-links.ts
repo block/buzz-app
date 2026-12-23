@@ -134,6 +134,13 @@ function openLinkToBuzzHref(
   ) {
     return null;
   }
+  // The link's own authority names its community, as the relay's page does:
+  // a `relay` it carries says nothing more.
+  if (host === "message" && url.searchParams.has("relay")) {
+    const params = new URLSearchParams(url.search);
+    params.delete("relay");
+    return `buzz://${rest}?${params}`;
+  }
   return `buzz://${rest}${url.search}`;
 }
 

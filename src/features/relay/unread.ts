@@ -2777,8 +2777,9 @@ export function createUnread({
           entries.sort((a, b) => order(a.event, b.event));
           const project = (
             entries: readonly Evidence[],
-            timeline = false,
+            view: "all" | "mentions",
           ): InboxItem | undefined => {
+            const timeline = view === "all" && id === channel.id && session;
             const latest = entries[entries.length - 1];
             if (!latest) return;
             // The row shows its newest message, matching its time; opening
@@ -2827,9 +2828,6 @@ export function createUnread({
                   };
             // A DM reads its channel, and a session's top-level timeline reads
             // with one catch-up (`markTimelineRead`), not a step per message.
-            const messageIds = freezeArray(
-              entries.map((entry) => entry.event.id),
-            );
             const readThrough: InboxItem["readThrough"][number][] =
               dm || timeline
                 ? []
@@ -2855,7 +2853,7 @@ export function createUnread({
                   rootId: lastReply.rootId,
                 },
                 messageId: lastReply.event.id,
-                messageIds,
+                ...(view === "all" && { wholeItem: true as const }),
               });
             const shownRow = rowsById.get(shown.id);
             return Object.freeze({
@@ -2864,7 +2862,7 @@ export function createUnread({
               target: Object.freeze(target),
               messageId: representative.event.id,
               latestMessageId: latest.event.id,
-              messageIds,
+              messageIds: freezeArray(entries.map((entry) => entry.event.id)),
               ...(representative.rootId
                 ? { rootId: representative.rootId }
                 : representative.parentId
@@ -2941,13 +2939,14 @@ export function createUnread({
               ),
             });
           };
-          const item = project(entries, id === channel.id && session);
+          const item = project(entries, "all");
           if (item)
             contribution.push(
               Object.freeze({
                 ...item,
                 mention: project(
                   entries.filter((entry) => category(entry, dm) === "mention"),
+                  "mentions",
                 ),
               }),
             );

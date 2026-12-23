@@ -744,9 +744,24 @@ it("a thread and a Solo chat marked unread elsewhere show in Activity when your 
   ).toEqual(["room", "solo"]);
 });
 
-it.each(["thread", "solo", "mention"])(
-  "a quiet conversation reads only the reminder in the selected %s item",
-  async (kind) => {
+it.each([
+  ["thread", "older"],
+  ["solo", "older"],
+  ["thread", "root"],
+  ["thread", "quiet"],
+  ["solo", "quiet"],
+  ["thread", "deleted"],
+  ["solo", "deleted"],
+  ["thread", "missing"],
+  ["solo", "missing"],
+  ["thread", "ordinary"],
+  ["solo", "ordinary"],
+  ["thread", "mention"],
+  ["thread", "direct"],
+  ["thread", "same"],
+] as const)(
+  "Activity reads a %s with the %s reminder case",
+  async (kind, scenario) => {
     const rows: Record<string, unknown>[] = [];
     const relay = scriptedRelay();
     const solo = kind === "solo";
@@ -765,10 +780,22 @@ it.each(["thread", "solo", "mention"])(
       ["p", h.viewer.pubkey],
     ]);
     const quiet = message(h.agent, channelId, "status", 2001, tags);
+    let preview = scenario === "ordinary" ? newer.id : quiet.id;
+    const mark = {
+      root: root.id,
+      quiet: quiet.id,
+      deleted: quiet.id,
+      missing: "f".repeat(64),
+      same: newer.id,
+      older: reply.id,
+      ordinary: reply.id,
+      mention: reply.id,
+      direct: reply.id,
+    }[scenario];
     const row = solo
-      ? conversationRow(channelId, { kind, preview: quiet.id })
-      : threadRow(root.id, channelId, { preview: quiet.id });
-    rows.push({ ...row, unread_from: reply.id });
+      ? conversationRow(channelId, { kind, preview })
+      : threadRow(root.id, channelId, { preview });
+    rows.push({ ...row, unread_from: mark });
     if (solo)
       h.emit([
         roster(h.relay, channelId, [h.viewer.pubkey]),
@@ -780,7 +807,11 @@ it.each(["thread", "solo", "mention"])(
     await h.profiles();
     h.lists.add("example-ci", [{ channelId }]);
     await h.unread.ensure();
-    h.emit([root, newer, reply, quiet]);
+    h.emit(
+      scenario === "ordinary"
+        ? [root, reply, newer]
+        : [root, newer, reply, quiet],
+    );
     relay.write(applied(1, rows));
     await h.unread.markMessageRead(channelId, newer.id);
     await vi.waitFor(() => expect(relay.writes()).toHaveLength(1));
@@ -789,34 +820,56 @@ it.each(["thread", "solo", "mention"])(
     await vi.waitFor(() => expect(relay.writes()).toHaveLength(2));
     const unread = () =>
       h.unread.inbox().items.filter((item) => item.unreadCount);
-    const item = unread()[0];
-
-    assert(item);
-    if (kind === "mention") {
-      // The mention projection only shows the update, not the reminder.
-      assert(item.mention);
-      relay.write(applied(1, rows));
-      await h.unread.markReadThrough(item.mention.readThrough);
-      await vi.waitFor(() =>
-        expect(relay.writes()[2]?.body).toMatchObject({
-          intents: [{ type: "mark_through", message_id: newer.id }],
-        }),
+    if (scenario === "deleted") {
+      h.emit(
+        [
+          signed(h.agent, {
+            kind: 5,
+            content: "",
+            tags: [
+              ["e", quiet.id],
+              ["h", channelId],
+            ],
+          }),
+        ],
+        { phase: "live", channelId },
       );
-      return;
+      const later = message(h.agent, channelId, "later status", 2002, tags);
+      h.emit([later], { phase: "live", channelId });
+      preview = later.id;
+      row.preview = { id: preview, pubkey: h.agent.pubkey, created_at: 2002 };
     }
+    const item = unread()[0];
+    assert(item);
+    const extra = !["ordinary", "mention", "direct", "same"].includes(scenario);
+    const expected = extra ? [newer.id, mark] : [newer.id];
+    // A later quiet preview can keep the relay unread after the mark clears.
+    const through = ["older", "missing", "quiet", "deleted"].includes(scenario)
+      ? mark
+      : newer.id;
+    const stillUnread = through !== preview;
     relay.write(
-      applied(2, [
-        { ...row, unread: false, read_through: { id: reply.id, at: 11 } },
+      applied(expected.length, [
+        {
+          ...row,
+          unread: stillUnread,
+          read_through: { id: through, at: 2002 },
+        },
       ]),
     );
-    if (item.timeline)
+    if (scenario === "mention") {
+      assert(item.mention);
+      await h.unread.markReadThrough(item.mention.readThrough);
+    } else if (scenario === "direct")
+      await h.unread.markThrough(item.target, newer.id);
+    else if (item.timeline)
       await h.unread.markTimelineRead(channelId, item.messageIds);
     else
       for (const save of h.unread.prepareReadThrough(item.readThrough))
         await save();
     await vi.waitFor(() =>
       expect(relay.writes()[2]?.body).toMatchObject({
-        intents: [newer.id, reply.id].map((message_id) => ({
+        intents: expected.map((message_id) => ({
           type: "mark_through",
           message_id,
         })),
@@ -824,37 +877,11 @@ it.each(["thread", "solo", "mention"])(
     );
     const key = solo ? "solo:solo" : `thread:${root.id}`;
     const current = () => h.session.relayActivity?.snapshot().rows.get(key);
-    await vi.waitFor(() => expect(current()?.readAt).toBe(11));
-    expect(current()?.readThrough).toBe(reply.id);
-    expect(unread()).toEqual([]);
-    // Later relay replies can name a quiet message or one missing here.
-    for (const unread_from of ["f".repeat(64), quiet.id]) {
-      relay.write(applied(1, [{ ...row, unread_from }]));
-      await h.unread.markMessageRead(channelId, reply.id);
-      await vi.waitFor(() => expect(current()?.unreadFrom).toBe(unread_from));
-      expect(unread()).toEqual([]);
-    }
-    // A later quiet post can carry forward the deleted message’s anchor.
-    h.emit(
-      [
-        signed(h.agent, {
-          kind: 5,
-          content: "",
-          tags: [
-            ["e", quiet.id],
-            ["h", channelId],
-          ],
-        }),
-      ],
-      { phase: "live", channelId },
-    );
-    const later = message(h.agent, channelId, "later status", 2002, tags);
-    h.emit([later], { phase: "live", channelId });
-    expect(current()).toMatchObject({
-      preview: { id: later.id },
-      unreadFrom: quiet.id,
-      unread: true,
-    });
+    await vi.waitFor(() => expect(current()?.readAt).toBe(2002));
+    expect(current()?.readThrough).toBe(through);
+    expect(current()?.unreadFrom).toBeUndefined();
+    expect(current()?.unread).toBe(stillUnread);
+    expect(current()?.preview?.id).toBe(preview);
     expect(unread()).toEqual([]);
   },
 );

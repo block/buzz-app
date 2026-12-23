@@ -280,17 +280,17 @@ const locallyUnread = (item: InboxItem) =>
 function itemUnreadOnRelay(
   item: InboxItem,
   index: RowIndex,
-  quiet: (row: ActivityRow, item: InboxItem) => boolean,
+  quiet: (row: ActivityRow) => boolean,
 ): boolean {
   if (item.target.kind !== "channel" && !item.timeline) {
     const rootId =
       item.target.kind === "thread" ? item.target.rootId : item.rootId;
     const row = rootId && index.thread.get(rootId);
-    return !!row && row.unread && !quiet(row, item);
+    return !!row && row.unread && !quiet(row);
   }
   const conversation = index.conversation.get(item.channelId);
   if (conversation?.unread)
-    return conversation.kind !== "solo" || !quiet(conversation, item);
+    return conversation.kind !== "solo" || !quiet(conversation);
   // A DM's replies share its item. A Solo chat's threads have their own.
   return (
     conversation?.kind === "dm" &&
@@ -303,7 +303,7 @@ function itemUnreadOnRelay(
 const relayUnread = (
   item: InboxItem,
   index: RowIndex,
-  quiet: (row: ActivityRow, item: InboxItem) => boolean,
+  quiet: (row: ActivityRow) => boolean,
 ): InboxItem =>
   !locallyUnread(item) && itemUnreadOnRelay(item, index, quiet)
     ? Object.freeze({ ...item, unreadCount: 1 })
@@ -499,20 +499,26 @@ class ActivityIntents {
     private readonly rows: RelayRows,
     private readonly base: UnreadCapability,
     private readonly event: EventLookup,
+    private readonly quietAgents?: ActivityUnreadOptions["quietAgents"],
   ) {}
 
-  /** The marked message may have reached the relay after the newest
-   * authored message. Keep the ordinary prefixes and cover it explicitly
-   * only when it belongs to the clicked item (Mentions has its own IDs). */
+  /** A reminder can be the only reason a quiet row shows as unread.
+   * A whole Activity read covers that exact relay anchor even if it is
+   * absent locally. Capture it before the save, alongside the usual plan. */
   private prefixes(
     target: ReadTarget,
     anchors: string[],
-    ids?: readonly string[],
+    wholeItem: boolean,
   ): ReadIntent[] {
-    const row = this.rows.row(target);
-    const mark = row?.unreadFrom;
-    if (row?.unread && mark && ids?.includes(mark) && !anchors.includes(mark))
-      anchors.push(mark);
+    const row = wholeItem ? this.rows.row(target) : undefined;
+    if (
+      row?.unread &&
+      (row.kind === "thread" || row.kind === "solo") &&
+      row.unreadFrom &&
+      !anchors.includes(row.unreadFrom) &&
+      this.quietAgents?.suppress(row)
+    )
+      anchors.push(row.unreadFrom);
     return anchors.map((messageId) => ({
       type: "mark_through",
       target: activityTarget(target),
@@ -556,7 +562,7 @@ class ActivityIntents {
     )
       .slice(0, MAX_TIMELINE_ANCHORS)
       .map(({ id }) => id);
-    return this.prefixes({ kind: "channel", channelId }, anchors, ids);
+    return this.prefixes({ kind: "channel", channelId }, anchors, true);
   }
 
   /** A whole-row read prefers a relay anchor to the latest local message,
@@ -712,7 +718,7 @@ class ActivityIntents {
   through(
     target: ReadTarget,
     messageId: string,
-    ids?: readonly string[],
+    wholeItem = false,
   ): ReadIntent[] {
     if (target.kind === "message") return this.messages([target.messageId]);
     const last = this.event(messageId);
@@ -726,7 +732,7 @@ class ActivityIntents {
     return this.prefixes(
       target,
       [messageId, ...(late ? [preview.id] : [])],
-      ids,
+      wholeItem,
     );
   }
 }
@@ -979,13 +985,8 @@ function rowViews(
     quietRevision++;
     for (const listener of [...listeners]) listener();
   });
-  const quiet = (row: ActivityRow, item: InboxItem) => {
-    if (!quietAgents?.suppress(row)) return false;
-    // A reminder overrides silence only if this item's Mark as read can
-    // reach it. A quiet or missing message can outlive every click.
-    const id = row.unreadFrom;
-    return !id || !item.messageIds.includes(id);
-  };
+  const quiet = (row: ActivityRow) =>
+    !row.unreadFrom && !!quietAgents?.suppress(row);
   const inboxView = memo(
     (inbox: InboxSnapshot, index: RowIndex, _quietRevision: number) =>
       Object.freeze({
@@ -1262,10 +1263,10 @@ function readMarks(
     `${scopeKeyOf(intent.target)}:${"messageId" in intent && intent.messageId}`;
   /** The rows `step` reads. Worked out before it is saved, so a message that
    * arrives meanwhile is not read unseen. */
-  const rowsOf = ({ target, messageId, messageIds }: Steps[number]) =>
+  const rowsOf = ({ target, messageId, wholeItem }: Steps[number]) =>
     target.kind === "message"
       ? []
-      : intents.through(target, messageId, messageIds);
+      : intents.through(target, messageId, wholeItem);
   /** Call before saving `steps`, and the result with how many were saved.
    * `rows` is what each step reads; `action` is that of every step of the
    * click, when each is saved on its own. */
@@ -1571,7 +1572,12 @@ export function createActivityUnread({
   markChannelsReadThrough,
 }: ActivityUnreadOptions): UnreadCapability {
   const rows = new RelayRows(store);
-  const intents = new ActivityIntents(rows, base, event);
+  const intents = new ActivityIntents(
+    rows,
+    base,
+    event,
+    display === "relay" ? quietAgents : undefined,
+  );
   const send: Send = (sent, captured) => {
     if (sent.length) void store.send(sent, captured).catch(() => {});
   };

@@ -63,8 +63,8 @@ export type InboxItem = Readonly<{
   readThrough: readonly Readonly<{
     target: ReadTarget;
     messageId: string;
-    /** Only messages in this projection can supply an extra thread read anchor. */
-    messageIds?: readonly string[];
+    /** The whole Activity item also reads its quiet reminder. Mentions does not. */
+    wholeItem?: true;
   }>[];
 }>;
 /** Whether a conversation counts as unread in Activity. */

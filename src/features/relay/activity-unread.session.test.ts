@@ -1437,6 +1437,37 @@ it.each([
   },
 );
 
+it("agents-only messages at the bottom send a mark only when the relay may still list the channel unread", async () => {
+  const h = await readAtBottom();
+  const sent = h.marks.length;
+  let at = h.now - 50;
+  // The relay never counts these, so they join no row and no preview.
+  const forAgents = async (shown: string[]) => {
+    const note = message(h.peer, CHANNEL, "for agents", ++at, [
+      ["audience", "agents"],
+    ]);
+    h.receive([note], { phase: "live", channelId: CHANNEL });
+    await h.dwell(note.id, shown);
+    await vi.advanceTimersByTimeAsync(500);
+    return note.id;
+  };
+  await forAgents([h.first.id]);
+  await forAgents([h.first.id]);
+  expect(h.marks).toHaveLength(sent);
+  // A replayed post leaves the row as it was listed, and is not the newest.
+  const missed = message(h.peer, CHANNEL, "missed", h.now - 90);
+  h.arrived.push(missed);
+  h.receive([missed], { phase: "replay", channelId: CHANNEL });
+  const through = await forAgents([h.first.id, missed.id]);
+  expect(h.marks.slice(sent)).toEqual([expect.arrayContaining([through])]);
+  await forAgents([h.first.id, missed.id]);
+  expect(h.marks).toHaveLength(sent + 1);
+  // Another device may have marked it unread since an old list read.
+  await vi.advanceTimersByTimeAsync(30_000);
+  await forAgents([h.first.id, missed.id]);
+  expect(h.marks).toHaveLength(sent + 2);
+});
+
 it.each(["after a reconnect", "on the same connection"] as const)(
   "rereading marks a channel marked unread on another device %s",
   async (when) => {

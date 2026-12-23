@@ -368,21 +368,22 @@ export function useOutsideMentions({
     const failed = join.filter(
       (_, index) => results[index]?.status === "rejected",
     );
-    if (
-      (channel.private || channel.visibility === "private") &&
-      join.some(
-        (person, index) =>
-          results[index]?.status === "fulfilled" &&
-          outsideReader(person.pubkey, mine),
-      )
-    )
-      rememberPrivateHistory(session.scope, channelId);
     // A requested addition (NIP-MA) waits for the channel's membership
     // authority: not added yet, and not a failure.
     const requested = join.filter((_, index) => {
       const result = results[index];
       return result?.status === "fulfilled" && result.value === "requested";
     });
+    if (
+      (channel.private || channel.visibility === "private") &&
+      join.some(
+        (person) =>
+          !failed.includes(person) &&
+          !requested.includes(person) &&
+          outsideReader(person.pubkey, mine),
+      )
+    )
+      rememberPrivateHistory(session.scope, channelId);
     const added = granted.filter(
       (person) => !failed.includes(person) && !requested.includes(person),
     );

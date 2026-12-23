@@ -16029,16 +16029,12 @@ it("sends the message when a brought agent's addition is requested of the member
   ).toBe(true);
 });
 
-it("sends to a private channel when the authority applies a requested agent during the send", async () => {
+it("sends to a private channel when the authority applies a requested person during the send", async () => {
   const h = mount();
   const pollen = { pubkey: "c".repeat(64), name: "Pollen" };
-  h.setProfiles(new Map([[pollen.pubkey, { name: "Pollen", isAgent: true }]]));
-  const real = h.session.agentChoices;
-  const offered = {
-    ...real.snapshot(),
-    identities: [{ ...pollen, managed: true }],
-  };
+  h.setProfiles(new Map([[pollen.pubkey, { name: "Pollen" }]]));
   const viewer = "d".repeat(64);
+  const scope = `https://relay.example.test:${viewer}`;
   const channel = {
     id: "channel",
     channelType: "stream",
@@ -16053,11 +16049,10 @@ it("sends to a private channel when the authority applies a requested agent duri
   });
   Object.assign(h.session, {
     viewer,
-    scope: `https://relay.example.test:${viewer}`,
+    scope,
     channels: { list: () => list, subscribeList: () => () => {} },
     memberAdditions: { add },
     memberAdministration: {},
-    agentChoices: { ...real, snapshot: () => offered },
   });
   act(() => {
     h.commands().insertMention(pollen);
@@ -16068,6 +16063,8 @@ it("sends to a private channel when the authority applies a requested agent duri
   expect(add).toHaveBeenCalledOnce();
   expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([pollen.pubkey]);
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  // A request is not a membership: it records no past reader.
+  expect(readView(scope, "chat:private-history:channel", false)).toBe(false);
 });
 
 it("notifies a brought agent whose request the authority applied by the time Retry confirms it, and drops only that agent from the receipt", async () => {

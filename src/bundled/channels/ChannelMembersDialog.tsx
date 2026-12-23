@@ -1964,6 +1964,7 @@ export function ChannelMembersDialog({
       // later failure.
       setRequestedReceipt("");
       try {
+        let requested = false;
         if (memberActions) {
           if (change.expectedRole === "absent") {
             const state = session.memberAdministration.snapshot(channelId);
@@ -1979,11 +1980,10 @@ export function ChannelMembersDialog({
         } else {
           await session.memberAdministration.run(channelId, change);
           // The channel's membership authority decides; nothing changed yet.
-          if (
-            !signal.aborted &&
+          requested =
             session.memberAdministration.snapshot(channelId).operation
-              ?.status === "requested"
-          )
+              ?.status === "requested";
+          if (!signal.aborted && requested)
             setRequestedReceipt(
               change.role === "remove"
                 ? "Removal requested."
@@ -1993,7 +1993,12 @@ export function ChannelMembersDialog({
             );
         }
         // The relay counts every membership, including post-only and removed members.
-        if (channel?.visibility === "private" && privateReader(change.pubkey))
+        // A requested addition is not a membership yet.
+        if (
+          !(requested && change.expectedRole === "absent") &&
+          channel?.visibility === "private" &&
+          privateReader(change.pubkey)
+        )
           rememberPrivateHistory(session.scope, channelId);
         return !signal.aborted;
       } catch (error) {
@@ -2016,7 +2021,8 @@ export function ChannelMembersDialog({
   const admit = useCallback(
     async (key: string) => {
       const outcome = await session.memberAdditions.add(channelId, key);
-      if (privateReader(key)) rememberPrivateHistory(session.scope, channelId);
+      if (outcome !== "requested" && privateReader(key))
+        rememberPrivateHistory(session.scope, channelId);
       return outcome;
     },
     [session, channelId, privateReader],
@@ -2092,7 +2098,7 @@ export function ChannelMembersDialog({
                 )
               ).includes(key)
             : (await admit(key)) === "requested");
-        if (!dm && direct && privateReader(key))
+        if (!dm && direct && !requested && privateReader(key))
           rememberPrivateHistory(session.scope, channelId);
         if (!signal.aborted) {
           recordChoice(session.scope, typed, personKey(key));

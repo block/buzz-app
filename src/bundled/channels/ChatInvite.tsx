@@ -49,7 +49,15 @@ export function ChatInvite({
       return;
     setBusy(true);
     try {
-      await session.memberAdditions.add(channelId, person.pubkey);
+      const outcome = await session.memberAdditions.add(
+        channelId,
+        person.pubkey,
+      );
+      // NIP-MA: the chat's membership authority decides; they aren't in it yet.
+      if (outcome === "requested") {
+        notify(`Addition requested for ${person.name}.`, "success");
+        return;
+      }
       if (channel.visibility === "private")
         rememberPrivateHistory(scope, channel.id);
       notify(`${person.name} was added to this chat.`, "success");

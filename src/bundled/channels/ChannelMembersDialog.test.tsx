@@ -1581,9 +1581,10 @@ it("says an addition is requested when the membership authority must decide", as
   await t.confirmHistory();
   expect(await requestedReceipt("Morgan")).toBeVisible();
   expect(t.publish).toHaveBeenCalledOnce();
-  expect(t.session.channels.list().channels[0]?.members).not.toContain(
-    t.person.pubkey,
-  );
+  const channel = t.session.channels.list().channels[0];
+  expect(channel?.members).not.toContain(t.person.pubkey);
+  // No one has read the history yet, so the channel can still be made public.
+  expect(privateHistory(t.session, channel)).toBe(false);
 });
 it("sends a relay member search only from two typed characters", async () => {
   const t = await setup();

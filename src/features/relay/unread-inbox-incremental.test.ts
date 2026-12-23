@@ -754,18 +754,30 @@ it("keeps the edits and deletions of a page's held rows", async () => {
     RelayEvent,
     RelayEvent,
   ];
+  // The deletions also name a message older than the page.
+  const old = event(peer, "room", BASE - 1);
   // Made first and at the same time, so it sorts before the edit it deletes.
   const undo = event(peer, "room", BASE + 602, [], 5);
   const undone = event(peer, "room", BASE + 602, [["e", restored.id]], 40003);
-  undo.tags.push(["e", undone.id]);
+  undo.tags.push(["e", undone.id], ["e", old.id]);
   const edit = event(peer, "room", BASE + 600, [["e", edited.id]], 40003);
   h.accept(
+    old,
     gone,
     edited,
     restored,
     undo,
     undone,
-    event(peer, "room", BASE + 601, [["e", gone.id]], 5),
+    event(
+      peer,
+      "room",
+      BASE + 601,
+      [
+        ["e", gone.id],
+        ["e", old.id],
+      ],
+      5,
+    ),
     edit,
     ...Array.from({ length: 3850 }, (_, i) =>
       event(peer, "room", BASE + 1000 + i),

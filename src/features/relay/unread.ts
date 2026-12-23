@@ -3979,6 +3979,25 @@ export function createUnread({
     }
     if (changed.size) publish(changed);
   }
+  /** Drops a held row; an edit or deletion takes the messages it names. */
+  function drop(event: RelayEvent, affected: Set<string>) {
+    if (!events.delete(event.id)) return;
+    unedited.delete(event.id);
+    bytes -= eventBytes(event);
+    const channel = channelOf(event);
+    if (channel) {
+      affected.add(channel);
+      invalidateChannelFold(channel);
+    }
+    if (contentKind(event)) {
+      if (channel) narrowed.add(channel);
+      return;
+    }
+    for (const id of deletionTargets(event)) {
+      const target = events.get(id);
+      if (target) drop(target, affected);
+    }
+  }
   /** Narrows a full window below the low-water mark, with room for `size` more
    * bytes, instead of emptying it. The channels retaining the most rows give
    * up their oldest first, so a quiet channel keeps its newest unread through a
@@ -3987,7 +4006,7 @@ export function createUnread({
    * edits left without a target. Batch marks stay: each channel still retains
    * everything newer than its oldest kept row, and reading every batch in full
    * would only bring the dropped rows back. Held rows that a read just
-   * `returned` go last, with the edits and deletions that name them. */
+   * `returned` go last, with everything linked to them by edits and deletions. */
   function evictOldest(
     size: number,
     affected: Set<string>,
@@ -3995,36 +4014,26 @@ export function createUnread({
   ) {
     const fits = () =>
       events.size < EVIDENCE_LOW_EVENTS && bytes + size <= EVIDENCE_LOW_BYTES;
-    const drop = (event: RelayEvent) => {
-      if (!events.delete(event.id)) return;
-      unedited.delete(event.id);
-      bytes -= eventBytes(event);
-      if (contentKind(event)) {
-        const channel = channelOf(event);
-        if (channel) {
-          narrowed.add(channel);
-          affected.add(channel);
-          invalidateChannelFold(channel);
-        }
-        return;
-      }
-      const channel = channelOf(event);
-      if (channel) {
-        affected.add(channel);
-        invalidateChannelFold(channel);
-      }
-      for (const [name, id] of event.tags) {
-        const target = name === "e" && id ? events.get(id) : undefined;
-        if (target) drop(target);
-      }
-    };
-    const spared = (event: RelayEvent): boolean =>
-      !!returned?.has(event.id) ||
-      (auxiliaryKind(event) &&
-        event.tags.some(([name, id]) => {
-          const target = name === "e" && id ? events.get(id) : undefined;
-          return !!target && spared(target);
-        }));
+    // What the returned rows' edits and deletions rest on: each is dropped once
+    // any message it names is gone.
+    const spared = new Set(returned?.keys());
+    if (returned) {
+      const linked = new Map<string, string[]>();
+      const link = (from: string, to: string) => {
+        const ids = linked.get(from);
+        if (ids) ids.push(to);
+        else linked.set(from, [to]);
+      };
+      for (const event of [...events.values(), ...returned.values()])
+        if (auxiliaryKind(event))
+          for (const target of deletionTargets(event)) {
+            link(event.id, target);
+            link(target, event.id);
+          }
+      // A Set also visits what is added to it on the way.
+      for (const id of spared)
+        for (const other of linked.get(id) ?? []) spared.add(other);
+    }
     const dropOldest = (rows: RelayEvent[]) => {
       // Newest first, so each channel's oldest row pops off the end.
       const byAge = new Map<string, RelayEvent[]>();
@@ -4040,37 +4049,26 @@ export function createUnread({
           if (!busiest || rows.length > busiest.length) busiest = rows;
         const oldest = busiest?.pop();
         if (!oldest) break;
-        drop(oldest);
+        drop(oldest, affected);
       }
     };
     if (returned)
-      dropOldest([...events.values()].filter((event) => !spared(event)));
+      dropOldest([...events.values()].filter((event) => !spared.has(event.id)));
     if (!fits()) dropOldest([...events.values()]);
     indexed = false;
   }
-  /** Drops retained deletions and edits whose target is gone, as `purge` does. */
+  /** Drops retained deletions and edits with a target gone, and what else they
+   * name: without them, a deleted message or an old body would show. */
   function dropOrphans(affected: Set<string>) {
-    const retained = new Map(events);
-    const owners = channelOwnership((targetId) => retained.get(targetId));
-    const markReachable = (event: RelayEvent, seen = new Set<string>()) => {
-      if (seen.has(event.id)) return;
-      seen.add(event.id);
-      const channel = channelOf(event);
-      if (channel) {
-        affected.add(channel);
-        invalidateChannelFold(channel);
-      }
-      for (const [name, id] of event.tags) {
-        const target = name === "e" && id ? retained.get(id) : undefined;
-        if (target) markReachable(target, seen);
-      }
-    };
-    for (const [id, event] of retained)
-      if (!owners(event)) {
-        events.delete(id);
-        bytes -= eventBytes(event);
-        markReachable(event);
-      }
+    for (let found = true; found; ) {
+      found = false;
+      const owners = channelOwnership((id) => events.get(id));
+      for (const event of [...events.values()])
+        if (events.has(event.id) && !owners(event)) {
+          found = true;
+          drop(event, affected);
+        }
+    }
   }
   /** Deletions as the relay sent them, by id and by target. The session drops
    * one whose target it does not hold, but a read sent before the deletion, or

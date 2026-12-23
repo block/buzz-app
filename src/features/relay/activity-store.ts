@@ -2263,8 +2263,8 @@ export class ActivityStore {
   /** Applies a live message to its rows (the contract's rule), until the
    * next `since` read corrects them. Ask when your own post could
    * clear unread state or list a row. A reply for people to your
-   * message, in a thread you follow or in a DM lists its thread, so if it is
-   * not listed, ask. Ask too when someone mentions you. */
+   * message or in a thread you follow lists its thread, so if it is not
+   * listed, ask. Ask too when someone mentions you. */
   observe(message: LiveActivityMessage) {
     if (this.closed) return;
     const at = Math.floor(this.now() / 1000);
@@ -2330,11 +2330,8 @@ export class ActivityStore {
       this.emit();
     }
     if (message.agents) return;
-    const { rootId, channelId } = message;
     const missingThread =
-      !!rootId &&
-      !this.list.rows.has(`thread:${rootId}`) &&
-      (message.listsThread || this.list.rows.has(`dm:${channelId}`));
+      message.listsThread && !this.list.rows.has(`thread:${message.rootId}`);
     if (checkOwn || missingThread || mentions) this.scheduleCheck();
   }
 

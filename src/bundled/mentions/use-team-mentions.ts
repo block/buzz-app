@@ -292,6 +292,8 @@ export function useTeamMentions(
       includeLegacy: hasTeams,
       names,
       blocksSpace: teamBlocksSpace(catalog, query, names),
+      /** Saved teams are still loading, so one may yet block the query. */
+      loading: catalog.status === "idle" || catalog.status === "loading",
       readNames: () => readSaved().map((team) => team.name),
       status:
         open && failed

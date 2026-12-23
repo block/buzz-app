@@ -42,6 +42,8 @@ export function messageNotificationText(
   /** Who a tagged team's members are; a team is named only with all of them. */
   profiles?: ReadonlyMap<string, Profile>,
   agents?: AgentLibrary["identities"],
+  /** A mention reached the viewer only through a group they're in. */
+  viaGroup?: boolean,
 ): NotificationText {
   const name =
     shortText(resolvedName ?? profile?.name ?? "", 64) ||
@@ -53,7 +55,9 @@ export function messageNotificationText(
       : `#${shortText(channel?.name ?? "", 64) || message.channelId.slice(0, 8)}`;
   const title =
     category === "mention"
-      ? `${sender} mentioned you in ${destination}`
+      ? viaGroup
+        ? `${sender} mentioned a group you're in, in ${destination}`
+        : `${sender} mentioned you in ${destination}`
       : category === "direct"
         ? `${sender} sent you a direct message`
         : `${sender} replied in ${destination}`;

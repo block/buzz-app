@@ -238,6 +238,9 @@ export type MessageAttention = Readonly<{
   category?: "mention" | "direct" | "thread";
   /** The event mentions the viewer, excluding trusted workflow-owner attribution. */
   mentioned?: boolean;
+  /** With `mentioned`: only a group the viewer is in is mentioned; no `p` tag
+   * names the viewer. */
+  viaGroup?: true;
   rootId?: string;
   /** The event is a thread reply, even while its root is unknown. */
   reply?: true;
@@ -289,6 +292,8 @@ export type MentionActivityItem = Readonly<{
   preview: string;
   /** What the preview's chips bind by; absent binds no one. */
   previewMentions?: PreviewMentions | undefined;
+  /** It mentions only a group the viewer is in, not the viewer. */
+  viaGroup?: true;
 }>;
 export type ThreadActivitySnapshot = Readonly<{
   channelId: string;
@@ -713,6 +718,7 @@ export function createUnread({
   incrementalInbox = true,
   foldTiming,
   relayUnread,
+  relayMentioned,
 }: {
   reads: ReturnType<typeof createReadState>;
   channels: ChannelQueries;
@@ -735,6 +741,10 @@ export function createUnread({
   foldTiming?: TimingSamples | undefined;
   /** Set while the relay's list decides what is unread. */
   relayUnread?: RelayUnreadMessages | undefined;
+  /** The relay's mentions-of-me read returned this event: one that names a
+   * group mentions the viewer by construction, whatever the channel list
+   * holds. */
+  relayMentioned?: (eventId: string) => boolean;
 }) {
   let closed = false,
     epoch = 0;
@@ -1037,6 +1047,8 @@ export function createUnread({
     /** The reply's canonical marked root, which explicit follows key on. */
     threadRootId: string | undefined;
     mentioned: boolean;
+    /** `mentioned` only through a group the viewer is in. */
+    viaGroup: boolean;
     broadcast: boolean;
     /** Signed `audience=agents`: coordination between agents, which people
      * see quietly. It never counts or earns attention. */
@@ -1126,7 +1138,7 @@ export function createUnread({
     const entry = byId.get(event.id);
     return entry
       ? !agentMention(entry)
-      : !(mentionsViewer(event) && relayedAuthor(event));
+      : !(viewerMention(event) && relayedAuthor(event));
   }
   /** For a message its signer, the viewer or a teammate, relayed for their
    * verified agent in a quiet-agent conversation, the agent. Elsewhere a
@@ -1346,10 +1358,13 @@ export function createUnread({
   const notifyEvidence = () => {
     for (const listener of [...evidenceListeners]) notify(listener);
   };
-  function mentionsViewer(event: RelayEvent): boolean {
+  /** How the event mentions the viewer: directly by a `p` tag, or only
+   * through a group they're in. */
+  function viewerMention(event: RelayEvent): "direct" | "group" | undefined {
     const tagged = (name: string, value: string) =>
       event.tags.some((tag) => tag[0] === name && tag[1] === value);
-    if (!tagged("p", viewer)) return false;
+    if (!tagged("p", viewer))
+      return inMentionedGroup(event) ? "group" : undefined;
     // The relay also p-tags the workflow owner for attribution. Only trusted
     // kind-9 workflow output may disambiguate that tag; ordinary senders cannot
     // use workflow metadata to suppress a mention. Other recipients keep p-tag
@@ -1361,8 +1376,36 @@ export function createUnread({
       tagged("buzz:workflow", "true") &&
       tagged("buzz:workflow-owner", viewer)
     )
-      return tagged("buzz:workflow-mention", viewer);
-    return true;
+      // The owner tag is attribution: without a workflow mention, the
+      // message reaches the owner as it reaches any other member, so a group
+      // it names still mentions them.
+      return tagged("buzz:workflow-mention", viewer)
+        ? "direct"
+        : inMentionedGroup(event)
+          ? "group"
+          : undefined;
+    return "direct";
+  }
+  /** A `g` tag naming a group the viewer is in mentions the viewer, like a
+   * `p` tag does (Mentionable groups). The relay accepts `g` only for
+   * mentionable groups, so the tag itself needs no further gate. */
+  function inMentionedGroup(event: RelayEvent): boolean {
+    // Only where the relay advertises group mentions (the store offers
+    // viewerGroups only then): elsewhere a g tag is just a tag. Inside an
+    // ordinary channel read the groups already in the channel list decide
+    // it; the relay's mentions read returns group mentions by construction.
+    // The viewer's own messages are settled where `p` mentions are, so their
+    // agent's relayed mention still counts.
+    if (!channels.viewerGroups) return false;
+    const named = event.tags.some(
+      (tag) => tag.length === 2 && tag[0] === "g" && !!tag[1],
+    );
+    if (named && relayMentioned?.(event.id)) return true;
+    return event.tags.some((tag) => {
+      if (tag.length !== 2 || tag[0] !== "g" || !tag[1]) return false;
+      const group = channels.get?.(tag[1]);
+      return group?.channelType === "group" && !!group.viewerMembership?.joined;
+    });
   }
   function markReferenced(event: RelayEvent) {
     for (const [name, id] of event.tags)
@@ -1372,13 +1415,15 @@ export function createUnread({
   function evidenceOf(event: RelayEvent, channelId: string): Evidence {
     const reference = threadReference(event);
     const quiet = agentAudience(event);
+    const mention = viewerMention(event);
     return {
       event,
       channelId,
       rootId: reference ? root(event) : undefined,
       parentId: reference?.parentId,
       threadRootId: reference?.rootId,
-      mentioned: mentionsViewer(event),
+      mentioned: !!mention,
+      viaGroup: mention === "group",
       broadcast: event.tags.some(
         ([name, value]) => name === "broadcast" && value === "1",
       ),
@@ -2079,7 +2124,7 @@ export function createUnread({
       ...(kind ? { category: kind } : {}),
       ...(pending ? { pending: true } : {}),
       ...(entry.mentioned && (!entry.agentQuiet || kind)
-        ? { mentioned: true }
+        ? { mentioned: true, ...(entry.viaGroup ? { viaGroup: true } : {}) }
         : {}),
       ...(entry.rootId ? { rootId: entry.rootId } : {}),
       ...(entry.parentId ? { reply: true as const } : {}),
@@ -2484,6 +2529,7 @@ export function createUnread({
               workflowOwnerId: workflowOwner(event, workflowAuthority),
               createdAt: event.created_at,
               ...previewOf(event),
+              ...(evidence.viaGroup ? { viaGroup: true as const } : {}),
             }),
           );
         continue;
@@ -2512,6 +2558,7 @@ export function createUnread({
               workflowOwnerId: workflowOwner(event, workflowAuthority),
               createdAt: event.created_at,
               ...shown,
+              ...(evidence.viaGroup ? { viaGroup: true as const } : {}),
             })
           : current?.mention;
       // A marked root counts toward its thread, as its replies do.
@@ -3553,8 +3600,17 @@ export function createUnread({
   let cachedChannels = cachedIds(initialList);
   let channelTypes = types(initialList);
   let accessKey = [...channelTypes.keys()].sort().join(",");
+  // Group rosters often arrive after the messages that mention the groups,
+  // and the viewer joins and leaves groups: a `g` tag's mention follows the
+  // groups the viewer is in now, so a change classifies every message again.
+  const groupsKey = () => [...(channels.viewerGroups?.() ?? [])].sort().join();
+  let viewerGroupsKey = groupsKey();
   const onChannels = () => {
     const list = channels.list();
+    const nextGroups = groupsKey();
+    const regrouped = nextGroups !== viewerGroupsKey;
+    viewerGroupsKey = nextGroups;
+    if (regrouped) indexed = false;
     const nextTypes = types(list);
     const next = [...nextTypes.keys()].sort().join(",");
     const changed = new Set(
@@ -3573,7 +3629,8 @@ export function createUnread({
     const archiveChanged = nextArchived !== archivedKey;
     archivedKey = nextArchived;
     if (next === accessKey) {
-      if (changed.size || archiveChanged) publish(changed);
+      if (regrouped) publish();
+      else if (changed.size || archiveChanged) publish(changed);
     } else {
       accessKey = next;
       // An initial observation made against a display-only roster still owes
@@ -6128,7 +6185,15 @@ export function createUnread({
     }
     return true;
   }
+  /** The relay's mentions-of-me read marked these events (`relayMentioned`):
+   * one already indexed as not mentioning the viewer is classified again. */
+  function relayMentionsMarked(ids: readonly string[]) {
+    if (closed || !ids.some((id) => events.has(id))) return;
+    indexed = false;
+    publish();
+  }
   return {
+    relayMentionsMarked,
     capability,
     /** Host-only, like `planCarryover`: by itself it sends no relay marks.
      * Saves, in one write, a read position for each accessible channel in

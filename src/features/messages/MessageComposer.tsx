@@ -55,6 +55,7 @@ import { RequestedReceipt } from "../../shared/RequestedReceipt";
 import {
   AddressedAgentsContext,
   ToolbarAgentsContext,
+  GroupMentionsContext,
   SelectedMentionContext,
 } from "./selected-mention-context";
 import { DraftMentionRoster } from "./draft-mention-roster";
@@ -77,6 +78,7 @@ import {
 } from "./quiet-mentions";
 import {
   composerChips,
+  groupChip,
   readComposerSnapshot,
   composerMarkdownContext,
   markdownRanges,
@@ -199,6 +201,15 @@ import {
   type RefObject,
 } from "react";
 import { fullSession, type ComposerSession } from "./composer-session";
+import { useOutsideGroupMembers } from "./useOutsideGroupMembers";
+import {
+  signGroupMentions,
+  checkRecipientLimit,
+  GroupMentionError,
+  verifyGroupMentions,
+  type StaleGroupMention,
+  type VerifiedGroupMention,
+} from "../relay/group-mentions";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
 import { signMessageTokens } from "./message-tokens";
 import { draftChips, draftReferences } from "./draft-message";
@@ -236,6 +247,7 @@ import {
   hasHumanMentionSelection,
   hostComposerProvenance,
   stageableGif,
+  type GroupChip,
   type MentionDraft,
   type MentionRecipient,
 } from "./mention-draft";
@@ -278,9 +290,7 @@ import type { MentionPicks } from "../relay/messages";
 import type {
   ConversationExtensions,
   ComposerRecipientSet,
-  CompletionPending,
   CompletionQuery,
-  CompletionResolution,
   ComposerObservation,
   ComposerResource,
 } from "../conversation/contracts";
@@ -293,6 +303,8 @@ import {
 import {
   MENTION_RESOLVE_TIMEOUT_MS,
   type HostCompletionEdit,
+  type HostCompletionPending,
+  type HostCompletionResolution,
 } from "../conversation/completion";
 import { useCompletionEditor } from "../conversation/useCompletionEditor";
 import { ComposerAnnotators } from "../conversation/ComposerAnnotators";
@@ -424,6 +436,19 @@ function notifyRecovered(
   byKey.set(key, recovered);
   for (const listener of recoveryListeners.get(session)?.get(key) ?? [])
     listener(recovered);
+}
+/** Why a send was refused after its stale group chips became text. */
+function staleGroupsMessage(stale: readonly StaleGroupMention[]) {
+  const named = stale.map((group) =>
+    group.handle ? `@${group.handle}` : "A group you mentioned",
+  );
+  if (stale.every((group) => group.reason === "shared"))
+    return named.length === 1
+      ? `${named[0]} now names more than one group, so it's now plain text. Send again to send it without notifying a group.`
+      : `${named.join(", ")} now name more than one group each, so they're now plain text. Send again to send them without notifying a group.`;
+  return named.length === 1
+    ? `${named[0]} is no longer a group you can mention, so it's now plain text. Send again to send it without notifying the group.`
+    : `${named.join(", ")} are no longer groups you can mention, so they're now plain text. Send again to send them without notifying the groups.`;
 }
 function errorForRecovery(reason: unknown) {
   return reason instanceof Error
@@ -940,6 +965,12 @@ function Composer({
   }, []);
   const draftRoster = useContext(DraftMentionRoster);
   const mentionRoster = draftRoster?.recipients;
+  // The @ completion offers mentionable groups from the session's directory:
+  // read it when a composer opens, unless a recent read is still fresh.
+  const groupMentions = session?.groupMentions;
+  useEffect(() => {
+    if (!disabled) void groupMentions?.ensure();
+  }, [groupMentions, disabled]);
   const fixedDm = useContext(FixedDirectMessage);
   // A pending mention settles after later renders; admit it against the roster then.
   const currentRoster = useRef(mentionRoster);
@@ -1769,12 +1800,24 @@ function Composer({
     },
     noteRequested,
   );
+  const outsideGroups = useOutsideGroupMembers({
+    session,
+    channelId,
+    channelName,
+    groups: value.groups,
+    sending: sending || admitting,
+    focusComposer: () => {
+      if (permitted.current) input.current?.focus();
+    },
+  });
   const outside = useOutsideMentions({
     session,
     channelId,
     channelName,
     onRequested: noteRequested,
     recipients: value.recipients,
+    groupsMentioned: !!value.groups?.length,
+    groupAdds: outsideGroups.adds,
     sending: sending || admitting,
     focusComposer: () => {
       if (permitted.current) input.current?.focus();
@@ -1999,6 +2042,9 @@ function Composer({
   }>();
   const replacingRef = useRef(replacing);
   replacingRef.current = replacing;
+  // An edit, of a message or a scheduled one, keeps its original tags, and a
+  // submission's send refuses group chips: neither offers groups.
+  const groupsAllowed = !editing.target && !replacing && !submission;
   /** The banner's send time, which opens the picker to change it. */
   const [replacingTime, setReplacingTime] = useState<HTMLElement | null>(null);
   const [retiming, setRetiming] = useState(false);
@@ -2580,6 +2626,7 @@ function Composer({
     setAlsoSendToChannel(false);
     // A replaced draft keeps none of the outside-mention switches.
     outside.reset();
+    outsideGroups.reset();
     completion.invalidate();
     setLinkEdit(null);
     restoreSelection.current = undefined;
@@ -3144,7 +3191,7 @@ function Composer({
     new Map<
       string,
       {
-        resolve: CompletionPending["resolve"];
+        resolve: HostCompletionPending["resolve"];
         explicit?: true;
         /** Typed `@.Name`: settles as a name given without notifying. */
         quiet?: true;
@@ -3162,11 +3209,36 @@ function Composer({
   }>({ toolbar: [] });
   function settlePendingMention(
     id: string,
-    recipient: MentionRecipient | null,
+    outcome: MentionRecipient | Readonly<{ group: GroupChip }> | null,
     signal: AbortSignal,
   ) {
     const entry = pendingMentions.current.get(id);
     if (!entry || signal.aborted) return;
+    if (outcome && "group" in outcome) {
+      // A bundled resolver's group, as its row would have inserted it, and
+      // only where that row could: not while editing or replacing a message,
+      // nor in a submission composer, whatever changed since the hold.
+      const blocked =
+        !!editing.target ||
+        !!replacingRef.current ||
+        !!submission ||
+        !!entry.quiet;
+      const group = blocked ? undefined : groupChip(outcome.group);
+      const name =
+        valueRef.current.pending?.find((chip) => chip.id === id)?.name ?? "";
+      return Promise.resolve(
+        input.current?.settlePendingMention(id, group ?? null) ?? false,
+      ).then((applied) =>
+        settled(
+          id,
+          group ?? null,
+          applied,
+          name,
+          group ? undefined : blocked ? "unavailable" : "unresolved",
+        ),
+      );
+    }
+    const recipient = outcome;
     // Exactly what Tab would have inserted: well formed (the resolution is a
     // provider's answer), admitted now, within the cap. A quiet name adds and
     // notifies no one, so only its own cap applies, and never to you.
@@ -3215,7 +3287,7 @@ function Composer({
   }
   function settled(
     id: string,
-    accepted: MentionRecipient | null,
+    accepted: MentionRecipient | GroupChip | null,
     applied: boolean,
     name: string,
     reason: PendingRefusal["reason"] | undefined,
@@ -3233,12 +3305,21 @@ function Composer({
     pendingMentions.current.delete(id);
     // Mention history never sees a quiet name.
     if (
-      accepted?.quiet &&
+      accepted &&
+      !("handle" in accepted) &&
+      accepted.quiet &&
       valueRef.current.quiet?.some((p) => p.pubkey === accepted.pubkey)
     )
       return;
     if (
       accepted &&
+      "handle" in accepted &&
+      valueRef.current.groups?.some((group) => group.id === accepted.id)
+    )
+      return;
+    if (
+      accepted &&
+      !("handle" in accepted) &&
       !accepted.quiet &&
       valueRef.current.recipients.some((p) => p.pubkey === accepted.pubkey)
     ) {
@@ -3250,7 +3331,7 @@ function Composer({
       name,
       reason:
         reason ??
-        (accepted?.quiet
+        (entry.quiet
           ? quietPeople(valueRef.current.quiet) >= MAX_QUIET
             ? "quietLimit"
             : "length"
@@ -3280,7 +3361,7 @@ function Composer({
    * the promise settles with the typed name it returned and why. */
   async function resolveChip(
     id: string,
-    resolve: CompletionPending["resolve"],
+    resolve: HostCompletionPending["resolve"],
     signal: AbortSignal,
   ): Promise<PendingRefusal | undefined> {
     const outcome = await resolve(signal).catch(() => null);
@@ -3309,9 +3390,9 @@ function Composer({
    * the chip's abort clears the timer, so a provider that ignores it leaves
    * nothing running after Backspace or unmount. */
   function bounded(
-    resolve: CompletionPending["resolve"],
+    resolve: HostCompletionPending["resolve"],
     signal: AbortSignal,
-  ): Promise<CompletionResolution> {
+  ): Promise<HostCompletionResolution> {
     return new Promise((settle) => {
       const own = new AbortController();
       const timer = setTimeout(() => {
@@ -3337,7 +3418,7 @@ function Composer({
    * separator would join the chip to whatever is typed after it. */
   function typedContinuation(
     id: string,
-    continued: readonly CompletionPending[],
+    continued: readonly HostCompletionPending[],
   ) {
     const chip = valueRef.current.pending?.find((item) => item.id === id);
     if (!chip) return undefined;
@@ -3345,7 +3426,7 @@ function Composer({
     const names = new Map(continued.map((c) => [normalizeName(c.name), c]));
     const longest = Math.max(...[...names.keys()].map((n) => n.length));
     let found:
-      | { remainder: string; resolve: CompletionPending["resolve"] }
+      | { remainder: string; resolve: HostCompletionPending["resolve"] }
       | undefined;
     for (let end = chip.end + 1; end <= text.length; end++) {
       const remainder = text.slice(chip.end, end);
@@ -3650,6 +3731,13 @@ function Composer({
       if (editing.target) return false;
       completion.invalidate();
       return input.current?.insertToken(edit.token, query) ?? false;
+    }
+    if ("groupMention" in edit && edit.groupMention) {
+      if (editing.target || replacingRef.current || submission) return false;
+      completion.invalidate();
+      return (
+        input.current?.insertGroup(edit.groupMention, query, typed) ?? false
+      );
     }
     if (typeof edit.text !== "string") return false;
     const terminator = key === ":" ? key : undefined;
@@ -4337,6 +4425,7 @@ function Composer({
       !gifs?.length &&
       !attachments.items.length &&
       !next.quiet?.length &&
+      !next.groups?.length &&
       !next.recipients.some((person) => person.explicit) &&
       taggedKey(next.recipients) === autoTags(latestSeed())
     );
@@ -4358,6 +4447,7 @@ function Composer({
     requested: readonly string[],
     fromPill = false,
     suggested: readonly string[] = [],
+    groups: readonly VerifiedGroupMention[] = [],
   ) {
     const channel = await session.channelWrites.refreshMembership(channelId);
     // A suggestion that left the chat since it was shown is not added back.
@@ -4401,6 +4491,8 @@ function Composer({
     // joined in the meantime notifies too, so check the cap again here,
     // before anyone is added or the message queues.
     if (recipients.length > 32) throw new Error("Choose at most 32 recipients");
+    // The groups' members count too, before any agent joins for this send.
+    if (groups.length) checkRecipientLimit(recipients, groups);
     if (!recipients.length) {
       // An untagged send relies on a person being present; confirm it against
       // the fresh roster and agent inventory, not the rendered snapshot.
@@ -4763,6 +4855,7 @@ function Composer({
       onCommand &&
       at === undefined &&
       !captured.recipients.length &&
+      !captured.groups?.length &&
       !captured.pending?.length &&
       !captured.forward &&
       !captured.chatCards?.length &&
@@ -4845,6 +4938,10 @@ function Composer({
       )
         throw new Error(
           "Only your available agents can be mentioned in Solo chats. Remove the unavailable recipient and retry.",
+        );
+      if (captured.groups?.length && submission)
+        throw new Error(
+          "Group mentions can't be sent from here. Remove them to send.",
         );
       // Names typed with `@.` go out as references, so none may be someone
       // the message notifies whatever its tags say.
@@ -4938,6 +5035,21 @@ function Composer({
         if (decision === null) return;
         declinedImports = decision;
       }
+      // Each group chip is checked against the relay now: still a mentionable
+      // group with that handle, named by no other. Its current members count
+      // toward the 32 a message may notify once recipients are resolved.
+      let groups: readonly VerifiedGroupMention[] = [];
+      if (captured.groups?.length) {
+        setSending(true);
+        setError(undefined);
+        groups = await verifyGroupMentions(captured.groups, {
+          read: fullSession(session)?.channels.readGroupMentions,
+          signal: attempt.signal,
+        });
+        if (valueRef.current !== captured) return;
+        // No one joins whom the sender didn't see would be added.
+        outsideGroups.confirm(groups);
+      }
       if (submission) {
         // The lookup yielded; an edited or stopped draft is not this send.
         attempt.signal.throwIfAborted();
@@ -4980,8 +5092,10 @@ function Composer({
           recipients,
           fromPill,
           suggestedKeys,
+          groups,
         ));
-      } else if (recipients.length) {
+      } else if (recipients.length || groups.length) {
+        // A group chip alone still asks whether to add its missing people.
         const channel = session.channels
           .list()
           .channels.find((item) => item.id === channelId);
@@ -5019,7 +5133,30 @@ function Composer({
           const dm = channel.channelType === "dm";
           const addsAgents =
             dm && directMessageAddsAgents(session, channel, fixedDm);
-          if (bring.length && (!dm || addsAgents)) {
+          const bringsAgents = bring.length > 0 && (!dm || addsAgents);
+          // Who the message notifies is known before anyone joins: refuse a
+          // send over the limit while no one has been added for it.
+          if (groups.length) {
+            // Switches stay as decided while the decision is read.
+            setSending(true);
+            setError(undefined);
+            const brought = new Set(
+              bringsAgents ? bring.map((agent) => agent.pubkey) : [],
+            );
+            const kept = await outside.references(
+              named.filter(
+                (person) =>
+                  !channel.members?.includes(person.pubkey) &&
+                  !brought.has(person.pubkey),
+              ),
+              attempt.signal,
+            );
+            checkRecipientLimit(
+              recipients.filter((key) => !kept.includes(key)),
+              groups,
+            );
+          }
+          if (bringsAgents) {
             setSending(true);
             setError(undefined);
             const brought = await bringing.prepare(
@@ -5053,12 +5190,22 @@ function Composer({
             announceAdded = decision.announce;
             releaseAdded = decision.release;
           }
+          // Mentioned groups' missing people switched on join before send,
+          // as switched-on people do.
+          if (outsideGroups.adding) {
+            setSending(true);
+            setError(undefined);
+            await outsideGroups.prepare(attempt.signal, current, groups);
+          }
           recipients = recipients.filter((key) => !references.includes(key));
         }
       }
       // A quiet name is a reference, unless the message also tags them
       // (mentions README §8).
       references = draftReferences(captured, recipients, references);
+      // Again once references drop out (a reference notifies no one), for
+      // the paths that add no one before this.
+      if (groups.length) checkRecipientLimit(recipients, groups);
       const draftReady = () => {
         attempt.signal.throwIfAborted();
         if (sendingFiles().some((item) => item.status === "error"))
@@ -5170,14 +5317,16 @@ function Composer({
               ? { anchorId: threadRootId, threadId: sourceRootId }
               : undefined,
           );
-        if (!tokens.length && !teams.length) return publish();
         // A detached window's relay connection would drop the chips. A team
         // sent there reads as its members' own mentions.
         const main = fullSession(sender);
-        if (!main && tokens.length)
+        if (!main && (tokens.length || groups.length))
           throw new Error("Send chips from the main window.");
-        if (!main) return publish();
-        return signMessageTokens(tokens, publish, teams);
+        const signed = groups.length
+          ? () => signGroupMentions(groups, publish)
+          : publish;
+        if (!main || (!tokens.length && !teams.length)) return signed();
+        return signMessageTokens(tokens, signed, teams);
       }
       function publishMessage(
         uploaded: readonly UploadedAttachment[],
@@ -5377,6 +5526,8 @@ function Composer({
           !queueable ||
           !host ||
           !recipients.length ||
+          // A mentioned group's members are people.
+          groups.length > 0 ||
           soloHasPeople(
             recipients,
             session.viewer,
@@ -5409,6 +5560,14 @@ function Composer({
                   : {}),
                 ...(tokens.length ? { tokens } : {}),
                 ...(teams.length ? { teams } : {}),
+                ...(captured.groups?.length
+                  ? {
+                      groups: captured.groups.map(({ id, handle }) => ({
+                        id,
+                        handle,
+                      })),
+                    }
+                  : {}),
               },
               host,
             );
@@ -5674,8 +5833,26 @@ function Composer({
         restoreBeforeEdit();
       } else finishDraft(pending);
     } catch (reason) {
+      // A group that stopped being mentionable becomes plain text in the kept
+      // draft, so the next Send goes out without notifying it, and the
+      // directory is read again so the picker stops offering it.
+      const stale =
+        reason instanceof GroupMentionError && reason.stale.length
+          ? reason.stale
+          : undefined;
+      if (stale) {
+        void groupMentions?.ensure(true);
+        if (live.current && !attempt.signal.aborted)
+          input.current?.ungroupMentions(stale.map((group) => group.id));
+      }
       if (live.current && !attempt.signal.aborted)
-        setError(reason instanceof Error ? reason.message : String(reason));
+        setError(
+          stale
+            ? staleGroupsMessage(stale)
+            : reason instanceof Error
+              ? reason.message
+              : String(reason),
+        );
     } finally {
       if (!handedOff) releaseAdded();
       admission.current = false;
@@ -6179,7 +6356,7 @@ function Composer({
         </ComposerDockSlot>
       </>
     );
-  return (
+  const tree = (
     <SelectedMentionContext.Provider value={selectedRecipients}>
       {context}
       {active && bringing.dialog}
@@ -6220,6 +6397,7 @@ function Composer({
               : undefined}
           </RequestedReceipt>
         ) : null}
+        {active && !editing.target && !submission ? outsideGroups.strip : null}
         {active && outsidePlace !== "channel" ? (
           <OutsideReferenceNotice people={namedOnly} place={outsidePlace} />
         ) : null}
@@ -7413,6 +7591,11 @@ function Composer({
         />
       )}
     </SelectedMentionContext.Provider>
+  );
+  return (
+    <GroupMentionsContext.Provider value={groupsAllowed}>
+      {tree}
+    </GroupMentionsContext.Provider>
   );
 }
 

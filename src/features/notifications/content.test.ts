@@ -89,6 +89,20 @@ it.each([
     ).toEqual({ title, body: "Hello Wes" });
   },
 );
+it("says a mention reached the viewer through a group they're in", () => {
+  expect(
+    messageNotificationText(
+      message,
+      "mention",
+      { id: "room", name: "new-notifications" },
+      { name: "Pinky" },
+      undefined,
+      undefined,
+      undefined,
+      true,
+    ).title,
+  ).toBe("Pinky mentioned a group you're in, in #new-notifications");
+});
 it("DM mentions do not expose an internal DM name; missing names use key fragments", () => {
   expect(
     messageNotificationText(

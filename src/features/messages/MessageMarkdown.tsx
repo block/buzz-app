@@ -79,10 +79,12 @@ import styles from "./Messages.module.css";
 import {
   checkedHandle,
   mayHaveIdentityLink,
+  type GroupHandles,
   namedWithoutNotifying,
   profileMentionNames,
   renderedProfileMentionParts,
 } from "./profile-mentions";
+import { useGroupHandles } from "./use-group-handles";
 import {
   isLiteralMarkdownContext,
   isPlainProse,
@@ -130,7 +132,8 @@ export function protectInlineContent(
     | "mentionLabels"
     | "emoji"
   > &
-    Partial<Pick<ChannelMessage, "teamMentions">>,
+    Partial<Pick<ChannelMessage, "teamMentions">> &
+    GroupHandles,
   profiles: ReadonlyMap<string, Profile> | undefined,
   prepared: Extract<ReturnType<typeof preparedMarkdown>, { kind: "markdown" }>,
   agents: typeof emptyReferenceDirectory.agents,
@@ -281,7 +284,7 @@ export const placeholderPattern = (protectedContent: ProtectedContent) =>
   );
 
 function inlineProtectionKey(
-  row: ChannelMessage,
+  row: ChannelMessage & GroupHandles,
   profiles: ReadonlyMap<string, Profile> | undefined,
   agents: typeof emptyReferenceDirectory.agents,
 ) {
@@ -305,6 +308,7 @@ function inlineProtectionKey(
     mentions,
     agentNames,
     emoji,
+    [...(row.groupHandles ?? [])],
   ]);
 }
 
@@ -681,8 +685,13 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
   );
   const profiles = participantProfiles ?? directory.profiles;
   const unnamed = useUnnamedProfiles(session, mayHaveIdentityLink(row.content));
+  const groupHandles = useGroupHandles(session, sourceRow.mentionGroups);
+  const groupedSource = useMemo(
+    () => (groupHandles ? { ...sourceRow, groupHandles } : sourceRow),
+    [sourceRow, groupHandles],
+  );
   const protectionKey = inlineProtectionKey(
-    sourceRow,
+    groupedSource,
     profiles,
     directory.agents,
   );
@@ -692,7 +701,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
   const protectedContent = useMemo(
     () =>
       protectInlineContent(
-        sourceRow,
+        groupedSource,
         profiles,
         prepared,
         directory.agents,
@@ -810,6 +819,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
           text={text}
           target={target}
           reference={namedWithoutNotifying(row, key)}
+          groupReach={!!row.mentionGroups?.length}
           profiles={profiles}
           agents={directory.agents}
           viewer={session?.viewer}

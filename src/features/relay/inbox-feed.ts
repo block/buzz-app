@@ -2,10 +2,11 @@ import { createInboxReactions } from "./inbox-reactions";
 import { viewerMember } from "./membership";
 import { listByteSize } from "./budget";
 import type { ChannelQueries } from "./contracts";
-import type { RelayEvent } from "./events";
+import type { ReadFilter, RelayEvent } from "./events";
 import {
   LARGE_READ_DEADLINE_MS,
   type Priority,
+  type ReadOptions,
   type RelayReader,
 } from "./reader";
 import { isTransientFailure, RelayReadTooLarge } from "./errors";
@@ -30,6 +31,13 @@ class UpdatesTooLarge extends Error {
     super("Inbox message updates exceed the read budget. Retry inbox.");
   }
 }
+/** The relay's mentions-of-me read with its group opt-in (NIP-11
+ * `live_mentions.reader_groups`): it also returns events that `g`-tag a group
+ * the reader is in, resolved by the relay when it reads. */
+const MENTIONS_OF_ME = ["buzz:mentions", "buzz:mentions-groups"];
+/** Group reads always carry a window: their cost grows with how many group
+ * mentions it holds. */
+const GROUP_MENTIONS_WINDOW_SECONDS = 30 * 24 * 60 * 60;
 const cursorOf = (event: RelayEvent) => ({
   until: event.created_at,
   before_id: event.id,
@@ -139,6 +147,7 @@ export function createInboxFeed({
   admit,
   retainedEditIds,
   recoverable = () => true,
+  groupMentions,
   notify = (listener) => listener(),
 }: {
   viewer: string;
@@ -150,13 +159,31 @@ export function createInboxFeed({
   /** The same for reactions, which retry their later reads on their own. */
   reactionReader?: RelayReader;
   /** Admits settled mentions and updates in a single batch. Throws, admitting
-   * nothing, when an update is withheld or `signal` or access has moved on. */
-  admit: (events: readonly RelayEvent[], signal: AbortSignal) => void;
+   * nothing, when an update is withheld or `signal` or access has moved on.
+   * `viaGroup` names those the group read returned for their groups, which
+   * mention the viewer (see `groupMentions.mark`). */
+  admit: (
+    events: readonly RelayEvent[],
+    signal: AbortSignal,
+    viaGroup: readonly string[],
+  ) => void;
   /** Private lookup in the existing bounded unread evidence owner. */
   retainedEditIds: (ids: readonly string[]) => readonly string[];
   /** Whether a failure now may be left to session recovery; one before the
    * first reconnect refresh is left to that refresh. */
   recoverable?: () => boolean;
+  /** Where the relay advertises `live_mentions.reader_groups`. `read` is
+   * `reader` for the group read, undefined when the relay refuses it, as a
+   * server with group mentions off does; `mark` records admitted events that
+   * read returned for their groups, which mention the viewer by construction,
+   * and has unread classify them again. */
+  groupMentions?: Readonly<{
+    read: (
+      filter: ReadFilter,
+      settings: ReadOptions,
+    ) => Promise<readonly RelayEvent[] | undefined>;
+    mark: (ids: readonly string[]) => void;
+  }>;
   notify?: (listener: () => void) => void;
 }) {
   const reactions = createInboxReactions({
@@ -174,7 +201,9 @@ export function createInboxFeed({
   let controller: AbortController | undefined;
   let requested = false;
   // Kept once reduced, so a reconnect does not fetch an oversized page again.
-  let mentionLimit = MENTION_LIMIT;
+  const pageLimit = { direct: MENTION_LIMIT, groups: MENTION_LIMIT };
+  /** The refused group read is logged once per connection. */
+  let refusalLogged = false;
   /** Live updates of what the running refresh has read but not admitted: the
    * session drops an update whose target it does not hold. */
   let arrivals:
@@ -182,11 +211,13 @@ export function createInboxFeed({
     | undefined;
   let snapshot: InboxFeedSnapshot = Object.freeze({ status: "idle" });
   const listeners = new Set<() => void>();
+  const direct = (event: RelayEvent) =>
+    event.tags.some(([name, value]) => name === "p" && value === viewer);
+  const grouped = (event: RelayEvent) =>
+    event.tags.some(([name]) => name === "g");
   // Metadata can hide a row without revoking access. Settle its overlays before
   // later ordinary metadata can reveal the retained mention.
-  const admitted = (event: RelayEvent) => {
-    if (!event.tags.some(([name, value]) => name === "p" && value === viewer))
-      return false;
+  const joined = (event: RelayEvent) => {
     const hs = event.tags.filter(([name]) => name === "h");
     return (
       hs.length === 1 &&
@@ -325,6 +356,57 @@ export function createInboxFeed({
       // Authorized responses can have short pages. Only empty ends the walk.
     }
   }
+  /** Reads a page of mentions, halving it while it is over the size budget. */
+  async function readFitting<T>(
+    side: keyof typeof pageLimit,
+    read: (limit: number) => Promise<T>,
+    current: () => boolean,
+  ): Promise<T> {
+    for (;;)
+      try {
+        return await read(pageLimit[side]);
+      } catch (error) {
+        if (
+          !(error instanceof RelayReadTooLarge) ||
+          pageLimit[side] <= SMALLEST_READ ||
+          !current()
+        )
+          throw error;
+        pageLimit[side] = Math.floor(pageLimit[side] / 2);
+      }
+  }
+  /** Mentions of the groups the viewer is in, at parity with `#p`: the relay
+   * resolves which groups are theirs when it reads, so every event it returns
+   * mentions them. A refused read adds none and keeps those already loaded;
+   * the next refresh asks again. */
+  async function readGroupMentions(
+    groups: NonNullable<typeof groupMentions>,
+    settings: ReadOptions,
+    current: () => boolean,
+  ): Promise<readonly RelayEvent[]> {
+    const since = Math.floor(Date.now() / 1000) - GROUP_MENTIONS_WINDOW_SECONDS;
+    const page = await readFitting(
+      "groups",
+      (limit) =>
+        groups.read(
+          {
+            kinds: mentionKinds,
+            "#p": [viewer],
+            "#t": MENTIONS_OF_ME,
+            since,
+            limit,
+          },
+          settings,
+        ),
+      current,
+    );
+    if (!page && current()) {
+      if (!refusalLogged)
+        console.warn("The relay refused the group mentions read.");
+      refusalLogged = true;
+    }
+    return (page ?? []).filter((event) => direct(event) || grouped(event));
+  }
   async function refresh(priority: Priority = "foreground") {
     if (closed) return;
     if (work) return work;
@@ -334,66 +416,103 @@ export function createInboxFeed({
     controller = owned;
     work = (async () => {
       try {
-        // Bounded addressed chat history; nonchat and approvals belong elsewhere.
-        let page: readonly RelayEvent[] | undefined;
-        while (!page)
-          try {
-            page = await reader.read(
-              [{ kinds: mentionKinds, "#p": [viewer], limit: mentionLimit }],
-              {
-                signal: owned.signal,
-                priority,
-                deadlineMs: LARGE_READ_DEADLINE_MS,
-              },
-            );
-          } catch (error) {
-            if (
-              !(error instanceof RelayReadTooLarge) ||
-              mentionLimit <= SMALLEST_READ ||
-              generation !== epoch
-            )
-              throw error;
-            mentionLimit = Math.floor(mentionLimit / 2);
-          }
-        if (closed || generation !== epoch) return;
-        const mentions = page
-          .filter(
-            (event) => mentionKinds.includes(event.kind) && admitted(event),
-          )
-          .sort(newestFirst);
-        arrivals = {
-          targets: new Set(mentions.map((event) => event.id)),
-          updates: new Map(),
-        };
-        const settled: RelayEvent[] = [];
-        let failure = await settle(
-          mentions,
-          settled,
-          owned.signal,
-          priority,
-        ).catch((error: unknown) => error);
         const current = () =>
           !closed && generation === epoch && !owned.signal.aborted;
-        /** Halves a refused batch, so an update that can't be verified holds
-         * back only the mentions linked to it. */
-        const admitSets = (sets: readonly RelayEvent[][]) => {
-          if (!current()) return;
-          try {
-            admit(sets.flat(), owned.signal);
-          } catch (error) {
-            if (sets.length === 1) {
-              failure ??= error;
-              return;
-            }
-            const middle = Math.ceil(sets.length / 2);
-            admitSets(sets.slice(0, middle));
-            admitSets(sets.slice(middle));
-          }
+        const settings: ReadOptions = {
+          signal: owned.signal,
+          priority,
+          deadlineMs: LARGE_READ_DEADLINE_MS,
         };
-        // In one pass, so Activity changes once.
-        const late = arrived(settled.map((event) => event.id));
-        for (const batch of admissionBatches([...settled, ...late]))
-          admitSets(batch);
+        const shown = new Set<string>();
+        /** Settles the page's mentions and admits them, leaving out those that
+         * fail; resolves to the first such error. */
+        const load = async (
+          page: readonly RelayEvent[],
+          viaGroup: boolean,
+        ): Promise<unknown> => {
+          const mentions = page
+            .filter(
+              (event) => mentionKinds.includes(event.kind) && joined(event),
+            )
+            .sort(newestFirst);
+          arrivals ??= { targets: new Set(), updates: new Map() };
+          for (const event of mentions) arrivals.targets.add(event.id);
+          const settled: RelayEvent[] = [];
+          let failure = await settle(
+            mentions,
+            settled,
+            owned.signal,
+            priority,
+          ).catch((error: unknown) => error);
+          /** Halves a refused batch, so an update that can't be verified holds
+           * back only the mentions linked to it. */
+          const admitSets = (sets: readonly RelayEvent[][]) => {
+            if (!current()) return;
+            const events = sets.flat();
+            try {
+              admit(
+                events,
+                owned.signal,
+                viaGroup ? events.filter(grouped).map((event) => event.id) : [],
+              );
+              for (const event of events) shown.add(event.id);
+            } catch (error) {
+              if (sets.length === 1) {
+                failure ??= error;
+                return;
+              }
+              const middle = Math.ceil(sets.length / 2);
+              admitSets(sets.slice(0, middle));
+              admitSets(sets.slice(middle));
+            }
+          };
+          // In one pass, so Activity changes once.
+          const late = arrived(settled.map((event) => event.id));
+          for (const batch of admissionBatches([...settled, ...late]))
+            admitSets(batch);
+          return failure;
+        };
+        // Bounded addressed chat history; nonchat and approvals belong elsewhere.
+        const page = (
+          await readFitting(
+            "direct",
+            (limit) =>
+              reader.read(
+                [{ kinds: mentionKinds, "#p": [viewer], limit }],
+                settings,
+              ),
+            current,
+          )
+        ).filter(direct);
+        if (!current()) return;
+        let failure = await load(page, false);
+        if (!current()) return;
+        // The viewer's own mentions are shown first, so no failure or retry of
+        // the group read holds them back.
+        if (groupMentions && !(failure && isTransientFailure(failure)))
+          try {
+            const found = await readGroupMentions(
+              groupMentions,
+              settings,
+              current,
+            );
+            if (!current()) return;
+            groupMentions.mark(
+              found
+                .filter((event) => grouped(event) && shown.has(event.id))
+                .map((event) => event.id),
+            );
+            // Admitting these can evict a direct mention with its edits, so
+            // its copy here must not return without them.
+            const own = new Set(page.map((event) => event.id));
+            const groupFailure = await load(
+              found.filter((event) => !own.has(event.id)),
+              true,
+            );
+            failure ??= groupFailure;
+          } catch (error) {
+            failure ??= error;
+          }
         if (!current()) return;
         if (failure) throw failure;
         publish({ status: "ready", error: undefined, transient: undefined });
@@ -467,6 +586,7 @@ export function createInboxFeed({
     },
     reconnect() {
       reactions.reconnect();
+      refusalLogged = false;
       if (requested) void refresh();
     },
     clear() {

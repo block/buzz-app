@@ -361,6 +361,8 @@ export function bindMessageNotifications(
               ),
               owned.profiles.snapshot(),
               owned.agentLibrary.snapshot().identities,
+              owned.unread.attention(message.channelId, message.messageId)
+                .viaGroup,
             );
           },
         );

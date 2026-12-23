@@ -66,6 +66,7 @@ import {
   threadChannel,
   threadReference,
 } from "../features/relay/thread-reference";
+import { metadataMembershipAuthority } from "../features/relay/membership-authority";
 import {
   editedTags,
   quoted as quotedValue,
@@ -243,13 +244,13 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "agent_create",
-    "Submit an unsaved agent-creation draft for your owner to review. Nothing is created until they save it. Use a type key from agent_types; instructions are optional; picture is a local image file for its avatar.",
+    "Submit an unsaved agent-creation draft for your owner to review. Nothing is created until they save it. Use a type key from agent_types; instructions are optional; picture is a local image file for its avatar; an animated GIF or WebP up to 512 × 512 px and 3.5 MB plays.",
     { type: str, name: str, instructions: str, picture: str },
     ["type", "name"],
   ),
   tool(
     "agent_update",
-    "Submit an unsaved draft of changes to one of your owner's agents, yourself included, for them to review. agent is its pubkey or exact name; type is a key from agent_types; picture is a local image file for its avatar. Supported runtime settings can be proposed for your owner’s local agents in this community. Nothing changes until the owner saves it.",
+    "Submit an unsaved draft of changes to one of your owner's agents, yourself included, for them to review. agent is its pubkey or exact name; type is a key from agent_types; picture is a local image file for its avatar; an animated GIF or WebP up to 512 × 512 px and 3.5 MB plays. Supported runtime settings can be proposed for your owner’s local agents in this community. Nothing changes until the owner saves it.",
     {
       agent: str,
       name: str,
@@ -436,7 +437,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "workspace_conversations",
-    "List the conversations you can read that your owner filed in a workspace. Local host only. A false complete flag means a scan or output limit was reached. Live relay changes can affect results during pagination.",
+    "List the conversations you can read that your owner filed in a workspace. Local host only. A false complete flag means a scan or output limit was reached, or that a conversation's membership could not be confirmed now and it was left out. Live relay changes can affect results during pagination.",
     {
       workspace: { ...str, description: "Exact ID from workspace_list." },
       include_archived: {
@@ -2271,12 +2272,12 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
   async media_get(tools, args) {
     const media = await tools.client.media(required(args, "url"));
     const saved = `Saved ${media.path} (${media.type}, ${media.size} bytes).`;
-    if (media.data) {
+    const data = media.data ?? media.preview;
+    if (data) {
       // The first 12 bytes name the type.
-      const head = atob(media.data.slice(0, 16));
+      const head = atob(data.slice(0, 16));
       const type = sniff(Uint8Array.from(head, (c) => c.charCodeAt(0)));
-      if (type?.startsWith("image/"))
-        return { data: media.data, type, text: saved };
+      if (type?.startsWith("image/")) return { data, type, text: saved };
     }
     return `${saved} Open it with your own tools.`;
   },
@@ -3144,6 +3145,16 @@ class Tools {
       : "The community accepted the update but does not show it yet.";
   }
 
+  /** Whether the channel's metadata names a membership authority (NIP-MA),
+   * which decides its membership changes: an accepted one may wait for it. */
+  async decidedByAuthority(channel: string) {
+    return !!metadataMembershipAuthority(
+      (await this.metadata(channel).catch(() => undefined)) as
+        | RelayEvent
+        | undefined,
+    );
+  }
+
   /** Adds and removes members, each tried on its own, and reports each as the
    * roster shows it. `changed` is whether any was accepted. */
   async change(
@@ -3186,6 +3197,12 @@ class Tools {
     );
     const who = (key: string) =>
       names.has(key) ? `${key} ${names.get(key)}` : key;
+    const pending =
+      roster instanceof Error ||
+      add.some((key) => !refused.has(key) && !added(roster, key)) ||
+      remove.some((key) => !refused.has(key) && !removed(roster, key))
+        ? await this.decidedByAuthority(channel)
+        : false;
     // With no role asked for, the relay gives a new member the channel's
     // join_role, which is guest on an announce channel.
     const shown = (key: string) =>
@@ -3200,7 +3217,9 @@ class Tools {
           ? `${who(key)}: the community accepted it but ${roster.message}`
           : done?.(roster, key)
             ? `${verb} ${who(key)}${verb === "added" && (role || shown(key) !== "member") ? ` as ${shown(key)}` : ""}`
-            : `${who(key)}: the community accepted it but does not show it yet`;
+            : pending
+              ? `${who(key)}: requested; the channel's membership authority decides`
+              : `${who(key)}: the community accepted it but does not show it yet`;
     return {
       changed: refused.size < add.length + remove.length,
       lines: [
@@ -4524,6 +4543,14 @@ async function lifecycle(
   };
   const now = await until(shown, Boolean).catch(unread);
   if (now === true) return `${done[action]} ${channel}`;
+  // Only a readback that completed and doesn't show the change can be waiting
+  // on an authority; a failed read keeps its own reason below.
+  if (
+    now === false &&
+    (action === "join" || action === "leave") &&
+    (await tools.decidedByAuthority(channel))
+  )
+    return `${action === "join" ? "Join" : "Leave"} requested; the channel's membership authority decides.`;
   return `The community accepted ${action} but ${now ? now.message : "does not show it yet"}.`;
 }
 

@@ -1228,7 +1228,11 @@ export async function connectNativeTransport(
     },
     ...(readCommunity
       ? {
-          async readStateSnapshot(signal: AbortSignal) {
+          async readStateSnapshot(
+            signal: AbortSignal,
+            _requestId?: string,
+            priority: "foreground" | "background" = "foreground",
+          ) {
             const response = await admitSignedRequest(
               origin,
               transport.viewer,
@@ -1238,6 +1242,7 @@ export async function connectNativeTransport(
                   "/query",
                   readSnapshotFilter(transport.viewer),
                   signal,
+                  priority,
                 ),
               signal,
               undefined,

@@ -60,7 +60,10 @@ it("does not start request or live-phase observations for excluded communities",
 
 it("classifies HTTP status, failures, and sanitized request operations", () => {
   expect(httpOutcome(200)).toBe("ok");
-  expect(httpOutcome(404)).toBe("network");
+  expect(httpOutcome(401)).toBe("refused");
+  expect(httpOutcome(403)).toBe("refused");
+  expect(httpOutcome(404)).toBe("refused");
+  expect(httpOutcome(408)).toBe("timeout");
   expect(httpOutcome(429)).toBe("rate_limited");
   expect(httpOutcome(503)).toBe("http_5xx");
 
@@ -70,6 +73,12 @@ it("classifies HTTP status, failures, and sanitized request operations", () => {
   timeout.name = "TimeoutError";
   expect(requestFailure(abort)).toBe("aborted");
   expect(requestFailure(timeout)).toBe("timeout");
+  expect(requestFailure(new DOMException("cancelled", "AbortError"))).toBe(
+    "aborted",
+  );
+  expect(requestFailure(new DOMException("timed out", "TimeoutError"))).toBe(
+    "timeout",
+  );
   expect(requestFailure(new Error("offline"))).toBe("network");
 
   expect(requestOperation("/profiles/search")).toBe("search");

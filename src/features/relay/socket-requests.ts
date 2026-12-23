@@ -27,6 +27,7 @@ type PublicationOutcome =
   | "timeout"
   | "aborted"
   | "rate_limited"
+  | "refused"
   | "network";
 type Publication = {
   event: VerifiedEvent;
@@ -171,7 +172,7 @@ export function createSocketPublications(
             publicationRefusal(data[3]),
             rejected ? data[3] : undefined,
           ),
-          data[3].startsWith("rate-limited:") ? "rate_limited" : "network",
+          data[3].startsWith("rate-limited:") ? "rate_limited" : "refused",
         );
       }
       return true;

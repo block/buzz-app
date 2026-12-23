@@ -2665,9 +2665,19 @@ describe("a joined batch over the replay batch size", () => {
 
   it("establishes each channel when its replay ends, with that replay's continuity", async () => {
     vi.useFakeTimers({ now: 1_700_000_000_000 });
+    const phases = vi.fn();
+    const offPhase = telemetryEmitter.subscribe("livePhase", phases);
     const h = setup([], undefined, 2048);
     try {
       const { next, replay } = await reconnected(h);
+      expect(phases).toHaveBeenCalledTimes(1);
+      expect(phases.mock.calls[0]?.[0]).toMatchObject({
+        type: "livePhase",
+        kind: "connect",
+        routes: ids.length + 2,
+        routeErrors: 0,
+      });
+      phases.mockClear();
       expect(scopeOf(replay)).toEqual(ids);
       // The live batch replays nothing, so its channels wait for the replay.
       expect(channels(h)).toEqual([]);
@@ -2687,8 +2697,16 @@ describe("a joined batch over the replay batch size", () => {
       expect(channels(h)).toEqual([
         [ids, undefined, ids.filter((id) => id !== "channel-1")],
       ]);
+      expect(phases).toHaveBeenCalledTimes(1);
+      expect(phases.mock.calls[0]?.[0]).toMatchObject({
+        type: "livePhase",
+        kind: "reconnect",
+        routes: ids.length + 2,
+        routeErrors: 0,
+      });
     } finally {
       h.owner.dispose();
+      offPhase();
     }
   });
 
@@ -5123,6 +5141,123 @@ it.each([
     expect(await result).toMatchObject({ sent });
   } finally {
     h.owner.dispose();
+  }
+});
+
+it("waits for a channel route before emitting livePhase on first connect and reports socket timeouts and refusals", async () => {
+  vi.useFakeTimers();
+  const phases = vi.fn();
+  const samples = vi.fn();
+  const offPhase = telemetryEmitter.subscribe("livePhase", phases);
+  const offRequest = telemetryEmitter.subscribe("requests", samples);
+  const h = setup([]);
+  let authTimeout: ReturnType<typeof setup> | undefined;
+  let authRejected: ReturnType<typeof setup> | undefined;
+  try {
+    // Global routes settling before the roster supplies channels must not complete coverage.
+    await h.first.auth();
+    for (const [, id] of h.first.requests())
+      await h.first.receive(["EOSE", id]);
+    expect(phases).not.toHaveBeenCalled();
+
+    h.owner.update(["a", "b"], ["a"]);
+    const routeA = h.first
+      .requests()
+      .find((request) => scopeOf(request).includes("a"));
+    const routeB = h.first
+      .requests()
+      .find((request) => scopeOf(request).includes("b"));
+    assert.exists(routeA);
+    assert.exists(routeB);
+    await h.first.receive(["EOSE", routeA[1]]);
+    expect(phases).not.toHaveBeenCalled();
+    await h.first.receive([
+      "CLOSED",
+      routeB[1],
+      "restricted: not a channel member",
+    ]);
+    expect(phases).toHaveBeenCalledTimes(1);
+    expect(phases.mock.calls[0]?.[0]).toMatchObject({
+      type: "livePhase",
+      kind: "connect",
+      routes: 4,
+      routeErrors: 1,
+    });
+    expect(samples).toHaveBeenCalledWith(
+      expect.objectContaining({ operation: "query", outcome: "refused" }),
+    );
+
+    // Publication OK rejections report refused or rate_limited, not network.
+    const refusedEvent = message(h.key, "a", "refused", 1700000000);
+    const refusedPub = h.owner
+      .publish?.(refusedEvent, new AbortController().signal)
+      .catch((error) => error);
+    await Promise.resolve();
+    await h.first.receive([
+      "OK",
+      refusedEvent.id,
+      false,
+      "restricted: not a channel member",
+    ]);
+    await refusedPub;
+    expect(samples).toHaveBeenCalledWith(
+      expect.objectContaining({ operation: "publish", outcome: "refused" }),
+    );
+
+    const limitedEvent = message(h.key, "a", "limited", 1700000001);
+    const limitedPub = h.owner
+      .publish?.(limitedEvent, new AbortController().signal)
+      .catch((error) => error);
+    await Promise.resolve();
+    await h.first.receive([
+      "OK",
+      limitedEvent.id,
+      false,
+      "rate-limited: slow down",
+    ]);
+    await limitedPub;
+    expect(samples).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: "publish",
+        outcome: "rate_limited",
+      }),
+    );
+
+    // Wake-check probe timeout reports timeout, not network.
+    samples.mockClear();
+    h.first.silent = true;
+    await vi.advanceTimersByTimeAsync(20_000);
+    h.owner.check?.();
+    await vi.advanceTimersByTimeAsync(LIVE_CHECK_TIMEOUT_MS);
+    expect(samples).toHaveBeenCalledWith(
+      expect.objectContaining({ operation: "query", outcome: "timeout" }),
+    );
+
+    // AUTH timeout and AUTH rejection report timeout and refused.
+    samples.mockClear();
+    authTimeout = setup([]);
+    await authTimeout.first.receive(["AUTH", "challenge"]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(samples).toHaveBeenCalledWith(
+      expect.objectContaining({ operation: "auth", outcome: "timeout" }),
+    );
+
+    samples.mockClear();
+    authRejected = setup([]);
+    await authRejected.first.receive(["AUTH", "challenge"]);
+    const auth = authRejected.first.sent.find(
+      (frame) => frame[0] === "AUTH",
+    )?.[1] as { id: string };
+    await authRejected.first.receive(["OK", auth.id, false, "restricted: no"]);
+    expect(samples).toHaveBeenCalledWith(
+      expect.objectContaining({ operation: "auth", outcome: "refused" }),
+    );
+  } finally {
+    h.owner.dispose();
+    authTimeout?.owner.dispose();
+    authRejected?.owner.dispose();
+    offPhase();
+    offRequest();
   }
 });
 

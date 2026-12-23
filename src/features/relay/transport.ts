@@ -636,7 +636,11 @@ function brokerRefusals(community: () => string) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    async fetch(input: RequestInfo | URL, init?: RequestInit) {
+    async fetch(
+      input: RequestInfo | URL,
+      init?: RequestInit,
+      priority: "foreground" | "background" = "foreground",
+    ) {
       const active = telemetryEmitter.hasListeners("requests");
       const path = active
         ? (new URL(String(input), "http://localhost").pathname
@@ -654,11 +658,7 @@ function brokerRefusals(community: () => string) {
         ? startRequest({
             community: community(),
             operation: requestOperation(path),
-            priority:
-              new Headers(init?.headers).get("X-Buzz-Read-Priority") ===
-              "background"
-                ? "background"
-                : "foreground",
+            priority,
           })
         : undefined;
       let response: Response;
@@ -838,13 +838,17 @@ export async function connectBrokerTransport(
   const publish = async (event: RelayEvent, signal: AbortSignal) => {
     if (session.memberAdministration === true && isAdminAddition(event, viewer))
       return routeWriter("member-administration").publish(event, signal);
-    const result = await fetch(`${endpoint}/publish`, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: publicationHeaders(),
-      body: JSON.stringify(event),
-      signal,
-    });
+    const result = await fetch(
+      `${endpoint}/publish`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: publicationHeaders(),
+        body: JSON.stringify(event),
+        signal,
+      },
+      event.kind === ARTIFACT_KIND ? "background" : "foreground",
+    );
     recordServerTiming(result, profiling, event.id);
     return acceptPublish(result, event.id);
   };
@@ -1405,17 +1409,21 @@ export async function connectBrokerTransport(
             priority: "foreground" | "background",
           ) {
             return measureQuery(endpoint, priority, async (sized) => {
-              const response = await fetch(`${endpoint}/query`, {
-                method: "POST",
-                credentials: "same-origin",
-                headers: {
-                  "Content-Type": "application/json",
+              const response = await fetch(
+                `${endpoint}/query`,
+                {
+                  method: "POST",
+                  credentials: "same-origin",
+                  headers: {
+                    "Content-Type": "application/json",
+                  },
+                  body: JSON.stringify(
+                    readSnapshotFilter(session.viewer as string),
+                  ),
+                  signal,
                 },
-                body: JSON.stringify(
-                  readSnapshotFilter(session.viewer as string),
-                ),
-                signal,
-              });
+                priority,
+              );
               if (!response.ok)
                 throw new Error(
                   `Read-state snapshot failed (${response.status})`,
@@ -1729,21 +1737,25 @@ export async function connectBrokerTransport(
       ? {
           async channelActivity(channelIds, signal) {
             return measureQuery(endpoint, "background", async (sized) => {
-              const result = await fetch(`${endpoint}/channel-activity`, {
-                method: "POST",
-                credentials: "same-origin",
-                headers: {
-                  "Content-Type": "application/json",
+              const result = await fetch(
+                `${endpoint}/channel-activity`,
+                {
+                  method: "POST",
+                  credentials: "same-origin",
+                  headers: {
+                    "Content-Type": "application/json",
+                  },
+                  body: JSON.stringify(
+                    channelIds.map((channelId) => ({
+                      kinds: [9, 40002, 40008, 45001, 45003],
+                      "#h": [channelId],
+                      limit: 1,
+                    })),
+                  ),
+                  signal,
                 },
-                body: JSON.stringify(
-                  channelIds.map((channelId) => ({
-                    kinds: [9, 40002, 40008, 45001, 45003],
-                    "#h": [channelId],
-                    limit: 1,
-                  })),
-                ),
-                signal,
-              });
+                "background",
+              );
               if (!result.ok) throw await relayReadError(result);
               return parseEvents(
                 parseJsonResponse(sized(await result.text())),
@@ -1756,15 +1768,19 @@ export async function connectBrokerTransport(
       : {}),
     searchProfiles: (query, limit, page, signal, priority) =>
       measureQuery(endpoint, priority, async (sized) => {
-        const result = await fetch(`${endpoint}/profile-search`, {
-          method: "POST",
-          credentials: "same-origin",
-          headers: {
-            "Content-Type": "application/json",
+        const result = await fetch(
+          `${endpoint}/profile-search`,
+          {
+            method: "POST",
+            credentials: "same-origin",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ query, limit, page }),
+            signal,
           },
-          body: JSON.stringify({ query, limit, page }),
-          signal,
-        });
+          priority,
+        );
         if (!result.ok) throw await readResponseError(result);
         return parseEvents(
           parseJsonResponse(sized(await result.text())),
@@ -1783,15 +1799,19 @@ export async function connectBrokerTransport(
       ),
     query: (filters, signal, requestId = "read", priority = "foreground") =>
       measureQuery(endpoint, priority, async (sized) => {
-        const result = await fetch(`${endpoint}/query`, {
-          method: "POST",
-          credentials: "same-origin",
-          headers: {
-            "Content-Type": "application/json",
+        const result = await fetch(
+          `${endpoint}/query`,
+          {
+            method: "POST",
+            credentials: "same-origin",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(filters),
+            signal: signal ?? null,
           },
-          body: JSON.stringify(filters),
-          signal: signal ?? null,
-        });
+          priority,
+        );
         if (!result.ok) throw await relayReadError(result);
         recordServerTiming(result, profiling, requestId);
         return profiling.measureAsync("read.verify", requestId, async () =>
@@ -1969,6 +1989,9 @@ export async function connectSignedTransport(
           "profile-search",
           principal().api,
           "read",
+          undefined,
+          false,
+          priority,
         );
         if (!result.ok) throw await readResponseError(result);
         return parseEvents(
@@ -1988,6 +2011,9 @@ export async function connectSignedTransport(
           requestId,
           principal().api,
           "read",
+          undefined,
+          false,
+          priority,
         );
         if (!result.ok) throw await relayReadError(result);
         recordServerTiming(result, profiling, requestId);
@@ -2013,6 +2039,9 @@ async function signedPost(
   kind: ApiWork = "request",
   reason?: (body: unknown, status: number) => string | undefined,
   migrationWrite = false,
+  priority: "foreground" | "background" = kind === "artifact"
+    ? "background"
+    : "foreground",
 ) {
   signal?.throwIfAborted();
   return admission.prepare(async () => {
@@ -2021,12 +2050,7 @@ async function signedPost(
       admission,
       () =>
         profiling.measureAsync("http.fetch", id, () =>
-          signer.request(
-            url,
-            body,
-            signal,
-            kind === "artifact" ? "background" : "foreground",
-          ),
+          signer.request(url, body, signal, priority),
         ),
       signal,
       reason,

@@ -812,6 +812,31 @@ export function subscribeRelayTraffic(
           [...routes.values()].some((route) => route.status === "pending")),
     );
   };
+  const checkPhaseComplete = () => {
+    if (
+      closed ||
+      phase?.auth === undefined ||
+      (!replayStopped && replayQueue.size > 0) ||
+      ![...routeSnapshots.values()].some((route) => route.channelId) ||
+      [...routes.values()].some((route) => route.status === "pending")
+    )
+      return;
+    const completed = phase;
+    const auth = phase.auth;
+    phase = undefined;
+    completed.emit({
+      version: 1,
+      type: "livePhase",
+      community: relayOrigin(url),
+      kind: completed.kind,
+      authMs: Math.max(0, Math.round(auth - completed.start)),
+      coverageMs: Math.max(0, Math.round(performance.now() - auth)),
+      routes: routeSnapshots.size,
+      routeErrors: [...routeSnapshots.values()].filter(
+        (route) => route.status === "error" || route.status === "limited",
+      ).length,
+    });
+  };
   const notify = () => {
     setupState();
     if (closed) return;
@@ -861,27 +886,7 @@ export function subscribeRelayTraffic(
       }
     }
     routeSnapshots = next;
-    if (
-      phase?.auth !== undefined &&
-      (replayStopped || replayQueue.size === 0) &&
-      [...routes.values()].every((route) => route.status !== "pending")
-    ) {
-      const completed = phase;
-      const auth = phase.auth;
-      phase = undefined;
-      completed.emit({
-        version: 1,
-        type: "livePhase",
-        community: relayOrigin(url),
-        kind: completed.kind,
-        authMs: Math.max(0, Math.round(auth - completed.start)),
-        coverageMs: Math.max(0, Math.round(performance.now() - auth)),
-        routes: next.size,
-        routeErrors: [...next.values()].filter(
-          (route) => route.status === "error" || route.status === "limited",
-        ).length,
-      });
-    }
+    checkPhaseComplete();
     callbacks.state(
       Object.freeze({
         status:
@@ -1075,10 +1080,10 @@ export function subscribeRelayTraffic(
     if (!heard && !admission.delay()) {
       sendProbe();
       clearTimeout(deadline);
-      deadline = setTimeout(
-        () => unresponsive?.("Live connection stopped answering"),
-        setupTimeoutMs,
-      );
+      deadline = setTimeout(() => {
+        if (probe) finishTiming(probe, "timeout");
+        unresponsive?.("Live connection stopped answering");
+      }, setupTimeoutMs);
     }
     heard = false;
     // A minute authenticated restores prompt recovery for the next rollout;
@@ -1939,8 +1944,13 @@ export function subscribeRelayTraffic(
     let authId: string | undefined;
     let authSentAt = 0;
     let authenticating = false;
+    const authTimedOut = () => {
+      if (!valid()) return;
+      if (authId) finishTiming(authId, "timeout");
+      reconnect("Live authentication timed out");
+    };
     deadline = setTimeout(
-      () => reconnect("Live authentication timed out"),
+      authTimedOut,
       ws.connectionTimeoutMs ?? LIVE_AUTH_TIMEOUT_MS,
     );
     ws.onopen = () => {
@@ -1948,10 +1958,7 @@ export function subscribeRelayTraffic(
       log.info(`${peer} connected`);
       if (ws.connectionTimeoutMs !== undefined) {
         clearTimeout(deadline);
-        deadline = setTimeout(
-          () => reconnect("Live authentication timed out"),
-          LIVE_AUTH_TIMEOUT_MS,
-        );
+        deadline = setTimeout(authTimedOut, LIVE_AUTH_TIMEOUT_MS);
       }
     };
     const incoming: {
@@ -2142,18 +2149,24 @@ export function subscribeRelayTraffic(
               (data[0] === "OK" &&
                 (data[1] === authId || data[1] === presenceReceipt?.id)) ||
               data[0] === "CLOSED"
-            )
+            ) {
+              const reason =
+                data[0] === "OK"
+                  ? typeof data[3] === "string"
+                    ? data[3]
+                    : ""
+                  : typeof data[2] === "string"
+                    ? data[2]
+                    : "";
               finishTiming(
                 data[1],
                 data[0] === "EOSE" || (data[0] === "OK" && data[2] === true)
                   ? "ok"
-                  : (typeof data[3] === "string" &&
-                        data[3].startsWith("rate-limited:")) ||
-                      (typeof data[2] === "string" &&
-                        data[2].startsWith("rate-limited:"))
+                  : reason.startsWith("rate-limited:")
                     ? "rate_limited"
-                    : "network",
+                    : "refused",
               );
+            }
           }
         }
         if (
@@ -2599,6 +2612,7 @@ export function subscribeRelayTraffic(
           if (closed || generation !== current) return;
           if (failed) notify();
           pump();
+          checkPhaseComplete();
           return;
         }
         clearTimeout(route.deadline);
@@ -3018,6 +3032,7 @@ export function subscribeRelayTraffic(
         if (Date.now() - probedAt < LIVE_CHECK_TIMEOUT_MS) return;
         clearTimeout(checkDeadline);
         checkDeadline = undefined;
+        if (probe) finishTiming(probe, "timeout");
       } else if (!network && Date.now() - answeredAt < LIVE_CHECK_FRESH_MS)
         return;
       // A cooldown forbids the probe, not the doubt: the socket stays
@@ -3034,6 +3049,7 @@ export function subscribeRelayTraffic(
       sendProbe();
       checkDeadline = setTimeout(() => {
         checkDeadline = undefined;
+        if (probe) finishTiming(probe, "timeout");
         unresponsive?.("Live connection did not answer a wake check");
       }, LIVE_CHECK_TIMEOUT_MS);
       notify();

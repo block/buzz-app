@@ -447,12 +447,15 @@ it("keeps the settings and tags of the record it replaces", async () => {
     ["client-id", expect.any(String)],
   ]);
   expect(written).toEqual({
-    content,
-    tags: [
-      ["d", agent.pubkey],
-      ["runtime", "example/echo"],
-      ["a", "30175:owner:p1"],
-    ],
+    prior: {
+      content,
+      tags: [
+        ["d", agent.pubkey],
+        ["runtime", "example/echo"],
+        ["a", "30175:owner:p1"],
+      ],
+    },
+    head: { created_at: listed?.created_at, id: listed?.id },
   });
 });
 

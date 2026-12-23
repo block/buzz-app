@@ -749,9 +749,9 @@ type Listing = Readonly<{
   name: string;
   picture?: string;
   runtime?: string;
-  /** The newest kind 30177 event observed for this listing, so an older
+  /** The kind 30177 event this was read from or written as, so an older
    * replay or read never overwrites a newer record. */
-  head?: Readonly<{ created_at: number; id: string }> | undefined;
+  head: Readonly<{ created_at: number; id: string }>;
   /** The record as read or written, kept by the next one written. */
   prior?: AgentRecordBody | undefined;
 }>;
@@ -791,20 +791,9 @@ function listingsOf(events: readonly EventData[], viewer: string) {
   }
   return freezeArray(listings);
 }
-/** Whether `incoming` supersedes `existing`: when both carry an event head,
- * only a strictly newer head wins. A local write has no head: it beats a read
- * that may predate it, and its live echo replaces it. */
-function supersedesListing(
-  existing: Listing | undefined,
-  incoming: Listing,
-): boolean {
-  if (!existing) return true;
-  if (existing.head && incoming.head) {
-    if (existing.head.id === incoming.head.id) return false;
-    return newer(existing.head, incoming.head) === incoming.head;
-  }
-  return true;
-}
+/** Whether `incoming` is a newer record than `existing`. */
+const supersedesListing = (existing: Listing | undefined, incoming: Listing) =>
+  newer(existing?.head, incoming.head) === incoming.head;
 /** A picture as a record carries it: an HTTPS image URL, never inline data. */
 const recordPicture = (value: unknown) => {
   const source = avatarSource(value);
@@ -8268,7 +8257,6 @@ export class AgentsService extends Service implements Agents {
     origin: string,
     binding: Binding,
     events: readonly EventData[],
-    replay = false,
   ) {
     if (!this.native || this.bound.get(origin)?.binding !== binding) return;
     const incoming = listingsOf(events, binding.viewer);
@@ -8280,12 +8268,7 @@ export class AgentsService extends Service implements Agents {
       // Don't revive an agent this device locally unlisted while a read is
       // still in flight (e.g. from a stale replay).
       if (edits?.get(row.pubkey) === null) continue;
-      const existing = this.rowOf(origin, row.pubkey);
-      // A local write has no event head until a fresh read runs; ignore replay
-      // events over an unheaded row so an older replay can't overwrite it.
-      if (existing && !existing.head && (replay || edits?.has(row.pubkey)))
-        continue;
-      if (!supersedesListing(existing, row)) continue;
+      if (!supersedesListing(this.rowOf(origin, row.pubkey), row)) continue;
       this.setRow(origin, row.pubkey, row);
       changed = true;
     }
@@ -8354,16 +8337,20 @@ export class AgentsService extends Service implements Agents {
   private async writeListing(
     origin: string,
     binding: Binding,
-    entry: Listing & { runtime: string },
+    entry: Omit<Listing, "head"> & { runtime: string },
   ) {
     if (this.isDeleting(origin, entry.pubkey)) return;
-    const prior = await publishAgentRecord(
+    const written = await publishAgentRecord(
       binding.session,
       entry,
       binding.controller.signal,
     );
     if (this.bound.get(origin)?.binding !== binding) return;
-    this.setRow(origin, entry.pubkey, Object.freeze({ ...entry, prior }));
+    // A newer record from elsewhere may have arrived while this was sent.
+    const row = Object.freeze({ ...entry, ...written });
+    const listed = this.rowOf(origin, entry.pubkey);
+    if (listed && listed.head.created_at > row.head.created_at) return;
+    this.setRow(origin, entry.pubkey, row);
     this.update();
   }
   /** Whether its Delete, or its leaving the community at `origin`, started
@@ -10314,7 +10301,7 @@ export class AgentsService extends Service implements Agents {
       (batch) => {
         const binding = this.bound.get(origin)?.binding;
         if (binding?.session === session)
-          this.observeListings(origin, binding, batch.events, !!batch.replay);
+          this.observeListings(origin, binding, batch.events);
         runnersOf(this).dispatch(batch, heard, since);
       },
       { replay: true },

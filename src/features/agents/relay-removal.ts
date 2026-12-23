@@ -122,7 +122,8 @@ export type AgentRecordEntry = Readonly<{
 }>;
 
 /** Publishes the viewer's kind 30177 record of an agent, replacing any
- * before it, and resolves with what it wrote once the relay accepts it.
+ * before it, and resolves once the relay accepts it: with what it wrote, as
+ * the `prior` of the next one, and the event's place in the record's order.
  * Another desktop applies the record whole to an agent it has with that key,
  * and its parser requires `parallelism` and `respond_to`, so the record keeps
  * every setting of the one it replaces and defaults those two. */
@@ -130,7 +131,10 @@ export async function publishAgentRecord(
   session: Pick<RelaySession, "outbox">,
   { pubkey, name, picture, runtime, prior }: AgentRecordEntry,
   signal: AbortSignal,
-): Promise<AgentRecordBody> {
+): Promise<{
+  prior: AgentRecordBody;
+  head: Readonly<{ created_at: number; id: string }>;
+}> {
   const outbox = session.outbox;
   if (!outbox?.supports(30177))
     throw new Error("This community cannot list agents.");
@@ -158,9 +162,15 @@ export async function publishAgentRecord(
     undefined,
     () => !signal.aborted,
   );
-  await delivered(outbox, id, signal, "The agent list was not updated. Retry.");
+  const failure = "The agent list was not updated. Retry.";
+  const sent = outbox.snapshot().find(({ event }) => event.id === id);
+  if (!sent) throw new Error(failure);
+  await delivered(outbox, id, signal, failure);
   await outbox.dismiss(id);
-  return { content, tags };
+  return {
+    prior: { content, tags },
+    head: Object.freeze({ created_at: sent.event.created_at, id }),
+  };
 }
 
 /** NIP-09 coordinate deletion of the viewer's own kind 30177 agent record. */

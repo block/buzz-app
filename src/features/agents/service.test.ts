@@ -244,6 +244,13 @@ const records = vi.hoisted(() => ({
   removeAgent: vi.fn(),
   unshare: vi.fn(),
 }));
+/** What `publishAgentRecord` resolves with, for a record sent now. */
+const written = () => ({
+  head: {
+    created_at: Math.floor(Date.now() / 1000),
+    id: crypto.randomUUID(),
+  },
+});
 vi.mock("../solo/default-agent", async (original) => ({
   ...(await original<typeof import("../solo/default-agent")>()),
   clearDeletedDefaultAgent: vi.fn(async () => false),
@@ -333,7 +340,7 @@ beforeEach(() => {
   leaveChannels.mockReset();
   leaveChannels.mockImplementation(async () => void steps.push("channels"));
   records.publish.mockReset();
-  records.publish.mockImplementation(async () => {});
+  records.publish.mockImplementation(async () => written());
   records.remove.mockReset();
   records.remove.mockImplementation(async () => void steps.push("record"));
   records.removeAgent.mockReset();
@@ -22482,7 +22489,7 @@ it("makes a hosted agent without a picture that is not an HTTPS image URL", asyn
 });
 
 it("renames a hosted agent through its provider and relists it; its settings are the provider's", async () => {
-  const { service, plugin, session } = await setup();
+  const { service, plugin, session, emit } = await setup();
   const { type, remote } = cloud();
   plugin.agents.register(type);
   await service.create({ type: "example/cloud", name: "Sky" });
@@ -22514,6 +22521,29 @@ it("renames a hosted agent through its provider and relists it; its settings are
   await expect(service.save(hostedKey, { config: {} })).rejects.toThrow(
     /through its provider/,
   );
+  // A reconnect replays the name it had before, then a newer one from another
+  // device: only the newer one replaces the name saved here.
+  const now = Math.floor(Date.now() / 1000);
+  for (const [name, created_at, shown] of [
+    ["Sky", now - 60, "Sea"],
+    ["Lake", now + 60, "Lake"],
+  ] as const) {
+    emit({
+      events: [
+        record(hostedKey, {
+          id: name,
+          created_at,
+          content: JSON.stringify({ name }),
+          tags: [
+            ["d", hostedKey],
+            ["runtime", "example/cloud"],
+          ],
+        }),
+      ],
+      replay: true,
+    });
+    expect(service.find(hostedKey)?.name).toBe(shown);
+  }
 });
 
 it("refuses to remove a hosted agent's picture, but still renames one that has none", async () => {
@@ -24297,9 +24327,9 @@ it("lists a rename made while the agent's earlier record was being written", asy
   let release = () => {};
   records.publish.mockImplementationOnce(
     () =>
-      new Promise<undefined>((resolve) => {
-        release = () => resolve(undefined);
-      }) as never,
+      new Promise((resolve) => {
+        release = () => resolve(written());
+      }),
   );
   await service.create({ type: "example/echo", name: "Echo" });
   await vi.waitFor(() => expect(records.publish).toHaveBeenCalledTimes(1));

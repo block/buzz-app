@@ -10,6 +10,7 @@ import {
   metadata,
   roster,
   signed,
+  unsigned,
 } from "./testing";
 import type { LiveCallbacks } from "./live";
 import type { ReadFilter, RelayEvent } from "./events";
@@ -449,47 +450,129 @@ it("skips messages deleted while the newest one's edits are read", async () => {
   await vi.waitFor(() => expect(h.latest()).toMatchObject({ id: oldest?.id }));
 });
 
-it("calls changed when trim evicts an idle entry holding events", async () => {
-  let changes = 0;
-  const own = createOwnMessages({
+it("drops orphaned auxiliary events from observed views once trim evicts their last retained target", async () => {
+  const target = mine("held target", 3);
+  const events = [...others, target];
+  let live!: LiveCallbacks;
+  const owner = createRelaySession({
     viewer: viewer.pubkey,
-    window: () =>
-      ({
-        status: "ready",
-        rows: [],
-        hasMore: true,
-      }) as unknown as ChannelWindow,
-    subscribeWindow: () => () => {},
-    read: async (id, [filter]) =>
-      filter?.authors ? [message(viewer, id, `mine ${id}`, 5)] : [],
-    canRead: () => true,
-    canAccess: () => true,
-    visible: (events) => events,
-    fold: (_id, events) =>
-      events
-        .filter(({ kind }) => kind === 9)
-        .map(
-          ({ id, pubkey, created_at }) =>
-            ({ id, authorId: pubkey, createdAt: created_at }) as ChannelMessage,
-        ),
-    maxAge: 1000,
-    now: () => 0,
-    notify: (listener) => listener(),
-    changed: () => {
-      changes++;
+    relayAuthor: relay.pubkey,
+    scope: "https://relay.example",
+    media: () => undefined,
+    subscribe(callbacks) {
+      live = callbacks;
+      return { update() {}, retry() {}, dispose() {} };
+    },
+    async query(filters) {
+      return filters.flatMap((f) => {
+        if (!f["#h"]) return [];
+        const found = events
+          .filter(
+            (event) =>
+              (!f.kinds || f.kinds.includes(event.kind)) &&
+              (!f.authors || f.authors.includes(event.pubkey)) &&
+              (!f.top_level || topLevel(event)),
+          )
+          .sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? -1 : 1))
+          .slice(0, f.limit);
+        const last = found.at(-1);
+        if (f.top_level && last)
+          return [
+            ...found,
+            bounds(relay, channel, "head", {
+              has_more: true,
+              next_cursor: { created_at: last.created_at, id: last.id },
+            }),
+          ];
+        return found;
+      });
     },
   });
-  cleanup.push(own.dispose);
+  cleanup.push(owner.dispose);
+  live.state({ status: "connected", routes: [] });
+  live.receive([
+    metadata(relay, channel, "Alpha"),
+    roster(relay, channel, [viewer.pubkey, author.pubkey]),
+    metadata(relay, "other", "Other"),
+    roster(relay, "other", [viewer.pubkey, author.pubkey]),
+  ]);
 
-  const stops: (() => void)[] = [];
-  for (let i = 0; i <= 32; i++) {
-    const id = `ch-${i}`;
-    const stop = own.subscribe(id, () => {});
-    await vi.waitFor(() => expect(typeof own.snapshot(id)).toBe("object"));
-    stops.push(stop);
+  const { channels } = owner.session;
+  channels.ensure(channel);
+  await vi.waitFor(() =>
+    expect(channels.window(channel)).toMatchObject({
+      status: "ready",
+      hasMore: true,
+    }),
+  );
+
+  const stopTarget = channels.subscribeLatestOwn?.(channel, () => {});
+  expect(stopTarget).toBeDefined();
+  await vi.waitFor(() =>
+    expect(channels.latestOwn?.(channel)).toMatchObject({ id: target.id }),
+  );
+
+  live.receive(
+    [
+      unsigned(author, {
+        kind: 9,
+        content: "x".repeat(8_500_000),
+        created_at: 2000,
+        tags: [["h", "other"]],
+      }),
+    ],
+    { phase: "live", channelId: "other" },
+  );
+  const recentFiller = JSON.stringify({ name: "y".repeat(3_000_000) });
+  for (let index = 0; index < 3; index++) {
+    live.receive(
+      [
+        unsigned(keypair(), {
+          kind: 0,
+          content: recentFiller,
+          created_at: 2001 + index,
+          tags: [],
+        }),
+      ],
+      { phase: "live" },
+    );
   }
-  for (let i = 0; i < 32; i++) stops[i]?.();
-  const beforeTrim = changes;
-  stops[32]?.();
-  expect(changes).toBeGreaterThan(beforeTrim);
+
+  const view = owner.session.observe([{ kinds: [7], limit: 50 }], {
+    passive: true,
+  });
+  cleanup.push(view.dispose);
+  const reaction = unsigned(author, {
+    kind: 7,
+    content: "+",
+    created_at: 2100,
+    tags: [
+      ["h", channel],
+      ["e", target.id],
+    ],
+  });
+  live.receive([reaction], { phase: "live", channelId: channel });
+  expect(view.snapshot().events.map((item) => item.id)).toContain(reaction.id);
+
+  stopTarget?.();
+  for (let index = 1; index <= 32; index++) {
+    const stopIdle = channels.subscribeLatestOwn?.(`idle-${index}`, () => {});
+    stopIdle?.();
+  }
+
+  live.receive(
+    [
+      unsigned(keypair(), {
+        kind: 0,
+        content: JSON.stringify({ name: "Unrelated" }),
+        created_at: 2200,
+        tags: [],
+      }),
+    ],
+    { phase: "live" },
+  );
+
+  expect(view.snapshot().events.map((item) => item.id)).not.toContain(
+    reaction.id,
+  );
 });

@@ -336,7 +336,7 @@ export function bindRelayActivity({
       );
       return;
     }
-    void store.syncNow();
+    void store.observeVisibilityChange();
   };
   let followsDue = false;
   let focused = false;
@@ -483,6 +483,8 @@ export function bindRelayActivity({
       routesSettled = false;
       interrupted = true;
       reconnectPending = false;
+      clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
     },
     reconnect() {
       routesSettled = true;

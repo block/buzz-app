@@ -1,8 +1,8 @@
-import { writeFile } from "node:fs/promises";
 import { test, expect } from "./source-fixture.mjs";
 import { hoverMessage } from "./message-actions.mjs";
 import { settle, wheel, keyScroll } from "./timeline.mjs";
 import { watchPageErrors } from "./page-errors.mjs";
+import { writeFile } from "node:fs/promises";
 
 test.use({ video: "on", viewport: { width: 620, height: 720 } });
 
@@ -344,6 +344,68 @@ for (const direction of ["ltr", "rtl"]) {
     expect(errors.unexplained()).toEqual([]);
   });
 }
+
+test("vertical wheels pass through at a vertical edge with horizontal overflow", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/message-action-boundary.html");
+  const scroller = page.getByRole("main", { name: "Grouped reader" });
+  const row = page.locator('[data-message-id="example-0"]');
+  const bar = actionsFor(row);
+  await scroller.evaluate((node) => {
+    node.dir = "ltr";
+    const [first, second] = node.querySelectorAll("section");
+    first.dir = "ltr";
+    first.style.paddingInline = "80px";
+    second.style.width = "calc(100% + 80px)";
+    node.scrollTop = 0;
+    node.scrollLeft = 0;
+  });
+  await expect
+    .poll(() =>
+      scroller.evaluate((node) => node.scrollWidth - node.clientWidth),
+    )
+    .toBeGreaterThan(1);
+  await hoverMessage(row);
+  await shown(bar);
+  const bounds = await bar.boundingBox();
+  expect(bounds).not.toBeNull();
+  await bar.evaluate((node) => {
+    window.expectedActionBar = node;
+  });
+  await page.evaluate(() => {
+    window.verticalWheel = null;
+    document.addEventListener(
+      "wheel",
+      (event) => {
+        window.verticalWheel = {
+          deltaX: event.deltaX,
+          deltaY: event.deltaY,
+          defaultPrevented: event.defaultPrevented,
+          overActions: window.expectedActionBar.contains(event.target),
+        };
+      },
+      { once: true },
+    );
+  });
+  await page.mouse.move(
+    bounds.x + bounds.width / 2,
+    bounds.y + bounds.height / 2,
+  );
+  expect(
+    await scroller.evaluate((node) => [node.scrollLeft, node.scrollTop]),
+  ).toEqual([0, 0]);
+  await page.mouse.wheel(0, -40);
+  await expect
+    .poll(() => page.evaluate(() => window.verticalWheel))
+    .toEqual({
+      deltaX: 0,
+      deltaY: -40,
+      defaultPrevented: false,
+      overActions: true,
+    });
+  expect(await scroller.evaluate((node) => node.scrollTop)).toBe(0);
+});
 
 test("horizontal clipping wrappers preserve wheel travel over floating actions", async ({
   page,

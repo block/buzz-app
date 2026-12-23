@@ -3269,9 +3269,10 @@ it("lists a team's members missing from the owner's agents, so each can be remov
   ).not.toBeInTheDocument();
   const gone = screen.getAllByRole("checkbox", { name: /^npub/ });
   expect(gone).toHaveLength(2);
-  // Not said to be missing until the community is connected.
-  expect(screen.queryByText("Not in your agents list")).not.toBeInTheDocument();
+  // Not said to be missing until the agent records are read.
   act(() => change({ syncsTeams: true }));
+  expect(screen.queryByText("Not in your agents list")).not.toBeInTheDocument();
+  act(() => change({ agentsRead: true }));
   for (const member of gone) {
     expect(member).toBeChecked();
     expect(member).toHaveAccessibleDescription("Not in your agents list");

@@ -158,7 +158,7 @@ import { SyncedTeams } from "./team-config";
 import { TEAM_MOVES_KEY, TeamMoves } from "./team-migration";
 import { NoTeamChannel, type TeamSent } from "./team-ops";
 import { importedTeamId } from "./config-channels";
-import { STANDALONE_DEADLINE_MS } from "../agent-harness/standalone";
+import { TIMER_DEADLINE_MS } from "../agent-harness/standalone";
 import { NoticesService, type ShownNotice } from "../notices/service";
 import {
   readRecords,
@@ -12296,7 +12296,7 @@ it("runs a type's wakes as standalone turns, one at a time per Interest, and dro
   expect(run).not.toHaveBeenCalled();
 });
 
-it("aborts a standalone turn's signal at its deadline, counted from when it starts", async () => {
+it("aborts a timer's standalone turn at the timer deadline, counted from when it starts", async () => {
   vi.useFakeTimers({ now: 1_000_000 });
   const reasons: unknown[] = [];
   let started: number | undefined;
@@ -12330,7 +12330,7 @@ it("aborts a standalone turn's signal at its deadline, counted from when it star
   await vi.advanceTimersByTimeAsync(60_000);
   if (started === undefined) throw new Error("Expected the turn to start");
   await vi.advanceTimersByTimeAsync(
-    started + STANDALONE_DEADLINE_MS - 1_000 - Date.now(),
+    started + TIMER_DEADLINE_MS - 1_000 - Date.now(),
   );
   expect(reasons).toEqual([]);
   await vi.advanceTimersByTimeAsync(1_000);

@@ -62,7 +62,10 @@ import {
   wakeAnchor,
   wakeLands,
 } from "../agent-harness/plugin-wake";
-import { STANDALONE_DEADLINE_MS } from "../agent-harness/standalone";
+import {
+  STANDALONE_DEADLINE_MS,
+  TIMER_DEADLINE_MS,
+} from "../agent-harness/standalone";
 import { EFFORT_TAG, MODEL_TAG } from "../relay/messages";
 import type { LiveBatch } from "../relay/incoming";
 import { CHANNEL_KINDS, LIVE_REPLAY_LIMIT } from "../relay/live";
@@ -6338,7 +6341,7 @@ export class AgentRunners {
           trigger,
           delivery.current,
           (key, prompt) =>
-            standalone(lifetime, async (signal) => {
+            standalone(lifetime, deadlineOf(trigger), async (signal) => {
               if (
                 timerHandoff &&
                 (!(await beforeTimerHandoff(
@@ -7187,11 +7190,17 @@ export class AgentRunners {
   }
 }
 
-/** Runs a standalone turn with a signal that also aborts
- * STANDALONE_DEADLINE_MS after it starts, so the deadline covers the
- * harness's readiness wait as well as the turn. */
+/** How long a wake's standalone turn may run: a timer's turn is the
+ * scheduled work itself, so it gets longer than a watch's. */
+const deadlineOf = (trigger: Trigger) =>
+  trigger.type === "timer" ? TIMER_DEADLINE_MS : STANDALONE_DEADLINE_MS;
+
+/** Runs a standalone turn with a signal that also aborts `ms` after it
+ * starts, so the deadline covers the harness's readiness wait as well as the
+ * turn. */
 async function standalone<T>(
   lifetime: AbortSignal,
+  ms: number,
   turn: (signal: AbortSignal) => Promise<T>,
 ) {
   const deadline = new AbortController();
@@ -7199,10 +7208,10 @@ async function standalone<T>(
     () =>
       deadline.abort(
         new Error(
-          `The turn ran past its ${STANDALONE_DEADLINE_MS / 1000}s deadline and was stopped`,
+          `The turn ran past its ${ms / 1000}s deadline and was stopped`,
         ),
       ),
-    STANDALONE_DEADLINE_MS,
+    ms,
   );
   try {
     return await turn(AbortSignal.any([lifetime, deadline.signal]));

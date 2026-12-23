@@ -302,7 +302,7 @@ for (const direction of ["ltr", "rtl"]) {
     }, step);
     expect(zoomPrevented).toBe(false);
 
-    const scroll = async (deltaX, left) => {
+    const scroll = async (deltaX, left, released = false) => {
       await hoverMessage(row);
       await bar.hover();
       await shown(bar);
@@ -311,23 +311,31 @@ for (const direction of ["ltr", "rtl"]) {
         node.addEventListener(
           "wheel",
           (event) => {
-            window.actionWheel = event.deltaX;
+            window.actionWheel = {
+              deltaX: event.deltaX,
+              defaultPrevented: event.defaultPrevented,
+            };
           },
           { once: true },
         );
       });
       await page.mouse.wheel(deltaX, 0);
       await expect
-        .poll(() => page.evaluate(() => window.actionWheel))
+        .poll(() => page.evaluate(() => window.actionWheel?.deltaX))
         .toBe(deltaX);
+      if (released) {
+        await expect
+          .poll(() => page.evaluate(() => window.actionWheel?.defaultPrevented))
+          .toBe(false);
+      }
       await expect
         .poll(() => scroller.evaluate((node) => node.scrollLeft))
         .toBe(left);
     };
-    await scroll(-step, 0);
+    await scroll(-step, 0, true);
     await scroll(step, step);
     await scroll(step, 2 * step);
-    await scroll(step, 2 * step);
+    await scroll(step, 2 * step, true);
     await scroll(-step, step);
     await scroll(-step, 0);
     expect(errors.unexplained()).toEqual([]);

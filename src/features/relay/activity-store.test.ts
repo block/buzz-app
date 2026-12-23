@@ -469,10 +469,18 @@ test("a message you send leaves a row marked unread from a message unread until 
     expect(unread(store)).toBe(kept);
   }
   // Sent while the read that brings another device's mark is under way.
-  const { relay, store } = loaded([
-    conversationRow(CHANNEL, { unread: false }),
-  ]);
+  vi.useFakeTimers();
+  const relay = scriptedRelay();
+  relay.read(firstPage([conversationRow(CHANNEL, { unread: false })]));
+  const store = createTestStore({
+    host: relay.host,
+    storage: memoryStorage(),
+    carried: true,
+    nipRsSettled: true,
+    postWriteSyncDebounceMs: POST_WRITE_SYNC_DEBOUNCE_MS,
+  });
   await store.sync();
+  const request = relay.host.request;
   const gate = holdReads(relay);
   relay.read({
     rows: [marked],
@@ -480,14 +488,25 @@ test("a message you send leaves a row marked unread from a message unread until 
     marker: "100.6",
   });
   relay.read(page(false));
-  void store.sync();
+  const reading = store.sync();
   await gate.arrived();
   store.observe(mine);
+  // The post's check is queued before the older response arrives.
+  await vi.advanceTimersByTimeAsync(POST_WRITE_SYNC_DEBOUNCE_MS + 1);
   gate.release();
   await gate.arrived();
   expect(unread(store)).toBe(true);
+  relay.host.request = request;
   gate.release();
-  await vi.waitFor(() => expect(store.sinceReadCompleted).toBe(2));
+  await reading;
+  // Answer a redundant GET so a fixture error cannot add retries.
+  relay.read({ rows: [], totals: null, marker: "100.7" });
+  await vi.advanceTimersByTimeAsync(2 * POST_WRITE_SYNC_DEBOUNCE_MS);
+  expect(relay.reads().map((read) => read.path)).toEqual([
+    "/me/activity?limit=500",
+    "/me/activity?since=100.5",
+    "/me/activity?since=100.6",
+  ]);
   expect(unread(store)).toBe(false);
 });
 

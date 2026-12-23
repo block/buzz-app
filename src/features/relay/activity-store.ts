@@ -1236,7 +1236,10 @@ export class ActivityStore {
     if (marked) unread = marked.unread;
     else if (definite?.state === "read") {
       // The relay can clear the flag and still name the message, so ask.
-      if (pageRow.unread && !pageRow.muted) this.recheckDuringRead = true;
+      // A queued refresh already covers this response. A newer post
+      // still settling has its own timer.
+      if (pageRow.unread && !pageRow.muted && !this.again)
+        this.recheckDuringRead = true;
       if (!pageRow.unreadFrom) unread = false;
     } else if (definite?.state === "unread" && pageId !== definite.messageId)
       unread = true;

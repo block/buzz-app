@@ -2869,7 +2869,7 @@ it.each(["peer", "own"] as const)(
         subscribeList: () => () => {},
         window: () => ({ rows: [row] }),
       },
-      messages: { report: vi.fn(async () => {}) },
+      messages: { report: vi.fn(async () => {}), inChannel: () => false },
       profiles: { subscribe: () => () => {}, event: () => undefined },
       read: async () => [],
       subscribeLive: () => () => {},
@@ -3492,7 +3492,11 @@ it("stacks onto its author's work shown under it, and is whole again when that w
     channels: { list: () => channels, subscribeList: subscribe },
     messages: {},
     emoji: { snapshot: () => catalog, subscribe },
-    profiles: { snapshot: () => profiles, subscribe },
+    profiles: {
+      snapshot: () => profiles,
+      subscribe,
+      ensure: () => Promise.resolve(),
+    },
     agentChoices: { snapshot: () => library, subscribe },
     typing: { snapshot: () => noTyping, subscribe },
     // A focused avatar opens its profile preview, which reads this.
@@ -4685,7 +4689,15 @@ it("opens the exact source thread from a shared message", () => {
   }
 });
 
-it.each(["own", "other", "root", "pending", "archived", "read-only"])(
+it.each([
+  "own",
+  "other",
+  "root",
+  "pending",
+  "archived",
+  "read-only",
+  "in-channel",
+])(
   "offers Send to channel only for a writable authored reply: %s",
   async (scenario) => {
     const snapshot = {
@@ -4698,12 +4710,15 @@ it.each(["own", "other", "root", "pending", "archived", "read-only"])(
       ],
       status: "ready",
     };
-    const send = vi.fn();
+    let inChannel = scenario === "in-channel";
+    const send = vi.fn(() => {
+      inChannel = true;
+    });
     const getThreadRoot = vi.fn(() => row);
     const session = {
       viewer: row.authorId,
       channels: { list: () => snapshot, subscribeList: () => () => {} },
-      messages: { sendToChannel: send },
+      messages: { sendToChannel: send, inChannel: () => inChannel },
       outbox: { supports: () => true },
       read: async () => [],
       subscribeLive: () => () => {},
@@ -4749,6 +4764,15 @@ it.each(["own", "other", "root", "pending", "archived", "read-only"])(
         fireEvent.click(item);
         expect(getThreadRoot).toHaveBeenCalledOnce();
         expect(send).toHaveBeenCalledWith(reply, row);
+        // The row has not rendered since; its reopened menu still knows.
+        await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+        fireEvent.click(
+          screen.getByRole("button", { name: "More message actions" }),
+        );
+        await screen.findByRole("menu");
+        expect(
+          screen.queryByRole("menuitem", { name: "Send to channel" }),
+        ).toBeNull();
       }
     } finally {
       cleanup();
@@ -7595,8 +7619,12 @@ it.each([
     viewer: undefined,
     label: "Logan’s agent",
   },
-  // The viewer's own agent omits the owner attribution.
-  { case: "viewer's agent", forged: false, viewer: "owner", label: undefined },
+  {
+    case: "viewer's agent",
+    forged: false,
+    viewer: "owner",
+    label: "Your agent",
+  },
   { case: "forged owner", forged: true, viewer: undefined, label: undefined },
 ])(
   "names an agent's owner from its signed profile ($case)",
@@ -7666,18 +7694,9 @@ it.each([
       ];
       if (label) {
         await waitFor(() =>
-          expect(view.container).toHaveTextContent(`Quinn· ${label}`),
+          expect(view.container).toHaveTextContent(`Quinn${label}`),
         );
         expect(read).toHaveBeenCalledWith(...ownerRead);
-      } else if (viewer === "owner") {
-        await expect(verifications.mock.results[0]?.value).resolves.toBe(
-          owner.pubkey,
-        );
-        // Barrier: the owner's name has loaded, so a label would show now.
-        await waitFor(() =>
-          expect(directory.queries.snapshot().has(owner.pubkey)).toBe(true),
-        );
-        expect(view.container).not.toHaveTextContent("agent");
       } else {
         await expect(verifications.mock.results[0]?.value).resolves.toBe(
           undefined,

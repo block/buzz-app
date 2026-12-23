@@ -1,4 +1,11 @@
 import { readSubthread } from "../../features/relay/subthread";
+import {
+  mcpFingerprint,
+  mcpGeneration,
+  startList,
+} from "../../features/agents/mcp-servers";
+import { type ClaudeReads, claudeChanged, claudeSnapshot } from "./inherited";
+
 import { ownerInstructions } from "../../features/agent-harness/plugin-instructions";
 import {
   ProjectSource,
@@ -16,6 +23,7 @@ import {
 } from "../../features/agent-harness/session-scope";
 import { protectionTranscript } from "./protection-transcript";
 import { compactAt } from "../../features/agents/compact-at";
+import { failureTags } from "../../features/agents/failure-words";
 import { launchModel, routeOf } from "../../features/agents/model-routes";
 import type { PRESET } from "../../features/agents/recommended";
 import { fileStore } from "../../features/agents/state";
@@ -81,7 +89,7 @@ import type {
 } from "../../features/agents/service";
 import { pubkeyOf, type AgentKey } from "../../features/agents/membership";
 import { hasOwnEnv } from "../agents/agent-env";
-import type { Host } from "../../features/host/service";
+import type { Host, HostFileWrites } from "../../features/host/service";
 import type { EventData } from "../../features/relay/events";
 import type { ChannelLabel } from "../../features/channels/channel-icon";
 import { threadReference } from "../../features/relay/thread-reference";
@@ -135,6 +143,7 @@ import {
   inferenceBundle,
   isBuzzUuid,
   isHex64,
+  parseBinding,
   type SessionEvent,
   type TurnContext,
 } from "../../features/agents/gateway/contract";
@@ -150,9 +159,17 @@ import {
   type Conversation,
   type SessionsPlace,
 } from "./transcript";
+import { reportRequest } from "./usage";
 import { sessionPrompts } from "../../features/agents/session-prompts";
 import { standaloneSessions } from "../../features/agents/standalone-sessions";
-import { withWakes } from "../../features/agents/session-usage";
+import {
+  withLauncherSessionIds,
+  withWakes,
+} from "../../features/agents/session-usage";
+
+/** The MCP list the agent's sessions start on now, for fingerprints. */
+const mcpOf = (config: unknown, handle: unknown) =>
+  handle ? mcpFingerprint(config) : null;
 
 /** The effort levels Claude lists, which a session can switch to between
  * turns. Claude runs `max` as `xhigh` in a stream-json session, so it is not
@@ -211,19 +228,22 @@ export type SavedConversation = Conversation &
 const STOP_WAIT_MS = 5_000;
 /** An agent's own `claude` asks for the device's environment variables and
  * that agent's; its pinned protected copy never does. A spare, started for no
- * agent yet, asks with none named and gets the device's alone. */
+ * agent yet, asks with none named and gets the device's alone. It keeps the
+ * `mcpSlots` it asks for, whose values it reads from its environment. */
 const agentEnv = (
   id: string,
   options: Parameters<Spawn>[1],
   agent?: AgentKey,
-) =>
-  id === "claude"
-    ? {
-        ...options,
-        secrets: [...(options?.secrets ?? []), "agent-env" as const],
-        ...(agent && { envAgent: pubkeyOf(agent) }),
-      }
-    : options;
+) => {
+  if (id !== "claude") return options;
+  const { mcpSlots, ...rest } = options ?? {};
+  return {
+    ...rest,
+    secrets: [...(options?.secrets ?? []), "agent-env" as const],
+    ...(agent && { envAgent: pubkeyOf(agent) }),
+    ...(agent && mcpSlots?.length && { mcpSlots }),
+  };
+};
 const CONVERSATION_READ_TIMEOUT_MS = 4_000;
 const CHAT = [9, 40002];
 
@@ -314,6 +334,10 @@ const baseOf = (systemPrompt: string) =>
 /** A turn's run returns once Claude has it, so this bounds only the hand-over. */
 export const HANDOVER_MS = 2 * 60_000;
 
+/** The sweep of MCP files an earlier run of the app left, started by the
+ * first local runtime: once per app, as every runtime shares the folder. */
+let swept: Promise<void> | undefined;
+
 export class ClaudeRuntime {
   private disposed = false;
   private readonly confirmedRemote = new Set<AgentKey>();
@@ -350,6 +374,51 @@ export class ClaudeRuntime {
   private readonly notices = new Map<AgentKey, Map<string, string>>();
   /** Counts changes of credentials, which start processes again. */
   private credentials = 0;
+  /** How a local process reads Claude Code's own MCP servers when it
+   * starts; a remote target's are its own. */
+  private nativeMcp() {
+    const readFile = this.host.readFile?.bind(this.host);
+    if (this.target || !readFile) return {};
+    const resolve = this.host.resolveDirectory?.bind(this.host);
+    return {
+      nativeMcp: (cwd: string) => claudeSnapshot(readFile, cwd, resolve),
+    };
+  }
+  /** Where a local process's copies of Claude Code's own servers go: a file
+   * in Buzz's private folder, which only the user can open. */
+  private mcpFile() {
+    const { privateFolder, writeFile, removeFile } = this.host;
+    if (this.target || !privateFolder || !writeFile || !removeFile) return {};
+    const host = this.host;
+    return {
+      mcpFile: async (config: Readonly<Record<string, unknown>>) => {
+        const folder = await privateFolder.call(host, "claude-code-mcp");
+        // No write races the sweep of files a crash left behind.
+        await swept;
+        const path = `${folder}/${crypto.randomUUID()}.json`;
+        await writeFile.call(
+          host,
+          path,
+          new TextEncoder().encode(JSON.stringify(config)),
+        );
+        return { path, remove: () => removeFile.call(host, path) };
+      },
+    };
+  }
+  /** Whether any of this agent's running processes started with other MCP
+   * servers of Claude Code's own than its config has now: each folder they
+   * started in is read once, sharing one read of `~/.claude.json`. A folder
+   * that can't be read counts as unchanged. */
+  nativeMcpChanged(agent: AgentKey, reads?: ClaudeReads): Promise<boolean> {
+    return claudeChanged(
+      this.host.readFile?.bind(this.host),
+      (this.agents.get(agent)?.sessions.processes() ?? []).flatMap((process) =>
+        process.nativeMcp ? [process.nativeMcp] : [],
+      ),
+      this.host.resolveDirectory?.bind(this.host),
+      reads,
+    );
+  }
   /** One process started ahead of need, for any agent's next new conversation. */
   private readonly spare = new Spare(
     // Started ahead of need, it never stops a conversation to make room.
@@ -367,12 +436,20 @@ export class ClaudeRuntime {
   );
 
   constructor(
-    private readonly host: Pick<Host, "spawn" | "resolveDirectory"> & {
-      /** The host's typed calls, built once: history read with them is kept
-       * for them and shared with the agents' usage. Absent on an execution
-       * target. */
-      native?: ClaudeNative;
-    },
+    private readonly host: Pick<
+      Host,
+      | "spawn"
+      | "resolveDirectory"
+      | "readFile"
+      | "privateFolder"
+      | "listEntries"
+    > &
+      Partial<Pick<HostFileWrites, "writeFile" | "removeFile">> & {
+        /** The host's typed calls, built once: history read with them is kept
+         * for them and shared with the agents' usage. Absent on an execution
+         * target. */
+        native?: ClaudeNative;
+      },
     /** What each agent's turns read of its community, while it can be read. */
     private readonly reads: (key: AgentKey) => AgentReads | undefined,
     /** The agent's `core` memory as the host keeps it (`Agents.core`). */
@@ -410,11 +487,24 @@ export class ClaudeRuntime {
     private readonly gatewayRoute?: (
       agent: AgentKey,
     ) => EligibleRoute | undefined,
-  ) {}
+  ) {
+    const { privateFolder, removeFile, listEntries } = host;
+    if (target || !privateFolder || !removeFile || !listEntries) return;
+    // Files a crash left behind, secrets and all, gone before any write.
+    swept ??= (async () => {
+      const folder = await privateFolder.call(host, "claude-code-mcp");
+      for (const name of await listEntries.call(host, folder))
+        if (name.endsWith(".json"))
+          await removeFile.call(host, `${folder}/${name}`).catch(() => {});
+    })().catch(() => {});
+  }
 
   /** A failed turn's error as its report says it, such as where to fix
    * Claude's credentials. */
   explain: (error: string) => string = (error) => error;
+  /** Whether a failed turn's error says Claude was signed out, so the host
+   * keeps the turn to offer once Claude can sign in again. */
+  signedOut: (error: string) => boolean = () => false;
   /** Whether the Usage plugin is on, asked as each one-off turn starts: only
    * then is the turn's key kept with its session, for Usage. */
   usageOn: () => boolean = () => false;
@@ -504,6 +594,12 @@ export class ClaudeRuntime {
       throw new Error("Invalid saved Claude execution session");
     return value as { key: string; intent: "new" | "existing" };
   }
+  /** Keeps a remote runtime's session open across an update of its
+   * execution provider until `work` settles. */
+  private holding<T>(runtime: ClaudeRuntime, work: Promise<T>): Promise<T> {
+    runtime.target?.workingUntil(work);
+    return work;
+  }
   private async connection(
     agent: AgentKey,
     conversation: string,
@@ -577,6 +673,8 @@ export class ClaudeRuntime {
           saved.key,
           this.readyReads,
         );
+        // Its failures say when Claude there was signed out, as here.
+        runtime.signedOut = (error) => this.signedOut(error);
         runtime.subscribe(() => this.notify());
         this.remote.set(key, { agent, conversation, runtime, execution });
         execution.signal.addEventListener(
@@ -746,7 +844,10 @@ export class ClaudeRuntime {
             !this.target &&
             !(this.bound(agent.key) || this.confirmedRemote.has(agent.key)),
         )
-        .map((agent) => where(this.resolveConfig(agent.config))),
+        .map((agent) => ({
+          ...where(this.resolveConfig(agent.config)),
+          ...this.nativeMcp(),
+        })),
     );
     this.notify();
   }
@@ -792,13 +893,14 @@ export class ClaudeRuntime {
   /** `models`, saying whether Claude itself lists the current model. */
   private async catalog(agent: AgentKey) {
     const entry = this.agents.get(agent);
-    const saved = entry?.config.model.trim();
-    const configured = saved && launchModel(saved);
     const {
       models: listed,
       model: reported,
       effort,
     } = (await entry?.sessions.metadata()) ?? { models: [] };
+    // After the read: a settings sync during it replaces the config.
+    const saved = entry?.config.model.trim();
+    const configured = saved && launchModel(saved);
     // A turn without a pick keeps the session's effort on any model.
     const resting = (efforts: readonly Effort[]) =>
       effort && efforts.some((level) => level.id === effort) ? { effort } : {};
@@ -811,6 +913,9 @@ export class ClaudeRuntime {
         label: modelName(model.resolvedModel ?? model.value),
         efforts: offeredEfforts,
         ...resting(offeredEfforts),
+        ...(model.resolvedModel && model.resolvedModel !== model.value
+          ? { resolvedModel: model.resolvedModel }
+          : {}),
       };
     });
     // A saved route is the current choice; the agents service lists it.
@@ -1083,6 +1188,17 @@ export class ClaudeRuntime {
       standaloneSessions(this.storage, "claude-code", agent).list(),
     );
   }
+  /** `sessions` with each one's saved gateway launcher session id, when
+   * present. */
+  withLauncherSessionIds(agent: AgentKey, sessions: readonly SessionUsage[]) {
+    const ids = new Map<string, string>();
+    for (const [, saved] of this.savedSessions(agent).list()) {
+      const binding = parseBinding(saved.gateway);
+      if (binding && !ids.has(saved.id))
+        ids.set(saved.id, binding.client_session_id);
+    }
+    return withLauncherSessionIds(sessions, ids);
+  }
   /** What each of the agent's sessions started with. */
   private prompts(agent: AgentKey) {
     return sessionPrompts(this.storage, "claude-code", agent);
@@ -1237,7 +1353,7 @@ export class ClaudeRuntime {
           if (!session?.id || session.pending) return;
           signal.throwIfAborted();
           const runtime = await this.connection(agent.key, key, signal);
-          await runtime.session(agent, place, action);
+          await this.holding(runtime, runtime.session(agent, place, action));
         },
       );
     }
@@ -1446,7 +1562,7 @@ export class ClaudeRuntime {
     const replyRoot =
       route?.parent ?? threadReference(event)?.rootId ?? event.id;
     await rememberCommunitySource(this.storage, agent.key, key, channel);
-    const admission = (deferred: boolean) =>
+    const admission = (deferred: boolean, requestSignal?: AbortSignal) =>
       delivery.prepareSession?.(
         {
           source: wake
@@ -1467,6 +1583,7 @@ export class ClaudeRuntime {
           },
         },
         deferred,
+        requestSignal,
       );
 
     let session = delivery.session;
@@ -1501,13 +1618,20 @@ export class ClaudeRuntime {
           const accepted = handover
             ? AbortSignal.any([lifetime, handover])
             : lifetime;
-          await runtime.run({
-            ...delivery,
-            routeConversation: async () => route,
-            ...(session ? { session } : {}),
-            ...(sessionContext ? { sessionContext } : {}),
-            signal: accepted,
-          });
+          await this.holding(
+            runtime,
+            runtime.run({
+              ...delivery,
+              workingUntil: (done) =>
+                delivery.workingUntil(
+                  this.holding(runtime, Promise.resolve(done)),
+                ),
+              routeConversation: async () => route,
+              ...(session ? { session } : {}),
+              ...(sessionContext ? { sessionContext } : {}),
+              signal: accepted,
+            }),
+          );
         },
       );
       if (handoff.deferred && !reserved) {
@@ -1535,6 +1659,11 @@ export class ClaudeRuntime {
         : prior && (same ? prior.handed : prior.settled);
     let delivered!: Promise<Settled>;
     let interrupted = false;
+    const admissionStop = new AbortController();
+    const cancel = () => {
+      interrupted = true;
+      admissionStop.abort(new Error("The owner stopped the request"));
+    };
     let submitted = false;
     // Keep an idle process available until delivery takes over.
     const arriving = entry.sessions.incoming(key);
@@ -1549,7 +1678,15 @@ export class ClaudeRuntime {
           return;
         }
         if (reserved || !deferred) signal.throwIfAborted();
-        const admitted = await admission(deferred);
+        let admitted: Awaited<ReturnType<typeof admission>>;
+        try {
+          admitted = await admission(deferred, admissionStop.signal);
+        } catch (error) {
+          if (!admissionStop.signal.aborted) throw error;
+          await wait;
+          delivered = Promise.resolve({ ok: true, stopped: true });
+          return;
+        }
         session = admitted?.session ?? session;
         sessionContext = admitted?.context ?? sessionContext;
         const turnContext = [sessionContext, route?.turnContext]
@@ -1592,12 +1729,14 @@ export class ClaudeRuntime {
         };
         await wait;
         if (interrupted) {
-          delivered = Promise.resolve({ ok: true });
+          // Stopped before Claude ran it: no proof Claude can sign in.
+          delivered = Promise.resolve({ ok: true, stopped: true });
           return;
         }
         const { text: prepared, contextRoot } = await prompt(false);
         if (interrupted) {
-          delivered = Promise.resolve({ ok: true });
+          // Stopped before Claude ran it: no proof Claude can sign in.
+          delivered = Promise.resolve({ ok: true, stopped: true });
           return;
         }
         entry.handle = agent;
@@ -1731,7 +1870,7 @@ export class ClaudeRuntime {
         (!nextEffort || nextEffort === picks.effort),
       picks,
       cancel() {
-        interrupted = true;
+        cancel();
         prior?.cancel();
       },
       handed: handed.catch(() => undefined),
@@ -1750,14 +1889,29 @@ export class ClaudeRuntime {
       this.notify();
     });
     interruptible?.(() => {
-      interrupted = true;
+      cancel();
       return submitted ? entry.sessions.interrupt(key) : Promise.resolve();
     });
     // Deliveries keep their order: a later one waits on this handover, and
     // one with nothing to wait for is handed over before `run` returns.
     if (!wait && !handoff.deferred && !admittedDeferred) await handed;
-    // The turn outlives `run`, which the host is told so it shows it as working.
-    workingUntil(done);
+    // A background task can outlive the turn and still reply, so a draining
+    // remote session stays open until the session is idle.
+    this.target?.workingUntil(
+      done.catch(() => {}).then(() => entry.sessions.idle(key)),
+    );
+    // The turn outlives `run`, which the host is told so it shows it as
+    // working, and whether it failed signed out.
+    workingUntil(
+      done.then((result) =>
+        !result.ok &&
+        [result.error, result.cause].some(
+          (error) => error !== undefined && this.signedOut(error),
+        )
+          ? { ...result, signedOut: true as const }
+          : result,
+      ),
+    );
     this.notify();
     this.watch(done, async (error) => {
       if (error)
@@ -1847,9 +2001,9 @@ export class ClaudeRuntime {
       try {
         signal.throwIfAborted();
         const remote = await this.connection(agent.key, conversation, signal);
-        return await remote.runOnce(
-          { delivery, key, signal, prompt },
-          published,
+        return await this.holding(
+          remote,
+          remote.runOnce({ delivery, key, signal, prompt }, published),
         );
       } finally {
         if (!shared) {
@@ -1948,6 +2102,7 @@ export class ClaudeRuntime {
             prompt,
             signal,
             this.attribution(agent.key, delivery.gateway, "standalone", warned),
+            delivery.current,
           );
     this.notify();
     return done.finally(() => this.notify());
@@ -2110,6 +2265,7 @@ export class ClaudeRuntime {
                 ],
               ]),
           ["p", agent.owner],
+          ...failureTags(error),
         ],
       })
       .catch((failure) =>
@@ -2296,6 +2452,7 @@ export class ClaudeRuntime {
       contextRoot,
       total: earlier.length + 1,
       names,
+      owner,
       ...(signingAuthority ? { signingAuthority } : {}),
       ...(section ? { project: section } : {}),
       ...(scope === "community" && project
@@ -2342,6 +2499,8 @@ export class ClaudeRuntime {
         const client = () =>
           handle &&
           appClient(handle, {
+            attentionSession: conversation,
+            workspaceContext: conversation === COMMUNITY_SESSION ? {} : context,
             // Each message it posts carries its session's context size.
             contextTokens: () => contextTokens,
             // Its PreToolUse hook reviews every tool, Buzz's included.
@@ -2414,7 +2573,8 @@ export class ClaudeRuntime {
         ? {
             spare: {
               take: async (where: Parameters<Spare["take"]>[0]) =>
-                (await hasOwnEnv(agent)) === false
+                (await hasOwnEnv(agent)) === false &&
+                !mcpOf(entry.config, entry.handle)
                   ? this.spare.take(where)
                   : undefined,
             },
@@ -2485,6 +2645,8 @@ export class ClaudeRuntime {
           entry.config.workspace,
           entry.config.instructions,
           entry.config.scope,
+          mcpOf(entry.config, entry.handle),
+          mcpGeneration(pubkeyOf(agent)),
           entry.team,
           entry.name,
           entry.memory,
@@ -2519,8 +2681,14 @@ export class ClaudeRuntime {
         const cwd = folder || workspace;
         const handle = entry.handle;
         const sections = sectionsOf(handle, key);
+        // Read once: for the names the agent's servers can't take, and for
+        // the definitions the process copies.
+        // A protected launch reads none.
+        const snapshot = gate ? undefined : this.nativeMcp().nativeMcp?.(cwd);
         return {
           ...where(entry.config),
+          ...(snapshot ? { nativeMcp: () => snapshot } : {}),
+          ...this.mcpFile(),
           cwd,
           ...(gate
             ? {
@@ -2542,8 +2710,20 @@ export class ClaudeRuntime {
             ? { agent: { pubkey: handle.pubkey, relay: handle.relay } }
             : {}),
           ...this.checks(agent),
+          ...(handle && !gate
+            ? {
+                mcp: startList(
+                  entry.config,
+                  ((await snapshot)?.servers ?? []).map((i) => i.name),
+                ),
+              }
+            : {}),
           hook: (session, event, input) =>
             this.hook(agent, session, event, input),
+          // What runs on an execution target is not in this computer's usage.
+          ...(!this.target && {
+            onRequest: (message) => reportRequest(agent, message),
+          }),
           tools: tools(cwd),
           systemPrompt: systemPrompt({
             scope,

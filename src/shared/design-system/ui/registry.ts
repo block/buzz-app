@@ -31,6 +31,11 @@ export const BASE_UI_PARTS = {
     docs: "checkbox",
     module: "@base-ui/react/checkbox",
   },
+  checkboxGroup: {
+    name: "Checkbox Group",
+    docs: "checkbox-group",
+    module: "@base-ui/react/checkbox-group",
+  },
   avatar: { name: "Avatar", docs: "avatar", module: "@base-ui/react/avatar" },
   button: { name: "Button", docs: "button", module: "@base-ui/react/button" },
   contextMenu: {
@@ -40,6 +45,7 @@ export const BASE_UI_PARTS = {
   },
   field: { name: "Field", docs: "field", module: "@base-ui/react/field" },
   input: { name: "Input", docs: "input", module: "@base-ui/react/input" },
+  meter: { name: "Meter", docs: "meter", module: "@base-ui/react/meter" },
   menu: { name: "Menu", docs: "menu", module: "@base-ui/react/menu" },
   select: { name: "Select", docs: "select", module: "@base-ui/react/select" },
   combobox: {
@@ -188,6 +194,20 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     composes: [],
   },
   {
+    slug: "date-time-picker",
+    name: "DateTimePicker",
+    purpose:
+      "Choose a day and a time within a range, such as when to send a message.",
+    behavior:
+      "Calendar for the day and a menu of times every `step` minutes; days and times outside `min`/`max` are disabled, so a choice is never refused after the fact.",
+    variants: ["default", "min and max", "disabled"],
+    status: "proposed",
+    collection: "components",
+    source: "shared/design-system/ui/DateTimePicker.tsx",
+    baseUi: [BASE_UI_PARTS.menu],
+    composes: ["calendar", "field-button", "menu"],
+  },
+  {
     slug: "field-button",
     name: "FieldButton",
     purpose: "Open a picker with the same shape and inset as a text field.",
@@ -254,6 +274,8 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     variants: [
       "compact (25rem)",
       "default (40rem)",
+      "medium (48rem)",
+      "inline placement",
       "wide (55rem)",
       "expanded (72rem)",
       "motion none",
@@ -276,13 +298,13 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
   {
     slug: "checkbox",
     name: "Checkbox",
-    purpose: "Choose an independent option.",
+    purpose: "Choose independent options, individually or in a labelled group.",
     behavior: "Base UI owns form and keyboard semantics.",
-    variants: ["default", "size: sm | md", "disabled", "invalid"],
+    variants: ["default", "card", "size: sm | md", "disabled", "invalid"],
     status: "proposed",
     collection: "components",
     source: "shared/design-system/ui/Checkbox.tsx",
-    baseUi: [BASE_UI_PARTS.checkbox],
+    baseUi: [BASE_UI_PARTS.checkbox, BASE_UI_PARTS.checkboxGroup],
     composes: [],
   },
 
@@ -419,32 +441,32 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     composes: ["panel-header"],
   },
   {
-    slug: "theme-picker",
-    name: "ThemePicker",
-    purpose:
-      "Choose System, Light, or Dark using miniature interface previews with the selected message color.",
-    behavior: "Shared radio keyboard navigation and accessible choice labels.",
-    variants: ["default"],
-    status: "proposed",
-    collection: "components",
-    owner: "Buzz Settings",
-    source: "shared/design-system/ui/ThemePicker.tsx",
-    baseUi: [],
-    composes: ["field", "radio-group"],
-  },
-  {
     slug: "badge",
     name: "Badge",
     purpose:
       "Present concise, non-interactive metadata such as a search result’s Best match label.",
     behavior:
-      "XS text capsule with neutral and success tones. Not focusable or interactive.",
-    variants: ["xs neutral", "xs success"],
+      "Non-interactive XS text capsule with neutral, success, warning, and danger tones.",
+    variants: ["xs neutral", "xs success", "xs warning", "xs danger"],
     status: "proposed",
     collection: "components",
     owner: "Global search",
     source: "shared/design-system/ui/Badge.tsx",
     baseUi: [],
+    composes: [],
+  },
+  {
+    slug: "meter",
+    name: "Meter",
+    purpose: "Show how much of a known capacity is in use.",
+    behavior:
+      "Displays a filled track with a prominent value in its full view.",
+    variants: ["capacity", "compact"],
+    status: "proposed",
+    collection: "components",
+    owner: "Docs",
+    source: "shared/design-system/ui/Meter.tsx",
+    baseUi: [BASE_UI_PARTS.meter],
     composes: [],
   },
   {
@@ -489,7 +511,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "A subtle bordered container for related settings rows or form fields, or a stack of individually bordered cards. SettingsGroupExpand reveals rows in place under a choice.",
     behavior:
       "Presentation only; children retain their labels, state, and interactions. Expanded rows mount when first opened; closed again, they are inert and keep their state.",
-    variants: ["rows", "form", "cards", "expand"],
+    variants: ["rows", "form", "cards", "plain", "expand"],
     status: "proposed",
     collection: "components",
     owner: "Buzz Settings",
@@ -550,6 +572,21 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     composes: [],
   },
   {
+    slug: "slider",
+    name: "Slider",
+    purpose:
+      "Choose one of a few ordered steps, such as sizes, by dragging or with the arrow keys. The current step's name shows beside the track.",
+    behavior:
+      "Base UI owns dragging and keyboard behavior; the step name is announced as the value.",
+    variants: ["steps", "disabled", "named by a visible title or a label"],
+    status: "proposed",
+    collection: "components",
+    owner: "desktop-new Design system",
+    source: "shared/design-system/ui/Slider.tsx",
+    baseUi: [BASE_UI_PARTS.slider],
+    composes: [],
+  },
+  {
     slug: "button",
     name: "Button",
     purpose:
@@ -563,6 +600,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "destructive",
       "outline",
       "outline-subtle: standard border for quiet secondary actions",
+      "row-control (proposed): inline navigation-row capsule — hollow outline at rest, panel cutout on a selected row, solid accent when active",
       "attention (proposed): light dashed danger outline with slow marching ants",
       "glass",
       "glass-ghost (proposed): quiet artwork control with glass hover/open states",
@@ -649,13 +687,15 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     name: "Avatar",
     purpose:
       "Show a person or agent with an image or stable fallback. Use a circle for a person and a squircle for an agent, based on identity data supplied by the caller.",
-    behavior: "Base UI Avatar.",
+    behavior:
+      "Base UI Avatar. Optional animation plays one decoded animation over the still, which stays mounted and crossfades back when the play ends.",
     variants: [
       "tiny",
       "compact",
       "small",
       "default",
       "large",
+      "xlarge",
       "fill",
       "circle",
       "squircle",
@@ -722,13 +762,43 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     composes: [],
   },
   {
+    slug: "scroll-row",
+    name: "ScrollRow",
+    purpose:
+      "One row of items that scrolls sideways instead of wrapping, such as a message's link previews.",
+    behavior:
+      "Snaps an item's start to its edge; a mouse drags and flings it. Beside another item, each stops short so the next one peeks in, and no scrollbar shows.",
+    variants: ["default"],
+    status: "proposed",
+    collection: "components",
+    owner: "desktop-new Messages",
+    source: "shared/design-system/ui/ScrollRow.tsx",
+    baseUi: [],
+    composes: [],
+  },
+  {
+    slug: "content-card",
+    name: "ContentCard",
+    purpose:
+      "A card inside content, such as a link preview under a message, that opens one destination.",
+    behavior:
+      "A native link; the card owns surface, edge, hover and focus, and the caller owns its content. Nested corners take --content-card-inner-radius.",
+    variants: ["default"],
+    status: "proposed",
+    collection: "components",
+    owner: "desktop-new Messages",
+    source: "shared/design-system/ui/ContentCard.tsx",
+    baseUi: [],
+    composes: [],
+  },
+  {
     slug: "preview-card",
     name: "PreviewCard",
     purpose:
       "Show an object’s available context in a non-modal preview on hover or focus.",
     behavior:
       "Base UI Preview Card; optional destination anchor supports pointer and keyboard activation.",
-    variants: ["default", "destination"],
+    variants: ["default", "destination", "media"],
     status: "proposed",
     collection: "components",
     owner: "desktop-new Messages",
@@ -751,6 +821,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "resolved preview",
       "avatar",
       "loading",
+      "muted",
       "unresolved",
     ],
     status: "proposed",
@@ -803,6 +874,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "workspace",
       "navigation",
       "capsule",
+      "pills",
       "segmented",
       "segmented-icons",
       "size: sm (32px) | md (40px default), for segmented filters",
@@ -821,7 +893,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "Introduce page content with a title and optional subtitle, eyebrow, icon, or actions. Use InlineHeader for groups within the page.",
     behavior:
       "Semantic heading with caller-selected level. Top-aligned by default; align=end bottom-aligns the title and actions. Narrow Settings headers move end-aligned actions below the title.",
-    variants: ["header", "inline", "align=end"],
+    variants: ["header", "inline", "flush inline", "align=end"],
     status: "proposed",
     collection: "components",
     source: "shared/design-system/ui/Header.tsx",
@@ -1000,7 +1072,14 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "A label, optional description, leading artwork and trailing detail inside a choice.",
     behavior:
       "Presentational content; the containing control owns selection, interaction and semantics.",
-    variants: ["label", "description", "icon", "avatar", "trailing detail"],
+    variants: [
+      "label",
+      "description",
+      "icon",
+      "avatar",
+      "trailing detail",
+      "responsive",
+    ],
     status: "proposed",
     collection: "components",
     source: "shared/design-system/ui/ChoiceRow.tsx",

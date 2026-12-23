@@ -14,6 +14,7 @@ import type { AcpProcess } from "./process";
 import type { AcpSession, Parity, Turn, TurnRoute } from "./session";
 import { AUTH_REQUIRED, codeOf, errorMessage, HintedError } from "./steps";
 import {
+  type AcpMcp,
   type ActivityReceipt,
   type BuildPrompt,
   type Choice,
@@ -40,8 +41,9 @@ const signedOut = (result: Settled, generation?: Generation): Settled =>
 
 /** A conversation's session closes after this long without a message. */
 export const IDLE_MS = 15 * 60_000;
-/** The most MCP servers the pool's sessions hold at once, below the host's 64
- * for every plugin, so plugins not on this client keep room. */
+/** The most MCP servers the pool's sessions hold at once, below the host's
+ * default limit of 64 for every plugin, so plugins not on this client keep
+ * room. */
 export const POOL_LIMIT = 48;
 
 /** The most session ids a conversation keeps: each reopening starts one. */
@@ -103,12 +105,11 @@ export function savedConversation(
   return { ...kept, sessions: [...new Set(ids)].slice(0, SAVED_SESSIONS) };
 }
 
-/** The value held work saved with the conversation's newest session:
- * none when nothing was saved or what was is another session's, and
- * "malformed" when what is stored can't be read. */
-export function association(
+/** The session id and value held work saved on `saved`, or `"malformed"`
+ * when what is stored can't be read. */
+export function boundSession(
   saved: SavedConversation | undefined,
-): Readonly<{ value: unknown }> | "malformed" | undefined {
+): Readonly<{ session: string; value: unknown }> | "malformed" | undefined {
   if (!saved || !("binding" in saved)) return undefined;
   const { binding } = saved;
   if (!binding || typeof binding !== "object" || Array.isArray(binding))
@@ -116,14 +117,30 @@ export function association(
   const keys = Object.keys(binding);
   if (keys.length !== 2 || !("session" in binding) || !("value" in binding))
     return "malformed";
-  const { session, value } = binding;
+  const { session, value } = binding as {
+    session: unknown;
+    value: unknown;
+  };
   if (
     typeof session !== "string" ||
     !session ||
     session.length > SESSION_ID_LIMIT
   )
     return "malformed";
-  return session === saved.sessions?.[0] ? { value } : undefined;
+  return { session, value };
+}
+
+/** The value held work saved with the conversation's newest session:
+ * none when nothing was saved or what was is another session's, and
+ * "malformed" when what is stored can't be read. */
+export function association(
+  saved: SavedConversation | undefined,
+): Readonly<{ value: unknown }> | "malformed" | undefined {
+  const bound = boundSession(saved);
+  if (!bound || bound === "malformed") return bound;
+  return bound.session === saved?.sessions?.[0]
+    ? { value: bound.value }
+    : undefined;
 }
 /** A saved `covered`; an older record's bare second covers no ids. */
 function markOf(covered: Mark | number | undefined): Mark {
@@ -219,6 +236,12 @@ export type Launch = Readonly<{
   /** The agent's working directory, absolute or `~/…`. */
   workspace: string;
   systemPrompt: string;
+  mcp?: AcpMcp;
+  subagents?: boolean;
+  /** Fingerprint for the settings this launch captured; when set, `start`
+   * reopens if either the pre-launch or captured fingerprint disagrees with
+   * the current one. */
+  fingerprint?: string;
 }>;
 
 export type SessionsOptions<S = unknown> = Readonly<{
@@ -255,6 +278,10 @@ export type SessionsOptions<S = unknown> = Readonly<{
     conversation?: string,
     wake?: string,
     resumed?: boolean,
+    /** The process it opened in. */
+    process?: AcpProcess,
+    /** The launch values the session opened with. */
+    launch?: Launch,
   ): void;
   /** The tags a session opens with, for the conversation it opens for:
    * none for a one-off turn. */
@@ -551,7 +578,10 @@ export class AgentSessions<S = unknown> {
             };
           }
           held.session.observeExternalRuns(false);
-          if (this.live.get(key) === held) this.touch(key, held);
+          if (this.live.get(key) === held) {
+            this.touch(key, held);
+            if (this.stale(held, key)) this.dropWhenIdle(key, held);
+          }
         },
       };
     }
@@ -1227,6 +1257,8 @@ export class AgentSessions<S = unknown> {
       },
       undefined,
       claim && { claim, fits: () => true },
+      undefined,
+      signal,
     );
     opening.catch(() => lease?.release());
     let live: Live | undefined;
@@ -1292,12 +1324,27 @@ export class AgentSessions<S = unknown> {
       if (!all) return;
     }
     for (const [key, live] of this.live)
+      if (!live.retained && (all || this.stale(live, key)))
+        this.dropWhenIdle(key, live, all);
+  }
+
+  /** Drops `live` now if it is quiet, or once its current work finishes
+   * (including any post-final-send tail) if it is still live, unretained, and
+   * stale. */
+  private dropWhenIdle(key: string, live: Live, all = false) {
+    if (!live.session.working) {
+      this.drop(key, live);
+      return;
+    }
+    void live.session.idle().then(() => {
       if (
+        this.live.get(key) === live &&
         !live.retained &&
         !live.session.working &&
         (all || this.stale(live, key))
       )
         this.drop(key, live);
+    });
   }
 
   /** Like `dispose()`, then resolves once every session it opened, or was
@@ -1365,13 +1412,15 @@ export class AgentSessions<S = unknown> {
    * server it starts holds a busy slot in the pool, taken before it starts,
    * making room as a session's does, until it has closed. */
   pooled(serve: ServeMcp): ServeMcp {
-    return async (handler) => {
+    return async (handler, options) => {
       const { pool } = this;
       const slot: Slot = { idle: () => false, evict: async () => undefined };
       const released = () => pool.release(slot);
       try {
         await pool.take(slot);
-        const server = await serve(handler);
+        const server = options
+          ? await serve(handler, options)
+          : await serve(handler);
         void server.closed.then(released, released);
         return server;
       } catch (error) {
@@ -1546,8 +1595,10 @@ export class AgentSessions<S = unknown> {
       fits(session: AcpSession): boolean;
     }>,
     untimed?: boolean,
+    /** A one-off turn's: once it aborts, the open starts no process. */
+    signal?: AbortSignal,
   ) {
-    const opening = this.start(key, title, use, named, pinned, untimed);
+    const opening = this.start(key, title, use, named, pinned, untimed, signal);
     this.opens.add(opening);
     const done = () => {
       this.opens.delete(opening);
@@ -1566,6 +1617,7 @@ export class AgentSessions<S = unknown> {
       fits(session: AcpSession): boolean;
     }>,
     untimed?: boolean,
+    signal?: AbortSignal,
   ): Promise<Live> {
     const { resolveDirectory } = this.options;
     const { pool } = this;
@@ -1574,6 +1626,9 @@ export class AgentSessions<S = unknown> {
     const fingerprint = claim ? "" : this.options.fingerprint();
     const conversation = this.once.has(key) ? undefined : key;
     const launch = await this.launchOf(claim, conversation);
+    // Given up while its launch was read: asking for a process now could
+    // stop another plugin's idle one for a turn that sends nothing.
+    signal?.throwIfAborted();
     if (claim) claim.prompt = digest(launch.systemPrompt);
     // Removed meanwhile: a process started now would outlive it.
     if (this.disposed) throw new Error(`${this.options.label} was stopped`);
@@ -1608,6 +1663,8 @@ export class AgentSessions<S = unknown> {
         choice: this.options.choice,
         ...(resume ? { resume } : {}),
         ...(untimed ? { untimed } : {}),
+        ...(launch.mcp ? { mcp: launch.mcp } : {}),
+        ...(launch.subagents ? { subagents: true } : {}),
       });
     // A resumed session not kept: its close is retired like any other.
     const discard = () => {
@@ -1700,10 +1757,16 @@ export class AgentSessions<S = unknown> {
       live.claim = claim;
       session.parity = this.parity(key, claim, session);
       session.parity.onState?.(session.state);
-    } else if (fingerprint !== this.options.fingerprint() && !this.disposed) {
-      // Settings saved while it opened: it would work with the old ones.
-      void this.close(live);
-      return this.open(key, title, use, named, pinned, untimed);
+    } else if (!this.disposed) {
+      const current = this.options.fingerprint();
+      if (
+        fingerprint !== current ||
+        (launch.fingerprint !== undefined && launch.fingerprint !== current)
+      ) {
+        // Settings saved while it opened: it would work with the old ones.
+        void this.close(live);
+        return this.open(key, title, use, named, pinned, untimed, signal);
+      }
     }
     this.options.started?.(
       session.id,
@@ -1712,6 +1775,8 @@ export class AgentSessions<S = unknown> {
       this.once.has(key) ? undefined : key,
       this.onceLabels.get(key),
       session.resumed,
+      live.process,
+      launch,
     );
     // Removed meanwhile: the callers are gone, and `shutdown` waits for this.
     if (this.disposed) void this.close(live);

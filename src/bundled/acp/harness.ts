@@ -17,6 +17,7 @@ import type {
 } from "../../features/agent-harness/acp/types";
 import { type Config, config, launch, UNCONFIRMED } from "./config";
 import { presetOf } from "./presets";
+import type { HostProcessOptions } from "../../features/host/service";
 
 /** How long Check waits for the harness to exit once it has answered. */
 const CHECK_STOP_MS = 5_000;
@@ -50,14 +51,15 @@ export function hooks(value: Config): AcpHooks {
 }
 
 /** Starts the confirmed launch of one read of `stored`, or throws why it
- * can't: the approval is checked against that same read. The process runs
- * `env command ...args`, so the argv reaches the harness exactly. */
+ * can't: the approval is checked against that same read. The host runs
+ * `command` with `args`, so the argv reaches the harness exactly. */
 export async function start(
   spawn: Spawn,
   stored: unknown,
   options: Readonly<{
     serve?: ServeMcp;
     signal?: AbortSignal;
+    makeRoom?: HostProcessOptions["makeRoom"];
     onProcess?: (acp: AcpProcess) => void;
     /** Only inspects: it refuses every permission prompt. */
     readOnly?: boolean;
@@ -128,9 +130,11 @@ export class HarnessProcess {
     const slot = this.slot(g);
     if (slot.ready) return slot.ready;
     const starting = new AbortController();
+    // Only a session's start for a turn needs it, so it may make room.
     const ready = start(this.spawn, slot.launch, {
       serve: this.serve,
       signal: starting.signal,
+      makeRoom: { signal: starting.signal },
       onProcess: (acp) => {
         this.running.add(acp);
         void acp.exited.then(() => this.running.delete(acp));

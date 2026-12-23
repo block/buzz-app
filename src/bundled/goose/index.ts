@@ -23,12 +23,17 @@ import {
   recommendedRun,
 } from "../../features/agents/recommended";
 import { activeRoute, routeLabel } from "../../features/agents/model-routes";
-import { REQUEST_TIMEOUT_MS } from "./goose";
+import { GOOSE_RESERVED, REQUEST_TIMEOUT_MS } from "./goose";
+import { printOn } from "./mcp-print";
+import { startList } from "../../features/agents/mcp-servers";
 import { gooseRun } from "./run";
 import { readModelSettings } from "../../features/agents/model-settings";
 import { explainTurn, GooseSetup, REVIEW_REFUSED } from "./setup";
 import { createTabs } from "./tabs";
+import { SubagentsSetting } from "./SubagentsSetting";
 import { GooseHistory } from "./transcript";
+import type { SessionUsage } from "../../features/agents/service";
+import { usageCache } from "../../features/agents/session-usage";
 import { readUsage } from "./usage";
 
 export const TYPE_ID = "goose";
@@ -200,6 +205,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       DialogBody: ProviderDialogBody,
       DefaultControl,
     },
+    Behavior: SubagentsSetting,
     adopt: (carry, saved) => ({
       ...saved,
       instructions: carry.instructions ?? saved.instructions,
@@ -263,9 +269,13 @@ export const apply: PluginModule["apply"] = (ctx) => {
       subscribe: (listener) => runtime.subscribe(listener),
     },
     ...(desktop && {
-      usage: async (agent, { since, signal }) =>
-        runtime.withWakes(
-          agent.key,
+      usage: async (agent, { since, signal, partial }) => {
+        const filled = async (sessions: readonly SessionUsage[]) =>
+          runtime.withLauncherSessionIds(
+            agent.key,
+            await runtime.withWakes(agent.key, sessions),
+          );
+        return filled(
           await readUsage(
             history,
             agent.key,
@@ -273,8 +283,12 @@ export const apply: PluginModule["apply"] = (ctx) => {
             since,
             signal,
             [...new Set(runtime.folders(agent.key).values())],
+            usageCache(agent),
+            partial &&
+              ((sessions) => void filled(sessions).then(partial, () => {})),
           ),
-        ),
+        );
+      },
     }),
     tabs: [
       {
@@ -291,8 +305,36 @@ export const apply: PluginModule["apply"] = (ctx) => {
         component: ActivityTab,
       },
     ],
-    models: (agent) => setup.picks(config(agent.config)),
+    models: async (agent) =>
+      setup.picks(
+        running(
+          agent.config,
+          onRecommended(agent.config) ? await recommended.find() : undefined,
+        ),
+      ),
     recommends: offered,
     ...gooseRun(runtime),
+    mcpServers: {
+      transports: ["stdio", "http"],
+      reserved: GOOSE_RESERVED,
+      label: "goose",
+      inherited: async (agent) => {
+        if (agent.protection) return { servers: [] };
+        const [{ servers, definitions }, started] = await Promise.all([
+          setup.inheritedMcp(),
+          Promise.all(runtime.nativeMcp(agent.key)),
+        ]);
+        // Only the extensions the agent turned on count; a process whose
+        // start couldn't be listed counts as unchanged.
+        const on = startList(agent.config).enabledInherited;
+        const now = printOn(definitions, on);
+        return {
+          servers,
+          changed: started.some(
+            (then) => then !== undefined && printOn(then, on) !== now,
+          ),
+        };
+      },
+    },
   });
 };

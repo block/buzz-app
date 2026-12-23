@@ -14,7 +14,6 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { sidebarTarget } from "../../features/channel-navigation/routes";
 import { ChannelInventory } from "./ChannelInventory";
 import { SidebarBoundary } from "../../features/channel-navigation/SidebarBoundary";
 import { SidebarList } from "../../features/channel-navigation/SidebarList";
@@ -29,6 +28,7 @@ import type { RelaySession } from "../../features/relay/session";
 import type { Agents } from "../../features/agents/service";
 import type { Navigation } from "../../features/navigation/controller";
 import type { OpenTarget } from "../../features/navigation/targets";
+import { SidebarSubnavScope } from "./SidebarSectionSubnav";
 import { OwnedContribution } from "../../plugins/OwnedContribution";
 import type {
   RegisteredSidebarRestriction,
@@ -37,7 +37,6 @@ import type {
 import styles from "./MessagesSidebar.module.css";
 
 import { useRelayConnection } from "../../features/relay/react";
-import { targetKey } from "../../features/navigation/targets";
 import type { ContributionReader } from "../../features/conversation/contracts";
 import type { ChatIcon, ChatMenu } from "../../features/conversation/service";
 import type { SidebarRows } from "../../features/channel-navigation/sidebar-rows-service";
@@ -53,31 +52,6 @@ import type { FederatedIdentity } from "../../features/federated-identity/servic
 import type { Membership } from "../../features/communities/service";
 
 const noSubscription = () => () => {};
-
-const sameConversation = (a: OpenTarget, b: OpenTarget) =>
-  a.kind === "conversation" &&
-  b.kind === "conversation" &&
-  targetKey(a) !== targetKey(b) &&
-  targetKey(sidebarTarget(a)) === targetKey(sidebarTarget(b));
-/** The latest attempt that opened a destination. Moving within the open
- * conversation, as opening or closing a thread does, keeps the previous one,
- * so it renders nothing here; reopening the same target is a new one. A
- * preserved opening applies only to itself, so entering or leaving one is. */
-function destinationAttempt(navigator: Navigation) {
-  let previous = navigator.snapshot();
-  let shown = previous.attempt;
-  return () => {
-    const next = navigator.snapshot();
-    if (
-      next.attempt.id !== previous.attempt.id &&
-      (next.attempt.sidebar !== shown.sidebar ||
-        !sameConversation(previous.entry.target, next.entry.target))
-    )
-      shown = next.attempt;
-    previous = next;
-    return shown;
-  };
-}
 
 export type MessagesSidebarProps = Pick<
   SidebarContextProps,
@@ -122,15 +96,10 @@ function ScopedSidebar({
   scope: string;
   connection: ReturnType<typeof useRelayConnection>;
 }) {
-  const attemptView = useMemo(
-    () => destinationAttempt(props.navigator),
-    [props.navigator],
-  );
-  const shownAttempt = useSyncExternalStore(
+  const preserveSidebar = useSyncExternalStore(
     props.navigator.subscribe,
-    attemptView,
+    () => props.navigator.snapshot().attempt.sidebar === "preserve",
   );
-  const preserveSidebar = shownAttempt.sidebar === "preserve";
   const refused =
     connection.status === "error" && connection.denied && !connection.retrying;
   const restriction = useSyncExternalStore(
@@ -252,7 +221,7 @@ function ScopedSidebar({
                     </>
                   );
                   return (
-                    <>
+                    <SidebarSubnavScope list={sidebar.list}>
                       {sources(
                         "solo",
                         (source) =>
@@ -282,8 +251,6 @@ function ScopedSidebar({
                             : "required"
                         }
                       >
-                        {/* Relay outages for every inventory recover through one
-                    automatic owner; its one notice shows on every page. */}
                         {!connection.cached && (
                           <CommunityRecoveryNotice
                             recovery={connection.session.recovery}
@@ -291,6 +258,7 @@ function ScopedSidebar({
                               props.federatedIdentity,
                               connection.origin,
                             )}
+                            className={styles.recoveryCause}
                           />
                         )}
                         <LiveSignIn
@@ -335,7 +303,7 @@ function ScopedSidebar({
                           ready={committedSlots?.generation === slotGeneration}
                         />
                       )}
-                    </>
+                    </SidebarSubnavScope>
                   );
                 },
               })}
@@ -449,12 +417,16 @@ function LiveSignIn({
   memberships: readonly Membership[] | undefined;
   tryAgain: () => void;
 }) {
+  const readError = () => {
+    const snap = session.live.snapshot();
+    return snap.status === "error" ? snap : null;
+  };
   const live = useSyncExternalStore(
     session.live.subscribe,
-    session.live.snapshot,
-    session.live.snapshot,
+    readError,
+    readError,
   );
-  if (live.status !== "error") return null;
+  if (!live) return null;
   const asksAgain = !!identity && issuerMayAnswerAgain(live.error);
   return (
     <>

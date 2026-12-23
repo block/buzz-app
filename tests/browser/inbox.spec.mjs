@@ -17,7 +17,7 @@ test.use({
 test("Inbox opens the exact thread, shares read state, and fits the workspace", async ({
   page,
   app,
-}, testInfo) => {
+}) => {
   await open(page, app);
   const inboxButton = activityRow(page);
   await inboxButton.click();
@@ -261,6 +261,23 @@ test("Inbox opens the exact thread, shares read state, and fits the workspace", 
     expect(dotLayout.dot.right).toBeLessThan(dotLayout.row.right);
     expect(dotLayout.dot.top).toBeGreaterThanOrEqual(dotLayout.row.top);
     expect(dotLayout.dot.bottom).toBeLessThanOrEqual(dotLayout.row.bottom);
+    // The row's sender, source, time and preview stay inside it at every
+    // width; a row sized for fewer header lines than it lays out clips them.
+    const header = await opener.evaluate((button) => {
+      const box = (selector) =>
+        button.querySelector(selector).getBoundingClientRect().toJSON();
+      return {
+        row: button.getBoundingClientRect().toJSON(),
+        sender: box("strong"),
+        source: box("[data-inbox-source]"),
+        time: box("[data-inbox-date]"),
+        preview: box(".navigation-item-label [id]"),
+      };
+    });
+    for (const part of ["sender", "source", "time", "preview"]) {
+      expect(header[part].top).toBeGreaterThanOrEqual(header.row.top);
+      expect(header[part].bottom).toBeLessThanOrEqual(header.row.bottom);
+    }
     await expect(
       inbox.getByText("Unread reply 1", { exact: true }),
     ).toBeVisible();
@@ -269,9 +286,6 @@ test("Inbox opens the exact thread, shares read state, and fits the workspace", 
         (element) => element.scrollWidth <= element.clientWidth,
       ),
     ).toBe(true);
-    await page.screenshot({
-      path: testInfo.outputPath(`inbox-${mode}-${width}.png`),
-    });
   }
   await page.setViewportSize({ width: 1280, height: 900 });
   const expected = app.histories
@@ -355,9 +369,6 @@ test("Inbox opens the exact thread, shares read state, and fits the workspace", 
     await expect(
       thread.getByText("Unread reply 1", { exact: true }),
     ).toBeVisible();
-    await page.screenshot({
-      path: testInfo.outputPath(`inbox-selected-${mode}-${width}.png`),
-    });
   }
   await page.setViewportSize({ width: 1280, height: 900 });
   await expect(filter).toBeVisible();
@@ -371,8 +382,11 @@ test("Inbox opens the exact thread, shares read state, and fits the workspace", 
     row.getByRole("button", { name: /Mark as read|Mark as unread/ }),
   ).toHaveCount(0);
   await row.getByRole("button", { name: /^Open / }).click({ button: "right" });
-  // A read row offers only Mark unread.
-  await expect(page.getByRole("menuitem")).toHaveText(["Mark as unread"]);
+  // A read row offers Mark unread, not Mark as read.
+  await expect(page.getByRole("menuitem")).toHaveText([
+    "Mark as unread",
+    "Follow thread",
+  ]);
   await page.keyboard.press("Escape");
   await row.getByRole("button", { name: /^Open / }).focus();
   await page.keyboard.press("Shift+F10");
@@ -382,9 +396,14 @@ test("Inbox opens the exact thread, shares read state, and fits the workspace", 
   await action.click();
   await expect(row.getByRole("img", { name: "Unread" })).toBeVisible();
   await row.getByRole("button", { name: /^Open / }).click({ button: "right" });
-  // Marked unread, the row offers only Mark as read.
-  await expect(page.getByRole("menuitem")).toHaveText(["Mark as read"]);
-  await expect(page.getByRole("menuitem")).toBeEnabled();
+  // Marked unread, the row offers Mark as read instead.
+  await expect(page.getByRole("menuitem")).toHaveText([
+    "Mark as read",
+    "Follow thread",
+  ]);
+  await expect(
+    page.getByRole("menuitem", { name: "Mark as read" }),
+  ).toBeEnabled();
   await page.keyboard.press("Escape");
   // A re-click does not undo the user's mark; a new visit after another
   // conversation does.

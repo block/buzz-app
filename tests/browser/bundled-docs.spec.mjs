@@ -1077,3 +1077,40 @@ recordedTest(
     await expect(views).toBeVisible();
   },
 );
+
+test("a doc's link naming another joined community opens its message there", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/bundled-docs.html?joined");
+  const shown = () => page.evaluate(() => window.docsFixture.target());
+  const secondary = await page.evaluate(() => window.docsFixture.secondary);
+  await page.getByRole("link", { name: "Secondary handoff" }).click();
+  const doc = page.getByRole("article", { name: "Secondary handoff" });
+  await doc.getByRole("combobox", { name: "Doc mode" }).click();
+  await page.getByRole("option", { name: "Viewing", exact: true }).click();
+  // A community the viewer hasn't joined opens nothing.
+  const unknown = doc.getByRole("link", { name: "Unknown plan", exact: true });
+  await expect(unknown).toHaveAttribute("aria-disabled", "true");
+  await unknown.click({ force: true });
+  await expect.poll(shown).toMatchObject({ kind: "page" });
+  const link = doc.getByRole("link", { name: "Secondary plan", exact: true });
+  await expect(link).not.toHaveAttribute("aria-disabled", "true");
+  await link.hover();
+  // The doc's own community never reads the other community's message. (Once
+  // opened, this fixture shows any conversation in its one community.)
+  const read = await page.evaluate(() => window.docsFixture.reads());
+  expect(
+    read.filter(
+      (filters) =>
+        filters.includes(secondary.channelId) ||
+        filters.includes(secondary.messageId),
+    ),
+  ).toEqual([]);
+  await link.click();
+  await expect.poll(shown).toMatchObject({
+    kind: "conversation",
+    scope: { communityOrigin: secondary.origin },
+    channelId: secondary.channelId,
+    messageId: secondary.messageId,
+  });
+});

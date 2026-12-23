@@ -289,7 +289,7 @@ export function ChannelsPage({
   // The opening whose message the timeline last placed on screen. Each
   // connection rebinds the opening and may remount the workspace; neither
   // reveals it again, though one interrupted before its row was placed does.
-  const [revealed] = useState(() => ({ opening: "" }));
+  const [revealed] = useState<Revealed>(() => ({ opening: "" }));
   // An opening visit's deadline bounds Connecting; once it has settled, a
   // retrying connection is a failure that keeps trying, not a connection.
   // Only that case reads the visit, so only it follows the visit settling.
@@ -482,6 +482,21 @@ function LiveNewMessage(
 
 const subscribeNever = () => () => {};
 
+type Revealed = {
+  opening: string;
+  /** The top-level message a Members dialog closed over while the saved rows
+   * showed it, and the opening that dismissal started once known; openings
+   * in `skip` came before it. */
+  returning?:
+    | {
+        skip: readonly string[];
+        to?: string;
+        channelId: string;
+        messageId: string;
+      }
+    | undefined;
+};
+
 function ChannelWorkspace({
   extensions,
   chatMenus,
@@ -530,7 +545,7 @@ function ChannelWorkspace({
   claimsMessageLinks?: (() => boolean) | undefined;
   claimsThreadOpens?: (() => boolean) | undefined;
   /** The opening whose message the timeline last placed on screen. */
-  revealed: { opening: string };
+  revealed: Revealed;
 }) {
   const messageDraft =
     navigation?.target.kind === "page"
@@ -1091,8 +1106,30 @@ function ChannelWorkspace({
     // Passive history retains Members; explicit dismissal retires its visit.
     // The guard above keeps cleanup from overwriting a routed handoff.
     const { panel: _panel, ...target } = navigation.target;
-    if (open) void navigator.open({ ...target, panel: "members" });
-    else navigator.dismiss([navigation.entryId], target);
+    if (open) {
+      void navigator.open({ ...target, panel: "members" });
+      return;
+    }
+    // Closing over a top-level message the saved rows show returns to it
+    // there, whether or not the modal let its reveal finish.
+    const window = queries.channels.window(target.channelId);
+    const returning =
+      !!target.messageId &&
+      !target.threadRootId &&
+      !target.inline &&
+      window.freshness === "cached" &&
+      !!placeSavedOpening(window, target.messageId);
+    const before = navigator.snapshot().attempt.id;
+    revealed.returning = undefined;
+    navigator.dismiss([navigation.entryId], target);
+    if (!returning || !target.messageId) return;
+    const after = navigator.snapshot().attempt.id;
+    revealed.returning = {
+      skip: [navigation.openingId, before],
+      ...(after !== before && { to: after }),
+      channelId: target.channelId,
+      messageId: target.messageId,
+    };
   };
   const openMembers = (trigger: HTMLButtonElement) => {
     membersTrigger.current = trigger;
@@ -1397,6 +1434,15 @@ function ChannelWorkspace({
     quiet?: true;
   }>();
   useEffect(() => {
+    // Only the opening that closing Members starts returns to its message.
+    const back = revealed.returning;
+    if (
+      back &&
+      !back.to &&
+      navigation &&
+      !back.skip.includes(navigation.openingId)
+    )
+      back.to = navigation.openingId;
     if (
       !navigation ||
       !requestedMessage ||
@@ -1409,6 +1455,7 @@ function ChannelWorkspace({
     const saved = cached || current?.cached;
     const opening = navigation.openingId;
     let selected = false;
+    let shown = false;
     const choose = () => {
       if (selected || navigation.signal.aborted) return;
       const window = queries.channels.window(currentId);
@@ -1436,12 +1483,26 @@ function ChannelWorkspace({
         return;
       // A message the saved timeline revealed stays where it is until the live
       // head replaces the saved rows, and stays while that head holds it; one
-      // the live head dropped goes to the exact reader.
-      const kept =
-        revealed.opening === opening &&
-        !!placeSavedOpening(window, requestedMessage);
-      if (kept && window.freshness === "cached") {
-        setExactOpening({ request: navigation, inTimeline: true, quiet: true });
+      // the live head dropped goes to the exact reader. Closing Members
+      // returns to such a message, revealing it again in the saved rows.
+      const held = !!placeSavedOpening(window, requestedMessage);
+      const kept = revealed.opening === opening && held;
+      // Members' modal visit holds it there too, so closing it can return.
+      const returned =
+        held &&
+        !requestedThread &&
+        (membersRequested ||
+          (back?.to === opening &&
+            back.channelId === currentId &&
+            back.messageId === requestedMessage));
+      if (window.freshness === "cached" && (kept || returned)) {
+        if (!kept && shown) return;
+        shown = true;
+        setExactOpening({
+          request: navigation,
+          inTimeline: true,
+          ...(kept && { quiet: true }),
+        });
         return;
       }
       selected = true;
@@ -1469,6 +1530,7 @@ function ChannelWorkspace({
     currentId,
     queries,
     revealed,
+    membersRequested,
   ]);
   const markRevealed = useCallback(
     (visit: PageNavigation) => {

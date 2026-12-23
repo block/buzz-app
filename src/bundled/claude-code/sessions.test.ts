@@ -2336,6 +2336,93 @@ it("keeps Claude's saved prompt when only an ordinary section changed", async ()
   }
 });
 
+/** A saved chat given "same" for each of `names`, and a launch that could read
+ * only `launched`. */
+const resumedWithout = (
+  names: string[],
+  launched: string[],
+  saved: Partial<SavedSession>,
+) => {
+  const same = (list: string[]) =>
+    Object.fromEntries(list.map((name) => [name, "same"]));
+  const store = memoryStore();
+  store.set("c/root", {
+    id: "saved",
+    seen: 1,
+    at: 1,
+    promptContext: same(names),
+    ...saved,
+  });
+  const { pool, claudes } = sessions({
+    store,
+    known: new Set(["saved"]),
+    launchContext: { fingerprints: same(launched) },
+  });
+  let seen = 1;
+  return {
+    pool,
+    store,
+    turn: async (read: string[]) => {
+      await pool.deliver("c/root", "turn", ++seen, {
+        promptContext: () => fields(same(read)),
+      });
+      expect(claudes()).toHaveLength(1);
+      return claudes()[0]?.prompts.at(-1);
+    },
+  };
+};
+
+it.each([
+  ["memory", "<core-memory>\nsame\n</core-memory>"],
+  ["recentNotes", "Current recent notes replace all prior recent notes."],
+])(
+  "sends unchanged %s once when a launch without Claude's saved prompt could not read it",
+  async (field, text) => {
+    const { pool, turn } = resumedWithout(
+      ["instructions", field],
+      ["instructions"],
+      { snapshotOff: true },
+    );
+    try {
+      expect(await turn(["instructions"])).toBe("turn");
+      const sent = await turn(["instructions", field]);
+      expect(sent).toContain(text);
+      expect(sent).not.toContain("<agent-instructions>");
+      expect(await turn(["instructions", field])).toBe("turn");
+    } finally {
+      await pool.shutdown();
+    }
+  },
+);
+
+it("keeps fields saved as unsent when it resumes without Claude's saved prompt", async () => {
+  const { pool, store, turn } = resumedWithout(
+    ["instructions", "team", "memory"],
+    ["instructions", "team"],
+    { snapshotOff: true, promptContextDirty: ["team"] },
+  );
+  try {
+    expect(await turn(["instructions"])).toBe("turn");
+    expect(store.get("c/root")?.promptContextDirty).toEqual(["team", "memory"]);
+    const sent = await turn(["instructions", "team", "memory"]);
+    expect(sent).toContain("Current team sections replace");
+    expect(sent).toContain("Current core memory replaces");
+    expect(sent).not.toContain("<agent-instructions>");
+  } finally {
+    await pool.shutdown();
+  }
+});
+
+it("sends nothing extra after a failed read when Claude keeps its saved prompt", async () => {
+  const { pool, turn } = resumedWithout(["memory", "recentNotes"], [], {});
+  try {
+    expect(await turn([])).toBe("turn");
+    expect(await turn(["memory", "recentNotes"])).toBe("turn");
+  } finally {
+    await pool.shutdown();
+  }
+});
+
 it("gives a resumed session only the binding saved beside it", async () => {
   const store = memoryStore();
   store.set("c/root", {

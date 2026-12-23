@@ -1057,7 +1057,22 @@ export class AgentSessions {
                 : {}),
             }
           : {}),
-        ...(snapshotOff ? { snapshotOff } : {}),
+        ...(snapshotOff
+          ? {
+              snapshotOff,
+              // Claude has only this launch's prompt, so what it left out, such
+              // as a memory that could not be read, is not known to it.
+              promptContextDirty: new Set([
+                ...(saved?.promptContextDirty ?? []),
+                ...Object.entries(saved?.promptContext ?? {}).flatMap(
+                  ([field, fingerprint]) =>
+                    promptContext?.fingerprints[field] === fingerprint
+                      ? []
+                      : [field],
+                ),
+              ]),
+            }
+          : {}),
         used: this.now(),
         resumed: !!resume,
       };

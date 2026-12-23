@@ -2187,6 +2187,102 @@ it("preserves unread core memory until its next successful read, and adds no not
   expect(first?.prompts[5]).not.toContain("<recent-notes>");
 });
 
+it.each([
+  ["without", true],
+  ["with", false],
+])(
+  "handles memory and notes unread at a resume %s Claude's saved prompt",
+  async (_, off) => {
+    const events = Array.from({ length: 4 }, (_, index) =>
+      message(String(index + 1), `@Claude ${index + 1}`, {
+        tags: [
+          ["h", channel],
+          ["p", self],
+          ...(index ? [["e", "1".repeat(64), "", "reply"]] : []),
+        ],
+      }),
+    );
+    const data = new Map<string, string>();
+    const known = new Set<string>();
+    const start = (readable: () => boolean) => {
+      const f = setup(events, { data, known });
+      f.core.mockImplementation(async () =>
+        readable() ? "Same rules." : undefined,
+      );
+      f.memoryRead.mockImplementation(async (_pubkey, _signal, slug) => {
+        if (!readable()) throw new Error("temporary read failure");
+        return {
+          entries: slug
+            ? [
+                {
+                  slug,
+                  body: "Same note.",
+                  eventId: "e".repeat(64),
+                  createdAt: 1,
+                },
+              ]
+            : [],
+          partial: false,
+        };
+      });
+      return {
+        ...f,
+        run: async (index: number) => {
+          const event = events[index];
+          if (!event) throw new Error("Missing test event");
+          await f.deliver({ type: "mention", event });
+          await flush(10);
+          return f.claudes().find((item) => item.prompts.length);
+        },
+      };
+    };
+    const before = start(() => true);
+    await before.run(0);
+    before.runtime.dispose();
+    if (off) {
+      const saved = [...data].filter(([, value]) =>
+        value.includes('"promptContext":'),
+      );
+      expect(saved).toHaveLength(1);
+      for (const [key, value] of saved)
+        data.set(
+          key,
+          value.replace(
+            '"promptContext":',
+            '"snapshotOff":true,"promptContext":',
+          ),
+        );
+    }
+
+    let readable = false;
+    const after = start(() => readable);
+    try {
+      const process = await after.run(1);
+      const args = process?.options.args ?? [];
+      expect(args).toContain("--resume");
+      expect(args[args.indexOf("--system-prompt-snapshot") + 1]).toBe(
+        off ? "off" : "on",
+      );
+      expect(systemPromptOf(process)).not.toContain("Same rules.");
+      readable = true;
+      await after.run(2);
+      await after.run(3);
+      expect(
+        process?.prompts.map((prompt) => [
+          prompt.includes("Same rules."),
+          prompt.includes("Same note."),
+        ]),
+      ).toEqual([
+        [false, false],
+        [off, off],
+        [false, false],
+      ]);
+    } finally {
+      after.runtime.dispose();
+    }
+  },
+);
+
 it("resends current memory after manual compaction", async () => {
   const root = message("1", "@Claude start", {
     tags: [

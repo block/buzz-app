@@ -124,7 +124,7 @@ Each line is the main call. Read the types for every field.
 | `uiContext` | Read-only UI state (`modalOpen`, `menuOpen`, `suggestionOpen`, `activePane`) | `ctx.uiContext.snapshot()`, `ctx.uiContext.subscribe(fn)` |
 | `navigationToolbar` (optional) | An icon button beside Back and Forward | `ctx.reflect.get("navigationToolbar")?.register({ id, title, icon, content })`. Buzz uses the title as the accessible name and tooltip, orders controls by plugin and contribution ID (the order may change), fits visible controls before moving the rest into one overflow menu, and mounts `content({ close })` only while its popover is open. Supply a decorative React icon element. Import the `NavigationToolbar` and `NavigationToolbarControl` types from `@buzz/author`. The registration ends with the plugin, or call the returned function to remove it sooner. |
 | `navigation` | Open a destination | `await ctx.navigation.open({ version: 1, kind: "plugin", pluginId, pageId? })` |
-| `notifications` | OS notifications or a macOS Dock count | `ctx.notifications.register({ id, label }).submit({ sourceKey, target, title?, body? })`; `ctx.notifications.dockBadge({ id, count, subscribe, order? })` lets one plugin owner contribute a positive count; competing external owners leave the host dot in place. |
+| `notifications` | OS notifications or a macOS Dock count | `ctx.notifications.register({ id, label }).submit({ sourceKey, target, title?, body? })`; `ctx.notifications.dockBadge({ id, count, subscribe, order? })` lets one plugin owner contribute a positive count; competing external owners leave the host dot in place. `soundNames()`, `soundSelector({ id, select, order? })` and `previewSound(name)` choose and preview bundled alert sounds; see [Notification sound selection](#notification-sound-selection). |
 | `unread` (optional) | Conversations where agents' messages are quiet, below | `ctx.reflect.get("unread")?.quietAgentConversations({ id, conversations(scope), mentionsOfMe?, mentionRefusalHint?, subscribe })` returns a remover. |
 | `decisions` | Typed judgments about text | `await ctx.decisions.decide({ state, questions, community })`. It never rejects. Always name the `community` (its relay URL): it picks the provider, and the bundled ones refuse a request without one. `status(community)` says whether that community's provider can answer; `status()` without one says whether any joined community's can. |
 | `speech` | Speech to text | `ctx.speech.listen({ community, delay?, onText, onPause?, onEnd, onError? })` returns `{ stop, cancel }`; failures arrive on `onError`. `delay` (`minimal`, `low`, `medium`, `high` or `xhigh`) lets the model wait longer for more speech before it writes a word, for more accurate dictation. To be a provider, `ctx.speech.registerProvider(...)`, below. |
@@ -1094,25 +1094,37 @@ page's local state when the same page and route return.
 ## Notification sound selection
 
 On hosts with `notifications.soundSelector`, a plugin can choose a bundled sound
-for an existing alert without producing another notification. Check the capability
-before registering. Keep the selector synchronous and side-effect-free:
+for an existing alert without producing another notification. Older versions of
+Buzz provide `notifications` without it, so check the capability before
+registering. Keep the selector synchronous and side-effect-free:
 
 ```js
-ctx.notifications.soundSelector({
-  id: "sound-choice",
-  select({ target, category }) {
-    if (target.kind === "conversation" && category === "mention") return "ping";
-    return undefined; // Keep the category default.
-  },
-});
+if (typeof ctx.notifications?.soundSelector === "function") {
+  ctx.notifications.soundSelector({
+    id: "sound-choice",
+    select({ target, category }) {
+      if (target.kind === "conversation" && category === "mention") return "ping";
+      return undefined; // Keep the category default.
+    },
+  });
+}
 ```
 
+`category` is one of the built-in categories, `mention`, `direct`, `thread`,
+`agent` (Solo chat completions) and `own-agent-messages`, or a plugin's own
+category as `pluginId/id`. The `NotificationSoundSelector` and
+`NotificationSoundName` author types describe the selector and its names.
+
 Selectors run only after OS acceptance and all existing eligibility and audio
-checks. They cannot enable a disabled category, override Mute, the master alerts
-or Sound switches, or a category set to Silent. Names come from
-`notifications.soundNames()`; Silent is not a selectable override. The first
-valid name in ascending JavaScript code-unit order of the full `pluginId/id`
-contribution key wins; throws, unsupported values and `undefined` decline.
+checks, both for OS banners and for in-app alerts such as a Solo chat completion
+while Buzz is focused. They cannot enable a disabled category, override Mute, the
+master alerts or Sound switches, or a category set to Silent. Names come from
+`notifications.soundNames()`; Silent is not a selectable override. Selectors are
+asked by ascending `order` (default 0), then by JavaScript code-unit order of the
+full `pluginId/id` contribution key; the first valid name wins. Throws,
+unsupported values and `undefined` decline. A plugin whose choice should beat a
+broader one, such as a per-conversation choice over a per-category one, can set
+a lower `order`.
 Disabling or removing a selector restores the default, including for an OS
 submission still in flight. No choices are stored by
 the host: plugins own their UI and personal persistence.
@@ -1128,9 +1140,10 @@ plugin APIs, install only authors you trust with your account and computer; see
 [plugin trust](plugins.md#trust).
 
 For a user-initiated preview, call `notifications.previewSound(name)`. Its return
-value stops the preview; call it before another preview and when its UI closes or
-changes conversation/community. The host also stops it on account changes,
-master alerts/Sound off, completion and plugin disposal. Previewing sends no OS
+value stops the preview; call it when its UI closes or changes
+conversation/community. The host also stops it when the same plugin starts
+another preview, and on account changes, master alerts/Sound off, completion and
+plugin disposal. Previewing sends no OS
 notification. These methods are part of the existing `Notifications` author type.
 
 ## Quiet agent conversations

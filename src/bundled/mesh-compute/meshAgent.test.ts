@@ -10,6 +10,7 @@ import {
   meshAgentConfig,
   type InlineTurn,
 } from "./meshAgent";
+import { resolveEditProvenanceBatch } from "../../features/relay/edit-provenance";
 
 const OWNER = "a".repeat(64);
 const AGENT = "b".repeat(64);
@@ -219,6 +220,97 @@ describe("Mesh agent runtime", () => {
       }),
       expect.any(Function),
     );
+  });
+
+  it("does not grant owner-only admission to declared automation", async () => {
+    const { delivery, publish, query, inline, runtime } = setup();
+    const turn = delivery();
+    if (turn.trigger.type !== "mention") throw new Error("Expected message");
+    const event = turn.trigger.event;
+    await runtime.run({
+      ...turn,
+      trigger: {
+        ...turn.trigger,
+        event: {
+          ...event,
+          tags: [...event.tags, ["buzz:via", "Example Client"]],
+        },
+      },
+    });
+    expect(query).not.toHaveBeenCalled();
+    expect(inline.run).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["tagged original", OWNER, "chan", [["buzz:via", "Example Client"]], false],
+    ["manual original", OWNER, "chan", [], true],
+    ["missing original", undefined, undefined, [], false],
+    ["wrong signer", "d".repeat(64), "chan", [], false],
+    ["wrong channel", OWNER, "elsewhere", [], false],
+  ])(
+    "resolves edit provenance from a %s",
+    async (_label, author, channel, tags, allowed) => {
+      const { delivery, query, inline, publish, runtime } = setup();
+      const originalId = "d".repeat(64);
+      query.mockResolvedValue(
+        author
+          ? [
+              {
+                ...EVENT,
+                id: originalId,
+                pubkey: author,
+                tags: [["h", channel], ...tags],
+              },
+            ]
+          : [],
+      );
+      const edit = {
+        ...EVENT,
+        kind: 40003,
+        tags: [
+          ["h", "chan"],
+          ["e", originalId],
+        ],
+      };
+      await runtime.run(delivery(edit));
+      expect(query).toHaveBeenCalledWith([
+        { ids: [originalId], kinds: [9], "#h": ["chan"], limit: 1 },
+      ]);
+      expect(inline.run).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      expect(publish).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    },
+  );
+
+  it("denies an edit for the pre-resolved attempt, then retries on a new turn signal", async () => {
+    const { delivery, query, inline, runtime } = setup();
+    const first = delivery({
+      kind: 40003,
+      tags: [
+        ["h", "chan"],
+        ["e", "d".repeat(64)],
+      ],
+    });
+    if (first.trigger.type !== "mention") throw new Error("Expected message");
+    const edit = first.trigger.event;
+    query.mockResolvedValueOnce([]);
+    await resolveEditProvenanceBatch(
+      [edit],
+      (filters) => first.agent.query(filters),
+      "chan",
+      first.signal,
+    );
+    await runtime.run(first);
+    expect(inline.run).not.toHaveBeenCalled();
+    expect(query).toHaveBeenCalledTimes(1);
+
+    query.mockResolvedValueOnce([
+      { ...EVENT, id: "d".repeat(64), tags: [["h", "chan"]] },
+    ]);
+    const retry = { ...first, signal: new AbortController().signal };
+    await runtime.run(retry);
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(inline.run).toHaveBeenCalledTimes(1);
   });
 
   it("ignores plugin wakes rather than granting owner-only admission", async () => {

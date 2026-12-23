@@ -5,6 +5,7 @@ import { TEAM_MENTION_TAG } from "../relay/team-mentions";
 import { CONTEXT_TAG } from "../relay/context-size";
 import type { EventData } from "../relay/events";
 import { relayedFromClaim } from "../relay/relayed-from";
+import { isAutomatedEvent } from "../relay/edit-provenance";
 
 /** JSON with `<` and `>` escaped, so no text in it opens or closes a section. */
 export const quoted = (value: unknown) =>
@@ -54,6 +55,11 @@ export const relayedField = (
   names?: (pubkey: string) => AuthorNames | undefined,
 ) => (agent ? { relayed_from: { pubkey: agent, ...names?.(agent) } } : {});
 
+/** Declared automation or an unresolved edit; neither carries owner authority. */
+export const automatedField = (
+  event: Pick<EventData, "tags"> & Partial<Pick<EventData, "kind">>,
+) => (isAutomatedEvent(event) ? { automated: true as const } : {});
+
 /** A message with its author's names beside its pubkey. A protection plugin
  * checks them with the rest of the text; they are not part of the signed
  * event. */
@@ -93,7 +99,7 @@ const READABLE = new Set([
 
 /** Tags only the relay and clients use: proof of authorship, timing and
  * client bookkeeping. A turn's event carries every other tag. */
-export const TRANSPORT_TAGS = new Set(["auth", "ms", "client-id"]);
+export const TRANSPORT_TAGS = new Set(["auth", "ms", "client-id", "buzz:via"]);
 
 /** A message's tags for an agent to read. */
 export const readableTags = (tags: readonly (readonly string[])[]) =>
@@ -173,6 +179,7 @@ export const eventBody = (
   return quoted({
     ...withNames(shown, names),
     ...relayedField(relayedSource(relay?.owner, event), relay?.names),
+    ...automatedField(event),
   });
 };
 

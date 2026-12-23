@@ -1,6 +1,7 @@
 import { hasEventProof, type EventData } from "../relay/events";
 import { AGENT_KEY, pubkeyOf } from "./membership";
 import type { AgentStore } from "./store";
+import { hasViaClaim } from "../relay/via";
 
 type TurnConversation = Readonly<{ channelId: string; root?: string }>;
 
@@ -49,6 +50,7 @@ export function addressesFallbackAgent(
     event.tags.some(
       ([name, value]) => name === "p" && value === pubkeyOf(agent),
     ) &&
+    !hasViaClaim(event.tags) &&
     !event.tags.some(([name]) => name === "relayed-from")
   );
 }

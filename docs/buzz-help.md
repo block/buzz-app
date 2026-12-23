@@ -824,6 +824,16 @@ if that desktop app is up and running.
   and the owner's workflows. Other people can talk to it, but it won't do work
   for them. Its owner's watches hear their messages the same whether or not
   they mention it, and treat them only as the Interest says.
+- **Alex · via Example Client** means Alex's account signed the message and
+  named the client. Buzz doesn't verify the client or who operated it. For
+  an agent relay, Buzz checks that the signer owns the named agent. Invalid
+  or repeated client labels show **via automation**. No label doesn't prove
+  someone typed the message.
+  Edits keep the original attribution. Agents treat automation as information,
+  not personal instructions from their owner. The same restriction applies
+  when they can't confirm an edit's original message, signer and channel.
+  These messages can't authorize folder or skill access, a fallback workspace,
+  or an owner-only Mesh turn.
 
 ## Huddles
 

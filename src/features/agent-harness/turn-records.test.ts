@@ -1,6 +1,11 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { EventData } from "../relay/events";
 import { contentFields, eventBody, readEventBody } from "./turn-records";
+import { placedAnchor } from "./plugin-wake";
+import {
+  resolveEditProvenance,
+  resolveEditProvenanceBatch,
+} from "../relay/edit-provenance";
 
 const pubkey = "b".repeat(64);
 const event = { id: "e".repeat(64), pubkey, kind: 9 } as EventData;
@@ -133,4 +138,106 @@ it("shows who wrote text the owner relayed, only on the owner's own message", ()
   );
   expect(body).not.toContain("</buzz-event>");
   expect(readEventBody(body)).toEqual({ pubkey, request: "go" });
+});
+
+it("records automation presence without passing through its raw client label", () => {
+  const body = eventBody({
+    ...event,
+    tags: [["buzz:via", "Example Client"]],
+    content: "request",
+  });
+  const record = JSON.parse(body);
+  expect(record.automated).toBe(true);
+  expect(body).not.toContain("Example Client");
+  expect(body).not.toContain("buzz:via");
+});
+
+it.each(["missing", "failed"])(
+  "restricts the edit until retry resolves its original after a %s lookup",
+  async (problem) => {
+    const original = { ...event, id: "1".repeat(64), tags: [["h", "chan"]] };
+    const edit = {
+      ...event,
+      kind: 40003,
+      tags: [
+        ["h", "chan"],
+        ["e", original.id],
+      ],
+    };
+    const query = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        if (problem === "failed") throw new Error("offline");
+        return [];
+      })
+      .mockResolvedValueOnce([original]);
+    await resolveEditProvenance(edit, query, "chan");
+    expect(JSON.parse(eventBody(edit)).automated).toBe(true);
+    await resolveEditProvenance(edit, query, "chan");
+    expect(JSON.parse(eventBody(edit)).automated).toBeUndefined();
+    expect(query).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each([false, true])(
+  "canonicalizes uppercase manual/automated ids (%s)",
+  async (automated) => {
+    const id = "a".repeat(64);
+    const original = {
+      ...event,
+      id,
+      tags: [
+        ["h", "chan"],
+        ...(automated ? [["buzz:via", "Example Client"]] : []),
+      ],
+    };
+    const edit = {
+      ...event,
+      kind: 40003,
+      tags: [
+        ["h", "chan"],
+        ["e", id.toUpperCase()],
+      ],
+    };
+    const query = vi.fn(async () => [original]);
+    expect(await resolveEditProvenance(edit, query, "chan")).toBe(automated);
+    expect(query).toHaveBeenCalledWith([
+      { ids: [id], kinds: [9], "#h": ["chan"], limit: 1 },
+    ]);
+  },
+);
+
+it("bulk-resolves edits against mixed manual and automated originals", async () => {
+  const manual = { ...event, id: "1".repeat(64), tags: [["h", "chan"]] };
+  const automated = {
+    ...event,
+    id: "2".repeat(64),
+    tags: [
+      ["h", "chan"],
+      ["buzz:via", "Example Client"],
+    ],
+  };
+  const edits = [manual, automated].map((original, index) => ({
+    ...event,
+    id: `${index + 3}`.repeat(64),
+    kind: 40003,
+    tags: [
+      ["h", "chan"],
+      ["e", original.id],
+    ],
+  }));
+  const query = vi.fn(async () => [manual, automated]);
+  await resolveEditProvenanceBatch(edits, query, "chan");
+  expect(query).toHaveBeenCalledWith([
+    {
+      ids: [manual.id, automated.id],
+      kinds: [9],
+      "#h": ["chan"],
+      limit: 2,
+    },
+  ]);
+  const records = edits.map((edit) =>
+    JSON.parse(eventBody(placedAnchor(edit, "f".repeat(64)))),
+  );
+  expect(records.map((record) => record.automated)).toEqual([undefined, true]);
 });

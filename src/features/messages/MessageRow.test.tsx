@@ -1109,6 +1109,34 @@ it("draws a thread title's inline content, such as custom emoji, on its line", (
     cleanup();
   }
 });
+it("keeps an attributed thread title's via label visible and opens its thread", async () => {
+  const onOpenThread = vi.fn();
+  const user = userEvent.setup();
+  try {
+    renderDom(
+      <MessageRow
+        row={{
+          ...row,
+          content: "A useful title",
+          threadTitle: true,
+          via: "example-client",
+          replyCount: 2,
+        }}
+        profile={{ name: "Alex" }}
+        media={() => undefined}
+        onOpenLink={() => false}
+        onOpenThread={onOpenThread}
+        day={false}
+        retry={undefined}
+      />,
+    );
+    expect(screen.getByText("via example-client")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: /thread/i }));
+    expect(onOpenThread).toHaveBeenCalled();
+  } finally {
+    cleanup();
+  }
+});
 it("keeps a thread title's spoilers hidden, and the full row when it holds more than a title", () => {
   const subscribe = () => () => {};
   const empty: never[] = [];

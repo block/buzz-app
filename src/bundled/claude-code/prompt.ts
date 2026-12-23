@@ -19,6 +19,7 @@ import type { Facts } from "../../features/agent-harness/sections";
 import {
   type AuthorNames,
   CONTENT_LIMIT,
+  automatedField,
   contentFields,
   eventBody,
   quoted,
@@ -210,6 +211,7 @@ export function turnPrompt(input: TurnInput) {
                   relayedSource(input.owner, message),
                   input.names,
                 ),
+                ...automatedField(message),
                 created_at: message.created_at,
                 ...contentFields(
                   message.content,

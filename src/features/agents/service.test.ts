@@ -7,6 +7,7 @@ import type { Updates } from "../updates/updates";
 import type { McpList } from "./mcp-servers";
 import type { RelayData } from "../relay/service";
 import { AcpProcess } from "../agent-harness/acp/process";
+import { eventBody } from "../agent-harness/turn-records";
 import { forwardRef, lazy, memo } from "react";
 import { GOOSE } from "../../bundled/goose/goose";
 import { fakeSpawn } from "../../bundled/goose/goose-testing";
@@ -9589,6 +9590,38 @@ it("is not woken by reactions, deletions or encrypted DMs", async () => {
   await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
   expect(run.mock.calls[0]?.[0].trigger).toMatchObject({ type: "mention" });
 });
+
+it.each([true, false])(
+  "resolves the original before delivering an edit mention (automated: %s)",
+  async (automated) => {
+    const { service, run, emit, native } = await setup();
+    await service.create({ type: "example/echo", name: "Echo" });
+    const original = event("ab", {
+      pubkey: viewer,
+      tags: [
+        ["h", channel],
+        ...(automated ? [["buzz:via", "Example Client"]] : []),
+      ],
+    });
+    native.query.mockResolvedValue([original]);
+    const edit = event("cd", {
+      kind: 40003,
+      pubkey: viewer,
+      tags: [
+        ["h", channel],
+        ["e", original.id],
+        ["p", bot],
+      ],
+    });
+    emit({ events: [edit] });
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    const trigger = run.mock.calls[0]?.[0].trigger;
+    assert(trigger?.type === "mention");
+    expect(JSON.parse(eventBody(trigger.event)).automated).toBe(
+      automated ? true : undefined,
+    );
+  },
+);
 
 it("wakes on an unmentioned message only in a one-to-one DM it is in", async () => {
   const { service, run, emit } = await setup();

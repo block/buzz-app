@@ -6,7 +6,7 @@
 import type { ClassifierOutcome } from "../agents/service";
 import type { EventData } from "../relay/events";
 import { unframed } from "./plugin-wake";
-import { relayedSource, TRANSPORT_TAGS } from "./turn-records";
+import { automatedField, relayedSource, TRANSPORT_TAGS } from "./turn-records";
 
 // Every body is text a turn takes as data, and none is the turn's event.
 const section = (tag: string, body: string, attributes = "") =>
@@ -201,7 +201,7 @@ function observedMessage(
   let end = CATCH_UP_TEXT_LIMIT;
   const last = content.charCodeAt(end - 1);
   if (last >= 0xd800 && last <= 0xdbff) end--;
-  return `${label}: observed event as JSON, with its content shortened to the first ${end} of ${content.length} characters. Use \`read\` with \`thread: "${event.id}"\` for the full text. ${about}\n${eventJson({ ...event, content: content.slice(0, end) }, owner)}`;
+  return `${label}: observed event as JSON, with its content shortened to the first ${end} of ${content.length} characters. Use \`read\` with \`thread: "${event.id}"\` for the full text. ${about}\n${eventJson(event, owner, content.slice(0, end))}`;
 }
 
 /** No second alert for the same information: only new information or a
@@ -215,13 +215,18 @@ const NOT_YOURS =
  * text cannot close its section or open a request section of its own. Its
  * signature and transport tags stay out; its `h` tag stays, the only place
  * the turn says which channel the message came from. */
-function eventJson(event: EventData & { sig?: string }, owner?: string) {
-  const { id, pubkey, created_at, kind, tags, content } = event;
+function eventJson(
+  event: EventData & { sig?: string },
+  owner?: string,
+  content = event.content,
+) {
+  const { id, pubkey, created_at, kind, tags } = event;
   const relayed = relayedSource(owner, event);
   return JSON.stringify({
     id,
     pubkey,
     ...(relayed ? { relayed_from: { pubkey: relayed } } : {}),
+    ...automatedField(event),
     created_at,
     kind,
     tags: (tags ?? []).filter(([name]) => !TRANSPORT_TAGS.has(name ?? "")),

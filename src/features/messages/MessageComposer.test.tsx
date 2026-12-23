@@ -18585,6 +18585,11 @@ it("sends a saved draft as draftMessage reports it", async () => {
 });
 
 it("reports the saved draft a submission composer opens with, and nothing when it is empty", () => {
+  // StrictMode's simulated effect remount would repeat the report.
+  composerStrictMode = false;
+  onTestFinished(() => {
+    composerStrictMode = true;
+  });
   const onDraftRestore = vi.fn();
   const submission = (draftKey: string) => ({
     draftKey,

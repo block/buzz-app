@@ -2134,7 +2134,9 @@ Buzz saves the draft under `draftKey`. `submit` runs when the composer's Send or
 Enter sends. To use your own button, set `sendButton: false` and keep the latest
 draft from `onDraftChange`. `onDraftRestore` reports the draft the composer
 opens with, such as one saved before a reload, so your button can be enabled.
-Neither runs for an empty composer, so clear your copy when `draftKey` changes.
+Neither runs for an empty composer, so clear your copy when `draftKey` changes. A
+mention the composer adds itself from `defaultMention` is reported only with the
+viewer's next edit.
 
 `draftMessage` returns what Send takes from the draft:
 

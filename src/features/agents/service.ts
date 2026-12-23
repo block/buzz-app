@@ -2343,6 +2343,7 @@ export class AgentsService extends Service implements Agents {
   }
   addedTabs = () => this.tabContributions.snapshot();
   readonly avatarSourceFill = true as const;
+  readonly avatarSourceAnimation = true as const;
   registerAvatarSource(source: AgentAvatarSource) {
     const component: unknown = source?.component;
     if (

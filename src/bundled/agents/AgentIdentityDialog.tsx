@@ -145,6 +145,7 @@ export function AgentIdentityDialog({
       >
         <AgentAvatarPicker
           name={agent.name}
+          agent={agent.key}
           selection={draft}
           disabled={pending}
           community={agent.relay}

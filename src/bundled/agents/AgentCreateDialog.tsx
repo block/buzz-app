@@ -908,6 +908,7 @@ export function AgentCreateDialog({
             <div>
               <AgentAvatarPicker
                 name={name}
+                agent={edited?.key}
                 selection={avatar}
                 disabled={pending}
                 community={community}

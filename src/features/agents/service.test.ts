@@ -22566,6 +22566,7 @@ it("lists plugins' avatar sources in key order while each plugin is on", async (
   };
   // Plugins check this before using a fill layout or choose(null).
   expect(owner("buzz.zeta").agents.avatarSourceFill).toBe(true);
+  expect(owner("buzz.zeta").agents.avatarSourceAnimation).toBe(true);
   const listener = vi.fn();
   service.subscribe(listener);
   const later = owner("buzz.zeta").plugin({

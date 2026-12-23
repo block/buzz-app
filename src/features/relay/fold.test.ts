@@ -153,6 +153,19 @@ describe("message fold", () => {
       ]);
       expect(plain?.pluginRequest).toBeUndefined();
     }
+    // A waiting tool call is found the same way, under its own tag.
+    const [asked] = foldMessages(channel, relay.pubkey, [
+      signed(alice, {
+        kind: 9,
+        content,
+        tags: [
+          ["h", channel],
+          ["tool-request", id],
+        ],
+      }),
+    ]);
+    expect(asked).toMatchObject({ toolRequest: { id } });
+    expect(asked?.pluginRequest).toBeUndefined();
   });
   it("reads one safe signed media target without accepting ambiguous tags", () => {
     const root = message(alice, channel, "Two videos", 1);

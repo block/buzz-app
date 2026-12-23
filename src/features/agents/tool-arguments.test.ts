@@ -1,0 +1,45 @@
+import { expect, it } from "vitest";
+import { argumentProblem } from "./tool-arguments";
+
+it("checks nested fields, and refuses a schema it can't check whole", () => {
+  const schema = {
+    type: "object",
+    properties: {
+      lines: {
+        type: "array",
+        maxItems: 2,
+        items: {
+          type: "object",
+          properties: { label: { type: "string", minLength: 1 } },
+          required: ["label"],
+        },
+      },
+      count: { type: ["integer", "null"], minimum: 1 },
+      labels: { type: "object", additionalProperties: { type: "string" } },
+      who: { anyOf: [{ type: "string" }, { type: "number" }] },
+    },
+  };
+  for (const args of [
+    {},
+    { lines: [{ label: "a" }], count: null, labels: { any: "x" }, who: 3 },
+  ])
+    expect(argumentProblem(schema, args)).toBeUndefined();
+  for (const [args, why] of [
+    [{ lines: [{ label: "a", note: "b" }] }, '"lines[0].note" is not one of'],
+    [{ lines: [{}] }, "lines[0].label is missing"],
+    [{ lines: [{ label: "" }] }, "minLength"],
+    [{ lines: [1, 2, 3] }, "maxItems"],
+    [{ count: 1.5 }, "count must be integer or null"],
+    [{ count: 0 }, "minimum"],
+    [{ labels: { any: 1 } }, "labels.any must be string"],
+    [{ who: true }, "who must be string"],
+    // Names every object has are not declared fields.
+    [{ constructor: "x" }, "not one of its fields"],
+    [[], "must be object"],
+  ] as const)
+    expect(argumentProblem(schema, args)).toContain(why);
+  expect(argumentProblem({ type: "object", $ref: "#/x" }, { a: 1 })).toContain(
+    "uses $ref",
+  );
+  expect(argumentProblem(undefined, {})).toContain("can't be checked");
+});

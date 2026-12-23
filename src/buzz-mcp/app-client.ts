@@ -118,6 +118,7 @@ export function appClient(
   const isRoutedSubthread = agent.isRoutedSubthread;
   const quietOwnerMentions = agent.quietOwnerMentions;
   const plugins = agent.plugins;
+  const toolRequests = agent.toolRequests;
   const { settings, workspaces: workspaceTools } = agent;
   const workspaceContext = options.workspaceContext;
   const workspaces =
@@ -504,6 +505,14 @@ export function appClient(
         throw new Error("Team changes are unavailable on this host");
       return agent.updateTeam(input);
     },
+    ...(toolRequests && {
+      toolRequests: {
+        ask: (input, post) => {
+          check();
+          return toolRequests.ask(input, post);
+        },
+      },
+    }),
     ...(plugins && {
       plugins: {
         list: () => {

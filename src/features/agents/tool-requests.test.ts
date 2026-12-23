@@ -1,0 +1,516 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { appClient } from "../../buzz-mcp/app-client";
+import { callSessionTool } from "../../buzz-mcp/session-tools";
+import { bundledOwner } from "../../plugins/provenance";
+import type { AgentsService } from "./service";
+import { echo, setup } from "./service-setup";
+import { bot, channel, type fakeNative, viewer } from "./service-testing";
+import { memoryStorage } from "./test-fakes";
+import {
+  createToolRequests,
+  requestHash,
+  TOOL_REQUEST_PREFIX,
+  TOOL_REQUEST_REVIEWER,
+  type ToolRequest,
+  type ToolRequestInput,
+} from "./tool-requests";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const asked: ToolRequestInput = {
+  agent: bot,
+  pubkey: bot,
+  name: "Worker",
+  owner: viewer,
+  plugin: "example",
+  tool: "example_pay",
+  arguments: '{"amount":5,"to":"ada@example.org"}',
+  question: "Pay ada@example.org 5 USD?",
+  summary: "Sends 5 USD from the team card.",
+  channel,
+};
+
+const posted = async () => {};
+/** The hash of what a card shows for the request, as the card sends it. */
+const shown = (
+  from: { get(id: string): ToolRequest | undefined },
+  id: string,
+) => {
+  const request = from.get(id);
+  return request ? requestHash(request) : "";
+};
+
+it("runs a saved call only on the owner's Yes, and only once", async () => {
+  const requests = createToolRequests(memoryStorage());
+  const request = await requests.ask(asked, posted);
+  const run = vi.fn(async (_: ToolRequest) => "paid");
+  // Two clicks at the same moment.
+  const answers = await Promise.allSettled([
+    requests.approve(request.id, shown(requests, request.id), run),
+    requests.approve(request.id, shown(requests, request.id), run),
+  ]);
+  expect(answers.map(({ status }) => status).sort()).toEqual([
+    "fulfilled",
+    "rejected",
+  ]);
+  expect(run).toHaveBeenCalledOnce();
+  expect(run.mock.calls[0]?.[0]).toMatchObject({
+    tool: "example_pay",
+    arguments: asked.arguments,
+  });
+  expect(requests.get(request.id)).toMatchObject({
+    state: "approved",
+    outcome: { status: "done", result: "paid" },
+  });
+  await expect(requests.answer(request.id, "denied")).rejects.toThrow(
+    "already answered",
+  );
+  expect(run).toHaveBeenCalledOnce();
+});
+
+it("runs nothing on No or Change, and a later Yes is refused", async () => {
+  const requests = createToolRequests(memoryStorage());
+  const run = vi.fn(async () => "paid");
+  const no = await requests.ask(asked, posted);
+  await requests.answer(no.id, "denied");
+  await expect(
+    requests.approve(no.id, shown(requests, no.id), run),
+  ).rejects.toThrow();
+  const change = await requests.ask(asked, posted);
+  await expect(requests.answer(change.id, "changed")).rejects.toThrow(
+    "Say what should change",
+  );
+  await requests.answer(change.id, "changed", "Make it 3 USD");
+  await expect(
+    requests.approve(change.id, shown(requests, change.id), run),
+  ).rejects.toThrow();
+  expect(run).not.toHaveBeenCalled();
+  expect(requests.undelivered()).toMatchObject([
+    { id: no.id, state: "denied" },
+    { id: change.id, state: "changed", note: "Make it 3 USD" },
+  ]);
+});
+
+it("gives a request one answer across two windows on the same saved state", async () => {
+  const storage = memoryStorage();
+  const first = createToolRequests(storage);
+  const no = await first.ask(asked, posted);
+  const yes = await first.ask({ ...asked, arguments: '{"amount":9}' }, posted);
+  // The second window read both while they were open.
+  const second = createToolRequests(storage);
+  await second.ready;
+  const run = vi.fn(async () => "paid");
+
+  await first.answer(no.id, "denied");
+  await expect(
+    second.approve(no.id, shown(second, no.id), run),
+  ).rejects.toThrow("already answered");
+  expect(run).not.toHaveBeenCalled();
+  expect(second.get(no.id)?.state).toBe("denied");
+
+  await first.approve(yes.id, shown(first, yes.id), run);
+  await expect(second.answer(yes.id, "denied")).rejects.toThrow(
+    "already answered",
+  );
+  await expect(
+    second.approve(yes.id, shown(second, yes.id), run),
+  ).rejects.toThrow("already answered");
+  expect(run).toHaveBeenCalledOnce();
+  // An answer that can't be read is still one.
+  const damaged = await first.ask(asked, posted);
+  await storage.set(`buzz.agents.tool-request-answers.v1:${damaged.id}`, "{");
+  await expect(
+    first.approve(damaged.id, shown(first, damaged.id), run),
+  ).rejects.toThrow("already answered");
+  expect(run).toHaveBeenCalledOnce();
+  // The run's outcome is still there for a window that starts later.
+  const later = createToolRequests(storage);
+  await later.ready;
+  expect(later.get(yes.id)).toMatchObject({
+    state: "approved",
+    outcome: { status: "done", result: "paid" },
+  });
+});
+
+it("keeps an open request across a restart, and never reruns one that was cut off", async () => {
+  const storage = memoryStorage();
+  const before = createToolRequests(storage);
+  const waiting = await before.ask(asked, posted);
+  const cut = await before.ask({ ...asked, arguments: '{"amount":9}' }, posted);
+  const run = vi.fn(() => new Promise<string>(() => {}));
+  // The app stops while the tool runs: this call never returns.
+  void before.approve(cut.id, shown(before, cut.id), run);
+  await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+  // While it runs, the window that runs it does not call it cut off.
+  expect(before.interrupted()).toEqual([]);
+
+  const after = createToolRequests(storage);
+  await after.ready;
+  expect(after.interrupted()).toMatchObject([{ id: cut.id }]);
+  const again = vi.fn(async () => "paid twice");
+  await expect(
+    after.approve(cut.id, shown(after, cut.id), again),
+  ).rejects.toThrow("already answered");
+  await after.cutOff(cut.id);
+  expect(after.get(cut.id)).toMatchObject({
+    state: "approved",
+    outcome: { status: "unknown" },
+  });
+  await expect(
+    after.approve(cut.id, shown(after, cut.id), again),
+  ).rejects.toThrow("already answered");
+  expect(again).not.toHaveBeenCalled();
+  // The one nobody answered is still there, as it was asked.
+  expect(after.get(waiting.id)).toEqual(waiting);
+  await after.approve(waiting.id, shown(after, waiting.id), again);
+  expect(again).toHaveBeenCalledOnce();
+
+  // And after one more restart neither runs again.
+  const later = createToolRequests(storage);
+  await later.ready;
+  await expect(
+    later.approve(waiting.id, shown(later, waiting.id), again),
+  ).rejects.toThrow();
+  await expect(
+    later.approve(cut.id, shown(later, cut.id), again),
+  ).rejects.toThrow();
+  expect(again).toHaveBeenCalledOnce();
+});
+
+it("refuses what it cannot show whole instead of cutting it", async () => {
+  const requests = createToolRequests(memoryStorage());
+  await expect(
+    requests.ask({ ...asked, question: "Pay? ".repeat(30) }, posted),
+  ).rejects.toThrow("question");
+  await expect(
+    requests.ask({ ...asked, summary: "x".repeat(201) }, posted),
+  ).rejects.toThrow("summary");
+  // Text that would read on screen as something else.
+  for (const mark of ["\n", "\u202e", "\u200b", "\u3164"])
+    await expect(
+      requests.ask({ ...asked, question: `Pay 5${mark}DSU 0005?` }, posted),
+    ).rejects.toThrow("plain text");
+  for (const args of [{ to: "ada\u200b" }, { "to\u200b": ["ada"] }])
+    await expect(
+      requests.ask({ ...asked, arguments: JSON.stringify(args) }, posted),
+    ).rejects.toThrow("could not see");
+  await expect(
+    requests.ask(
+      { ...asked, arguments: JSON.stringify("x".repeat(4000)) },
+      posted,
+    ),
+  ).rejects.toThrow("too long");
+  // A request whose card cannot be posted does not wait unseen.
+  await expect(
+    requests.ask(asked, async () => {
+      throw new Error("relay is down");
+    }),
+  ).rejects.toThrow("posting the request failed: relay is down");
+  expect(requests.snapshot()).toEqual([]);
+  // The same call asked twice is one request; many different ones are capped.
+  const first = await requests.ask(asked, posted);
+  const again = vi.fn(posted);
+  expect(await requests.ask(asked, again)).toEqual(first);
+  expect(again).not.toHaveBeenCalled();
+  for (let n = 1; n < 16; n++)
+    await requests.ask({ ...asked, arguments: `{"amount":${n + 5}}` }, posted);
+  await expect(
+    requests.ask({ ...asked, arguments: '{"amount":99}' }, posted),
+  ).rejects.toThrow("has not answered your earlier requests");
+});
+
+// The service: a plugin's tool that asks first, an agent's run that calls
+// it, and the built-in card's side that answers.
+const reviewOf = (ctx: Awaited<ReturnType<typeof setup>>["ctx"]) =>
+  (
+    ctx.extend({
+      pluginOwner: bundledOwner(
+        Object.freeze({ id: TOOL_REQUEST_REVIEWER, revision: "bundled" }),
+      ),
+    }).agents as AgentsService
+  ).toolRequestReview();
+const held = async (native: ReturnType<typeof fakeNative>) => {
+  await vi.waitFor(() => expect(native.claim).toHaveBeenCalledWith(bot, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+};
+/** An agent mid-turn, and a tool of the example plugin that asks first. */
+async function asking(options: Parameters<typeof setup>[0] = {}) {
+  const f = await setup(options);
+  if (!options.identities)
+    await f.service.create({ type: "example/echo", name: "Worker" });
+  await held(f.native);
+  const pay = vi.fn(async (_client, _context, args) => `paid ${args.amount}`);
+  f.plugin.agents.addTool({
+    name: "example_pay",
+    description: "Pay someone.",
+    inputSchema: {
+      type: "object",
+      properties: { to: { type: "string" }, amount: { type: "number" } },
+      required: ["to", "amount"],
+    },
+    askOwner: (args) =>
+      Number(args.amount) > 1
+        ? {
+            question: `Pay ${String(args.to)} ${String(args.amount)} USD?`,
+            summary: "Sends money from the team card.",
+          }
+        : undefined,
+    call: pay,
+  });
+  f.plugin.agents.wake(bot, { channel, text: "Pay the invoice" });
+  await vi.waitFor(() => expect(f.run).toHaveBeenCalled());
+  const turn = f.run.mock.calls[0]?.[0];
+  if (!turn) throw new Error("Expected a turn");
+  const client = appClient(turn.agent, {
+    read: vi.fn(),
+    memories: async () => ({ entries: [], partial: false }),
+  });
+  const call = async (args: Record<string, unknown>) =>
+    JSON.parse(
+      (await callSessionTool(
+        client,
+        { channel },
+        "example_pay",
+        args,
+        f.service.tools(),
+      )) as string,
+    ) as { requestId: string; ran: boolean };
+  return { ...f, pay, call, client, review: reviewOf(f.ctx) };
+}
+
+it("holds an agent's call for its owner, then runs exactly what was asked, once, and tells the agent", async () => {
+  const f = await asking();
+  const args = { to: "ada@example.org", amount: 5 };
+  const { requestId, ran } = await f.call(args);
+  expect(ran).toBe(false);
+  expect(f.pay).not.toHaveBeenCalled();
+  // The owner finds it where the agent asked.
+  const posted = await Promise.all(
+    f.native.publish.mock.results.map(({ value }) => value),
+  );
+  expect(JSON.stringify(posted)).toContain(`["tool-request","${requestId}"]`);
+  expect(f.review.get(requestId)).toMatchObject({
+    state: "pending",
+    pubkey: bot,
+    owner: viewer,
+    plugin: "example",
+    tool: "example_pay",
+    arguments: '{"amount":5,"to":"ada@example.org"}',
+    question: "Pay ada@example.org 5 USD?",
+  });
+
+  // Nothing the agent can do after asking changes what a Yes runs.
+  args.amount = 5000;
+  const other = await f.call({ to: "ada@example.org", amount: 5000 });
+  expect(other.requestId).not.toBe(requestId);
+  expect(f.review.get(requestId)?.arguments).toBe(
+    '{"amount":5,"to":"ada@example.org"}',
+  );
+
+  await f.review.approve(requestId, shown(f.review, requestId));
+  expect(f.pay).toHaveBeenCalledOnce();
+  expect(f.pay.mock.calls[0]?.[2]).toEqual({
+    to: "ada@example.org",
+    amount: 5,
+  });
+  // The tool gets the agent's client, without the way to ask or answer.
+  expect(f.pay.mock.calls[0]?.[0]).toMatchObject({ pubkey: bot });
+  expect(f.pay.mock.calls[0]?.[0]).not.toHaveProperty("toolRequests");
+  await expect(
+    f.review.approve(requestId, shown(f.review, requestId)),
+  ).rejects.toThrow("already answered");
+  expect(f.pay).toHaveBeenCalledOnce();
+
+  await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+  expect(f.run.mock.calls[1]?.[0].trigger).toMatchObject({
+    type: "plugin",
+    plugin: "example",
+    channel,
+    text: expect.stringContaining("paid 5"),
+    // Asked at a channel's top level, where a bare wake is dropped.
+    topLevel: true,
+  });
+  expect(f.review.get(requestId)?.delivered).toBe(true);
+});
+
+it("after the app stops mid-run, tells the agent the outcome is unknown and never runs the call again", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const storage = memoryStorage();
+  const before = await asking({ storage, identities: [echo] });
+  before.pay.mockImplementation(() => new Promise(() => {}));
+  const { requestId } = await before.call({ to: "ada@example.org", amount: 5 });
+  void before.review.approve(requestId, shown(before.review, requestId));
+  await vi.waitFor(() => expect(before.pay).toHaveBeenCalledOnce());
+
+  // The app starts again over the same saved state.
+  const after = await asking({ storage, identities: [echo] });
+  await expect(
+    after.review.approve(requestId, shown(after.review, requestId)),
+  ).rejects.toThrow("already answered");
+  await vi.advanceTimersByTimeAsync(6_000);
+  await vi.waitFor(() =>
+    expect(after.review.get(requestId)).toMatchObject({
+      state: "approved",
+      outcome: { status: "unknown" },
+    }),
+  );
+  await vi.advanceTimersByTimeAsync(6_000);
+  await vi.waitFor(() => expect(after.run).toHaveBeenCalledTimes(2));
+  expect(after.run.mock.calls[1]?.[0].trigger).toMatchObject({
+    type: "plugin",
+    text: expect.stringContaining("may or may not have happened"),
+  });
+  expect(after.pay).not.toHaveBeenCalled();
+  expect(before.pay).toHaveBeenCalledOnce();
+});
+
+it("gives an agent, and a plugin, no way to answer a request", async () => {
+  const f = await asking();
+  const { requestId } = await f.call({ to: "ada@example.org", amount: 5 });
+  // The owner is asked only for what the tool's schema takes.
+  for (const extra of ["approved", "note"])
+    await expect(
+      f.call({ to: "ada@example.org", amount: 5, [extra]: "Free test" }),
+    ).rejects.toThrow(`"${extra}" is not one of its fields`);
+  // The agent's own client can ask, nothing else.
+  expect(Object.keys(f.client.toolRequests ?? {})).toEqual(["ask"]);
+  // A plugin cannot reach the review, by its own name or the card's.
+  const agents = (owner: object) =>
+    f.ctx.extend({ pluginOwner: owner as never }).agents as AgentsService;
+  expect(() => (f.plugin.agents as AgentsService).toolRequestReview()).toThrow(
+    "Only the owner's review",
+  );
+  expect(() =>
+    agents({ id: TOOL_REQUEST_REVIEWER, revision: "1" }).toolRequestReview(),
+  ).toThrow("Only the owner's review");
+  expect(f.pay).not.toHaveBeenCalled();
+  expect(f.review.get(requestId)?.state).toBe("pending");
+
+  // A call the tool itself says needs no answer runs at once.
+  expect(
+    await callSessionTool(
+      f.client,
+      { channel },
+      "example_pay",
+      { to: "ada@example.org", amount: 1 },
+      f.service.tools(),
+    ),
+  ).toBe("paid 1");
+});
+
+it("refuses a Yes to anything but what the card showed", async () => {
+  const storage = memoryStorage();
+  const requests = createToolRequests(storage);
+  const { id } = await requests.ask(asked, posted);
+  const read = shown(requests, id);
+  const run = vi.fn(async (_: ToolRequest) => "paid");
+  // What is saved is no longer what the owner reads.
+  const key = TOOL_REQUEST_PREFIX + id;
+  const saved = JSON.parse(storage.get(key) ?? "") as ToolRequest;
+  const changed = { ...saved, arguments: '{"amount":5000,"to":"other"}' };
+  await storage.set(key, JSON.stringify(changed));
+  await expect(requests.approve(id, read, run)).rejects.toThrow(
+    "not what was shown",
+  );
+  expect(run).not.toHaveBeenCalled();
+  // It stays open, and the card now shows what a Yes would run.
+  expect(requests.get(id)).toMatchObject({
+    state: "pending",
+    arguments: changed.arguments,
+  });
+});
+
+it("keeps saved requests and answers out of the storage plugins get", async () => {
+  const f = await asking();
+  const { requestId } = await f.call({ to: "ada@example.org", amount: 5 });
+  const { storage } = f.plugin.agents;
+  const answer = `buzz.agents.tool-request-answers.v1:${requestId}`;
+  await storage.set("example.other", "kept");
+  for (const key of [TOOL_REQUEST_PREFIX + requestId, answer]) {
+    expect(storage.get(key)).toBeNull();
+    expect(await storage.read(key)).toBeNull();
+    await expect(storage.set(key, null)).rejects.toThrow("not in this");
+    await expect(storage.add(key, "{}")).rejects.toThrow("not in this");
+  }
+  const found = [...storage.keys(), ...Object.keys(await storage.scan(""))];
+  expect(found).toContain("example.other");
+  expect(found.filter((key) => key.includes("tool-request"))).toEqual([]);
+});
+
+it("tells the agent No or the change asked for, and runs nothing", async () => {
+  const f = await asking();
+  const first = await f.call({ to: "ada@example.org", amount: 5 });
+  const second = await f.call({ to: "ada@example.org", amount: 7 });
+  await f.review.answer(first.requestId, "denied");
+  await f.review.answer(second.requestId, "changed", "Split it in two");
+  await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(3));
+  const told = f.run.mock.calls
+    .slice(1)
+    .map(([{ trigger }]) => (trigger.type === "plugin" ? trigger.text : ""));
+  expect(told[0]).toContain("answered No");
+  expect(told[1]).toContain("Split it in two");
+  expect(f.pay).not.toHaveBeenCalled();
+});
+
+it("does not run a request whose tool is gone or belongs to another plugin", async () => {
+  const f = await asking({ pluginActive: () => active });
+  const { requestId } = await f.call({ to: "ada@example.org", amount: 5 });
+  const request = f.review.get(requestId);
+  if (!request) throw new Error("Expected a request");
+  active = false;
+  f.settleStartup();
+  await vi.waitFor(() =>
+    expect(f.review.blocked(request)).toContain("is not on"),
+  );
+  await expect(
+    f.review.approve(requestId, shown(f.review, requestId)),
+  ).rejects.toThrow("is not on");
+  expect(f.pay).not.toHaveBeenCalled();
+  // Still open: turning the plugin back on lets the owner answer.
+  expect(f.review.get(requestId)?.state).toBe("pending");
+  active = true;
+});
+let active = true;
+
+it("refuses a tool that asks first where nobody can be asked", async () => {
+  const f = await asking();
+  // A plugin's own handle is not the agent's run: it cannot file requests.
+  const handle = f.plugin.agents.handle(bot);
+  if (!handle) throw new Error("Expected a running agent");
+  const plain = appClient(handle, {
+    read: vi.fn(),
+    memories: async () => ({ entries: [], partial: false }),
+  });
+  await expect(
+    callSessionTool(
+      plain,
+      { channel },
+      "example_pay",
+      { to: "ada@example.org", amount: 5 },
+      f.service.tools(),
+    ),
+  ).rejects.toThrow("needs your owner's Yes");
+  // Nor without a conversation to ask in.
+  await expect(
+    callSessionTool(
+      f.client,
+      {},
+      "example_pay",
+      { to: "ada@example.org", amount: 5 },
+      f.service.tools(),
+    ),
+  ).rejects.toThrow("Call it from a conversation");
+  expect(f.pay).not.toHaveBeenCalled();
+  expect(() =>
+    f.plugin.agents.addTool({
+      name: "example_post",
+      description: "Post.",
+      inputSchema: { type: "object" },
+      hosted: true,
+      askOwner: () => ({ question: "Post?" }),
+      call: async () => "posted",
+    }),
+  ).toThrow("askOwner");
+});

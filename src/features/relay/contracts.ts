@@ -202,6 +202,10 @@ export type ChannelMessage = Readonly<{
   /** Signed `plugin-request` tag: an agent's plugin change request, by id.
    * Untrusted display metadata; the device that holds the request decides. */
   pluginRequest?: Readonly<{ id: string }>;
+  /** Signed `tool-request` tag: an agent's tool call that waits for its
+   * owner, by id. Untrusted display metadata; the device that holds the
+   * request decides, and shows the call it saved, not this message. */
+  toolRequest?: Readonly<{ id: string }>;
   /** The single signed `message-data` tag of the event supplying the current
    * body: structured display data. Untrusted; a renderer checks its signer.
    * Absent when that event is an edit signed by a key other than the original

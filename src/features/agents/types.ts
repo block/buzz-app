@@ -671,6 +671,9 @@ export type AgentHandle = Readonly<{
   ): Promise<Readonly<{ requestId: string; saved: false }>>;
   /** This device's plugins, as the agent may read and change them. */
   plugins?: AgentPlugins | undefined;
+  /** On a run's handle only: saves a call of a tool that asks the owner
+   * first (`AddedTool.askOwner`). It can ask and take back, never answer. */
+  toolRequests?: import("./tool-requests").AgentToolRequests | undefined;
   /** On a run's handle only: wakes this agent in another of its
    * conversations, as `Agents.wake` would, telling it the wake is its own. */
   handoff?(handoff: AgentHandoff): void;
@@ -1943,6 +1946,10 @@ export type Agents = {
    * the tools there are when it starts, and one that cannot take a changed
    * list is replaced when it is next used. */
   addTool(tool: AddedTool): void;
+  /** True where a tool's `askOwner` is honored: its calls are saved, shown
+   * to the agent's owner and run by the app on their Yes. An older host
+   * lacks it and would run such a tool unasked, so don't add one there. */
+  readonly toolRequests?: true;
   /** Host receipts and a guarded wake for messages this plugin's tools queued. */
   readonly messageDelivery?: AgentMessageDelivery | undefined;
   /** A provider keeps the resolver and shares only its operation descriptor. */
@@ -2195,7 +2202,8 @@ export type Agents = {
   /** Where agent types keep what they save for an agent, such as its
    * sessions. Every program that runs this machine's agents shares it, so
    * keep each agent's state under its own `key`, which is its membership's
-   * in one community. A write is saved only once its promise settles. */
+   * in one community. A write is saved only once its promise settles. Tool
+   * requests that wait for the owner are not in it. */
   readonly storage: AgentStore;
   /** Makes an agent of `type` in the selected community: here, or with a
    * hosted type at its provider. A hosted one whose setup then fails is kept

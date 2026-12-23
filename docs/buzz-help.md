@@ -906,6 +906,13 @@ bundled plugins you have on. When a repository or folder contains multiple plugi
 several (or choose **Select all**) to review and install them together. Agents can ask to install or enable a plugin, which
 you approve or decline.
 
+A plugin's agent tool can ask you first. The call then waits on a card in the
+conversation, with every argument, until you answer **Yes**, **No** or
+**Change** (with a note). **Yes** runs exactly that call, once. Only you can
+answer, on the computer running the agent. If Buzz stops during the run, the
+card says it may or may not have happened, and it is not run again. Unanswered
+requests expire after 7 days.
+
 Without a marketplace, **All** lists every bundled plugin directly. Sort by
 category or alphabetically. When a publisher catalog is configured, **All** keeps category shortcuts at the top, followed
 by preview cards grouped by source and then by category.

@@ -1,6 +1,7 @@
 import type { BuzzClient, Context } from "../../buzz-mcp/client";
 import type { AddedTool } from "../../buzz-mcp/session-tools";
 import { messageQueues } from "./message-delivery";
+import { argumentProblem } from "./tool-arguments";
 
 declare const operationBrand: unique symbol;
 declare const proofBrand: unique symbol;
@@ -58,6 +59,10 @@ export function nativeToolClient(client: BuzzClient, call: NativeCall) {
   clients.set(client, call);
 }
 
+/** Every call of a tool a plugin added goes through here, so a tool that
+ * asks the owner first (`AddedTool.askOwner`) cannot be reached around its
+ * question. `approved` is set only by the app, for the one run that follows
+ * the owner's Yes (see `tool-requests.ts`); no agent call carries it. */
 export async function callAddedTool(
   client: BuzzClient,
   context: Context,
@@ -65,16 +70,20 @@ export async function callAddedTool(
   {
     args,
     operation,
+    approved,
   }: Readonly<{
     args: Record<string, unknown>;
     operation?: Readonly<{ proof: AgentToolProof; check(): void }>;
+    approved?: true;
   }>,
 ) {
+  if (tool.askOwner && !approved) return askOwner(client, context, tool, args);
   const {
     settings: _,
     bestie: __,
     workspaces: ___,
     queueMessage: ____,
+    toolRequests: _____,
     ...plugin
   } = client;
   const native = clients.get(client);
@@ -136,8 +145,72 @@ export function createToolOperation(
   });
 }
 
+/** Saves a call for the agent's owner instead of running it, and posts the
+ * card they answer it on where the agent asked. A tool that cannot say what
+ * to ask, or a host that cannot ask, runs nothing. */
+async function askOwner(
+  client: BuzzClient,
+  context: Context,
+  tool: AddedTool,
+  args: Record<string, unknown>,
+): Promise<string> {
+  const saved = exactArgs(args);
+  const problem = argumentProblem(tool.inputSchema, JSON.parse(saved));
+  if (problem)
+    throw new Error(
+      `${tool.name} was not called: ${problem}. Nothing was run and your owner was not asked.`,
+    );
+  const asks = tool.askOwner?.(
+    JSON.parse(saved) as Record<string, unknown>,
+    context,
+  );
+  // The tool's own choice, for this call: it needs no answer.
+  if (asks === undefined)
+    return callAddedTool(client, context, tool, {
+      args: JSON.parse(saved) as Record<string, unknown>,
+      approved: true,
+    }) as Promise<string>;
+  const { toolRequests } = client;
+  if (!toolRequests || context.hosted)
+    throw new Error(
+      `${tool.name} needs your owner's Yes, which this agent cannot ask for here. Nothing was run.`,
+    );
+  if (!context.channel)
+    throw new Error(
+      `${tool.name} needs your owner's Yes. Call it from a conversation, where they can answer. Nothing was run.`,
+    );
+  const { channel, root } = context;
+  const { id } = await toolRequests.ask(
+    {
+      tool: tool.name,
+      arguments: saved,
+      question: typeof asks?.question === "string" ? asks.question : "",
+      summary: typeof asks?.summary === "string" ? asks.summary : "",
+      channel,
+      ...(root ? { root } : {}),
+    },
+    // The card is how the owner answers. It carries only the request's id:
+    // what it shows comes from what was saved, never from this message.
+    (id) =>
+      client.publish({
+        kind: 9,
+        content: `Needs my owner's answer: ${asks.question.trim()}`,
+        tags: [
+          ["h", channel],
+          ...(root ? [["e", root, "", "reply"]] : []),
+          ["tool-request", id],
+        ],
+      }),
+  );
+  return JSON.stringify({
+    requestId: id,
+    ran: false,
+    note: "This needs your owner's Yes and has not run. Buzz asked them in this conversation and wakes you here with their answer and, on Yes, the result. Do not call it again for the same thing, and do not ask them for the answer yourself.",
+  });
+}
+
 /** JSON object order carries no meaning. Array order does. */
-function exactArgs(value: unknown): string {
+export function exactArgs(value: unknown): string {
   const normalize = (item: unknown): unknown => {
     if (item === null || typeof item === "string" || typeof item === "boolean")
       return item;
@@ -197,7 +270,13 @@ export async function callToolOperation(
     });
     check();
     // Nor the owner's workspaces: only the agent's own tools file in them.
-    const { settings: _, workspaces: __, ...plugin } = client;
+    // Nor asking the owner in the agent's name: only its own calls do.
+    const {
+      settings: _,
+      workspaces: __,
+      toolRequests: ___,
+      ...plugin
+    } = client;
     const authority = Object.freeze({
       client: Object.freeze(plugin),
       context,

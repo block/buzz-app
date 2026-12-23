@@ -290,7 +290,6 @@ for (const direction of ["ltr", "rtl"]) {
       )
       .toBeGreaterThan(1);
     const step = direction === "rtl" ? -40 : 40;
-    await bar.hover();
     const zoomPrevented = await bar.evaluate((node, deltaX) => {
       const zoom = new WheelEvent("wheel", {
         deltaX,
@@ -303,9 +302,13 @@ for (const direction of ["ltr", "rtl"]) {
     expect(zoomPrevented).toBe(false);
 
     const scroll = async (deltaX, left, released = false) => {
-      await hoverMessage(row);
-      await bar.hover();
       await shown(bar);
+      const bounds = await bar.boundingBox();
+      expect(bounds).not.toBeNull();
+      await page.mouse.move(
+        bounds.x + bounds.width / 2,
+        bounds.y + bounds.height / 2,
+      );
       await bar.evaluate((node) => {
         window.actionWheel = null;
         node.addEventListener(

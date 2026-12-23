@@ -76,6 +76,7 @@ import {
   activityFailure,
   carryStateSupported,
   followSyncSupported,
+  readStateSignalSupported,
   intentBody,
 } from "./activity-api";
 import {
@@ -587,6 +588,7 @@ export async function connectNativeTransport(
   const activityApi = activityApiSupported(info);
   const activityCarryState = carryStateSupported(info);
   const activityFollowSync = followSyncSupported(info);
+  const activityReadStateSignal = readStateSignalSupported(info);
   if (!writer) throw new Error("Native relay writer is unavailable");
   const commandWriter = (
     route:
@@ -642,12 +644,14 @@ export async function connectNativeTransport(
   // Capabilities describe implemented host operations, not everything this key can sign.
   return {
     ...transport,
+    stableMedia: true,
     observeRefusal,
     ...(activityApi
       ? {
           activityApi: {
             ...(activityCarryState ? { carryState: true } : {}),
             ...(activityFollowSync ? { followSync: true } : {}),
+            ...(activityReadStateSignal ? { readStateSignal: true } : {}),
             request: (path: string, body: unknown, signal: AbortSignal) => {
               const signed = body === undefined ? undefined : intentBody(body);
               if (body !== undefined && !signed)
@@ -926,32 +930,50 @@ export async function connectNativeTransport(
       let observerGeneration: number | null = null;
       let observerEpoch = 0;
       let listening = false;
+      let observerDelivery = Promise.resolve();
       const traffic = transport.subscribe?.({
         ...callbacks,
         state(snapshot) {
           const route = snapshot.routes.find((item) => item.id === "observer");
           const next =
             snapshot.status === "connected" && route?.status === "live";
-          if (listening && !next) observerEpoch++;
+          if (listening && !next) {
+            observerEpoch++;
+            observerDelivery = Promise.resolve();
+          }
           listening = next;
           callbacks.state(snapshot);
         },
         telemetry(event, generation, stale) {
           if (generation !== observerGeneration || !listening) return;
           const epoch = observerEpoch;
-          void invoke("relay_agent_observer", { community: origin, event })
-            .then((value) => {
-              if (
-                active &&
-                listening &&
-                observerEpoch === epoch &&
-                observerGeneration === generation
-              )
-                callbacks.observer?.(observerFrame(value), generation, stale);
-            })
-            .catch(() => {
-              /* Invalid encrypted telemetry is not chat traffic. */
-            });
+          const decoded = invoke("relay_agent_observer", {
+            community: origin,
+            event,
+          }).then(
+            (value) => ({ ok: true as const, value }),
+            () => ({ ok: false as const }),
+          );
+          observerDelivery = observerDelivery.then(async () => {
+            const result = await decoded;
+            if (!result.ok) return;
+            if (
+              active &&
+              listening &&
+              observerEpoch === epoch &&
+              observerGeneration === generation
+            ) {
+              try {
+                callbacks.observer?.(
+                  observerFrame(result.value),
+                  generation,
+                  stale,
+                );
+              } catch {
+                /* Invalid encrypted telemetry is not chat traffic. */
+              }
+            }
+          });
         },
       });
       if (!traffic) throw new Error("Native relay stream is unavailable");
@@ -960,11 +982,13 @@ export async function connectNativeTransport(
         observe(generation) {
           observerEpoch++;
           observerGeneration = generation;
+          observerDelivery = Promise.resolve();
           traffic.observe?.(generation);
         },
         dispose() {
           active = false;
           observerEpoch++;
+          observerDelivery = Promise.resolve();
           traffic.dispose();
         },
       };

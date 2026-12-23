@@ -13,7 +13,7 @@ import {
   type UnreadGates,
 } from "./community-unread";
 import { soloConversation } from "../../bundled/focus/status";
-import type { ActivityTotals } from "../relay/activity-api";
+import type { ActivityRow, ActivityTotals } from "../relay/activity-api";
 import type { ActivityState } from "../relay/activity-store";
 
 const viewer = "a".repeat(64);
@@ -858,6 +858,58 @@ it("a session on /buzz/v1 publishes from its totals and follows their changes", 
   state = relayState(relayTotals());
   changes.emit();
   expect(published()).toEqual({ unread: false, attention: 0 });
+});
+
+it("on /buzz/v1, a gate leaves out the conversations it blocks until it lifts", () => {
+  const fake = fakeSession();
+  const changes = signal();
+  const gate = signal();
+  const row = (kind: ActivityRow["kind"], id: string, channelId = id) =>
+    ({ kind, id, channelId, unread: true }) as ActivityRow;
+  const rows = (...listed: ActivityRow[]) =>
+    new Map(listed.map((item) => [item.id, item]));
+  const team = row("channel", "team");
+  let state: ActivityState = {
+    ...relayState(relayTotals({ channel: 1, mention: 1 })),
+    rows: rows(team),
+  };
+  Object.assign(fake.session, {
+    relayActivity: {
+      mode: "on",
+      snapshot: () => state,
+      subscribe: changes.subscribe,
+    },
+  });
+  let focus = false;
+  const publish = vi.fn<(state: CommunityUnread | undefined) => void>();
+  cleanups.push(
+    observeCommunityUnread(fake.session, viewer, one, publish, {
+      allows: (target) =>
+        !focus ||
+        (target.kind === "conversation" && target.channelId === "solo"),
+      subscribe: gate.subscribe,
+    }),
+  );
+  const published = () => publish.mock.lastCall?.[0];
+  fake.join("team", "solo");
+  expect(published()).toEqual({ unread: true, attention: 1 });
+  focus = true;
+  gate.emit();
+  expect(published()).toEqual({ unread: false, attention: 0 });
+  // A thread reply in an allowed chat still counts.
+  state = {
+    ...relayState(relayTotals({ channel: 1, thread: 2, mention: 1 })),
+    rows: rows(
+      team,
+      row("thread", "reply", "solo"),
+      row("thread", "other", "team"),
+    ),
+  };
+  changes.emit();
+  expect(published()).toEqual({ unread: true, attention: 1 });
+  focus = false;
+  gate.emit();
+  expect(published()).toEqual({ unread: true, attention: 3 });
 });
 
 it("a session in shadow mode keeps publishing the NIP-RS badge", () => {

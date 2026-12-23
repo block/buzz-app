@@ -10,13 +10,13 @@ import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
   type RefObject,
-  lazy,
-  Suspense,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
+  lazy,
+  Suspense,
 } from "react";
 import { createPortal } from "react-dom";
 import {

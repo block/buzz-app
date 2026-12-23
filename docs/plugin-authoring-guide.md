@@ -55,7 +55,7 @@ Pages appear in Search and Voice Jump by default. Set `searchable: false` to omi
 - **Plugin id:** lowercase letters, digits, `.` and `-`, starting with a letter, at most 80 bytes, no empty segments, no underscores. Bundled plugins’ IDs are reserved. Use `buzz.*` for new Buzz-owned bundled plugins and a publisher-specific namespace for external plugins. Before bundling an existing plugin under its published ID, verify an upgrade from an installed copy. Updates match on `id`.
 - **Contribution ids** (pages, panels, shortcuts and so on) match `/^[a-z0-9][a-z0-9._-]*$/` and are unique within the plugin.
 - **No work at module top level.** Do everything in `apply`. Enabled plugins activate even when their page is never opened.
-- **Declare every service in `inject`.** `apply` runs only once all are available, so a missing one means it never runs; check `plugin_status` after installing. Optional services (`sidebarSections`, `sidebarRows`, `navigationToolbar`, `subjectLift`, `notices`, `pluginInstaller`, `seen`, `tours`, `ui`, `communityJoin`, `unread`) aren't listed in `inject`: read them with `ctx.reflect.get("name")`, which returns `undefined` on hosts without them.
+- **Declare every service in `inject`.** `apply` runs only once all are available, so a missing one means it never runs; check `plugin_status` after installing. Optional services (`sidebarSections`, `sidebarRows`, `navigationToolbar`, `workflowPageViews`, `subjectLift`, `notices`, `pluginInstaller`, `seen`, `tours`, `ui`, `communityJoin`, `unread`) aren't listed in `inject`: read them with `ctx.reflect.get("name")`, which returns `undefined` on hosts without them.
 - **Own everything you start** with `ctx.effect(() => { start(); return () => stop(); })`. Everything you register through `ctx` is removed when the plugin is disabled or replaced. A plugin whose agent execution sessions have work running keeps its old revision running beside the new one until that work ends, for at most an hour (an update that changes its declared host access stops it at once), so code that must run once per device (a poller, a migration, a publisher) must tolerate a second copy for that window.
 - **State:** React state resets on reload. The module is evaluated once per revision per app session. Use the `seen` service to remember a one-time experience. A tour or other introduction that opens on its own is declared to the `tours` service in `apply`, then asks it for a turn before opening.
 - **Errors:** an invalid `register` call fails activation, and the error shows in Settings and `plugin_status`. Pages and panels render in error boundaries, but loops and global side effects aren't contained.
@@ -123,6 +123,7 @@ Each line is the main call. Read the types for every field.
 | `commands` | Public host commands | `ctx.commands.run(id)`, `ctx.commands.canRun(id)`, `ctx.commands.ids()` |
 | `uiContext` | Read-only UI state (`modalOpen`, `menuOpen`, `suggestionOpen`, `activePane`) | `ctx.uiContext.snapshot()`, `ctx.uiContext.subscribe(fn)` |
 | `navigationToolbar` (optional) | An icon button beside Back and Forward | `ctx.reflect.get("navigationToolbar")?.register({ id, title, icon, content })`. Buzz uses the title as the accessible name and tooltip, orders controls by plugin and contribution ID (the order may change), fits visible controls before moving the rest into one overflow menu, and mounts `content({ close })` only while its popover is open. Supply a decorative React icon element. Import the `NavigationToolbar` and `NavigationToolbarControl` types from `@buzz/author`. The registration ends with the plugin, or call the returned function to remove it sooner. |
+| `workflowPageViews` (optional) | Another way to list workflows on the Workflows page, beside Buzz's own list, such as a calendar or a board | `ctx.reflect.get("workflowPageViews")?.register({ id, title, component, pageBadge? })`. The view draws the rows, in its own order and look. Buzz keeps the rest of the page: the header, filters, notices, empty states, details, editor, saving and permissions. A switcher under the header lists Buzz's own list first and then views by plugin and contribution ID (the order may change). While the view is chosen and a workflow matches the filters, Buzz mounts `component({ items, open, refreshRequest, Controls })`. Each of `items` has the `definition` with its full text, its `channel`, Buzz's `name` and `description` for it, and whether it is `enabled`, `pending`, `selected` and `canEdit`; the list and its entries stay the same objects until something in them changes. `open(item.definition)` opens or closes Buzz's details. Escape closes them too, also from a text field in your view, unless you call `preventDefault()` on that key press. `<Controls item={item} />` draws Buzz's on/off switch, Run now, menu and status, with their confirmations; to place them yourself, pass a function that receives `{ toggle, actions, status }` and render all three. Actions Buzz adds later arrive in `actions`. Render `Controls` once per workflow, beside rather than inside anything clickable. `refreshRequest` goes up when the page's Refresh button is pressed. The page scrolls the view, so let it grow with its content. Keep state that must survive an empty filter result outside the component. Buzz remembers the chosen view on this device, and shows its own rows if the view throws while rendering or its plugin stops. `pageBadge` is a component drawn beside the page in navigation, not on the view's tab, also while the page is closed; return `null` for none. The view shows only while the Workflows plugin is on and connected to a community with channels. Workflows can use triggers, steps and settings your plugin doesn't know, so show those too. Import the `WorkflowPageView`, `WorkflowPageViewProps`, `WorkflowPageItem` and `WorkflowPageViews` types from `@buzz/author`. The registration ends with the plugin, or call the returned function to remove it sooner. On older hosts the service is missing: keep your own page. |
 | `navigation` | Open a destination | `await ctx.navigation.open({ version: 1, kind: "plugin", pluginId, pageId? })` |
 | `notifications` | OS notifications or a macOS Dock count | `ctx.notifications.register({ id, label }).submit({ sourceKey, target, title?, body? })`; `ctx.notifications.dockBadge({ id, count, subscribe, order? })` lets one plugin owner contribute a positive count; competing external owners leave the host dot in place. |
 | `unread` (optional) | Conversations where agents' messages are quiet, below | `ctx.reflect.get("unread")?.quietAgentConversations({ id, conversations(scope), mentionsOfMe?, mentionRefusalHint?, subscribe })` returns a remover. |
@@ -1053,8 +1054,7 @@ On hosts with `minimizedMessages`, `badge` also receives the matching
 
 Ship your own artwork for `badge`, such as an inline `svg` drawn in
 `currentColor` at `1em`, as you do for other icons. The host doesn't supply
-badge icons. `ctx.conversation.ui.SubtaskIcon` is deprecated: it remains only
-so plugins that already use it keep their badge, and may be absent.
+badge icons.
 
 ### Route a message link to your page
 
@@ -1779,10 +1779,8 @@ the Team row, and narrow rows hide it. The Team row's native menu has no item
 for the action, so offer another way in, such as an item in your own content,
 if the action must stay reachable there.
 
-Older hosts lack the flag and take only `onNewTask()`, which they show as
-"New task". Pass `onNewTask` there if you need the action on those hosts. It
-is deprecated: newer hosts still accept it, but ignore it when
-`headerCreateAction` is set.
+Hosts without the flag ignore `headerCreateAction` and show no create action
+for it.
 
 ## Solo workspace content labels
 
@@ -1790,9 +1788,9 @@ Check `ui.workspaceContentLabel === true` before passing `contentLabel` to
 `ui.Workspace`. It is a short plural noun in lower case for what your content
 holds, such as "docs". The host names the workspace's disclosure "Show docs in
 <name>" or "Hide docs in <name>", and "Show docs and chats in <name>" when it
-composes the workspace with its chats. Older hosts lack the flag and call the
-content "tasks", and so does this host when `contentLabel` is missing; that
-fallback is deprecated.
+composes the workspace with its chats. Without `contentLabel`, it says
+"content", as in "Show content in <name>". Hosts without the flag ignore the
+prop and say "tasks".
 
 ## Sidebar row menu items
 

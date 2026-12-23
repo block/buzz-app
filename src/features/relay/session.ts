@@ -62,6 +62,7 @@ import {
   workflowReference,
 } from "../workflows/protocol";
 import {
+  LARGE_READ_DEADLINE_MS,
   createRelayReader,
   type Priority,
   type ReadOptions,
@@ -102,7 +103,11 @@ import {
   browserActivityStorage,
   type ActivityStorage,
 } from "./activity-storage";
-import { createActivityUnread, indexRows } from "./activity-unread";
+import {
+  createActivityUnread,
+  indexRows,
+  messageScope,
+} from "./activity-unread";
 import { bindRelayActivity } from "./activity-binding";
 import { nipRsSettled } from "./activity-carryover";
 import {
@@ -2523,9 +2528,7 @@ export function createRelaySession(
         projection: unread.messageProjection,
         ...(quietAgents && {
           quietAgents: {
-            suppress({ kind, channelId, rootId, preview, unreadFrom }) {
-              // You marked it unread from a message, here or elsewhere.
-              if (unreadFrom) return false;
+            suppress({ kind, channelId, rootId, preview }) {
               const classification = preview && unread.agentQuiet(preview.id);
               if (classification) return classification === "quiet";
               // A missing Solo preview can be a broadcast from any thread.
@@ -2745,7 +2748,11 @@ export function createRelaySession(
     retainedEvent: unread.event,
     retainedEditIds: unread.retainedEditIds,
     addressedRead: (filter, signal, prepare, priority) => {
-      const settings: ReadOptions = { signal, ...(priority && { priority }) };
+      const settings: ReadOptions = {
+        signal,
+        deadlineMs: LARGE_READ_DEADLINE_MS,
+        ...(priority && { priority }),
+      };
       return finiteRead(
         [filter],
         settings,
@@ -4641,6 +4648,10 @@ export function createRelaySession(
             },
             snapshot: relayActivity.snapshot,
             subscribe: relayActivity.subscribe,
+            /** Where a message this session holds is; undefined otherwise. */
+            messageScope: (id: string) => messageScope(unread.event(id)),
+            /** Changes whenever `messageScope` may answer differently. */
+            eventsRevision: unread.eventsRevision,
             /** Muted conversations while the relay decides (`on` mode,
              * carried, read this session); undefined otherwise, when sidebar
              * preferences decide. */

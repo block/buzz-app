@@ -396,6 +396,7 @@ function usePullPanel(states: PullStates, url: string, enabled: boolean) {
           maxAge: 0,
           level: "details",
           interactive: true,
+          signal: controller.signal,
         });
         if (typeof read.state !== "object" || !read.state.details)
           throw read.error ?? new Error("GitHub did not answer");
@@ -415,7 +416,11 @@ function usePullPanel(states: PullStates, url: string, enabled: boolean) {
   const load = useCallback(async () => {
     // What changed is shown once read; a failed read keeps what is shown.
     await states
-      .read(url, { maxAge: 0, level: "details", interactive: true })
+      .read(url, {
+        maxAge: 0,
+        level: "details",
+        interactive: true,
+      })
       .catch(() => {});
   }, [states, url]);
   const loaded: GitHubObject | string | undefined = held ?? error;

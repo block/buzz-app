@@ -1,12 +1,16 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  PROCESS_LIMIT,
+  type HostProcessOptions,
+} from "../../features/host/service";
+import {
   CODE_FAILURE_KEEP_MS,
   CODE_KEEP_MS,
   createCodeReader,
   MAX_BYTES,
   parseCodeLink,
 } from "./code";
-import { GhUnavailable, type GitHubCli } from "./gh";
+import { GhProcessLimit, GhUnavailable, gitHubCli, type GitHubCli } from "./gh";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -14,6 +18,93 @@ afterEach(() => {
 });
 
 const base = "https://github.com/example-org/sample";
+
+it("makes room for a waited file read instead of falling back to the public API", async () => {
+  const starts: (HostProcessOptions | undefined)[] = [];
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    starts.push(options);
+    if (!options?.makeRoom) throw PROCESS_LIMIT;
+    let exit!: (code: number | null) => void;
+    return {
+      write: async () => {},
+      end: async () => {
+        options.onStdout?.(
+          JSON.stringify({
+            data: {
+              repository: {
+                f0: { byteSize: 3, isBinary: false, text: "ok\n" },
+              },
+            },
+          }),
+        );
+        exit(0);
+      },
+      kill: vi.fn(async () => exit(null)),
+      exited: new Promise<number | null>((resolve) => {
+        exit = resolve;
+      }),
+    };
+  });
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const link = parseCodeLink(`${base}/blob/main/src/a.ts#L1`);
+  if (!link) throw new Error("unparsed");
+  await expect(
+    createCodeReader(gitHubCli({ spawn })).read(link, { waiting: true }),
+  ).resolves.toEqual({
+    ref: "main",
+    path: "src/a.ts",
+    text: "ok\n",
+  });
+  expect(starts).toHaveLength(2);
+  expect(starts[0]?.makeRoom).toBeUndefined();
+  expect(starts[1]?.makeRoom?.signal).toBeInstanceOf(AbortSignal);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("does not cache a process-limit refusal from a background code read", async () => {
+  const starts: (HostProcessOptions | undefined)[] = [];
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    starts.push(options);
+    if (!options?.makeRoom) throw PROCESS_LIMIT;
+    let exit!: (code: number | null) => void;
+    return {
+      write: async () => {},
+      end: async () => {
+        options.onStdout?.(
+          JSON.stringify({
+            data: {
+              repository: {
+                f0: { byteSize: 3, isBinary: false, text: "ok\n" },
+              },
+            },
+          }),
+        );
+        exit(0);
+      },
+      kill: vi.fn(async () => exit(null)),
+      exited: new Promise<number | null>((resolve) => {
+        exit = resolve;
+      }),
+    };
+  });
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const link = parseCodeLink(`${base}/blob/main/src/a.ts#L1`);
+  if (!link) throw new Error("unparsed");
+  const reader = createCodeReader(gitHubCli({ spawn }));
+  await expect(reader.read(link)).rejects.toBeInstanceOf(GhProcessLimit);
+  await expect(reader.read(link, { waiting: true })).resolves.toEqual({
+    ref: "main",
+    path: "src/a.ts",
+    text: "ok\n",
+  });
+  expect(starts).toHaveLength(3);
+  expect(starts[0]?.makeRoom).toBeUndefined();
+  expect(starts[1]?.makeRoom).toBeUndefined();
+  expect(starts[2]?.makeRoom?.signal).toBeInstanceOf(AbortSignal);
+  expect(fetch).not.toHaveBeenCalled();
+});
 
 it("parses file, line and range links", () => {
   expect(parseCodeLink(`${base}/blob/main/src/a.ts`)).toEqual({

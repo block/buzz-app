@@ -4,7 +4,12 @@
 // (`pull-states`).
 import { isRetryableRead, retryRead } from "../../features/relay/read-retry";
 import { loadGitHubDetails, type GitHubDetails } from "./data";
-import { GhUnavailable, GitHubError, type GitHubCli } from "./gh";
+import {
+  GhUnavailable,
+  GitHubError,
+  type GitHubCli,
+  type MakeRoom,
+} from "./gh";
 import type { PullChecklist } from "./pull";
 import type { GitHubReference } from "./references";
 
@@ -38,7 +43,7 @@ async function readGitHubObject(
   if (gh)
     try {
       return {
-        details: await loadSignedIn(gh, reference, signal),
+        details: await loadSignedIn(gh, reference, signal, () => ({ signal })),
         signedIn: true,
       };
     } catch (error) {
@@ -104,6 +109,7 @@ async function loadSignedIn(
   gh: GitHubCli,
   reference: GitHubReference,
   signal: AbortSignal,
+  room: MakeRoom,
 ): Promise<GitHubDetails> {
   const kind = reference.kind === "pull" ? "issue" : reference.kind;
   const [owner, name] = reference.repository.split("/");
@@ -116,6 +122,7 @@ async function loadSignedIn(
         ? { owner, name, sha: id }
         : { owner, name },
     signal,
+    room,
   );
   const repository = data.repository;
   if (!repository) throw new GitHubError("Not found", "NOT_FOUND");

@@ -1689,6 +1689,7 @@ it("shows a pull request's changes under Changes, with its line counts", async (
       merged: undefined,
     },
     expect.any(AbortSignal),
+    expect.any(Function),
   );
   await user.click(screen.getByRole("tab", { name: "Summary" }));
   expect(
@@ -2343,6 +2344,7 @@ it("reads a merged pull request's changes by its number", async () => {
       merged: 9,
     },
     expect.any(AbortSignal),
+    expect.any(Function),
   );
 });
 
@@ -2408,6 +2410,7 @@ it("stops showing kept changes once GitHub refuses the pull request", async () =
   expect(diff).toHaveBeenLastCalledWith(
     expect.objectContaining({ head: "def456" }),
     expect.any(AbortSignal),
+    expect.any(Function),
   );
   expect(
     diff.mock.calls.filter(([pull]) => pull.head === "abc123"),

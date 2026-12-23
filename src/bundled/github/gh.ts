@@ -5,10 +5,23 @@
 // reads GitHub's answer back. A process rather than a host command because
 // `gh` exits non-zero on a GraphQL error, and the answer it still prints is
 // the only place the reason is.
-import type { Host } from "../../features/host/service";
+import { limited } from "../../features/agents/session-usage";
+import {
+  PROCESS_LIMIT,
+  type Host,
+  type HostProcessOptions,
+} from "../../features/host/service";
 
 /** `gh` cannot be used here: no desktop, not installed, or not signed in. */
 export class GhUnavailable extends Error {}
+/** `gh` could not start because the host is already running as many
+ * processes as it can. Nothing is wrong with the sign-in: what was read
+ * before still stands, and trying again can work once a process ends. */
+export class GhProcessLimit extends Error {
+  constructor() {
+    super("Buzz is running as many programs as it can. Try again shortly.");
+  }
+}
 /** GitHub refused or failed the request; `type` is GitHub's, such as NOT_FOUND.
  * `data` is what GitHub still answered, as for the aliases it could read. */
 export class GitHubError extends Error {
@@ -25,9 +38,15 @@ export type GitHubCli = <T>(
   query: string,
   variables: Record<string, unknown>,
   signal?: AbortSignal,
+  /** Makes room at the host's process limit for a read someone waits on. */
+  room?: MakeRoom,
 ) => Promise<T>;
 
+/** Asks the host to make room on a retry for a read someone waits on. */
+export type MakeRoom = () => HostProcessOptions["makeRoom"];
+
 const DEADLINE_MS = 20_000;
+const roomRetry = limited(1);
 
 type Spawn = NonNullable<Host["spawn"]>;
 type Output = { stdout: string; stderr: string; code: number | null };
@@ -42,53 +61,87 @@ async function runGh(
     input,
     signal,
     maxOutput = Number.POSITIVE_INFINITY,
+    room,
   }: {
     args?: readonly string[];
     input?: string;
     signal?: AbortSignal | undefined;
     maxOutput?: number;
+    room?: MakeRoom;
   },
 ): Promise<Output> {
   signal?.throwIfAborted();
   let stdout = "";
   let stderr = "";
   const overflow = new AbortController();
+  const start = async (makeRoom?: HostProcessOptions["makeRoom"]) => {
+    try {
+      return await spawn(id, {
+        ...(args && { args }),
+        onStdout: (data) => {
+          stdout += data;
+          if (stdout.length > maxOutput) overflow.abort(new OutputTooLarge());
+        },
+        onStderr: (data) => {
+          stderr += data;
+        },
+        ...(makeRoom && { makeRoom }),
+      });
+    } catch (error) {
+      if (error === PROCESS_LIMIT) throw error;
+      throw new GhUnavailable(
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  };
+  const finish = async (process: Awaited<ReturnType<Spawn>>) => {
+    const limit = AbortSignal.timeout(DEADLINE_MS);
+    const stop = () => void process.kill();
+    const abort = AbortSignal.any(
+      signal ? [signal, limit, overflow.signal] : [limit, overflow.signal],
+    );
+    abort.addEventListener("abort", stop, { once: true });
+    try {
+      // The caller may have given up while gh was starting.
+      if (abort.aborted) {
+        stop();
+        await process.exited;
+        abort.throwIfAborted();
+      }
+      await process.end(input);
+      const code = await process.exited;
+      abort.throwIfAborted();
+      return { stdout, stderr, code };
+    } finally {
+      abort.removeEventListener("abort", stop);
+    }
+  };
   let process: Awaited<ReturnType<Spawn>>;
   try {
-    process = await spawn(id, {
-      ...(args && { args }),
-      onStdout: (data) => {
-        stdout += data;
-        if (stdout.length > maxOutput) overflow.abort(new OutputTooLarge());
-      },
-      onStderr: (data) => {
-        stderr += data;
-      },
-    });
+    process = await start();
   } catch (error) {
-    throw new GhUnavailable(
-      error instanceof Error ? error.message : String(error),
-    );
+    if (signal?.aborted) throw signal.reason;
+    // Only an explicit wait can ask an idle process to stand down. Serialize
+    // those retries for the whole gh process, then check the wait again.
+    if (error !== PROCESS_LIMIT) throw error;
+    const waiting = room?.();
+    if (!waiting || waiting.signal.aborted) throw new GhProcessLimit();
+    return roomRetry(async () => {
+      const joined = room?.();
+      if (!joined || joined.signal.aborted) throw new GhProcessLimit();
+      let retry: Awaited<ReturnType<Spawn>>;
+      try {
+        retry = await start(joined);
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason;
+        if (joined.signal.aborted) throw new GhProcessLimit();
+        if (error === PROCESS_LIMIT) throw new GhProcessLimit();
+        throw error;
+      }
+      return finish(retry);
+    });
   }
-  const limit = AbortSignal.timeout(DEADLINE_MS);
-  const stop = () => void process.kill();
-  const abort = AbortSignal.any(
-    signal ? [signal, limit, overflow.signal] : [limit, overflow.signal],
-  );
-  abort.addEventListener("abort", stop, { once: true });
-  try {
-    // The caller may have given up while gh was starting.
-    if (abort.aborted) {
-      stop();
-      abort.throwIfAborted();
-    }
-    await process.end(input);
-    const code = await process.exited;
-    abort.throwIfAborted();
-    return { stdout, stderr, code };
-  } finally {
-    abort.removeEventListener("abort", stop);
-  }
+  return finish(process);
 }
 
 /** A GraphQL client for `host`, or undefined where processes cannot run. */
@@ -99,10 +152,12 @@ export function gitHubCli(host: Pick<Host, "spawn">): GitHubCli | undefined {
     query: string,
     variables: Record<string, unknown>,
     signal?: AbortSignal,
+    room?: MakeRoom,
   ) => {
     const { stdout, stderr, code } = await runGh(spawn, "graphql", {
       input: JSON.stringify({ query, variables }),
       signal,
+      ...(room && { room }),
     });
     return parseAnswer<T>(stdout, stderr, code);
   };
@@ -127,6 +182,7 @@ export type GitHubDiff = (
     merged?: number | undefined;
   }>,
   signal?: AbortSignal,
+  room?: MakeRoom,
 ) => Promise<string>;
 
 /** About 20,000 lines: as far as the panel renders a diff. */
@@ -138,7 +194,7 @@ export const MAX_DIFF_CHARS = 1_000_000;
 export function gitHubDiff(host: Pick<Host, "spawn">): GitHubDiff | undefined {
   const spawn = host.spawn?.bind(host);
   if (!spawn) return undefined;
-  return async ({ repository, base, head, merged }, signal) => {
+  return async ({ repository, base, head, merged }, signal, room) => {
     if (
       !/^[\w.-]+\/[\w.-]+$/.test(repository) ||
       !/^[0-9a-f]{1,64}$/i.test(head) ||
@@ -154,6 +210,7 @@ export function gitHubDiff(host: Pick<Host, "spawn">): GitHubDiff | undefined {
       ],
       signal,
       maxOutput: MAX_DIFF_CHARS,
+      ...(room && { room }),
     });
     if (code === 0) return stdout;
     const reason = stderr.trim().replace(/^gh: /, "");

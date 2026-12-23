@@ -1,6 +1,11 @@
 import { expect, it, vi } from "vitest";
-import type { Host, HostProcessOptions } from "../../features/host/service";
 import {
+  PROCESS_LIMIT,
+  type Host,
+  type HostProcessOptions,
+} from "../../features/host/service";
+import {
+  GhProcessLimit,
   GhUnavailable,
   GitHubError,
   gitHubCli,
@@ -113,6 +118,7 @@ it("stops gh when the caller gives up", async () => {
 it("stops gh at once when the caller gave up while it was starting", async () => {
   const kill = vi.fn(async () => {});
   const end = vi.fn(async () => {});
+  let exit!: (code: number | null) => void;
   let started!: (process: Awaited<ReturnType<HostSpawn>>) => void;
   const spawn = vi.fn(
     () =>
@@ -126,8 +132,13 @@ it("stops gh at once when the caller gave up while it was starting", async () =>
   started({
     write: async () => {},
     end,
-    kill,
-    exited: new Promise<number | null>(() => {}),
+    kill: async () => {
+      kill();
+      exit(null);
+    },
+    exited: new Promise<number | null>((resolve) => {
+      exit = resolve;
+    }),
   });
   await expect(answer).rejects.toThrow();
   expect(kill).toHaveBeenCalled();
@@ -141,6 +152,112 @@ it("treats a gh that cannot start as unavailable", async () => {
     },
   });
   await expect(gh?.("query{}", {})).rejects.toThrow(GhUnavailable);
+});
+
+it("says the host is at its process limit, not that gh is unavailable", async () => {
+  const gh = gitHubCli({
+    spawn: async () => {
+      throw PROCESS_LIMIT;
+    },
+  });
+  await expect(gh?.("query{}", {})).rejects.toThrow(GhProcessLimit);
+  await expect(gh?.("query{}", {})).rejects.toThrow(
+    "Buzz is running as many programs as it can",
+  );
+  await expect(gh?.("query{}", {})).rejects.not.toThrow(GhUnavailable);
+});
+
+it("does not ask for room when gh is unavailable", async () => {
+  const room = vi.fn(() => ({ signal: new AbortController().signal }));
+  const gh = gitHubCli({
+    spawn: async () => {
+      throw new Error("gh is not installed");
+    },
+  });
+  await expect(gh?.("query{}", {}, undefined, room)).rejects.toThrow(
+    GhUnavailable,
+  );
+  expect(room).not.toHaveBeenCalled();
+});
+
+it("asks the host for room only where someone waits on the read", async () => {
+  const starts: (HostProcessOptions | undefined)[] = [];
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    starts.push(options);
+    if (!options?.makeRoom) throw PROCESS_LIMIT;
+    let exit!: (code: number | null) => void;
+    return {
+      write: async () => {},
+      end: async () => {
+        options.onStdout?.('{"data":{"ok":true}}');
+        exit(0);
+      },
+      kill: vi.fn(async () => exit(null)),
+      exited: new Promise<number | null>((resolve) => {
+        exit = resolve;
+      }),
+    };
+  });
+  const gh = gitHubCli({ spawn });
+  // Someone waits: the first start already asks an idle process to stand
+  // down, with the waiter's signal.
+  const waited = new AbortController();
+  await expect(
+    gh?.("query{}", {}, waited.signal, () => ({ signal: waited.signal })),
+  ).resolves.toEqual({ ok: true });
+  expect(starts).toHaveLength(2);
+  expect(starts[0]?.makeRoom).toBeUndefined();
+  expect(starts[1]?.makeRoom?.signal).toBe(waited.signal);
+  // Nobody waits: the refusal is the limit's, and no room is asked for.
+  starts.length = 0;
+  await expect(gh?.("query{}", {})).rejects.toThrow(GhProcessLimit);
+  expect(starts).toHaveLength(1);
+});
+
+it("rechecks the wait after queued room becomes available", async () => {
+  const starts: (HostProcessOptions | undefined)[] = [];
+  let finish!: () => void;
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    starts.push(options);
+    if (!options?.makeRoom) throw PROCESS_LIMIT;
+    let exit!: (code: number | null) => void;
+    return {
+      write: async () => {},
+      end: async () => {
+        options.onStdout?.('{"data":{"ok":true}}');
+        await new Promise<void>((resolve) => {
+          finish = () => {
+            exit(0);
+            resolve();
+          };
+        });
+      },
+      kill: vi.fn(async () => {}),
+      exited: new Promise<number | null>((resolve) => {
+        exit = resolve;
+      }),
+    };
+  });
+  const gh = gitHubCli({ spawn });
+  const firstSignal = new AbortController().signal;
+  const first = gh?.("query{}", {}, undefined, () => ({ signal: firstSignal }));
+  await vi.waitFor(() => expect(starts).toHaveLength(2));
+
+  let secondCanWait = true;
+  let secondRoomChecks = 0;
+  const secondSignal = new AbortController().signal;
+  const second = gh?.("query{}", {}, undefined, () => {
+    secondRoomChecks += 1;
+    return secondCanWait ? { signal: secondSignal } : undefined;
+  });
+  await vi.waitFor(() => expect(starts).toHaveLength(3));
+  await vi.waitFor(() => expect(secondRoomChecks).toBe(1));
+  secondCanWait = false;
+  finish();
+  await expect(first).resolves.toEqual({ ok: true });
+  await expect(second).rejects.toThrow(GhProcessLimit);
+  expect(secondRoomChecks).toBe(2);
+  expect(starts).toHaveLength(3);
 });
 
 function diffSpawn(stdout: readonly string[], code: number, stderr = "") {

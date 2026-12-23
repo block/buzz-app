@@ -4,7 +4,7 @@
 import type { Context } from "@deepseek-ai/cordis";
 import { callAttentionTool } from "../../buzz-mcp/attention";
 import type { AttentionSource } from "../../features/agents/attention-sources";
-import type { GitHubCli } from "./gh";
+import { GhProcessLimit, type GitHubCli } from "./gh";
 import type { Feedback, PullStates } from "./pull-states";
 import {
   pullOf,
@@ -508,6 +508,7 @@ export function watchPulls(
           maxAge: 0,
           level: "feedback",
           wantsText: (id) => !!prior?.seen && !prior.seen.includes(id),
+          ...(client.signal ? { signal: client.signal } : {}),
         })
         .catch((error: Error) => ({ state: undefined, error }));
       if (disposed) throw new Error("The GitHub plugin has stopped");
@@ -515,6 +516,8 @@ export function watchPulls(
         typeof found.state === "object" && !found.error
           ? snapshotOf(found.state, prior?.seen, isManual)
           : undefined;
+      if (!snapshot && found.error instanceof GhProcessLimit)
+        throw new Error(found.error.message);
       if (!snapshot)
         throw new Error(
           `Could not read the pull request with gh${found.error ? `: ${found.error.message}` : ""}. Check that gh is installed, signed in, and can see it.`,

@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { CodeUnpreviewable, type Code, type CodeReader } from "./code";
+import {
+  CodeUnpreviewable,
+  type Code,
+  type CodeLink,
+  type CodeReader,
+} from "./code";
 import {
   CodeLinkLabel,
   CodePanel,
@@ -32,7 +37,7 @@ const text = Array.from({ length: 30 }, (_, i) => `const v${i + 1} = ${i + 1};`)
 
 function reader(code: Code | Error = { ref: "main", path: "src/a.ts", text }) {
   return {
-    read: vi.fn(async () => {
+    read: vi.fn(async (_link: CodeLink, _options?: { waiting?: boolean }) => {
       if (code instanceof Error) throw code;
       return code;
     }),
@@ -158,6 +163,21 @@ it("shows the whole file in the panel with the linked lines marked", async () =>
   expect(
     screen.getByRole("link", { name: "Open on GitHub" }).getAttribute("href"),
   ).toBe(`${base}/blob/main/src/a.ts#L12-L14`);
+});
+
+it("only lets the code panel ask the host to make room", async () => {
+  const code = reader();
+  const url = `${base}/blob/main/src/a.ts#L1-L3`;
+  const rail = card(url, code);
+  expect(await drawnLines(rail.container)).toContain("1");
+  expect(code.read.mock.calls[0]?.[1]?.waiting).toBe(false);
+  cleanup();
+
+  const panel = render(
+    <CodePanel target={url} close={() => {}} reader={code} />,
+  );
+  expect(await drawnLines(panel.container)).toHaveLength(30);
+  expect(code.read.mock.calls[1]?.[1]?.waiting).toBe(true);
 });
 
 it("says when the lines are gone, or why a file can't be read, and drops unpreviewable files from the rail", async () => {

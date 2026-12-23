@@ -11,10 +11,12 @@ import {
   type GitHubDetails,
 } from "./data";
 import {
+  GhProcessLimit,
   GhUnavailable,
   GitHubError,
   type GitHubCli,
   type GitHubDiff,
+  type MakeRoom,
 } from "./gh";
 import {
   PANEL_PULL_FIELDS,
@@ -258,6 +260,8 @@ export type PullStates = Readonly<{
       maxAge: number;
       level?: PullLevel;
       wantsText?: WantsText;
+      /** Cancels this wait and any room request made for it. */
+      signal?: AbortSignal;
       /** Someone in the app asked for it and waits: it is read apart from
        * the links' public share, with its public checks, also while GitHub
        * holds public reads for its limit. */
@@ -629,6 +633,13 @@ type Asked = Readonly<{
   /** Ids listed before, so text for what is new is read first. */
   listed: readonly string[];
 }>;
+type RoomWaiter = Readonly<{ active: boolean; signal?: AbortSignal }>;
+type RoomSession = Readonly<{
+  makeRoom: MakeRoom;
+  watch(waiter: RoomWaiter): void;
+  close(): void;
+}>;
+type RoomFor = (urls: readonly string[]) => RoomSession;
 
 /** All of `urls`, canonical pull request and issue URLs, in requests of
  * PULLS_PER_READ at most, and the text of feedback not yet held in another:
@@ -640,12 +651,18 @@ async function readStates(
   urls: readonly string[],
   asks: (url: string) => Asked,
   signal: AbortSignal,
+  roomFor: RoomFor,
 ): Promise<(PullState | Error)[]> {
   const pages: (readonly string[])[] = [];
   for (let at = 0; at < urls.length; at += PULLS_PER_READ)
     pages.push(urls.slice(at, at + PULLS_PER_READ));
   const read = await Promise.allSettled(
-    pages.map((page) => readPage(gh, page, asks, signal)),
+    pages.map((page) => {
+      const room = roomFor(page);
+      return readPage(gh, page, asks, signal, room.makeRoom).finally(
+        room.close,
+      );
+    }),
   );
   const [first] = read;
   if (
@@ -661,7 +678,12 @@ async function readStates(
       reason instanceof Error ? reason : new Error(String(reason)),
     );
   });
-  await readText(gh, urls, states, asks, signal);
+  const room = roomFor(urls);
+  try {
+    await readText(gh, urls, states, asks, signal, room.makeRoom);
+  } finally {
+    room.close();
+  }
   return states;
 }
 
@@ -671,6 +693,7 @@ async function readPage(
   urls: readonly string[],
   asks: (url: string) => Asked,
   signal: AbortSignal,
+  room: MakeRoom,
 ): Promise<(PullState | Error)[]> {
   const variables: Record<string, string | number> = {};
   const fields = urls.map((url, i) => {
@@ -696,6 +719,7 @@ async function readPage(
       `query(${declared}){${followed ? "viewer{login}\n" : ""}${fields.join("\n")}}`,
       variables,
       signal,
+      room,
     );
   } catch (error) {
     // A missing pull request is an error for its alias alone; GitHub still
@@ -753,6 +777,7 @@ async function readText(
   states: (PullState | Error)[],
   asks: (url: string) => Asked,
   signal: AbortSignal,
+  room: MakeRoom,
 ) {
   const wanted: string[] = [];
   for (const [i, url] of urls.entries()) {
@@ -777,6 +802,7 @@ async function readText(
       TEXT,
       { ids: asking.map((id) => id.slice(id.indexOf("/") + 1)) },
       signal,
+      room,
     );
     found = parseFeedback(answer.nodes);
   } catch {
@@ -1021,11 +1047,15 @@ export function createPullStates(
       /** Whether someone in the app asked for it. */
       interactive: boolean;
       waiting: {
+        active: boolean;
         resolve: (read: PullRead) => void;
         reject: (error: unknown) => void;
+        signal?: AbortSignal;
       }[];
     }
   >();
+  /** Current room retries follow the live waiters for their pages. */
+  const roomSessions = new Map<string, Set<RoomSession>>();
   /** Until when to read public data instead, after `gh` was unavailable. */
   let publicUntil = 0;
   const readsPublic = () => !gh || Date.now() < publicUntil;
@@ -1065,7 +1095,11 @@ export function createPullStates(
     );
   /** How often `url`'s readers want it read now: the most often any does. */
   const interval = (url: string) => {
-    const state = states.get(url);
+    const held = states.get(url);
+    const state =
+      held === "failed" && errors.get(url) instanceof GhProcessLimit
+        ? undefined
+        : held;
     const when = {
       hidden: document.visibilityState !== "visible",
       public: readsPublic(),
@@ -1213,6 +1247,57 @@ export function createPullStates(
     // the app asked for try it again.
     const reading =
       readsPublic() && now < publicHeldUntil ? due.filter(interactive) : due;
+    /** Only live readers can ask the host to make room for this page. */
+    const roomFor: RoomFor = (urls) => {
+      const pageRoom = new AbortController();
+      const roomSignal = AbortSignal.any([signal, pageRoom.signal]);
+      const observed = new Map<AbortSignal, () => void>();
+      const waiters = () =>
+        urls.flatMap((url) => [
+          ...(asked.get(url)?.waiting ?? []),
+          ...(requests.get(url)?.waiting ?? []),
+        ]);
+      const live = () =>
+        waiters().filter((waiter) => waiter.active && !waiter.signal?.aborted);
+      const stopWhenEmpty = () => {
+        if (!live().length && !pageRoom.signal.aborted) pageRoom.abort();
+      };
+      const room: RoomSession = {
+        makeRoom: () => {
+          const waiting = live();
+          if (!waiting.length || roomSignal.aborted) return undefined;
+          for (const waiter of waiting) room.watch(waiter);
+          return { signal: roomSignal };
+        },
+        watch: (waiter) => {
+          const waiterSignal = waiter.signal;
+          if (!waiterSignal || observed.has(waiterSignal)) return;
+          const stop = () => stopWhenEmpty();
+          observed.set(waiterSignal, stop);
+          waiterSignal.addEventListener("abort", stop, { once: true });
+          if (waiterSignal.aborted) stop();
+        },
+        close: () => {
+          for (const [waiterSignal, stop] of observed)
+            waiterSignal.removeEventListener("abort", stop);
+          for (const url of urls) {
+            const sessions = roomSessions.get(url);
+            sessions?.delete(room);
+            if (!sessions?.size) roomSessions.delete(url);
+          }
+        },
+      };
+      for (const url of urls) {
+        let sessions = roomSessions.get(url);
+        if (!sessions) {
+          sessions = new Set();
+          roomSessions.set(url, sessions);
+        }
+        sessions.add(room);
+      }
+      for (const waiter of live()) room.watch(waiter);
+      return room;
+    };
     /** Whether this read asked for every level its readers want; a level
      * asked for once it started is read next. */
     const plannedAll = (url: string) => {
@@ -1235,6 +1320,7 @@ export function createPullStates(
         asks,
         Math.min(free, reading.length),
         signal,
+        roomFor,
       );
       // One that timed out still records what it read, and what it could not.
       if (current.signal.aborted) return;
@@ -1270,10 +1356,15 @@ export function createPullStates(
         const failed = errors.get(url)?.message;
         if (error) {
           errors.set(url, error);
-          unreadable.add(url);
+          if (error instanceof GhProcessLimit) unreadable.delete(url);
+          else unreadable.add(url);
           // Whatever failed, its diff is not shown again until read again;
           // not for one left unread while reads are public.
-          if (asks(url).publicly || !readsPublic()) dropDiffs([url]);
+          if (
+            !(error instanceof GhProcessLimit) &&
+            (asks(url).publicly || !readsPublic())
+          )
+            dropDiffs([url]);
         } else {
           errors.delete(url);
           unreadable.delete(url);
@@ -1303,10 +1394,11 @@ export function createPullStates(
       for (const url of reading) {
         errors.set(url, failure);
         polledAt.set(url, now);
+        if (failure instanceof GhProcessLimit) unreadable.delete(url);
         if (plannedAll(url)) needed.delete(url);
       }
       // Nor theirs.
-      dropDiffs(reading);
+      if (!(failure instanceof GhProcessLimit)) dropDiffs(reading);
       notify([], failing);
     } finally {
       // A reader not answered gets what is held, with why it was not read
@@ -1339,11 +1431,12 @@ export function createPullStates(
     asks: (url: string) => Asked,
     free: number,
     signal: AbortSignal,
+    roomFor: RoomFor,
   ): Promise<readonly (PullState | Error | undefined)[]> {
     let publicly = urls;
     if (gh && !readsPublic())
       try {
-        return await readStates(gh, urls, asks, signal);
+        return await readStates(gh, urls, asks, signal, roomFor);
       } catch (error) {
         // Offline or signed out for now; gh is tried again next public read.
         if (!(error instanceof GhUnavailable)) throw error;
@@ -1462,8 +1555,15 @@ export function createPullStates(
     },
     read(
       raw,
-      { maxAge, level = "state", wantsText = allText, interactive = false },
+      {
+        maxAge,
+        level = "state",
+        wantsText = allText,
+        interactive = false,
+        signal,
+      },
     ) {
+      if (signal?.aborted) return Promise.reject(signal.reason);
       const url = keyOf(raw, level);
       if (!url)
         return Promise.reject(new Error("Not a GitHub pull request URL"));
@@ -1488,11 +1588,45 @@ export function createPullStates(
           };
           requests.set(url, request);
         }
-        request.levels.add(level);
-        request.interactive ||= interactive;
-        if (level === "feedback") request.wantsText.push(wantsText);
-        request.waiting.push({ resolve, reject });
-        schedule();
+        const current = request;
+        current.levels.add(level);
+        current.interactive ||= interactive;
+        if (level === "feedback") current.wantsText.push(wantsText);
+        let waiter!: (typeof current.waiting)[number];
+        const onAbort = () => {
+          waiter.reject(signal?.reason);
+          if (
+            !current.waiting.some(({ active }) => active) &&
+            requests.get(url) === current
+          )
+            requests.delete(url);
+        };
+        let active = true;
+        waiter = {
+          ...(signal ? { signal } : {}),
+          get active() {
+            return active;
+          },
+          resolve: (read) => {
+            if (!active) return;
+            active = false;
+            signal?.removeEventListener("abort", onAbort);
+            resolve(read);
+          },
+          reject: (error) => {
+            if (!active) return;
+            active = false;
+            signal?.removeEventListener("abort", onAbort);
+            reject(error);
+          },
+        };
+        current.waiting.push(waiter);
+        if (signal) {
+          signal.addEventListener("abort", onAbort, { once: true });
+          if (signal.aborted) onAbort();
+        }
+        for (const room of roomSessions.get(url) ?? []) room.watch(waiter);
+        if (waiter.active) schedule();
       });
     },
     diff(raw, pull) {
@@ -1520,7 +1654,9 @@ export function createPullStates(
       // Shared, so no one reader's leaving cancels it: a panel closed while
       // it reads ignores the answer, and the next one opened takes it.
       const controller = new AbortController();
-      const diff = readDiff(pull, controller.signal).catch((error: unknown) => {
+      const diff = readDiff(pull, controller.signal, () => ({
+        signal: controller.signal,
+      })).catch((error: unknown) => {
         // A read since replaced or dropped says nothing; one pushed out of
         // what is kept still does.
         if (controller.signal.aborted) throw error;

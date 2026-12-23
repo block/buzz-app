@@ -3,7 +3,13 @@
 // from the public API.
 import { ReadError, transientStatus } from "../../features/relay/errors";
 import { GitHubRateLimited } from "./data";
-import { GhUnavailable, GitHubError, type GitHubCli } from "./gh";
+import {
+  GhProcessLimit,
+  GhUnavailable,
+  GitHubError,
+  type GitHubCli,
+  type MakeRoom,
+} from "./gh";
 import { readable } from "./object";
 
 export type Lines = Readonly<{ start: number; end: number }>;
@@ -136,6 +142,7 @@ async function readBlobSignedIn(
   gh: GitHubCli,
   link: CodeLink,
   signal: AbortSignal,
+  room?: MakeRoom,
 ): Promise<Code> {
   const [owner, name] = link.repository.split("/");
   const options = candidates(link.segments);
@@ -149,6 +156,7 @@ async function readBlobSignedIn(
       ...options.map(({ ref, path }, i) => [`e${i}`, `${ref}:${path}`]),
     ]),
     signal,
+    room,
   );
   // A tree matches the Blob fragment as `{}`, so look for a Blob's field.
   const index = options.findIndex(
@@ -215,10 +223,17 @@ async function readCode(
   link: CodeLink,
   gh: GitHubCli | undefined,
   signal: AbortSignal,
+  waiting: boolean,
   checkPublicLimit: () => void,
 ): Promise<Code> {
   try {
-    if (gh) return await readBlobSignedIn(gh, link, signal);
+    if (gh)
+      return await readBlobSignedIn(
+        gh,
+        link,
+        signal,
+        waiting ? () => ({ signal }) : undefined,
+      );
   } catch (error) {
     if (!(error instanceof GhUnavailable)) throw readable(error);
   }
@@ -236,26 +251,26 @@ export const CODE_KEEP_MS = 5 * 60_000;
 export const CODE_FAILURE_KEEP_MS = 60_000;
 
 export type CodeReader = Readonly<{
-  read(link: CodeLink): Promise<Code>;
+  read(link: CodeLink, options?: { waiting?: boolean }): Promise<Code>;
 }>;
 
 export function createCodeReader(gh: GitHubCli | undefined): CodeReader {
   const held = new Map<string, { read: Promise<Code>; until: number }>();
   // A public rate limit holds every public read, not only the one that hit it.
   let limited: GitHubRateLimited | undefined;
-  const readHeld = (link: CodeLink, signal: AbortSignal) =>
-    readCode(link, gh, signal, () => {
+  const readHeld = (link: CodeLink, signal: AbortSignal, waiting: boolean) =>
+    readCode(link, gh, signal, waiting, () => {
       if (limited && Date.now() < limited.resetAt) throw limited;
     });
   const key = (link: CodeLink) =>
     `${link.repository}/blob/${link.segments.join("/")}`;
   return {
-    read(link) {
+    read(link, { waiting = false } = {}) {
       const id = key(link);
       const found = held.get(id);
       if (found && Date.now() < found.until) return found.read;
       held.delete(id);
-      const read = readHeld(link, AbortSignal.timeout(30_000));
+      const read = readHeld(link, AbortSignal.timeout(30_000), waiting);
       const entry = { read, until: Infinity };
       held.set(id, entry);
       read.then(
@@ -263,6 +278,10 @@ export function createCodeReader(gh: GitHubCli | undefined): CodeReader {
           entry.until = Date.now() + CODE_KEEP_MS;
         },
         (failure: unknown) => {
+          if (failure instanceof GhProcessLimit) {
+            if (held.get(id) === entry) held.delete(id);
+            return;
+          }
           if (failure instanceof GitHubRateLimited) limited = failure;
           entry.until = Math.max(
             // A missing public file cost a request per split, so it waits

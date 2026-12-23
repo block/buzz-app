@@ -299,10 +299,13 @@ test.describe("inline reveal", () => {
         await expect(search).toBeHidden();
         await expect(page.locator("#main-content")).toBeFocused();
 
-        const reply = sheet.locator(`[data-message-id="${replyEvent.id}"]`);
+        const composer = sheet.getByRole("textbox", {
+          name: "Reply to thread",
+          exact: true,
+        });
         release();
         await expect(sheet).toHaveAttribute("data-revealed", "");
-        await expect(reply).toBeFocused();
+        await expect(composer).toBeFocused();
       } finally {
         release();
       }

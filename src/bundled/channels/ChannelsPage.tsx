@@ -286,10 +286,10 @@ export function ChannelsPage({
   const session = useRelayConnection(relay);
   const openSwitcher = useContext(OpenCommunitySwitcher);
   const sessionNavigation = navigation?.forSession(relay, session);
-  // The openings whose message the saved timeline already revealed. Each
+  // The opening whose message the timeline last placed on screen. Each
   // connection rebinds the opening and may remount the workspace; neither
-  // reveals it again.
-  const [savedReveals] = useState(() => new Set<string>());
+  // reveals it again, though one interrupted before its row was placed does.
+  const [revealed] = useState(() => ({ opening: "" }));
   // An opening visit's deadline bounds Connecting; once it has settled, a
   // retrying connection is a failure that keeps trying, not a connection.
   // Only that case reads the visit, so only it follows the visit settling.
@@ -444,7 +444,7 @@ export function ChannelsPage({
           seen={seen}
           claimsMessageLinks={claimsMessageLinks}
           claimsThreadOpens={claimsThreadOpens}
-          savedReveals={savedReveals}
+          revealed={revealed}
         />
       )}
     </section>
@@ -504,7 +504,7 @@ function ChannelWorkspace({
   seen,
   claimsMessageLinks,
   claimsThreadOpens,
-  savedReveals,
+  revealed,
 }: {
   extensions?: ConversationExtensions | undefined;
   chatMenus?: Conversation["chatMenus"] | undefined;
@@ -529,8 +529,8 @@ function ChannelWorkspace({
   seen?: Seen | undefined;
   claimsMessageLinks?: (() => boolean) | undefined;
   claimsThreadOpens?: (() => boolean) | undefined;
-  /** Openings whose saved message this page has revealed. */
-  savedReveals: Set<string>;
+  /** The opening whose message the timeline last placed on screen. */
+  revealed: { opening: string };
 }) {
   const messageDraft =
     navigation?.target.kind === "page"
@@ -1416,8 +1416,7 @@ function ChannelWorkspace({
         const placement = placeSavedOpening(window, requestedMessage);
         if (!placement) return;
         selected = true;
-        const quiet = savedReveals.has(opening);
-        savedReveals.add(opening);
+        const quiet = revealed.opening === opening;
         setExactOpening({
           request: navigation,
           ...placement,
@@ -1438,8 +1437,9 @@ function ChannelWorkspace({
       // A message the saved timeline revealed stays where it is until the live
       // head replaces the saved rows, and stays while that head holds it; one
       // the live head dropped goes to the exact reader.
-      const revealed = savedReveals.has(opening);
-      const kept = revealed && !!placeSavedOpening(window, requestedMessage);
+      const kept =
+        revealed.opening === opening &&
+        !!placeSavedOpening(window, requestedMessage);
       if (kept && window.freshness === "cached") {
         setExactOpening({ request: navigation, inTimeline: true, quiet: true });
         return;
@@ -1468,8 +1468,14 @@ function ChannelWorkspace({
     requestedInChannel,
     currentId,
     queries,
-    savedReveals,
+    revealed,
   ]);
+  const markRevealed = useCallback(
+    (visit: PageNavigation) => {
+      revealed.opening = visit.openingId;
+    },
+    [revealed],
+  );
   // A live connection can still be confirming its restored membership. Keep
   // the pending intent; an exact reader cannot use display-only authority.
   // Only a message the saved timeline already shows is revealed meanwhile.
@@ -3797,6 +3803,7 @@ function ChannelWorkspace({
             revealMessageId={
               sent?.channelId === current.id ? sent.id : undefined
             }
+            onVisitRevealed={markRevealed}
           />
         ) : removed ? null : (
           <div

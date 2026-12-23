@@ -497,6 +497,9 @@ export type ChannelTimelineProps = {
   /** False: viewing rows marks nothing read; the owner decides what was read. */
   marksRead?: boolean | undefined;
   navigation?: PageNavigation | undefined;
+  /** The visit's own message reached the reader: its row is placed and on
+   * screen. */
+  onVisitRevealed?: ((visit: PageNavigation) => void) | undefined;
   onOpenThread?(
     messageId: string,
     threadRootId: string,
@@ -547,6 +550,7 @@ function Timeline({
   marksRead = true,
   offerMessageLinks = true,
   navigation,
+  onVisitRevealed,
   onOpenThread,
   onOpenMediaReview,
   chatPresentation = false,
@@ -2013,10 +2017,13 @@ function Timeline({
       revealedPlace.current = { visit: savedPosition.current, channel };
     }
     revealedRow.current = targetId;
-    if (navigation && targetSignal === navigation.signal) present(navigation);
+    if (navigation && targetSignal === navigation.signal) {
+      present(navigation);
+      onVisitRevealed?.(navigation);
+    }
     navigation?.complete({ status: "opened" });
     setRevealedSignal(targetSignal);
-  }, [navigation, targetId, targetSignal, present]);
+  }, [navigation, targetId, targetSignal, present, onVisitRevealed]);
   // A covering Members dialog owns focus, and hides the target's mark.
   const focusesTarget = !(
     navigation?.target.kind === "conversation" &&

@@ -587,8 +587,10 @@ it("shows a message its saved head holds while the relay can't be reached", asyn
 });
 
 /** A saved message revealed while the relay was out of reach. A `rebinds`
- * opening binds anew, with its own signal, to each connection. */
-async function savedReveal(rebinds = true) {
+ * opening binds anew, with its own signal, to each connection. `placed`
+ * reports the reveal done, as the timeline does once its row is on screen;
+ * jsdom lays out no rows to place. */
+async function savedReveal(rebinds = true, placed = true) {
   const h = await channelsPage({ cached: true });
   const saved = fixture.newer.at(-1);
   if (!saved) throw new Error("No saved message");
@@ -605,7 +607,9 @@ async function savedReveal(rebinds = true) {
       messageId: saved.id,
     }),
   );
-  const revealed = latest("alpha")?.navigation?.signal;
+  const request = latest("alpha")?.navigation;
+  if (placed && request) act(() => latest("alpha")?.onVisitRevealed?.(request));
+  const revealed = request?.signal;
   const shown = renders("alpha").length;
   return {
     h,
@@ -633,6 +637,16 @@ it("reveals a saved message once per opening, across reconnects and a new sessio
   await vi.waitFor(() =>
     expect(latest("alpha")?.navigation?.openingId).toBe("again"),
   );
+});
+
+it("reveals a saved message again on reconnect when its row was never placed", async () => {
+  const { h, saved, once } = await savedReveal(true, false);
+  h.retry();
+  await act(flush);
+  expect(once()).toBe(false);
+  expect(latest("alpha")?.navigation?.target).toMatchObject({
+    messageId: saved.id,
+  });
 });
 
 it("keeps a saved message where it was revealed while the live head holds it", async () => {

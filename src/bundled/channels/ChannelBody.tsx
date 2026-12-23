@@ -50,6 +50,7 @@ export const ChannelBody = memo(function ChannelBody({
   holding,
   onOpenThread,
   navigation,
+  onVisitRevealed,
   onContentReady,
 }: {
   onContentReady?(channelId: string): void;
@@ -60,6 +61,7 @@ export const ChannelBody = memo(function ChannelBody({
   latestRequest?: AbortSignal | undefined;
   viewer?: string | undefined;
   navigation?: PageNavigation | undefined;
+  onVisitRevealed?: ChannelTimelineProps["onVisitRevealed"];
   revealMessageId?: string | undefined;
   openThreadRootId?: string | undefined;
   /** One exact visit to a loaded message, without a page navigation. */
@@ -208,6 +210,7 @@ export const ChannelBody = memo(function ChannelBody({
       marksRead={marksRead}
       offerMessageLinks={offerMessageLinks}
       navigation={navigation}
+      onVisitRevealed={onVisitRevealed}
       chatPresentation={solo}
       historyControl={solo ? "scroll" : "button"}
     />

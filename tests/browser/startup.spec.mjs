@@ -324,6 +324,60 @@ test.describe("one saved community", () => {
     expect(await retained.evaluate((node) => node.isConnected)).toBe(true);
     await retained.dispose();
   });
+
+  test("a saved message a link opens offline is revealed once, leaving focus where the reader puts it through retries", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    await expect
+      .poll(async () =>
+        (await cached(page)).heads.some((h) => h.channelId === "alpha"),
+      )
+      .toBe(true);
+    const saved = app.histories.get("primary/alpha")[0];
+    let attempts = 0;
+    await page.route("**/api/relay/*/session", async (route) => {
+      attempts++;
+      app.report.startupFailures ??= [];
+      app.report.startupFailures.push(route.request().url());
+      await route.fulfill({ status: 502, json: { error: "Fixture offline" } });
+    });
+    const target = encodeURIComponent(
+      JSON.stringify({
+        version: 1,
+        kind: "conversation",
+        scope: {
+          viewer: app.viewer,
+          communityOrigin: "https://primary.example",
+        },
+        channelId: "alpha",
+        messageId: saved.id,
+      }),
+    );
+    // A fresh document, as a cold link launch is, restores the saved head.
+    await page.evaluate((target) => {
+      location.hash = `buzz=${target}`;
+    }, target);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(
+      page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
+    ).toBeDisabled();
+    await expect(
+      page.locator(`[data-channel-timeline] [data-message-id="${saved.id}"]`),
+    ).toBeFocused();
+    // The reader moves on; each failed retry binds the same opening to a
+    // new connection, and none takes focus back to the message.
+    const search = page.getByRole("button", { name: /^Search/ }).first();
+    await search.focus();
+    await expect(search).toBeFocused();
+    for (const tried of [attempts, attempts + 1, attempts + 2]) {
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await expect.poll(() => attempts).toBeGreaterThan(tried);
+    }
+    await settle(page);
+    await expect(search).toBeFocused();
+  });
 });
 
 // One theme: the light/dark colors are styling; dark also covers the mark filter.

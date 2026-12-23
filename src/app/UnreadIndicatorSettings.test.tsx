@@ -137,29 +137,23 @@ it("offers missing-badge setup only as an explicit action", async () => {
     .click(screen.getByRole("button", { name: "Set up Dock badges" }));
   expect(h.permission.mock.calls).toEqual([[false], [true]]);
 });
-it.each([
-  [true, "Win32"],
-  [false, "MacIntel"],
-] as const)(
-  "hides Dock settings and makes no IPC calls for native=%s platform=%s",
-  async (tauri, platform) => {
-    native.value = tauri;
-    vi.stubGlobal("navigator", { platform });
-    const indicator = createUnreadIndicator();
-    cleanups.push(indicator.dispose);
-    const { container } = render(
-      <UnreadIndicatorSettings indicator={indicator} />,
-    );
-    await act(async () => {
-      indicator.setUnread(true);
-      await indicator.refresh();
-      await indicator.request();
-      await indicator.dispose();
-    });
-    expect(container).toBeEmptyDOMElement();
-    expect(invoke).not.toHaveBeenCalled();
-  },
-);
+it("hides Dock settings and makes no IPC calls in a browser", async () => {
+  native.value = false;
+  vi.stubGlobal("navigator", { platform: "MacIntel" });
+  const indicator = createUnreadIndicator();
+  cleanups.push(indicator.dispose);
+  const { container } = render(
+    <UnreadIndicatorSettings indicator={indicator} />,
+  );
+  await act(async () => {
+    indicator.setUnread(true);
+    await indicator.refresh();
+    await indicator.request();
+    await indicator.dispose();
+  });
+  expect(container).toBeEmptyDOMElement();
+  expect(invoke).not.toHaveBeenCalled();
+});
 
 it("shows a Dock write error and retries through the existing permission check", async () => {
   const set = vi.fn(async (_label: string | null) => {});
@@ -202,4 +196,28 @@ it("keeps the dot choice across restarts", async () => {
   });
   cleanups.push(restarted.dispose);
   expect(restarted.snapshot().unreadDot).toBe(false);
+});
+it("offers only the dot choice for a tray icon, which needs no permission", async () => {
+  const dock = createUnreadIndicator(
+    {
+      tray: true,
+      permission: async () => "enabled",
+      set: vi.fn(async () => {}),
+    },
+    undefined,
+    { getItem: () => null, setItem: () => {} },
+  );
+  cleanups.push(dock.dispose);
+  render(<UnreadIndicatorSettings indicator={dock} />, {
+    wrapper: ToastProvider,
+  });
+  await act(() => dock.refresh());
+  expect(screen.getByText("Tray icon unread dot")).toBeInTheDocument();
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  await userEvent.setup().click(
+    screen.getByRole("switch", {
+      name: "Show a dot for other unread messages",
+    }),
+  );
+  expect(dock.snapshot().unreadDot).toBe(false);
 });

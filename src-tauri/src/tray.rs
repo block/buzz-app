@@ -12,6 +12,7 @@ use std::{fs::OpenOptions, io::ErrorKind, path::Path};
 #[cfg(windows)]
 use tauri::Manager;
 use tauri::{
+    image::Image,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Runtime,
@@ -187,6 +188,50 @@ pub(crate) fn hint_first_close<R: Runtime>(app: &AppHandle<R>) {
             eprintln!("Could not show the close hint: {error}");
         }
     });
+}
+
+/// Marks the icon with a dot while there is unread activity, as the Dock badge
+/// does on macOS.
+pub(crate) fn unread<R: Runtime>(app: &AppHandle<R>, unread: bool) -> Result<(), String> {
+    let (Some(tray), Some(icon)) = (app.tray_by_id(TRAY_ID), app.default_window_icon()) else {
+        return Ok(());
+    };
+    let icon = if unread { dotted(icon) } else { icon.clone() };
+    tray.set_icon(Some(icon)).map_err(|e| e.to_string())
+}
+
+/// The icon with a small red dot in its top-right corner. The dot has smooth
+/// edges and a clear ring around it cut out of the icon, so it never touches
+/// the artwork and still reads at the 16 pixels a notification area gives it.
+fn dotted(icon: &Image<'_>) -> Image<'static> {
+    const RED: [u8; 3] = [0xE5, 0x39, 0x35];
+    let (width, height) = (icon.width() as usize, icon.height() as usize);
+    let side = width.min(height) as f32;
+    let (radius, ring, inset) = (side * 0.15, side * 0.07, side * 0.02);
+    let (center_x, center_y) = (width as f32 - radius - inset, radius + inset);
+    let mut rgba = icon.rgba().to_vec();
+    for (index, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = ((index % width) as f32 + 0.5, (index / width) as f32 + 0.5);
+        let distance = ((x - center_x).powi(2) + (y - center_y).powi(2)).sqrt();
+        // How much of this pixel the dot covers, and how much artwork the ring leaves.
+        let dot = (radius - distance + 0.5).clamp(0.0, 1.0);
+        let kept = (distance - radius - ring + 0.5).clamp(0.0, 1.0);
+        if dot == 0.0 && kept == 1.0 {
+            continue;
+        }
+        let under = f32::from(pixel[3]) / 255.0 * kept * (1.0 - dot);
+        let alpha = dot + under;
+        for channel in 0..3 {
+            pixel[channel] = if alpha > 0.0 {
+                ((f32::from(RED[channel]) * dot + f32::from(pixel[channel]) * under) / alpha)
+                    .round() as u8
+            } else {
+                0
+            };
+        }
+        pixel[3] = (alpha * 255.0).round() as u8;
+    }
+    Image::new_owned(rgba, icon.width(), icon.height())
 }
 
 #[cfg(test)]

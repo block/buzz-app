@@ -188,6 +188,9 @@ if that desktop app is up and running.
   pages. A visible plugin page may handle the reload in place. Change the key
   in **Settings → Shortcuts → Reload Buzz**. **Reload Buzz and restart agents**
   is a separate command.
+- **The tray icon** on Windows and Linux shows a red dot while Activity has
+  unread conversations, and for other unread messages unless you turn off
+  **Settings → Notifications → Show a dot for other unread messages**.
 - **Closing the window** on Windows and Linux keeps Buzz and its agents
   running behind a tray icon, as on macOS, so notifications keep arriving. On
   Windows, click the icon in the notification area to reopen Buzz, or

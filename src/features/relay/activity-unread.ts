@@ -1294,6 +1294,17 @@ function readMarks(
       ]);
     };
   };
+  const prepareTimelineRead = (
+    channelId: string,
+    messageIds: readonly string[],
+  ) => {
+    const sent = intents.timeline(channelId, messageIds);
+    return async () => {
+      const result = await base.markTimelineRead(channelId, messageIds);
+      send(sent);
+      return result;
+    };
+  };
   return {
     async markThrough(target: ReadTarget, messageId: string) {
       const saved = track([{ target, messageId }]);
@@ -1317,11 +1328,9 @@ function readMarks(
         return result;
       });
     },
+    prepareTimelineRead,
     async markTimelineRead(channelId: string, messageIds: readonly string[]) {
-      const sent = intents.timeline(channelId, messageIds);
-      const result = await base.markTimelineRead(channelId, messageIds);
-      send(sent);
-      return result;
+      return prepareTimelineRead(channelId, messageIds)();
     },
     async markMessageRead(channelId: string, messageId: string) {
       const read = marks.track([messageId], true);

@@ -2131,9 +2131,14 @@ Buzz saves the draft under `draftKey`. `submit` runs when the composer's Send or
 Enter sends. To use your own button, set `sendButton: false` and keep the latest
 draft from `onDraftChange`. `onDraftRestore` reports the draft the composer
 opens with, such as one saved before a reload, so your button can be enabled.
-Neither runs for an empty composer, so clear your copy when `draftKey` changes. A
-mention the composer adds itself from `defaultMention` is reported only with the
-viewer's next edit.
+A composer that opens empty reports nothing, so keep your copy per `draftKey`,
+for example by keying the component that holds it by `draftKey`. Clearing it in
+an effect when the key changes would erase the restored draft. A mention the
+composer adds itself from `defaultMention` is reported only with the viewer's
+next edit, so your button sends without it until then.
+
+A delivered draft stays saved under its `draftKey`, so use a new one after
+delivering.
 
 `draftMessage` returns what Send takes from the draft:
 
@@ -2142,10 +2147,17 @@ viewer's next edit.
 - `references`: people named with `@.`, who are not notified.
 - `tags`: signed tags for skill, folder and team chips.
 
+With `conversation.publish`, pass `mentions` as `recipients`. It has no field for
+`tags`, which are for an event you sign or store yourself.
+
+Unlike Send, `draftMessage` accepts an empty draft, so check `text` first.
+
 It throws an `Error` with a message you can show when the draft can't be sent
 whole, such as a forwarded message or a name still being looked up. Keep the
 draft. It doesn't ask about mentioning someone outside the channel, check that a
-recipient can be reached, upload attachments or add custom emoji tags.
+recipient can be reached, upload attachments or add custom emoji tags. In a DM,
+`mentions` still lists someone outside it whom the composer shows as not
+notified.
 
 Hosts without `draftMessage` don't call `onDraftRestore`.
 

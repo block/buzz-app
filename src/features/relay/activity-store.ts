@@ -561,6 +561,7 @@ export class ActivityStore {
   private carryImport: boolean;
   private readonly _pendingMutes: Map<string, PendingMute>;
   private _preferredMutes: ReadonlySet<string> | undefined;
+  private preferredMutesOwed = false;
   private readonly clearedPendingMutes = new Map<string, PendingMuteOrigin>();
   private pendingVersion = 0;
   private emitQueued = false;
@@ -808,6 +809,7 @@ export class ActivityStore {
     const saved = this._preferredMutes;
     if (saved?.size === ids.length && ids.every((id) => saved.has(id))) return;
     this._preferredMutes = new Set(ids);
+    this.preferredMutesOwed = true;
     this.persistFlagsSoon();
   }
 
@@ -1045,7 +1047,9 @@ export class ActivityStore {
       saved.pendingMutes.set(id, entry);
     }
     const pendingEntries = [...saved.pendingMutes];
-    const preferredMutes = this._preferredMutes ?? saved.preferredMutes;
+    const preferredMutes = this.preferredMutesOwed
+      ? this._preferredMutes
+      : saved.preferredMutes;
     const liveEntries = pendingEntries.filter(
       ([, entry]) => entry.origin === "live",
     );
@@ -1068,7 +1072,9 @@ export class ActivityStore {
       ...(preferredMutes ? { preferredMutes: [...preferredMutes] } : {}),
     });
     this.flagsOwed = !ok;
-    if (ok) this.clearedPendingMutes.clear();
+    if (!ok) return;
+    this.clearedPendingMutes.clear();
+    this.preferredMutesOwed = false;
   }
 
   private persist(saveList = true) {

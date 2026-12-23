@@ -523,6 +523,29 @@ it("sends only the mutes changed while the app was closed that the relay does no
   last.mutes.dispose();
 });
 
+it("keeps the mutes another window saved when this one writes other flags", async () => {
+  const storage = movedStorage();
+  const rows = [mutedRow(CHANNEL, true)];
+  const a = await setup(rows, [CHANNEL], storage);
+  const b = await setup(rows, [CHANNEL], storage);
+  await vi.waitFor(() =>
+    expect(storage.flagValue).toHaveProperty("preferredMutes", [CHANNEL]),
+  );
+  a.relay.write(applied(1));
+  a.relay.read({ rows: [], totals: null, marker: "100.6" });
+  a.setMuted([]);
+  await vi.waitFor(() =>
+    expect(storage.flagValue).toHaveProperty("preferredMutes", []),
+  );
+  b.store.setPendingMute(DM, "muted");
+  await vi.waitFor(() =>
+    expect(storage.flagValue).toHaveProperty("pendingMutes"),
+  );
+  expect(storage.flagValue).toHaveProperty("preferredMutes", []);
+  a.mutes.dispose();
+  b.mutes.dispose();
+});
+
 it("drops a restored pending mute the relay already matches, so a later mute from another device stays", async () => {
   const h = await restart(
     movedStorage({ [CHANNEL]: "muted" }),

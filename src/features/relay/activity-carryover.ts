@@ -137,8 +137,8 @@ type Flush = "settled" | "unready" | { retryAfterMs: number };
  * Sends sidebar mute changes: `carry_state` for protected one-time imports on
  * relays advertising `buzz-v1-carry-state`, and `set_state` for legacy imports
  * on older relays and all live changes after the baseline. Only changes after
- * the baseline are sent as live writes, so a mute set on another device is
- * never undone by stale preferences. The baseline is the preferences first
+ * the baseline are sent as live writes, so preferences that did not change
+ * never undo a mute set on another device. The baseline is the preferences first
  * seen, or once the mutes have moved, the ones saved by the last session, so a
  * change made while the app was closed is sent too. The move adds a
  * pending mute for every sidebar-muted channel the relay does not already show

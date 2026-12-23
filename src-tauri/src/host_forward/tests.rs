@@ -1559,7 +1559,6 @@ async fn a_registered_child_is_admitted_under_its_own_session() {
     let seen = recv(&mut gateway.seen).await;
     assert_eq!(seen.headers["agent-session-id"], CHILD);
     assert_eq!(seen.headers["x-gw-ctx-message-id"], MESSAGE);
-
     assert_eq!(
         recv(&mut generation.events).await,
         serde_json::json!({ "type": "admitted", "request": 1, "class": "inference", "child": true })

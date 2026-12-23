@@ -4611,6 +4611,44 @@ const threadPair = () => {
 const settled = (f: ReturnType<typeof setup>) =>
   Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
 
+it.each([
+  ["names the session it branched from", true],
+  ["names no parent without a saved session", false],
+])("on a routed subthread %s", async (_, saved) => {
+  const f = setup([], { env: onGateway });
+  const { root, reply } = threadPair();
+  const name = "x-gw-ctx-parent-session";
+  const route = {
+    ...eligible,
+    profile: {
+      ...VECTOR_PROFILE,
+      headers: { ...roles, parent_session: name },
+    },
+  };
+  const gatewayed = (message: string) => {
+    const { gateway } = dispatched(message);
+    return { gateway: { ...gateway, route } } as Partial<Delivery>;
+  };
+  if (saved) {
+    await f.deliver({ type: "mention", event: root }, gatewayed(root.id));
+    await settled(f);
+    expect(header(f.claudes()[0]?.headers[0], name)).toBeUndefined();
+  }
+  const parent = localSessions(f.storage, self).list()[0]?.[1].id;
+  expect(parent !== undefined).toBe(saved);
+  await f.deliver(
+    { type: "mention", event: reply },
+    {
+      ...gatewayed(reply.id),
+      routeConversation: async () => ({ root: root.id, parent: reply.id }),
+    },
+  );
+  await settled(f);
+  const routed = f.claudes().at(-1);
+  expect(header(routed?.headers.at(-1), name)).toBe(parent);
+  expect(header(routed?.headers.at(-1), roles.message_id)).toBe(reply.id);
+});
+
 it("attributes each new turn, keeps a steer on its turn, and keeps the Buzz session", async () => {
   const f = setup([], { env: onGateway, hold: true });
   const { root, reply } = threadPair();

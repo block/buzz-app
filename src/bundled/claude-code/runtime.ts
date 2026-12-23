@@ -148,6 +148,7 @@ import {
   type TurnContext,
 } from "../../features/agents/gateway/contract";
 import type { EligibleRoute } from "../../features/agents/gateway/route";
+import { underParent } from "../../features/agents/gateway/turn";
 import {
   readLatestTurns,
   readSessionTitle,
@@ -1454,7 +1455,6 @@ export class ClaudeRuntime {
       superseded,
       interruptible,
       named,
-      gateway,
       gatewayFallback,
     } = delivery;
     const settings = this.resolveConfig(
@@ -1556,6 +1556,11 @@ export class ClaudeRuntime {
     const key = route
       ? scopedSessionKey("thread", channel, route.parent)
       : native.key;
+    // A routed subthread's parent is the session the mention would have used.
+    const gateway = underParent(
+      delivery.gateway,
+      route && this.savedSessions(agent.key).get(native.key)?.id,
+    );
     const source = route
       ? { channelId: channel, root: route.parent }
       : native.source;

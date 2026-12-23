@@ -4125,21 +4125,35 @@ export function createUnread({
     const changed = new Set<string>();
     const incoming = new Map(received.map((event) => [event.id, event]));
     const owners = channelOwnership((id) => incoming.get(id) ?? events.get(id));
-    // Only rows this will keep count toward making room. Evict before a batch
-    // that overflows, and add its newest rows last, so making room does not
-    // drop the rows it just added.
+    // Evict before a batch whose missing rows overflow, and add its newest rows
+    // last, so making room does not drop the rows it just added. Held rows stay
+    // in the batch, so one that eviction drops is added back.
     const batch = [...incoming.values()]
       .filter((event) => {
-        if (!ACCEPTED_KINDS.has(event.kind) || events.has(event.id))
-          return false;
+        if (!ACCEPTED_KINDS.has(event.kind)) return false;
         const channels = owners(event);
         return !!channels && [...channels].every(allowed);
       })
       .sort(order);
+    const missing = batch.filter((event) => !events.has(event.id));
     let fits =
-      events.size + batch.length <= EVIDENCE_EVENTS &&
-      batch.reduce((total, event) => total + eventBytes(event), bytes) <=
+      events.size + missing.length <= EVIDENCE_EVENTS &&
+      missing.reduce((total, event) => total + eventBytes(event), bytes) <=
         EVIDENCE_BYTES;
+    if (!fits) {
+      // A row added back needs its held edits and deletions too, or an old body
+      // or a deleted message would return.
+      for (const held of events.values())
+        if (
+          auxiliaryKind(held) &&
+          !incoming.has(held.id) &&
+          held.tags.some(([name, id]) => name === "e" && id && incoming.has(id))
+        ) {
+          incoming.set(held.id, held);
+          batch.push(held);
+        }
+      batch.sort(order);
+    }
     let evicted = false;
     let admittedEdits: RelayEvent[] | undefined;
     // Roots of this batch's replies, resolved before an eviction can drop
@@ -4170,8 +4184,8 @@ export function createUnread({
       }
       if (
         !fits ||
-        events.size >= EVIDENCE_EVENTS ||
-        bytes + size > EVIDENCE_BYTES
+        (!events.has(event.id) &&
+          (events.size >= EVIDENCE_EVENTS || bytes + size > EVIDENCE_BYTES))
       ) {
         fits = true;
         verifyHeldRoots();
@@ -4186,6 +4200,7 @@ export function createUnread({
         evictions++;
         evicted = true;
       }
+      if (events.has(event.id)) continue;
       events.set(event.id, event);
       if (event.kind === 40003) {
         if (!admittedEdits) admittedEdits = [];

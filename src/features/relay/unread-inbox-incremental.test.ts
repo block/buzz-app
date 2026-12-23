@@ -725,6 +725,49 @@ it.each([3600, 3800, 3950])(
   },
 );
 
+it.each(["newest", "oldest"])(
+  "keeps a page whose %s mentions were already held",
+  async (end) => {
+    const h = await setup();
+    const page = Array.from({ length: 500 }, (_, i) =>
+      event(peer, "room", BASE + i, mention),
+    );
+    h.accept(
+      ...(end === "newest" ? page.slice(-50) : page.slice(0, 50)),
+      ...Array.from({ length: 3850 }, (_, i) =>
+        event(peer, "room", BASE + 1000 + i),
+      ),
+    );
+    h.accept(...page);
+    const shown = new Set(h.same().items.map((item) => item.messageId));
+    expect(page.filter(({ id }) => !shown.has(id))).toEqual([]);
+  },
+);
+
+it("adds a held row back with its edits and deletions", async () => {
+  const h = await setup();
+  const page = Array.from({ length: 500 }, (_, i) =>
+    event(peer, "room", BASE + i, mention),
+  );
+  const [gone, edited] = page.slice(-2) as [RelayEvent, RelayEvent];
+  const edit = event(peer, "room", BASE + 600, [["e", edited.id]], 40003);
+  h.accept(
+    gone,
+    edited,
+    event(peer, "room", BASE + 601, [["e", gone.id]], 5),
+    edit,
+    ...Array.from({ length: 3850 }, (_, i) =>
+      event(peer, "room", BASE + 1000 + i),
+    ),
+  );
+  h.accept(...page);
+  const { items } = h.same();
+  expect(items.some((item) => item.messageId === gone.id)).toBe(false);
+  expect(items.find((item) => item.messageId === edited.id)).toMatchObject({
+    preview: edit.content,
+  });
+});
+
 it("makes no room for messages it will not keep", async () => {
   const h = await setup();
   const held = Array.from({ length: 3900 }, (_, i) =>

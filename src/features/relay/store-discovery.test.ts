@@ -2073,6 +2073,34 @@ it("finds one creator's labeled channels oldest first and admits only relay-prov
   ).rejects.toThrow(/creator/);
 });
 
+it("refuses a full label page when the caller needs every channel", async () => {
+  const h = setup({}, { channelIdentity: true });
+  h.channels.ensureList();
+  (await h.next(39002)).respond([]);
+  await h.rosters(0);
+  await h.settled();
+  const creator = keypair().pubkey;
+  const done = h.channels.findLabeled?.(
+    { creator, label: "for-you" },
+    { complete: true },
+  );
+  assert.exists(done);
+  const refused = expect(done).rejects.toThrow(/Too many labeled channels/);
+  (await h.next(39000)).respond(
+    Array.from({ length: 100 }, (_, n) =>
+      metadata(
+        relay,
+        `40000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+        `labeled ${n}`,
+        1_700_000_000,
+        [["public"], ["t", "stream"], ["t", "for-you"], ["P", creator]],
+      ),
+    ),
+  );
+  await refused;
+  expect(h.pending).toHaveLength(0);
+});
+
 it("finds a labeled system channel whose roster arrived before its metadata", async () => {
   const h = setup({}, { channelIdentity: true });
   h.channels.ensureList();

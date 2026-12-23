@@ -4,6 +4,7 @@ import { listOf } from "./mcp-servers";
 import { notesOf } from "./plugin-notes";
 import { onRecommended, PRESET } from "./recommended";
 import type { RelayEvent } from "../relay/events";
+import { retryRead } from "../relay/read-retry";
 import type { RelaySession } from "../relay/session";
 import {
   type AgentConfigStore,
@@ -251,6 +252,7 @@ export function agentConfigs(
       | "addMember"
       | "removeMember"
       | "find"
+      | "agents"
       | "archive"
       | "archived"
       | "teams"
@@ -373,9 +375,11 @@ export function agentConfigs(
     );
   }
 
-  /** Attaches started together bind together: each bind otherwise reopens
-   * the whole sync. Each of `size` attaches binds or leaves exactly once. */
+  /** Attaches started together share one channel lookup and bind together:
+   * each bind otherwise reopens the whole sync. Each of `size` attaches binds
+   * or leaves exactly once. */
   function together(size: number) {
+    let lookup: Promise<ReadonlyMap<string, ConfigChannel>> | undefined;
     const batch: ConfigBinding[] = [];
     let left = size;
     let release!: () => void;
@@ -386,6 +390,22 @@ export function agentConfigs(
       if (--left === 0) release();
     };
     return {
+      /** The agent's channel in the shared lookup. Undefined when it isn't
+       * there or the lookup failed: the agent is then looked up alone. */
+      async find(pubkey: string) {
+        if (size < 2) return undefined;
+        lookup ??= retryRead(channels.agents, signal).catch(
+          (error: unknown) => {
+            if (!signal.aborted)
+              console.warn(
+                "Agent config channels were not read together",
+                error,
+              );
+            return new Map();
+          },
+        );
+        return (await lookup).get(pubkey);
+      },
       bind(binding: ConfigBinding) {
         batch.push(binding);
         arrive();
@@ -399,13 +419,16 @@ export function agentConfigs(
   async function attach(
     agent: ConfigAgent,
     bind: (binding: ConfigBinding) => Promise<void>,
+    group?: Group,
   ) {
-    const channel = await channels.ensure(
-      "agent-config",
-      agentSubject(agent.pubkey),
-      `${agent.name} config`,
-      signal,
-    );
+    const channel =
+      (await group?.find(agent.pubkey)) ??
+      (await channels.ensure(
+        "agent-config",
+        agentSubject(agent.pubkey),
+        `${agent.name} config`,
+        signal,
+      ));
     if (disposed) return;
     selected.set(agent.pubkey, channel);
     const before = sidesOf.get(agent.pubkey)?.values().next().value;
@@ -428,10 +451,15 @@ export function agentConfigs(
       input.changed();
       return;
     }
-    // The agent reads its own config (NIP-AP), so it is a member first.
-    const member = await channels.addMember(channel.id, agent.pubkey, signal);
-    if (member.status !== "confirmed")
-      throw new Error(member.error ?? "The agent's membership is unconfirmed");
+    // The agent reads its own config (NIP-AP), so it is a member first. The
+    // lookup just read the roster: only an agent missing from it is added.
+    if (!channel.members?.includes(agent.pubkey)) {
+      const member = await channels.addMember(channel.id, agent.pubkey, signal);
+      if (member.status !== "confirmed")
+        throw new Error(
+          member.error ?? "The agent's membership is unconfirmed",
+        );
+    }
     await bind({
       family: "agent-config",
       subject: agent.pubkey,
@@ -520,7 +548,7 @@ export function agentConfigs(
       .then(() => {
         queued.delete(pubkey);
         const agent = agents.get(pubkey);
-        return agent && attach(agent, bind);
+        return agent && attach(agent, bind, group);
       })
       .catch((error: unknown) => {
         // Stays as it was: retried on the next connection or discovery.

@@ -141,6 +141,33 @@ export function createConfigChannels(
     return selected && view(selected);
   }
 
+  /** Every agent's selected (oldest) config channel, archived ones included,
+   * by agent pubkey, from one lookup. Throws when the owner has more than one
+   * page of them: an older channel could be missing. An agent left out may
+   * still have one: only `ensure` decides that none exists. */
+  async function agents(signal?: AbortSignal) {
+    const findLabeled = session.channels.findLabeled;
+    if (!findLabeled) throw new Error("Config channels are unavailable");
+    const found = await findLabeled(
+      { creator: owner, label: "agent-config" },
+      {
+        consistency: "strong",
+        complete: true,
+        ...(signal ? { signal } : {}),
+      },
+    );
+    const selected = new Map<string, ConfigChannel>();
+    for (const channel of found)
+      for (const label of channel.labels ?? [])
+        if (
+          !selected.has(label) &&
+          label !== "agent-config" &&
+          isConfig(channel, owner, "agent-config", label)
+        )
+          selected.set(label, view(channel));
+    return selected;
+  }
+
   /** The owner's team config channels, archived ones included: the selected
    * (oldest) one per subject label, with that label. */
   async function teams(signal?: AbortSignal) {
@@ -223,6 +250,7 @@ export function createConfigChannels(
 
   return {
     find,
+    agents,
     teams,
     /** Whether `pubkey`'s newest profile carries this owner's NIP-OA proof. */
     owns,

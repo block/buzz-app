@@ -5048,7 +5048,7 @@ export function createChannelStore(
    * becomes readable through `get`. Matches never enter `list()`. */
   async function findLabeled(
     query: Readonly<{ creator: string; label: string }>,
-    settings?: ChannelReadOptions,
+    { complete, ...settings }: ChannelReadOptions & { complete?: boolean } = {},
   ): Promise<readonly ChannelSummary[]> {
     if (disposed || !transport || !discovery || options.cachedOnly)
       throw new Error("Relay is unavailable");
@@ -5076,6 +5076,8 @@ export function createChannelStore(
     settings?.signal?.throwIfAborted();
     if (disposed || generation !== epoch)
       throw new DOMException("Stale channel lookup", "AbortError");
+    if (complete && events.length >= LABELED_CHANNEL_PAGE)
+      throw new Error("Too many labeled channels for one lookup");
     // Check the relay's answer: only relay-signed metadata whose creator and
     // labels match. A label alone proves nothing; the creator tag does.
     const ids = [

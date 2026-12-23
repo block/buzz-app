@@ -2,12 +2,13 @@ import { forwardQuote, readForward } from "./forwarded-message";
 import { workflowOwner } from "./workflow-attribution";
 import type { CustomEmoji } from "./emoji";
 import { validatedBlurhash } from "./blurhash";
-import { threadReference } from "./thread-reference";
+import { sentFromThread, threadReference } from "./thread-reference";
 import { messageAudience } from "./audience";
 import { relayedFromClaim, relayNotice } from "./relayed-from";
 import { threadTitleSource } from "./thread-title";
 import { pluginRequestId } from "./plugin-request";
 import { emojiTags } from "./emoji";
+import { readTeamMentions } from "./team-mentions";
 import { objectBody } from "./body";
 import { huddleRoom } from "../huddle/lifecycle";
 import { newer } from "./events";
@@ -402,6 +403,37 @@ export function threadTitleDecision(
   };
 }
 
+function isChannelReply(event: EventData): boolean {
+  return event.tags.some((entry) => entry[0] === "e" && entry[3] === "reply");
+}
+
+function isBroadcastTag(event: EventData): boolean {
+  return event.tags.some(
+    ([name, value]) => name === "broadcast" && value === "1",
+  );
+}
+
+export function isChannelTimelineEvent(
+  event: EventData,
+  channelId: string,
+  includeReplies = false,
+): boolean {
+  if (!channelRowKind(event.kind)) return false;
+  if (channelRowChannel(event) !== channelId) return false;
+  if (includeReplies) return true;
+  return !isChannelReply(event) || isBroadcastTag(event);
+}
+
+export function isChannelPreviewCandidate(
+  event: EventData,
+  channelId: string,
+): boolean {
+  return (
+    (event.kind === 9 || event.kind === 40002 || event.kind === 40008) &&
+    isChannelTimelineEvent(event, channelId, false)
+  );
+}
+
 export function foldMessages(
   channelId: string,
   relayAuthor: string,
@@ -468,15 +500,9 @@ export function foldMessages(
       ?.some((item) => deletionApplies(item, event, signingAuthority)) ?? false;
   const rows: ChannelMessage[] = [];
   for (const event of events) {
-    if (!channelRowKind(event.kind)) continue;
-    if (channelRowChannel(event) !== channelId) continue;
-    const channelReply =
-      !includeReplies &&
-      event.tags.some((entry) => entry[0] === "e" && entry[3] === "reply");
+    if (!isChannelTimelineEvent(event, channelId, includeReplies)) continue;
     const broadcast =
-      channelReply &&
-      event.tags.some(([name, value]) => name === "broadcast" && value === "1");
-    if (channelReply && !broadcast) continue;
+      !includeReplies && isChannelReply(event) && isBroadcastTag(event);
     const aux = overlays.get(event.id) ?? [];
     if (deleted(event)) continue;
     if (event.kind === 48100 || event.kind === 48103) {
@@ -583,6 +609,7 @@ export function foldMessages(
     const audience = messageAudience(event);
     const relayed = relayedFromClaim(event);
     const thread = threadReference(event);
+    const teams = readTeamMentions(event.tags);
     rows.push(
       Object.freeze({
         id: event.id,
@@ -591,20 +618,7 @@ export function foldMessages(
         replyParentId: thread?.parentId,
         ...(broadcast && thread ? { channelBroadcast: true as const } : {}),
         ...(mediaTargetUrl ? { mediaTargetUrl } : {}),
-        sentFromThread: (() => {
-          const tag = event.tags.find(
-            ([name, id]) =>
-              name === "buzz:sent-from-thread" && id && HEX64.test(id),
-          );
-          return tag?.[1]
-            ? {
-                rootId: tag[1],
-                excerpt: tag[2]
-                  ? Array.from(tag[2]).slice(0, 64).join("")
-                  : undefined,
-              }
-            : undefined;
-        })(),
+        sentFromThread: sentFromThread(event),
         authorId,
         ...(authorId !== event.pubkey ? { signerId: event.pubkey } : {}),
         workflowOwnerId: workflowOwner(event, signingAuthority),
@@ -734,6 +748,7 @@ export function foldMessages(
             ),
           ),
         ]),
+        ...(teams.length ? { teamMentions: freezeArray(teams) } : {}),
         ...(attachmentEvent !== event
           ? { attachmentSourceId: attachmentEvent.id }
           : {}),

@@ -53,6 +53,7 @@ import {
   type PrivateRecord,
 } from "../channel-templates/model";
 import { parseEvents, type RelayWriter } from "./transport";
+import { MEMBERSHIP_AUTHORITY_EXTENSION } from "./membership-authority";
 import type { ChannelMedia } from "./store";
 import { communityGitRepository } from "../repos/git";
 import { validateLifecycleTemplate } from "./channel-lifecycle-protocol";
@@ -73,6 +74,9 @@ import {
   ACTIVITY_API_BASE,
   activityApiSupported,
   activityFailure,
+  carryStateSupported,
+  followSyncSupported,
+  readStateSignalSupported,
   intentBody,
 } from "./activity-api";
 import {
@@ -143,8 +147,11 @@ export const nativeWriteKinds = [
   ...WORKFLOW_KINDS,
 ] as const;
 
-/** The signed list read, which native also lets a caller cancel. */
-const ACTIVITY_READ = `${ACTIVITY_API_BASE}/me/activity?`;
+/** The signed list and follows reads, which native also lets a caller cancel. */
+const ACTIVITY_READS = [
+  `${ACTIVITY_API_BASE}/me/activity?`,
+  `${ACTIVITY_API_BASE}/me/follows?`,
+];
 /** Searches and reads native code may abandon. Mirrors `cancellable_read` in
  * `src-tauri/src/relay.rs`. */
 const CANCELLABLE_READS = new Set([
@@ -166,7 +173,8 @@ export async function nativeRelayRequest(
     AbortSignal.timeout(30_000),
   ]);
   bounded.throwIfAborted();
-  const activityRead = body === undefined && path.startsWith(ACTIVITY_READ);
+  const activityRead =
+    body === undefined && ACTIVITY_READS.some((read) => path.startsWith(read));
   const id =
     (body !== undefined && CANCELLABLE_READS.has(path)) || activityRead
       ? crypto.randomUUID()
@@ -336,6 +344,14 @@ async function nativeUpload(
       );
     };
     const result = await Promise.race([send(), aborted]);
+    // Only the native host can set this marker. Relay bodies cannot request software changes.
+    const localError = result.headers["x-buzz-preparation-error"];
+    if (
+      preparation &&
+      result.status === 503 &&
+      (localError === "broken_ffmpeg" || localError === "ffmpeg")
+    )
+      throw new UploadError(localError);
     return new Response(result.body, {
       status: result.status,
       headers: result.headers,
@@ -535,6 +551,9 @@ export async function connectNativeTransport(
   const channelIdentity =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("nip-cl");
+  const membershipAuthority =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes(MEMBERSHIP_AUTHORITY_EXTENSION);
   const soloMemberRoleUpdates =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("buzz-solo-member-role");
@@ -567,6 +586,9 @@ export async function connectNativeTransport(
   const writer = transport.writer;
   const readCommunity = readSnapshotCommunity(info.read_state_snapshot);
   const activityApi = activityApiSupported(info);
+  const activityCarryState = carryStateSupported(info);
+  const activityFollowSync = followSyncSupported(info);
+  const activityReadStateSignal = readStateSignalSupported(info);
   if (!writer) throw new Error("Native relay writer is unavailable");
   const commandWriter = (
     route:
@@ -622,10 +644,14 @@ export async function connectNativeTransport(
   // Capabilities describe implemented host operations, not everything this key can sign.
   return {
     ...transport,
+    stableMedia: true,
     observeRefusal,
     ...(activityApi
       ? {
           activityApi: {
+            ...(activityCarryState ? { carryState: true } : {}),
+            ...(activityFollowSync ? { followSync: true } : {}),
+            ...(activityReadStateSignal ? { readStateSignal: true } : {}),
             request: (path: string, body: unknown, signal: AbortSignal) => {
               const signed = body === undefined ? undefined : intentBody(body);
               if (body !== undefined && !signed)
@@ -904,32 +930,50 @@ export async function connectNativeTransport(
       let observerGeneration: number | null = null;
       let observerEpoch = 0;
       let listening = false;
+      let observerDelivery = Promise.resolve();
       const traffic = transport.subscribe?.({
         ...callbacks,
         state(snapshot) {
           const route = snapshot.routes.find((item) => item.id === "observer");
           const next =
             snapshot.status === "connected" && route?.status === "live";
-          if (listening && !next) observerEpoch++;
+          if (listening && !next) {
+            observerEpoch++;
+            observerDelivery = Promise.resolve();
+          }
           listening = next;
           callbacks.state(snapshot);
         },
         telemetry(event, generation, stale) {
           if (generation !== observerGeneration || !listening) return;
           const epoch = observerEpoch;
-          void invoke("relay_agent_observer", { community: origin, event })
-            .then((value) => {
-              if (
-                active &&
-                listening &&
-                observerEpoch === epoch &&
-                observerGeneration === generation
-              )
-                callbacks.observer?.(observerFrame(value), generation, stale);
-            })
-            .catch(() => {
-              /* Invalid encrypted telemetry is not chat traffic. */
-            });
+          const decoded = invoke("relay_agent_observer", {
+            community: origin,
+            event,
+          }).then(
+            (value) => ({ ok: true as const, value }),
+            () => ({ ok: false as const }),
+          );
+          observerDelivery = observerDelivery.then(async () => {
+            const result = await decoded;
+            if (!result.ok) return;
+            if (
+              active &&
+              listening &&
+              observerEpoch === epoch &&
+              observerGeneration === generation
+            ) {
+              try {
+                callbacks.observer?.(
+                  observerFrame(result.value),
+                  generation,
+                  stale,
+                );
+              } catch {
+                /* Invalid encrypted telemetry is not chat traffic. */
+              }
+            }
+          });
         },
       });
       if (!traffic) throw new Error("Native relay stream is unavailable");
@@ -938,11 +982,13 @@ export async function connectNativeTransport(
         observe(generation) {
           observerEpoch++;
           observerGeneration = generation;
+          observerDelivery = Promise.resolve();
           traffic.observe?.(generation);
         },
         dispose() {
           active = false;
           observerEpoch++;
+          observerDelivery = Promise.resolve();
           traffic.dispose();
         },
       };
@@ -1064,6 +1110,24 @@ export async function connectNativeTransport(
         signal.throwIfAborted();
         if (event.pubkey !== transport.viewer || event.kind !== 30300)
           throw new Error("Invalid reminder event");
+        return event;
+      },
+      async signDeletion(intent, signal) {
+        signal.throwIfAborted();
+        const event = eventDto(
+          await invoke<unknown>("relay_sign_reminder_deletion", { intent }),
+        );
+        signal.throwIfAborted();
+        const coordinate = `30300:${transport.viewer}:${intent.d}`;
+        const tagged = (name: string, value: string) =>
+          event.tags.some(([key, tag]) => key === name && tag === value);
+        if (
+          event.pubkey !== transport.viewer ||
+          event.kind !== 5 ||
+          !tagged("a", coordinate) ||
+          !tagged("k", "30300")
+        )
+          throw new Error("Invalid reminder deletion");
         return event;
       },
     },
@@ -1211,6 +1275,7 @@ export async function connectNativeTransport(
     uploadAttachment: (file, signal, progress, usage) =>
       nativeAttachmentUpload(origin, file, signal, progress, usage),
     ...(channelIdentity ? { channelIdentity: true as const } : {}),
+    ...(membershipAuthority ? { membershipAuthority: true as const } : {}),
     ...(searchSort ? { searchSort: true as const } : {}),
     ...(directMessageAgents ? { directMessageAgents: true as const } : {}),
     ...(searchFrom ? { searchFrom: true as const } : {}),

@@ -54,6 +54,8 @@ const unreadIds = (unread: UnreadCapability) =>
     .map((item) => item.id);
 
 /** NIP-RS with one unread channel, two threads and an Inbox of three. */
+/** These sessions have no read state to save positions in. */
+const noBatch = async () => ({ stale: new Set<string>() });
 function nipRs() {
   const inbox: InboxSnapshot = {
     status: "ready",
@@ -86,6 +88,7 @@ function nipRs() {
       return snapshot;
     },
     subscribe: () => () => {},
+    attention: () => ({ unread: false }),
     activity: (channelId: string) => ({
       channelId,
       coverage: "observed",
@@ -125,12 +128,12 @@ const ROWS = [
   threadRow(ROOT_B, CHANNEL, { unread: true, preview: hex("b") }),
 ];
 
-/** The real store over a scripted relay: every write is answered `applied`,
+/** The real store over a scripted relay: writes default to `applied`,
  * and `sent` is the intents of each request the relay received. */
 async function setup(
   events: RelayEvent[] = [],
   rows: unknown[] = ROWS,
-  answer: Record<string, unknown>[] = [],
+  answer: Record<string, unknown>[] | ((count: number) => unknown) = [],
   saved?: unknown,
   carried = true,
 ) {
@@ -147,7 +150,12 @@ async function setup(
   const waiting: { count: number; go: () => void }[] = [];
   relay.host.request = (path, body, signal) => {
     const intents = (body as { intents?: unknown[] } | undefined)?.intents;
-    if (intents) relay.write(applied(intents.length, answer));
+    if (intents)
+      relay.write(
+        typeof answer === "function"
+          ? answer(intents.length)
+          : applied(intents.length, answer),
+      );
     const response = request(path, body, signal);
     for (const wait of waiting)
       if (relay.writes().length >= wait.count) wait.go();
@@ -167,6 +175,7 @@ async function setup(
     store,
     viewer: me.pubkey,
     event: (id) => byId.get(id),
+    markChannelsReadThrough: noBatch,
   });
   return {
     relay,
@@ -313,6 +322,46 @@ test("a DM the relay lists unread shows unread, and one it lists read shows read
   expect(h.unread.inbox().items.map((item) => item.id)).toEqual([DM, OTHER_DM]);
 });
 
+test("a thread or Solo chat the relay lists unread shows unread, and items it can't name stay read", async () => {
+  const SOLO = "6c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f";
+  const soloRow = (unread: boolean) =>
+    conversationRow(SOLO, { kind: "solo", unread });
+  const h = await setup(
+    [],
+    [
+      conversationRow(CHANNEL, { unread: true }),
+      soloRow(true),
+      threadRow(ROOT_A, CHANNEL, { unread: true }),
+      threadRow(ROOT_B, SOLO, { unread: false }),
+    ],
+  );
+  const read = (item: InboxItem, fields: Partial<InboxItem> = {}) =>
+    ({ ...item, unreadCount: 0, ...fields }) as InboxItem;
+  const single = (channelId: string, messageId: string) => ({
+    id: messageId,
+    target: { kind: "message", channelId, messageId } as const,
+  });
+  vi.spyOn(h.base, "inbox").mockReturnValue({
+    status: "ready",
+    freshness: "observed",
+    items: [
+      read(inboxItem(CHANNEL, ROOT_A)),
+      // Its thread's root is not loaded here.
+      read(inboxItem(CHANNEL), {
+        ...single(CHANNEL, hex("7")),
+        rootId: ROOT_A,
+      }),
+      read(inboxItem(SOLO), { ...single(SOLO, hex("8")), timeline: true }),
+      // The channel's row doesn't say which message is unread, and the Solo
+      // chat's doesn't speak for its threads.
+      read(inboxItem(CHANNEL), single(CHANNEL, hex("9"))),
+      read(inboxItem(SOLO, ROOT_B)),
+    ],
+  });
+  await h.loaded();
+  expect(unreadIds(h.unread)).toEqual([ROOT_A, hex("7"), hex("8")]);
+});
+
 test("live messages count only the relay's eligible kinds", () => {
   const event = message(peer, CHANNEL, "hello", 5);
   expect(liveMessage(event, me.pubkey)?.channelId).toBe(CHANNEL);
@@ -377,20 +426,34 @@ test("mark all read in one workspace leaves the other workspaces unread and unwr
   ]);
 });
 
-test("single-message Mark as unread stays on this device and sends nothing to the relay", async () => {
+test("Mark as unread on a message is sent from that message, in the place it was marked", async () => {
+  const root = message(peer, CHANNEL, "root", 4);
   const reply = message(peer, CHANNEL, "reply", 5, [
-    ["e", ROOT_A, "", "root"],
-    ["e", ROOT_A, "", "reply"],
+    ["e", root.id, "", "reply"],
   ]);
-  const h = await setup([reply]);
+  const both = message(peer, CHANNEL, "reply sent to the channel too", 6, [
+    ["e", root.id, "", "reply"],
+    ["broadcast", "1"],
+  ]);
+  const h = await setup([root, reply, both]);
   await h.loaded();
-  await h.unread.markUnreadLocal({
-    kind: "message",
-    channelId: CHANNEL,
-    messageId: reply.id,
-  });
-  expect(h.sent).toEqual([]);
-  expect(h.base.markUnreadLocal).toHaveBeenCalled();
+  const channel = { channelId: CHANNEL };
+  const thread = { channelId: CHANNEL, rootId: root.id };
+  let writes = 0;
+  for (const [{ id: messageId }, viewRoot, target] of [
+    [root, undefined, channel],
+    [root, root.id, thread],
+    [both, undefined, channel],
+    [both, root.id, thread],
+    [reply, undefined, thread],
+  ] as const) {
+    await h.unread.markUnreadLocal(
+      { kind: "message", channelId: CHANNEL, messageId },
+      viewRoot,
+    );
+    await h.written(++writes);
+    expect(h.sent.at(-1)).toEqual([{ type: "mark_unread", target, messageId }]);
+  }
 });
 
 test("Mark as unread on a channel is sent to the relay", async () => {
@@ -429,6 +492,215 @@ test("dwell reads only messages that tag you; bottom dwell marks through", async
         messageId: mention.id,
       },
     ],
+  ]);
+});
+
+test("staying at the bottom marks through once while the relay row stays read", async () => {
+  const post = message(peer, CHANNEL, "hello", 5);
+  const h = await setup(
+    [post],
+    [conversationRow(CHANNEL, { unread: true, preview: post.id })],
+  );
+  await h.loaded();
+  const through = [
+    {
+      type: "mark_through",
+      target: { channelId: CHANNEL },
+      messageId: post.id,
+    },
+  ];
+  const dwell = () => h.unread.reading(CHANNEL).catchUp(post.id);
+  // A mark the relay refuses leaves the row unread, so the next dwell sends
+  // it again.
+  h.relay.write({ outcomes: ["invalid"], rows: [] });
+  await dwell();
+  await vi.waitFor(() => expect(h.store.heldCount).toBe(0));
+  for (let at = 0; at < 3; at++) await dwell();
+  await vi.waitFor(() => expect(h.store.heldCount).toBe(0));
+  expect(h.sent).toEqual([through, through]);
+  // Marked unread (here or on another device), it is marked again.
+  await h.unread.markUnreadLocal({ kind: "channel", channelId: CHANNEL });
+  await dwell();
+  await dwell();
+  await h.written(4);
+  expect(h.sent.slice(2)).toEqual([
+    [{ type: "mark_unread", target: { channelId: CHANNEL } }],
+    through,
+  ]);
+});
+
+test("rereading a muted channel marks it every time", async () => {
+  // A muted row never lists unread, so Mark as unread on another device
+  // would not show: every reread must clear it.
+  const post = message(peer, CHANNEL, "post", 100);
+  const h = await setup(
+    [post],
+    [
+      conversationRow(CHANNEL, {
+        unread: false,
+        muted: true,
+        preview: post.id,
+      }),
+    ],
+  );
+  await h.loaded();
+  for (let at = 0; at < 2; at++) {
+    const reading = h.unread.reading(CHANNEL);
+    reading.view([post.id], () => true);
+    await reading.catchUp(post.id);
+    await vi.waitFor(() => expect(h.store.heldCount).toBe(0));
+  }
+  expect(h.sent).toHaveLength(2);
+});
+
+const ROOT = hex("9");
+const reply = (content: string, created: number, tags: string[][] = []) =>
+  message(peer, CHANNEL, content, created, [
+    ["e", ROOT, "", "root"],
+    ["e", ROOT, "", "reply"],
+    ...tags,
+  ]);
+
+test("an unseen unread preview does not resend an applied broadcast", async () => {
+  const post = message(peer, CHANNEL, "post", 100);
+  const broadcast = reply("also sent", 200, [["broadcast", "1"]]);
+  const delayed = message(peer, CHANNEL, "delayed", 50);
+  const rows = [
+    conversationRow(CHANNEL, { preview: delayed.id, unread: true }),
+  ];
+  let writes = 0;
+  const h = await setup([post, broadcast, delayed], rows, (count) => {
+    writes++;
+    if (writes === 1) return { outcomes: ["applied", "invalid"], rows };
+    if (writes < 4) return applied(count, rows);
+    // Removing the delayed post exposes the unread broadcast again.
+    return applied(count, [
+      conversationRow(CHANNEL, { preview: broadcast.id, unread: writes === 4 }),
+    ]);
+  });
+  await h.loaded();
+  const reading = h.unread.reading(CHANNEL);
+  reading.view([post.id, broadcast.id], () => true);
+  for (let i = 0; i < 5; i++) {
+    await reading.catchUp(post.id);
+    await h.store.whenFlushed();
+    if (i === 2)
+      expect(h.store.snapshot().rows.get(`channel:${CHANNEL}`)?.unread).toBe(
+        true,
+      );
+  }
+  expect(
+    h.sent.map((batch) =>
+      batch.map((mark) => "messageId" in mark && mark.messageId),
+    ),
+  ).toEqual([
+    [post.id, broadcast.id],
+    [post.id, broadcast.id],
+    [post.id],
+    [post.id],
+    [post.id, broadcast.id],
+  ]);
+});
+
+/** Each case: the messages in arrival order, the timeline's bottom (the
+ * catch-up message), which ones the reader was shown, the relay row's preview
+ * (the newest arrival unless given), and the anchors sent. */
+test.each([
+  {
+    name: "an Also send to channel reply shown at the bottom",
+    root: undefined,
+    posts: () => {
+      const post = message(peer, CHANNEL, "post", 100);
+      return [post, reply("also sent", 200, [["broadcast", "1"]])];
+    },
+    bottom: 0,
+    shown: [0, 1],
+    anchors: [0, 1],
+  },
+  {
+    // The row still previews the reply: the post arrived later, replayed.
+    name: "a replayed post above an older Also send to channel reply",
+    root: undefined,
+    posts: () => [
+      message(peer, CHANNEL, "post", 100),
+      reply("also sent", 200, [["broadcast", "1"]]),
+      message(peer, CHANNEL, "replayed", 150),
+    ],
+    bottom: 2,
+    shown: [0, 1, 2],
+    preview: 1,
+    anchors: [2, 1],
+  },
+  {
+    name: "a deeper reply also sent to the channel",
+    root: undefined,
+    posts: () => {
+      const sent = reply("also sent", 200, [["broadcast", "1"]]);
+      return [
+        message(peer, CHANNEL, "post", 100),
+        sent,
+        // The relay counts only a reply to a top-level message in the channel.
+        message(peer, CHANNEL, "deeper", 300, [
+          ["e", ROOT, "", "root"],
+          ["e", sent.id, "", "reply"],
+          ["broadcast", "1"],
+        ]),
+      ];
+    },
+    bottom: 0,
+    shown: [0, 1, 2],
+    preview: 1,
+    anchors: [0, 1],
+  },
+  ...[undefined, ROOT].flatMap((root) => {
+    const post = (content: string, created: number, tags: string[][] = []) =>
+      root
+        ? reply(content, created, tags)
+        : message(peer, CHANNEL, content, created, tags);
+    const where = root ? "in a thread" : "in a channel";
+    return [
+      {
+        name: `a delayed send ${where}`,
+        root,
+        posts: () => [post("live", 105), post("queued", 100)],
+        bottom: 0,
+        shown: [0, 1],
+        anchors: [0, 1],
+      },
+      {
+        name: `an older arrival never shown ${where}`,
+        root,
+        posts: () => [post("live", 105), post("queued", 100)],
+        bottom: 0,
+        shown: [0],
+        anchors: [0],
+      },
+    ];
+  }),
+])("bottom dwell marks the relay's newest message: $name", async (spec) => {
+  const posts = spec.posts();
+  const head = posts.at("preview" in spec ? spec.preview : -1) as RelayEvent;
+  const h = await setup(posts, [
+    spec.root
+      ? threadRow(spec.root, CHANNEL, { unread: true, preview: head.id })
+      : conversationRow(CHANNEL, { unread: true, preview: head.id }),
+  ]);
+  await h.loaded();
+  const reading = h.unread.reading(CHANNEL, spec.root);
+  reading.view(
+    spec.shown.map((at) => (posts[at] as RelayEvent).id),
+    () => true,
+  );
+  await reading.catchUp((posts[spec.bottom] as RelayEvent).id, spec.root);
+  await h.written(1);
+  expect(h.sent).toEqual([
+    spec.anchors.map((at) => ({
+      type: "mark_through",
+      target: spec.root
+        ? { channelId: CHANNEL, rootId: spec.root }
+        : { channelId: CHANNEL },
+      messageId: (posts[at] as RelayEvent).id,
+    })),
   ]);
 });
 
@@ -522,6 +794,7 @@ test("display local keeps base UI reads while still sending dwell mark_read", as
     viewer: me.pubkey,
     event: (id) => h.event.get(id),
     display: "local",
+    markChannelsReadThrough: noBatch,
   });
   await h.loaded();
   expect(shadow.snapshot({ kind: "channel", channelId: CHANNEL })).toBe(
@@ -947,6 +1220,36 @@ test("markTimelineRead always sends the relay row's preview, even behind 4 fast-
   ).toContain(honestLatest.id);
 });
 
+test("markTimelineRead leaves a message that becomes a listed thread's root during the save unread", async () => {
+  const shown = message(peer, CHANNEL, "shown", 1796742800);
+  const arriving = message(peer, CHANNEL, "arriving", 1796742805);
+  const h = await setup(
+    [shown, arriving],
+    [conversationRow(CHANNEL, { unread: true, preview: arriving.id })],
+  );
+  await h.loaded();
+  const before = h.base.inbox();
+  const save = h.base.markTimelineRead;
+  h.base.markTimelineRead = async (channelId, messageIds) => {
+    const item = {
+      ...inboxItem(CHANNEL, arriving.id),
+      messageIds: [arriving.id],
+    };
+    h.base.inbox = () => ({ ...before, items: [...before.items, item] });
+    return save(channelId, messageIds);
+  };
+  await h.unread.markTimelineRead(CHANNEL, [shown.id]);
+  expect(h.sent).toEqual([
+    [
+      {
+        type: "mark_through",
+        target: { channelId: CHANNEL },
+        messageId: shown.id,
+      },
+    ],
+  ]);
+});
+
 test("Mark all as read on a cold list returns at once, then sends the relay marks once the list loads", async () => {
   const h = await setup();
   expect(h.store.relayStatus).toBe("empty");
@@ -1019,7 +1322,7 @@ test("a Mark all as read on a list only hydrated from cache waits for a fresh re
     [],
     [conversationRow(DM, { kind: "dm", unread: true, preview: hex("d") })],
     [],
-    { v: 1, marker: "0.9", rows: [savedDm], totals: totals({ dm: 0 }) },
+    { v: 2, marker: "0.9", rows: [savedDm], totals: totals({ dm: 0 }) },
   );
   expect(h.store.snapshot().status).toBe("ready");
   await h.unread.markAllChannelsRead();
@@ -1041,7 +1344,7 @@ test("a Mark all as read clicked while the first read backs off is sent once a r
     [],
     [conversationRow(DM, { kind: "dm", unread: true, preview: hex("d") })],
     [],
-    { v: 1, marker: "0.9", rows: [savedDm], totals: totals({ dm: 1 }) },
+    { v: 2, marker: "0.9", rows: [savedDm], totals: totals({ dm: 1 }) },
   );
   const request = h.relay.host.request;
   let throttled = false;
@@ -1078,7 +1381,7 @@ test("a Mark all as read during carryover marks rows NIP-RS shows unread, not ev
     [conversationRow(DM, { kind: "dm", unread: false, preview: hex("d") })],
     [],
     {
-      v: 1,
+      v: 2,
       marker: "0.9",
       rows: readIds.map((id) =>
         conversationRow(id, { unread: false, preview: hex("e") }),
@@ -1128,4 +1431,181 @@ test("a channel read during carryover also marks threads NIP-RS shows unread", a
     channelId: CHANNEL,
     rootId: ROOT_B,
   });
+});
+
+test("messages that tag you read together while the row lists unread are not resent once it lists read", async () => {
+  const ms = [1, 2, 3].map((n) =>
+    message(peer, CHANNEL, `m${n}`, n, [["p", me.pubkey]]),
+  );
+  const last = ms[2] as RelayEvent;
+  const h = await setup(ms, [
+    conversationRow(CHANNEL, { unread: true, preview: last.id }),
+  ]);
+  await h.loaded();
+  const ids = ms.map((m) => m.id);
+  await h.unread.reading(CHANNEL).observe(ids);
+  await vi.waitFor(() => expect(h.store.heldCount).toBe(0));
+  await h.unread.markThrough({ kind: "channel", channelId: CHANNEL }, last.id);
+  await vi.waitFor(() => expect(h.store.heldCount).toBe(0));
+  const before = h.sent.length;
+  await h.unread.reading(CHANNEL).observe(ids);
+  await vi.waitFor(() => expect(h.store.heldCount).toBe(0));
+  expect(h.sent.slice(before)).toEqual([]);
+});
+
+test("empty relay conversations disallow Mark as unread until a message or read anchor exists", async () => {
+  const SOLO = "11111111-2222-3333-4444-555555555555";
+  const AGENTS_ONLY = "22222222-3333-4444-5555-666666666666";
+  const agentMsgId = hex("9");
+  const emptyChannel = {
+    ...conversationRow(CHANNEL, { unread: false }),
+    preview: null,
+    read_through: { id: null, at: 1796742805 },
+  };
+  const emptyDm = {
+    ...conversationRow(DM, { kind: "dm", unread: false }),
+    preview: null,
+    read_through: { id: null, at: 1796742805 },
+  };
+  const deletedAfterReadSolo = {
+    ...conversationRow(SOLO, { kind: "solo", unread: false }),
+    preview: null,
+    read_through: { id: hex("e"), at: 1796742805 },
+  };
+  const agentsOnlyChannel = {
+    ...conversationRow(AGENTS_ONLY, { unread: false }),
+    preview: null,
+    read_through: { id: null, at: 1796742805 },
+  };
+  const h = await setup(
+    [],
+    [emptyChannel, emptyDm, deletedAfterReadSolo, agentsOnlyChannel],
+  );
+  const baseSnapshot = h.base.snapshot;
+  const localSnapshots = new Map<string, ReturnType<typeof baseSnapshot>>();
+  vi.spyOn(h.base, "snapshot").mockImplementation((target) => {
+    const key = `${target.kind}:${target.channelId}`;
+    const cached = localSnapshots.get(key);
+    if (cached) return cached;
+    const { latestMessage: _, ...withoutLatest } = baseSnapshot(target);
+    const snap =
+      target.kind === "channel" && target.channelId === AGENTS_ONLY
+        ? {
+            ...withoutLatest,
+            latestMessage: { id: agentMsgId, createdAt: 1796742805 },
+          }
+        : withoutLatest;
+    localSnapshots.set(key, snap);
+    return snap;
+  });
+  await h.loaded();
+
+  // Empty channel and DM have no preview, read_through.id, or local message:
+  // disallow Mark as unread and reject direct calls so no unclearable mark
+  // reaches the relay.
+  expect(
+    h.unread.snapshot({ kind: "channel", channelId: CHANNEL }).canMarkUnread,
+  ).toBe(false);
+  expect(
+    h.unread.snapshot({ kind: "channel", channelId: DM }).canMarkUnread,
+  ).toBe(false);
+  await expect(
+    h.unread.markUnreadLocal({ kind: "channel", channelId: CHANNEL }),
+  ).rejects.toThrow(/empty conversation/i);
+  expect(h.base.markUnreadLocal).not.toHaveBeenCalled();
+  expect(h.sent).toEqual([]);
+
+  // A chat whose messages were deleted after reading keeps readThrough and
+  // remains markable and clearable even with no local message, and readThrough
+  // takes precedence over a local latestMessage (which can be a thread reply).
+  expect(
+    h.unread.snapshot({ kind: "channel", channelId: SOLO }).canMarkUnread,
+  ).toBeUndefined();
+  await h.unread.markUnreadLocal({ kind: "channel", channelId: SOLO });
+  await h.unread.markChannelRead(SOLO);
+  await h.written(2);
+  localSnapshots.set(`channel:${SOLO}`, {
+    ...baseSnapshot({ kind: "channel", channelId: SOLO }),
+    latestMessage: { id: hex("f"), createdAt: 1796742806 },
+  });
+  await h.unread.markUnreadLocal({ kind: "channel", channelId: SOLO });
+  await h.unread.markChannelRead(SOLO);
+  await h.written(4);
+  expect(h.sent).toEqual([
+    [{ type: "mark_unread", target: { channelId: SOLO } }],
+    [
+      {
+        type: "mark_through",
+        target: { channelId: SOLO },
+        messageId: hex("e"),
+      },
+    ],
+    [{ type: "mark_unread", target: { channelId: SOLO } }],
+    [
+      {
+        type: "mark_through",
+        target: { channelId: SOLO },
+        messageId: hex("e"),
+      },
+    ],
+  ]);
+
+  // A chat with only agents-only messages has preview: null on the relay, but
+  // a loaded local message still lets mark_through clear it, so it stays markable.
+  expect(
+    h.unread.snapshot({ kind: "channel", channelId: AGENTS_ONLY })
+      .canMarkUnread,
+  ).toBeUndefined();
+  await h.unread.markUnreadLocal({ kind: "channel", channelId: AGENTS_ONLY });
+  await h.unread.markChannelRead(AGENTS_ONLY);
+  await h.written(6);
+  expect(h.sent.slice(4)).toEqual([
+    [{ type: "mark_unread", target: { channelId: AGENTS_ONLY } }],
+    [
+      {
+        type: "mark_through",
+        target: { channelId: AGENTS_ONLY },
+        messageId: agentMsgId,
+      },
+    ],
+  ]);
+
+  // Once a live message arrives in the empty channel, it becomes markable.
+  const first = message(me, CHANNEL, "hello", 1796742810);
+  h.store.observe({
+    channelId: CHANNEL,
+    id: first.id,
+    pubkey: me.pubkey,
+    createdAt: first.created_at,
+    broadcast: false,
+    agents: false,
+    own: true,
+    sentHere: true,
+  });
+  expect(
+    h.unread.snapshot({ kind: "channel", channelId: CHANNEL }).canMarkUnread,
+  ).toBeUndefined();
+  await h.unread.markUnreadLocal({ kind: "channel", channelId: CHANNEL });
+  await h.written(7);
+  expect(h.sent[6]).toEqual([
+    { type: "mark_unread", target: { channelId: CHANNEL } },
+  ]);
+
+  // Shadow mode (`display: "local"`) keeps local NIP-RS marks working on an
+  // empty chat without forwarding an unclearable mark_unread to the relay.
+  const shadow = createActivityUnread({
+    base: h.base,
+    store: h.store,
+    viewer: me.pubkey,
+    event: () => undefined,
+    display: "local",
+    markChannelsReadThrough: async () => ({ stale: new Set() }),
+  });
+  const sentBefore = h.sent.length;
+  await shadow.markUnreadLocal({ kind: "channel", channelId: DM });
+  expect(h.base.markUnreadLocal).toHaveBeenCalledWith({
+    kind: "channel",
+    channelId: DM,
+  });
+  expect(h.sent.slice(sentBefore)).toEqual([]);
 });

@@ -249,8 +249,8 @@ export type LiveActivityMessage = Readonly<{
   sentHere?: boolean;
   /** Whether the message tags the viewer with `p`. */
   mentionsViewer?: boolean;
-  /** Someone else's reply in a thread you started. */
-  inOwnThread?: boolean;
+  /** Someone else's direct reply to a message of yours. */
+  answersYou?: boolean;
 }>;
 
 export type CapturedRowPreview = Readonly<{
@@ -2182,7 +2182,7 @@ export class ActivityStore {
    * only the relay knows the result: your own message from elsewhere on an
    * unread row, a message sent here clearing an unread row (which may be
    * manually unread), someone else's attention-earning mention of you, or a
-   * reply for people in your thread that is not listed yet. */
+   * reply for people to your message whose thread is not listed yet. */
   observe(message: LiveActivityMessage) {
     if (this.closed) return;
     const at = Math.floor(this.now() / 1000);
@@ -2241,7 +2241,7 @@ export class ActivityStore {
       }
     }
     if (
-      message.inOwnThread &&
+      message.answersYou &&
       !message.agents &&
       !this.list.rows.has(`thread:${message.rootId}`)
     )

@@ -183,6 +183,16 @@ import { useMarkdownAsTypedPreference } from "./markdown-input-preference";
 import { composerLinkUrl } from "./composer-link";
 import { messageLinkParts } from "./message-link-parts";
 import { updatePlainLinks, type PlainLink } from "./composer-link-edit";
+import {
+  createComposerVimPlugin,
+  setComposerVimEnabled,
+  type ComposerInputMode,
+  type VimState,
+} from "./composer-vim";
+import {
+  hasOpenMenu,
+  hasOpenSuggestion,
+} from "../../shared/design-system/overlayLayer";
 import { InlineChip } from "../../shared/design-system/ui/InlineChip";
 import "prosemirror-view/style/prosemirror.css";
 import styles from "./EditableInput.module.css";
@@ -470,6 +480,10 @@ export type EditableInputProps = Omit<
   onPastedMentions?: ((chips: readonly PendingChip[]) => void) | undefined;
   /** Right-click or Mod+. on a shown annotation. Without it, marks are inert. */
   onAnnotationMenu?: ((request: AnnotationMenuRequest) => void) | undefined;
+  /** Native ProseMirror editing mode ("standard" or "vim"). */
+  composerInputMode?: ComposerInputMode | undefined;
+  /** Called when native Vim mode state changes (or null when Vim is disabled). */
+  onVimStateChange?: ((state: VimState | null) => void) | undefined;
 };
 
 const tableComponents: typeof sharedComponents = {
@@ -545,6 +559,8 @@ export function EditableInput({
   currentTeam,
   onPastedMentions,
   onAnnotationMenu,
+  composerInputMode = "standard",
+  onVimStateChange,
   keepsAgent,
   ...events
 }: EditableInputProps & {
@@ -561,6 +577,11 @@ export function EditableInput({
   );
   const mount = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
+  const [vimState, setVimState] = useState<VimState | null>(
+    composerInputMode === "vim"
+      ? { enabled: true, mode: "insert", pending: "" }
+      : null,
+  );
   const { enabled: autocorrect } = useMessageAutocorrectPreference();
   const { enabled: markdownAsTyped } = useMarkdownAsTypedPreference();
   const { enabled: emoticons } = useEmoticonPreference();
@@ -585,6 +606,8 @@ export function EditableInput({
     currentTeam,
     onAnnotationMenu,
     onPastedMentions,
+    composerInputMode,
+    onVimStateChange,
     keepsAgent,
     disabled,
     placeholder,
@@ -613,6 +636,8 @@ export function EditableInput({
     currentTeam,
     onAnnotationMenu,
     onPastedMentions,
+    composerInputMode,
+    onVimStateChange,
     keepsAgent,
     disabled,
     placeholder,
@@ -1298,6 +1323,20 @@ export function EditableInput({
       styles.annotation ?? "",
       () => composing.current || !!editor?.composing,
     );
+    const vim = createComposerVimPlugin({
+      isEnabled: () => current.current.composerInputMode === "vim",
+      isEditable: () => editable(),
+      isPopupOpen: () => {
+        const doc = editor?.dom.ownerDocument;
+        return hasOpenSuggestion(doc) || hasOpenMenu(doc);
+      },
+      cursorClass: styles.vimBlockCursor ?? "",
+      cursorEolClass: styles.vimBlockCursorEol ?? "",
+      onStateChange: (next) => {
+        setVimState(next);
+        current.current.onVimStateChange?.(next);
+      },
+    });
     const state = (doc = initial) => {
       if (endsWithTable(doc))
         doc = doc.copy(doc.content.addToEnd(paragraph.create()));
@@ -1309,6 +1348,7 @@ export function EditableInput({
         doc,
         ...(selection ? { selection } : {}),
         plugins: [
+          vim.plugin,
           history(),
           keptAgentsSpacePlugin(() => current.current.keepsAgent),
           normalize,
@@ -3381,6 +3421,7 @@ export function EditableInput({
         handleKeyDown(_view, event) {
           if (composing.current || event.isComposing || event.keyCode === 229)
             return false;
+          if (vim.handleKeyDown(editor, event)) return true;
           const named = keyboardKey(event);
           const key = named.toLowerCase();
           if (tableTextSelection()) return handleTableKey(event, key);
@@ -3602,11 +3643,18 @@ export function EditableInput({
                 );
               return true;
             }
-            return (
+            if (
               (event.key === "Enter" || event.key === "Escape") &&
               !event.isComposing &&
               !composing.current
-            );
+            ) {
+              if (vim.handleKeyDown(editor, event)) {
+                event.preventDefault();
+                return true;
+              }
+              return true;
+            }
+            return false;
           },
           compositionstart() {
             flushTokens();
@@ -4342,6 +4390,12 @@ export function EditableInput({
     editor.setProps({ editable: () => !disabled && !locked.current });
   }, [disabled, placeholder, autocorrect]);
 
+  useLayoutEffect(() => {
+    const editor = view.current;
+    if (!editor) return;
+    setComposerVimEnabled(editor, composerInputMode === "vim");
+  }, [composerInputMode]);
+
   const projection =
     view.current && projectComposerDocument(view.current.state.doc);
   const decorations =
@@ -4410,6 +4464,7 @@ export function EditableInput({
         ref={mount}
         role="textbox"
         data-composer-input=""
+        data-vim-mode={vimState?.mode}
         aria-multiline="true"
         aria-label={events["aria-label"] ?? placeholder}
         aria-disabled={disabled || undefined}

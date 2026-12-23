@@ -585,6 +585,10 @@ it("a Solo chat's row never shows a quiet agent message", async () => {
   h.emit([said, message(h.agent, "solo", "from the agent", 12)]);
   const row = h.unread.inbox().items.find((item) => item.channelId === "solo");
   expect(row).toMatchObject({ authorId: h.person.pubkey, createdAt: 11 });
+  const view = h.unread.inboxView?.({ senders: [`person:${h.agent.pubkey}`] });
+  assert(view);
+  onTestFinished(() => view.dispose());
+  expect(view.snapshot().items).toEqual([]);
 });
 
 it("Activity names the verified agent behind a relayed thread reply, the viewer's or a teammate's", async () => {
@@ -607,12 +611,22 @@ it("Activity names the verified agent behind a relayed thread reply, the viewer'
       ["p", h.viewer.pubkey],
       ["relayed-from", agent],
     ]);
-  h.emit([root, reply(h.viewer, h.mine.pubkey, 11)]);
+  const ownAgentReply = reply(h.viewer, h.mine.pubkey, 11);
+  h.emit([root, ownAgentReply]);
   const authors = () =>
     h.unread.activity("room").items?.map((item) => item.authorId);
   expect(authors()).toEqual([h.mine.pubkey]);
+  const view = h.unread.inboxView?.({
+    senders: [`person:${h.mine.pubkey}`],
+    categories: ["mention"],
+  });
+  assert(view);
+  onTestFinished(() => view.dispose());
   h.emit([reply(teammate, theirs.pubkey, 12)]);
   expect(authors()).toEqual([theirs.pubkey]);
+  expect(view.snapshot().items).toMatchObject([
+    { authorId: h.mine.pubkey, messageIds: [ownAgentReply.id], unreadCount: 1 },
+  ]);
 });
 
 it("a retained agent message keeps its classification after its list goes, for recency and live delivery", async () => {

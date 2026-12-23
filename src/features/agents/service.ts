@@ -2273,6 +2273,7 @@ export class AgentsService extends Service implements Agents {
           interrupted: freezeArray([]),
           resumedAutomatically: freezeArray([]),
           syncsTeams: false,
+          agentsRead: false,
         });
         this.notify();
       };
@@ -10401,12 +10402,14 @@ export class AgentsService extends Service implements Agents {
       next.length === prior.length &&
       next.every((agent, index) => agent === prior[index]);
     const syncsTeams = !!selected && this.communityConfigs.has(selected);
+    const agentsRead = !!selected && this.listings.has(selected);
     if (
       !same(agents, this.state.agents) ||
       !same(running, this.state.running) ||
       interruptedChanged ||
       !same(interrupted, this.state.interrupted) ||
-      syncsTeams !== !!this.state.syncsTeams
+      syncsTeams !== !!this.state.syncsTeams ||
+      agentsRead !== !!this.state.agentsRead
     ) {
       this.state = Object.freeze({
         ...this.state,
@@ -10414,6 +10417,7 @@ export class AgentsService extends Service implements Agents {
         running: freezeArray(running),
         interrupted: freezeArray(interrupted),
         syncsTeams,
+        agentsRead,
       });
       this.notify();
       notified = true;

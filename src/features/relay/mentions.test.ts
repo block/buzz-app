@@ -19,6 +19,7 @@ import {
   metadata,
   roster,
   scriptedTransport,
+  sendQueue,
   signed,
 } from "./testing";
 
@@ -249,8 +250,11 @@ it("retains a send acknowledged during a disconnect until channel metadata is fr
   } finally {
     acknowledgement.resolve();
   }
+  // An acknowledged message leaves the send queue.
   await vi.waitFor(() =>
-    expect(outbox.snapshot()[0]?.delivery).toBe("accepted"),
+    sendQueue
+      ? expect(outbox.snapshot()).toEqual([])
+      : expect(outbox.snapshot()[0]?.delivery).toBe("accepted"),
   );
   expect(ownerMentions.latest(source)).toBeNull();
   expect(ownerMentions.confirmedOwnerSends(source, [id])).toEqual([]);
@@ -509,8 +513,10 @@ it.each([false, true])(
       ["ms", expect.stringMatching(/^(0|[1-9]\d{0,2})$/)],
     ]);
     expect(h.sign).toHaveBeenCalledTimes(1);
-    // Actual publication acknowledgement is not execution completion.
-    expect(h.session.outbox?.snapshot()[0]?.delivery).toBe("accepted");
+    // An acknowledged message leaves the send queue. In the journal, actual
+    // publication acknowledgement is not execution completion.
+    if (sendQueue) expect(h.session.outbox?.snapshot()).toEqual([]);
+    else expect(h.session.outbox?.snapshot()[0]?.delivery).toBe("accepted");
   },
 );
 
@@ -622,10 +628,12 @@ it.each([
     replyInvocationIntents.delete(h.session);
     h.session.messages.retry(id);
     await vi.waitFor(() =>
-      expect(
-        h.session.outbox?.snapshot().find((item) => item.event.id === id)
-          ?.delivery,
-      ).toBe("accepted"),
+      sendQueue
+        ? expect(h.publish).toHaveBeenCalledTimes(2)
+        : expect(
+            h.session.outbox?.snapshot().find((item) => item.event.id === id)
+              ?.delivery,
+          ).toBe("accepted"),
     );
     expect(h.publish.mock.calls[1]?.[0]).toEqual(first);
     expect(h.sign).toHaveBeenCalledTimes(1);
@@ -690,8 +698,11 @@ it.each([true, false])(
         : [viewer.pubkey];
       request.respond([roster(relay, "c", members, 1700000001)]);
 
+      // A queued message that lands leaves the outbox.
       await vi.waitFor(() =>
-        expect(result()?.delivery).toBe(isMember ? "accepted" : "failed"),
+        sendQueue && isMember
+          ? expect(h.publish).toHaveBeenCalled()
+          : expect(result()?.delivery).toBe(isMember ? "accepted" : "failed"),
       );
       if (isMember) {
         expect(h.publish).toHaveBeenCalledOnce();
@@ -809,6 +820,9 @@ it.each(["stream", "system"])(
       expect(delivery()?.delivery).toBe("failed");
       expect(h.publish).toHaveBeenCalledOnce();
       members(everyone, 1700000002 + index * 2);
+      // In the send queue, a failed message holds its conversation until it
+      // is discarded.
+      if (sendQueue) await h.session.outbox?.dismiss(pending);
     }
   },
 );

@@ -7,7 +7,7 @@ import { ByteLru, byteSize, OUTBOX_INPUT_MAX_BYTES } from "./budget";
 import { createRelayProfiler, type RelayProfiler } from "./profiling";
 import { channelRowKind } from "./membership";
 import { formatItemTimestamp } from "../../shared/datetime";
-import { MessageClock } from "./message-order";
+import { eventMs, MessageClock } from "./message-order";
 import { migrationSource } from "./migration";
 import { ARTIFACT_REVISION_KIND } from "./artifact-sync-filter";
 import {
@@ -27,14 +27,24 @@ import {
   type MissingFolderFallback,
 } from "../agents/turn-folder-fallback";
 import {
+  PublishNotSent,
+  PublishRejected,
+  contentDeadline,
+  contentPolicy,
+  createSendQueue,
   decodeOp,
   dependencyOf,
   isContent,
-  TRANSFER_LOCK,
+  laneOf,
   type Op,
   type SavedOp,
+  TRANSFER_LOCK,
 } from "./send-queue";
-import { targetsOf, type SendQueueStorage } from "./send-queue-storage";
+import {
+  memorySendQueueStorage,
+  targetsOf,
+  type SendQueueStorage,
+} from "./send-queue-storage";
 
 export type Delivery = "sending" | "accepted" | "unknown" | "failed" | "seen";
 /** Durable, caller-owned recovery state committed with the operation. */
@@ -98,6 +108,12 @@ export interface Outbox {
   /** Capture fresh send intent synchronously; returned work runs once after
    * receipt/verified echo, never history hydration. It cannot affect delivery. */
   observeSend(listener: SendObserver): () => void;
+  /** Counts of unsent messages removed after 30 days. One reported before a
+   * listener is held for the first one. */
+  observePurged?(listener: (count: number) => void): () => void;
+  /** Unsent messages saved for this conversation, counted against its
+   * bound. Expired ones do not count. */
+  unsent?(channelId: string): number;
   supports(kind: number): boolean;
   ready(): Promise<void>;
   /** Fresh shared-journal ownership without importing another window's operations. */
@@ -190,12 +206,13 @@ export interface Outbox {
     replacement?: Replacement,
   ): Promise<void>;
   /** `hold` replaces the event's hold in this window. A held entry restored
-   * after reload is refused without one. */
+   * after reload is refused without one. A queued message's retry resolves
+   * once it is saved, and rejects with what stopped it. */
   retry(
     id: string,
     active?: () => boolean,
     hold?: (id: string) => Promise<void>,
-  ): void;
+  ): void | Promise<void>;
   /** owner: the recovery its caller owns and releases with an unconfirmed send. */
   dismiss(id: string, owner?: OutboxRecovery): Promise<void>;
   /** Durable explicit dismissal, with delivery evidence at removal. */
@@ -217,6 +234,11 @@ export interface OutboxStorage {
   }): readonly OutgoingEvent[] | Promise<readonly OutgoingEvent[]>;
   /** Which of `ids` are saved, read by key. */
   has?(ids: readonly string[]): Promise<ReadonlySet<string>>;
+  /** Calls `listener` when another window or build saves this journal. */
+  subscribe?(listener: () => void): () => void;
+  /** Owns records another window saved, as if this window had loaded them:
+   * a later save keeps them only while they are still saved. */
+  adopt?(records: readonly OutgoingEvent[]): void;
   /** Deletes `retired` rows, or rejects without writing if one is gone, has
    * recovery attached, or is being published in another window. A save that
    * adds records rejects without writing unless `fits` accepts every record
@@ -233,20 +255,10 @@ export interface OutboxStorage {
     },
   ): void | Promise<void>;
 }
-export class PublishRejected extends Error {
-  /** The relay's own refusal text, when it sent one; `message` stays the
-   * display summary. Bounded by the transport that read it. */
-  constructor(
-    message: string,
-    readonly reason?: string,
-  ) {
-    super(message);
-  }
-}
-
-/** Proven not delivered, but not refused: the request never left this
- * device, or the relay asked it to wait. Retrying may succeed. */
-export class PublishNotSent extends PublishRejected {}
+export { PublishNotSent, PublishRejected };
+/** An expired write an attempt dispatched: it may be on the relay. */
+export const UNCONFIRMED_EXPIRED_ERROR =
+  "Retry sends it again as a new message.";
 
 /** A check before publication has no answer yet: the relay did not reply, or
  * what this device knows moved while it asked. Nothing was sent. `sendWaiting`
@@ -408,9 +420,32 @@ const SENT_FIELDS_BYTES = 1024;
 // Canvas and recipe saves, which a later save of the same document can retire.
 const RETIRABLE_KINDS = new Set([40100, 30078]);
 
+/** A discard of a queued message that is being published right now. */
+export const SENDING_NOW =
+  "This message is being sent right now. Try again in a moment.";
 const EARLIER_SAVE_SENDING =
   "An earlier save is still sending. Try again in a moment.";
 
+/** Typed content the send queue takes over. Writes that carry recovery, a
+ * caller hold or admission gate, or wait on their checks stay in the
+ * journal. */
+function queuesContent(
+  event: Pick<EventData, "kind" | "tags">,
+  options: {
+    recovery?: unknown;
+    held?: unknown;
+    guarded?: unknown;
+    waits?: unknown;
+  },
+) {
+  return (
+    isContent(event) &&
+    !options.recovery &&
+    !options.held &&
+    !options.guarded &&
+    !options.waits
+  );
+}
 /** One journal owns pending delivery and bounded confirmed retention. Views receive one change stream. */
 export function createOutbox(
   viewer: string,
@@ -418,7 +453,11 @@ export function createOutbox(
   storage: OutboxStorage,
   {
     timeoutMs = 10_000,
-    onAccepted = (_event: RelayEvent, _acknowledged: boolean) => {},
+    onAccepted = (
+      _event: RelayEvent,
+      _acknowledged: boolean,
+      _settled?: boolean,
+    ) => {},
     profiling = createRelayProfiler(),
     notifyListener = (listener: () => void) => listener(),
     preparePublish,
@@ -427,11 +466,22 @@ export function createOutbox(
     needsReceipt = () => false,
     onReceipt = (_event: EventData, _message: string | undefined) => {},
     clock = new MessageClock(),
-    queueStorage,
+    queueStorage = memorySendQueueStorage(),
+    sendQueue = import.meta.env.VITE_BUZZ_SEND_QUEUE === "1",
+    readIds = async () => [],
   }: {
-    /** The newer send queue's rows. Unsent writes it left are moved into
+    /** Saved rows of the send queue. With `sendQueue` on it sends typed
+     * content from them; off, the unsent writes left there are moved into
      * this journal on load. */
     queueStorage?: SendQueueStorage;
+    /** Whether typed content goes through the send queue. The build setting
+     * `BUZZ_BUILD_SEND_QUEUE` turns it on. */
+    sendQueue?: boolean;
+    /** Exact reads of the viewer's own events, for the reconnect check. */
+    readIds?: (
+      ids: readonly string[],
+      signal: AbortSignal,
+    ) => Promise<readonly RelayEvent[]>;
     /** The session's send clock, shared with its rendered views. */
     clock?: MessageClock;
     timeoutMs?: number;
@@ -445,7 +495,12 @@ export function createOutbox(
       refusal?: string,
     ) => void;
     /** `acknowledged` is false when the publisher was entered but delivery is `unknown`. */
-    onAccepted?: (event: RelayEvent, acknowledged: boolean) => void;
+    /** `settled` is true when the send queue already confirmed it. */
+    onAccepted?: (
+      event: RelayEvent,
+      acknowledged: boolean,
+      settled?: boolean,
+    ) => void;
     profiling?: RelayProfiler;
     notifyListener?: (listener: () => void) => void;
     /** Read-only pre-dispatch work under the attempt deadline. The returned
@@ -490,6 +545,30 @@ export function createOutbox(
   let finalSnapshot: readonly OutgoingEvent[] | undefined;
   let finalVisible: readonly OutgoingEvent[] | undefined;
   const completed = new ByteLru<OutgoingEvent>(MAX_CONFIRMED, CONFIRMED_BYTES);
+  /** Typed content the send queue saw land, kept for views. Memory only. */
+  const landed = new ByteLru<OutgoingEvent>(MAX_CONFIRMED, CONFIRMED_BYTES);
+  /** Saved typed content the send queue has not taken yet. Saves keep it,
+   * and admission counts it, until the queue holds its own copy. */
+  /** The send queue's writes, as views. */
+  let queued: readonly OutgoingEvent[] = freezeArray([]);
+  let local: readonly OutgoingEvent[] = freezeArray([]);
+  let merged:
+    | {
+        base: readonly OutgoingEvent[];
+        queued: readonly OutgoingEvent[];
+        all: readonly OutgoingEvent[];
+      }
+    | undefined;
+  /** Outstanding operations of both the journal and the send queue. */
+  const outstanding = () => {
+    if (merged?.base !== snapshot || merged.queued !== queued)
+      merged = {
+        base: snapshot,
+        queued,
+        all: queued.length ? freezeArray([...snapshot, ...queued]) : snapshot,
+      };
+    return merged.all;
+  };
   const sizes = new WeakMap<OutgoingEvent, number>();
   /** Pending charges, split by allowance. A record is charged its largest
    * size over its delivery lifecycle, so it never outgrows its admission. */
@@ -637,10 +716,28 @@ export function createOutbox(
     });
     return work;
   }
+  /** The queue waits on unsettled journal content; it rechecks when that
+   * changes. */
+  let journalBlockers = 0;
+  /** Records this window read from disk or saved there: one gone from disk
+   * since was settled or discarded in another window. */
+  const onDisk = new Set<string>();
+  let wakeQueue = () => {};
   const notify = () => {
     visible = freezeArray([
       ...completed.entries().map(([, item]) => item),
       ...snapshot,
+    ]);
+    const blockers = unsettledContent().length;
+    if (blockers !== journalBlockers) {
+      journalBlockers = blockers;
+      queueMicrotask(() => wakeQueue());
+    }
+    local = freezeArray([
+      ...completed.entries().map(([, item]) => item),
+      ...landed.entries().map(([, item]) => item),
+      ...snapshot,
+      ...queued,
     ]);
     for (const listener of localListeners) notifyListener(listener);
     for (const listener of listeners) notifyListener(listener);
@@ -650,6 +747,7 @@ export function createOutbox(
     const dismissed = snapshot.find((item) => item.event.id === id);
     deliveryWork.delete(id);
     completed.delete(id);
+    onDisk.delete(id);
     snapshot = freezeArray(snapshot.filter((item) => item.event.id !== id));
     notify();
     if (dismissed)
@@ -717,11 +815,15 @@ export function createOutbox(
       });
     return true;
   };
-  /** Drop entries another window already removed, so a retry stops naming them. */
-  const forgetRemoved = async (ids: ReadonlySet<string>) => {
-    const present = new Set(
-      (await storage.load({ readOnly: true })).map((item) => item.event.id),
-    );
+  /** Drop entries another window already removed, so a retry stops naming
+   * them. `keyed` reads only `ids`, for records this window has saved: a
+   * keyed read does not find one still in the legacy journal. */
+  const forgetRemoved = async (ids: ReadonlySet<string>, keyed = false) => {
+    const present = keyed
+      ? await savedIds([...ids])
+      : new Set(
+          (await storage.load({ readOnly: true })).map((item) => item.event.id),
+        );
     for (const id of ids)
       if (find(id) && !present.has(id)) {
         storage.forget?.(id);
@@ -797,6 +899,7 @@ export function createOutbox(
             if (retired?.size) await forgetRemoved(retired).catch(() => {});
             throw error;
           }
+          for (const { event } of records) onDisk.add(event.id);
           // The replacement joins visible intent only with durable retirement.
           // Other queued saves must never observe two unresolved recovery keys.
           if (addition) snapshot = freezeArray([...snapshot, addition]);
@@ -946,9 +1049,36 @@ export function createOutbox(
       )
         completed.set(item.event.id, item);
     for (const item of pending) restoredReceipts.add(item.event.id);
+    for (const item of restored) onDisk.add(item.event.id);
     snapshot = freezeArray([...pending, ...snapshot]);
     notify();
   }
+  /** Unsent edits and deletes that wait on unsent `id`, and theirs, other
+   * than those being sent right now. */
+  const dependents = (
+    id: string,
+    records: readonly OutgoingEvent[] = visible,
+  ) => {
+    const gone = new Set([id]);
+    const target = records.find((item) => item.event.id === id) ?? find(id);
+    if (target?.delivery === "seen") return new Set<string>();
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const item of records)
+        if (
+          !gone.has(item.event.id) &&
+          item.delivery !== "seen" &&
+          !attempts.has(item.event.id) &&
+          isContent(item.event) &&
+          dependencyOf(item.event, (target) => gone.has(target))
+        ) {
+          gone.add(item.event.id);
+          grew = true;
+        }
+    }
+    gone.delete(id);
+    return gone;
+  };
   /** Serializes moves out of the queue with dismissals, in every window and
    * build that shares this partition. */
   function transferring<T>(run: () => Promise<T>) {
@@ -994,32 +1124,6 @@ export function createOutbox(
       if (busy) await queue.lock?.(busy, async () => {});
     }
   }
-  /** Unsent edits and deletes that wait on unsent `id`, and theirs, other
-   * than those being sent right now. */
-  const dependents = (
-    id: string,
-    records: readonly OutgoingEvent[] = visible,
-  ) => {
-    const gone = new Set([id]);
-    const target = records.find((item) => item.event.id === id) ?? find(id);
-    if (target?.delivery === "seen") return new Set<string>();
-    for (let grew = true; grew; ) {
-      grew = false;
-      for (const item of records)
-        if (
-          !gone.has(item.event.id) &&
-          item.delivery !== "seen" &&
-          !attempts.has(item.event.id) &&
-          isContent(item.event) &&
-          dependencyOf(item.event, (target) => gone.has(target))
-        ) {
-          gone.add(item.event.id);
-          grew = true;
-        }
-    }
-    gone.delete(id);
-    return gone;
-  };
   /** Each queued write with the queued edits and deletes that wait on it,
    * oldest first. */
   function closures(ops: readonly Op[]) {
@@ -1056,12 +1160,11 @@ export function createOutbox(
   /** A saved queue row and the journal record it moves into, checked with
    * the journal's own validators and size limit for its kind. */
   function queuedRecord(value: unknown) {
-    const op = decodeOp(
-      viewer,
-      value,
-      (event) =>
+    const op = decodeOp(viewer, value, {
+      ...contentPolicy,
+      admits: (event) =>
         byteSize(event) <= inputMaxBytes(event.kind) + SENT_FIELDS_BYTES,
-    );
+    });
     if (!op) return undefined;
     const gates = value as SavedOp;
     try {
@@ -1120,7 +1223,7 @@ export function createOutbox(
     };
   }
   /** Which of `ids` the journal on disk holds, read by key. */
-  const journaled = async (ids: readonly string[]) =>
+  const savedIds = async (ids: readonly string[]) =>
     storage.has
       ? storage.has(ids)
       : new Set(
@@ -1145,7 +1248,7 @@ export function createOutbox(
       targetsOf(op).filter((id) => !inGroup.has(id)),
     );
     if (named.length && (await queue.read(named)).length) return false;
-    const held = await journaled(members.map((op) => op.id));
+    const held = await savedIds(members.map((op) => op.id));
     const moving = members.filter((op) => !held.has(op.id));
     // Saved here but not yet on disk: the next load settles it.
     if (moving.some((op) => find(op.id) || completed.peek(op.id))) return false;
@@ -1173,7 +1276,7 @@ export function createOutbox(
         refused = true;
       });
     }
-    const kept = await journaled(members.map((op) => op.id));
+    const kept = await savedIds(members.map((op) => op.id));
     const left = new Set(
       moving.filter((op) => !kept.has(op.id)).map((op) => op.id),
     );
@@ -1198,7 +1301,6 @@ export function createOutbox(
    * first, until the journal refuses more; the rest stays queued. A write
    * and the edits and deletes that wait on it move together. */
   async function adoptQueued() {
-    if (!queueStorage) return;
     const queue = queueStorage;
     try {
       // A listing only: each closure is found again and read by key under
@@ -1251,7 +1353,259 @@ export function createOutbox(
     },
   );
   // Outside `ready`: the transfer saves through `persist`, which awaits it.
-  const adopted = ready.then(() => (storageError ? undefined : adoptQueued()));
+  const adopted = ready.then(() =>
+    storageError || sendQueue ? undefined : adoptQueued(),
+  );
+
+  /** Reads the journal on disk and brings this window's typed content in
+   * line with it: a record another window settled or discarded leaves, and
+   * one another window saved is shown and owned here like a restored one. */
+  async function readJournal() {
+    await ready;
+    if (storageError) throw new Error(storageError);
+    const saved = await storage.load({ readOnly: true });
+    const present = new Map(saved.map((item) => [item.event.id, item]));
+    for (const item of snapshot) {
+      const { id } = item.event;
+      if (
+        !isContent(item.event) ||
+        !onDisk.has(id) ||
+        attempts.has(id) ||
+        dismissing.has(id)
+      )
+        continue;
+      const stored = present.get(id);
+      // Unsent on disk as here. One delivered here stays only until its
+      // recovery is acknowledged, which is what removes it.
+      if (stored && (stored.delivery !== "seen" || item.delivery === "seen"))
+        continue;
+      if (!stored) {
+        // Gone from disk: another window discarded it.
+        storage.forget?.(id);
+        restoredReceipts.delete(id);
+        drop(id);
+        continue;
+      }
+      // Another window saw it delivered: settled here, not dismissed.
+      let settled: OutgoingEvent;
+      try {
+        settled = decode(stored);
+      } catch {
+        continue; // An invalid record changes nothing here.
+      }
+      if (settled.delivery !== "seen") continue;
+      restoredReceipts.delete(id);
+      if (settled.recovery) {
+        replace(settled);
+        continue;
+      }
+      deliveryWork.delete(id);
+      if (!confirmedInvalidated || confirmedKeep?.(settled.event))
+        completed.set(id, settled);
+      snapshot = freezeArray(snapshot.filter((other) => other.event.id !== id));
+      notify();
+    }
+    const added: OutgoingEvent[] = [];
+    for (const item of saved) {
+      const { id } = item.event;
+      if (find(id) || completed.peek(id) || dismissing.has(id)) continue;
+      try {
+        // Checked on the saved row first: verifying a signature takes about
+        // a millisecond, and most rows are delivered or another kind.
+        if (
+          (item.delivery === "seen" && item.signed) ||
+          !isContent(item.signed ?? item.event)
+        )
+          continue;
+        const record = decode(item);
+        if (record.delivery !== "seen" && isContent(record.event))
+          added.push(record);
+      } catch {
+        // An invalid record stays where it is, unshown.
+      }
+    }
+    if (added.length) {
+      storage.adopt?.(added);
+      restore(added);
+    }
+    return saved;
+  }
+  /** Which of `ids` the journal holds on disk. Rejects while the journal
+   * cannot be read. */
+  async function journaled(ids: readonly string[]) {
+    await ready;
+    if (storageError) throw new Error(storageError);
+    if (!ids.length) return new Set<string>();
+    if (storage.has) return storage.has(ids);
+    const wanted = new Set(ids);
+    return new Set(
+      (await readJournal())
+        .map((item) => item.event.id)
+        .filter((id) => wanted.has(id)),
+    );
+  }
+  /** Unsettled typed content in the journal: v2 records it settles where
+   * they are, sends that carry recovery, a hold or a gate, and what other
+   * windows saved there. */
+  function unsettledContent() {
+    // One the relay accepted holds nothing back, as a landed queue row.
+    return snapshot.filter(
+      (item) =>
+        item.delivery !== "seen" &&
+        item.delivery !== "accepted" &&
+        isContent(item.event),
+    );
+  }
+  /** Whether `op` follows unsettled journal content: the write it edits or
+   * deletes, or an earlier write in its conversation that can still be sent
+   * as it is. One past its deadline holds nothing, as an expired queue row. */
+  const waitsOnJournal = (op: Op) =>
+    unsettledContent().some(
+      (item) =>
+        dependencyOf(op.event, (id) => id === item.event.id) !== undefined ||
+        (laneOf(item.event) === op.lane &&
+          Date.now() < contentDeadline(item.event) &&
+          (eventMs(item.event) < op.createdAt ||
+            (eventMs(item.event) === op.createdAt && item.event.id < op.id))),
+    );
+  const views = new WeakMap<Op, OutgoingEvent>();
+  const view = (op: Op) => {
+    let item = views.get(op);
+    if (!item) {
+      const settled = op.state === "failed" || op.state === "expired";
+      // After a dispatched attempt the relay may hold it: uncertain, not
+      // failed. Past its deadline, Retry sends a new copy.
+      const error =
+        op.state === "expired" && op.dispatched
+          ? UNCONFIRMED_EXPIRED_ERROR
+          : op.error;
+      item = Object.freeze({
+        event: op.event,
+        ...(op.signed ? { signed: op.signed } : {}),
+        delivery: !settled
+          ? ("sending" as const)
+          : op.dispatched
+            ? ("unknown" as const)
+            : ("failed" as const),
+        ...(error ? { error } : {}),
+        ...(op.refused ? { refused: true as const } : {}),
+      });
+      views.set(op, item);
+    }
+    return item;
+  };
+  const purgeListeners = new Set<(count: number) => void>();
+  let unannouncedPurges = 0;
+  const queue = createSendQueue({
+    viewer,
+    writer: {
+      ...(writer.isNotSent
+        ? { isNotSent: (error: unknown) => writer.isNotSent?.(error) === true }
+        : {}),
+      sign: (event, signal) =>
+        profiling.measureAsync("send.sign", (event as EventData).id, () =>
+          writer.sign(event, signal),
+        ),
+      publish: (event, signal) =>
+        profiling.measureAsync("send.publish", event.id, async () => {
+          await writer.publish(event, signal);
+        }),
+    },
+    // Off, the queue holds nothing: the journal reads what it left.
+    storage: sendQueue ? queueStorage : memorySendQueueStorage(),
+    timeoutMs,
+    journaled,
+    waits: waitsOnJournal,
+    holds: (id) => unsettledContent().some((item) => item.event.id === id),
+    async blocked(op) {
+      await readJournal();
+      return waitsOnJournal(op);
+    },
+    readIds,
+    ...(preparePublish
+      ? {
+          // Queued typed content never waits for a slot this way.
+          preparePublish: (event: RelayEvent, signal: AbortSignal) =>
+            profiling.measureAsync("send.prepare", event.id, () =>
+              preparePublish(event, signal, false),
+            ),
+        }
+      : {}),
+    ...(holdPublish
+      ? { holdPublish: (event: RelayEvent) => holdPublish(event, false) }
+      : {}),
+    onSeen(op, event, accepted) {
+      landed.set(
+        op.id,
+        Object.freeze({ event, signed: event, delivery: "seen" as const }),
+      );
+      queued = freezeArray(queue.records().map(view));
+      notify();
+      delivered(event);
+      // The queue settled it already; nothing needs to read it back.
+      if (accepted) onAccepted(event, true, true);
+    },
+    onPurged(count) {
+      if (!purgeListeners.size) unannouncedPurges += count;
+      for (const listener of purgeListeners)
+        notifyListener(() => listener(count));
+    },
+    onChange() {
+      queued = freezeArray(queue.records().map(view));
+      notify();
+    },
+  });
+  /** Reads the journal for a change made elsewhere, with the send queue on:
+   * one read at a time, and one more for changes that arrive meanwhile. Off,
+   * each window keeps to the records it loaded, as before the queue. */
+  let refreshing = false;
+  let refreshAgain = false;
+  const refreshJournal = () => {
+    if (!sendQueue || closed) return;
+    if (refreshing) {
+      refreshAgain = true;
+      return;
+    }
+    refreshing = true;
+    void readJournal()
+      .catch(() => {})
+      .finally(() => {
+        refreshing = false;
+        if (!refreshAgain) return;
+        refreshAgain = false;
+        refreshJournal();
+      });
+  };
+  void queue.ready.then(
+    // Counts what other windows left in the journal; each send reads it
+    // again before its dispatch.
+    refreshJournal,
+    () => {
+      /* Each queued send reports the load failure. Off, nothing is queued. */
+    },
+  );
+  wakeQueue = () => queue.wake();
+  // Another window's journal save can block a lane or free one.
+  const unsubscribeJournal = sendQueue
+    ? storage.subscribe?.(refreshJournal)
+    : undefined;
+  /** Typed content again as a new event, for a retry past its deadline. */
+  const renew = (event: EventData) => {
+    const next = enqueue(
+      {
+        kind: event.kind,
+        content: event.content,
+        tags: event.tags.filter(
+          ([name]) => name !== "client-id" && name !== "ms",
+        ),
+      },
+      undefined,
+      undefined,
+      { reissuing: true },
+    );
+    if (!("event" in next)) throw new Error("Only typed content is renewed");
+    return next.event;
+  };
 
   function expire(id: string) {
     const attempt = attempts.get(id);
@@ -1474,11 +1828,17 @@ export function createOutbox(
             publishing = true;
             return Promise.race([writer.publish(signed, signal), aborted]);
           });
-        return storage.lock && (waits || RETIRABLE_KINDS.has(signed.kind))
+        // With the send queue on, other windows take over typed content
+        // saved here. Off, it publishes as it always has, without the lock.
+        return storage.lock &&
+          (waits ||
+            RETIRABLE_KINDS.has(signed.kind) ||
+            (sendQueue && isContent(signed)))
           ? storage.lock(id, async () => {
-              // Another window may have replaced this save, or removed this
-              // waiting send, before it took the lock.
-              await forgetRemoved(new Set([id]));
+              // Another window may have replaced this save, removed this
+              // waiting send, or settled or discarded this message, before
+              // it took the lock. This window saved it above.
+              await forgetRemoved(new Set([id]), true);
               if (closed || !find(id)) throw abortError();
               signal.throwIfAborted();
               return publish();
@@ -1615,12 +1975,16 @@ export function createOutbox(
       waits,
       retiring = [],
       fallback,
+      reissuing,
     }: {
       replacing?: string;
       hold?: (id: string) => Promise<void>;
       waits?: true;
       retiring?: readonly string[];
       fallback?: MissingFolderFallback;
+      /** A new copy of an expired queued write; the queue saves it in place
+       * of that write. */
+      reissuing?: boolean;
     } = {},
   ) {
     const retired = new Set(retiring);
@@ -1671,7 +2035,17 @@ export function createOutbox(
       byteSize(input) > inputMaxBytes(input.kind)
     )
       throw new Error("Message is empty or too large");
-    if (kept.length + elsewhere >= MAX_PENDING)
+    const routed =
+      sendQueue &&
+      !replacing &&
+      !retired.size &&
+      queuesContent(input, {
+        recovery: savedRecovery,
+        held: hold,
+        guarded: active,
+        waits,
+      });
+    if (!routed && kept.length + elsewhere >= MAX_PENDING)
       throw new Error(
         clearExpired()
           ? "Clearing sends too old to retry. Try again in a moment."
@@ -1694,7 +2068,7 @@ export function createOutbox(
       // without changing the protocol's event-ID tie-break.
       if (supersedes !== undefined)
         createdAt = Math.max(createdAt, supersedes + 1);
-      for (const { event } of visible) {
+      for (const { event } of local) {
         if (
           target &&
           channel &&
@@ -1759,6 +2133,16 @@ export function createOutbox(
           "The message does not address the folder fallback target",
         );
       folderFallback?.admit(event, fallback);
+    }
+    if (routed) {
+      if (!reissuing) queue.admit(event);
+      captureSend(event);
+      if (reissuing)
+        return { id: event.id, persisted: Promise.resolve(), event };
+      const persisted = profiling.measure("send.local", event.id, () =>
+        queue.enqueue(event, true),
+      );
+      return { id: event.id, persisted };
     }
     const operation = Object.freeze({
       event,
@@ -1860,12 +2244,14 @@ export function createOutbox(
     active,
   ) => enqueue(input, recovery, active, { hold, waits: true });
   const unsaved = () =>
-    savesPending > 0 || ((saveFailed || !!storageError) && snapshot.length > 0);
+    savesPending > 0 ||
+    ((saveFailed || !!storageError) && snapshot.length > 0) ||
+    queue.unsaved();
   const outbox: Outbox = Object.freeze({
     get turnFolderFallback() {
       return folderFallback?.available() ? (true as const) : undefined;
     },
-    snapshot: () => finalSnapshot ?? snapshot,
+    snapshot: () => finalSnapshot ?? outstanding(),
     subscribe: (listener: () => void) => subscribe(listeners, listener),
     unsaved,
     observeSend: (listener: SendObserver) => {
@@ -1874,10 +2260,30 @@ export function createOutbox(
         sendListeners.delete(listener);
       };
     },
+    observePurged: (listener: (count: number) => void) => {
+      purgeListeners.add(listener);
+      if (unannouncedPurges) {
+        const count = unannouncedPurges;
+        unannouncedPurges = 0;
+        notifyListener(() => listener(count));
+      }
+      return () => {
+        purgeListeners.delete(listener);
+      };
+    },
+    unsent: (channelId: string) => {
+      const lane = laneOf({ tags: [["h", channelId]] });
+      return (
+        queue.unsent(channelId) +
+        unsettledContent().filter((item) => laneOf(item.event) === lane).length
+      );
+    },
     supports: (kind: number) =>
       !closed && (!writer.kinds || writer.kinds.includes(kind)),
     async ready() {
       await adopted;
+      // Restored messages are imported too; a queue failure fails each one.
+      await queue.ready.catch(() => {});
       if (closed) throw abortError();
       if (storageError) throw new Error(storageError);
     },
@@ -2127,6 +2533,7 @@ export function createOutbox(
       active?: () => boolean,
       hold?: (id: string) => Promise<void>,
     ) {
+      if (queue.has(id)) return queue.retry(id, renew);
       const item = find(id);
       if (item?.guarded && (active ?? admissionGates.get(id))?.() !== true)
         throw new DOMException("Channel addition cancelled", "AbortError");
@@ -2166,13 +2573,31 @@ export function createOutbox(
       };
     },
     dismiss(id: string, owner?: OutboxRecovery) {
+      if (queue.has(id)) {
+        if (queue.sending(id)) return Promise.reject(new Error(SENDING_NOW));
+        const before = queued;
+        return queue.dismiss(id).then((removed) => {
+          for (const gone of removed) {
+            const item = before.find((entry) => entry.event.id === gone);
+            if (!item) continue;
+            deliveryWork.delete(gone);
+            for (const listener of dismissListeners)
+              notifyListener(() => listener(item));
+          }
+        });
+      }
       const pending = dismissing.get(id);
       if (pending) return pending;
       if (closed) return Promise.resolve();
       const attempt = attempts.get(id);
-      // Nothing was sent while an attempt waits, so removal ends the wait.
-      if (attempt && !attempt.waiting) return Promise.resolve();
       const item = visible.find((item) => item.event.id === id);
+      // Nothing was sent while an attempt waits, so removal ends the wait.
+      // Any other attempt goes on. A message's discard says so; other kinds
+      // resolve without removing anything, as they always have.
+      if (attempt && !attempt.waiting)
+        return item && isContent(item.event)
+          ? Promise.reject(new Error(SENDING_NOW))
+          : Promise.resolve();
       if (
         item?.recovery &&
         item.delivery !== "failed" &&
@@ -2191,29 +2616,45 @@ export function createOutbox(
       attempt?.controller?.abort(
         new DOMException("Removed before it was sent", "AbortError"),
       );
-      // Queue copies go first, so a later transfer cannot restore them.
-      // Under the transfer lock no window adds a queued edit meanwhile.
-      const remove = () =>
-        queueStorage && item
-          ? holdingFamily(
-              queueStorage,
-              // Edits another window moved into the journal count too.
-              async () => [
-                id,
-                ...dependents(id),
-                ...dependents(id, await storage.load({ readOnly: true })),
-              ],
-              async (closure) => {
-                const { rows } = await queuedRows(queueStorage, closure.ids);
-                await queueStorage.write({
-                  require: rows.map((op) => ({ id: op.id, rev: op.rev })),
-                  family: closure.family,
-                  remove: rows.map((op) => op.id),
-                });
-                await persist(id, "dismiss");
-              },
-            )
-          : persist(id, "dismiss");
+      const remove = async () => {
+        // Off, queue copies go first, so a later transfer cannot restore
+        // them; under the transfer lock no window adds a queued edit.
+        if (!sendQueue)
+          return item
+            ? holdingFamily(
+                queueStorage,
+                // Edits another window moved into the journal count too.
+                async () => [
+                  id,
+                  ...dependents(id),
+                  ...dependents(id, await storage.load({ readOnly: true })),
+                ],
+                async (closure) => {
+                  const { rows } = await queuedRows(queueStorage, closure.ids);
+                  await queueStorage.write({
+                    require: rows.map((op) => ({ id: op.id, rev: op.rev })),
+                    family: closure.family,
+                    remove: rows.map((op) => op.id),
+                  });
+                  await persist(id, "dismiss");
+                },
+              )
+            : persist(id, "dismiss");
+        if (item?.delivery === "seen") return persist(id, "dismiss");
+        // Queued edits and deletes of it go first, under its lock, so none
+        // outlives it and no window adds one meanwhile.
+        const before = queued;
+        const removed = await queue.discardWith([id, ...dependents(id)], () =>
+          persist(id, "dismiss"),
+        );
+        for (const gone of removed) {
+          const queuedItem = before.find((entry) => entry.event.id === gone);
+          if (!queuedItem) continue;
+          deliveryWork.delete(gone);
+          for (const listener of dismissListeners)
+            notifyListener(() => listener(queuedItem));
+        }
+      };
       const work = (
         owner ? withRecovery(id, owner, remove, true) : locked(id, remove)
       )
@@ -2229,7 +2670,7 @@ export function createOutbox(
   return {
     outbox,
     local: Object.freeze({
-      snapshot: () => finalVisible ?? visible,
+      snapshot: () => finalVisible ?? local,
       subscribe: (listener: () => void) => subscribe(localListeners, listener),
     }),
     ready: adopted,
@@ -2243,12 +2684,23 @@ export function createOutbox(
         .filter(([, item]) => !keep(item.event))
         .map(([id]) => id);
       for (const id of removed) completed.delete(id);
-      if (removed.length) notify();
+      const dropped = landed
+        .entries()
+        .filter(([, item]) => !keep(item.event))
+        .map(([id]) => id);
+      for (const id of dropped) landed.delete(id);
+      if (removed.length || dropped.length) notify();
       // Queue behind hydration so a revoke cannot be undone by an old disk load.
       void persist("access-revoked").catch(() => {});
     },
+    /** The relay connection was (re)established. */
+    reconnected() {
+      queue.reconnected();
+      refreshJournal();
+    },
     observe(events: readonly RelayEvent[]) {
       if (closed) return;
+      queue.observe(events);
       const byId = new Map(events.map((event) => [event.id, event]));
       const confirmed = snapshot.flatMap((item) => {
         const event = byId.get(item.event.id);
@@ -2304,9 +2756,11 @@ export function createOutbox(
     },
     dispose() {
       if (closed) return;
-      finalSnapshot = snapshot;
-      finalVisible = visible;
+      finalSnapshot = outstanding();
+      finalVisible = local;
       closed = true;
+      queue.dispose();
+      unsubscribeJournal?.();
       admissionGates.clear();
       sendHolds.clear();
       lifetime.abort();
@@ -2325,7 +2779,7 @@ export function createOutbox(
         .catch(() => {})
         .finally(() => {
           storage.close?.();
-          queueStorage?.close?.();
+          if (!sendQueue) queueStorage.close?.();
         });
     },
   };

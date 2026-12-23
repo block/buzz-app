@@ -1,11 +1,12 @@
 import { assert, afterEach, expect, it, vi } from "vitest";
 import { createRelaySession } from "./session";
-import { keypair, metadata, ownedProfile, signed } from "./testing";
+import { keypair, metadata, ownedProfile, sendQueue, signed } from "./testing";
 import { matchesEvent } from "./projection";
 import { SOLO_LABEL } from "../solo/labels";
 import { soloAdminKey } from "./solo-admins";
 import { validateMemberAdministrationTemplate } from "../channel-members/administration-protocol";
 import type { OutgoingEvent } from "./outbox";
+import { memorySendQueueStorage } from "./send-queue-storage";
 import { eventDto, type ReadFilter, type RelayEvent } from "./events";
 import type { EventTemplate } from "nostr-tools";
 
@@ -34,6 +35,7 @@ function setup() {
   let blockedCreateReads = 0;
   let finished = false;
   let journal: readonly OutgoingEvent[] = [];
+  const queued = memorySendQueueStorage();
   const unfinished = (items: readonly OutgoingEvent[]) =>
     finished
       ? items.filter((item) => item.recovery?.key !== soloAdminKey(channel))
@@ -135,6 +137,7 @@ function setup() {
           journal = structuredClone(unfinished(next));
         },
       },
+      sendQueueStorage: queued,
     });
     sessions.push(owner);
     await owner.session.outbox?.ready();
@@ -400,6 +403,9 @@ it("finishes setup that expires while a send waits on an unreadable create", asy
   );
   first.dispose();
   const resumed = await h.open();
+  // With the send queue a failed message holds its conversation's later
+  // sends until discarded.
+  if (sendQueue) await resumed.session.outbox?.dismiss(message);
   const blocked = h.blockedCreateReads();
   const next = resumed.session.messages.send(
     h.channel,
@@ -414,9 +420,34 @@ it("finishes setup that expires while a send waits on an unreadable create", asy
     .spyOn(Date, "now")
     .mockReturnValue(Date.now() + 16 * 60 * 1000);
   try {
-    await vi.waitFor(() => expect(h.events.has(next)).toBe(true), {
-      timeout: 10_000,
-    });
+    if (sendQueue) {
+      // Past the relay's timestamp window the held message expires unsent;
+      // Retry sends a new copy.
+      await vi.waitFor(
+        () =>
+          expect(
+            resumed.session.outbox
+              ?.snapshot()
+              .find((item) => item.event.id === next),
+          ).toMatchObject({
+            delivery: "failed",
+            error: "Not sent. Retry sends it again as a new message.",
+          }),
+        { timeout: 10_000 },
+      );
+      expect(h.events.has(next)).toBe(false);
+      // Setup still finishes.
+      await vi.waitFor(() =>
+        expect(
+          resumed.session.outbox?.snapshot().some((item) => item.recovery),
+        ).toBe(false),
+      );
+    }
+    // The journal sends the held message once setup finishes.
+    else
+      await vi.waitFor(() => expect(h.events.has(next)).toBe(true), {
+        timeout: 10_000,
+      });
     expect(h.adminPublish).toHaveBeenCalledOnce();
   } finally {
     clock.mockRestore();
@@ -491,6 +522,9 @@ it("sends from a window whose setup another window already finished", async () =
   );
   const second = await h.open();
   first.dispose();
+  // With the send queue a failed message holds its conversation's later
+  // sends until discarded.
+  if (sendQueue) await second.session.outbox?.dismiss(message);
   h.finishElsewhere();
   const next = second.session.messages.send(
     h.channel,

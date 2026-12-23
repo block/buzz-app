@@ -3621,6 +3621,7 @@ function Timeline({
                   startsThreads={startsThreads}
                   {...(onOpenMediaReview ? { onOpenMediaReview } : {})}
                   retry={queries.outbox?.retry}
+                  discard={queries.outbox?.dismiss}
                   keepMounted={keepRowMounted}
                   onExpandDetails={expandDetails}
                   onAutoOpenDetails={openedDetails}

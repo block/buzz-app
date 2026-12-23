@@ -19,12 +19,17 @@ import {
   message,
   metadata,
   roster,
+  sendQueue,
   signed,
   threadWindowQuery,
 } from "../relay/testing";
 import { ThreadPanel } from "./ThreadPanel";
 import { MediaReviewViewer } from "./MediaReviewViewer";
 import { PublishRejected, type OutboxStorage } from "../relay/outbox";
+import {
+  memorySendQueueStorage,
+  type SendQueueStorage,
+} from "../relay/send-queue-storage";
 import type { RelayEvent } from "../relay/events";
 import type { ComposerInputElement } from "./composer-dom";
 import { composerDOMFixture } from "./composer-testing";
@@ -185,6 +190,7 @@ function editOwner(
     signal?: AbortSignal,
   ) => Promise<void> = async () => {},
   exactOnly?: string,
+  sendQueueStorage?: SendQueueStorage,
 ) {
   const relay = keypair();
   return createRelaySession(
@@ -225,7 +231,10 @@ function editOwner(
         publish,
       },
     },
-    { outboxStorage: storage },
+    {
+      outboxStorage: storage,
+      ...(sendQueueStorage ? { sendQueueStorage } : {}),
+    },
   );
 }
 
@@ -375,6 +384,7 @@ it.each(["reject", "commit"] as const)(
     });
     let holdRemoval = false;
     let operation: string | undefined;
+    // The journal and the send queue each remove the edit from their own store.
     const storage: OutboxStorage = {
       load: () => [],
       async save(records) {
@@ -387,10 +397,26 @@ it.each(["reject", "commit"] as const)(
         }
       },
     };
+    const queued = memorySendQueueStorage();
+    const write = queued.write.bind(queued);
+    queued.write = async (change) => {
+      if (holdRemoval && operation && change.remove?.includes(operation)) {
+        saving();
+        await gate;
+      }
+      return write(change);
+    };
     const publish = vi
       .fn(async (_event: RelayEvent, _signal?: AbortSignal) => {})
       .mockRejectedValueOnce(new PublishRejected("Edit rejected"));
-    const owner = editOwner(viewer, [root, reply], storage, publish);
+    const owner = editOwner(
+      viewer,
+      [root, reply],
+      sendQueue ? undefined : storage,
+      publish,
+      undefined,
+      sendQueue ? queued : undefined,
+    );
     try {
       await authorize(owner);
       render(

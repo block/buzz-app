@@ -890,6 +890,12 @@ function DeleteMessageDialog({
         const item = session.outbox
           ?.snapshot()
           .find((item) => item.event.id === row.id);
+        // Another window already settled it. Only the unconfirmed wording
+        // covers a copy that was sent meanwhile.
+        if (session.outbox && !item && unconfirmed) {
+          close();
+          return;
+        }
         if (!session.outbox || !discardable(session, row, item))
           throw new Error(
             "This message’s delivery changed. Cancel to see its current status.",

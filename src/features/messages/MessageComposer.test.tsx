@@ -91,6 +91,11 @@ import { localAgentsFixture } from "../agents/local-testing";
 import { UploadError, UPLOAD_FAILURES } from "../relay/attachments";
 import { requestScheduledEdit } from "./ScheduleSend";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
+import type { Tours } from "../tours/service";
+import {
+  keepAgentsPreference,
+  setKeepAgentsPreference,
+} from "./keep-agents-preference";
 import type { Outbox, OutgoingEvent } from "../relay/outbox";
 import { createMessages } from "../relay/messages";
 import { ClaudeProcess } from "../../bundled/claude-code/claude";
@@ -153,6 +158,7 @@ import {
   authoredDraft,
   hasDraftContent,
   mentionDraft,
+  type MentionDraft,
   withHumanMentionSelection,
 } from "./mention-draft";
 import { emojiMatches, type CustomEmoji } from "../relay/emoji";
@@ -379,6 +385,8 @@ it("a team pick is one chip even when a member's name starts it, and the sent me
   ]);
 });
 
+/** Tours the default harness offers its composer, when a test sets them. */
+let harnessTours: Tours | undefined;
 function mount(
   options: Partial<MessageComposerProps> = {},
   control?: LocalAgents,
@@ -635,6 +643,7 @@ function mount(
             return () => completionListeners.delete(listener);
           },
         },
+        ...(harnessTours && { tours: harnessTours }),
       },
       ...options,
     } as Omit<MessageComposerProps, "session"> & { session: RelaySession };
@@ -1642,7 +1651,9 @@ it("keeps unpublished completions invisible but lets Escape revoke pending work"
   const pending = h.completionRequests.length - 1;
   expect(pending).toBeGreaterThanOrEqual(0);
   expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
-  expect(screen.queryByRole("status", { name: "" })).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("region", { name: "Delayed suggestions" }),
+  ).not.toBeInTheDocument();
   expect(input).not.toHaveAttribute("aria-controls");
   expect(input).not.toHaveAttribute("aria-haspopup");
   fireEvent.keyDown(input, { key: "Escape" });
@@ -1666,7 +1677,10 @@ it("shows provider-owned pending and retry states and hides an empty publication
   act(() => {
     publish({ items: [], status: "Searching fixture…" });
   });
-  expect(screen.getByRole("status", { name: "" })).toHaveTextContent(
+  const suggestions = screen.getByRole("region", {
+    name: "Delayed suggestions",
+  });
+  expect(within(suggestions).getByRole("status")).toHaveTextContent(
     "Searching fixture…",
   );
   const retry = vi.fn(() =>
@@ -25617,5 +25631,515 @@ describe("clearing a draft back to the agents Buzz tagged", () => {
     expect(h.commands().recipients?.map((person) => person.pubkey)).toEqual([
       first.pubkey,
     ]);
+  });
+});
+
+describe("the card about clearing keeping agents", () => {
+  /** Tours that give the card its turn only while `open` and it asks. */
+  function fakeTours() {
+    const listeners = new Set<() => void>();
+    const asking = new Set<string>();
+    let open = true;
+    const changed = () => {
+      for (const listener of [...listeners]) listener();
+    };
+    const tours: Tours = {
+      declare: () => () => {},
+      request(key) {
+        asking.add(key);
+        changed();
+        return () => {
+          asking.delete(key);
+          changed();
+        };
+      },
+      current: () => (open ? [...asking][0] : undefined),
+      end(key) {
+        if (!asking.has(key)) return;
+        open = false;
+        changed();
+      },
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+    return {
+      tours,
+      setOpen(next: boolean) {
+        open = next;
+        act(changed);
+      },
+    };
+  }
+  afterEach(() => {
+    harnessTours = undefined;
+  });
+  const mountWith = (tours: Tours) => {
+    harnessTours = tours;
+    const h = mount();
+    h.setProfiles(honeyAgent);
+    act(() => {
+      h.commands().insertMention(first);
+      h.commands().insertText("hello");
+    });
+    return h;
+  };
+  const clear = (h: ReturnType<typeof mount>) =>
+    h.user.keyboard("{Control>}a{/Control}{Backspace}");
+  const card = () =>
+    screen.queryByRole("heading", { name: "Your agents stay tagged" });
+  const switchedBack = async () =>
+    within(
+      await screen.findByRole("region", { name: "Message box updates" }),
+    ).findByText("Your agents stay tagged again.");
+
+  function mountThread(remembersHoney: boolean) {
+    harnessTours = fakeTours().tours;
+    const viewer = "e".repeat(64);
+    const message = (id: string, pubkey: string) =>
+      editableMessage({
+        id: id.repeat(64),
+        authorId: viewer,
+        mentions: [pubkey],
+      });
+    const honey = message("1", first.pubkey);
+    const h = mount(
+      {
+        threadRootId: "channel-id",
+        threadSeed: remembersHoney ? honey : undefined,
+      },
+      undefined,
+      viewer,
+    );
+    h.setProfiles(
+      new Map([...honeyAgent, [second.pubkey, { name: "Bea", isAgent: true }]]),
+    );
+    return { h, bea: message("2", second.pubkey) };
+  }
+
+  it.each(["list", "latest-message", "thread", "single"] as const)(
+    "Undo follows the current automatic tags after clearing a %s suggestion",
+    async (source) => {
+      const { h, bea } = mountThread(
+        source === "thread" || source === "latest-message",
+      );
+      if (source === "single") h.setWorkspaceDefault(first.pubkey);
+      if (source === "list") h.setWorkspaceDefault([first.pubkey]);
+      if (source === "latest-message") h.setWorkspaceDefault({ source });
+      expect(h.input()).toHaveValue("@Honey ");
+      act(() => {
+        h.input().focus();
+        h.input().setSelectionRange(7, 7);
+        h.commands().insertText("hello");
+      });
+      await clear(h);
+      fireEvent.click(screen.getByRole("button", { name: "Use the old way" }));
+      act(() => h.input().blur());
+      if (source === "latest-message") h.setWorkspaceDefault([second.pubkey]);
+      expect(h.input()).toHaveValue("");
+      fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+      await switchedBack();
+      const changed = source === "latest-message";
+      expect(h.input()).toHaveValue(changed ? "@Bea " : "@Honey ");
+      act(() => h.input().blur());
+      expect(
+        readView("scope", "draft:channel:thread:channel-id", null),
+      ).toEqual(emptied);
+      if (source === "thread") h.retarget({ threadSeed: bea });
+      else if (source === "single") h.setWorkspaceDefault(second.pubkey);
+      else h.setWorkspaceDefault([changed ? first.pubkey : second.pubkey]);
+      expect(h.input()).toHaveValue(changed ? "@Honey " : "@Bea ");
+    },
+  );
+
+  it("shows once a clear keeps an agent, and Keep it leaves the new way on", async () => {
+    const h = mountWith(fakeTours().tours);
+    expect(card()).toBeNull();
+    await clear(h);
+    expect(h.input()).toHaveValue("@Honey ");
+    expect(card()).toBeInTheDocument();
+    // It stays while the person types on.
+    act(() => h.commands().insertText("again"));
+    expect(card()).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Keep it" }));
+    expect(card()).toBeNull();
+    expect(keepAgentsPreference()).toBe(true);
+    await clear(h);
+    expect(h.input()).toHaveValue("@Honey ");
+    expect(card()).toBeNull();
+  });
+
+  it("withdraws the card while another tab is shown and resumes it on return", async () => {
+    const h = mountWith(fakeTours().tours);
+    await clear(h);
+    expect(card()).toBeInTheDocument();
+    h.retarget({ shown: false });
+    expect(card()).toBeNull();
+    h.retarget({ shown: true });
+    expect(card()).toBeInTheDocument();
+  });
+
+  it("doesn't open by itself later when a clear couldn't show it", async () => {
+    const t = fakeTours();
+    t.setOpen(false);
+    const h = mountWith(t.tours);
+    await clear(h);
+    expect(card()).toBeNull();
+    t.setOpen(true);
+    act(() => h.commands().insertText("next"));
+    expect(card()).toBeNull();
+    await clear(h);
+    expect(card()).toBeInTheDocument();
+  });
+
+  it.each([
+    [
+      "a GIF",
+      { gifs: ["![Party](https://example.org/party.gif)"] },
+      "Remove Party",
+    ],
+    [
+      "a forward",
+      {
+        forward: {
+          version: 1,
+          origin: "https://another.example",
+          channelId: "private",
+          id: "c".repeat(64),
+        },
+      },
+      "Remove forwarded message",
+    ],
+  ] as const)(
+    "Use the old way removes agents with %s attached, and Undo brings them back",
+    async (_, attachment, remove) => {
+      writeView("scope", "draft:channel", {
+        text: "",
+        recipients: [],
+        ...attachment,
+      });
+      const h = mountWith(fakeTours().tours);
+      await clear(h);
+      fireEvent.click(screen.getByRole("button", { name: "Use the old way" }));
+      expect(card()).toBeNull();
+      expect(keepAgentsPreference()).toBe(false);
+      expect(h.input().value.trim()).toBe("");
+      expect(screen.getByRole("button", { name: remove })).toBeInTheDocument();
+      fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+      await switchedBack();
+      expect(keepAgentsPreference()).toBe(true);
+      expect(h.input()).toHaveValue("@Honey ");
+      expect(screen.getByRole("button", { name: remove })).toBeInTheDocument();
+    },
+  );
+
+  it("Use the old way keeps agents the person has typed after, and Undo leaves newer text alone", async () => {
+    const t = fakeTours();
+    const h = mountWith(t.tours);
+    await clear(h);
+    act(() => h.commands().insertText("new words"));
+    fireEvent.click(screen.getByRole("button", { name: "Use the old way" }));
+    expect(h.input()).toHaveValue("@Honey new words");
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    await switchedBack();
+    expect(h.input()).toHaveValue("@Honey new words");
+  });
+
+  it("Undo after typing tags the agents again before the newer text", async () => {
+    const t = fakeTours();
+    const h = mountWith(t.tours);
+    await clear(h);
+    fireEvent.click(screen.getByRole("button", { name: "Use the old way" }));
+    act(() => {
+      h.input().focus();
+      h.commands().insertText("typed since");
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    await switchedBack();
+    expect(h.input().value.replace(/\s+/g, " ")).toBe("@Honey typed since");
+  });
+
+  it.each([
+    ["Keep it", "@Honey "],
+    ["Use the old way", ""],
+    ["Close", "@Honey "],
+    ["Escape", "@Honey "],
+  ])("typing carries on in the message after %s", async (answer, left) => {
+    const h = mountWith(fakeTours().tours);
+    await clear(h);
+    if (answer === "Escape") {
+      act(() => screen.getByRole("button", { name: "Keep it" }).focus());
+      await h.user.keyboard("{Escape}");
+    } else await h.user.click(screen.getByRole("button", { name: answer }));
+    expect(card()).toBeNull();
+    expect(h.input()).toHaveFocus();
+    expect(h.input().value.trim()).toBe(left.trim());
+  });
+
+  it("keeps the caret where it was through the old way and its Undo", async () => {
+    const h = mountWith(fakeTours().tours);
+    await clear(h);
+    act(() => h.commands().insertText("new words"));
+    act(() => h.input().setSelectionRange(10, 10));
+    await h.user.click(screen.getByRole("button", { name: "Use the old way" }));
+    expect(h.input()).toHaveFocus();
+    expect(h.input().selectionStart).toBe(10);
+    await h.user.click(await screen.findByRole("button", { name: "Undo" }));
+    expect(h.input()).toHaveFocus();
+    expect(h.input().selectionStart).toBe(10);
+  });
+
+  const undo = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    await switchedBack();
+    expect(keepAgentsPreference()).toBe(true);
+  };
+
+  it("Undo puts a saved team back as its one chip, before newer text", async () => {
+    writeView("scope", "draft:channel", {
+      text: "@Honey Crew hello",
+      recipients: [first, second].map((person) => ({
+        ...person,
+        team: "Honey Crew",
+        start: 0,
+        end: 11,
+      })),
+    });
+    harnessTours = fakeTours().tours;
+    const h = mount();
+    h.setProfiles(
+      new Map([
+        [first.pubkey, { name: "Honey", isAgent: true }],
+        [second.pubkey, { name: "Bea", isAgent: true }],
+      ]),
+    );
+    act(() => h.input().focus());
+    await clear(h);
+    expect(h.input()).toHaveValue("@Honey Crew ");
+    await h.user.click(screen.getByRole("button", { name: "Use the old way" }));
+    expect(h.commands().recipients).toEqual([]);
+    act(() => h.commands().insertText("next"));
+    await undo();
+    expect(h.input().value.replace(/\s+/g, " ")).toBe("@Honey Crew next");
+    expect(
+      within(h.input()).getAllByRole("img", { name: /^Team Honey Crew/ }),
+    ).toHaveLength(1);
+    expect(h.commands().recipients.map((person) => person.pubkey)).toEqual([
+      first.pubkey,
+      second.pubkey,
+    ]);
+    act(() => h.commands().insertText("!"));
+    expect(h.input().value).toMatch(/next!$/);
+  });
+
+  it.each([
+    "automatic",
+    "automatic then typed",
+    "picked",
+    "picked then typed",
+    "file attached",
+  ] as const)(
+    "Undo after a newer reply keeps only the right recipient (%s)",
+    async (source) => {
+      const picked = source.startsWith("picked");
+      const typed = source.endsWith("typed");
+      const attached = source === "file attached";
+      const { h, bea } = mountThread(!picked);
+      if (attached)
+        h.retarget({
+          session: { ...h.session, attachments: { upload: vi.fn() } },
+        });
+      act(() => {
+        h.input().focus();
+        if (picked)
+          withHumanMentionSelection({ isTrusted: true } as Event, () =>
+            h.commands().insertMention(first),
+          );
+        h.input().setSelectionRange(7, 7);
+        h.commands().insertText("hello");
+      });
+      if (attached) {
+        attachByPaste(h.input());
+        await screen.findByText("notes.txt");
+        expect(h.input()).toHaveValue("@Honey hello");
+        act(() => h.input().focus());
+      }
+      await clear(h);
+      expect(h.input()).toHaveValue("@Honey ");
+      fireEvent.click(screen.getByRole("button", { name: "Use the old way" }));
+      // A hand pick blocks new suggestions until the thread is shown again.
+      if (picked) h.retarget({ shown: false });
+      h.retarget({ shown: true, threadSeed: bea });
+      if (attached)
+        act(() =>
+          withHumanMentionSelection({ isTrusted: true } as Event, () =>
+            h.commands().insertMention({ ...second, name: "Bea" }),
+          ),
+        );
+      expect(h.input()).toHaveValue("@Bea ");
+      if (typed) act(() => h.commands().insertText("hi"));
+      await undo();
+      expect(h.commands().recipients?.map((person) => person.pubkey)).toEqual([
+        picked && !typed ? first.pubkey : second.pubkey,
+      ]);
+      act(() => h.input().blur());
+      const saved = readView<MentionDraft | null>(
+        "scope",
+        "draft:channel:thread:channel-id",
+        null,
+      );
+      if (attached) {
+        expect(screen.getByText("notes.txt")).toBeVisible();
+        expect(saved?.recipients).toMatchObject([
+          { pubkey: second.pubkey, explicit: true },
+        ]);
+      } else if (picked && !typed)
+        expect(saved?.recipients).toMatchObject([
+          { pubkey: first.pubkey, explicit: true },
+        ]);
+      else if (typed) expect(saved?.text).toBe("@Bea hi");
+      else expect(saved).toEqual(emptied);
+    },
+  );
+
+  it.each([true, false])(
+    "Undo keeps whether the person picked the agent themselves (%s)",
+    async (picked) => {
+      harnessTours = fakeTours().tours;
+      const h = mount();
+      h.setProfiles(honeyAgent);
+      act(() => {
+        withHumanMentionSelection({ isTrusted: picked } as Event, () =>
+          h.commands().insertMention(first),
+        );
+        h.commands().insertText("hello");
+      });
+      await clear(h);
+      fireEvent.click(screen.getByRole("button", { name: "Use the old way" }));
+      await undo();
+      act(() => h.commands().insertText("again"));
+      act(() => h.input().blur());
+      const saved = readView<MentionDraft | null>(
+        "scope",
+        "draft:channel",
+        null,
+      );
+      expect(saved?.text).toBe("@Honey again");
+      expect(saved?.recipients.map((person) => person.explicit)).toEqual([
+        picked || undefined,
+      ]);
+    },
+  );
+
+  it("Undo checks who the composer can still tag after the card closes", async () => {
+    harnessTours = fakeTours().tours;
+    const h = mount();
+    const outside = { pubkey: "c".repeat(64), name: "Cam" };
+    h.setProfiles(new Map([[outside.pubkey, { name: "Cam", isAgent: true }]]));
+    act(() => {
+      h.commands().insertMention(outside);
+      h.commands().insertText("hello");
+    });
+    await clear(h);
+    expect(h.input()).toHaveValue("@Cam ");
+    fireEvent.click(screen.getByRole("button", { name: "Use the old way" }));
+    // Only chat members and agents in the library are now available.
+    h.retarget({ inviteAgents: true });
+    await undo();
+    expect(h.commands().recipients).toEqual([]);
+  });
+
+  it("Undo leaves a sent message being edited alone", async () => {
+    harnessTours = fakeTours().tours;
+    const h = mount({}, undefined, second.pubkey);
+    h.setProfiles(honeyAgent);
+    h.setRows([editableMessage({ authorId: second.pubkey })]);
+    act(() => {
+      h.commands().insertMention(first);
+      h.commands().insertText("hello");
+    });
+    await clear(h);
+    fireEvent.click(screen.getByRole("button", { name: "Use the old way" }));
+    fireEvent.keyDown(h.input(), { key: "ArrowUp" });
+    expect(h.input()).toHaveValue("Original message");
+    await undo();
+    expect(h.input()).toHaveValue("Original message");
+  });
+
+  it("Undo leaves a scheduled message being edited alone", async () => {
+    const h = mountWith(fakeTours().tours);
+    await clear(h);
+    fireEvent.click(screen.getByRole("button", { name: "Use the old way" }));
+    const at = Math.floor(Date.now() / 1000) + 3600;
+    act(() =>
+      requestScheduledEdit({
+        id: "a".repeat(32),
+        eventId: "e",
+        createdAt: at - 3600,
+        generation: 1,
+        state: "pending",
+        sendAt: at,
+        channelId: "channel",
+        message: {
+          id: "m",
+          pubkey: "p",
+          created_at: at,
+          kind: 9,
+          tags: [["h", "channel"]],
+          content: "Later",
+        },
+      }),
+    );
+    expect(h.input()).toHaveValue("Later");
+    await undo();
+    expect(h.input()).toHaveValue("Later");
+  });
+
+  it("Undo after canceling an edit still tags the message the agents left", async () => {
+    harnessTours = fakeTours().tours;
+    const h = mount({}, undefined, second.pubkey);
+    h.setProfiles(honeyAgent);
+    h.setRows([editableMessage({ authorId: second.pubkey })]);
+    act(() => {
+      h.commands().insertMention(first);
+      h.commands().insertText("hello");
+    });
+    await clear(h);
+    fireEvent.click(screen.getByRole("button", { name: "Use the old way" }));
+    fireEvent.keyDown(h.input(), { key: "ArrowUp" });
+    expect(h.input()).toHaveValue("Original message");
+    fireEvent.keyDown(h.input(), { key: "Escape" });
+    await undo();
+    expect(h.input()).toHaveValue("@Honey ");
+  });
+
+  it("Undo after sending leaves the next message alone", async () => {
+    const h = mountWith(fakeTours().tours);
+    await clear(h);
+    fireEvent.click(screen.getByRole("button", { name: "Use the old way" }));
+    act(() => h.commands().insertText("sent without agents"));
+    h.submit();
+    expect(h.messages.send).toHaveBeenCalledOnce();
+    act(() => h.commands().insertText("next message"));
+    expect(h.input()).toHaveValue("next message");
+    await undo();
+    expect(h.input()).toHaveValue("next message");
+  });
+
+  it("with the setting off, a clear takes the agents too and the card stays hidden", async () => {
+    setKeepAgentsPreference(false);
+    const h = mountWith(fakeTours().tours);
+    await clear(h);
+    expect(h.input()).toHaveValue("");
+    expect(card()).toBeNull();
+  });
+
+  it("turning the setting on applies to an open composer at once", async () => {
+    setKeepAgentsPreference(false);
+    const h = mountWith(fakeTours().tours);
+    act(() => setKeepAgentsPreference(true));
+    await clear(h);
+    expect(h.input()).toHaveValue("@Honey ");
   });
 });

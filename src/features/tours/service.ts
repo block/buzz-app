@@ -14,12 +14,24 @@ export type TourDeclaration = {
   /** Higher goes first among Buzz's own tours, or among other plugins'.
    * 0 by default. */
   priority?: number | undefined;
+  /** The last day it can be given a turn, as a local `YYYY-MM-DD` date. One
+   * with its turn keeps it past that day until it's answered or withdrawn,
+   * even if something covers it as the day ends. It isn't marked seen, so a
+   * later date brings it back. Without one it never expires. */
+  lastDay?: string | undefined;
+  /** For one that explains what the person just did, so waiting would lose the
+   * moment: it shows as soon as it asks, if it's due. It neither needs nor
+   * uses up the day's turn, and another tour that's open steps aside for it.
+   * Ask only in answer to that action. Only for tours that ship with Buzz;
+   * another plugin's takes a turn like any other. */
+  immediate?: boolean | undefined;
 };
 
 /**
  * Takes turns between introductions that open on their own, such as tours, so
- * a person gets at most one a day, the most important first. Anything opened
- * only because the person asked for it doesn't need a turn.
+ * a person gets at most one a day, the most important first. One that explains
+ * what they just did can be `immediate` and not wait. Anything opened only
+ * because the person asked for it doesn't need a turn.
  */
 export interface Tours {
   /** Declares a tour when its plugin starts, before it can show, so someone
@@ -52,7 +64,7 @@ export const newToBuzzKey = "buzz.tours/new-to-buzz";
 
 /** How long to wait after the first tour asks before choosing one, so every
  * tour due as the app opens gets a say. */
-const SETTLE_MS = 1000;
+export const SETTLE_MS = 1000;
 
 /** A day starts at 4am local time, so someone working past midnight doesn't
  * get a new tour as their day winds down. */
@@ -66,6 +78,16 @@ const dayOf = (now: Date) =>
     now.getMonth(),
     now.getDate() - (now.getHours() < DAY_STARTS_AT ? 1 : 0),
   );
+
+/** Whether the day `now` belongs to is after `lastDay`. */
+const isPast = (lastDay: string, now: Date) => {
+  const day = dayOf(now);
+  const two = (part: number) => String(part).padStart(2, "0");
+  return (
+    `${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}` >
+    lastDay
+  );
+};
 
 /** Set the day a tour first shows. */
 const dayKey = (now: Date) => {
@@ -109,6 +131,8 @@ export class ToursService extends Service implements Tours {
   private readonly requests = new Set<string>();
   /** The tour given a day's turn, and that day, until it ends. */
   private holder: { key: string; day: string } | undefined;
+  /** The holder, while it asks: showing, or aside for an immediate tour. */
+  private open: string | undefined;
   private turn: string | undefined;
   private settling: ReturnType<typeof setTimeout> | undefined;
   private midnight: ReturnType<typeof setTimeout> | undefined;
@@ -131,7 +155,7 @@ export class ToursService extends Service implements Tours {
         this.settling = this.midnight = undefined;
         this.declared.clear();
         this.requests.clear();
-        this.holder = this.turn = undefined;
+        this.holder = this.open = this.turn = undefined;
         this.listeners.clear();
       };
     });
@@ -203,7 +227,25 @@ export class ToursService extends Service implements Tours {
     return (
       !!tour &&
       this.seen.has(key) === false &&
+      // One with its turn keeps it, even if something covers it. Once
+      // withdrawn, it's over.
+      (!tour.lastDay ||
+        this.turn === key ||
+        this.open === key ||
+        !isPast(tour.lastDay, new Date())) &&
       (tour.kind !== "welcome" || this.seen.has(newToBuzzKey) === true)
+    );
+  }
+
+  private immediate(key: string) {
+    const tour = this.declared.get(key);
+    return tour?.immediate === true && tour.builtIn;
+  }
+
+  /** The requested tours that take turns and are due. */
+  private waiting() {
+    return [...this.requests].filter(
+      (key) => !this.immediate(key) && this.due(key),
     );
   }
 
@@ -213,11 +255,10 @@ export class ToursService extends Service implements Tours {
     const day = dayKey(new Date());
     if (this.holder || this.seen.has(day) !== false) return;
     let next: (TourDeclaration & { builtIn: boolean }) | undefined;
-    for (const key of this.requests) {
+    for (const key of this.waiting()) {
       const tour = this.declared.get(key);
       if (
         tour &&
-        this.due(key) &&
         (!next ||
           (tour.builtIn && !next.builtIn) ||
           (tour.builtIn === next.builtIn &&
@@ -253,10 +294,10 @@ export class ToursService extends Service implements Tours {
       } else this.holder = undefined;
     }
     if (!this.holder)
-      for (const key of this.requests)
-        if (this.due(key) && this.seen.has(heldKey(day, key)) === true)
+      for (const key of this.waiting())
+        if (this.seen.has(heldKey(day, key)) === true)
           this.holder = { key, day };
-    const waiting = [...this.requests].some((key) => this.due(key));
+    const waiting = this.waiting().length > 0;
     if (
       waiting &&
       !this.holder &&
@@ -266,10 +307,16 @@ export class ToursService extends Service implements Tours {
       this.settling = setTimeout(this.choose, SETTLE_MS);
     if ((waiting || this.holder) && this.midnight === undefined)
       this.midnight = setTimeout(this.dawn, untilTomorrow(now));
-    const next =
+    this.open =
       this.holder && this.requests.has(this.holder.key)
         ? this.holder.key
         : undefined;
+    // The one already up stays ahead of another that asks.
+    const immediate = [...this.requests].filter(
+      (key) => this.immediate(key) && this.due(key),
+    );
+    const next =
+      immediate.find((key) => key === this.turn) ?? immediate[0] ?? this.open;
     if (next === this.turn) return;
     this.turn = next;
     for (const listener of [...this.listeners]) listener();

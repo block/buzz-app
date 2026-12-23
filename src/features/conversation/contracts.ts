@@ -690,6 +690,8 @@ export type ConversationExtensions = Readonly<{
   detailsPolicies?: ContributionReader<DetailsPolicy>;
   threadBroadcastPolicies?: ContributionReader<ThreadBroadcastPolicy>;
   composerDefaults?: ContributionReader<ComposerDefault>;
+  /** The host's tours, for introductions its composers open on their own. */
+  tours?: import("../tours/service").Tours | undefined;
 }>;
 /** An opt-in automatic recipient set, or the eligible agents tagged by the
  * viewer's latest message in this conversation. Empty sets suppress fallback;

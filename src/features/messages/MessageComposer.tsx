@@ -48,8 +48,15 @@ import { useMessageDeletion } from "./MessageManagement";
 import { animate, useReducedMotion } from "motion/react";
 import {
   ToastNotice,
+  useComposerToast,
   useToastNotification,
 } from "../../shared/design-system/ui/Toast";
+import toastLine from "./ComposerToastLine.module.css";
+import { ClearKeepsAgentsTour } from "./ClearKeepsAgentsTour";
+import {
+  setKeepAgentsPreference,
+  useKeepAgentsPreference,
+} from "./keep-agents-preference";
 import { writeClipboardText } from "../../shared/clipboard";
 import {
   AddressedAgentsContext,
@@ -223,6 +230,7 @@ import {
   draftRevision,
   savedDraft,
   hasHumanMentionSelection,
+  withRestoredMention,
   hostComposerProvenance,
   stageableGif,
   type MentionDraft,
@@ -765,6 +773,12 @@ function taggedKey(recipients: readonly MentionRecipient[]) {
 
 function routedKey(agents: readonly MentionRecipient[]) {
   return JSON.stringify(agents.map(({ pubkey, name }) => ({ pubkey, name })));
+}
+
+/** The editor part of a clear. Attachments such as GIFs and forwards
+ * belong to the composer and say nothing about typing since the clear. */
+function clearedEditor({ text, recipients }: MentionDraft) {
+  return JSON.stringify([text, recipients]);
 }
 
 /** No text, mention, chat card or GIF: nothing the user has put in yet. */
@@ -1669,6 +1683,24 @@ function Composer({
   const bringing = useBringAgents(session, agents, channelId, () => {
     if (permitted.current) input.current?.focus();
   });
+  const notice = useComposerToast({ presented: active && !submission });
+  const keepAgents = useKeepAgentsPreference();
+  const currentAgentKeys = () =>
+    knownAgentPubkeys(
+      session.profiles.snapshot(),
+      session.agentChoices.snapshot(),
+    );
+  // Clears that kept agents: each lets the card that explains it ask for its
+  // turn.
+  const [keptClears, setKeptClears] = useState(0);
+  const clearedTo = useRef<string | undefined>(undefined);
+  // Which new message this composer holds, counted as each is sent or another
+  // draft takes its place. Editing sets it aside and brings back the same one.
+  const messageNumber = useRef(0);
+  const startNextMessage = () => {
+    messageNumber.current++;
+    clearedTo.current = undefined;
+  };
   const outside = useOutsideMentions({
     session,
     channelId,
@@ -2471,6 +2503,7 @@ function Composer({
     savedCursor.current = draftRetirementCursor(scope, draftKey);
     dirty.current = false;
     edited.current = false;
+    startNextMessage();
     // A replacement from storage is not this editor's automatic prefill.
     automaticTag.current = undefined;
     valueRef.current = next;
@@ -3312,11 +3345,44 @@ function Composer({
     if (focus) input.current?.focus();
     return true;
   }
+  /** The card's answer. The old way clears agents with the text again, and
+   * takes the agents of the clear that asked off this message too, unless
+   * the person has typed since. Undo brings both back without touching what
+   * they typed; once that message is sent, or while another is being edited,
+   * it brings back only the setting. Each answer closes what was focused, so
+   * typing carries on in the composer, at the caret it had. */
+  function answerClearTour(answer: "keep" | "old") {
+    input.current?.focus();
+    if (answer === "keep") return;
+    setKeepAgentsPreference(false);
+    const now = valueRef.current;
+    const from = messageNumber.current;
+    const removed =
+      !beforeEdit.current && clearedTo.current === clearedEditor(now)
+        ? now.recipients
+        : [];
+    const wasPrefill = automaticTag.current === JSON.stringify(now);
+    if (removed.length) input.current?.replaceRecipients([]);
+    notice.show("Back to the old way.", "info", {
+      label: "Undo",
+      done: "Your agents stay tagged again.",
+      onClick: () => {
+        setKeepAgentsPreference(true);
+        input.current?.focus();
+        // Read live: the toast outlives the render it was shown from.
+        if (beforeEdit.current || messageNumber.current !== from) return;
+        if (removed.length) restoreClearedAgents(removed, wasPrefill);
+      },
+      failed: () => "Couldn't switch back. Ask your agent to turn it on.",
+    });
+  }
   function insertMentions(
     recipients: readonly MentionRecipient[],
     range?: CompletionQuery,
     /** A saved team's name: the members go in as one chip for it. */
     team?: string,
+    /** Only Undo restores the composer's own tags ahead of newer prose. */
+    restoring = false,
   ) {
     if (
       !Array.isArray(recipients) ||
@@ -3333,7 +3399,12 @@ function Composer({
       return false;
     const unique = [
       ...new Map(
-        recipients.map((person) => [person.pubkey, editorMention(person)]),
+        recipients.map((person) => [
+          person.pubkey,
+          restoring && person.automatic
+            ? { ...editorMention(person), automatic: true as const }
+            : editorMention(person),
+        ]),
       ).values(),
     ];
     if (unique.length > 32) {
@@ -3371,7 +3442,7 @@ function Composer({
         : `@${name} `;
     const chips = name === undefined ? unique : { name, members: unique };
     if (
-      !(solo && !range
+      !((solo || restoring) && !range
         ? keepProseCaret(
             (at) =>
               !!input.current?.insertText(text, chips, at, undefined, false),
@@ -4052,6 +4123,69 @@ function Composer({
     const latest = latestSeed();
     if (latest) seedApplied.current = seedKey(latest);
   };
+  function keepPrefill(next: MentionDraft) {
+    saveDraft(next, "editor", mentionDraft(""));
+    adoptPrefill(valueRef.current);
+    // A default's prefill keeps following its answers.
+    if (recipientSet) recipientSetActive.current = true;
+    if (seedMention && pluginSeeds) {
+      pluginTag.current = automaticTag.current;
+      workspaceTag.current = !!workspaceDefaults;
+    }
+    completion.observe(true);
+  }
+  const { restoreClearedAgents } = useLatestCallbacks({
+    restoreClearedAgents(
+      removed: MentionDraft["recipients"],
+      wasPrefill: boolean,
+    ) {
+      const current = valueRef.current;
+      let restore = removed;
+      if (current.recipients.length) {
+        const agents = currentAgentKeys();
+        const addressed = current.recipients.some(
+          (person) => person.agent || agents.has(person.pubkey),
+        );
+        // Never add to a message already addressed to an agent. Only an
+        // untouched suggestion can be replaced, and only by explicit picks.
+        if (addressed) {
+          if (automaticTag.current !== JSON.stringify(current)) return;
+          restore = removed.filter((person) => person.explicit);
+          if (!restore.length) {
+            keepPrefill(current);
+            return;
+          }
+          const admitted = admits();
+          if (restore.some((person) => !admitted(person.pubkey))) return;
+          if (!input.current?.replaceRecipients([])) return;
+        }
+      } else if (
+        wasPrefill &&
+        untouchedDraft(current) &&
+        !attachments.items.length
+      ) {
+        // Release the manual clear before the seed effects read storage.
+        // Let the current default or remembered message fill the empty editor
+        // again, even if it was already applied before the clear.
+        keepPrefill(current);
+        flushDraft();
+        autoTagged.current = undefined;
+        seedApplied.current = undefined;
+        return;
+      }
+      const tagged = (pubkey: string) =>
+        valueRef.current.recipients.some((tag) => tag.pubkey === pubkey);
+      // One chip per place: an agent, or a saved team with all its members.
+      for (const start of new Set(restore.map((tag) => tag.start))) {
+        const chip = restore.filter((tag) => tag.start === start);
+        const [person] = chip;
+        if (!person || chip.every((tag) => tagged(tag.pubkey))) continue;
+        withRestoredMention(person, () =>
+          insertMentions(chip, undefined, person.team, true),
+        );
+      }
+    },
+  });
   /** Whether a clear left only agents Buzz tags here itself: nothing the
    * viewer picked, and nothing else in the draft. */
   const keptPrefill = (next: MentionDraft) => {
@@ -4389,6 +4523,7 @@ function Composer({
     const recovering = !submission && recoveryFor(session).get(recoveryKey);
     if (recovering) {
       setAccepted(recovering);
+      startNextMessage();
       valueRef.current = recovering.next;
       updateDraft(recovering.next);
       input.current?.reset(recovering.next);
@@ -4508,6 +4643,7 @@ function Composer({
               return;
             }
             const next = mentionDraft("");
+            startNextMessage();
             saveDraft(next);
             completion.invalidate();
             caret.current = undefined;
@@ -5344,6 +5480,8 @@ function Composer({
       // addresses no one is tagged for it again.
       autoTagged.current =
         pluginDefault && !followUp.recipients.length ? undefined : draftKey;
+      // Sending a scheduled edit brings back the message set aside for it.
+      if (!replaced) startNextMessage();
       adoptPrefill(followUp);
       if (id) onSend?.(id);
       if (replaced) {
@@ -5682,6 +5820,23 @@ function Composer({
               notify={notify}
             />
           )}
+        {/* The status stays out of flow. Even a zero-height toast line
+            would take a grid cell when the composer has no dock. */}
+        {!submission && notice.status}
+        {!submission && notice.element && (
+          <div className={toastLine.line} data-composer-toast-line="">
+            {notice.element}
+          </div>
+        )}
+        {!editing.target && !replacing && !submission && keepAgents && (
+          <ClearKeepsAgentsTour
+            tours={extensions?.tours}
+            presented={presented}
+            clears={keptClears}
+            anchorRef={form}
+            onAnswer={answerClearTour}
+          />
+        )}
         <form
           ref={form}
           className={styles.composer}
@@ -6095,13 +6250,9 @@ function Composer({
                 }
                 // An edit keeps its own text: a clear there keeps no agents.
                 keepsAgent={
-                  editing.target || replacing
+                  !keepAgents || editing.target || replacing
                     ? undefined
-                    : (pubkey) =>
-                        knownAgentPubkeys(
-                          session.profiles.snapshot(),
-                          session.agentChoices.snapshot(),
-                        ).has(pubkey)
+                    : (pubkey) => currentAgentKeys().has(pubkey)
                 }
                 onDraftChange={(next, keptAgents) => {
                   // Remounting the editor can replay our own prefill as a change.
@@ -6111,19 +6262,15 @@ function Composer({
                   )
                     return;
                   setPasteTooLong(false);
+                  if (keptAgents) {
+                    clearedTo.current = clearedEditor(next);
+                    setKeptClears((count) => count + 1);
+                  }
                   // A clear back to the agents Buzz tags here is this
                   // composer's own prefill again, as after a send: nothing is
                   // saved, and they come back when it is shown again.
                   if (keptAgents && keptPrefill(next)) {
-                    saveDraft(next, "editor", mentionDraft(""));
-                    adoptPrefill(valueRef.current);
-                    // A default's prefill keeps following its answers.
-                    if (recipientSet) recipientSetActive.current = true;
-                    if (seedMention && pluginSeeds) {
-                      pluginTag.current = automaticTag.current;
-                      workspaceTag.current = !!workspaceDefaults;
-                    }
-                    completion.observe(true);
+                    keepPrefill(next);
                     return;
                   }
                   const textChanged = next.text !== valueRef.current.text;

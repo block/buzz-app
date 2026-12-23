@@ -170,9 +170,24 @@ shipped. It never opens over a modal, so a tour is never a modal itself. Call
 the person asks for, such as from search, calls `end` too, and takes over an
 automatic copy that's already open rather than opening a second one.
 
+A card that ships with Buzz and explains what the person just did is declared
+`immediate`: it shows as that happens, without waiting for or using up the
+day's turn. A tour that's open steps aside for it and comes back after. Other
+plugins' tours always take a turn.
+
 Hints that appear only when someone points at or focuses a control don't take
 a turn. Neither does anything the person opened, such as replaying a tour from
 search.
+
+**Changing a habit.** Only when a change alters a habit, such as how typing,
+selecting or sending works, keep the old way as a device setting agents can
+change and people can switch from search, with no row in Settings. Explain the
+change with one `immediate` "what's new" card where it happens: it shows the
+first time the change acts, and offers "Use the old way" and "Keep it";
+closing it keeps the new way. Choosing the old way confirms with Undo, in a
+composer toast in a composer and the shared Toast elsewhere. The card gets a
+last day, about 60 days after it ships, and its code is removed after that.
+Other changes get neither the card nor the setting.
 
 ## Colour structure
 

@@ -402,7 +402,10 @@ if that desktop app is up and running.
   **Settings → Appearance → Convert emoticons to emoji**.
   In a new message, ⌘A (Ctrl+A) leaves out the agents tagged at its start, so
   you can clear the text without tagging them again. Backspace then removes
-  them one at a time.
+  them one at a time. To clear agents with the text, as before, turn off
+  **Keep agents when clearing a message** in search, or the
+  `conversations.clear_keeps_agents` device setting, or choose **Use the old
+  way** on the card that explains the change.
   Clicking the empty space around the message box or its toolbar puts you back
   in it so you can keep typing; ⌘L (Ctrl+L) does the same from anywhere.
   A plugin may preselect recipients while the message box is untouched, using

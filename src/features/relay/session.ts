@@ -6128,6 +6128,7 @@ export function createRelaySession(
       sentHere: (id) => localEvidence().has(id),
       event: (id) =>
         recent.peek(id)?.event ?? retainedEvent(id) ?? unread.event(id),
+      author: (id) => findEvidence(id)?.pubkey,
       followerMuted: followerMutedPreference,
       source: {
         viewer: transport?.viewer ?? "",

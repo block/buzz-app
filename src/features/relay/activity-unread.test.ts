@@ -136,11 +136,12 @@ async function setup(
   answer: Record<string, unknown>[] | ((count: number) => unknown) = [],
   saved?: unknown,
   carried = true,
+  mention = 0,
 ) {
   const relay = scriptedRelay();
   relay.read({
     rows,
-    totals: totals({ dm: 1, thread: 1 }),
+    totals: totals({ dm: 1, thread: 1, mention }),
     next: null,
     marker: "1.0",
   });
@@ -371,6 +372,20 @@ test("live messages count only the relay's eligible kinds", () => {
   expect(liveMessage({ ...event, kind: 40008 }, me.pubkey)).toBeUndefined();
 });
 
+test("a live Also send to channel reply counts in the channel only when it answers the thread's root", () => {
+  const sent = (parent: string) =>
+    liveMessage(
+      message(peer, CHANNEL, "also sent", 5, [
+        ["e", ROOT_A, "", "root"],
+        ["e", parent, "", "reply"],
+        ["broadcast", "1"],
+      ]),
+      me.pubkey,
+    )?.broadcast;
+  expect(sent(ROOT_A)).toBe(true);
+  expect(sent(hex("3"))).toBe(false);
+});
+
 test("a muted channel with a mention for you stays bold", async () => {
   const h = await setup(
     [],
@@ -412,6 +427,25 @@ test("mark all read sends one mark per unread row", async () => {
     { channelId: CHANNEL, rootId: ROOT_B },
   ]);
 });
+
+test.each(["markAllChannelsRead", "markChannelRead"] as const)(
+  "%s reads muted rows while the relay counts a mention unread",
+  async (mark) => {
+    const rows = [
+      conversationRow(CHANNEL, { unread: false, muted: true }),
+      { ...threadRow(ROOT_A, CHANNEL, { unread: false }), state: "muted" },
+      threadRow(ROOT_B, CHANNEL, { unread: false }),
+    ];
+    const h = await setup([], rows, [], undefined, true, 1);
+    await h.loaded();
+    if (mark === "markChannelRead") await h.unread.markChannelRead(CHANNEL);
+    else await h.unread.markAllChannelsRead(new Set([CHANNEL]));
+    expect(h.sent[0]?.map((intent) => intent.target)).toEqual([
+      { channelId: CHANNEL },
+      { channelId: CHANNEL, rootId: ROOT_A },
+    ]);
+  },
+);
 
 test("mark all read in one workspace leaves the other workspaces unread and unwritten", async () => {
   const h = await setup();

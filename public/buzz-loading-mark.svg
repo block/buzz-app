@@ -1,9 +1,11 @@
 <?xml version="1.0" ?>
 <!-- Buzz website opening mark, looped while app startup is pending. -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 498 341" width="498" height="341">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-249 -170.5 498 341" width="498" height="341">
   <title>Buzz loading animation</title>
-  <defs>
-    <mask id="buzz-loading-cutouts" x="-80" y="-80" width="626" height="469" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse">
+  <!-- Center the mask origin on a pixel in WebKit. Move both sets of shapes
+       by the old viewBox center to preserve the animation. -->
+  <mask id="buzz-loading-cutouts" x="-313" y="-234.5" width="626" height="469" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse">
+    <g transform="translate(-233 -154.5)">
       <rect x="-80" y="-80" width="626" height="469" fill="#fff"/>
       <ellipse cx="233.4" cy="154.5" rx="27" ry="27" fill="#000" opacity="0">
         <animate attributeName="opacity" begin="0s" dur="1.76s" calcMode="spline" fill="freeze" keySplines=".16 1 .3 1;.16 1 .3 1;.16 1 .3 1;0.7 0 0.84 0;0.7 0 0.84 0;0.7 0 0.84 0" keyTimes="0;0.1209;0.1468;0.5;0.8532;0.8791;1" repeatCount="indefinite" values="0;0;1;1;1;0;0"/>
@@ -29,10 +31,10 @@
         <animate attributeName="x" begin="0s" dur="1.76s" calcMode="spline" fill="freeze" keySplines=".16 1 .3 1;.16 1 .3 1;.16 1 .3 1;.16 1 .3 1;0.7 0 0.84 0;0.7 0 0.84 0;0.7 0 0.84 0;0.7 0 0.84 0" keyTimes="0;0.2591;0.3627;0.46;0.5;0.54;0.6373;0.7409;1" repeatCount="indefinite" values="234.8;234.8;160;166.9;166.9;166.9;160;234.8;234.8"/>
         <animate attributeName="width" begin="0s" dur="1.76s" calcMode="spline" fill="freeze" keySplines=".16 1 .3 1;.16 1 .3 1;.16 1 .3 1;.16 1 .3 1;0.7 0 0.84 0;0.7 0 0.84 0;0.7 0 0.84 0;0.7 0 0.84 0" keyTimes="0;0.2591;0.3627;0.46;0.5;0.54;0.6373;0.7409;1" repeatCount="indefinite" values="0;0;150;136.2;136.2;136.2;150;0;0"/>
       </rect>
-    </mask>
-  </defs>
-  <g>
-    <g mask="url(#buzz-loading-cutouts)">
+    </g>
+  </mask>
+  <g mask="url(#buzz-loading-cutouts)">
+    <g transform="translate(-233 -154.5)">
       <circle fill="#000" cx="233" cy="154.5" r="91.7" opacity="0">
         <animate attributeName="opacity" begin="0s" dur="1.76s" calcMode="spline" fill="freeze" keySplines=".16 1 .3 1;.16 1 .3 1;.16 1 .3 1;0.7 0 0.84 0;0.7 0 0.84 0;0.7 0 0.84 0" keyTimes="0;0.2764;0.2936;0.5;0.7064;0.7236;1" repeatCount="indefinite" values="0;0;1;1;1;0;0"/>
         <animate attributeName="cx" begin="0s" dur="1.76s" calcMode="spline" fill="freeze" keySplines=".16 1 .3 1;.16 1 .3 1;.16 1 .3 1;0.7 0 0.84 0;0.7 0 0.84 0;0.7 0 0.84 0" keyTimes="0;0.2936;0.4;0.5;0.6;0.7064;1" repeatCount="indefinite" values="233;233;80;91.7;80;233;233"/>

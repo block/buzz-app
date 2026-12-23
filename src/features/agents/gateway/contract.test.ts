@@ -161,6 +161,23 @@ describe("bundles", () => {
     headers: { ...VECTOR_PROFILE.headers, trigger: "x-gw-ctx-trigger" },
   };
 
+  it("name a parent session only when the turn has one and the profile names it", () => {
+    const name = "x-gw-ctx-parent-session";
+    const profile = {
+      ...VECTOR_PROFILE,
+      headers: { ...VECTOR_PROFILE.headers, parent_session: name },
+    };
+    const child: TurnContext = { ...MESSAGE, parent_session: "parent-1" };
+    for (const [using, turn, sent] of [
+      [profile, child, "parent-1"],
+      [profile, MESSAGE, undefined],
+      [VECTOR_PROFILE, child, undefined],
+    ] as const) {
+      const built = inferenceBundle(using, VECTOR_BINDING, turn);
+      expect(built.ok && built.value[name]).toBe(sent);
+    }
+  });
+
   it("send the trigger last, only when the profile names its header", () => {
     const watch: TurnContext = { ...MESSAGE, trigger: "watch" };
     const named = inferenceBundle(TRIGGER_PROFILE, VECTOR_BINDING, watch);

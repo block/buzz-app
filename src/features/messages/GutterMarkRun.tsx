@@ -413,7 +413,7 @@ function PreviewRow({
   ref?: React.Ref<HTMLButtonElement> | undefined;
   tabIndex?: number | undefined;
   "aria-label": string;
-  onFocus(): void;
+  onFocus: React.FocusEventHandler<HTMLButtonElement>;
   onBlur(): void;
   onClick(): void;
 }) {
@@ -1282,8 +1282,8 @@ export function GutterMarkRun({
             align="start"
             open={!expanded && !activeArrival && preview?.side === side}
             onOpenChange={(open, details) => {
-              // A delayed mouseleave from the previous hover can arrive
-              // after Tab has already reopened this side by keyboard.
+              // A delayed mouseleave can arrive after Tab has opened
+              // this side or moved into a row of a hover preview.
               if (
                 !open &&
                 details.reason === "trigger-hover" &&
@@ -1442,7 +1442,20 @@ export function GutterMarkRun({
                   ref={index === 0 ? previewRef : undefined}
                   unread={hasThread(row) ? session.unread : undefined}
                   tabIndex={previewRef ? 0 : -1}
-                  onFocus={onFocus}
+                  onFocus={(event) => {
+                    onFocus();
+                    // A pointer press can focus a row even if the user
+                    // drags away and cancels the click.
+                    if (
+                      previewRef &&
+                      event.currentTarget.matches(":focus-visible")
+                    )
+                      setPreview((current) =>
+                        current?.side === side && !current.byFocus
+                          ? { side, byFocus: true }
+                          : current,
+                      );
+                  }}
                   onBlur={onBlur}
                   aria-label={gutterPreviewLabel({
                     inline: !!inline,

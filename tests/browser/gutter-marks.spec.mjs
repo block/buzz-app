@@ -103,11 +103,27 @@ for (const density of ["default", "compact"]) {
         // The fixture's output moves history. Finish that reflow before
         // starting a fresh hover rest on the mark at its new position.
         await virtuaIdle(page, history);
+        await expect(mark).toBeFocused();
         await hoverRow(page, mark, history);
         await expect(previewRow).toBeVisible();
+        // Returning focus to the mark alone does not pin a hover preview.
+        await page.mouse.move(0, 0);
+        await expect(previewRows).toHaveCount(0);
+        await hoverRow(page, mark, history);
+        await expect(previewRow).toBeVisible();
+        // Cover leaving just before and just after Tab across the two layouts.
+        await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+        if (density === "default") await page.mouse.move(0, 0);
+        await page.keyboard.press(tab);
+        await expect(previewRows.first()).toBeFocused();
+        if (density === "compact") await page.mouse.move(0, 0);
+        await page.clock.runFor(300);
+        await page.clock.resume();
+        await expect(previewRows.first()).toBeFocused();
       }
       await page.keyboard.press("Escape");
       await expect(previewRows).toHaveCount(0);
+      if (width === 860) await expect(mark).toBeFocused();
       await mark.click();
       await expect(previewRows).toHaveCount(0);
       await expect(

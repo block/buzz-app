@@ -126,8 +126,8 @@ function liveObserver(
           ? { ...message, sentHere: sentHere(message.id) }
           : {
               ...message,
-              inOwnThread:
-                !!message.rootId && author(message.rootId) === viewer,
+              answersYou:
+                !!message.parentId && author(message.parentId) === viewer,
             },
       );
     }

@@ -215,6 +215,8 @@ import TablerFolderSimpleIcon from "@tabler/icons-react/dist/esm/icons/IconFolde
 export const FolderSimpleIcon = defineIcon("tabler", TablerFolderSimpleIcon);
 import TablerGearIcon from "@tabler/icons-react/dist/esm/icons/IconSettings.mjs";
 export const GearIcon = defineIcon("tabler", TablerGearIcon);
+import TablerGitBranchIcon from "@tabler/icons-react/dist/esm/icons/IconGitBranch.mjs";
+export const GitBranchIcon = defineIcon("tabler", TablerGitBranchIcon);
 import TablerGitCommitIcon from "@tabler/icons-react/dist/esm/icons/IconGitCommit.mjs";
 export const GitCommitIcon = defineIcon("tabler", TablerGitCommitIcon);
 import TablerCircleDashedIcon from "@tabler/icons-react/dist/esm/icons/IconCircleDashed.mjs";
@@ -381,6 +383,8 @@ import TablerUsersIcon from "@tabler/icons-react/dist/esm/icons/IconUsers.mjs";
 export const UsersIcon = defineIcon("tabler", TablerUsersIcon);
 import TablerUsersPlusIcon from "@tabler/icons-react/dist/esm/icons/IconUsersPlus.mjs";
 export const UsersPlusIcon = defineIcon("tabler", TablerUsersPlusIcon);
+import TablerUserPlusIcon from "@tabler/icons-react/dist/esm/icons/IconUserPlus.mjs";
+export const UserPlusIcon = defineIcon("tabler", TablerUserPlusIcon);
 import TablerVideoCameraIcon from "@tabler/icons-react/dist/esm/icons/IconVideo.mjs";
 export const VideoCameraIcon = defineIcon("tabler", TablerVideoCameraIcon);
 import TablerVideoConferenceIcon from "@tabler/icons-react/dist/esm/icons/IconVideoPlus.mjs";
@@ -617,6 +621,8 @@ export const PhoneIcon = defineIcon("tabler", TablerPhoneIcon);
 
 import TablerFoldIcon from "@tabler/icons-react/dist/esm/icons/IconFold.mjs";
 export const FoldIcon = defineIcon("tabler", TablerFoldIcon);
+import TablerUnfoldIcon from "@tabler/icons-react/dist/esm/icons/IconArrowsMoveVertical.mjs";
+export const UnfoldIcon = defineIcon("tabler", TablerUnfoldIcon);
 
 import TablerCircleDottedIcon from "@tabler/icons-react/dist/esm/icons/IconCircleDotted.mjs";
 export const CircleDottedIcon = defineIcon("tabler", TablerCircleDottedIcon);

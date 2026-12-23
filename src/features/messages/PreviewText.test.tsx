@@ -163,6 +163,34 @@ it("binds a verified handle written in another case, as messages do", () => {
   expect(targets(view)).toEqual([profileTarget(ash)]);
 });
 
+it("shows a team's members as its one chip, whole or cut, as messages do", () => {
+  const body = "ask @tomb @Mic to look";
+  const event = {
+    kind: 9,
+    content: body,
+    tags: [
+      ["p", tomb],
+      ["p", mic],
+      ["buzz:team", "Spy Kids", tomb, mic],
+    ],
+  } as unknown as Parameters<typeof eventMentions>[0];
+  const signed = eventMentions(event);
+  const whole = preview(body, signed);
+  expect(chips(whole)).toEqual(["Spy Kids"]);
+  expect(whole).toHaveTextContent("ask Spy Kids to look");
+  expect(whole.querySelector("button")).toBeNull();
+  const cut = preview(body, signed, { text: "ask @tomb @M…", full: body });
+  expect(cut).toHaveTextContent("ask Spy Kids…");
+  const quiet = preview(body, {
+    mentions: [],
+    mentionReferences: [tomb, mic],
+    teamMentions: signed.teamMentions,
+  } as Signed);
+  expect(quiet.querySelector("[data-mention-reference]")).toHaveTextContent(
+    "Spy Kids",
+  );
+});
+
 it("does not chip a name the message does not mention, or an edited body", () => {
   expect(chips(preview("ugh @tomb", { mentions: [] }))).toEqual([]);
   const edited = preview("hey @tomb", { mentions: [tomb], edited: true });
@@ -376,6 +404,31 @@ it("keeps chips beside a repaired wrapped link", () => {
   expect(chips(view)).toEqual(["tomb", "Wes"]);
   expect(view).toHaveTextContent(
     text.replace("@tomb", "tomb").replace("@Wes", "Wes"),
+  );
+});
+
+it("draws the message's custom emoji as its conversation does and leaves other shortcodes as text", () => {
+  const body =
+    ":party: https://example.org/pull/1 `:party:` :unknown: and @tomb";
+  const view = render(
+    <PreviewText
+      text={messagePreview(body)}
+      mentions={{
+        content: body,
+        mentions: [tomb],
+        emoji: [{ shortcode: "party", url: "https://example.org/party.png" }],
+      }}
+      session={{ ...session, media: (url: string) => url } as RelaySession}
+      channelId="room"
+    />,
+  );
+  expect(view.getByRole("img", { name: ":party:" })).toHaveAttribute(
+    "src",
+    "https://example.org/party.png",
+  );
+  expect(chips(view.container)).toEqual(["tomb"]);
+  expect(view.container).toHaveTextContent(
+    "https://example.org/pull/1 :party: :unknown: and tomb",
   );
 });
 
@@ -739,7 +792,63 @@ it("waits for a preview to near its scroll pane, not the window", () => {
   }
 });
 
-it("shows a mentioned profile's safe avatar in a preview chip and keeps the icon otherwise", () => {
+it("defers binding offscreen previews inside a data-preview-scroll pane until they enter view", () => {
+  let notify: IntersectionObserverCallback | undefined;
+  let observed: Element | undefined;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        notify = callback;
+      }
+      observe(target: Element) {
+        observed = target;
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const rect = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: HTMLElement) {
+      return (
+        "previewScroll" in this.dataset
+          ? { top: 0, bottom: 160 }
+          : { top: 700, bottom: 720 }
+      ) as DOMRect;
+    });
+  try {
+    const view = render(
+      <div data-preview-scroll="">
+        <PreviewText
+          text="ugh @tomb"
+          mentions={{ content: "ugh @tomb", mentions: [tomb] }}
+          session={session}
+          channelId="room"
+        />
+      </div>,
+    ).container;
+    expect(chips(view)).toEqual([]);
+    act(() => {
+      if (observed)
+        notify?.(
+          [
+            {
+              isIntersecting: true,
+              target: observed,
+            } as IntersectionObserverEntry,
+          ],
+          {} as IntersectionObserver,
+        );
+    });
+    expect(chips(view)).toEqual(["tomb"]);
+  } finally {
+    rect.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shows a mentioned profile's safe avatar in a preview chip and shows the initial otherwise", () => {
   const pictured = new Map<string, Profile>([
     [
       tomb,
@@ -768,6 +877,47 @@ it("shows a mentioned profile's safe avatar in a preview chip and keeps the icon
     "https://example.org/tomb.png?small",
   );
   expect(unsafe?.querySelector("img")).toBeNull();
-  expect(unsafe?.querySelector("svg")).not.toBeNull();
+  expect(unsafe?.querySelector("[data-avatar-initial]")).toHaveAttribute(
+    "data-avatar-initial",
+    "M",
+  );
   expect(media).toHaveBeenCalledWith("https://example.org/tomb.png", "small");
+});
+
+it("renders same-community HTTPS /open/ links as channel chips and leaves other origins literal", () => {
+  const origin = "https://community.example";
+  const joined = {
+    ...session,
+    scope: `${origin}:${"f".repeat(64)}`,
+    channels: {
+      list: () => ({
+        channels: [{ id: "beta", name: "Beta", channelType: "stream" }],
+      }),
+      subscribeList: () => () => {},
+    },
+  } as unknown as RelaySession;
+  const body = `${origin}/open/channel/beta ${origin}/open/message?channel=beta&id=${tomb} https://other.example/open/channel/beta`;
+  const view = render(
+    <PreviewText
+      text={body}
+      mentions={{ content: body, mentions: [] }}
+      session={joined}
+      channelId="room"
+    />,
+  ).container;
+  expect(
+    [...view.querySelectorAll("[data-link-kind]")].map((name) => [
+      name
+        .querySelector("svg")
+        ?.getAttribute("class")
+        ?.match(/icon-([\w-]+)/)?.[1],
+      name.textContent,
+    ]),
+  ).toEqual([
+    ["hash", "Beta"],
+    ["message-2", "Beta"],
+  ]);
+  expect(view).toHaveTextContent(
+    "#Beta Beta https://other.example/open/channel/beta",
+  );
 });

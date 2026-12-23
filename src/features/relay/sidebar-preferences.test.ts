@@ -18,6 +18,7 @@ import {
 } from "./sidebar-preferences";
 import { keypair, signed, scriptedTransport, flush, roster } from "./testing";
 import type { LiveCallbacks } from "./live";
+import type { ReadFilter } from "./events";
 import { ReadError } from "./errors";
 
 const groups = {
@@ -498,13 +499,16 @@ it.each([false, true])(
             )
             .catch(() => {})
         : Promise.resolve();
-      const heldProfile = labels ? wire.next() : undefined;
-      if (heldProfile) expect(heldProfile.filters[0]?.kinds).toEqual([0]);
+      // All three profile batches are out: background reads run beside each other.
+      const heldProfiles = wire.pending.splice(0);
+      expect(heldProfiles.map((held) => held.filters[0]?.kinds)).toEqual(
+        labels ? [[0], [0], [0]] : [],
+      );
       // Actual hook entry point, with the same already-running background work as replay/Retry.
       const preferences = owner.session.sidebarPreferences.read();
       const request = wire.next();
       expect(request.filters[0]?.kinds).toEqual([30078]);
-      expect(wire.pending).toHaveLength(0); // Remaining profile batches still yield.
+      expect(wire.pending).toHaveLength(0);
 
       // Sidebar state must not consume the capacity reserved for opening a conversation.
       const conversation = owner.session.read([
@@ -518,7 +522,7 @@ it.each([false, true])(
       request.respond([]);
       await expect(preferences).resolves.toEqual(expected);
       expect(decode).toHaveBeenCalledOnce();
-      if (heldProfile) expect(heldProfile.signal?.aborted).toBe(false);
+      expect(heldProfiles.some((held) => held.signal?.aborted)).toBe(false);
       owner.dispose();
       await names;
     } finally {
@@ -734,6 +738,22 @@ it("writer reconciliation cannot join an older in-flight preference read", async
     ]),
     { signal, priority: "foreground", fresh: true },
   );
+});
+
+it("reads mutes from the writer, so a lagging replica cannot undo one made before a restart", async () => {
+  const read = vi.fn(async (_filters: readonly ReadFilter[]) => []);
+  const signal = new AbortController().signal;
+  await readSidebarPreferences(
+    { read },
+    "viewer",
+    async () => expected,
+    signal,
+  );
+  expect(
+    read.mock.calls[0]?.[0]
+      .filter((filter) => filter.consistency === "strong")
+      .flatMap((filter) => filter["#d"]),
+  ).toEqual(["channel-mutes"]);
 });
 
 it("admits only the complete bounded sidebar batch beyond the normal reader limit", async () => {

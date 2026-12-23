@@ -1,3 +1,5 @@
+import type { AgentHandle } from "../features/agents/service";
+import { appClient } from "./app-client";
 import { LIVE_CANVAS_BYTES } from "../features/channel-templates/model";
 import {
   CANVAS_HISTORY_PAGE,
@@ -8,7 +10,9 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { npubEncode } from "nostr-tools/nip19";
 import { bytesToHex } from "nostr-tools/utils";
 import { expect, it, vi } from "vitest";
+import { isThreadTitleLine } from "../features/messages/thread-title-line";
 import { eventDto } from "../features/relay/events";
+import { foldMessages } from "../features/relay/fold";
 import { keypair, signed } from "../features/relay/testing";
 import type { BuzzClient, BuzzEvent, Filter, Memory, Template } from "./client";
 import { respond } from "./rpc";
@@ -324,18 +328,26 @@ it.each(["read", "review"])(
   },
 );
 
-it.each(["send", "reply_in_subthread"])(
-  "refuses protected %s attachments before reads or side effects",
-  async (name) => {
+it.each(
+  ["send", "reply_in_subthread"].flatMap((name) =>
+    [["shot.png"], [{ path: "shot.png", name: "Report.pdf" }]].flatMap(
+      (files) => [false, true].map((gated) => ({ name, files, gated })),
+    ),
+  ),
+)(
+  "refuses protected $name attachments $files before reads or side effects (gated: $gated)",
+  async ({ name, files, gated }) => {
     const { client, published } = fake(community);
     client.protect = vi.fn(async () => {});
+    // A natively gated call skips the second review, never the file refusal.
+    if (gated) Object.assign(client, { nativeToolGate: true });
     await expect(
       callSessionTool(client, { channel: "chan", root }, name, {
         audience: "everyone",
         parent: root,
         text: "hello",
         path: "body.md",
-        files: ["shot.png"],
+        files,
       }),
     ).rejects.toThrow("Protected attachment uploads are not supported");
     expect(client.read).not.toHaveBeenCalled();
@@ -513,35 +525,6 @@ it("signs the turn's triggering request separately from the flattened reply", as
   expect(published).toHaveLength(1);
 });
 
-it("claims a new top-level agents post as its thread's title only where the title row shows it", async () => {
-  const { client, published } = fake(community);
-  const context = { channel: "chan", root };
-  await callTool(client, context, "send", {
-    channel: "chan",
-    text: "Task 1: fix the flaky login test",
-    audience: "agents",
-    title: true,
-  });
-  expect(published[0]?.tags).toEqual([
-    ["h", "chan"],
-    ["audience", "agents"],
-    ["thread-title", "1"],
-  ]);
-  const top = { channel: "chan", text: "Task 2", audience: "agents" };
-  for (const [args, refusal] of [
-    [{ ...top, title: "yes" }, "title must be true or false."],
-    [{ ...top, channel: undefined }, "send it without reply"],
-    [{ ...top, audience: "everyone" }, "title needs audience agents."],
-    [{ ...top, audience: "details" }, "title needs audience agents."],
-    [{ ...top, text: "Task 2\nThe brief" }, "title needs one line of text"],
-    [{ ...top, path: "brief.md" }, "title takes no path or files."],
-  ] as const)
-    await expect(
-      callTool(client, context, "send", { title: true, ...args }),
-    ).rejects.toThrow(refusal);
-  expect(published).toHaveLength(1);
-});
-
 it("tags details for people to open, as written", async () => {
   const { client, published } = fake(community);
   const context = { channel: "chan", root };
@@ -594,6 +577,355 @@ it("refuses an everyone message over 128 words, or a brief over 50, on send but 
     text: Array.from({ length: 200 }, () => "word").join(" "),
   });
   expect(published).toHaveLength(3);
+});
+
+it("sends a thread title only as one top-level line or attachments, quiet for agents", async () => {
+  const { client, published } = fake(community);
+  const context = { channel: "chan", root };
+  const top = { channel: "chan", audience: "everyone", text: "Release notes" };
+  await callTool(client, context, "send", { ...top, title: true });
+  await callTool(client, context, "send", { ...top, title: false });
+  await callTool(client, context, "send", top);
+  await callTool(client, context, "send", {
+    ...top,
+    audience: "agents",
+    title: true,
+  });
+  await callTool(client, context, "send", {
+    ...top,
+    files: ["shot.png"],
+    title: true,
+  });
+  await callTool(client, context, "send", {
+    channel: "chan",
+    audience: "everyone",
+    files: ["shot.png"],
+    title: true,
+  });
+  await callTool(client, context, "send", {
+    ...top,
+    text: "<div>Release notes</div>",
+    files: ["shot.png"],
+    title: true,
+  });
+  const report = { path: "out/7f3a.bin", name: "Q3 report.pdf" };
+  await callTool(client, context, "send", {
+    channel: "chan",
+    audience: "everyone",
+    files: [report],
+    title: true,
+  });
+  await callTool(client, context, "send", {
+    ...top,
+    files: [report],
+    title: true,
+  });
+  expect(published.slice(0, 4).map((p) => p.tags)).toEqual([
+    [
+      ["h", "chan"],
+      ["thread-title", "1"],
+    ],
+    [["h", "chan"]],
+    [["h", "chan"]],
+    [
+      ["h", "chan"],
+      ["audience", "agents"],
+      ["thread-title", "1"],
+    ],
+  ]);
+  for (const posted of published.slice(4)) {
+    expect(posted.tags).toContainEqual(["thread-title", "1"]);
+    expect(posted.tags.some(([name]) => name === "imeta")).toBe(true);
+    const [folded] = foldMessages("chan", "", [
+      {
+        id: "9".repeat(64),
+        pubkey: me,
+        kind: posted.kind,
+        content: posted.content,
+        tags: posted.tags.map((tag) => [...tag]),
+        created_at: 100,
+      },
+    ]);
+    expect(folded?.attachments).toHaveLength(1);
+    expect(folded && isThreadTitleLine(folded)).toBe(true);
+  }
+  const fileOnlyPosted = published[5];
+  expect(fileOnlyPosted).toBeDefined();
+  if (!fileOnlyPosted) throw new Error("expected file-only title event");
+  expect(fileOnlyPosted.content).toBe(
+    "![shot.png](<https://relay/media/x.png>)",
+  );
+  const htmlBlockPosted = published[6];
+  expect(htmlBlockPosted).toBeDefined();
+  if (!htmlBlockPosted) throw new Error("expected HTML-block title event");
+  const [foldedHtmlBlock] = foldMessages("chan", "", [
+    {
+      id: "8".repeat(64),
+      pubkey: me,
+      kind: htmlBlockPosted.kind,
+      content: htmlBlockPosted.content,
+      tags: htmlBlockPosted.tags.map((tag) => [...tag]),
+      created_at: 100,
+    },
+  ]);
+  expect(foldedHtmlBlock?.content).toBe("<div>Release notes</div>");
+  expect(foldedHtmlBlock?.attachments).toHaveLength(1);
+  expect(foldedHtmlBlock && isThreadTitleLine(foldedHtmlBlock)).toBe(true);
+  // A described file's title row shows its name, not the saved path's.
+  for (const posted of published.slice(7)) {
+    const [folded] = foldMessages("chan", "", [
+      {
+        id: "7".repeat(64),
+        pubkey: me,
+        kind: posted.kind,
+        content: posted.content,
+        tags: posted.tags.map((tag) => [...tag]),
+        created_at: 100,
+      },
+    ]);
+    expect(folded?.attachments.map((item) => item.name)).toEqual([
+      "Q3 report.pdf",
+    ]);
+  }
+  // Toggling a real file-only send preserves attachments and leaves edited unset.
+  const fileOnlyId = "a".repeat(64);
+  const fileOnlyEvent = event({
+    id: fileOnlyId,
+    pubkey: me,
+    created_at: 100,
+    content: fileOnlyPosted.content,
+    tags: fileOnlyPosted.tags.map((tag) => [...tag]),
+  });
+  const toggleFixture = fake([...community, fileOnlyEvent]);
+  await callTool(toggleFixture.client, context, "edit", {
+    id: fileOnlyId,
+    title: false,
+  });
+  const withdrawPublished = toggleFixture.published[0];
+  expect(withdrawPublished).toBeDefined();
+  if (!withdrawPublished) throw new Error("expected withdraw edit event");
+  const withdrawEvent = event({
+    id: "b".repeat(64),
+    pubkey: me,
+    kind: 40003,
+    created_at: 101,
+    content: withdrawPublished.content,
+    tags: withdrawPublished.tags.map((tag) => [...tag]),
+  });
+  const mutableEvent = (e: ReturnType<typeof event>) => ({
+    ...e,
+    tags: e.tags.map((tag) => [...tag]),
+  });
+  const [withdrawn] = foldMessages("chan", "", [
+    mutableEvent(fileOnlyEvent),
+    mutableEvent(withdrawEvent),
+  ]);
+  expect(withdrawn?.threadTitle).toBeFalsy();
+  expect(withdrawn?.edited).toBeUndefined();
+  expect(withdrawn?.attachments).toHaveLength(1);
+  const reclaimFixture = fake([...community, fileOnlyEvent, withdrawEvent]);
+  await callTool(reclaimFixture.client, context, "edit", {
+    id: fileOnlyId,
+    title: true,
+  });
+  const reclaimPublished = reclaimFixture.published[0];
+  expect(reclaimPublished).toBeDefined();
+  if (!reclaimPublished) throw new Error("expected reclaim edit event");
+  const reclaimEvent = event({
+    id: "c".repeat(64),
+    pubkey: me,
+    kind: 40003,
+    created_at: 102,
+    content: reclaimPublished.content,
+    tags: reclaimPublished.tags.map((tag) => [...tag]),
+  });
+  const [reclaimed] = foldMessages("chan", "", [
+    mutableEvent(fileOnlyEvent),
+    mutableEvent(withdrawEvent),
+    mutableEvent(reclaimEvent),
+  ]);
+  expect(reclaimed && isThreadTitleLine(reclaimed)).toBe(true);
+  expect(reclaimed?.edited).toBeUndefined();
+  expect(reclaimed?.attachments).toHaveLength(1);
+  published.length = 0;
+  vi.mocked(client.upload).mockClear();
+  for (const [name, args] of [
+    // Without channel, send replies in the current thread.
+    ["send", { audience: "everyone", text: "Release notes" }],
+    ["send", { ...top, reply: root }],
+    ["reply_in_subthread", { parent: root, audience: "everyone", text: "x" }],
+    ["send", { ...top, text: "Release notes\nwith a second line" }],
+    [
+      "send",
+      {
+        ...top,
+        text: "Release notes\nwith a second line",
+        files: ["shot.png"],
+      },
+    ],
+    [
+      "send",
+      {
+        ...top,
+        text: "<!-- unclosed",
+        files: ["shot.png"],
+      },
+    ],
+    ["send", { ...top, audience: "details" }],
+    ["send", { ...top, audience: "details", files: ["shot.png"] }],
+    [
+      "send",
+      {
+        ...top,
+        text: "Release notes\nwith a second line",
+        files: [{ path: "out/7f3a.bin", name: "Q3 report.pdf" }],
+      },
+    ],
+  ] as const)
+    await expect(
+      callTool(client, context, name, { ...args, title: true }),
+    ).rejects.toThrow("A thread title must be one line");
+  expect(published).toEqual([]);
+  expect(client.upload).not.toHaveBeenCalled();
+});
+
+it("makes the agent's own top-level message a thread title, or full again, in an edit", async () => {
+  const mine = "3".repeat(64);
+  const { client, published } = fake([
+    ...community,
+    event({
+      id: mine,
+      pubkey: me,
+      content: "Release notes :ship:\n",
+      tags: [
+        ["h", "chan"],
+        ["emoji", "ship", "https://relay/media/ship.png"],
+      ],
+    }),
+    // A newer community set must not remap the emoji the message shows.
+    event({
+      id: "d".repeat(64),
+      pubkey: me,
+      kind: 30030,
+      tags: [
+        ["d", "buzz:custom-emoji"],
+        ["emoji", "ship", "https://relay/media/other.png"],
+      ],
+    }),
+  ]);
+  const context = { channel: "chan", root };
+  await callTool(client, context, "edit", { id: mine, title: true });
+  await callTool(client, context, "edit", { id: mine, title: false });
+  await callTool(client, context, "edit", { id: mine, text: "Fixed notes" });
+  const ship = ["emoji", "ship", "https://relay/media/ship.png"];
+  expect(published.map(({ content, tags }) => [content, tags])).toEqual([
+    [
+      "Release notes :ship:",
+      [["h", "chan"], ["e", mine], ship, ["thread-title", "1"]],
+    ],
+    [
+      "Release notes :ship:",
+      [["h", "chan"], ["e", mine], ship, ["thread-title", "0"]],
+    ],
+    [
+      "Fixed notes",
+      [
+        ["h", "chan"],
+        ["e", mine],
+      ],
+    ],
+  ]);
+});
+
+it("makes attachment-bearing and file-only messages thread titles in an edit, and refuses unsupported ones", async () => {
+  const mine = "3".repeat(64);
+  const reply = "4".repeat(64);
+  const attached = "5".repeat(64);
+  const fileOnly = "7".repeat(64);
+  const details = "8".repeat(64);
+  const data = "6".repeat(64);
+  const shot = ["imeta", "url https://relay/media/x.png", "m image/png"];
+  const doc = [
+    "imeta",
+    "url https://relay/media/plan.pdf",
+    "m application/pdf",
+  ];
+  const ship = ["emoji", "ship", "https://relay/media/ship.png"];
+  const { client, published } = fake([
+    ...community,
+    event({ id: mine, pubkey: me, content: "Release notes" }),
+    event({
+      id: reply,
+      pubkey: me,
+      content: "A reply",
+      tags: [
+        ["h", "chan"],
+        ["e", root, "", "reply"],
+      ],
+    }),
+    event({
+      id: attached,
+      pubkey: me,
+      content: "Screenshot :ship:",
+      tags: [["h", "chan"], shot, doc, ship],
+    }),
+    event({
+      id: fileOnly,
+      pubkey: me,
+      content: "![shot.png](<https://relay/media/x.png>)",
+      tags: [["h", "chan"], shot],
+    }),
+    event({
+      id: details,
+      pubkey: me,
+      content: "Long brief",
+      tags: [["h", "chan"], ["audience", "details"], shot],
+    }),
+    event({
+      id: data,
+      pubkey: me,
+      content: "Poll",
+      tags: [["h", "chan"], ["message-data", "{}"], shot],
+    }),
+  ]);
+  const context = { channel: "chan", root };
+  await callTool(client, context, "edit", { id: attached, title: true });
+  await callTool(client, context, "edit", { id: attached, title: false });
+  await callTool(client, context, "edit", { id: fileOnly, title: true });
+  expect(published.map(({ content, tags }) => [content, tags])).toEqual([
+    [
+      "Screenshot :ship:",
+      [["h", "chan"], ["e", attached], shot, doc, ship, ["thread-title", "1"]],
+    ],
+    [
+      "Screenshot :ship:",
+      [["h", "chan"], ["e", attached], shot, doc, ship, ["thread-title", "0"]],
+    ],
+    [
+      "![shot.png](<https://relay/media/x.png>)",
+      [["h", "chan"], ["e", fileOnly], shot, ["thread-title", "1"]],
+    ],
+  ]);
+  published.length = 0;
+  for (const id of [root, reply])
+    for (const title of [true, false])
+      await expect(
+        callTool(client, context, "edit", { id, title }),
+      ).rejects.toThrow("Only your own top-level message");
+  await expect(
+    callTool(client, context, "edit", { id: details, title: true }),
+  ).rejects.toThrow("can't show as a thread title");
+  for (const title of [true, false])
+    await expect(
+      callTool(client, context, "edit", { id: data, title }),
+    ).rejects.toThrow("structured data an edit can't keep");
+  await expect(
+    callTool(client, context, "edit", { id: mine, title: "yes" }),
+  ).rejects.toThrow("title must be true or false");
+  await expect(callTool(client, context, "edit", { id: mine })).rejects.toThrow(
+    "text is required",
+  );
+  expect(published).toEqual([]);
 });
 
 it("refuses invalid Mermaid diagrams before publishing and allows valid or quoted ones", async () => {
@@ -749,8 +1081,8 @@ it("stamps the context size only on the session's own conversation", async () =>
   ).toBe(true);
 });
 
-it("stamps a subthread reply anywhere in the session's task subthread", async () => {
-  const inTask = event({
+it("stamps a subthread reply anywhere in the session's routed subthread", async () => {
+  const inSubthread = event({
     id: "3".repeat(64),
     tags: [
       ["h", "chan"],
@@ -765,10 +1097,10 @@ it("stamps a subthread reply anywhere in the session's task subthread", async ()
       ["e", root, "", "reply"],
     ],
   });
-  const { client, published } = fake([...community, inTask, sibling]);
+  const { client, published } = fake([...community, inSubthread, sibling]);
   const stamped = { ...client, contextTokens: () => 435_123 };
   const context = { channel: "chan", root: nested, sourceRoot: root };
-  for (const parent of [nested, inTask.id, sibling.id])
+  for (const parent of [nested, inSubthread.id, sibling.id])
     await callTool(stamped, context, "reply_in_subthread", {
       parent,
       text: "x",
@@ -782,7 +1114,7 @@ it("stamps a subthread reply anywhere in the session's task subthread", async ()
   expect(published[1]?.tags.slice(0, 3)).toEqual([
     ["h", "chan"],
     ["e", root, "", "root"],
-    ["e", inTask.id, "", "reply"],
+    ["e", inSubthread.id, "", "reply"],
   ]);
 });
 
@@ -1551,7 +1883,7 @@ it("replies to a message inside a thread at the thread's root, and posts a file'
   expect(published[0]).toEqual({
     kind: 9,
     content:
-      "# notes.md\n![shot.png](<https://relay/media/x.png>)\n[plan.pdf](<https://relay/media/x.png>)",
+      "# notes.md\n\n![shot.png](<https://relay/media/x.png>)\n\n[plan.pdf](<https://relay/media/x.png>)",
     tags: [
       ["h", "chan"],
       ["e", root, "", "reply"],
@@ -1575,7 +1907,97 @@ it("replies to a message inside a thread at the thread's root, and posts a file'
       ],
     ],
   });
+  // Indented Markdown code blocks keep their leading spaces when files are attached.
+  await callTool(client, { channel: "chan", root }, "send", {
+    audience: "everyone",
+    text: "    *literal*\n    second line",
+    files: ["shot.png"],
+  });
+  expect(published[1]?.content).toBe(
+    "    *literal*\n    second line\n\n![shot.png](<https://relay/media/x.png>)",
+  );
+  await callTool(client, { channel: "chan", root }, "send", {
+    audience: "everyone",
+    text: "    *literal*",
+    files: [{ path: "out/7f3a.bin", name: "Q3 report.pdf" }],
+  });
+  expect(published[2]?.content).toBe(
+    "    *literal*\n\n[Q3 report.pdf](<https://relay/media/x.png>)",
+  );
 });
+
+it.each(["send", "reply_in_subthread"])(
+  "%s labels and types described files without changing what it reads",
+  async (name) => {
+    const { client, published } = fake(community);
+    await callTool(client, { channel: "chan", root }, name, {
+      audience: "everyone",
+      text: "Results",
+      ...(name === "send" ? { reply: nested } : { parent: nested }),
+      files: [
+        {
+          path: "out/7f3a.bin",
+          name: "Q3 report.pdf",
+          type: "Application/PDF; charset=binary",
+        },
+        { path: "out/shot.png", name: "../../[x](y).png", type: "text/plain" },
+        "plain.txt",
+      ],
+    });
+    expect(vi.mocked(client.read).mock.calls.map(([path]) => path)).toEqual([
+      "out/7f3a.bin",
+      "out/shot.png",
+      "plain.txt",
+    ]);
+    // Recognized bytes win over the hint; an unrecognized file takes it.
+    expect(vi.mocked(client.upload).mock.calls.map(([, type]) => type)).toEqual(
+      ["application/pdf", "image/png", "application/octet-stream"],
+    );
+    const filenames = published[0]?.tags
+      .filter(([tag]) => tag === "imeta")
+      .map((tag) =>
+        tag.find((field) => field.startsWith("filename "))?.slice(9),
+      );
+    expect(filenames).toEqual([
+      "Q3 report.pdf",
+      ".. .. [x](y).png",
+      "plain.txt",
+    ]);
+    expect(published[0]?.content).toContain(
+      "[Q3 report.pdf](<https://relay/media/x.png>)",
+    );
+    expect(published[0]?.content).toContain(
+      "![.. .. \\[x\\]\\(y\\).png](<https://relay/media/x.png>)",
+    );
+  },
+);
+
+it.each([
+  ["not a list", "shot.png"],
+  ["a blank path", ["shot.png", " "]],
+  ["a number", ["shot.png", 7]],
+  ["no path", [{ name: "a.pdf" }]],
+  ["an unknown field", [{ path: "a.bin", source: "token" }]],
+  ["a list", [["a.bin"]]],
+  ["an overlong name", [{ path: "a.bin", name: "n".repeat(1025) }]],
+  ["a non-text type", [{ path: "a.bin", type: 1 }]],
+  ["a malformed type", [{ path: "a.bin", type: "pdf" }]],
+])(
+  "refuses files with %s before reading or uploading any",
+  async (_, files) => {
+    const { client } = fake(community);
+    await expect(
+      callTool(client, { channel: "chan" }, "send", {
+        audience: "everyone",
+        text: "attachment",
+        files,
+      }),
+    ).rejects.toThrow(/files must be|1 KiB|MIME type/);
+    expect(client.read).not.toHaveBeenCalled();
+    expect(client.upload).not.toHaveBeenCalled();
+    expect(client.publish).not.toHaveBeenCalled();
+  },
+);
 
 it("posts at the channel's top level when given a channel", async () => {
   const { client, published } = fake(community);
@@ -1951,6 +2373,36 @@ it.each([
     expect(message.sig).toBe(signature);
   },
 );
+
+it("accepts same-community HTTPS /open/ links in read and search and rejects other origins", async () => {
+  const origin = "https://community.example";
+  const { client } = fake([
+    ...community,
+    event({
+      kind: 39000,
+      tags: [
+        ["d", "chan"],
+        ["name", "chan"],
+      ],
+    }),
+    event({ id: "9".repeat(64), content: "hello chan", tags: [["h", "chan"]] }),
+  ]);
+  const scoped = { ...client, communityOrigin: origin };
+  const byMessage = (await callTool(scoped, {}, "read", {
+    message_url: `${origin}/open/message?channel=chan&id=${nested}&thread=${root}`,
+  })) as string;
+  expect(byMessage).toContain(`thread ${root} in chan`);
+  const byChannel = (await callTool(scoped, {}, "search", {
+    in: `${origin}/open/channel/chan`,
+    query: "hello",
+  })) as string;
+  expect(byChannel).toContain("hello chan");
+  await expect(
+    callTool(scoped, {}, "read", {
+      message_url: `https://other.example/open/message?channel=chan&id=${nested}`,
+    }),
+  ).rejects.toThrow("message_url must be a Buzz message link.");
+});
 
 it("shows a message's meaningful tags in a read, but not its bookkeeping", async () => {
   const id = "4".repeat(64);
@@ -2953,6 +3405,20 @@ it("shows a media image to the agent, and gives any media's saved path", async (
     },
   });
   expect(client.media).toHaveBeenCalledWith("abc.png");
+  // A resized copy shows as its own type, not the saved file's.
+  vi.mocked(client.media).mockResolvedValueOnce({
+    path: "/cache/big.gif",
+    type: "image/gif",
+    size: 5_000_000,
+    preview: png,
+  });
+  await expect(
+    callTool(client, {}, "media_get", { url: "big.gif" }),
+  ).resolves.toEqual({
+    data: png,
+    type: "image/png",
+    text: "Saved /cache/big.gif (image/gif, 5000000 bytes).",
+  });
   await expect(
     callTool(client, {}, "media_get", { url: "abc.mp4" }),
   ).resolves.toBe(
@@ -3498,6 +3964,43 @@ it("reports uncertainty after a gated durable placement loses its app lifetime",
   expect(answer).toContain("Check your owner's sidebar");
   expect(answer).not.toContain("not filed");
 });
+
+it.each([
+  ["workspace_list", {}],
+  ["workspace_conversations", { workspace: "work" }],
+  ["conversation_workspace", {}],
+  ["channel_move", { workspace: "work" }],
+  ["channel_create", { name: "Triage", visibility: "open", workspace: "work" }],
+  ["workspace_create", { name: "Triage" }],
+  ["workspace_rename", { workspace: "work", name: "Triage" }],
+  ["workspace_remove", { workspace: "work" }],
+  ["workspace_order", {}],
+] as const)(
+  "explains denied workspace access through %s",
+  async (tool, args) => {
+    const { client } = relay();
+    await expect(
+      callTool(client, { channel: "chat" }, tool, args),
+    ).rejects.toThrow("Workspaces are unavailable on this host");
+    const denial =
+      "Workspace tools are available in your owner’s private chat with you";
+    const guarded = appClient(
+      {
+        workspaces: () => {
+          throw new Error(denial);
+        },
+      } as unknown as AgentHandle,
+      {
+        workspaceContext: {},
+        read: async () => new Uint8Array(),
+        memories: async () => ({ entries: [], partial: false }),
+      },
+    );
+    await expect(
+      callTool(guarded, { channel: "chat" }, tool, args),
+    ).rejects.toThrow(denial);
+  },
+);
 
 it("starts a team channel with its members and the workspace's defaults", async () => {
   const { client, published } = relay();
@@ -4925,6 +5428,81 @@ it("reports a change the community accepted but does not show", async () => {
   }
 });
 
+it("reports an unapplied membership change as requested where an authority decides", async () => {
+  // NIP-MA: the channel's metadata names a membership authority, which has
+  // not yet applied the leave or the addition.
+  const authority = "a".repeat(64);
+  vi.useFakeTimers();
+  try {
+    const { client, published } = fake([
+      event({
+        kind: 39000,
+        tags: [
+          ["d", room],
+          ["name", "plans"],
+          ["membership_authority", authority],
+        ],
+      }),
+      event({
+        id: "e".repeat(64),
+        pubkey: authority,
+        kind: 39002,
+        tags: [
+          ["d", room],
+          ["p", me, "", "owner"],
+        ],
+      }),
+    ]);
+    const left = callTool(client, { channel: room }, "channel_leave", {});
+    await vi.runAllTimersAsync();
+    await expect(left).resolves.toBe(
+      "Leave requested; the channel's membership authority decides.",
+    );
+    const added = callTool(client, { channel: room }, "member_add", {
+      pubkeys: [bob],
+    });
+    await vi.runAllTimersAsync();
+    await expect(added).resolves.toBe(
+      `${bob}: requested; the channel's membership authority decides`,
+    );
+    expect(published.map((template) => template.kind)).toEqual([9022, 9000]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the reason a join or leave readback failed instead of reporting it requested", async () => {
+  const authority = "a".repeat(64);
+  const { client } = fake([
+    event({
+      kind: 39000,
+      tags: [
+        ["d", room],
+        ["name", "plans"],
+        ["membership_authority", authority],
+      ],
+    }),
+  ]);
+  // The roster read times out; the channel's metadata still names an authority.
+  const read = vi.mocked(client.query).getMockImplementation();
+  vi.mocked(client.query).mockImplementation(async (filters) => {
+    if (
+      filters.some((filter) =>
+        (filter.kinds as number[] | undefined)?.includes(39002),
+      )
+    )
+      throw new Error("read timed out");
+    return (await read?.(filters)) ?? [];
+  });
+  for (const action of ["channel_join", "channel_leave"]) {
+    const result = await callTool(client, { channel: room }, action, {});
+    expect(result).toContain(
+      "its state could not be read back: read timed out",
+    );
+    expect(result).not.toContain("requested");
+  }
+});
+
 it("adds members with a role and removes others, reporting each", async () => {
   const { client, published } = relay({ [nested]: "restricted: not an admin" });
   const added = await callTool(client, { channel: room }, "member_add", {
@@ -5240,7 +5818,9 @@ it("lists, opens and closes tabs for the working channel's threads", async () =>
     ]),
     open: vi.fn(() => true),
     close: vi.fn((): "closed" | "missing" | "shown" => "shown"),
-    rename: vi.fn(() => true),
+    rename: vi.fn(
+      (): "renamed" | "missing" | "loading" | "unsaved" => "renamed",
+    ),
   };
   client.tabs = tabs;
   await expect(callTool(client, {}, "tabs", {})).rejects.toThrow(
@@ -5300,14 +5880,29 @@ it("lists, opens and closes tabs for the working channel's threads", async () =>
     });
     expect(tabs.rename).toHaveBeenLastCalledWith("chan", expected, "Plan");
   }
-  tabs.rename.mockReturnValue(false);
+  tabs.rename.mockReturnValue("missing");
   expect(
     await callTool(client, { channel: "chan" }, "tabs", {
       action: "rename",
       thread: root,
     }),
   ).toBe("not open");
+  tabs.rename.mockReturnValue("loading");
+  expect(
+    await callTool(client, { channel: "chan" }, "tabs", {
+      action: "rename",
+      thread: root,
+    }),
+  ).toBe("that tab's thread is still loading; try again in a moment");
   expect(tabs.rename).toHaveBeenLastCalledWith("chan", root, "");
+  tabs.rename.mockReturnValue("unsaved");
+  await expect(
+    callTool(client, { channel: "chan" }, "tabs", {
+      action: "rename",
+      thread: root,
+      name: "Plan",
+    }),
+  ).rejects.toThrow();
   await expect(
     callTool(client, { channel: "chan" }, "tabs", {
       action: "rename",
@@ -6684,7 +7279,7 @@ it("validates creation inputs and reports hosts without agent creation", async (
   });
 });
 
-it("hands off between saved tasks in one source thread", async () => {
+it("hands off between saved routed subthreads in one source thread", async () => {
   const second = "3".repeat(64);
   const { client } = fake([
     event({ kind: 39000, tags: [["d", "chan"]] }),
@@ -6701,7 +7296,7 @@ it("hands off between saved tasks in one source thread", async () => {
   const handoff = vi.fn();
   Object.assign(client, {
     handoff,
-    isTaskThread: (_channel: string, id: string) => id === second,
+    isRoutedSubthread: (_channel: string, id: string) => id === second,
   });
   const context: import("./client").Context = {
     channel: "chan",
@@ -7020,6 +7615,85 @@ it.each(["send", "reply_in_subthread"])(
   },
 );
 
+it.each(["send", "reply_in_subthread"])(
+  "%s refuses an owner mention where agents' mentions of the owner stay quiet",
+  async (name) => {
+    const { client, published } = fake(community);
+    const asked: unknown[][] = [];
+    const quiet = {
+      ...client,
+      owner: alice,
+      quietOwnerMentions: (channel: string, rootId?: string) => {
+        asked.push([channel, rootId]);
+        return { hint: "Ask in the decision panel instead." };
+      },
+    };
+    const context = { channel: "chan", root };
+    const input = { audience: "everyone", parent: root };
+    const refused = callTool(quiet, context, name, {
+      ...input,
+      text: "@Alice Smith please approve",
+    });
+    await expect(refused).rejects.toThrow("would not notify them");
+    await expect(refused).rejects.toThrow("Ask in the decision panel instead.");
+    expect(published).toEqual([]);
+    expect(asked).toContainEqual(["chan", root]);
+
+    await callTool(quiet, context, name, { ...input, text: "@Bob run it" });
+    await callTool({ ...client, owner: alice }, context, name, {
+      ...input,
+      text: "@Alice Smith please approve",
+    });
+    expect(published.map((event) => event.content)).toEqual([
+      "@Bob run it",
+      "@Alice Smith please approve",
+    ]);
+  },
+);
+
+it("refuses an edit that adds an owner mention where it stays quiet, not one the message had", async () => {
+  const asked = "4".repeat(64);
+  const { client, published } = fake([
+    ...community,
+    event({
+      id: asked,
+      content: "@Alice Smith can you check this?",
+      tags: [
+        ["h", "chan"],
+        ["p", alice],
+      ],
+    }),
+  ]);
+  const quiet = {
+    ...client,
+    owner: alice,
+    quietOwnerMentions: () => ({ hint: "Example hint." }),
+  };
+  const context = { channel: "chan", root };
+  // Fifty other people named first don't push the owner out of the check.
+  const crowd = Array.from(
+    { length: 50 },
+    (_, index) => `nostr:${npubEncode(index.toString(16).padStart(64, "c"))}`,
+  ).join(" ");
+  for (const text of [
+    "@Alice Smith please approve",
+    // A name no one holds beside it doesn't hide the owner.
+    "@Alice Smith please check with @nobody-here",
+    `${crowd} @Alice Smith please approve`,
+    `${crowd} nostr:${npubEncode(alice)} please approve`,
+  ])
+    await expect(
+      callTool(quiet, context, "edit", { id: root, text }),
+    ).rejects.toThrow("would not notify them");
+  expect(published).toEqual([]);
+  // Fixing a typo keeps the mention the message already had.
+  await callTool(quiet, context, "edit", {
+    id: asked,
+    text: "@Alice Smith can you check this one?",
+  });
+  expect(published).toHaveLength(1);
+});
+
 it.each(["everyone", "agents"])(
   "replies under a thread's root as send does, for audience %s",
   async (audience) => {
@@ -7307,7 +7981,7 @@ it.each(["send", "reply_in_subthread"])(
       text: "attachment",
       audience: "everyone",
       ...(name === "send" ? { reply: nested } : { parent: nested }),
-      files: ["shot.png", "shot.png"],
+      files: ["shot.png", { path: "shot.png", name: "Chart.png" }],
     });
     expect(client.publish).toHaveBeenLastCalledWith(
       expect.objectContaining({ kind: 9 }),
@@ -7502,7 +8176,7 @@ it("preserves ordinary attachment sends when snapshot hashing is unavailable", a
   }
 });
 
-it("keeps ordinary routed sends in the task branch and preserves an explicit source reply", async () => {
+it("keeps ordinary routed sends in the subthread branch and preserves an explicit source reply", async () => {
   const { client, published } = fake(community);
   const context = { channel: "chan", root: nested, sourceRoot: root };
   await callTool(client, context, "send", {
@@ -7514,6 +8188,14 @@ it("keeps ordinary routed sends in the task branch and preserves an explicit sou
     text: "Source",
     reply: root,
   });
+  await expect(
+    callTool(client, context, "send", {
+      audience: "everyone",
+      text: "Wrong channel",
+      channel: "elsewhere",
+      reply: root,
+    }),
+  ).rejects.toThrow("The reply's parent is in a different channel.");
   expect(published.map((event) => event.tags)).toEqual([
     [
       ["h", "chan"],
@@ -7527,7 +8209,7 @@ it("keeps ordinary routed sends in the task branch and preserves an explicit sou
   ]);
 });
 
-it("reads nested task replies when their parents are on later pages", async () => {
+it("reads nested routed-subthread replies when their parents are on later pages", async () => {
   const parent = event({
     id: "3".repeat(64),
     content: "Task parent",
@@ -7592,7 +8274,7 @@ it("reads nested task replies when their parents are on later pages", async () =
   ).rejects.toThrow("different channel");
 });
 
-it("keeps an explicit flat reply to a nested task message in the task", async () => {
+it("keeps an explicit flat reply to a nested routed-subthread message in the subthread", async () => {
   const parent = event({
     id: "3".repeat(64),
     tags: [

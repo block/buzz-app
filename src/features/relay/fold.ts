@@ -1,13 +1,14 @@
-import { readForward } from "./forwarded-message";
+import { forwardQuote, readForward } from "./forwarded-message";
 import { workflowOwner } from "./workflow-attribution";
 import type { CustomEmoji } from "./emoji";
 import { validatedBlurhash } from "./blurhash";
-import { threadReference } from "./thread-reference";
+import { sentFromThread, threadReference } from "./thread-reference";
 import { messageAudience } from "./audience";
 import { relayedFromClaim, relayNotice } from "./relayed-from";
 import { threadTitleSource } from "./thread-title";
 import { pluginRequestId } from "./plugin-request";
 import { emojiTags } from "./emoji";
+import { readTeamMentions } from "./team-mentions";
 import { objectBody } from "./body";
 import { huddleRoom } from "../huddle/lifecycle";
 import { newer } from "./events";
@@ -15,6 +16,7 @@ import type { EventData } from "./events";
 import {
   MAX_ATTACHMENT_DURATION_SECONDS,
   MEDIA_TARGET_TAG,
+  MODEL_UNAVAILABLE_TAG,
   type Attachment,
   type ChannelMessage,
 } from "./contracts";
@@ -68,6 +70,48 @@ function attachmentName(url: string): string | undefined {
       ? safeAttachmentName(segment)
       : undefined;
   }
+}
+
+/** Each part owns its Markdown definitions and attachment labels. */
+export function projectForward(
+  { note, snapshot }: NonNullable<ChannelMessage["forward"]>,
+  urls: ReadonlySet<string>,
+) {
+  const copied = new Set(snapshot.attachmentUrls ?? urls);
+  const noteUrls = new Set([...urls].filter((url) => !copied.has(url)));
+  const snapshotUrls = new Set([...urls].filter((url) => copied.has(url)));
+  return {
+    note: projectMarkdownAttachments(note, noteUrls),
+    snapshot: projectMarkdownAttachments(snapshot.content, snapshotUrls),
+    snapshotUrls,
+  };
+}
+function projectForwardBody(
+  forward: NonNullable<ChannelMessage["forward"]>,
+  urls: ReadonlySet<string>,
+) {
+  const { note, snapshot } = projectForward(forward, urls);
+  const quote = forwardQuote({
+    ...forward.snapshot,
+    content: snapshot.content,
+  });
+  const content = [note.content, quote].filter(Boolean).join("\n\n");
+  // Map seams back into the fallback body. forwardQuote prefixes every quoted
+  // line with "> ", so each newline at or after a seam moves it 2 fewer.
+  let offset = content.length - snapshot.content.length;
+  let end = snapshot.content.length;
+  const copiedSeams = [...snapshot.seams].reverse().map((seam) => {
+    while (end > seam) {
+      if (snapshot.content[--end] === "\n") offset -= 2;
+    }
+    return offset + seam;
+  });
+  return {
+    content,
+    seams: freezeArray([...note.seams, ...copiedSeams.reverse()]),
+    urls: [...note.urls, ...snapshot.urls],
+    names: [...note.names, ...snapshot.names],
+  };
 }
 
 export function imetaAttachmentUrls(event: {
@@ -359,6 +403,37 @@ export function threadTitleDecision(
   };
 }
 
+function isChannelReply(event: EventData): boolean {
+  return event.tags.some((entry) => entry[0] === "e" && entry[3] === "reply");
+}
+
+function isBroadcastTag(event: EventData): boolean {
+  return event.tags.some(
+    ([name, value]) => name === "broadcast" && value === "1",
+  );
+}
+
+export function isChannelTimelineEvent(
+  event: EventData,
+  channelId: string,
+  includeReplies = false,
+): boolean {
+  if (!channelRowKind(event.kind)) return false;
+  if (channelRowChannel(event) !== channelId) return false;
+  if (includeReplies) return true;
+  return !isChannelReply(event) || isBroadcastTag(event);
+}
+
+export function isChannelPreviewCandidate(
+  event: EventData,
+  channelId: string,
+): boolean {
+  return (
+    (event.kind === 9 || event.kind === 40002 || event.kind === 40008) &&
+    isChannelTimelineEvent(event, channelId, false)
+  );
+}
+
 export function foldMessages(
   channelId: string,
   relayAuthor: string,
@@ -425,14 +500,9 @@ export function foldMessages(
       ?.some((item) => deletionApplies(item, event, signingAuthority)) ?? false;
   const rows: ChannelMessage[] = [];
   for (const event of events) {
-    if (!channelRowKind(event.kind)) continue;
-    if (channelRowChannel(event) !== channelId) continue;
-    if (
-      !includeReplies &&
-      event.tags.some((entry) => entry[0] === "e" && entry[3] === "reply") &&
-      !event.tags.some((entry) => entry[0] === "broadcast" && entry[1] === "1")
-    )
-      continue;
+    if (!isChannelTimelineEvent(event, channelId, includeReplies)) continue;
+    const broadcast =
+      !includeReplies && isChannelReply(event) && isBroadcastTag(event);
     const aux = overlays.get(event.id) ?? [];
     if (deleted(event)) continue;
     if (event.kind === 48100 || event.kind === 48103) {
@@ -496,11 +566,14 @@ export function foldMessages(
       edits.find((edit) => edit.tags.some(([name]) => name === "imeta")) ??
       event;
     const imetaUrls = imetaAttachmentUrls(attachmentEvent);
+    const forward = readForward({ ...event, content });
     // Every CommonMark image begins with `![`, and every attachment title link
     // needs an imeta URL match; avoid parsing ordinary messages.
     const projected =
       event.kind !== 40008 && (content.includes("![") || imetaUrls.size)
-        ? projectMarkdownAttachments(content, imetaUrls)
+        ? forward
+          ? projectForwardBody(forward, imetaUrls)
+          : projectMarkdownAttachments(content, imetaUrls)
         : {
             content,
             seams: freezeArray([] as number[]),
@@ -533,30 +606,19 @@ export function foldMessages(
         ? reply.pubkey
         : author;
     });
-    const forward = readForward({ ...event, content });
     const audience = messageAudience(event);
     const relayed = relayedFromClaim(event);
+    const thread = threadReference(event);
+    const teams = readTeamMentions(event.tags);
     rows.push(
       Object.freeze({
         id: event.id,
         channelId,
-        threadRootId: threadReference(event)?.rootId,
-        replyParentId: threadReference(event)?.parentId,
+        threadRootId: thread?.rootId,
+        replyParentId: thread?.parentId,
+        ...(broadcast && thread ? { channelBroadcast: true as const } : {}),
         ...(mediaTargetUrl ? { mediaTargetUrl } : {}),
-        sentFromThread: (() => {
-          const tag = event.tags.find(
-            ([name, id]) =>
-              name === "buzz:sent-from-thread" && id && HEX64.test(id),
-          );
-          return tag?.[1]
-            ? {
-                rootId: tag[1],
-                excerpt: tag[2]
-                  ? Array.from(tag[2]).slice(0, 64).join("")
-                  : undefined,
-              }
-            : undefined;
-        })(),
+        sentFromThread: sentFromThread(event),
         authorId,
         ...(authorId !== event.pubkey ? { signerId: event.pubkey } : {}),
         workflowOwnerId: workflowOwner(event, signingAuthority),
@@ -611,6 +673,17 @@ export function foldMessages(
         )
           ? { notice: "execution-failure" as const }
           : {}),
+        ...(() => {
+          // One exact model ID, or none.
+          const tags = event.tags.filter(
+            ([name]) => name === MODEL_UNAVAILABLE_TAG,
+          );
+          const model =
+            tags.length === 1 && tags[0]?.length === 2 ? tags[0][1] : undefined;
+          return model && model.length <= 200
+            ? { modelUnavailable: model }
+            : {};
+        })(),
         ...(pluginRequest ? { pluginRequest: { id: pluginRequest } } : {}),
         ...(() => {
           const source = edits[0] ?? event;
@@ -675,6 +748,7 @@ export function foldMessages(
             ),
           ),
         ]),
+        ...(teams.length ? { teamMentions: freezeArray(teams) } : {}),
         ...(attachmentEvent !== event
           ? { attachmentSourceId: attachmentEvent.id }
           : {}),

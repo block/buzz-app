@@ -1226,12 +1226,13 @@ export class ActivityStore {
       if (!pageRow.unreadFrom) unread = false;
     } else if (definite?.state === "unread" && pageId !== definite.messageId)
       unread = true;
-    const { unreadFrom, readThrough, readAt } = marked ?? pageRow;
+    const { unreadFrom, readThrough, readAt, readPreview } = marked ?? pageRow;
     const merged = {
       ...pageRow,
       unreadFrom,
       readThrough,
       readAt,
+      readPreview,
       unread: unread && !pageRow.muted,
     };
     if (update.elsewhere && merged.unread) this.recheckDuringRead = true;

@@ -144,10 +144,12 @@ export async function readAnimatedAvatarImage(
   return { poster, animation: new File([clean], file.name, { type }) };
 }
 
-/** Save an animated image's default frame as a regular avatar. */
+/** Save an animated image's default frame as a regular avatar, at most
+ * `edge` pixels on its longer side. */
 export async function prepareAvatarStill(
   source: Blob,
   signal: AbortSignal,
+  edge = 512,
 ): Promise<File> {
   signal.throwIfAborted();
   // Checked from the header before decoding, as any image upload is.
@@ -159,7 +161,7 @@ export async function prepareAvatarStill(
   const canvas = document.createElement("canvas");
   try {
     signal.throwIfAborted();
-    const scale = Math.min(1, 512 / Math.max(image.width, image.height));
+    const scale = Math.min(1, edge / Math.max(image.width, image.height));
     canvas.width = Math.max(1, Math.round(image.width * scale));
     canvas.height = Math.max(1, Math.round(image.height * scale));
     const context = canvas.getContext("2d");

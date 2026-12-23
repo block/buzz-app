@@ -189,6 +189,27 @@
   pointer-events: none;
 }
 
+/* A fill source owns the whole tab: no stage, glass, fade or lift room. */
+.avatarStage[hidden] {
+  display: none;
+}
+.avatarBrowser[data-fill] {
+  gap: 0;
+  align-items: stretch;
+  flex: 1;
+}
+.avatarBrowser[data-fill] .dockSurface {
+  display: flex;
+  margin-top: 0;
+}
+.avatarBrowser[data-fill] .avatarDock {
+  flex: 1;
+  align-items: stretch;
+  padding: 0;
+  overflow: visible;
+  mask-image: none;
+}
+
 .avatarDock::-webkit-scrollbar {
   display: none;
 }

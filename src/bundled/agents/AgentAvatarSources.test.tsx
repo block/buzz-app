@@ -11,7 +11,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type ComponentProps, createRef, lazy, useState } from "react";
 import type {
   Agent,
@@ -19,7 +19,13 @@ import type {
   Agents,
   RegisteredAgentAvatarSource,
 } from "../../features/agents/service";
-import { uploadAvatar } from "../../features/profiles/avatar-upload";
+import { readFileSync } from "node:fs";
+import { URL as FileURL } from "node:url";
+import { webpChunks } from "../../features/messages/image-metadata";
+import {
+  uploadAnimatedAvatar,
+  uploadAvatar,
+} from "../../features/profiles/avatar-upload";
 import { AgentIdentityDialog } from "./AgentIdentityDialog";
 import {
   AgentAvatarPicker,
@@ -30,12 +36,14 @@ import {
 vi.mock("../../features/profiles/avatar-upload", async (actual) => ({
   ...(await actual<typeof import("../../features/profiles/avatar-upload")>()),
   uploadAvatar: vi.fn(),
+  uploadAnimatedAvatar: vi.fn(),
 }));
 
 HTMLImageElement.prototype.decode = () => Promise.resolve();
 afterEach(() => {
   cleanup();
   vi.mocked(uploadAvatar).mockReset();
+  vi.mocked(uploadAnimatedAvatar).mockReset();
 });
 
 const picture = "https://images.example/current.png";
@@ -58,11 +66,12 @@ const showing = (bytes: string) =>
 
 /** One source whose picture for a seed is `draw(seed)`: by default a PNG
  * holding the seed's own text. */
-function faces() {
+function faces(layout?: AgentAvatarSource["layout"]) {
   let choose: Choose = () => {};
   let draw: Draw = async (seed) => png(seed);
   const image = vi.fn((seed: string) => draw(seed));
   const names: string[] = [];
+  const agentKeys: (string | undefined)[] = [];
   const source: RegisteredAgentAvatarSource = Object.freeze({
     id: "faces",
     key: "buzz.faces/faces",
@@ -70,10 +79,12 @@ function faces() {
     revision: "bundled",
     title: "Faces",
     icon: <svg />,
+    ...(layout ? { layout } : {}),
     image,
     component: (props) => {
       choose = props.choose;
       names.push(props.name);
+      agentKeys.push(props.agent);
       return (
         <>
           <button
@@ -98,6 +109,7 @@ function faces() {
     source,
     image,
     names,
+    agentKeys,
     setDraw: (next: Draw) => {
       draw = next;
     },
@@ -105,8 +117,8 @@ function faces() {
   };
 }
 
-function setup() {
-  const made = faces();
+function setup(layout?: AgentAvatarSource["layout"]) {
+  const made = faces(layout);
   let sources: readonly RegisteredAgentAvatarSource[] = [made.source];
   const listeners = new Set<() => void>();
   const setSources = (next: readonly RegisteredAgentAvatarSource[]) =>
@@ -157,12 +169,13 @@ function setup() {
 }
 
 it("shows a source as a tab and saves its pick as an ordinary uploaded image", async () => {
-  const { agents, onClose, user, save, names, image } = setup();
+  const { agents, onClose, user, save, names, agentKeys, image } = setup();
   vi.mocked(uploadAvatar).mockResolvedValueOnce("https://images.example/face");
   expect(save()).toBeDisabled();
   await user.click(screen.getByRole("tab", { name: "Faces" }));
   // The host normalizes the name the source sees.
   expect(names.at(-1)).toBe("Ada Lovelace");
+  expect(agentKeys.at(-1)).toBe("a".repeat(64));
   await user.click(screen.getByRole("button", { name: /Red face/ }));
   // The seed is the pick at once; its picture follows.
   expect(
@@ -182,6 +195,100 @@ it("shows a source as a tab and saves its pick as an ordinary uploaded image", a
   // One render, shared by the preview and Save.
   expect(image).toHaveBeenCalledExactlyOnceWith("red");
   expect(onClose).toHaveBeenCalledOnce();
+});
+
+/** A fixture's bytes. */
+const media = (name: string) =>
+  new Uint8Array(
+    readFileSync(
+      new FileURL(
+        `../../../tests/fixtures/attachment-media/${name}`,
+        import.meta.url,
+      ),
+    ),
+  );
+/** The browser's canvas, which jsdom lacks: each still it encodes is the
+ * next of `stills`. */
+function paintStills(...stills: Uint8Array[]) {
+  const bitmap = vi.fn(async () => ({ width: 600, height: 600, close() {} }));
+  Object.defineProperty(globalThis, "createImageBitmap", {
+    configurable: true,
+    value: bitmap,
+  });
+  const context = vi
+    .spyOn(HTMLCanvasElement.prototype, "getContext")
+    .mockReturnValue({ drawImage() {} } as never);
+  const encode = vi
+    .spyOn(HTMLCanvasElement.prototype, "toBlob")
+    .mockImplementation((done) => {
+      const still = stills.shift();
+      done(still ? new Blob([still.slice()], { type: "image/png" }) : null);
+    });
+  onTestFinished(() => {
+    Reflect.deleteProperty(globalThis, "createImageBitmap");
+    context.mockRestore();
+    encode.mockRestore();
+  });
+}
+const bytesOf = async (file?: Blob) =>
+  new Uint8Array((await file?.arrayBuffer()) ?? new ArrayBuffer(0));
+
+it("saves a source's animation with the still the host makes, however big that still is", async () => {
+  const { agents, user, save, setDraw } = setup();
+  const gif = media("animated.gif");
+  // A lossless 512-pixel still can pass the pick cap; the Upload tab saves
+  // such a still, and so does a source.
+  const still = media("still.png");
+  const poster = new Uint8Array(still.length + 400 * 1024);
+  poster.set(still);
+  const preview = media("still.png");
+  paintStills(poster, preview);
+  setDraw(async () => new Blob([gif.slice()], { type: "image/gif" }));
+  const saved =
+    "https://images.example/still.png#buzz-anim=https%3A%2F%2Fimages.example%2Fmoving.gif";
+  vi.mocked(uploadAnimatedAvatar).mockResolvedValueOnce(saved);
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  const shown = `data:image/png;base64,${btoa(String.fromCharCode(...preview))}`;
+  await waitFor(() =>
+    expect(document.querySelector(`img[src="${shown}"]`)).not.toBeNull(),
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
+  await user.click(save());
+  await waitFor(() =>
+    expect(agents.save).toHaveBeenCalledExactlyOnceWith("a".repeat(64), {
+      picture: saved,
+    }),
+  );
+  const [parts, community] =
+    vi.mocked(uploadAnimatedAvatar).mock.calls[0] ?? [];
+  expect(await bytesOf(parts?.poster)).toEqual(poster);
+  expect(await bytesOf(parts?.animation)).toEqual(gif);
+  expect(community).toBe("https://a.example");
+  expect(uploadAvatar).not.toHaveBeenCalled();
+});
+
+it("saves an animation too big to play as an ordinary image", async () => {
+  const { agents, user, save, setDraw } = setup();
+  const webp = media("animated.webp");
+  const canvas = webpChunks(webp).find(({ kind }) => kind === "VP8X")?.payload;
+  if (!canvas) throw new Error("The WebP fixture has no canvas");
+  canvas.set([0, 2, 0], 4); // 513 pixels wide: too wide to play.
+  setDraw(async () => new Blob([webp.slice()], { type: "image/webp" }));
+  vi.mocked(uploadAvatar).mockResolvedValueOnce("https://images.example/face");
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  await waitFor(() => expect(save()).toBeEnabled());
+  await user.click(save());
+  await waitFor(() =>
+    expect(agents.save).toHaveBeenCalledExactlyOnceWith("a".repeat(64), {
+      picture: "https://images.example/face",
+    }),
+  );
+  const [file] = vi.mocked(uploadAvatar).mock.calls[0] ?? [];
+  expect(file?.type).toBe("image/webp");
+  expect(await bytesOf(file)).toEqual(webp);
+  expect(uploadAnimatedAvatar).not.toHaveBeenCalled();
 });
 
 it("leaves the avatar unchanged on a source's tab until it picks", async () => {
@@ -816,6 +923,25 @@ function pickerHarness(source = faces()) {
   return { ...source, Harness, prepare };
 }
 
+it("gives a source a new agent key each time the picker opens for a new agent", async () => {
+  const { Harness, agentKeys } = pickerHarness();
+  const { rerender } = render(<Harness community="https://a.example" />);
+  const faces = () =>
+    userEvent.click(screen.getByRole("tab", { name: "Faces" }));
+  await faces();
+  const first = agentKeys.at(-1);
+  expect(first).toBeTruthy();
+  // Leaving the tab and coming back is the same agent: a running loop stays.
+  await userEvent.click(screen.getByRole("tab", { name: "Upload image" }));
+  await faces();
+  expect(agentKeys.at(-1)).toBe(first);
+  // Opened again, it is another agent: the source drops what it started.
+  rerender(<Harness community="https://a.example" open={false} />);
+  rerender(<Harness community="https://a.example" />);
+  await faces();
+  expect(agentKeys.at(-1)).not.toBe(first);
+});
+
 it("refuses Save, without hanging, when a render stalls, and recovers on a new pick", async () => {
   vi.mocked(uploadAvatar).mockResolvedValue("https://images.example/face");
   const { Harness, prepare, choose, setDraw, image } = pickerHarness();
@@ -995,4 +1121,103 @@ it("loads a lazy source inside its tab, keeping the picker on screen", async () 
     await screen.findByRole("button", { name: /Red face/ }),
   ).toBeInTheDocument();
   expect(screen.getByLabelText("Faces icon")).toBeInTheDocument();
+});
+
+it("gives a fill source the whole tab and saves its pick like a strip's", async () => {
+  const { agents, user, save } = setup("fill");
+  vi.mocked(uploadAvatar).mockResolvedValueOnce("https://images.example/face");
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  // No preview stage: the source's own controls are the tab.
+  expect(
+    screen.queryByRole("img", { name: "Selected avatar" }),
+  ).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  expect(save()).toBeEnabled();
+  await user.click(save());
+  await waitFor(() =>
+    expect(agents.save).toHaveBeenCalledExactlyOnceWith("a".repeat(64), {
+      picture: "https://images.example/face",
+    }),
+  );
+  expect(await vi.mocked(uploadAvatar).mock.calls[0]?.[0].text()).toBe("red");
+});
+
+it("takes a pick back with choose(null), even one still drawing", async () => {
+  const { user, save, choose, setDraw, image } = setup("fill");
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  await waitFor(() => expect(save()).toBeEnabled());
+  await choose(null);
+  // The tab is as it first opened: no seed, Save off, the agent's own
+  // picture still there to remove.
+  expect(screen.getByRole("button", { name: "Red face" })).toBeInTheDocument();
+  expect(save()).toBeDisabled();
+  expect(
+    screen.getByRole("button", { name: "Remove avatar" }),
+  ).toBeInTheDocument();
+  // A render that lands after its pick was taken back changes nothing.
+  const stuck = later();
+  setDraw(() => stuck.promise);
+  await user.click(screen.getByRole("button", { name: "Blue face" }));
+  await choose(null);
+  await act(async () => stuck.resolve(png("blue")));
+  expect(showing("blue")).toBeNull();
+  expect(save()).toBeDisabled();
+  // Picking the same seed again draws it again.
+  setDraw(async (seed) => png(seed));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  await waitFor(() => expect(save()).toBeEnabled());
+  expect(image).toHaveBeenCalledTimes(3);
+});
+
+it("keeps Tab inside the dialog and Escape closing it on a fill tab", async () => {
+  const { user, onClose } = setup("fill");
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  const dialog = screen.getByRole("dialog");
+  const red = screen.getByRole("button", { name: /Red face/ });
+  red.focus();
+  // A Tab off either end lands on the dialog's trap sentinel, which hands
+  // focus back inside a moment later; focus never stays on the page.
+  const press = async (shift = false) => {
+    await user.tab({ shift });
+    await waitFor(() => {
+      expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    });
+  };
+  // Tab walks the dialog and comes back round to the source's controls.
+  let back = false;
+  for (let step = 0; step < 30 && !back; step += 1) {
+    await press();
+    back = document.activeElement === red;
+  }
+  expect(back).toBe(true);
+  await press(true);
+  await press(true);
+  red.focus();
+  await user.keyboard("{Escape}");
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("leaves the mouse wheel alone on a fill tab", async () => {
+  const { user } = setup("fill");
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  const red = screen.getByRole("button", { name: /Red face/ });
+  const dock = red.closest("fieldset");
+  if (!dock) throw new Error("The source draws inside the dock");
+  // Wider than the tab, as a long grid would be: a strip would scroll it.
+  Object.defineProperties(dock, {
+    clientWidth: { configurable: true, value: 500 },
+    scrollWidth: { configurable: true, value: 3000 },
+  });
+  const scrollBy = vi.fn();
+  dock.scrollBy = scrollBy;
+  const wheel = new WheelEvent("wheel", {
+    deltaY: 120,
+    bubbles: true,
+    cancelable: true,
+  });
+  red.dispatchEvent(wheel);
+  // The source scrolls itself; the page keeps the gesture.
+  expect(wheel.defaultPrevented).toBe(false);
+  expect(scrollBy).not.toHaveBeenCalled();
 });

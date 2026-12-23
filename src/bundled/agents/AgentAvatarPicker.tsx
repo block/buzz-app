@@ -125,7 +125,7 @@ export type AvatarSelection =
        * source's last one, shown but never saved. */
       picture: string;
       /** The newest render's file, once it lands. */
-      file?: File;
+      file?: SourceFile;
       seed?: string;
       render?: SourceRender;
       previous: BuiltInSelection;
@@ -140,14 +140,18 @@ export type AvatarSelection =
  * it settles with the validated picture, or with why it can't be used. */
 type SourceRender = Readonly<{
   seed: string;
-  done: Promise<Readonly<{ picture: string; file: File }> | Error>;
+  done: Promise<SourcePick | Error>;
 }>;
+/** What a source's pick uploads: a still, or an animation with its still,
+ * as the Upload tab sends an animated image. */
+type SourceFile = File | AnimatedParts;
+type SourcePick = Readonly<{ picture: string; file: SourceFile }>;
 /** What a Save of a source's pick sends, frozen when the first Save took it.
  * It holds no destination: every Save uploads it to the community that Save
  * captured, and no uploaded URL carries over. */
 type AvatarAttempt = Readonly<{
   entry: RegisteredAgentAvatarSource;
-  file: File;
+  file: SourceFile;
   picture: string;
   seed?: string;
 }>;
@@ -220,7 +224,9 @@ const dataUrl = (image: Blob) =>
   });
 /** A source's pick as a preview every avatar surface displays and the file
  * Save uploads, or why not. No fetch: desktop CSP blocks `data:` there. */
-async function sourcePicture(image: unknown) {
+async function sourcePicture(image: unknown): Promise<SourcePick> {
+  const parts = image instanceof Blob ? await animatedParts(image) : undefined;
+  if (parts) return animatedPick(parts);
   const picture =
     image instanceof Blob
       ? image.size && image.size <= maxPickBytes
@@ -235,6 +241,35 @@ async function sourcePicture(image: unknown) {
   const bytes = decodeBase64(base64);
   if (bytes.length > maxPickBytes) throw new Error(pickError);
   return { picture, file: new File([bytes], "avatar", { type }) };
+}
+// The longer side of a preview made from an animation's still. A lossless
+// PNG this size always fits the inline cap.
+const previewEdge = 256;
+/** An animation saves as the Upload tab saves one: with the still the host
+ * made from it, which no pick cap limits. The preview is that still, or a
+ * smaller copy when the still is too big to show inline. */
+async function animatedPick(parts: AnimatedParts): Promise<SourcePick> {
+  const { poster } = parts;
+  const preview =
+    poster.size <= maxPickBytes
+      ? poster
+      : await prepareAvatarStill(poster, noAbort, previewEdge);
+  const picture = await dataUrl(preview);
+  if (!avatarSource(picture) || !(await decodes(picture)))
+    throw new Error(pickError);
+  return { picture, file: parts };
+}
+type AnimatedParts = Readonly<{ poster: File; animation: File }>;
+// A render is never cancelled: preview and Save share it, a source keeps its
+// pick across tab switches, and a superseded one lands nowhere.
+const noAbort = new AbortController().signal;
+/** A Blob's animation and the still the host makes from it; none for a
+ * still, or for an animation too big to play, which saves as an ordinary
+ * image. */
+async function animatedParts(image: Blob) {
+  const file = new File([image], "avatar", { type: image.type });
+  const parts = await readAnimatedAvatarImage(file, noAbort);
+  return parts === "still-only" ? undefined : parts;
 }
 const validSeed = (seed: unknown): seed is string =>
   typeof seed === "string" && seed.length > 0 && seed.length <= 256;
@@ -251,8 +286,12 @@ const decodes = (src: string) =>
       () => false,
     );
 
+/** Counts pickers opened for a new agent, so each gets its own key. */
+let newAgentPickers = 0;
+
 export function AgentAvatarPicker({
   name,
+  agent,
   selection: draft,
   disabled,
   community,
@@ -264,6 +303,8 @@ export function AgentAvatarPicker({
   emptySource = "refuse",
 }: {
   name: string;
+  /** The agent being edited; absent for a new one. */
+  agent?: string | undefined;
   selection: AvatarSelection;
   disabled: boolean;
   /** What a Save does on a source's tab with no pick yet: ask for one, as
@@ -290,6 +331,8 @@ export function AgentAvatarPicker({
     selection.kind === "source" && sources.includes(selection.entry)
       ? selection.entry
       : undefined;
+  // A fill source draws the whole tab: its own picks replace the preview.
+  const fill = source?.layout === "fill";
   // A Save's attempt whose registration is gone stays, without tab or controls.
   const orphaned = selection.kind === "source" && !source;
   // Each registration's last pick, so returning to its tab restores it. A
@@ -373,6 +416,10 @@ export function AgentAvatarPicker({
     emoji: "😀",
     color: defaultEmojiColor,
   });
+  // useId repeats when a picker opens again in the same place, so a new
+  // agent's key comes from a count instead.
+  const [newAgentKey] = useState(() => `new-${++newAgentPickers}`);
+  const agentKey = agent ?? newAgentKey;
   const [animateEmoji, setAnimateEmoji] = useState(false);
   const [animateBackdrop, setAnimateBackdrop] = useState(false);
   const [animateColor, setAnimateColor] = useState(false);
@@ -561,9 +608,10 @@ export function AgentAvatarPicker({
     const surface = dockSurface.current;
     if (!surface) return;
     // The dock hides its scrollbar; the dominant axis of any wheel moves it.
+    // A fill source does not scroll sideways: the wheel stays native there.
     const wheel = (event: WheelEvent) => {
       const dock = surface.querySelector("fieldset");
-      if (!dock || event.ctrlKey) return;
+      if (!dock || event.ctrlKey || surface.closest("[data-fill]")) return;
       const unit =
         event.deltaMode === WheelEvent.DOM_DELTA_PAGE
           ? dock.clientWidth
@@ -682,7 +730,9 @@ export function AgentAvatarPicker({
             throw new Error("Select a community to use this avatar.");
           const file = await sourceFile(selection, request.signal);
           beforeUpload?.();
-          return await uploadAvatar(file, destination, request.signal);
+          return file instanceof File
+            ? await uploadAvatar(file, destination, request.signal)
+            : await uploadAnimatedAvatar(file, destination, request.signal);
         }
         // An image picked in one community is picked again for another,
         // framed or not: nothing from the earlier pick follows the Save.
@@ -848,7 +898,7 @@ export function AgentAvatarPicker({
   const land = (
     entry: RegisteredAgentAvatarSource,
     render: SourceRender,
-    outcome: Readonly<{ picture: string; file: File }> | Error,
+    outcome: SourcePick | Error,
   ) => {
     // A render from a source the registry has dropped lands nowhere, even
     // before React shows the source gone.
@@ -876,6 +926,21 @@ export function AgentAvatarPicker({
       if (lockedRef.current || !active() || !live().includes(entry)) return;
       const now = latest.current;
       if (now.kind !== "source" || now.entry !== entry) return;
+      // `null` takes the pick back: the tab is empty again, so Save keeps the
+      // choice beneath and no render of the old pick can land.
+      if (seed === null) {
+        if (now.seed === undefined && !now.render && !now.attempt) return;
+        sourcePicks.current.delete(entry);
+        const next: SourceSelection = {
+          kind: "source",
+          entry,
+          picture: "",
+          previous: now.previous,
+        };
+        latest.current = next;
+        onChange(next);
+        return;
+      }
       if (!validSeed(seed)) {
         // The invalid pick is the newest: it retires the render and any
         // kept attempt before it, so neither can land, clear this or save.
@@ -1051,8 +1116,9 @@ export function AgentAvatarPicker({
             if (file) void upload(file);
           }}
         />
-        <div className={styles.avatarBrowser}>
-          <div className={styles.avatarStage}>
+        <div className={styles.avatarBrowser} data-fill={fill || undefined}>
+          {/* An upload shows its progress and Cancel, even from a fill tab. */}
+          <div className={styles.avatarStage} hidden={fill && !uploading}>
             <div ref={center} className={styles.avatarSelected}>
               {uploading ? (
                 <div className={styles.avatarUploading}>
@@ -1220,11 +1286,13 @@ export function AgentAvatarPicker({
             </div>
           </div>
           <div ref={dockSurface} className={styles.dockSurface}>
-            <div
-              ref={filmCorners}
-              aria-hidden="true"
-              className={`${styles.dockGlass} glass-secondary`}
-            />
+            {!fill && (
+              <div
+                ref={filmCorners}
+                aria-hidden="true"
+                className={`${styles.dockGlass} glass-secondary`}
+              />
+            )}
             {orphaned ? (
               <p
                 className={`${styles.avatarDock} m-0 text-body-sm text-secondary`}
@@ -1254,6 +1322,7 @@ export function AgentAvatarPicker({
                     <Suspense fallback={null}>
                       <entry.component
                         name={avatarSourceName(name)}
+                        agent={agentKey}
                         seed={sourcePicks.current.get(entry)?.seed}
                         disabled={locked}
                         choose={chooseFrom(entry, active)}

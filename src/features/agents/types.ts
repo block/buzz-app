@@ -320,22 +320,38 @@ export type AgentAvatarSource = Readonly<{
   title: string;
   /** The tab's icon. */
   icon: ReactNode;
+  /** `fill` gives the source the whole tab, with no preview stage or strip
+   * glass, for a source that shows its own picks. Default `strip`. Check
+   * `Agents.avatarSourceFill` first; older hosts draw every source as a
+   * strip. */
+  layout?: "strip" | "fill";
   /** The picture for a seed `choose` gave: a PNG, JPEG, GIF or WebP as a
    * Blob or `data:` URL, under 380 KiB. One seed always gives one picture.
    * If it rejects or takes too long, Save refuses with its error until the
-   * user picks again. */
+   * user picks again. Where `Agents.avatarSourceAnimation` is present, an
+   * animated GIF, PNG or WebP Blob saves as an animated avatar, as an
+   * upload does: the cap is then the upload's animation budget, and the
+   * host makes the still. One too big to play saves as an ordinary image
+   * and meets the 380 KiB cap. */
   image(seed: string): Promise<Blob | string>;
   component: ComponentType<{
     /** The agent's name as typed so far. */
     name: string;
+    /** Which agent this picker is for: the agent's own key when editing
+     * one, a fresh key each time the picker opens for a new one. Compare
+     * it, never parse it. It stays while one picker is open. Drop a pick
+     * and any work started under the old key. Absent on hosts without
+     * `Agents.avatarSourceAnimation`. */
+    agent?: string;
     /** This picker's pick from this source, if any: the seed last given to
      * `choose`, from the moment it was given. */
     seed: string | undefined;
     disabled: boolean;
     /** Picks the avatar for `seed`, of 1 to 256 characters. The newest pick
-     * wins; the same seed again keeps its picture. Ignored once the tab is
+     * wins; the same seed again keeps its picture. `null` takes the pick
+     * back, leaving the tab as it first opened. Ignored once the tab is
      * gone. */
-    choose(seed: string): void;
+    choose(seed: string | null): void;
   }>;
 }>;
 export type RegisteredAgentAvatarSource = Contribution<AgentAvatarSource>;
@@ -1904,6 +1920,12 @@ export type Agents = {
   registerTab(tab: AgentAddedTab): void;
   /** The tabs active plugins add now. */
   addedTabs(): readonly RegisteredAgentAddedTab[];
+  /** Present when avatar sources may use `layout: "fill"` and
+   * `choose(null)`. Older hosts draw every source as a strip. */
+  readonly avatarSourceFill?: true;
+  /** Present when an avatar source's animated Blob saves as an animated
+   * avatar and its component gets `agent`. */
+  readonly avatarSourceAnimation?: true;
   /** Adds a tab to the agent avatar picker while the plugin is on. */
   registerAvatarSource(source: AgentAvatarSource): void;
   /** Active avatar sources, in contribution key order. */

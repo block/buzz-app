@@ -452,6 +452,12 @@ test("a Bestie link naming another joined community opens its message there, fro
   page,
 }) => {
   await page.goto("/tests/fixtures/bestie-conversation.html?joined");
+  // The fixture publishes its metadata before it renders the conversation.
+  const conversation = page.getByRole("link", {
+    name: "Secondary plan",
+    exact: true,
+  });
+  await expect(conversation).toBeVisible();
   const shown = () => page.evaluate(() => window.bestieFixture.target());
   const secondary = await page.evaluate(() => window.bestieFixture.secondary);
   const destination = {
@@ -460,10 +466,6 @@ test("a Bestie link naming another joined community opens its message there, fro
     channelId: secondary.channelId,
     messageId: secondary.messageId,
   };
-  const conversation = page.getByRole("link", {
-    name: "Secondary plan",
-    exact: true,
-  });
   await expect(conversation).not.toHaveAttribute("aria-disabled", "true");
   await conversation.click();
   await expect.poll(shown).toMatchObject(destination);

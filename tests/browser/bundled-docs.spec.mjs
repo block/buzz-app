@@ -1082,9 +1082,12 @@ test("a doc's link naming another joined community opens its message there", asy
   page,
 }) => {
   await page.goto("/tests/fixtures/bundled-docs.html?joined");
+  // The fixture publishes its metadata before it renders the page.
+  const handoff = page.getByRole("link", { name: "Secondary handoff" });
+  await expect(handoff).toBeVisible();
   const shown = () => page.evaluate(() => window.docsFixture.target());
   const secondary = await page.evaluate(() => window.docsFixture.secondary);
-  await page.getByRole("link", { name: "Secondary handoff" }).click();
+  await handoff.click();
   const doc = page.getByRole("article", { name: "Secondary handoff" });
   await doc.getByRole("combobox", { name: "Doc mode" }).click();
   await page.getByRole("option", { name: "Viewing", exact: true }).click();

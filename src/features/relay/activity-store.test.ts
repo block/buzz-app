@@ -577,6 +577,10 @@ test("a reply for people in an unlisted DM thread asks the relay for it", async 
   await vi.waitFor(() =>
     expect(row(store, `thread:${ROOT}`)?.unread).toBe(true),
   );
+  // Now that it is listed, the next reply asks nothing.
+  store.observe({ ...message, id: hex("d"), channelId: DM, rootId: ROOT });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(relay.reads()).toHaveLength(2);
 });
 
 test("a message sent here reads an unread row at once, then checks with the relay in case it was manually unread", async () => {

@@ -3,14 +3,9 @@ import { type Channel, invoke } from "@tauri-apps/api/core";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { getEventHash } from "nostr-tools";
 import { subscribeBrokerTraffic } from "./broker-live";
-import {
-  createEventVerifier,
-  type FullEventVerifier,
-  type RelayEvent,
-} from "./events";
+import { createEventVerifier, type FullEventVerifier } from "./events";
 import { subscribeRelayTraffic } from "./live";
 import { NativeSocket } from "./native-socket";
-import { parseReadSnapshot } from "./read-state-snapshot";
 import {
   keypair,
   message,
@@ -282,152 +277,6 @@ describe("EventVerifier full-event offload and broker attestation", () => {
       offloaded.prepare(forged),
     ]);
     expect(offloadedRechecked).toBeUndefined();
-  });
-});
-
-describe("parseReadSnapshot offloaded verification and exact byte accounting", () => {
-  it("verifies snapshots through a shared verifier and rejects oversized UTF-8 and lone-surrogate payloads", async () => {
-    const viewer = keypair();
-    const community = "community-1";
-    const snapshotId = "a".repeat(64);
-    const events = Array.from({ length: 8 }, (_, index) =>
-      signed(viewer, {
-        kind: 30078,
-        created_at: 1_700_000_000 + index,
-        tags: [
-          ["d", `buzz:read-state:v1:${community}:ch-${index}`],
-          ["t", "read-state"],
-        ],
-        content: `payload-${index}`,
-      }),
-    );
-    const verifier = createEventVerifier(
-      verifyTestSignatures,
-      64,
-      async (items) =>
-        items.map(
-          (item) =>
-            getEventHash(item) === item.id &&
-            schnorr.verify(
-              Uint8Array.from(Buffer.from(item.sig, "hex")),
-              Uint8Array.from(Buffer.from(item.id, "hex")),
-              Uint8Array.from(Buffer.from(item.pubkey, "hex")),
-            ),
-        ),
-    );
-    const verifySnapshot = async (
-      items: readonly unknown[],
-      verifySignal?: AbortSignal,
-    ): Promise<RelayEvent[]> => {
-      const prepared = items.map((item) => verifier.prepare(item));
-      const settled = await verifier.settle(prepared, verifySignal);
-      return settled.map((item) => {
-        if (!item)
-          throw new Error(
-            "Relay supplied a malformed or invalidly signed event",
-          );
-        return item;
-      });
-    };
-    const signal = new AbortController().signal;
-
-    const parsed = await parseReadSnapshot(
-      {
-        read_state_snapshot: 1,
-        complete: true,
-        pubkey: viewer.pubkey,
-        community_id: community,
-        snapshot_id: snapshotId,
-        events,
-      },
-      viewer.pubkey,
-      community,
-      signal,
-      verifySnapshot,
-    );
-    expect(parsed).toHaveLength(8);
-
-    const fallback = await parseReadSnapshot(
-      {
-        read_state_snapshot: 1,
-        complete: true,
-        pubkey: viewer.pubkey,
-        community_id: community,
-        snapshot_id: snapshotId,
-        events: events.slice(0, 2),
-      },
-      viewer.pubkey,
-      community,
-      signal,
-    );
-    expect(fallback).toHaveLength(2);
-
-    const oversizedUtf8 = signed(viewer, {
-      kind: 30078,
-      created_at: 1_700_000_999,
-      tags: [
-        ["d", `buzz:read-state:v1:${community}:huge`],
-        ["t", "read-state"],
-      ],
-      content: "é".repeat(5 * 1024 * 1024),
-    });
-    await expect(
-      parseReadSnapshot(
-        {
-          read_state_snapshot: 1,
-          complete: true,
-          pubkey: viewer.pubkey,
-          community_id: community,
-          snapshot_id: snapshotId,
-          events: [oversizedUtf8],
-        },
-        viewer.pubkey,
-        community,
-        signal,
-        verifySnapshot,
-      ),
-    ).rejects.toThrow("Complete read-state snapshot unavailable or mismatched");
-
-    const oversizedLoneSurrogates = signed(viewer, {
-      kind: 30078,
-      created_at: 1_700_001_000,
-      tags: [
-        ["d", `buzz:read-state:v1:${community}:surrogates`],
-        ["t", "read-state"],
-      ],
-      content: "\ud800".repeat(1_500_000),
-    });
-    await expect(
-      parseReadSnapshot(
-        {
-          read_state_snapshot: 1,
-          complete: true,
-          pubkey: viewer.pubkey,
-          community_id: community,
-          snapshot_id: snapshotId,
-          events: [oversizedLoneSurrogates],
-        },
-        viewer.pubkey,
-        community,
-        signal,
-        verifySnapshot,
-      ),
-    ).rejects.toThrow("Complete read-state snapshot unavailable or mismatched");
-    await expect(
-      parseReadSnapshot(
-        {
-          read_state_snapshot: 1,
-          complete: true,
-          pubkey: viewer.pubkey,
-          community_id: community,
-          snapshot_id: snapshotId,
-          events: [oversizedLoneSurrogates],
-        },
-        viewer.pubkey,
-        community,
-        signal,
-      ),
-    ).rejects.toThrow("Complete read-state snapshot unavailable or mismatched");
   });
 });
 

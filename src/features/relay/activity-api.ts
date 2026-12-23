@@ -23,7 +23,24 @@ export const ACTIVITY_PAGE_MAX_CHANGES = 1_000;
  * body; the query is part of `path`. */
 export interface ActivityApiHost {
   request(path: string, body: unknown, signal: AbortSignal): Promise<Response>;
+  /** The relay advertised `buzz-v1-carry-state` in NIP-11
+   * `supported_extensions`, so protected mute imports can send `carry_state`. */
+  readonly carryState?: boolean;
+  /** The relay advertised `buzz-v1-follow-sync`: it takes a dated
+   * `set_follow` and serves `/me/follows`. */
+  readonly followSync?: boolean;
+  /** The relay advertised `buzz-v1-read-state-signal`. */
+  readonly readStateSignal?: boolean;
 }
+
+/** NIP-11 `supported_extensions` entry advertising `/buzz/v1` `carry_state`. */
+export const CARRY_STATE_EXTENSION = "buzz-v1-carry-state";
+/** The same for a dated `set_follow` and `GET /me/follows`. */
+export const FOLLOW_SYNC_EXTENSION = "buzz-v1-follow-sync";
+/** NIP-11 `supported_extensions` entry advertising the read-state signal. */
+const READ_STATE_SIGNAL_EXTENSION = "buzz-v1-read-state-signal";
+/** The ephemeral event that says "read `since` now". */
+export const READ_STATE_SIGNAL_KIND = 24260;
 
 /** The message kinds the relay counts as activity (NIP-11 `buzz_v1`
  * `eligible_kinds` at this version). */
@@ -40,6 +57,22 @@ export function activityApiSupported(info: unknown): boolean {
   return version === ACTIVITY_API_VERSION && base_path === ACTIVITY_API_BASE;
 }
 
+function extensionSupported(info: unknown, name: string): boolean {
+  if (!info || typeof info !== "object") return false;
+  const extensions = (info as { supported_extensions?: unknown })
+    .supported_extensions;
+  return Array.isArray(extensions) && extensions.includes(name);
+}
+/** NIP-11 `buzz-v1-carry-state`: present when the relay handles `carry_state`. */
+export const carryStateSupported = (info: unknown) =>
+  extensionSupported(info, CARRY_STATE_EXTENSION);
+/** NIP-11 `buzz-v1-follow-sync`: present when the relay syncs follows. */
+export const followSyncSupported = (info: unknown) =>
+  extensionSupported(info, FOLLOW_SYNC_EXTENSION);
+/** NIP-11 `buzz-v1-read-state-signal`: present when the relay sends it. */
+export const readStateSignalSupported = (info: unknown) =>
+  extensionSupported(info, READ_STATE_SIGNAL_EXTENSION);
+
 export type ActivityRowKind = "channel" | "dm" | "solo" | "thread";
 export type ActivityRow = Readonly<{
   kind: ActivityRowKind;
@@ -50,6 +83,13 @@ export type ActivityRow = Readonly<{
   preview: Readonly<{ id: string; pubkey: string; createdAt: number }> | null;
   unread: boolean;
   muted: boolean;
+  /** The message the relay lists the row as marked unread from. */
+  unreadFrom?: string | undefined;
+  /** The message you last read the row through; absent when the relay does not
+   * know it, as after a mark unread moved the position back. */
+  readThrough?: string | undefined;
+  /** Your read position: the relay arrival time, in whole seconds. */
+  readAt?: number | undefined;
 }>;
 /** Unread rows of each kind over the whole list; `mention` stops at 99. */
 export type ActivityTotals = Readonly<{
@@ -68,13 +108,20 @@ export type ActivityPage = Readonly<{
   next: string | null;
   marker: string | null;
   reset: boolean;
+  /** Every mention unread now, by id. Null when nothing changed; undefined
+   * when the relay sent none this client can read. */
+  unreadMentions?: readonly string[] | null | undefined;
 }>;
 
 const HEX = /^[0-9a-f]{64}$/;
 const CHANNEL = /^[a-zA-Z0-9_-]{1,128}$/;
+const CHANNEL_UUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Whether `id` matches the relay `/buzz/v1` activity channel ID grammar
  * enforced by both the broker and native host. */
 export const isValidActivityChannelId = (id: string) => CHANNEL.test(id);
+/** Whether `id` is a UUID accepted by the relay's `/buzz/v1` `ReadTarget`. */
+export const isActivityChannelUuid = (id: string) => CHANNEL_UUID.test(id);
 /** A list cursor and a `since` marker, as the relay sends them. The broker
  * checks the query it signs with these same patterns; native `activity_param`
  * (src-tauri/src/relay.rs) keeps its own copy, which must change with them. */
@@ -159,7 +206,19 @@ export function parseActivityRow(raw: unknown): ActivityRow | undefined {
   const preview = parsePreview(raw.preview);
   if (!identity || !status) return;
   if (preview === undefined) return;
-  return Object.freeze({ ...identity, at: raw.at, preview, ...status });
+  return Object.freeze({
+    ...identity,
+    at: raw.at,
+    preview,
+    ...status,
+    ...(matches(raw.unread_from, HEX) ? { unreadFrom: raw.unread_from } : {}),
+    ...(record(raw.read_through) && matches(raw.read_through.id, HEX)
+      ? { readThrough: raw.read_through.id }
+      : {}),
+    ...(record(raw.read_through) && Number.isSafeInteger(raw.read_through.at)
+      ? { readAt: raw.read_through.at as number }
+      : {}),
+  });
 }
 
 /** A row back in its wire shape, so a list kept across restarts is parsed
@@ -178,6 +237,10 @@ export function activityRowWire(row: ActivityRow) {
     },
     unread: row.unread,
     state: row.muted ? "muted" : "default",
+    ...(row.unreadFrom ? { unread_from: row.unreadFrom } : {}),
+    ...(row.readThrough || row.readAt !== undefined
+      ? { read_through: { id: row.readThrough ?? null, at: row.readAt } }
+      : {}),
   };
 }
 
@@ -251,6 +314,15 @@ function removedEntry(value: unknown): { kind: ActivityRowKind; id: string }[] {
   return [{ kind, id }];
 }
 
+/** `unread_mentions.ids`. The badge only refines its count with it, so an
+ * unreadable one is undefined rather than failing the list. */
+function parseUnreadMentions(raw: unknown): ActivityPage["unreadMentions"] {
+  if (raw === null) return null;
+  const ids = record(raw) ? raw.ids : undefined;
+  if (!Array.isArray(ids) || ids.length > ACTIVITY_PAGE_LIMIT) return;
+  return ids.every((id) => matches(id, HEX)) ? freezeArray(ids) : undefined;
+}
+
 /** A relay page, or a saved list read back as one with `maxRows` its cap. */
 export function parseActivityPage(
   raw: unknown,
@@ -265,6 +337,7 @@ export function parseActivityPage(
     next: token(raw.next, CURSOR),
     marker: token(raw.marker, MARKER),
     reset: flag(raw.reset),
+    unreadMentions: parseUnreadMentions(raw.unread_mentions),
   });
 }
 
@@ -283,9 +356,22 @@ export type ReadIntent =
     }>
   | Readonly<{ type: "carry_unread"; target: ActivityTarget }>
   | Readonly<{
+      type: "carry_state";
+      target: ActivityTarget;
+      state: "default" | "muted";
+    }>
+  | Readonly<{
       type: "set_state";
       target: ActivityTarget;
       state: "default" | "muted";
+    }>
+  | Readonly<{
+      type: "set_follow";
+      target: ActivityTarget;
+      follow: "followed" | "unfollowed";
+      /** When the viewer chose it, Unix seconds: an older choice than the
+       * relay's changes nothing. */
+      at: number;
     }>;
 
 function wireTarget(raw: unknown): ActivityTarget | undefined {
@@ -296,11 +382,21 @@ function wireTarget(raw: unknown): ActivityTarget | undefined {
     : undefined;
 }
 
-type WireIntent = Readonly<{ messageId: unknown; state: unknown }>;
+type WireIntent = Readonly<{
+  messageId: unknown;
+  state: unknown;
+  follow: unknown;
+  at: unknown;
+  target: ActivityTarget;
+}>;
 const messageId = (value: unknown) => matches(value, HEX);
 const absent = (value: unknown) => value === undefined;
+const muteState = (intent: WireIntent) =>
+  absent(intent.messageId) &&
+  (intent.state === "default" || intent.state === "muted");
 /** Each intent type's fields beyond the target: a message id it needs, may
- * carry or must not carry, and a state only `set_state` has. */
+ * carry or must not carry, a state only `carry_state` and `set_state` have,
+ * and a thread's dated follow only `set_follow` has. */
 const INTENT_SHAPES: Readonly<
   Record<ReadIntent["type"], (intent: WireIntent) => boolean>
 > = {
@@ -310,9 +406,15 @@ const INTENT_SHAPES: Readonly<
     (absent(intent.messageId) || messageId(intent.messageId)) &&
     absent(intent.state),
   carry_unread: (intent) => absent(intent.messageId) && absent(intent.state),
-  set_state: (intent) =>
+  carry_state: muteState,
+  set_state: muteState,
+  set_follow: (intent) =>
     absent(intent.messageId) &&
-    (intent.state === "default" || intent.state === "muted"),
+    absent(intent.state) &&
+    intent.target.rootId !== undefined &&
+    (intent.follow === "followed" || intent.follow === "unfollowed") &&
+    whole(intent.at) &&
+    intent.at < MAX_AT,
 };
 
 /** One wire intent back as a typed one, or undefined when it is not exactly
@@ -322,13 +424,18 @@ export function parseIntentWire(raw: unknown): ReadIntent | undefined {
   if (!Object.hasOwn(INTENT_SHAPES, raw.type)) return;
   const type = raw.type as ReadIntent["type"];
   const target = wireTarget(raw.target);
-  const fields = { messageId: raw.message_id, state: raw.state };
-  if (!target || !INTENT_SHAPES[type](fields)) return;
+  if (!target) return;
+  const { message_id, state, follow, at } = raw;
+  if (
+    !INTENT_SHAPES[type]({ messageId: message_id, state, follow, at, target })
+  )
+    return;
   return Object.freeze({
     type,
     target,
     ...(absent(raw.message_id) ? {} : { messageId: raw.message_id }),
     ...(absent(raw.state) ? {} : { state: raw.state }),
+    ...(type === "set_follow" ? { follow, at } : {}),
   }) as ReadIntent;
 }
 
@@ -358,12 +465,70 @@ export function intentWire(intent: ReadIntent) {
       ? { message_id: intent.messageId }
       : {}),
     ...("state" in intent ? { state: intent.state } : {}),
+    ...(intent.type === "set_follow"
+      ? { follow: intent.follow, at: intent.at }
+      : {}),
   };
 }
+
+/** One thread the viewer followed, unfollowed or reset (`auto`), and when. */
+export type RelayFollow = Readonly<{
+  channelId: string;
+  rootId: string;
+  follow: "followed" | "unfollowed" | "auto";
+  at: number;
+}>;
+export type FollowPage = Readonly<{
+  follows: readonly RelayFollow[];
+  /** Where the next read continues: the next page, or later changes. */
+  next: number;
+  more: boolean;
+  /** The relay never reached the position asked for: read from the start. */
+  reset: boolean;
+}>;
+const MAX_AT = 0xffffffff;
+const FOLLOWS = new Set<unknown>(["followed", "unfollowed", "auto"]);
+function parseFollow(raw: unknown): RelayFollow | undefined {
+  if (!record(raw) || !matches(raw.channel_id, CHANNEL)) return;
+  if (!matches(raw.root_id, HEX) || !whole(raw.at)) return;
+  if (!FOLLOWS.has(raw.follow)) return;
+  return Object.freeze({
+    channelId: raw.channel_id,
+    rootId: raw.root_id,
+    follow: raw.follow as RelayFollow["follow"],
+    at: raw.at,
+  });
+}
+
+/** One `GET /me/follows` page. A malformed follow fails it, since `next`
+ * would move past that change. */
+export function parseFollowPage(raw: unknown): FollowPage {
+  if (!record(raw) || !Array.isArray(raw.follows) || !whole(raw.next))
+    throw malformed();
+  if (raw.follows.length > ACTIVITY_PAGE_LIMIT) throw malformed();
+  const follows = raw.follows.map((value) => {
+    const follow = parseFollow(value);
+    if (!follow) throw malformed();
+    return follow;
+  });
+  return Object.freeze({
+    follows: freezeArray(follows),
+    next: raw.next,
+    more: flag(raw.more),
+    reset: flag(raw.reset),
+  });
+}
+
+export const followsQuery = (after: number) =>
+  `/me/follows?after=${after}&limit=${ACTIVITY_PAGE_LIMIT}`;
 
 export type IntentResponse = Readonly<{
   outcomes: readonly IntentOutcome[];
   rows: readonly ActivityRow[];
+  /** What each thread an applied `set_follow` named is now. */
+  follows: readonly RelayFollow[];
+  /** The `content` of the read-state signal this write sends, if any. */
+  signal?: string;
 }>;
 
 const SETTLED = new Set<unknown>(["applied", "blocked", "invalid"]);
@@ -391,6 +556,12 @@ export function parseIntentResponse(
       list(body.rows).slice(0, ACTIVITY_PAGE_MAX_CHANGES),
       "skip",
     ),
+    follows: freezeArray(
+      list(body.follows)
+        .slice(0, ACTIVITY_MAX_INTENTS)
+        .flatMap((value) => parseFollow(value) ?? []),
+    ),
+    ...(typeof body.signal === "string" ? { signal: body.signal } : {}),
   });
 }
 

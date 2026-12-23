@@ -119,6 +119,7 @@ export type {
   SidebarRowContribution,
   SidebarRowMenuGroup,
   SidebarRowMenuItem,
+  SidebarRowSection,
   SidebarRows,
 } from "../features/channel-navigation/sidebar-rows-service";
 export type {
@@ -219,11 +220,15 @@ export type {
   LinkRenderer,
   GutterMark,
   MessageRenderer,
+  MinimizationPolicy,
+  MinimizedMessageContext,
+  MinimizedMessagePresentation,
   MessageAction,
   IdentityMark,
   ConversationKind,
   ThreadBroadcastPolicy,
   ComposerDefault,
+  ComposerRecipientSet,
   DetailsPolicy,
   DetailsPolicyContext,
   OutgoingMessage,
@@ -308,6 +313,18 @@ export type {
   NavigationToolbarContentProps,
   NavigationToolbar,
 } from "../features/navigation/toolbar";
+export type {
+  RegisteredWorkflowPageView,
+  WorkflowControlParts,
+  WorkflowPageItem,
+  WorkflowPageView,
+  WorkflowPageViewProps,
+  WorkflowPageViews,
+} from "../features/workflows/page-views";
+export type {
+  WorkflowDefinition,
+  WorkflowReference,
+} from "../features/workflows/types";
 export type {
   OpenTarget,
   NavigationScope,

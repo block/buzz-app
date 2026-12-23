@@ -33,8 +33,9 @@ test("generated author package exposes shared messages, captured-read Undo, host
       join(dir, "consumer.ts"),
       `
 import { createElement } from "react";
-import type { ChannelCreationErrorCode, ChannelCreationNames, Context, DocumentEditorProps, DocumentEditorHandle, DocumentEditorSelection, ChannelMembersDialogProps, ChannelGeneralAccessProps, GeneralAccessPolicy, MemberChange, Delivery, HarnessConversation, McpHandler, StandaloneTurn, TurnResult, DecisionResult, Host, HostRequestOnceOptions, AddedTool, AddedToolContext, AddedToolReply, BuzzClient, Media, HostByteUpload, HostByteRequest, HostByteResponse, HostBytePostRequest, HostBytePostResponse, HostSavedBytes, HostRetrieveFileRequest, HostRetrievedFile, WebhookGatewayError, PluginManifest, NamingPolicy, PageNavigation, PageReloadHandler, PagePreviewProps, PageSidebarProps, SidebarCardBodyProps, SidebarCardContribution, SidebarSectionContribution, SidebarSections, SidebarRowContribution, SidebarRowMenuGroup, SidebarRowMenuItem, SidebarRows, SoloNavigation, SoloRegionBinding, ReadMutationResult, UnreadCapability, Backdrops, PluginUi, OutgoingMessage, SendGate, ComposerDefault, DetailsPolicy, DetailsPolicyContext, ConversationKind, Seen, Notices, NotificationDockBadge, DeviceSettings, SettingState } from "@buzz/author";
-import type { NavigationToolbar } from "@buzz/author";
+import type { ChannelCreationErrorCode, ChannelCreationNames, Context, DocumentEditorProps, DocumentEditorHandle, DocumentEditorSelection, ChannelMembersDialogProps, ChannelGeneralAccessProps, GeneralAccessPolicy, MemberChange, Delivery, HarnessConversation, McpHandler, StandaloneTurn, TurnResult, DecisionResult, Host, HostRequestOnceOptions, AddedTool, AddedToolContext, AddedToolReply, BuzzClient, Media, HostByteUpload, HostByteRequest, HostByteResponse, HostBytePostRequest, HostBytePostResponse, HostSavedBytes, HostRetrieveFileRequest, HostRetrievedFile, WebhookGatewayError, PluginManifest, NamingPolicy, PageNavigation, PageReloadHandler, PagePreviewProps, PageSidebarProps, SidebarCardBodyProps, SidebarCardContribution, SidebarSectionContribution, SidebarSections, SidebarRowContribution, SidebarRowMenuGroup, SidebarRowMenuItem, SidebarRows, SoloNavigation, SoloRegionBinding, ReadMutationResult, UnreadCapability, Backdrops, PluginUi, OutgoingMessage, SendGate, ComposerDefault, ComposerRecipientSet, DetailsPolicy, DetailsPolicyContext, ConversationKind, Seen, Notices, NotificationDockBadge, DeviceSettings, SettingState } from "@buzz/author";
+import type { WorkflowPageViews } from "@buzz/author";
+import type { NavigationToolbar, MinimizationPolicy, MinimizedMessageContext, MinimizedMessagePresentation } from "@buzz/author";
 export const manifest: PluginManifest = {
   id: "example.plugin", name: "Example", apiVersion: 1,
   host: {
@@ -102,18 +103,41 @@ export function apply(ctx: Context) {
     memberActions: { canAdd: true, pending: false, async change(change: MemberChange, signal: AbortSignal) { void [change.expectedRole, signal.aborted]; } },
     accessSettings: createElement(ctx.conversation.ui.GeneralAccess, general), shareLink: "buzz://plugin?id=example.plugin" };
   createElement(ctx.conversation.ui.MembersDialog, picker);
-  // @ts-expect-error The deprecated icon may be absent; callers must check it first.
-  createElement(ctx.conversation.ui.SubtaskIcon, { size: 13 });
   const KindBadge = ({ className }: { className?: string }) => createElement("svg", { className, viewBox: "0 0 24 24", "aria-hidden": true });
   // @ts-expect-error Older hosts may not support gutter contributions.
   ctx.conversation.registerGutterMark({ id: "review", title: "Review", matches: () => true, badge: KindBadge });
   ctx.conversation.registerGutterMark?.({ id: "review", title: "Review", matches: () => true, badge: KindBadge });
+  const supported: true | undefined = ctx.conversation.minimizedMessages;
+  const minimized: MinimizedMessagePresentation = {
+    eligible: (message, context: MinimizedMessageContext) => !!(message.threadTitle || context.threadRoot?.threadTitle),
+    title: message => message.content,
+    badge: ({ message }) => createElement("span", null, message.replyCount),
+    open: message => !!message.edited,
+    subscribe: () => () => {},
+  };
+  if (supported) ctx.conversation.registerMessage({ id: "status", title: "Status", matches: () => true, minimized, component: () => null });
+  const minimization: MinimizationPolicy = {
+    id: "highlight", keepExpanded: ({ viewer, message, layout }) => viewer === message.authorId && layout === "timeline",
+    subscribe: () => () => {},
+  };
+  // @ts-expect-error Older hosts omit minimization policies.
+  ctx.conversation.registerMinimizationPolicy(minimization);
+  ctx.conversation.registerMinimizationPolicy?.(minimization);
+  ctx.conversation.registerGutterMark?.({ id: "count", title: "Count", matches: () => true, badge: ({ message }) => createElement("span", null, message?.replyCount) });
   const gate: SendGate = { id: "later", hold: (message: OutgoingMessage) => message.text === "Later" };
   ctx.conversation.registerSendGate(gate);
   const detailsPolicy: DetailsPolicy = { id: "solo", title: "Solo", opensByDefault: (_message, context: DetailsPolicyContext) => { const kind: ConversationKind | undefined = context.conversationKind; return kind === "solo" && !context.isLatest ? true : undefined; } };
   ctx.conversation.registerDetailsPolicy(detailsPolicy);
   const composerDefault: ComposerDefault = { id: "owner", recipient: (channelId: string) => (channelId === "record" ? "a".repeat(64) : undefined), subscribe: () => () => {} };
   ctx.conversation.registerComposerDefault(composerDefault);
+  if (ctx.conversation.composerRecipientSets === true) {
+    ctx.conversation.registerComposerDefault({ id: "contacts", recipient: () => ["a".repeat(64)], subscribe: () => () => {} });
+    ctx.conversation.registerComposerDefault({ id: "handoff", recipient: () => ({ source: "latest-message" }), subscribe: () => () => {} });
+  }
+  if (ctx.conversation.workspaceSlots?.composerRecipientSets === true && ctx.conversation.latestMessageLookup?.thread === true) {
+    const workspaceDefault: ComposerRecipientSet = { source: "latest-message" };
+    void workspaceDefault;
+  }
   const held: OutgoingMessage = { channelId: "record", text: "Later", recipients: [], references: [], attachments: [], picks: {} };
   const sent: Promise<string> = ctx.conversation.publish(ctx.relay.snapshot().session, held);
   void sent;
@@ -160,6 +184,15 @@ export function apply(ctx: Context) {
     subscribe: () => () => {},
   };
   ctx.notifications.dockBadge(dockBadge);
+  const sounds = ctx.notifications.soundNames();
+  const removeSound: () => void = ctx.notifications.soundSelector({
+    id: "conversation-sound",
+    select: ({ target, category }) => target.kind === "conversation" && category === "mention" ? "ping" : undefined,
+  });
+  const stopPreview: () => void = ctx.notifications.previewSound(sounds[0]);
+  void [removeSound, stopPreview];
+  // @ts-expect-error Selectors cannot select silence or an unbundled sound.
+  ctx.notifications.soundSelector({ id: "invalid-sound", select: () => "silent" });
   const unread: UnreadCapability = ctx.relay.snapshot().session.unread;
   const conversations: ReturnType<UnreadCapability["inbox"]> = unread.inbox();
   if (unread.markCapturedMessagesRead) {
@@ -348,6 +381,24 @@ export function apply(ctx: Context) {
     icon: createElement("svg"),
     content: ({ close }) => createElement("button", { onClick: close }, "Done"),
   });
+  const pageViews: WorkflowPageViews | undefined = ctx.reflect.get("workflowPageViews");
+  const removeView = pageViews?.register({
+    id: "calendar",
+    title: "Calendar",
+    pageBadge: () => null,
+    component: ({ items, open, Controls }) =>
+      items.map((item) =>
+        createElement(
+          "div",
+          { key: item.key },
+          createElement("button", { onClick: () => open(item.definition) }, item.name),
+          createElement(Controls, { item, children: ({ toggle, actions, status }) => [status, actions, toggle] }),
+        ),
+      ),
+  });
+  removeView?.();
+  // @ts-expect-error A Workflows page view needs content.
+  pageViews?.register({ id: "empty", title: "Empty" });
   // @ts-expect-error The host can predate the toolbar contribution point.
   ctx.navigationToolbar.register({ id: "history", title: "History", icon: createElement("svg"), content: () => null });
   // @ts-expect-error A backdrop must be a React component.

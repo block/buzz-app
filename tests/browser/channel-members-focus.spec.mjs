@@ -1845,12 +1845,15 @@ for (const outcome of ["confirmed", "rejected", "requested"]) {
     });
     // The member's Actions sit flush with the list's bottom edge, so any line
     // added above the list pushes them out of view.
+    // Rounded up: focusing a row cut off by part of a pixel scrolls the list.
     const offset = await list.evaluate((element, name) => {
       element.scrollTop = element.scrollHeight;
       const actions = element.querySelector(`[aria-label="${name}"]`);
-      element.scrollTop +=
-        actions.getBoundingClientRect().bottom -
-        element.getBoundingClientRect().bottom;
+      element.scrollTop = Math.ceil(
+        element.scrollTop +
+          actions.getBoundingClientRect().bottom -
+          element.getBoundingClientRect().bottom,
+      );
       return element.scrollTop;
     }, target);
     expect(offset).toBeGreaterThan(0);

@@ -152,6 +152,26 @@ export function workflowOperationLocked(
   return !!newestSave && saveAwaitsReadback(newestSave, definition);
 }
 
+/** The newest deletion of this workflow that wasn't refused. */
+function workflowDeletion(
+  operations: readonly WorkflowOperation[],
+  definition: WorkflowDefinition,
+) {
+  return [...operations]
+    .reverse()
+    .find(
+      (operation) =>
+        operation.action === "delete" &&
+        operation.outcome !== "rejected" &&
+        operation.workflow.id === definition.id &&
+        operation.workflow.owner === definition.owner &&
+        operation.workflow.channelId === definition.channelId,
+    );
+}
+
+const workflowName = (fields: { name: string | null }) =>
+  fields.name || "Unnamed or malformed workflow";
+
 /** The relay still accepts saves and runs there, but every run fails. */
 export const ARCHIVED_REASON =
   "This channel is archived, so its workflows can't run.";
@@ -605,53 +625,39 @@ function WorkflowOwner({
   );
 }
 
-function WorkflowCard({
-  session,
-  ownerKeyLabels,
-  capability,
-  channel,
-  definition,
-  detailTarget,
-  locked,
-  operations,
-  selected,
-  viewer,
-  showChannel = false,
-  onError,
-  onOpen,
-  onDelete,
-  onSelect,
-  onRun,
-}: {
+type WorkflowItemProps = {
   session: RelaySession | undefined;
   ownerKeyLabels: ReadonlyMap<string, string>;
   capability: WorkflowCapability;
   channel: ChannelSummary;
   definition: WorkflowDefinition;
-  detailTarget: HTMLElement | null;
   locked: boolean;
   operations: readonly WorkflowOperation[];
-  selected: boolean;
   viewer: string;
-  showChannel?: boolean;
-  onSelect: () => void;
   onRun: (eventId: string) => void;
   onError: (message: string | null) => void;
   onDelete: (definition: WorkflowDefinition) => void;
   onOpen: (definition: WorkflowDefinition, channel: ChannelSummary) => void;
-}) {
-  const present = useIsPresent();
+};
+
+/** One workflow's actions and the parts that show them. Render `reasons` with
+ * `controls` or `detail`, which refer to it, and `dialogs` with either. */
+function useWorkflowItem({
+  session,
+  ownerKeyLabels,
+  capability,
+  channel,
+  definition,
+  locked,
+  operations,
+  viewer,
+  onError,
+  onOpen,
+  onDelete,
+  onRun,
+}: WorkflowItemProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const deletion = [...operations]
-    .reverse()
-    .find(
-      (operation) =>
-        operation.action === "delete" &&
-        operation.outcome !== "rejected" &&
-        operation.workflow.id === definition.id &&
-        operation.workflow.owner === definition.owner &&
-        operation.workflow.channelId === definition.channelId,
-    );
+  const deletion = workflowDeletion(operations, definition);
   const [confirmEnable, setConfirmEnable] = useState(false);
   // The change and the revision it was submitted against.
   const [submitted, setSubmitted] = useState<{
@@ -662,18 +668,6 @@ function WorkflowCard({
   const [history] = useState(definition);
   // Whether the run history on screen in the detail lists an unfinished run.
   const [runInProgress, setRunInProgress] = useState(false);
-  const openRef = useRef<HTMLButtonElement>(null);
-  const wasSelected = useRef(selected);
-  useEffect(() => {
-    // Closing the detail returns lost focus to the card that opened it.
-    if (
-      wasSelected.current &&
-      !selected &&
-      (!document.activeElement || document.activeElement === document.body)
-    )
-      openRef.current?.focus();
-    wasSelected.current = selected;
-  }, [selected]);
   // Like the editor, a created run rereads history so it is shown.
   const createdRun = [...operations]
     .reverse()
@@ -717,10 +711,8 @@ function WorkflowCard({
   const reasonId = useId();
   const archivedReasonId = useId();
   const deleteReasonId = useId();
-  const descriptionId = useId();
-  const statusId = useId();
   const warning = getWorkflowActivationWarning(definition.yaml);
-  const name = fields.name || "Unnamed or malformed workflow";
+  const name = workflowName(fields);
   const keyLabel =
     ownerKeyLabels.get(definition.owner.toLowerCase()) ?? "Unknown owner";
   const runDisabled =
@@ -776,101 +768,104 @@ function WorkflowCard({
   ) : (
     <WorkflowIcon kind={presentation.triggerIcon} />
   );
+  const runButton = (
+    <IconButton
+      size="sm"
+      variant="ghost"
+      aria-label={`Run now: ${name}`}
+      title={channel.archived ? ARCHIVED_REASON : "Run now"}
+      aria-describedby={channel.archived ? archivedReasonId : undefined}
+      disabled={runDisabled}
+      // A natively disabled button gets no hover, so its reason would never show.
+      focusableWhenDisabled={channel.archived}
+      icon={<PlayIcon size="1rem" aria-hidden="true" />}
+      onClick={runNow}
+    />
+  );
+  const toggleSwitch = fields.editable && (
+    // Like Run now, the archived reason shows on hover and keyboard focus.
+    <Tooltip
+      content={ARCHIVED_REASON}
+      {...(archivedOff ? {} : { open: false })}
+      disableHoverablePopup
+    >
+      <Switch
+        aria-label={`Enabled: ${name}`}
+        aria-describedby={toggleReason ? reasonId : undefined}
+        checked={enabled}
+        disabled={!!toggleReason}
+        // Base UI's Switch has no focusableWhenDisabled; a disabled one
+        // leaves the tab order unless given a tabIndex.
+        {...(archivedOff
+          ? {
+              tabIndex: 0,
+              // Space would otherwise scroll the list. useButton drops a
+              // plain onKeyDown while disabled, so this uses capture.
+              onKeyDownCapture: (event) => {
+                if (event.key === " ") event.preventDefault();
+              },
+            }
+          : {})}
+        onCheckedChange={(next) => {
+          if (next === enabled) return;
+          if (next && warning) setConfirmEnable(true);
+          else toggle(next);
+        }}
+      />
+    </Tooltip>
+  );
+  const menu = (
+    <MenuRoot>
+      <MenuTrigger
+        render={
+          <IconButton
+            aria-label={`Actions for ${name}`}
+            size="sm"
+            variant="ghost"
+            icon={<DotsThreeIcon size="1rem" aria-hidden="true" />}
+          />
+        }
+      />
+      <MenuPopup size="compact" align="end">
+        <MenuItem
+          disabled={!!deletion}
+          onClick={() => onOpen(definition, channel)}
+        >
+          <MenuIcon>
+            {readonly ? <EyeIcon size={14} /> : <PencilSimpleIcon size={14} />}
+          </MenuIcon>
+          {readonly ? "View workflow" : "Edit workflow"}
+        </MenuItem>
+        <MenuItem
+          tone="danger"
+          aria-describedby={!canDelete ? `${deleteReasonId}-row` : undefined}
+          disabled={
+            !canDelete ||
+            locked ||
+            awaitingReadback ||
+            !capability.availability.delete
+          }
+          onClick={() => setConfirmDelete(true)}
+        >
+          <MenuIcon>
+            <TrashIcon size={14} />
+          </MenuIcon>
+          Delete workflow
+        </MenuItem>
+        {!canDelete && (
+          <MenuNote id={`${deleteReasonId}-row`}>
+            Only the author or their verified agent owner can delete this
+            workflow.
+          </MenuNote>
+        )}
+      </MenuPopup>
+    </MenuRoot>
+  );
   const controls = (
     <div className="workflow-card-switch">
-      <IconButton
-        size="sm"
-        variant="ghost"
-        aria-label={`Run now: ${name}`}
-        title={channel.archived ? ARCHIVED_REASON : "Run now"}
-        aria-describedby={channel.archived ? archivedReasonId : undefined}
-        disabled={runDisabled}
-        // A natively disabled button gets no hover, so its reason would never show.
-        focusableWhenDisabled={channel.archived}
-        icon={<PlayIcon size="1rem" aria-hidden="true" />}
-        onClick={runNow}
-      />
-      {fields.editable && (
-        // Like Run now, the archived reason shows on hover and keyboard focus.
-        <Tooltip
-          content={ARCHIVED_REASON}
-          {...(archivedOff ? {} : { open: false })}
-          disableHoverablePopup
-        >
-          <Switch
-            aria-label={`Enabled: ${name}`}
-            aria-describedby={toggleReason ? reasonId : undefined}
-            checked={enabled}
-            disabled={!!toggleReason}
-            // Base UI's Switch has no focusableWhenDisabled; a disabled one
-            // leaves the tab order unless given a tabIndex.
-            {...(archivedOff
-              ? {
-                  tabIndex: 0,
-                  // Space would otherwise scroll the list. useButton drops a
-                  // plain onKeyDown while disabled, so this uses capture.
-                  onKeyDownCapture: (event) => {
-                    if (event.key === " ") event.preventDefault();
-                  },
-                }
-              : {})}
-            onCheckedChange={(next) => {
-              if (next === enabled) return;
-              if (next && warning) setConfirmEnable(true);
-              else toggle(next);
-            }}
-          />
-        </Tooltip>
-      )}
-      <MenuRoot>
-        <MenuTrigger
-          render={
-            <IconButton
-              aria-label={`Actions for ${name}`}
-              size="sm"
-              variant="ghost"
-              icon={<DotsThreeIcon size="1rem" aria-hidden="true" />}
-            />
-          }
-        />
-        <MenuPopup size="compact" align="end">
-          <MenuItem
-            disabled={!!deletion}
-            onClick={() => onOpen(definition, channel)}
-          >
-            <MenuIcon>
-              {readonly ? (
-                <EyeIcon size={14} />
-              ) : (
-                <PencilSimpleIcon size={14} />
-              )}
-            </MenuIcon>
-            {readonly ? "View workflow" : "Edit workflow"}
-          </MenuItem>
-          <MenuItem
-            tone="danger"
-            aria-describedby={!canDelete ? `${deleteReasonId}-row` : undefined}
-            disabled={
-              !canDelete ||
-              locked ||
-              awaitingReadback ||
-              !capability.availability.delete
-            }
-            onClick={() => setConfirmDelete(true)}
-          >
-            <MenuIcon>
-              <TrashIcon size={14} />
-            </MenuIcon>
-            Delete workflow
-          </MenuItem>
-          {!canDelete && (
-            <MenuNote id={`${deleteReasonId}-row`}>
-              Only the author or their verified agent owner can delete this
-              workflow.
-            </MenuNote>
-          )}
-        </MenuPopup>
-      </MenuRoot>
+      {runButton}
+      {toggleSwitch}
+      {menu}
     </div>
   );
   const status = (
@@ -883,6 +878,10 @@ function WorkflowCard({
         </span>
       )}
       {!fields.editable && <span>Unreadable configuration</span>}
+    </>
+  );
+  const reasons = (
+    <>
       {toggleReason && (
         <span id={reasonId} hidden>
           {toggleReason}
@@ -1027,6 +1026,94 @@ function WorkflowCard({
       />
     </section>
   );
+  const dialogs = (
+    <>
+      {confirmDelete && (
+        <ConfirmAction
+          title="Delete this workflow?"
+          description="The saved workflow may remain visible. Work already running may continue."
+          action="Delete workflow"
+          cancel="Cancel"
+          destructive
+          onCancel={() => setConfirmDelete(false)}
+          onConfirm={() => {
+            setConfirmDelete(false);
+            onDelete(definition);
+          }}
+        />
+      )}
+      {confirmEnable && (
+        <ConfirmAction
+          title={warning?.title ?? "Turn on this workflow?"}
+          description={
+            warning?.description ??
+            "The relay may run this workflow as soon as its trigger matches."
+          }
+          action="Turn on"
+          cancel="Keep off"
+          onCancel={() => setConfirmEnable(false)}
+          onConfirm={() => {
+            setConfirmEnable(false);
+            toggle(true);
+          }}
+        />
+      )}
+    </>
+  );
+  return {
+    name,
+    presentation,
+    triggerArt,
+    deletion,
+    controls,
+    status,
+    reasons,
+    ownership,
+    detail,
+    dialogs,
+  };
+}
+
+function WorkflowCard({
+  detailTarget,
+  selected,
+  showChannel = false,
+  onSelect,
+  ...item
+}: WorkflowItemProps & {
+  detailTarget: HTMLElement | null;
+  selected: boolean;
+  showChannel?: boolean;
+  onSelect: () => void;
+}) {
+  const { channel } = item;
+  const present = useIsPresent();
+  const {
+    name,
+    presentation,
+    triggerArt,
+    deletion,
+    controls,
+    status,
+    reasons,
+    ownership,
+    detail,
+    dialogs,
+  } = useWorkflowItem(item);
+  const descriptionId = useId();
+  const statusId = useId();
+  const openRef = useRef<HTMLButtonElement>(null);
+  const wasSelected = useRef(selected);
+  useEffect(() => {
+    // Closing the detail returns lost focus to the card that opened it.
+    if (
+      wasSelected.current &&
+      !selected &&
+      (!document.activeElement || document.activeElement === document.body)
+    )
+      openRef.current?.focus();
+    wasSelected.current = selected;
+  }, [selected]);
   return (
     <>
       {present &&
@@ -1103,38 +1190,10 @@ function WorkflowCard({
           className="workflow-card-status text-caption text-subtle"
         >
           {status}
+          {reasons}
         </span>
       </article>
-      {present && confirmDelete && (
-        <ConfirmAction
-          title="Delete this workflow?"
-          description="The saved workflow may remain visible. Work already running may continue."
-          action="Delete workflow"
-          cancel="Cancel"
-          destructive
-          onCancel={() => setConfirmDelete(false)}
-          onConfirm={() => {
-            setConfirmDelete(false);
-            onDelete(definition);
-          }}
-        />
-      )}
-      {present && confirmEnable && (
-        <ConfirmAction
-          title={warning?.title ?? "Turn on this workflow?"}
-          description={
-            warning?.description ??
-            "The relay may run this workflow as soon as its trigger matches."
-          }
-          action="Turn on"
-          cancel="Keep off"
-          onCancel={() => setConfirmEnable(false)}
-          onConfirm={() => {
-            setConfirmEnable(false);
-            toggle(true);
-          }}
-        />
-      )}
+      {present && dialogs}
     </>
   );
 }
@@ -1257,17 +1316,25 @@ function WorkflowCards({
             />
           );
         })}
-        {currentPartialChannels.map((partialChannel) => (
-          <div
-            key={partialChannel.id}
-            className="workflow-state-card text-body-sm text-secondary"
-          >
-            #{partialChannel.name} returned a partial workflow list.
-          </div>
-        ))}
+        <WorkflowPartialLists channels={currentPartialChannels} />
       </SettingsGroup>
     </section>
   );
+}
+
+function WorkflowPartialLists({
+  channels,
+}: {
+  channels: readonly ChannelSummary[];
+}) {
+  return channels.map((channel) => (
+    <div
+      key={channel.id}
+      className="workflow-state-card text-body-sm text-secondary"
+    >
+      #{channel.name} returned a partial workflow list.
+    </div>
+  ));
 }
 
 const workflowKey = (definition: WorkflowDefinition) =>
@@ -1647,8 +1714,7 @@ export function WorkflowLanding({
       ),
     );
   const selectedName = selectedItem
-    ? readWorkflowDocumentFields(selectedItem.yaml).name ||
-      "Unnamed or malformed workflow"
+    ? workflowName(readWorkflowDocumentFields(selectedItem.yaml))
     : undefined;
   useEffect(() => {
     // Filtering is definitive; disappearance waits for pending reads to settle.

@@ -6,6 +6,7 @@ import "@testing-library/jest-dom/vitest";
 import { composerDOMFixture } from "./composer-testing";
 import type { ComposerInputElement } from "./composer-dom";
 import { MessageComposer } from "./MessageComposer";
+import { MessageEditScope } from "./MessageEditScope";
 import {
   act,
   cleanup,
@@ -29,6 +30,8 @@ import {
   MessageReadStateItem,
   useMessageKeyActions,
 } from "./MessageManagement";
+import { ChannelTimeline } from "./ChannelTimeline";
+import { PaneShownScope } from "../panels/pane-shown";
 import { createRelaySession } from "../relay/session";
 import { followUpRecovery } from "./follow-up-storage";
 import { readJournal, type ReadJournal } from "../relay/read-state-storage";
@@ -346,6 +349,7 @@ async function fixture(
   fireEvent.click(screen.getByRole("button", { name: "Message actions" }));
   return {
     owner,
+    peer,
     original,
     publications,
     async setRole(next: "member" | "guest") {
@@ -1788,10 +1792,7 @@ it("waits for confirmed membership before entering a restored channel visit", as
     snapshot = live;
     for (const listener of listeners) listener();
   });
-  expect(enterChannel).toHaveBeenCalledExactlyOnceWith(
-    "room",
-    document.hasFocus(),
-  );
+  expect(enterChannel).toHaveBeenCalledExactlyOnceWith("room", false);
   expect(screen.queryByRole("alert")).toBeNull();
   mounted.unmount();
   expect(leaveChannel).toHaveBeenCalledExactlyOnceWith("room");
@@ -1822,7 +1823,7 @@ it("offers no read action on an agents-audience message", async () => {
   ).toHaveLength(1);
 });
 
-it("offers no keyboard unread action on an agents-audience or own message, but does on your workflow's", async () => {
+it("offers no keyboard unread action on an agents-audience or own message, or on a relay unread no longer holds, but does on your workflow's", async () => {
   const h = await fixture(false, true);
   cleanup();
   const row = h.owner.session.channels.window("room").rows[0];
@@ -1843,6 +1844,13 @@ it("offers no keyboard unread action on an agents-audience or own message, but d
         authorId: viewer,
         workflowOwnerId: viewer,
       }),
+      // A verified relay of your agent whose evidence unread dropped.
+      actions.canMarkUnread({
+        ...row,
+        id: "f".repeat(64),
+        authorId: viewer,
+        relayedFrom: { agent: "a".repeat(64), verified: true },
+      }),
     );
     return null;
   };
@@ -1851,7 +1859,7 @@ it("offers no keyboard unread action on an agents-audience or own message, but d
       <Probe />
     </MessageManagement>,
   );
-  expect(seen.slice(-4)).toEqual([true, false, false, true]);
+  expect(seen.slice(-5)).toEqual([true, false, false, true, false]);
 });
 
 async function heldUnreadAction(action: "read" | "unread") {
@@ -1884,7 +1892,9 @@ async function heldUnreadAction(action: "read" | "unread") {
       <MenuRoot>
         <MenuTrigger>Read actions</MenuTrigger>
         <MenuPopup>
-          <MessageReadStateItem row={row} session={current} />
+          <MessageEditScope threadRootId="root">
+            <MessageReadStateItem row={row} session={current} />
+          </MessageEditScope>
         </MenuPopup>
       </MenuRoot>
     </MessageManagement>
@@ -1897,11 +1907,10 @@ async function heldUnreadAction(action: "read" | "unread") {
   if (action === "read")
     expect(mutation).toHaveBeenCalledExactlyOnceWith("room", row.id);
   else
-    expect(mutation).toHaveBeenCalledExactlyOnceWith({
-      kind: "message",
-      channelId: "room",
-      messageId: row.id,
-    });
+    expect(mutation).toHaveBeenCalledExactlyOnceWith(
+      { kind: "message", channelId: "room", messageId: row.id },
+      "root",
+    );
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   return { result, mutation, mounted, surface, session };
 }
@@ -2028,10 +2037,7 @@ it("keeps one unread visit until the last channel or thread view closes", async 
     </MessageManagement>,
   );
   await act(async () => {});
-  expect(enterChannel).toHaveBeenCalledExactlyOnceWith(
-    "room",
-    document.hasFocus(),
-  );
+  expect(enterChannel).toHaveBeenCalledExactlyOnceWith("room", false);
   channel.rerender(
     <MessageManagement session={session} channelId="room" active={false}>
       Channel
@@ -2129,7 +2135,7 @@ it("does not offer Edit message in a preview without a composer", async () => {
   expect(t.publications).toHaveLength(0);
 });
 
-it("row visits follow document focus and visibility, including inactive entry and final cleanup", async () => {
+it("row visits wait for the timeline's loaded messages, then follow document focus and visibility", async () => {
   const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
   const visibility = vi
     .spyOn(document, "visibilityState", "get")
@@ -2142,11 +2148,29 @@ it("row visits follow document focus and visibility, including inactive entry an
       ...h.owner.session,
       unread: { ...h.owner.session.unread, setChannelActive: setActive },
     };
-    render(
+    const tree = (loaded: boolean, shown = true, refreshing = false) => (
       <MessageManagement session={session} channelId="room">
-        Conversation
-      </MessageManagement>,
+        <PaneShownScope shown={shown}>
+          <ChannelTimeline
+            channelId="room"
+            scope="row-visit"
+            queries={session}
+            window={{
+              channelId: "room",
+              status: loaded ? "ready" : "loading",
+              freshness: loaded ? "verified" : "cached",
+              error: undefined,
+              hasMore: false,
+              loadingOlder: false,
+              refreshing,
+              rows: [],
+            }}
+            onOpenLink={() => false}
+          />
+        </PaneShownScope>
+      </MessageManagement>
     );
+    const view = render(tree(false));
     await act(async () => {});
     const unread = session.unread;
     const snapshot = () =>
@@ -2154,6 +2178,25 @@ it("row visits follow document focus and visibility, including inactive entry an
     expect(snapshot().row?.observedCount).toBe(1);
     focus.mockReturnValue(true);
     act(() => window.dispatchEvent(new Event("focus")));
+    // Still loading, or offline: the row keeps its unread message.
+    expect(snapshot().row?.observedCount).toBe(1);
+    // Rows restored from disk wait for the head read that verifies them.
+    view.rerender(tree(true, true, true));
+    await act(async () => {});
+    expect(snapshot().row?.observedCount).toBe(1);
+    // Loaded behind another tab is not shown either.
+    view.rerender(tree(true, false));
+    await act(async () => {});
+    expect(snapshot().row?.observedCount).toBe(1);
+    view.rerender(tree(true));
+    expect(snapshot().row?.observedCount).toBe(0);
+    // Covered again, the row shows what arrives meanwhile.
+    view.rerender(tree(true, false));
+    await act(async () =>
+      h.relayHas(message(h.peer, "room", "Arrived while covered", 1700000010)),
+    );
+    expect(snapshot().row?.observedCount).toBe(1);
+    view.rerender(tree(true));
     expect(snapshot().row?.observedCount).toBe(0);
     visibility.mockReturnValue("hidden");
     act(() => document.dispatchEvent(new Event("visibilitychange")));

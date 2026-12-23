@@ -84,14 +84,21 @@ type Props = {
    * place, as ⋯ does, and Forward returns to ⋯. */
   withToolbar?: boolean | undefined;
   rowRef?: RefObject<HTMLDivElement | null>;
+  actionHeaderRef?: RefObject<HTMLElement | null> | undefined;
   messageId?: string;
   menuTriggerRef?: RefObject<HTMLButtonElement | null>;
-  onSendToChannel?: (() => void) | undefined;
+  onSendToChannel?: (() => unknown) | undefined;
+  /** The reply already shows in its channel. Read whenever the menu renders,
+   * so a copy sent since the row rendered hides Send to channel. */
+  inChannel?: (() => boolean) | undefined;
   onReply?: (() => void) | undefined;
   onForward?: (() => void) | undefined;
   replyDisabled?: boolean | undefined;
   link?: string | undefined;
   copyText(): string;
+  /** This app's clipboard HTML for Copy message, when its plain text alone
+   * would paste differently. */
+  copyHtml?: (() => string | undefined) | undefined;
   quickControls?: ReactNode;
   toolbarItems?: ReactNode;
   /** Menu items by group. `share` sits between the group's built-in reply
@@ -198,17 +205,20 @@ function MessageActionBarControls({
   children,
   withToolbar,
   onSendToChannel,
+  inChannel,
   onReply,
   onForward,
   replyDisabled,
   link,
   copyText,
+  copyHtml,
   quickControls,
   toolbarItems,
   menuItems,
   messageId,
   menuTriggerRef,
   rowRef,
+  actionHeaderRef,
   host,
 }: Props & {
   /** A list's menu: selects the row under a press and releases it on close. */
@@ -236,6 +246,7 @@ function MessageActionBarControls({
     // and is seen out wherever the pointer or focus goes meanwhile. A refused
     // write releases it: the toast reports that. A menu copy never holds it.
     open || toolbarLink.pending || toolbarLink.copied,
+    actionHeaderRef,
   );
   const [copying, setCopying] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
@@ -433,13 +444,10 @@ function MessageActionBarControls({
               Forward message
             </MenuItem>
           )}
-          {onSendToChannel && (
+          {onSendToChannel && !inChannel?.() && (
             <MenuItem
               onClick={() => {
-                try {
-                  onSendToChannel();
-                  setNotice({ text: "Sending to channel", error: false });
-                } catch (error) {
+                const failed = (error: unknown) =>
                   setNotice({
                     text:
                       error instanceof Error
@@ -447,6 +455,11 @@ function MessageActionBarControls({
                         : "Couldn’t send to channel",
                     error: true,
                   });
+                try {
+                  void Promise.resolve(onSendToChannel()).catch(failed);
+                  setNotice({ text: "Sending to channel", error: false });
+                } catch (error) {
+                  failed(error);
                 }
               }}
             >
@@ -459,7 +472,7 @@ function MessageActionBarControls({
           {menuItems?.share}
           <MenuItem
             disabled={copying}
-            onClick={() => void copy(copyText, "Message")}
+            onClick={() => void copy(copyText, "Message", copyHtml?.())}
           >
             <MenuIcon>
               <CopyIcon />
@@ -629,6 +642,7 @@ function MessageActionBarControls({
                 contextFocus.current = event.target as HTMLElement;
                 setContextAnchor(contextFocus.current);
                 setHandingOffFocus(false);
+                afterClose.current = undefined;
                 setOpen(true);
               }
             }}
@@ -689,6 +703,8 @@ function MessageActionBarControls({
                   setContextLink(undefined);
                   if (quote) contextFocus.current = quote.element;
                   setHandingOffFocus(false);
+                  // A reopen cancels the closing menu's completion, and its item.
+                  afterClose.current = undefined;
                   // Base UI opens on mousedown, so a real pointer press carries a
                   // click count; keyboard and assistive presses arrive as a click
                   // with 0.

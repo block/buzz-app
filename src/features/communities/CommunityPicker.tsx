@@ -1,12 +1,12 @@
 import {
   type CollisionDetection,
-  DndContext,
   DragOverlay,
   PointerSensor,
   pointerWithin,
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
+import { DndContext } from "../../shared/DndContext";
 import {
   createContext,
   useCallback,
@@ -24,6 +24,7 @@ import {
   GlobeIcon,
   PlusIcon,
   UserCircleIcon,
+  UserPlusIcon,
   UsersPlusIcon,
 } from "../../shared/design-system/icons/index";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
@@ -55,8 +56,8 @@ import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import styles from "./Communities.module.css";
 import {
   communityName,
-  communityDefaultName,
   communityActionLabel,
+  communitySwitcherLabels,
 } from "./names";
 import { useCommunityRole } from "./useCommunityRole";
 import type {
@@ -182,6 +183,14 @@ export function CommunityPicker({
   );
   const invites = !!onOpenTarget && membershipAvailable;
   const role = useCommunityRole(invites ? session : undefined, client.viewer);
+  // Invite people trusts the role, so each later open re-reads the roster, as
+  // the row's right-click menu does; the role reads it once on mount.
+  const refreshRole = role.refresh;
+  const wasOpen = useRef(switcherOpen);
+  useEffect(() => {
+    if (switcherOpen && !wasOpen.current && invites) void refreshRole();
+    wasOpen.current = switcherOpen;
+  }, [switcherOpen, invites, refreshRole]);
   useEffect(() => communities.retainPresentation(), [communities]);
   const select = (id: string | null) => {
     setSwitcherOpen(false);
@@ -266,6 +275,18 @@ export function CommunityPicker({
     unreads?.subscribe ?? noSubscription,
     () => unreads?.snapshot() ?? noUnreads,
   );
+  const labels = communitySwitcherLabels(client.memberships);
+  const label = (membership: Membership) =>
+    labels.get(membership.id) ?? communityName(membership);
+  // The same gate as the row's Invite to community: the Membership card is
+  // installed and the relay roster names the viewer an owner or admin.
+  const inviteScope =
+    active && invites && role.manager && client.viewer
+      ? {
+          viewer: client.viewer,
+          communityOrigin: communityDestination(active.id).url,
+        }
+      : undefined;
   const elsewhere = client.memberships.some(
     (membership) =>
       membership.id !== client.selected && unread.get(membership.id)?.unread,
@@ -289,10 +310,10 @@ export function CommunityPicker({
                 size="md"
                 variant="avatar"
                 shape="round"
-                aria-label={`Community switcher: ${active ? communityName(active) : client.memberships.length === 0 ? "Communities" : "Personal space"}${elsewhere ? ", unread in other communities" : ""}`}
+                aria-label={`Community switcher: ${active ? label(active) : client.memberships.length === 0 ? "Communities" : "Personal space"}${elsewhere ? ", unread in other communities" : ""}`}
                 title={
                   active
-                    ? communityName(active)
+                    ? label(active)
                     : client.memberships.length === 0
                       ? "Communities"
                       : "Personal space"
@@ -304,7 +325,7 @@ export function CommunityPicker({
                         size="small"
                         shape="squircle"
                         alt=""
-                        fallback={communityName(active)}
+                        fallback={label(active)}
                         src={active.publishedIcon ?? active.icon}
                       />
                     ) : (
@@ -346,6 +367,7 @@ export function CommunityPicker({
             }}
             side="right"
             align="end"
+            size="fit"
             padding="list"
             finalFocus={() =>
               joining || leaving
@@ -383,6 +405,7 @@ export function CommunityPicker({
                   <CommunityPickerItem
                     key={membership.id}
                     membership={membership}
+                    label={label(membership)}
                     index={index}
                     move={
                       all.length > 1
@@ -451,10 +474,10 @@ export function CommunityPicker({
                         size="small"
                         shape="squircle"
                         alt=""
-                        fallback={communityName(dragging)}
+                        fallback={label(dragging)}
                         src={dragging.publishedIcon ?? dragging.icon}
                       />
-                      <span>{communityName(dragging)}</span>
+                      <span>{label(dragging)}</span>
                     </div>
                   )}
                 </DragOverlay>,
@@ -477,6 +500,26 @@ export function CommunityPicker({
                       version: 1,
                       kind: "settings",
                       section: "identity",
+                    });
+                  }}
+                />
+              </>
+            )}
+            {inviteScope && active && (
+              <>
+                <hr className="buzz-menu-separator border-0" />
+                <NavigationItem
+                  label={`Invite people to ${label(active)}`}
+                  icon={<UserPlusIcon size={20} />}
+                  onClick={() => {
+                    navigated.current = true;
+                    setSwitcherOpen(false);
+                    onOpenTarget?.({
+                      version: 1,
+                      kind: "settings",
+                      section: MEMBERSHIP_SECTION,
+                      route: { version: 1, params: "invite" },
+                      scope: inviteScope,
                     });
                   }}
                 />
@@ -545,13 +588,13 @@ export function CommunityPicker({
         <AlertDialog
           title={
             leaving.intent === "leave"
-              ? `Leave ${communityDefaultName(leaving.membership)}?`
-              : `Couldn’t leave ${communityDefaultName(leaving.membership)}`
+              ? `Leave ${communityName(leaving.membership)}?`
+              : `Couldn’t leave ${communityName(leaving.membership)}`
           }
           description={
             leaving.intent === "leave"
-              ? `This sends a leave request to the community’s relay, then removes ${communityDefaultName(leaving.membership)} from this device along with its saved drafts and reading positions. Rejoining may need a new invite.`
-              : `Its relay didn’t confirm the leave, so you may still be a member. You can remove ${communityDefaultName(leaving.membership)} from this device instead, along with its saved drafts and reading positions. This doesn’t change your membership.`
+              ? `This sends a leave request to the community’s relay, then removes ${communityName(leaving.membership)} from this device along with its saved drafts and reading positions. Rejoining may need a new invite.`
+              : `Its relay didn’t confirm the leave, so you may still be a member. You can remove ${communityName(leaving.membership)} from this device instead, along with its saved drafts and reading positions. This doesn’t change your membership.`
           }
           pending={leaving.pending}
           onClose={() => setLeaving(null)}
@@ -580,18 +623,9 @@ export function CommunityPicker({
             </>
           }
         >
-          <div className="min-w-0 space-y-2 text-body-sm">
-            {leaving.membership.localName &&
-              leaving.membership.localName !==
-                communityDefaultName(leaving.membership) && (
-                <p className="text-muted">
-                  Shown as {leaving.membership.localName} on this device
-                </p>
-              )}
-            <p className="break-all">
-              {communityDestination(leaving.membership.id).url}
-            </p>
-          </div>
+          <p className="min-w-0 break-all text-body-sm">
+            {communityDestination(leaving.membership.id).url}
+          </p>
         </AlertDialog>
       )}
     </>

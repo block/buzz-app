@@ -1,3 +1,4 @@
+import { LineBuffer } from "../../shared/line-buffer";
 import {
   isTextSource,
   snapshotJSON,
@@ -111,6 +112,8 @@ export type ClaudeLaunch = Readonly<{
   /** The in-process MCP server's tools. */
   tools?: ToolServer;
   hook?: ClaudeHook;
+  /** Hears each assistant message, for the model request's usage it has. */
+  onRequest?: ((message: Message) => void) | undefined;
   /** The agent it works for: the `buzz` it runs acts as that agent. */
   agent?: Readonly<{ pubkey: string; relay: string }>;
   /** Whether the env it starts with sets custom headers (the host's
@@ -167,6 +170,8 @@ export type Settled = Readonly<{
   undelivered?: true;
   /** The owner's interrupt ended the turn. */
   stopped?: true;
+  /** Claude's own error, when `error` replaced it with Buzz's words. */
+  cause?: string;
 }>;
 
 const STDERR_LIMIT = 4_000;
@@ -255,7 +260,7 @@ export class ClaudeProcess {
   /** The model the session reported when it began. */
   private reported: string | undefined;
   private waiters: ((settled: Settled) => void)[] = [];
-  private buffer = "";
+  private readonly stdout = new LineBuffer();
   private stderr = "";
   private lastError: string | undefined;
   /** A `/compact` was sent: its failure fails the turn, unlike an automatic
@@ -288,6 +293,7 @@ export class ClaudeProcess {
   /** Called when it was active and is no longer. */
   onActivity: (() => void) | undefined;
   onQuiet?: () => void;
+  private onRequest: ClaudeLaunch["onRequest"];
   private readonly idleWaiters = new Set<() => void>();
   private requests = 0;
   /** Control requests awaiting Claude's answer, by request id. */
@@ -581,7 +587,7 @@ export class ClaudeProcess {
   async initialize(
     launch: Pick<
       ClaudeLaunch,
-      "systemPrompt" | "tools" | "protection" | "hook" | "agent"
+      "systemPrompt" | "tools" | "protection" | "hook" | "onRequest" | "agent"
     >,
   ) {
     if (launch.agent)
@@ -593,6 +599,7 @@ export class ClaudeProcess {
       });
     try {
       if (launch.tools) this.tools = launch.tools;
+      this.onRequest = launch.onRequest;
       this.hook = launch.protection ? undefined : launch.hook;
       const { written, answer } = this.request({
         subtype: "initialize",
@@ -1084,12 +1091,8 @@ export class ClaudeProcess {
     this.stderr = (this.stderr + data).slice(-STDERR_LIMIT);
   }
   private read(data: string) {
-    this.buffer += data;
-    let newline = this.buffer.indexOf("\n");
-    while (newline >= 0) {
-      const line = this.buffer.slice(0, newline).trim();
-      this.buffer = this.buffer.slice(newline + 1);
-      newline = this.buffer.indexOf("\n");
+    for (const raw of this.stdout.lines(data)) {
+      const line = raw.trim();
       if (!line) continue;
       let message: Message;
       try {
@@ -1231,6 +1234,7 @@ export class ClaudeProcess {
       // Each model call's usage, repeated on each of its content blocks. A
       // subagent's calls have their own context.
       if (!message.parent_tool_use_id) this.context.report(callSize(message));
+      if (message.isReplay !== true) this.onRequest?.(message);
       const content = (message.message as { content?: unknown } | undefined)
         ?.content;
       // Child events can outlive the request that started them.

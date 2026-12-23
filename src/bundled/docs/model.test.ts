@@ -326,6 +326,21 @@ describe("channel orchestration", () => {
     ).rejects.toThrow(/ownership could not be verified/);
     expect(f.channels.size).toBe(before);
   });
+  it("stops a creating agent's doc when its addition is requested of the membership authority, instead of publishing as a member", async () => {
+    const f = await fixture();
+    f.storeMembershipsForAuthority();
+    await expect(
+      f
+        .tool("doc_set")
+        .call(
+          f.client(f.ned),
+          {},
+          { id: crypto.randomUUID(), title: "Plan", text: "Work" },
+        ),
+    ).rejects.toThrow(/requested/);
+    // The agent never got to publish a revision.
+    expect(f.revisions.length).toBe(0);
+  });
   it("does not regrant revoked agent access on reads", async () => {
     const f = await fixture(),
       doc = f.seed("Plan", "Selected access");
@@ -673,13 +688,12 @@ it("falls back to signed Doc reads when an older relay rejects the advertised su
     status: 400,
     error: 'artifact must be "current", "history" or "head"',
   };
-  const reader = createArtifactSummaryReader((_filter, signal, priority) =>
+  const reader = createArtifactSummaryReader((_filter, signal) =>
     admittedApiRequest(
       lane,
       async () =>
         Response.json({ error: response.error }, { status: response.status }),
       signal,
-      priority,
     ),
   );
   const workspace = createDocsWorkspace({

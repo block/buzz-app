@@ -54,6 +54,10 @@ declare global {
       createWorkspace(): Promise<void>;
       present(removed: string[], hidden: string[], first?: string): void;
       showHeaderMetadata(visible: boolean): void;
+      /** Stop offering these menu actions. */
+      withdraw(...ids: string[]): void;
+      /** Menu actions that ran, as "<menu>:<id>". */
+      ran: string[];
       status(status: "ready" | "loading"): void;
       addTransientRegion(): Promise<void>;
       removeTransientRegion(): Promise<void>;
@@ -78,6 +82,25 @@ export const soloRegionFixture: BundledPlugin = {
         hidden: string[] = [],
         first: string | undefined;
       let headerMetadataVisible = true;
+      let withdrawn: string[] = [];
+      const ran: string[] = [];
+      const withdrawableActions = new URL(location.href).searchParams.has(
+        "withdrawable-actions",
+      );
+      const menuActions = (menu: string) =>
+        [
+          { id: "remind", label: "Remind me later" },
+          { id: "review", label: "Mark reviewed" },
+          { id: "discard", label: "Discard item" },
+        ]
+          .filter(({ id }) => !withdrawn.includes(id))
+          .map((action) => ({
+            ...action,
+            icon: <StarFilledIcon size={14} />,
+            onSelect: () => {
+              ran.push(`${menu}:${action.id}`);
+            },
+          }));
       let notify = () => {};
       if (!ctx.soloNavigation) throw new Error("Solo navigation unavailable");
       const navigation = ctx.soloNavigation;
@@ -99,12 +122,30 @@ export const soloRegionFixture: BundledPlugin = {
       const teamRowChannelGroup = new URL(location.href).searchParams.has(
         "team-row-channel-group",
       );
-      const teamRowLead = new URL(location.href).searchParams.has(
-        "team-row-lead",
+      const teamRowControls = new URL(location.href).searchParams.has(
+        "team-row-controls",
+      );
+      const teamRowSecondControl = new URL(location.href).searchParams.has(
+        "team-row-second-control",
       );
       const teamRowReadOnly = new URL(location.href).searchParams.has(
         "team-row-read-only",
       );
+      const teamRowNonExpandable = new URL(location.href).searchParams.has(
+        "team-row-non-expandable",
+      );
+      const teamRowTiles = new URL(location.href).searchParams.has(
+        "team-row-tiles",
+      );
+      // A plugin that hides a row, as one does for channels it shows itself.
+      const hiddenRow =
+        new URL(location.href).searchParams.get("team-row-hide") ?? "beta";
+      if (teamRowTiles)
+        ctx.reflect.get("sidebarRows")?.register({
+          version: 1,
+          id: "hide-row",
+          render: (row, Default) => (row.id === hiddenRow ? null : Default),
+        });
       const channelMenuAction = new URL(location.href).searchParams.has(
         "channel-menu-action",
       );
@@ -152,10 +193,14 @@ export const soloRegionFixture: BundledPlugin = {
               id={workspace.id}
               selected={selected === workspace.id}
               onSelect={() => select(workspace.id)}
-              onNewTask={() => {
-                if (onCreateInWorkspace) onCreateInWorkspace(workspace.id);
-                else select(undefined);
+              headerCreateAction={{
+                label: "New doc",
+                onActivate: () => {
+                  if (onCreateInWorkspace) onCreateInWorkspace(workspace.id);
+                  else select(undefined);
+                },
               }}
+              contentLabel="docs"
               headerLeading={
                 leadingHeader && workspace.id === "work" ? summary : undefined
               }
@@ -188,8 +233,8 @@ export const soloRegionFixture: BundledPlugin = {
             >
               <button type="button">
                 {independentWorkspaces
-                  ? `${workspace.name} task`
-                  : "Workspace task"}
+                  ? `${workspace.name} item`
+                  : "Workspace item"}
               </button>
             </ui.Workspace>
           ) : null,
@@ -198,95 +243,180 @@ export const soloRegionFixture: BundledPlugin = {
       function ChannelGroup({
         ui,
         id,
-      }: Pick<SoloRegionProps, "ui"> & { id: string }) {
-        const [expanded, setExpanded] = useState(false);
+        nonExpandable = false,
+      }: Pick<SoloRegionProps, "ui"> & {
+        id: string;
+        nonExpandable?: boolean;
+      }) {
+        const [expanded, setExpanded] = useState(nonExpandable);
         const [selected, select] = useState(false);
-        const [leadOpen, openLead] = useState(false);
-        const [creatingTask, setCreatingTask] = useState(false);
+        const [openControl, setOpenControl] = useState<string>();
+        const [loggingCall, setLoggingCall] = useState(false);
+        const [createdDocs, setCreatedDocs] = useState(0);
         const summary = useHeaderSummary("Alpha");
         if (!ui.ChannelGroup) return null;
-        return (
-          <ui.ChannelGroup
-            channelId={id}
-            {...(teamRowChannelGroup ? { placement: "team-row" as const } : {})}
-            selected={selected}
-            onSelect={() => {
-              select(true);
-              openLead(false);
-            }}
-            rowLead={
-              teamRowLead && id === "alpha"
-                ? {
-                    icon: (
-                      <Avatar
-                        alt=""
-                        fallback="Lead agent"
-                        size="fill"
-                        shape="squircle"
-                      />
-                    ),
-                    text: "Lead",
-                    label: `Open Lead: ${id} Lead`,
-                    menuLabel: "Open Lead",
-                    selected: leadOpen,
-                    onActivate: () => {
-                      select(false);
-                      openLead(true);
-                    },
-                  }
-                : undefined
-            }
-            expanded={expanded}
-            controls={`fixture-group-${id}`}
-            disclosureLabel={`Toggle ${id} tasks`}
-            onToggle={() => setExpanded(!expanded)}
-            {...(teamRowReadOnly
-              ? {}
-              : {
-                  onNewTask: () => {
+        if (nonExpandable && ui.channelGroupExpandable !== true)
+          throw new Error("ChannelGroup expandable capability unavailable");
+        const controls = nonExpandable
+          ? teamRowControls
+            ? [
+                {
+                  id: "owner",
+                  icon: (
+                    <Avatar
+                      alt=""
+                      fallback="Owner"
+                      size="fill"
+                      shape="squircle"
+                    />
+                  ),
+                  text: "Owner",
+                  label: `Open owner: ${id}`,
+                  menuItem: { label: "Open owner" },
+                  selected: openControl === "owner",
+                  onActivate: () => {
                     select(false);
-                    if (teamRowChannelGroup) {
-                      setExpanded(true);
-                      setCreatingTask(true);
-                    }
+                    setOpenControl("owner");
                   },
-                })}
-            headerLeading={
-              leadingHeader && id === "alpha" ? summary : undefined
-            }
-            headerMenuActions={
-              channelMenuAction && id === "alpha"
-                ? [
-                    {
-                      id: "inspect-catalog",
-                      label: "Inspect catalog",
-                      icon: <span>★</span>,
-                      hint: "Inspect the catalog for this channel",
-                      onSelect: () => select(true),
-                    },
-                  ]
-                : undefined
-            }
-            headerAccessory={
-              (!leadingHeader && id === "alpha") ||
-              (channelHeaderAccessory && id === "gamma") ? (
-                <HeaderAccessory
-                  label={
-                    id === "alpha" ? "Mark Alpha channel" : "Mark long channel"
-                  }
-                />
-              ) : undefined
-            }
-            headerMetadata={
-              headerMetadataVisible &&
-              (id === "alpha" || (leadingHeader && id === "gamma")) ? (
-                <time dateTime="P1D">1d</time>
-              ) : undefined
-            }
-          >
-            <button type="button">Channel task</button>
-            {creatingTask && <input aria-label="New task title" />}
-          </ui.ChannelGroup>
+                },
+              ]
+            : undefined
+          : teamRowControls && id === "alpha"
+            ? [
+                {
+                  id: "agent",
+                  icon: (
+                    <Avatar
+                      alt=""
+                      fallback="Contact"
+                      size="fill"
+                      shape="squircle"
+                    />
+                  ),
+                  text: "Contact",
+                  label: `Open contact: ${id}`,
+                  menuItem: { label: "Open contact" },
+                  selected: openControl === "agent",
+                  onActivate: () => {
+                    select(false);
+                    setOpenControl("agent");
+                  },
+                },
+                ...(teamRowSecondControl
+                  ? [
+                      {
+                        id: "notes",
+                        text: "Notes",
+                        label: `Open notes: ${id}`,
+                        selected: openControl === "notes",
+                        onActivate: () => {
+                          select(false);
+                          setOpenControl("notes");
+                        },
+                      },
+                    ]
+                  : []),
+              ]
+            : undefined;
+        return (
+          <>
+            {nonExpandable && (
+              <output aria-label="Created docs">{createdDocs}</output>
+            )}
+            <ui.ChannelGroup
+              channelId={id}
+              {...(teamRowChannelGroup
+                ? { placement: "team-row" as const }
+                : {})}
+              {...(nonExpandable ? { expandable: false } : {})}
+              {...(teamRowTiles && id === "alpha"
+                ? { tileAttention: "2 items to review" }
+                : {})}
+              selected={selected}
+              onSelect={() => {
+                select(true);
+                setOpenControl(undefined);
+              }}
+              rowControls={controls}
+              expanded={expanded}
+              controls={`fixture-group-${id}`}
+              disclosureLabel={
+                nonExpandable
+                  ? `Toggle ${id} docs`
+                  : teamRowNonExpandable
+                    ? `Toggle ${id} cases`
+                    : `Toggle ${id} items`
+              }
+              onToggle={() => setExpanded(!expanded)}
+              {...(teamRowReadOnly
+                ? {}
+                : {
+                    headerCreateAction: nonExpandable
+                      ? {
+                          label: "New doc",
+                          onActivate: () => {
+                            select(false);
+                            setCreatedDocs((count) => count + 1);
+                          },
+                        }
+                      : {
+                          label: "Log call",
+                          onActivate: () => {
+                            select(false);
+                            if (teamRowChannelGroup) {
+                              setExpanded(true);
+                              setLoggingCall(true);
+                            }
+                          },
+                        },
+                  })}
+              headerLeading={
+                leadingHeader && id === "alpha" ? summary : undefined
+              }
+              headerMenuActions={
+                channelMenuAction &&
+                id === "alpha" &&
+                !withdrawn.includes("inspect-catalog")
+                  ? [
+                      {
+                        id: "inspect-catalog",
+                        label: "Inspect catalog",
+                        icon: <span>★</span>,
+                        hint: "Inspect the catalog for this channel",
+                        onSelect: () => select(true),
+                      },
+                    ]
+                  : undefined
+              }
+              headerAccessory={
+                (!leadingHeader && id === "alpha") ||
+                (channelHeaderAccessory && id === "gamma") ? (
+                  <HeaderAccessory
+                    label={
+                      id === "alpha"
+                        ? "Mark Alpha channel"
+                        : "Mark long channel"
+                    }
+                  />
+                ) : undefined
+              }
+              headerMetadata={
+                headerMetadataVisible &&
+                (id === "alpha" || (leadingHeader && id === "gamma")) ? (
+                  <time dateTime="P1D">1d</time>
+                ) : undefined
+              }
+            >
+              <button type="button">
+                {nonExpandable
+                  ? "Linked doc"
+                  : teamRowNonExpandable
+                    ? "Open case"
+                    : "Channel item"}
+              </button>
+              {loggingCall && <input aria-label="Call summary" />}
+            </ui.ChannelGroup>
+          </>
         );
       }
       const composing = new URL(location.href).searchParams.has(
@@ -362,7 +492,13 @@ export const soloRegionFixture: BundledPlugin = {
               {(headerAccessories ||
                 teamRowChannelGroup ||
                 channelMenuAction) && <ChannelGroup ui={ui} id="alpha" />}
-              {headerAccessories && <ChannelGroup ui={ui} id="gamma" />}
+              {(headerAccessories || teamRowNonExpandable) && (
+                <ChannelGroup
+                  ui={ui}
+                  id="gamma"
+                  nonExpandable={teamRowNonExpandable}
+                />
+              )}
               {/* A source can retain a keyed conversation across roster changes. */}
               {(first
                 ? [first, ...[...live].filter((id) => id !== first)]
@@ -376,7 +512,12 @@ export const soloRegionFixture: BundledPlugin = {
                       hidden.includes(id) ? { display: "none" } : undefined
                     }
                   >
-                    <ui.Conversation channelId={id}>
+                    <ui.Conversation
+                      channelId={id}
+                      {...(withdrawableActions && {
+                        menuActions: menuActions("chat"),
+                      })}
+                    >
                       {(c) => (
                         <ui.Card>
                           <c.Menu>
@@ -448,6 +589,12 @@ export const soloRegionFixture: BundledPlugin = {
         },
         removeTransientRegion: () => disposeTransient(),
         classify: (id) => handle.classify(binding, id),
+        ran,
+        withdraw(...ids) {
+          withdrawn = ids;
+          snapshot = { ...snapshot, revision: snapshot.revision + 1 };
+          notify();
+        },
         showHeaderMetadata(visible) {
           headerMetadataVisible = visible;
           snapshot = { ...snapshot, revision: snapshot.revision + 1 };

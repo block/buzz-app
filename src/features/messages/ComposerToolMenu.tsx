@@ -14,6 +14,7 @@ import {
 import {
   DotsThreeIcon,
   PaperclipIcon,
+  PuzzleIcon,
   TextAaIcon,
 } from "../../shared/design-system/icons";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
@@ -26,6 +27,7 @@ import {
   MenuTrigger,
 } from "../../shared/design-system/ui/Menu";
 import type { FoldedFormatting } from "./ComposerFormattingTools";
+import type { InstalledButton } from "./useInstalledTools";
 
 /** Attach as a row of the folded toolbar's menu. */
 export function AttachRow({
@@ -39,6 +41,45 @@ export function AttachRow({
       </MenuIcon>
       Attach files
     </MenuItem>
+  );
+}
+
+/** An installed plugin's tool in the folded toolbar's menu: it only draws its
+ * own buttons, so the host gives each a row that `press`es it, named by the
+ * tool and, of several, the button. */
+export function InstalledToolRows({
+  title,
+  buttons,
+  press,
+}: Readonly<{
+  title: string;
+  buttons: readonly InstalledButton[];
+  press(button: InstalledButton): void;
+}>) {
+  const row = (label: string, button?: InstalledButton) => (
+    <MenuItem
+      key={button?.index ?? "none"}
+      label={label}
+      disabled={!button || button.disabled}
+      onClick={() => {
+        // The menu hands focus back to its button first.
+        if (button) requestAnimationFrame(() => press(button));
+      }}
+    >
+      <MenuIcon>
+        <PuzzleIcon size={16} />
+      </MenuIcon>
+      {label}
+    </MenuItem>
+  );
+  if (buttons.length < 2) return row(title, buttons[0]);
+  return buttons.map((button) =>
+    row(
+      button.name && button.name.toLowerCase() !== title.toLowerCase()
+        ? `${title}: ${button.name}`
+        : title,
+      button,
+    ),
   );
 }
 
@@ -69,7 +110,7 @@ export function FormattingRow({
  * The menu a folded composer toolbar puts what left it in, in the toolbar's
  * order, so its first row is the last control to leave: the tool row's
  * controls and the host's among them, then schedule; then the conversation's
- * settings (model, workspace).
+ * settings (model, workspace); then the tools placed beside Send.
  *
  * Its items stay mounted while it is closed, so a row's state (schedule's
  * reads, a plugin row's subscription) lasts across openings. Controls drawn
@@ -81,6 +122,7 @@ export function FormattingRow({
 export function ComposerToolMenu({
   tools,
   settings,
+  sendRows,
   returnFocus,
   hold,
   rowsRef,
@@ -89,6 +131,8 @@ export function ComposerToolMenu({
   tools?: ((anchor: Element | null) => ReactNode) | undefined;
   /** The conversation's own controls, drawn as rows, in a section. */
   settings?: ReactNode;
+  /** Plugin rows from the tools placed beside Send, after a divider. */
+  sendRows?: ReactNode;
   /** Set to the menu's button, for a mode opened from it to return focus to. */
   returnFocus?: Ref<HTMLButtonElement> | undefined;
   /** Keeps the toolbar's fold until the returned release is called. */
@@ -147,6 +191,7 @@ export function ComposerToolMenu({
         <ComposerMenuContext value={host}>
           <MenuSection>{tools?.(trigger)}</MenuSection>
           <MenuSection>{settings}</MenuSection>
+          <MenuSection>{sendRows}</MenuSection>
         </ComposerMenuContext>
       </MenuPopup>
     </MenuRoot>

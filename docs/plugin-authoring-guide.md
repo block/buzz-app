@@ -116,7 +116,7 @@ Each line is the main call. Read the types for every field.
 | `settingsCards` | A Settings destination | `ctx.settingsCards.register({ id, title, component })`. The host supplies navigation and the column, not a heading. |
 | `accountActions` | An account menu entry | `ctx.accountActions.register({ id, title, component })` |
 | `sidebarSections` (optional) | A sidebar card, below | `registerCard({ id, title, component, icon?, actions?, state?, collapsible?, header?, padding? })`, or `register({ version: 1, id, title, icon, rows, select })` for a card of rows |
-| `conversation` | Composer and message UI | `registerAccessory` (`placement: "summary"` puts it on a message's reply summary line; see [Summary accessories](#summary-accessories)), `registerTool` (a composer toolbar control; `placement: "send"` puts it just before Send, see [Tools beside Send](#tools-beside-send)), `registerMessage` (with `ownsSurface: true`, a renderer that draws the whole message gets no bubble padding or fill; the host keeps the row's author, time and actions, and puts the bubble back when the renderer fails. Default false; older hosts ignore it; separately, a message carries `messageData`, the JSON string of its current event's one `message-data` tag, for structured cards; like the text, it is whatever the author signed, so parse it defensively. An edit signed by a different key than the original, such as an agent owner's, carries no `messageData`, so the message's `signerId ?? authorId` is always the key that signed it), `registerMessageAction` (optional `group`: `primary`, `share` or the default `more`, and `order`, place it in the message menu; optional `pressed(message, session)` makes it a toggle such as Save: while it answers true the toolbar button shows pressed and the menu entry checked, `icon` gets `{ pressed }` to draw that state, and `subscribe` tells rows to read it again; older hosts ignore `pressed` and show a plain action; `placement: "toolbar"` adds a hover-toolbar button, and `placement: "open"` makes the action what a tap on a one-line thread title row does instead of opening the thread, while Reply and the reply count still open it. On other rows, such as the title in full in its thread or a reply, an `open` action shows only at its `openFallback`: `toolbar` or `menuItem`. Check `conversation.messageOpenActions === true` first; older hosts list an `open` action in the menu; with `popover`, a `menu` action can open a short form beside its menu item, see [Message action popovers](#message-action-popovers)), `registerLink` (props `{ url, written, messageId?, interactive, dismiss? }`; `written` is `"bare"`, `"angle"` or `"labeled"`, and `"angle"` means no preview; a `buzz://plugin?id=<id>` link goes only to plugin `<id>`'s renderers, then Buzz's own, whatever another plugin's `order`), `registerLinkPreview` (offered HTTPS links and, on current hosts, `buzz://plugin?id=<id>` links, which only plugin `<id>` may claim; props include `dismiss?`, present only when the viewer may edit the message; it rewrites that link to `<url>`, or a labeled one to `[label](<url>)`, which gets no card either, and `report?(content)`, where a card says it is `"loading"`, `"found"` or `"empty"`; the host hides empty cards beside one that found something and keeps only the first when all are empty, and a card that never reports counts as found. A message previews only the first five links a renderer claims, and the rest stay plain links. With `drafts: true` the card also previews a link in the composer before it's sent, where `messageId` is absent and `dismiss` rewrites the draft; without it the card waits for the sent message, and the draft shows no card for that link. A link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card; the host draws its cards in a fixed slot, and `sizes(url)` says whether a link's card can draw large, see [Message cards](#message-cards)), `registerSendGate`, `registerDetailsPolicy` (see [Open details messages](#open-details-messages)), [`registerThreadBroadcastPolicy`](#thread-broadcast-choice), `registerComposerDefault` (see [Default composer recipient](#default-composer-recipient)), and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, SmallCard, DocumentEditor, ImageViewer, MembersDialog, Workspace) |
+| `conversation` | Composer and message UI | `registerAccessory` (`placement: "summary"` puts it on a message's reply summary line; see [Summary accessories](#summary-accessories)), `registerTool` (a composer toolbar control; `placement: "send"` puts it just before Send, see [Tools beside Send](#tools-beside-send); a narrow composer folds from the end of the row, see [Narrow toolbars](#narrow-toolbars)), `registerMessage` (with `ownsSurface: true`, a renderer that draws the whole message gets no bubble padding or fill; the host keeps the row's author, time and actions, and puts the bubble back when the renderer fails. Default false; older hosts ignore it; separately, a message carries `messageData`, the JSON string of its current event's one `message-data` tag, for structured cards; like the text, it is whatever the author signed, so parse it defensively. An edit signed by a different key than the original, such as an agent owner's, carries no `messageData`, so the message's `signerId ?? authorId` is always the key that signed it), `registerMessageAction` (optional `group`: `primary`, `share` or the default `more`, and `order`, place it in the message menu; optional `pressed(message, session)` makes it a toggle such as Save: while it answers true the toolbar button shows pressed and the menu entry checked, `icon` gets `{ pressed }` to draw that state, and `subscribe` tells rows to read it again; older hosts ignore `pressed` and show a plain action; `placement: "toolbar"` adds a hover-toolbar button, and `placement: "open"` makes the action what a tap on a one-line thread title row does instead of opening the thread, while Reply and the reply count still open it. On other rows, such as the title in full in its thread or a reply, an `open` action shows only at its `openFallback`: `toolbar` or `menuItem`. Check `conversation.messageOpenActions === true` first; older hosts list an `open` action in the menu; with `popover`, a `menu` action can open a short form beside its menu item, see [Message action popovers](#message-action-popovers)), `registerLink` (props `{ url, written, messageId?, interactive, dismiss? }`; `written` is `"bare"`, `"angle"` or `"labeled"`, and `"angle"` means no preview; a `buzz://plugin?id=<id>` link goes only to plugin `<id>`'s renderers, then Buzz's own, whatever another plugin's `order`), `registerLinkPreview` (offered HTTPS links and, on current hosts, `buzz://plugin?id=<id>` links, which only plugin `<id>` may claim; props include `dismiss?`, present only when the viewer may edit the message; it rewrites that link to `<url>`, or a labeled one to `[label](<url>)`, which gets no card either, and `report?(content)`, where a card says it is `"loading"`, `"found"` or `"empty"`; the host hides empty cards beside one that found something and keeps only the first when all are empty, and a card that never reports counts as found. A message previews only the first five links a renderer claims, and the rest stay plain links. With `drafts: true` the card also previews a link in the composer before it's sent, where `messageId` is absent and `dismiss` rewrites the draft; without it the card waits for the sent message, and the draft shows no card for that link. A link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card; the host draws its cards in a fixed slot, and `sizes(url)` says whether a link's card can draw large, see [Message cards](#message-cards)), `registerSendGate`, `registerDetailsPolicy` (see [Open details messages](#open-details-messages)), [`registerThreadBroadcastPolicy`](#thread-broadcast-choice), `registerComposerDefault` (see [Default composer recipient](#default-composer-recipient)), and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, SmallCard, DocumentEditor, ImageViewer, MembersDialog, Workspace) |
 | `agents` | Agent tools and instructions | `ctx.agents.addTool({ name, description, inputSchema, call })`; `addInstructions({ id, text })`; `wake`; `registerAvatarSource({ id, title, icon, image, component })` adds an avatar picker tab: the component calls `choose(seed)` and the host draws that seed once with `image(seed)` for the preview and Save (see `AgentAvatarSource`); hooks need `host.agentHooks` |
 | `shortcuts` | Key bindings and keymap scopes | `ctx.shortcuts.register({ id, title, binding, run })`, `ctx.shortcuts.pushScope(handler)` |
 | `shortcuts` | Observe ordinary Reload Buzz from any screen | `ctx.shortcuts.onReload?.(listener)` in `apply`, below. Older hosts lack it. |
@@ -672,6 +672,36 @@ if (ctx.conversation.sendTools)
   margins or positioning of your own; keep it to one toolbar-height row.
 - Props are those of other composer tools.
 
+### Narrow toolbars
+
+When a composer is too narrow for every control on one row, the host folds
+controls into a "More tools" menu one at a time from the end of the row, so a
+lower `order` keeps a control on the row longer. The host's attach
+button sits at `order` -30 and its formatting toggle at -20, and Buzz's own
+tools sit below 0, so the default of 0 puts a tool after them, first to leave.
+If the row still doesn't fit once nothing more can fold, it wraps. Keep your
+control to one toolbar-height row.
+
+Your tool needs nothing for this. Folded, it is hidden and the menu lists it by
+its `title`. A tool that draws several buttons gets a row for each, in order,
+named by both, such as "Polls: More options", so give every button an
+accessible name. Don't count on the tool staying mounted while folded: keep what
+it must not lose outside the component, and register its key bindings in `apply`
+with `ctx.shortcuts`, with `allowInEditable: true` for one that works while
+writing.
+Picking a row puts the tool back on the toolbar and presses that button. The
+tool stays while it shows something of its own, then leaves once focus has left
+it too. So:
+
+- Draw a real `button`; a tool without one stays on the row. A disabled
+  button's row is dimmed. Buttons inside the tool's own popup get no row.
+- Set `aria-expanded` on the button while a popup is open and `aria-pressed`
+  while a mode is on. Use `ui.IconButton` or a plain `button` for these:
+  `ui.Button` drops both. `ui.Menu`, `ui.Popover` and `ui.SplitButton` set
+  theirs. An open `dialog` or `popover`, or a `role="alert"` with
+  content, inside the tool counts too. A popup drawn elsewhere without
+  `aria-expanded` lets the tool leave.
+
 ### Read an agent's instruction blocks
 
 With `host.agentInstructionReads: true` in the manifest,
@@ -1023,8 +1053,7 @@ On hosts with `minimizedMessages`, `badge` also receives the matching
 
 Ship your own artwork for `badge`, such as an inline `svg` drawn in
 `currentColor` at `1em`, as you do for other icons. The host doesn't supply
-badge icons. `ctx.conversation.ui.SubtaskIcon` is deprecated: it remains only
-so plugins that already use it keep their badge, and may be absent.
+badge icons.
 
 ### Route a message link to your page
 
@@ -1749,10 +1778,8 @@ the Team row, and narrow rows hide it. The Team row's native menu has no item
 for the action, so offer another way in, such as an item in your own content,
 if the action must stay reachable there.
 
-Older hosts lack the flag and take only `onNewTask()`, which they show as
-"New task". Pass `onNewTask` there if you need the action on those hosts. It
-is deprecated: newer hosts still accept it, but ignore it when
-`headerCreateAction` is set.
+Hosts without the flag ignore `headerCreateAction` and show no create action
+for it.
 
 ## Solo workspace content labels
 
@@ -1760,9 +1787,9 @@ Check `ui.workspaceContentLabel === true` before passing `contentLabel` to
 `ui.Workspace`. It is a short plural noun in lower case for what your content
 holds, such as "docs". The host names the workspace's disclosure "Show docs in
 <name>" or "Hide docs in <name>", and "Show docs and chats in <name>" when it
-composes the workspace with its chats. Older hosts lack the flag and call the
-content "tasks", and so does this host when `contentLabel` is missing; that
-fallback is deprecated.
+composes the workspace with its chats. Without `contentLabel`, it says
+"content", as in "Show content in <name>". Hosts without the flag ignore the
+prop and say "tasks".
 
 ## Sidebar row menu items
 

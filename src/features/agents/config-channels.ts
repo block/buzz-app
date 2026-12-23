@@ -248,9 +248,37 @@ export function createConfigChannels(
     return (await attestedOwner(profile)) === owner;
   }
 
+  /** Which of `pubkeys` `owns` would accept, from one profile read. */
+  async function owned(pubkeys: readonly string[], signal?: AbortSignal) {
+    const proven = new Set<string>();
+    if (!pubkeys.length) return proven;
+    const profiles = await relay.read(
+      [
+        {
+          kinds: [0],
+          authors: pubkeys,
+          limit: pubkeys.length,
+          consistency: "strong",
+        },
+      ],
+      { signal },
+    );
+    for (const pubkey of pubkeys) {
+      const [profile, ...extra] = profiles.filter((e) => e.pubkey === pubkey);
+      if (
+        profile?.kind === 0 &&
+        !extra.length &&
+        (await attestedOwner(profile)) === owner
+      )
+        proven.add(pubkey);
+    }
+    return proven;
+  }
+
   return {
     find,
     agents,
+    owned,
     teams,
     /** Whether `pubkey`'s newest profile carries this owner's NIP-OA proof. */
     owns,

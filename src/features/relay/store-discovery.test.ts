@@ -2147,6 +2147,58 @@ it("finds a labeled system channel whose roster arrived before its metadata", as
   expect(found.map((channel) => channel.id)).toEqual([id]);
 });
 
+it("a strong label lookup shows the relay's roster, not the one already held", async () => {
+  const h = setup({}, { channelIdentity: true });
+  h.channels.ensureList();
+  const agent = keypair().pubkey;
+  const id = "30000000-0000-4000-8000-000000000002";
+  const held = signed(relay, {
+    kind: 39002,
+    content: "",
+    tags: [
+      ["d", id],
+      ["t", "system"],
+      ["p", viewer.pubkey],
+      ["p", agent],
+    ],
+  });
+  const labeled = metadata(relay, id, "Records", 1_700_000_000, [
+    ["private"],
+    ["hidden"],
+    ["t", "system"],
+    ["t", "for-you"],
+    ["P", viewer.pubkey],
+  ]);
+  (await h.next(39002)).respond([held]);
+  await h.rosters(0);
+  (await h.next(39000)).respond([labeled]);
+  await vi.waitFor(() =>
+    expect(h.channels.get?.(id)?.members).toContain(agent),
+  );
+  const done = h.channels.findLabeled?.(
+    { creator: viewer.pubkey, label: "for-you" },
+    { consistency: "strong" },
+  );
+  assert.exists(done);
+  (await h.next(39000)).respond([labeled]);
+  // Removed on another device since.
+  (await h.next(39000)).respond([
+    labeled,
+    signed(relay, {
+      kind: 39002,
+      content: "",
+      created_at: 1_700_000_100,
+      tags: [
+        ["d", id],
+        ["t", "system"],
+        ["p", viewer.pubkey],
+      ],
+    }),
+  ]);
+  const [found] = await done;
+  expect(found?.members).toEqual([viewer.pubkey]);
+});
+
 it("counts members in small side-by-side reads, keeping each read's answers when another fails", async () => {
   const h = setup();
   h.channels.ensureList();

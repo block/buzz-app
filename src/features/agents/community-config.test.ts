@@ -7,6 +7,7 @@ import type {
   ArtifactSyncSnapshot,
   ArtifactSyncView,
 } from "../relay/artifact-sync";
+import { ReadError } from "../relay/errors";
 import { PublishRejected } from "../relay/outbox";
 import { keypair, signed } from "../relay/testing";
 import {
@@ -195,7 +196,12 @@ function setup(
   });
   const ensure = vi.fn(async () => room);
   const agents = vi.fn(async () => new Map<string, unknown>());
-  const addMember = vi.fn(async () => ({ status: "confirmed" }));
+  const owned = vi.fn(async () => new Set<string>());
+  const addMember = vi.fn(
+    async (): Promise<{ status: string; error?: string }> => ({
+      status: "confirmed",
+    }),
+  );
   const bind = vi.fn(async (_bindings: readonly unknown[]) => {});
   const teams = new SyncedTeams(memoryStorage());
   const configs: ReturnType<typeof agentConfigs> = agentConfigs({
@@ -203,6 +209,7 @@ function setup(
       ensure,
       find: async () => room,
       agents,
+      owned,
       archive,
       addMember,
       teams: async () => {
@@ -271,6 +278,7 @@ function setup(
     room,
     ensure,
     agents,
+    owned,
     addMember,
     bind,
     teams,
@@ -590,50 +598,137 @@ describe("a newly selected channel", () => {
     );
   });
 
-  it("finds agents attached together in one lookup, and adds only one missing from its roster", async () => {
-    const f = setup();
-    const [member, outsider, unlisted] = ["a", "b", "c"].map((c) =>
-      c.repeat(64),
-    ) as [string, string, string];
-    const found = (id: string, members: string[]) => ({
-      id,
-      archived: false,
-      members,
-    });
-    f.agents.mockResolvedValue(
-      new Map([
-        [member, found("11111111-1111-4111-8111-111111111111", ["o", member])],
-        [outsider, found("22222222-2222-4222-8222-222222222222", ["o"])],
-      ]),
-    );
-    await f.configs.attach(
-      [member, outsider, unlisted].map((pubkey) => ({ ...agent, pubkey })),
-    );
-    expect(f.agents).toHaveBeenCalledOnce();
-    // The lookup doesn't prove an agent has no channel: that one looks alone.
-    expect(f.ensure.mock.calls.map((call: unknown[]) => call[1])).toEqual([
-      unlisted,
-    ]);
-    expect(f.addMember.mock.calls.map((call: unknown[]) => call[1])).toEqual(
-      expect.not.arrayContaining([member]),
-    );
-    expect(f.addMember).toHaveBeenCalledWith(
-      "22222222-2222-4222-8222-222222222222",
-      outsider,
-      expect.anything(),
-    );
-    for (const pubkey of [member, outsider, unlisted])
-      expect(f.configs.binding(pubkey)?.instructions?.mode).toBe("synced");
-  });
+  describe("agents attached together", () => {
+    const keys = (count: number) =>
+      Array.from({ length: count }, (_, n) => (n + 1).toString(16).repeat(64));
+    const list = (pubkeys: readonly string[]) =>
+      pubkeys.map((pubkey) => ({ ...agent, pubkey }));
+    /** Every agent's channel, with it on the roster unless in `outside`. */
+    const found = (
+      pubkeys: readonly string[],
+      outside: readonly string[] = [],
+    ) =>
+      new Map(
+        pubkeys.map((pubkey, n) => [
+          pubkey,
+          {
+            id: `${n + 1}1111111-1111-4111-8111-111111111111`,
+            archived: false,
+            members: outside.includes(pubkey) ? ["o"] : ["o", pubkey],
+          },
+        ]),
+      );
+    const asked = (mock: { mock: { calls: unknown[][] } }) =>
+      mock.mock.calls.map((call) => call[1]);
+    const modes = (f: ReturnType<typeof setup>, pubkeys: readonly string[]) =>
+      pubkeys.map((pubkey) => f.configs.binding(pubkey)?.instructions?.mode);
+    const down = () => new ReadError("unavailable", "Relay unavailable", 503);
 
-  it("looks each agent up alone when the shared lookup fails", async () => {
-    const f = setup();
-    f.agents.mockRejectedValue(new Error("Too many labeled channels"));
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    await f.configs.attach([agent, { ...agent, pubkey: "b".repeat(64) }]);
-    warn.mockRestore();
-    expect(f.ensure).toHaveBeenCalledTimes(2);
-    expect(f.configs.binding(agent.pubkey)?.instructions?.mode).toBe("synced");
+    it("share one lookup, and only one missing from its roster is added", async () => {
+      const f = setup();
+      const [member, outsider, unlisted] = keys(3) as [string, string, string];
+      f.agents.mockResolvedValue(found([member, outsider], [outsider]));
+      f.owned.mockResolvedValue(new Set([member]));
+      await f.configs.attach(list([member, outsider, unlisted]));
+      expect(f.agents).toHaveBeenCalledOnce();
+      expect(f.owned).toHaveBeenCalledOnce();
+      // The lookup doesn't prove an agent has no channel: that one looks alone.
+      expect(asked(f.ensure)).toEqual([unlisted]);
+      expect(asked(f.addMember).sort()).toEqual([outsider, unlisted]);
+      expect(modes(f, [member, outsider, unlisted])).toEqual(
+        Array(3).fill("synced"),
+      );
+    });
+
+    it("don't sync a member whose profile no longer proves the owner", async () => {
+      const f = setup();
+      const [proven, unproven] = keys(2) as [string, string];
+      f.agents.mockResolvedValue(found([proven, unproven]));
+      f.owned.mockResolvedValue(new Set([proven]));
+      f.addMember.mockResolvedValue({
+        status: "failed",
+        error: "Not an agent you own",
+      });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      await f.configs.attach(list([proven, unproven]));
+      warn.mockRestore();
+      expect(modes(f, [proven, unproven])).toEqual(["synced", undefined]);
+    });
+
+    it("retry the lookup together when the relay fails, never one by one", async () => {
+      const f = setup();
+      const pubkeys = keys(6);
+      f.agents.mockRejectedValueOnce(down()).mockResolvedValue(found(pubkeys));
+      f.owned.mockResolvedValue(new Set(pubkeys));
+      await f.configs.attach(list(pubkeys));
+      expect(f.agents).toHaveBeenCalledTimes(2);
+      expect(f.ensure).not.toHaveBeenCalled();
+      expect(modes(f, pubkeys)).toEqual(Array(6).fill("synced"));
+    });
+
+    it("wait for the next connection when the relay keeps failing, then share a lookup again", async () => {
+      const f = setup();
+      const pubkeys = keys(6);
+      f.agents.mockRejectedValue(down());
+      f.owned.mockResolvedValue(new Set(pubkeys));
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const attached = f.configs.attach(list(pubkeys));
+        await vi.advanceTimersByTimeAsync(10_000);
+        await attached;
+      } finally {
+        vi.useRealTimers();
+        warn.mockRestore();
+      }
+      expect(f.agents).toHaveBeenCalledTimes(4);
+      expect(f.ensure).not.toHaveBeenCalled();
+      expect(f.addMember).not.toHaveBeenCalled();
+      await tick();
+      f.agents.mockClear();
+      f.agents.mockResolvedValue(found(pubkeys));
+      await f.configs.reconnected();
+      expect(f.agents).toHaveBeenCalledOnce();
+      expect(f.ensure).not.toHaveBeenCalled();
+      expect(modes(f, pubkeys)).toEqual(Array(6).fill("synced"));
+    });
+
+    it("are looked up a few at a time when one read can't hold them all", async () => {
+      const f = setup();
+      const pubkeys = keys(9);
+      f.agents.mockRejectedValue(new Error("Too many labeled channels"));
+      let active = 0;
+      let most = 0;
+      f.ensure.mockImplementation(async () => {
+        most = Math.max(most, ++active);
+        await tick();
+        active--;
+        return f.room;
+      });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      await f.configs.attach(list(pubkeys));
+      warn.mockRestore();
+      expect(most).toBe(4);
+      expect(modes(f, pubkeys)).toEqual(Array(9).fill("synced"));
+    });
+
+    it("create no channel once the community closes during the lookup", async () => {
+      const f = setup();
+      let answer!: (found: Map<string, unknown>) => void;
+      f.agents.mockReturnValue(
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+      );
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const attached = f.configs.attach(list(keys(2)));
+      await vi.waitFor(() => expect(f.agents).toHaveBeenCalledOnce());
+      f.configs.dispose();
+      answer(new Map());
+      await attached;
+      warn.mockRestore();
+      expect(f.ensure).not.toHaveBeenCalled();
+    });
   });
 
   it("a connection joins an agent's attach in flight instead of selecting again", async () => {

@@ -32,6 +32,11 @@ import {
   applied,
 } from "./activity-relay-fixture";
 import { SOLO_LABEL } from "../solo/labels";
+import { rowUnread } from "./unread";
+import {
+  observeCommunityUnread,
+  type CommunityUnread,
+} from "../notifications/community-unread";
 
 const ORIGIN = "https://relay.example.com";
 const owners: ReturnType<typeof createRelaySession>[] = [];
@@ -108,8 +113,14 @@ function setup(
     activity?: (channelIds: readonly string[]) => Promise<RelayEvent[]>;
     /** Messages a read by id finds, as a background lookup asks. */
     stored?: readonly RelayEvent[];
+    /** Events a repair `#h` query returns, for testing capped or held repairs. */
+    repair?: () => readonly RelayEvent[] | Promise<readonly RelayEvent[]>;
     /** Enable relay Activity mode so local tags auto-follow threads. */
     relayPage?: ReturnType<typeof firstPage>;
+    /** Custom handler for `/buzz/v1` GET reads, for scripting reads across drops. */
+    relayRead?: (path: string) => Promise<Response>;
+    /** Custom handler for `/buzz/v1` POST writes, for scripting echoed rows. */
+    relayWrite?: (body: unknown) => Promise<Response>;
   } = {},
 ) {
   const viewer = keypair(),
@@ -120,26 +131,39 @@ function setup(
     mine = keypair();
   const lists = contributions();
   let journal: ReadJournal | undefined = newReadJournal();
-  let receive: LiveCallbacks["receive"] = () => {};
+  let liveCallbacks: LiveCallbacks | undefined;
   const owner = createRelaySession(
     {
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
       scope: ORIGIN,
-      query: async (filters) =>
-        (options.stored ?? []).filter((event) =>
-          filters.some((filter) => filter.ids?.includes(event.id)),
-        ),
+      query: async (filters) => {
+        if (options.repair && filters.some((filter) => "#h" in filter))
+          return [...(await options.repair())];
+        return (options.stored ?? []).filter((event) =>
+          filters.some(
+            (filter) =>
+              filter.ids?.includes(event.id) ||
+              (!filter.ids && filter.kinds?.includes(event.kind)),
+          ),
+        );
+      },
       media: () => undefined,
-      ...(options.relayPage
+      ...(options.relayPage || options.relayRead
         ? {
             activityApi: {
-              request: async (_path: string, body?: unknown) =>
+              request: async (path: string, body?: unknown) =>
                 body
-                  ? Response.json(
-                      applied((body as { intents: unknown[] }).intents.length),
-                    )
-                  : Response.json(options.relayPage),
+                  ? options.relayWrite
+                    ? options.relayWrite(body)
+                    : Response.json(
+                        applied(
+                          (body as { intents: unknown[] }).intents.length,
+                        ),
+                      )
+                  : options.relayRead
+                    ? options.relayRead(path)
+                    : Response.json(options.relayPage),
             },
           }
         : {}),
@@ -152,14 +176,14 @@ function setup(
         publish: async () => {},
       },
       subscribe(callbacks) {
-        receive = callbacks.receive;
+        liveCallbacks = callbacks;
         callbacks.state({ status: "connected", routes: [] });
         return { update() {}, retry() {}, dispose() {} };
       },
     },
     {
       readStateFloor: () => 0,
-      ...(options.relayPage
+      ...(options.relayPage || options.relayRead
         ? {
             activityMode: "on" as const,
             activityStorage: memoryStorage(undefined, {
@@ -183,7 +207,8 @@ function setup(
   );
   owners.push(owner);
   onTestFinished(() => lists.registry.dispose());
-  const emit: LiveCallbacks["receive"] = (...args) => receive(...args);
+  const emit: LiveCallbacks["receive"] = (...args) =>
+    liveCallbacks?.receive(...args);
   for (const id of ["room", "elsewhere"])
     emit([
       roster(relay, id, [viewer.pubkey]),
@@ -195,6 +220,13 @@ function setup(
     unread,
     lists,
     emit,
+    live: {
+      state: (snapshot: Parameters<LiveCallbacks["state"]>[0]) =>
+        liveCallbacks?.state(snapshot),
+      established: (
+        ...args: Parameters<NonNullable<LiveCallbacks["established"]>>
+      ) => liveCallbacks?.established?.(...args),
+    },
     relay,
     viewer,
     person,
@@ -761,6 +793,1174 @@ it("a quiet thread marked unread from a message elsewhere shows in Activity", as
   expect(
     h.unread.inbox().items.filter((item) => item.unreadCount),
   ).toHaveLength(1);
+  // Marked-unread rows (#6178) also stay unread on thread rows and the badge
+  // even when live-established and locally clean.
+  h.live.established(["room"]);
+  let badge: CommunityUnread | undefined;
+  onTestFinished(
+    observeCommunityUnread(h.session, h.viewer.pubkey, ORIGIN, (state) => {
+      badge = state;
+    }),
+  );
+  expect(
+    (h.unread.snapshot({ kind: "thread", channelId: "room", rootId: root.id })
+      .row?.observedCount ?? 0) > 0,
+  ).toBe(true);
+  expect(badge).toEqual({ unread: true, attention: 1 });
+});
+
+it("with relay unread on, quiet agent posts keep sidebar rows, threads and the badge read", async () => {
+  const rows: Record<string, unknown>[] = [];
+  const h = setup({
+    relayPage: firstPage(rows, {
+      totals: totals({ channel: 1, solo: 1, thread: 1 }),
+    }),
+  });
+  const root = message(h.viewer, "room", "question", 10);
+  const replyTags = [["e", root.id, "", "reply"]];
+  const seed = message(h.person, "room", "earlier", 9);
+  const quietChannel = message(h.mine, "room", "channel update", 11);
+  const quietSolo = message(h.mine, "solo", "solo update", 12);
+  const quietReply = message(h.mine, "room", "thread update", 13, replyTags);
+  rows.push(
+    conversationRow("room", { preview: quietChannel.id }),
+    conversationRow("solo", { kind: "solo", preview: quietSolo.id }),
+    threadRow(root.id, "room", { preview: quietReply.id }),
+  );
+  await h.profiles();
+  h.emit([
+    roster(h.relay, "solo", [h.viewer.pubkey, h.mine.pubkey]),
+    metadata(h.relay, "solo", "Solo", 1_700_000_000, [
+      ["t", "stream"],
+      ["t", SOLO_LABEL],
+    ]),
+  ]);
+  const list = h.lists.add("example-ci", []);
+  await h.unread.ensure();
+  h.emit([seed, root]);
+  await h.unread.markMessageRead("room", seed.id);
+  await flush();
+
+  let badge: CommunityUnread | undefined;
+  onTestFinished(
+    observeCommunityUnread(h.session, h.viewer.pubkey, ORIGIN, (state) => {
+      badge = state;
+    }),
+  );
+  const channelBold = (channelId: string) =>
+    rowUnread(h.unread.snapshot({ kind: "channel", channelId }), false, false);
+  const threadBold = () =>
+    (h.unread.snapshot({ kind: "thread", channelId: "room", rootId: root.id })
+      .row?.observedCount ?? 0) > 0;
+
+  const roomEvents: boolean[] = [];
+  const threadEvents: boolean[] = [];
+  onTestFinished(
+    h.unread.subscribe({ kind: "channel", channelId: "room" }, () =>
+      roomEvents.push(channelBold("room")),
+    ),
+  );
+  onTestFinished(
+    h.unread.subscribe(
+      { kind: "thread", channelId: "room", rootId: root.id },
+      () => threadEvents.push(threadBold()),
+    ),
+  );
+  // Before previews load, rows stay unread even when listed.
+  list.set([{ channelId: "room" }, { channelId: "solo" }]);
+  expect(channelBold("room")).toBe(true);
+  expect(channelBold("solo")).toBe(true);
+  expect(threadBold()).toBe(true);
+  expect(badge).toEqual({ unread: true, attention: 2 });
+
+  // Unlisted agent posts arrive unread; naming the chats before channel live
+  // coverage establishes still leaves rows unread.
+  list.set([]);
+  h.emit([quietChannel, quietSolo, quietReply]);
+  await flush();
+  expect(channelBold("room")).toBe(true);
+  expect(channelBold("solo")).toBe(true);
+  expect(threadBold()).toBe(true);
+  expect(badge).toEqual({ unread: true, attention: 2 });
+
+  list.set([{ channelId: "room" }, { channelId: "solo" }]);
+  expect(channelBold("room")).toBe(true);
+  expect(channelBold("solo")).toBe(true);
+  expect(threadBold()).toBe(true);
+
+  // Establishing channel live coverage refreshes channel, thread and badge
+  // subscribers without a relay row change.
+  h.live.established(["room", "solo"]);
+  expect(roomEvents.at(-1)).toBe(false);
+  expect(threadEvents.at(-1)).toBe(false);
+  expect(channelBold("room")).toBe(false);
+  expect(channelBold("solo")).toBe(false);
+  expect(threadBold()).toBe(false);
+  expect(badge).toEqual({ unread: false, attention: 0 });
+  expect(h.unread.inbox().items.filter((item) => item.unreadCount)).toEqual([]);
+
+  // Dropping one channel's live route unquiets it and non-continuous
+  // re-establishment keeps it unread until a fresh repair completes.
+  h.live.state({
+    status: "connected",
+    routes: [
+      {
+        id: "room",
+        channelId: "room",
+        status: "error",
+        replay: "unknown",
+        error: "drop",
+      },
+    ],
+  });
+  expect(channelBold("room")).toBe(true);
+  expect(channelBold("solo")).toBe(false);
+  expect(badge).toEqual({ unread: true, attention: 1 });
+  h.live.state({
+    status: "connected",
+    routes: [
+      { id: "room", channelId: "room", status: "live", replay: "unknown" },
+    ],
+  });
+  h.live.established(["room"]);
+  expect(channelBold("room")).toBe(true);
+  await h.unread.refresh();
+  expect(channelBold("room")).toBe(false);
+  expect(badge).toEqual({ unread: false, attention: 0 });
+
+  // A device-local message mark still makes the sidebar row and badge unread
+  // without any relay row change.
+  await h.unread.markUnreadLocal({
+    kind: "message",
+    channelId: "room",
+    messageId: seed.id,
+  });
+  expect(channelBold("room")).toBe(true);
+  expect(badge).toEqual({ unread: true, attention: 0 });
+  await h.unread.clearUnreadLocal({
+    kind: "message",
+    channelId: "room",
+    messageId: seed.id,
+  });
+  expect(channelBold("room")).toBe(false);
+  expect(badge).toEqual({ unread: false, attention: 0 });
+
+  // An agent mention counts in both sidebar and badge when the plugin says "count".
+  list.mentions("count");
+  const mention = message(h.mine, "room", "please check", 14, [
+    ["p", h.viewer.pubkey],
+  ]);
+  h.emit([mention], { phase: "live", channelId: "room" });
+  expect(channelBold("room")).toBe(true);
+  expect(badge).toEqual({ unread: true, attention: 0 });
+});
+
+it("with relay unread on, a person posting before an agent keeps sidebar rows, threads and the badge unread", async () => {
+  const rows: Record<string, unknown>[] = [];
+  const h = setup({
+    relayPage: firstPage(rows, {
+      totals: totals({ channel: 1, solo: 1, thread: 1 }),
+    }),
+  });
+  const root = message(h.viewer, "room", "question", 10);
+  const replyTags = [["e", root.id, "", "reply"]];
+  const personChannel = message(h.person, "room", "human post", 11);
+  const agentChannel = message(h.mine, "room", "agent follow-up", 12);
+  const personSolo = message(h.person, "solo", "human solo", 13);
+  const agentSolo = message(h.mine, "solo", "agent solo", 14);
+  const personReply = message(h.person, "room", "human reply", 15, replyTags);
+  const agentReply = message(h.mine, "room", "agent reply", 16, replyTags);
+  rows.push(
+    conversationRow("room", { preview: agentChannel.id }),
+    conversationRow("solo", { kind: "solo", preview: agentSolo.id }),
+    threadRow(root.id, "room", { preview: agentReply.id }),
+  );
+  await h.profiles();
+  h.emit([
+    roster(h.relay, "solo", [h.viewer.pubkey, h.person.pubkey, h.mine.pubkey]),
+    metadata(h.relay, "solo", "Solo", 1_700_000_000, [
+      ["t", "stream"],
+      ["t", SOLO_LABEL],
+    ]),
+  ]);
+  h.lists.add("example-ci", [{ channelId: "room" }, { channelId: "solo" }]);
+  await h.unread.ensure();
+  await flush();
+
+  let badge: CommunityUnread | undefined;
+  onTestFinished(
+    observeCommunityUnread(h.session, h.viewer.pubkey, ORIGIN, (state) => {
+      badge = state;
+    }),
+  );
+  const channelBold = (channelId: string) =>
+    rowUnread(h.unread.snapshot({ kind: "channel", channelId }), false, false);
+  const threadBold = () =>
+    (h.unread.snapshot({ kind: "thread", channelId: "room", rootId: root.id })
+      .row?.observedCount ?? 0) > 0;
+
+  // Before local evidence loads, rows stay unread so unloaded person posts are not hidden.
+  expect(channelBold("room")).toBe(true);
+  expect(channelBold("solo")).toBe(true);
+  expect(threadBold()).toBe(true);
+  expect(badge).toEqual({ unread: true, attention: 2 });
+  h.emit([
+    root,
+    personChannel,
+    agentChannel,
+    personSolo,
+    agentSolo,
+    personReply,
+    agentReply,
+  ]);
+  await flush();
+
+  expect(channelBold("room")).toBe(true);
+  expect(channelBold("solo")).toBe(true);
+  expect(threadBold()).toBe(true);
+  expect(badge).toEqual({ unread: true, attention: 2 });
+
+  // Reading the person's messages drops the quieted rows back to read once
+  // channel live coverage is established.
+  h.live.established(["room", "solo"]);
+  await h.unread.markMessageRead("room", personChannel.id);
+  await h.unread.markMessageRead("solo", personSolo.id);
+  await h.unread.markMessageRead("room", personReply.id);
+  expect(channelBold("room")).toBe(false);
+  expect(channelBold("solo")).toBe(false);
+  expect(threadBold()).toBe(false);
+  expect(badge).toEqual({ unread: false, attention: 0 });
+});
+
+it("with relay unread on, unloaded person previews and capped repair never hide unread messages", async () => {
+  // Part A: unloaded person previews in a quiet channel, a quiet Solo chat,
+  // and a Solo chat with only one unrelated quiet thread all stay unread.
+  const unloadedRows: Record<string, unknown>[] = [];
+  const a = setup({
+    relayPage: firstPage(unloadedRows, {
+      totals: totals({ channel: 1, solo: 2 }),
+    }),
+  });
+  const personRoom = message(a.person, "room", "human channel post", 11);
+  const personSolo = message(a.person, "solo", "human solo post", 12);
+  const personPartialSolo = message(
+    a.person,
+    "solo-partial",
+    "human solo post",
+    13,
+  );
+  const unrelatedRoot = message(a.viewer, "solo-partial", "other thread", 5);
+  const previewOf = (event: RelayEvent) => ({
+    id: event.id,
+    pubkey: event.pubkey,
+    created_at: event.created_at,
+  });
+  unloadedRows.push(
+    { ...conversationRow("room"), preview: previewOf(personRoom) },
+    {
+      ...conversationRow("solo", { kind: "solo" }),
+      preview: previewOf(personSolo),
+    },
+    {
+      ...conversationRow("solo-partial", { kind: "solo" }),
+      preview: previewOf(personPartialSolo),
+    },
+  );
+  await a.profiles();
+  for (const id of ["solo", "solo-partial"])
+    a.emit([
+      roster(a.relay, id, [a.viewer.pubkey, a.person.pubkey, a.mine.pubkey]),
+      metadata(a.relay, id, id, 1_700_000_000, [
+        ["t", "stream"],
+        ["t", SOLO_LABEL],
+      ]),
+    ]);
+  a.lists.add("example-ci", [
+    { channelId: "room" },
+    { channelId: "solo" },
+    { channelId: "solo-partial", rootId: unrelatedRoot.id },
+  ]);
+  await a.unread.ensure();
+  await flush();
+
+  let badgeA: CommunityUnread | undefined;
+  onTestFinished(
+    observeCommunityUnread(a.session, a.viewer.pubkey, ORIGIN, (state) => {
+      badgeA = state;
+    }),
+  );
+  expect(
+    rowUnread(
+      a.unread.snapshot({ kind: "channel", channelId: "room" }),
+      false,
+      false,
+    ),
+  ).toBe(true);
+  expect(
+    rowUnread(
+      a.unread.snapshot({ kind: "channel", channelId: "solo" }),
+      false,
+      false,
+    ),
+  ).toBe(true);
+  expect(
+    rowUnread(
+      a.unread.snapshot({ kind: "channel", channelId: "solo-partial" }),
+      false,
+      false,
+    ),
+  ).toBe(true);
+  expect(badgeA).toEqual({ unread: true, attention: 2 });
+
+  // Part B: person replies in a quiet thread, then a burst of agent messages
+  // caps repair before the read position; only root + agent reply are loaded.
+  const cappedRows: Record<string, unknown>[] = [];
+  let repairBatch: RelayEvent[] = [];
+  const b = setup({
+    repair: () => repairBatch,
+    relayPage: firstPage(cappedRows, {
+      totals: totals({ thread: 1 }),
+    }),
+  });
+  const root = message(b.viewer, "room", "question", 10);
+  const replyTags = [["e", root.id, "", "reply"]];
+  // Person replied at t=11 (never loaded); 500 agent posts fill repair from t=100..599.
+  const agentReply = message(b.mine, "room", "agent reply", 599, replyTags);
+  repairBatch = [
+    ...Array.from({ length: 499 }, (_, index) =>
+      message(b.mine, "room", `burst-${index}`, 100 + index, replyTags),
+    ),
+    agentReply,
+  ];
+  cappedRows.push({
+    ...threadRow(root.id, "room"),
+    preview: previewOf(agentReply),
+  });
+  await b.profiles();
+  b.lists.add("example-ci", [{ channelId: "room" }]);
+  b.emit([root]);
+  await b.unread.ensure();
+  await flush();
+
+  let badgeB: CommunityUnread | undefined;
+  onTestFinished(
+    observeCommunityUnread(b.session, b.viewer.pubkey, ORIGIN, (state) => {
+      badgeB = state;
+    }),
+  );
+  // Even though root and agentReply are loaded and agentReply is quiet, repair
+  // was cut off at t=100 while the read position is before that, so the thread
+  // and badge stay unread.
+  expect(
+    (b.unread.snapshot({ kind: "thread", channelId: "room", rootId: root.id })
+      .row?.observedCount ?? 0) > 0,
+  ).toBe(true);
+  expect(badgeB).toEqual({ unread: true, attention: 1 });
+
+  // Part C: thread with both a person's reply and an agent's reply loaded, but
+  // not the thread root — thread snapshot coverage is "unknown", so the row
+  // and badge stay unread until the root loads.
+  const noRootRows: Record<string, unknown>[] = [];
+  const c = setup({
+    relayPage: firstPage(noRootRows, {
+      totals: totals({ thread: 1 }),
+    }),
+  });
+  const missingRoot = message(c.viewer, "room", "unloaded root", 10);
+  const missingTags = [["e", missingRoot.id, "", "reply"]];
+  const personInMissing = message(c.person, "room", "human", 11, missingTags);
+  const agentInMissing = message(c.mine, "room", "agent", 12, missingTags);
+  noRootRows.push({
+    ...threadRow(missingRoot.id, "room"),
+    preview: previewOf(agentInMissing),
+  });
+  await c.profiles();
+  c.lists.add("example-ci", [{ channelId: "room" }]);
+  await c.unread.ensure();
+  c.emit([personInMissing, agentInMissing]);
+  await flush();
+
+  let badgeC: CommunityUnread | undefined;
+  onTestFinished(
+    observeCommunityUnread(c.session, c.viewer.pubkey, ORIGIN, (state) => {
+      badgeC = state;
+    }),
+  );
+  expect(
+    (c.unread.snapshot({
+      kind: "thread",
+      channelId: "room",
+      rootId: missingRoot.id,
+    }).row?.observedCount ?? 0) > 0,
+  ).toBe(true);
+  expect(badgeC).toEqual({ unread: true, attention: 1 });
+});
+
+it("with relay unread on, a busy unrelated channel capping repair does not unquiet read chats on live agent posts", async () => {
+  const rows: Record<string, unknown>[] = [];
+  let repairBatch: RelayEvent[] = [];
+  const oldRoom = message(keypair(), "room", "old room", 10);
+  const oldSolo = message(keypair(), "solo", "old solo", 10);
+  const h = setup({
+    repair: () => repairBatch,
+    relayPage: firstPage(rows, {
+      totals: totals({ solo: 1 }),
+    }),
+    relayWrite: async (body) => {
+      const { intents } = body as {
+        intents: Array<{ type: string; target: { channel_id: string } }>;
+      };
+      const echoed = intents.flatMap((intent) =>
+        intent.type === "mark_through" && intent.target.channel_id === "solo"
+          ? [
+              conversationRow("solo", {
+                kind: "solo",
+                unread: false,
+                preview: oldSolo.id,
+              }),
+            ]
+          : [],
+      );
+      return Response.json(applied(intents.length, echoed));
+    },
+  });
+  // 500 posts in an unrelated channel cap the shared repair batch at t=100,
+  // newer than the quiet chats' read positions at t=10.
+  repairBatch = Array.from({ length: 500 }, (_, index) =>
+    message(h.person, "elsewhere", `busy-${index}`, 100 + index),
+  );
+  rows.push(
+    conversationRow("room", { unread: false, preview: oldRoom.id }),
+    conversationRow("solo", {
+      kind: "solo",
+      unread: true,
+      preview: oldSolo.id,
+    }),
+  );
+  await h.profiles();
+  h.emit([
+    roster(h.relay, "solo", [h.viewer.pubkey, h.person.pubkey, h.mine.pubkey]),
+    metadata(h.relay, "solo", "Solo", 1_700_000_000, [
+      ["t", "stream"],
+      ["t", SOLO_LABEL],
+    ]),
+  ]);
+  h.lists.add("example-ci", [{ channelId: "room" }, { channelId: "solo" }]);
+  await h.unread.ensure();
+  h.emit([oldRoom, oldSolo]);
+  // Channel live routes establish after initial startup, then a confirmed read
+  // (GET for room, echoed mark_through for solo) proves each row read under
+  // continuous live coverage.
+  h.live.established(["room", "solo"]);
+  // Joining an unrelated channel triggers a post-established list read for room.
+  h.emit([
+    roster(h.relay, "after-live", [h.viewer.pubkey]),
+    metadata(h.relay, "after-live", "after-live", 1_700_000_000, [
+      ["t", "stream"],
+    ]),
+  ]);
+  await h.unread.markThrough(
+    { kind: "channel", channelId: "room" },
+    oldRoom.id,
+  );
+  const soloHandle = h.unread.reading("solo");
+  onTestFinished(() => soloHandle.dispose());
+  await soloHandle.catchUp(oldSolo.id);
+  await flush();
+
+  let badge: CommunityUnread | undefined;
+  onTestFinished(
+    observeCommunityUnread(h.session, h.viewer.pubkey, ORIGIN, (state) => {
+      badge = state;
+    }),
+  );
+  const channelBold = (channelId: string) =>
+    rowUnread(h.unread.snapshot({ kind: "channel", channelId }), false, false);
+
+  // Live quiet agent posts stay quiet even though repair was capped by "elsewhere".
+  const liveRoom = message(h.mine, "room", "agent update", 700);
+  const liveSolo = message(h.mine, "solo", "agent solo update", 701);
+  h.emit([liveRoom], { phase: "live", channelId: "room" });
+  h.emit([liveSolo], { phase: "live", channelId: "solo" });
+  expect(channelBold("room")).toBe(false);
+  expect(channelBold("solo")).toBe(false);
+  expect(badge).toEqual({ unread: false, attention: 0 });
+
+  // A live person post followed by an agent post still makes the chat unread.
+  const personLive = message(h.person, "solo", "human", 704);
+  const agentAfter = message(h.mine, "solo", "agent", 705);
+  h.emit([personLive], { phase: "live", channelId: "solo" });
+  h.emit([agentAfter], { phase: "live", channelId: "solo" });
+  expect(channelBold("solo")).toBe(true);
+  expect(badge).toEqual({ unread: true, attention: 1 });
+});
+
+it("with relay unread on, a new thread behind a capped repair stays quiet once the relay lists it", async () => {
+  const rows: Record<string, unknown>[] = [];
+  const page = firstPage(rows, { totals: totals() });
+  let repairBatch: RelayEvent[] = [];
+  const h = setup({ repair: () => repairBatch, relayPage: page });
+  const old = message(h.person, "room", "old", 10);
+  repairBatch = Array.from({ length: 500 }, (_, index) =>
+    message(h.person, "elsewhere", `busy-${index}`, 100 + index),
+  );
+  rows.push(conversationRow("room", { unread: false, preview: old.id }));
+  await h.profiles();
+  h.lists.add("example-ci", [{ channelId: "room" }]);
+  await h.unread.ensure();
+  h.emit([old]);
+  h.live.established(["room"]);
+  await h.unread.markThrough({ kind: "channel", channelId: "room" }, old.id);
+  let badge: CommunityUnread | undefined;
+  onTestFinished(
+    observeCommunityUnread(h.session, h.viewer.pubkey, ORIGIN, (state) => {
+      badge = state;
+    }),
+  );
+
+  const root = message(h.viewer, "room", "fresh topic", 700);
+  const reply = message(h.mine, "room", "on it", 701, [
+    ["e", root.id, "", "reply"],
+  ]);
+  h.emit([root], { phase: "live", channelId: "room" });
+  h.emit([reply], { phase: "live", channelId: "room" });
+  rows.push({
+    ...threadRow(root.id, "room"),
+    preview: {
+      id: reply.id,
+      pubkey: reply.pubkey,
+      created_at: reply.created_at,
+    },
+  });
+  Object.assign(page, { totals: totals({ thread: 1 }) });
+  // Joining a channel reads the list, which brings the thread's row.
+  h.emit([
+    roster(h.relay, "joined", [h.viewer.pubkey]),
+    metadata(h.relay, "joined", "joined", 1_700_000_000, [["t", "stream"]]),
+  ]);
+  await vi.waitFor(() =>
+    expect(
+      h.session.relayActivity?.snapshot().rows.get(`thread:${root.id}`)?.unread,
+    ).toBe(true),
+  );
+  await flush();
+  expect(
+    (h.unread.snapshot({ kind: "thread", channelId: "room", rootId: root.id })
+      .row?.observedCount ?? 0) > 0,
+  ).toBe(false);
+  expect(badge).toEqual({ unread: false, attention: 0 });
+
+  // A person's reply followed by another agent reply turns the thread unread.
+  const humanReply = message(h.person, "room", "question", 702, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const agentReply2 = message(h.mine, "room", "follow-up", 703, [
+    ["e", root.id, "", "reply"],
+  ]);
+  h.emit([humanReply], { phase: "live", channelId: "room" });
+  h.emit([agentReply2], { phase: "live", channelId: "room" });
+  expect(
+    (h.unread.snapshot({ kind: "thread", channelId: "room", rootId: root.id })
+      .row?.observedCount ?? 0) > 0,
+  ).toBe(true);
+  expect(badge).toEqual({ unread: true, attention: 1 });
+});
+
+it("with relay unread on, list reads during or in flight across a connection drop do not mark rows seen read", async () => {
+  for (const race of ["during-drop", "across-drop"] as const) {
+    let repairBatch: RelayEvent[] = [];
+    let repairCalls = 0;
+    let phase: "init" | "hold" | "during-drop" | "after-reconnect" = "init";
+    let readCount = 0;
+    let releaseInFlight: (() => void) | undefined;
+    let inFlightStarted: (() => void) | undefined;
+    let dropReadCount = 0;
+    let heldReads = 0;
+    const oldRoom = message(keypair(), "room", "old room", 10);
+    const readPage = () =>
+      Response.json(
+        firstPage(
+          [conversationRow("room", { unread: false, preview: oldRoom.id })],
+          { totals: totals(), marker: `1.${++readCount}` },
+        ),
+      );
+    const stored: RelayEvent[] = [];
+    const h = setup({
+      stored,
+      repair: () => {
+        repairCalls++;
+        return repairBatch;
+      },
+      relayRead: async (path) => {
+        if (path.includes("follows")) return Response.json({ follows: [] });
+        if (phase === "init") return readPage();
+        if (phase === "hold") {
+          phase = "after-reconnect";
+          inFlightStarted?.();
+          await new Promise<void>((resolve) => {
+            releaseInFlight = resolve;
+          });
+          return readPage();
+        }
+        if (phase === "during-drop") {
+          dropReadCount++;
+          phase = "after-reconnect";
+          return readPage();
+        }
+        // Hold any post-reconnect list read so only the drop-era read has answered.
+        heldReads++;
+        return new Promise<Response>(() => {});
+      },
+    });
+    stored.push(
+      roster(h.relay, "room", [h.viewer.pubkey]),
+      metadata(h.relay, "room", "room", 1_700_000_000, [["t", "stream"]]),
+    );
+    await h.profiles();
+    h.lists.add("example-ci", [{ channelId: "room" }]);
+    await h.unread.ensure();
+    h.emit([oldRoom]);
+    await h.unread.markThrough(
+      { kind: "channel", channelId: "room" },
+      oldRoom.id,
+    );
+    await flush();
+
+    let badge: CommunityUnread | undefined;
+    onTestFinished(
+      observeCommunityUnread(h.session, h.viewer.pubkey, ORIGIN, (state) => {
+        badge = state;
+      }),
+    );
+    const channelBold = () =>
+      rowUnread(
+        h.unread.snapshot({ kind: "channel", channelId: "room" }),
+        false,
+        false,
+      );
+    const triggerListRead = (id: string) => {
+      h.emit([
+        roster(h.relay, id, [h.viewer.pubkey]),
+        metadata(h.relay, id, id, 1_700_000_000, [["t", "stream"]]),
+      ]);
+    };
+
+    if (race === "across-drop") {
+      phase = "hold";
+      const started = new Promise<void>((resolve) => {
+        inFlightStarted = resolve;
+      });
+      triggerListRead("join-before-drop");
+      await started;
+    }
+
+    // Connection drops; while offline a person posts at t=11 (never loaded)
+    // and 500 agent posts cap repair at t=100..599.
+    h.live.state({ status: "retrying", routes: [] });
+    if (race === "during-drop") {
+      phase = "during-drop";
+      triggerListRead("join-during-drop");
+      await vi.waitFor(() => expect(dropReadCount).toBe(1));
+      await flush();
+    }
+
+    const callsBeforeReconnect = repairCalls;
+    repairBatch = Array.from({ length: 500 }, (_, index) =>
+      message(h.mine, "room", `burst-${index}`, 100 + index),
+    );
+    h.live.state({ status: "connected", routes: [] });
+    h.live.established();
+    h.live.established(["room"]);
+    if (race === "across-drop") {
+      releaseInFlight?.();
+      await flush();
+    }
+    await vi.waitFor(() =>
+      expect(repairCalls).toBeGreaterThan(callsBeforeReconnect),
+    );
+    await vi.waitFor(() =>
+      expect(
+        h.unread.snapshot({ kind: "channel", channelId: "room" }).freshness,
+      ).toBe("observed"),
+    );
+    await flush();
+
+    // Start a post-reconnect list read so the store notifies listeners after
+    // reconnect before the live agent post arrives.
+    triggerListRead("join-after-reconnect");
+    await vi.waitFor(() => expect(heldReads).toBeGreaterThan(0));
+
+    // A live agent post arrives; because no post-reconnect list read has
+    // confirmed "room" read and repair was capped, "room" stays unread.
+    const liveAgent = message(h.mine, "room", "after reconnect", 700);
+    h.emit([liveAgent], { phase: "live", channelId: "room" });
+    expect(
+      h.session.relayActivity?.snapshot().rows.get("channel:room")?.unread,
+    ).toBe(true);
+    expect(channelBold()).toBe(true);
+    expect(badge).toEqual({ unread: true, attention: 0 });
+  }
+});
+
+it("with relay unread on, a held or failing post-reconnect repair keeps quiet rows unread until repair settles", async () => {
+  for (const mode of ["held", "failed"] as const) {
+    let repairCount = 0;
+    let resumeRepair: (() => void) | undefined;
+    let repairInFlight: (() => void) | undefined;
+    const secondStarted = new Promise<void>((resolve) => {
+      repairInFlight = resolve;
+    });
+    const stored: RelayEvent[] = [];
+    const rows = [conversationRow("room", { unread: false })];
+    const h = setup({
+      stored,
+      repair: async () => {
+        repairCount++;
+        if (repairCount === 2) {
+          if (mode === "failed") throw new Error("repair failed");
+          repairInFlight?.();
+          await new Promise<void>((resolve) => {
+            resumeRepair = resolve;
+          });
+        }
+        return [];
+      },
+      relayPage: firstPage(rows, { totals: totals() }),
+    });
+    stored.push(
+      roster(h.relay, "room", [h.viewer.pubkey, h.mine.pubkey]),
+      metadata(h.relay, "room", "room", 1_700_000_000, [["t", "stream"]]),
+    );
+    await h.profiles();
+    h.lists.add("example-ci", [{ channelId: "room" }]);
+    await h.unread.ensure();
+    await flush();
+
+    let badge: CommunityUnread | undefined;
+    onTestFinished(
+      observeCommunityUnread(h.session, h.viewer.pubkey, ORIGIN, (state) => {
+        badge = state;
+      }),
+    );
+    const roomNotified: boolean[] = [];
+    const roomBold = () =>
+      rowUnread(
+        h.unread.snapshot({ kind: "channel", channelId: "room" }),
+        false,
+        false,
+      );
+    onTestFinished(
+      h.unread.subscribe({ kind: "channel", channelId: "room" }, () =>
+        roomNotified.push(roomBold()),
+      ),
+    );
+
+    h.live.state({ status: "retrying", routes: [] });
+    h.live.state({ status: "connected", routes: [] });
+    h.live.established();
+    h.live.established(["room"]);
+    if (mode === "held") await secondStarted;
+    else {
+      await vi.waitFor(() => expect(repairCount).toBe(2));
+      await flush();
+    }
+
+    // Live quiet agent post flips freshness to "observed", but owing is still
+    // true while repair is held or failed, so the row and badge stay unread.
+    const agentPost = message(h.mine, "room", `live-${mode}`, 50);
+    h.emit([agentPost], { phase: "live", channelId: "room" });
+    expect(
+      h.unread.snapshot({ kind: "channel", channelId: "room" }).freshness,
+    ).toBe("observed");
+    expect(roomBold()).toBe(true);
+    expect(badge).toEqual({ unread: true, attention: 0 });
+
+    if (mode === "held") {
+      // Once repair finishes cleanly, row subscribers and badge update to quiet.
+      resumeRepair?.();
+      await vi.waitFor(() => expect(roomBold()).toBe(false));
+      expect(roomNotified.at(-1)).toBe(false);
+      expect(badge).toEqual({ unread: false, attention: 0 });
+    }
+  }
+});
+
+it("with relay unread on, a thread listed via an old unloaded mention keeps a person's reply unread", async () => {
+  const rows: Record<string, unknown>[] = [];
+  const h = setup({
+    relayPage: firstPage(rows, { totals: totals({ thread: 1 }) }),
+  });
+  // Root authored by someone else; viewer never replied here (the mention that
+  // put this thread on the relay's list is too old to be loaded).
+  const other = keypair();
+  const root = message(other, "room", "old topic", 10);
+  const replyTags = [["e", root.id, "", "reply"]];
+  const personReply = message(
+    h.person,
+    "room",
+    "untagged human reply",
+    20,
+    replyTags,
+  );
+  const agentReply = message(
+    h.mine,
+    "room",
+    "quiet agent reply",
+    21,
+    replyTags,
+  );
+  rows.push({
+    ...threadRow(root.id, "room"),
+    preview: {
+      id: agentReply.id,
+      pubkey: agentReply.pubkey,
+      created_at: agentReply.created_at,
+    },
+  });
+  await h.profiles();
+  h.lists.add("example-ci", [{ channelId: "room" }]);
+  await h.unread.ensure();
+  h.emit([root, personReply, agentReply]);
+  await flush();
+
+  let badge: CommunityUnread | undefined;
+  onTestFinished(
+    observeCommunityUnread(h.session, h.viewer.pubkey, ORIGIN, (state) => {
+      badge = state;
+    }),
+  );
+  // Relay lists the thread as ours, so the person's reply keeps thread & badge
+  // unread even though local conversation inference doesn't know we're in it.
+  expect(
+    (h.unread.snapshot({ kind: "thread", channelId: "room", rootId: root.id })
+      .row?.observedCount ?? 0) > 0,
+  ).toBe(true);
+  expect(badge).toEqual({ unread: true, attention: 1 });
+});
+
+it("with relay unread on, same-second/slow-clock posts and channel-bottom reads never hide unread messages", async () => {
+  // Part A: same-second and slow-clock person posts against a timestamp frontier
+  // (both without and with confirmed live-read coverage).
+  for (const personAt of [100, 95] as const) {
+    const readMsg = message(keypair(), "room", "read anchor", 100);
+    const rows = [
+      conversationRow("room", { unread: false, preview: readMsg.id }),
+    ];
+    const h = setup({
+      relayPage: firstPage(rows, { totals: totals() }),
+    });
+    const personMsg = message(h.person, "room", "arrived after read", personAt);
+    const agentMsg = message(h.mine, "room", "agent update", 105);
+    await h.profiles();
+    h.lists.add("example-ci", [{ channelId: "room" }]);
+    await h.unread.ensure();
+    h.emit([readMsg]);
+    h.live.established(["room"]);
+    // Confirm room read under live coverage and advance NIP-RS frontier to t=100.
+    h.emit([
+      roster(h.relay, "sync-room", [h.viewer.pubkey]),
+      metadata(h.relay, "sync-room", "sync-room", 1_700_000_000, [
+        ["t", "stream"],
+      ]),
+    ]);
+    await h.unread.markThrough(
+      { kind: "channel", channelId: "room" },
+      readMsg.id,
+    );
+    await flush();
+
+    // Person posts at t=100 (same second) or t=95 (slow clock), then quiet agent posts.
+    h.emit([personMsg], { phase: "live", channelId: "room" });
+    h.emit([agentMsg], { phase: "live", channelId: "room" });
+
+    let badge: CommunityUnread | undefined;
+    onTestFinished(
+      observeCommunityUnread(h.session, h.viewer.pubkey, ORIGIN, (state) => {
+        badge = state;
+      }),
+    );
+    expect(
+      h.session.relayActivity?.snapshot().rows.get("channel:room")?.unread,
+    ).toBe(true);
+    expect(
+      rowUnread(
+        h.unread.snapshot({ kind: "channel", channelId: "room" }),
+        false,
+        false,
+      ),
+    ).toBe(true);
+    expect(badge).toEqual({ unread: true, attention: 0 });
+  }
+
+  // Part B: reading the channel bottom must not zero an independent thread's unread.
+  const rows: Record<string, unknown>[] = [];
+  const h = setup({
+    relayPage: firstPage(rows, { totals: totals({ thread: 1 }) }),
+  });
+  const root = message(h.viewer, "room", "thread root", 10);
+  const replyTags = [["e", root.id, "", "reply"]];
+  const personReply = message(h.person, "room", "unseen reply", 11, replyTags);
+  const channelBottom = message(h.viewer, "room", "later channel post", 20);
+  const agentReply = message(h.mine, "room", "quiet reply", 30, replyTags);
+  rows.push(
+    conversationRow("room", { unread: false, preview: channelBottom.id }),
+    {
+      ...threadRow(root.id, "room"),
+      preview: {
+        id: agentReply.id,
+        pubkey: agentReply.pubkey,
+        created_at: agentReply.created_at,
+      },
+    },
+  );
+  await h.profiles();
+  h.lists.add("example-ci", [{ channelId: "room" }]);
+  await h.unread.ensure();
+  h.emit([root, personReply, channelBottom, agentReply]);
+  // Advance the channel frontier past personReply without reading the thread.
+  await h.unread.markThrough(
+    { kind: "channel", channelId: "room" },
+    channelBottom.id,
+  );
+  await flush();
+
+  let badge: CommunityUnread | undefined;
+  onTestFinished(
+    observeCommunityUnread(h.session, h.viewer.pubkey, ORIGIN, (state) => {
+      badge = state;
+    }),
+  );
+  expect(
+    (h.unread.snapshot({ kind: "thread", channelId: "room", rootId: root.id })
+      .row?.observedCount ?? 0) > 0,
+  ).toBe(true);
+  expect(badge).toEqual({ unread: true, attention: 1 });
+});
+
+it("with relay unread on, pre-replay reads and unconfirmed or partial mark-through never mark a row clean", async () => {
+  const rows: Record<string, unknown>[] = [];
+  let repairBatch: RelayEvent[] = [];
+  const oldRoom = message(keypair(), "room", "old room", 10);
+  const oldSolo = message(keypair(), "solo", "old solo", 10);
+  const h = setup({
+    repair: () => repairBatch,
+    relayPage: firstPage(rows, { totals: totals({ solo: 1 }) }),
+    // Partial mark_through returns applied with echoed row STILL unread.
+    relayWrite: async (body) => {
+      const { intents } = body as { intents: unknown[] };
+      return Response.json(
+        applied(intents.length, [
+          conversationRow("solo", {
+            kind: "solo",
+            unread: true,
+            preview: oldSolo.id,
+          }),
+        ]),
+      );
+    },
+  });
+  repairBatch = Array.from({ length: 500 }, (_, index) =>
+    message(h.person, "elsewhere", `busy-${index}`, 100 + index),
+  );
+  rows.push(
+    conversationRow("room", { unread: false, preview: oldRoom.id }),
+    conversationRow("solo", {
+      kind: "solo",
+      unread: true,
+      preview: oldSolo.id,
+    }),
+  );
+  await h.profiles();
+  h.emit([
+    roster(h.relay, "solo", [h.viewer.pubkey, h.person.pubkey, h.mine.pubkey]),
+    metadata(h.relay, "solo", "Solo", 1_700_000_000, [
+      ["t", "stream"],
+      ["t", SOLO_LABEL],
+    ]),
+  ]);
+  h.lists.add("example-ci", [{ channelId: "room" }, { channelId: "solo" }]);
+  await h.unread.ensure();
+  h.emit([oldRoom, oldSolo]);
+  await flush();
+
+  let badge: CommunityUnread | undefined;
+  onTestFinished(
+    observeCommunityUnread(h.session, h.viewer.pubkey, ORIGIN, (state) => {
+      badge = state;
+    }),
+  );
+  const channelBold = (channelId: string) =>
+    rowUnread(h.unread.snapshot({ kind: "channel", channelId }), false, false);
+
+  // Startup read finished BEFORE channel live routes established: must NOT
+  // mark room clean even after room establishes without a subsequent read.
+  h.live.established(["room", "solo"]);
+  const liveRoom = message(h.mine, "room", "agent update", 700);
+  h.emit([liveRoom], { phase: "live", channelId: "room" });
+  expect(channelBold("room")).toBe(true);
+
+  // Partial mark_through on solo leaves relay row unread: must NOT mark solo clean.
+  await h.unread.markThrough(
+    { kind: "channel", channelId: "solo" },
+    oldSolo.id,
+  );
+  await flush();
+  const liveSolo = message(h.mine, "solo", "agent solo update", 701);
+  h.emit([liveSolo], { phase: "live", channelId: "solo" });
+  expect(channelBold("solo")).toBe(true);
+  expect(badge).toEqual({ unread: true, attention: 1 });
+});
+
+it("with relay unread on, background lookup batches do not synchronously recalculate Inbox", async () => {
+  const parent = message(keypair(), "room", "unloaded parent", 10);
+  const reply = message(keypair(), "room", "reply to unloaded", 11, [
+    ["e", parent.id, "", "reply"],
+  ]);
+  let resolveLookup: (() => void) | undefined;
+  const lookupStarted = new Promise<void>((resolve) => {
+    resolveLookup = resolve;
+  });
+  let releaseLookup: (() => void) | undefined;
+  const viewer = keypair(),
+    relay = keypair();
+  const lists = contributions();
+  let liveCallbacks: LiveCallbacks | undefined;
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      scope: ORIGIN,
+      query: async (filters) => {
+        if (filters.some((f) => f.ids?.includes(parent.id))) {
+          resolveLookup?.();
+          await new Promise<void>((resolve) => {
+            releaseLookup = resolve;
+          });
+          return [parent];
+        }
+        return [];
+      },
+      media: () => undefined,
+      activityApi: {
+        request: async (_path, body) =>
+          body
+            ? Response.json(
+                applied((body as { intents: unknown[] }).intents.length),
+              )
+            : Response.json(firstPage([], { totals: totals() })),
+      },
+      readState: {
+        decode: async () => [],
+        sign: async () => {
+          throw new Error("Not publishing");
+        },
+        publish: async () => {},
+      },
+      subscribe(callbacks) {
+        liveCallbacks = callbacks;
+        callbacks.state({ status: "connected", routes: [] });
+        return { update() {}, retry() {}, dispose() {} };
+      },
+    },
+    {
+      readStateFloor: () => 0,
+      activityMode: "on",
+      activityStorage: memoryStorage(undefined, {
+        v: 1,
+        carried: true,
+        mutesMoved: true,
+      }),
+      quietAgents: lists.registry,
+      readStateStorage: {
+        capture: async () => readJournal(newReadJournal(), viewer.pubkey),
+        async update(change) {
+          return readJournal(change(newReadJournal()), viewer.pubkey);
+        },
+        close() {},
+      },
+      readPublisherLock: async (_signal, work) => work(),
+    },
+  );
+  owners.push(owner);
+  onTestFinished(() => lists.registry.dispose());
+  liveCallbacks?.receive([
+    roster(relay, "room", [viewer.pubkey]),
+    metadata(relay, "room", "room", 1_700_000_000, [["t", "stream"]]),
+  ]);
+  await owner.session.unread.ensure();
+  await flush();
+
+  let inboxNotified = 0;
+  onTestFinished(
+    owner.session.unread.subscribeInbox(() => {
+      inboxNotified++;
+    }),
+  );
+  // Emit a reply whose parent triggers a background lookup batch (no quiet list).
+  liveCallbacks?.receive([reply]);
+  // Trigger snapshot so undecided reply queues the lookup.
+  owner.session.unread.snapshot({ kind: "channel", channelId: "room" });
+  await lookupStarted;
+  const beforeFinish = inboxNotified;
+  releaseLookup?.();
+  // Drain microtasks only (not the deferred Inbox coalesce timer).
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(inboxNotified).toBe(beforeFinish);
+});
+
+it("with relay unread on, a quiet Solo timeline post does not double-count alongside a person's thread reply", async () => {
+  const rows: Record<string, unknown>[] = [];
+  const h = setup({
+    relayPage: firstPage(rows, {
+      totals: totals({ solo: 1, thread: 1 }),
+    }),
+  });
+  const soloRoot = message(h.viewer, "solo", "topic", 10);
+  const personReply = message(h.person, "solo", "human thread reply", 11, [
+    ["e", soloRoot.id, "", "reply"],
+  ]);
+  const agentTopLevel = message(h.mine, "solo", "agent status", 12);
+  rows.push(
+    conversationRow("solo", { kind: "solo", preview: agentTopLevel.id }),
+    threadRow(soloRoot.id, "solo", { preview: personReply.id }),
+  );
+  await h.profiles();
+  h.emit([
+    roster(h.relay, "solo", [h.viewer.pubkey, h.person.pubkey, h.mine.pubkey]),
+    metadata(h.relay, "solo", "Solo", 1_700_000_000, [
+      ["t", "stream"],
+      ["t", SOLO_LABEL],
+    ]),
+  ]);
+  h.lists.add("example-ci", [{ channelId: "solo" }]);
+  await h.unread.ensure();
+  h.live.established(["solo"]);
+  h.emit([soloRoot, personReply, agentTopLevel]);
+  await flush();
+
+  let badge: CommunityUnread | undefined;
+  onTestFinished(
+    observeCommunityUnread(h.session, h.viewer.pubkey, ORIGIN, (state) => {
+      badge = state;
+    }),
+  );
+  expect(
+    rowUnread(
+      h.unread.snapshot({ kind: "channel", channelId: "solo" }),
+      false,
+      false,
+    ),
+  ).toBe(false);
+  expect(
+    (h.unread.snapshot({
+      kind: "thread",
+      channelId: "solo",
+      rootId: soloRoot.id,
+    }).row?.observedCount ?? 0) > 0,
+  ).toBe(true);
+  expect(badge).toEqual({ unread: true, attention: 1 });
 });
 
 it("a Solo chat's row never shows a quiet agent message", async () => {

@@ -164,8 +164,9 @@ function unmarkableRelayChannel(
 function channelSnapshot(
   base: UnreadSnapshot,
   row: ActivityRow,
+  quieted = false,
 ): UnreadSnapshot {
-  const counted = relayCounts(base, row);
+  const counted = relayCounts(base, quieted ? { ...row, unread: false } : row);
   // A message marked unread on this device stays unread here, whatever the
   // relay row says: the mark is device-only and sent nowhere.
   const marks = base.marked ?? { count: 0, attention: 0 };
@@ -197,8 +198,10 @@ function channelSnapshot(
 function threadSnapshot(
   base: UnreadSnapshot,
   row: ActivityRow,
+  quieted = false,
 ): UnreadSnapshot {
-  const counted = relayCounts(base, row);
+  const effective = quieted ? { ...row, unread: false } : row;
+  const counted = relayCounts(base, effective);
   const marks = base.marked ?? { count: 0, attention: 0 };
   const observed = Math.max(counted.observed, marks.count);
   const attention = Math.max(counted.attention, marks.attention);
@@ -209,7 +212,7 @@ function threadSnapshot(
     threadCount: 0,
     markedCount,
   });
-  if (readOnRelay(row)) {
+  if (readOnRelay(effective)) {
     return Object.freeze({
       ...base,
       observedCount: observed,
@@ -419,7 +422,13 @@ export type ActivityUnreadOptions = Readonly<{
   projection?: MessageProjectionLookup;
   quietAgents?: {
     suppress(row: ActivityRow): boolean;
+    /** Sidebar and thread row suppression: single shared per-row check used
+     * by sidebar rows, thread rows, and community totals. */
+    suppressRow?(row: ActivityRow): boolean;
     onChange(listener: () => void): void;
+    /** Fires when row-level suppression may change without an Inbox or relay
+     * row change (such as repair settling or live coverage changing). */
+    onRowChange?(listener: () => void): void;
   };
   /** `"relay"` (default) shows relay row state in the UI; `"local"` keeps
    * NIP-RS row state while still forwarding marks to the relay store. */
@@ -950,22 +959,30 @@ function rowViews(
 ) {
   const isMarked = (channelId: string, messageId: string) =>
     !!base.attention(channelId, messageId).marked;
-  const channelView = memo((snapshot: UnreadSnapshot, row: ActivityRow) =>
-    channelSnapshot(snapshot, row),
+  const channelView = memo(
+    (snapshot: UnreadSnapshot, row: ActivityRow, quieted: boolean) =>
+      channelSnapshot(snapshot, row, quieted),
   );
-  const threadView = memo((snapshot: UnreadSnapshot, row: ActivityRow) =>
-    threadSnapshot(snapshot, row),
+  const threadView = memo(
+    (snapshot: UnreadSnapshot, row: ActivityRow, quieted: boolean) =>
+      threadSnapshot(snapshot, row, quieted),
   );
   const messageView = memo((snapshot: UnreadSnapshot) =>
     messageSnapshot(snapshot),
   );
   // A retained preview can change classification without changing either
-  // the locally counted items or the relay rows.
-  const listeners = new Set<() => void>();
+  // the locally counted items or the relay rows. Row-only evidence changes
+  // (such as repair settling) notify row subscribers without waking Inbox.
+  const inboxListeners = new Set<() => void>();
+  const rowListeners = new Set<() => void>();
   let quietRevision = 0;
   quietAgents?.onChange(() => {
     quietRevision++;
-    for (const listener of [...listeners]) listener();
+    for (const listener of [...inboxListeners]) listener();
+    for (const listener of [...rowListeners]) listener();
+  });
+  quietAgents?.onRowChange?.(() => {
+    for (const listener of [...rowListeners]) listener();
   });
   const inboxView = memo(
     (inbox: InboxSnapshot, index: RowIndex, _quietRevision: number) =>
@@ -1001,18 +1018,43 @@ function rowViews(
       stopStore();
     };
   };
+  const withQuiet = (
+    set: Set<() => void>,
+    stop: () => void,
+    listener: () => void,
+  ) => {
+    if (!quietAgents) return stop;
+    const notify = () => listener();
+    set.add(notify);
+    return () => {
+      set.delete(notify);
+      stop();
+    };
+  };
   return {
     snapshot(target: ReadTarget) {
       const snapshot = base.snapshot(target);
       if (!rows.loaded()) return snapshot;
       if (target.kind === "channel") {
         const row = rows.row(target);
-        return row ? channelView(target.channelId, snapshot, row) : snapshot;
+        return row
+          ? channelView(
+              target.channelId,
+              snapshot,
+              row,
+              quietAgents?.suppressRow?.(row) ?? false,
+            )
+          : snapshot;
       }
       if (target.kind === "thread") {
         const row = rows.row(target);
         return row
-          ? threadView(`${target.channelId}/${target.rootId}`, snapshot, row)
+          ? threadView(
+              `${target.channelId}/${target.rootId}`,
+              snapshot,
+              row,
+              quietAgents?.suppressRow?.(row) ?? false,
+            )
           : snapshot;
       }
       const found = event(target.messageId);
@@ -1026,23 +1068,24 @@ function rowViews(
         ? messageView(`${target.channelId}/${target.messageId}`, snapshot)
         : snapshot;
     },
-    subscribe: (target: ReadTarget, listener: () => void) =>
-      both(base.subscribe(target, listener), listener),
+    subscribe(target: ReadTarget, listener: () => void) {
+      const stop = both(base.subscribe(target, listener), listener);
+      return target.kind === "message"
+        ? stop
+        : withQuiet(rowListeners, stop, listener);
+    },
     inbox() {
       const inbox = base.inbox();
       return rows.loaded()
         ? inboxView("inbox", inbox, rows.index(), quietRevision)
         : inbox;
     },
-    subscribeInbox(listener: () => void) {
-      const notify = () => listener();
-      listeners.add(notify);
-      const stop = both(base.subscribeInbox(listener), listener);
-      return () => {
-        listeners.delete(notify);
-        stop();
-      };
-    },
+    subscribeInbox: (listener: () => void) =>
+      withQuiet(
+        inboxListeners,
+        both(base.subscribeInbox(listener), listener),
+        listener,
+      ),
     activity(channelId: string) {
       const activity = base.activity(channelId);
       if (!rows.loaded()) return activity;

@@ -97,14 +97,16 @@ import { validTypingTemplate } from "./typing-protocol";
 import { workflowOwner } from "./workflow-attribution";
 import { createUnread } from "./unread";
 import { activityV1Mode, type ActivityV1Mode } from "./activity-flag";
-import { createActivityStore } from "./activity-store";
+import { activityRowKey, createActivityStore } from "./activity-store";
 import {
   browserActivityStorage,
   type ActivityStorage,
 } from "./activity-storage";
+import type { ActivityRow } from "./activity-api";
 import {
   createActivityUnread,
   indexRows,
+  liveMessage,
   messageScope,
 } from "./activity-unread";
 import { bindRelayActivity } from "./activity-binding";
@@ -1498,8 +1500,10 @@ export function createRelaySession(
               runtimePerformance.end(unreadFrame);
             }
             localEpoch++;
-            if (provenance?.phase === "live")
+            if (provenance?.phase === "live") {
+              if (incomingPhase === "live") observeCleanLive(visible);
               relayBinding?.live(incomingPhase ? visible : [], events);
+            }
             const writesFrame = runtimePerformance.begin(
               "events.reconcile.acceptors.writes",
             );
@@ -2503,6 +2507,249 @@ export function createRelaySession(
    * its agents or its badge has none. */
   const inboxViews = new Set<object>();
   let retainListed = () => {};
+  type CleanRow = {
+    channelId: string;
+    confirmedAt: number;
+    listed: boolean;
+    recentLiveIds: Set<string>;
+    unsettled: Set<string>;
+  };
+  const CLEAN_RECENT_MAX = 32;
+  const CLEAN_UNSETTLED_MAX = 256;
+  const CLEAN_UNLISTED_MAX = 256;
+  /** `relayActivity.lastOpStarted` when each channel's live route finished
+   * replay on this uninterrupted connection. */
+  const channelLiveAt = new Map<string, number>();
+  /** For channels whose live route dropped without continuous resume, the
+   * `unread.repairCount()` at the drop: retained history is not trusted until
+   * a later repair completes or the relay confirms a post-replay read. */
+  const channelGapRepair = new Map<string, number>();
+  /** Rows confirmed read and unmuted by the relay after their channel's live
+   * route established (plus brand-new threads whose root arrived live on a
+   * live-covered channel), with the live message IDs received since. */
+  const cleanRows = new Map<string, CleanRow>();
+  const cleanRowListeners = new Set<() => void>();
+  let lastConfirmedRevision = 0;
+  const notifyCleanRowChange = () => {
+    for (const listener of [...cleanRowListeners]) listener();
+  };
+  const dropChannelLive = (channelId: string) => {
+    const hadLive = channelLiveAt.delete(channelId);
+    if (hadLive) channelGapRepair.set(channelId, unread.repairCount());
+    let droppedRow = false;
+    for (const [key, entry] of cleanRows)
+      if (entry.channelId === channelId) {
+        cleanRows.delete(key);
+        droppedRow = true;
+      }
+    if (hadLive || droppedRow) notifyCleanRowChange();
+  };
+  const resetCleanRows = () => {
+    const hadAny =
+      channelLiveAt.size > 0 || channelGapRepair.size > 0 || cleanRows.size > 0;
+    channelLiveAt.clear();
+    channelGapRepair.clear();
+    cleanRows.clear();
+    lastConfirmedRevision = relayActivity?.confirmedRevision ?? 0;
+    if (hadAny) notifyCleanRowChange();
+  };
+  const recordLiveId = (entry: CleanRow, id: string) => {
+    entry.recentLiveIds.delete(id);
+    entry.recentLiveIds.add(id);
+    if (entry.recentLiveIds.size > CLEAN_RECENT_MAX)
+      entry.recentLiveIds.delete(
+        entry.recentLiveIds.values().next().value as string,
+      );
+    entry.unsettled.add(id);
+  };
+  const observeCleanLive = (events: readonly RelayEvent[]) => {
+    if (
+      !relayActivity ||
+      !quietAgents ||
+      activityMode !== "on" ||
+      closed ||
+      liveSnapshot.status !== "connected"
+    )
+      return;
+    const viewer = transport?.viewer ?? "";
+    const addToRow = (key: string, id: string) => {
+      const entry = cleanRows.get(key);
+      if (!entry) return;
+      recordLiveId(entry, id);
+      if (entry.unsettled.size > CLEAN_UNSETTLED_MAX) cleanRows.delete(key);
+    };
+    for (const event of events) {
+      const msg = liveMessage(event, viewer);
+      if (!msg || msg.agents || !channelLiveAt.has(msg.channelId)) continue;
+      if (!msg.rootId) {
+        // Brand-new top-level post on a live-covered channel: no replies can
+        // predate its id, so its thread starts clean until a non-quiet reply.
+        const threadKey = `thread:${msg.id}`;
+        if (
+          relayActivity.isRefreshed &&
+          !cleanRows.has(threadKey) &&
+          !relayActivity.confirmedRows.has(threadKey)
+        ) {
+          let unlisted = 0;
+          let oldestUnlisted: string | undefined;
+          for (const [key, entry] of cleanRows) {
+            if (!entry.listed) {
+              if (oldestUnlisted === undefined) oldestUnlisted = key;
+              unlisted++;
+            }
+          }
+          if (unlisted >= CLEAN_UNLISTED_MAX && oldestUnlisted !== undefined)
+            cleanRows.delete(oldestUnlisted);
+          cleanRows.set(threadKey, {
+            channelId: msg.channelId,
+            confirmedAt: 0,
+            listed: false,
+            recentLiveIds: new Set(),
+            unsettled: new Set(),
+          });
+        }
+        addToRow(`channel:${msg.channelId}`, msg.id);
+        addToRow(`solo:${msg.channelId}`, msg.id);
+        continue;
+      }
+      addToRow(`thread:${msg.rootId}`, msg.id);
+      if (msg.broadcast) {
+        addToRow(`channel:${msg.channelId}`, msg.id);
+        addToRow(`solo:${msg.channelId}`, msg.id);
+      }
+    }
+  };
+  const syncCleanRows = () => {
+    if (
+      !relayActivity ||
+      activityMode !== "on" ||
+      closed ||
+      liveSnapshot.status !== "connected" ||
+      liveSnapshot.checking
+    )
+      return;
+    const rev = relayActivity.confirmedRevision;
+    if (rev === lastConfirmedRevision) return;
+    lastConfirmedRevision = rev;
+    const confirmedRows = relayActivity.confirmedRows;
+    const confirmedRead = relayActivity.confirmedReadRows;
+    // Drop evicted, removed, muted, or remotely marked-unread rows.
+    for (const [key, entry] of [...cleanRows]) {
+      const row = confirmedRows.get(key);
+      if (!row) {
+        if (entry.listed) cleanRows.delete(key);
+        continue;
+      }
+      entry.listed = true;
+      if (row.muted || row.unreadFrom) {
+        cleanRows.delete(key);
+        continue;
+      }
+      if (
+        row.unread &&
+        (!row.preview || !entry.recentLiveIds.has(row.preview.id))
+      )
+        cleanRows.delete(key);
+    }
+    // Track rows confirmed read strictly after their channel's live route established.
+    for (const [key, opSeq] of confirmedRead) {
+      const row = confirmedRows.get(key);
+      if (!row || row.kind === "dm") continue;
+      const liveAt = channelLiveAt.get(row.channelId);
+      if (liveAt === undefined || opSeq <= liveAt) continue;
+      const existing = cleanRows.get(key);
+      if (existing && opSeq <= existing.confirmedAt) continue;
+      cleanRows.set(key, {
+        channelId: row.channelId,
+        confirmedAt: opSeq,
+        listed: true,
+        recentLiveIds: new Set(),
+        unsettled: new Set(),
+      });
+    }
+  };
+  const isCleanLiveRow = (row: ActivityRow): boolean => {
+    if (
+      liveSnapshot.status !== "connected" ||
+      liveSnapshot.checking ||
+      !channelLiveAt.has(row.channelId)
+    )
+      return false;
+    syncCleanRows();
+    const entry = cleanRows.get(activityRowKey(row));
+    if (!entry || !row.preview || !entry.recentLiveIds.has(row.preview.id))
+      return false;
+    for (const id of [...entry.unsettled]) {
+      const state = unread.classifyLiveQuiet(id);
+      if (state === "unread") return false;
+      if (state === "settled-quiet") entry.unsettled.delete(id);
+    }
+    return true;
+  };
+  const suppressQuietPreview = (
+    { kind, channelId, rootId, preview, unreadFrom }: ActivityRow,
+    allowUnloaded: boolean,
+  ) => {
+    // You marked it unread from a message, here or elsewhere.
+    if (unreadFrom) return false;
+    if (!quietAgents || kind === "dm") return false;
+    const classification = preview && unread.agentQuiet(preview.id);
+    if (classification) return classification === "quiet";
+    // A missing Solo preview can be a broadcast from any thread.
+    const named =
+      allowUnloaded && kind === "solo"
+        ? quietAgents.names(channelId)
+        : !!quietAgents.match(channelId, rootId);
+    if (!preview || !unread.event(preview.id)) return allowUnloaded && named;
+    // Your scheduled post can replace a quiet preview without reading the row,
+    // which stays quiet while it holds a quiet post, even after the plugin
+    // stops listing it. Elsewhere, a row your own message previews can be one
+    // you marked unread on another device.
+    return (
+      preview.pubkey === transport?.viewer &&
+      (named || unread.hasAgentQuiet(channelId, rootId))
+    );
+  };
+  /** Single shared per-row check for sidebar rows, thread rows, and community
+   * totals: never hides an unread row unless its channel has current live
+   * coverage, the preview is loaded and quiet, no device-local unread mark
+   * applies, and either uninterrupted live coverage proved every post since a
+   * confirmed read is quiet or complete uncapped retained history rules out
+   * any unread non-quiet message. */
+  const isRowQuieted = (row: ActivityRow): boolean => {
+    if (!row.unread || row.muted || row.kind === "dm") return false;
+    if (
+      liveSnapshot.status !== "connected" ||
+      liveSnapshot.checking ||
+      !channelLiveAt.has(row.channelId)
+    )
+      return false;
+    if (!suppressQuietPreview(row, false)) return false;
+    if (unread.hasLocalRowUnread(row.channelId, row.rootId)) return false;
+    if (isCleanLiveRow(row)) return true;
+    const gap = channelGapRepair.get(row.channelId);
+    if (gap !== undefined && unread.repairCount() <= gap) return false;
+    return unread.rowEvidenceClean(row.channelId, row.rootId);
+  };
+  const relayQuietAgents = quietAgents
+    ? {
+        suppress: (row: ActivityRow) => suppressQuietPreview(row, true),
+        suppressRow: isRowQuieted,
+        onChange(listener: () => void) {
+          stopActivityQuiet.push(
+            unread.subscribeQuietAgents(listener),
+            quietAgents.subscribe(listener),
+          );
+        },
+        onRowChange(listener: () => void) {
+          const stopRepair = unread.subscribeRepair(listener);
+          cleanRowListeners.add(listener);
+          stopActivityQuiet.push(stopRepair, () => {
+            cleanRowListeners.delete(listener);
+          });
+        },
+      }
+    : undefined;
   const unreadCapability = relayActivity
     ? createActivityUnread({
         base:
@@ -2525,37 +2772,7 @@ export function createRelaySession(
         viewer: transport?.viewer ?? "",
         event: unread.event,
         projection: unread.messageProjection,
-        ...(quietAgents && {
-          quietAgents: {
-            suppress({ kind, channelId, rootId, preview, unreadFrom }) {
-              // You marked it unread from a message, here or elsewhere.
-              if (unreadFrom) return false;
-              const classification = preview && unread.agentQuiet(preview.id);
-              if (classification) return classification === "quiet";
-              // A missing Solo preview can be a broadcast from any thread.
-              const named =
-                kind === "solo"
-                  ? quietAgents.names(channelId)
-                  : !!quietAgents.match(channelId, rootId);
-              if (named && (!preview || !unread.event(preview.id))) return true;
-              // Your scheduled post can replace a quiet preview without
-              // reading the row, which stays quiet while it holds a quiet
-              // post, even after the plugin stops listing it. Elsewhere, a
-              // row your own message previews can be one you marked unread on
-              // another device.
-              return (
-                preview?.pubkey === transport?.viewer &&
-                (named || unread.hasAgentQuiet(channelId, rootId))
-              );
-            },
-            onChange(listener) {
-              stopActivityQuiet.push(
-                unread.subscribeQuietAgents(listener),
-                quietAgents.subscribe(listener),
-              );
-            },
-          },
-        }),
+        ...(relayQuietAgents && { quietAgents: relayQuietAgents }),
         display: activityMode === "on" ? "relay" : "local",
         connection: () => liveGeneration,
         markChannelsReadThrough: unread.markChannelsReadThrough,
@@ -2585,6 +2802,8 @@ export function createRelaySession(
     lifetime.signal.addEventListener("abort", stopMutedThreads, {
       once: true,
     });
+    const stopCleanRows = relayActivity.subscribe(syncCleanRows);
+    lifetime.signal.addEventListener("abort", stopCleanRows, { once: true });
     // Activity lists conversations from their messages, and a repair reads only
     // the newest across many channels. Read what the relay's other unread DM,
     // Solo and thread rows show; a thread also needs its root to open. Once per
@@ -4678,6 +4897,56 @@ export function createRelaySession(
                 Promise.resolve("invalid" as const)
               );
             },
+            ...(relayQuietAgents && quietAgents
+              ? {
+                  /** Whether an unread relay row is quieted for the badge:
+                   * shares the exact per-row check used by sidebar and thread
+                   * rows. */
+                  quietRow(row: ActivityRow) {
+                    return isRowQuieted(row);
+                  },
+                  /** Notifies when `quietRow` may answer differently without a
+                   * relay row change (plugin list, mention policy, retained
+                   * classification, repair completion, live coverage loss, or
+                   * local unread marks on a suppressed row). */
+                  subscribeQuiet(listener: () => void) {
+                    const stopQuiet = unread.subscribeQuietAgents(() =>
+                      listener(),
+                    );
+                    const stopPolicy = quietAgents.subscribe(listener);
+                    const stopRepair = unread.subscribeRepair(listener);
+                    cleanRowListeners.add(listener);
+                    const stopLocal = unread.subscribeShadowDirty(
+                      (channelIds) => {
+                        if (!channelIds) {
+                          listener();
+                          return;
+                        }
+                        for (const row of relayActivity
+                          .snapshot()
+                          .rows.values())
+                          if (
+                            row.unread &&
+                            !row.muted &&
+                            channelIds.has(row.channelId) &&
+                            (quietAgents.names(row.channelId) ||
+                              relayQuietAgents.suppress(row))
+                          ) {
+                            listener();
+                            return;
+                          }
+                      },
+                    );
+                    return () => {
+                      stopQuiet();
+                      stopPolicy();
+                      stopRepair();
+                      cleanRowListeners.delete(listener);
+                      stopLocal();
+                    };
+                  },
+                }
+              : {}),
           }
         : undefined,
     /** Conversations plugins made quiet for agents, for this session's viewer
@@ -6765,6 +7034,12 @@ export function createRelaySession(
       if (
         snapshot.status === "connected" &&
         liveSnapshot.status !== "connected" &&
+        liveGeneration > 0
+      )
+        resetCleanRows();
+      if (
+        snapshot.status === "connected" &&
+        liveSnapshot.status !== "connected" &&
         (liveGeneration > 0 || archives.queries.snapshot().status === "error")
       )
         archives.stale();
@@ -6773,6 +7048,7 @@ export function createRelaySession(
         liveSnapshot.status === "connected"
       ) {
         liveGeneration++;
+        resetCleanRows();
         relayBinding?.interrupted();
         // Reminder catch-up waits for the recovery read after re-establishment.
         reminders?.stale();
@@ -6810,7 +7086,18 @@ export function createRelaySession(
         )
       )
         refreshRoster();
+      const connectedChanged =
+        (snapshot.status === "connected") !==
+        (liveSnapshot.status === "connected");
+      const checkingChanged = !!snapshot.checking !== !!liveSnapshot.checking;
       liveSnapshot = snapshot;
+      if (snapshot.status === "connected") {
+        for (const route of snapshot.routes)
+          if (route.channelId && route.status !== "live")
+            dropChannelLive(route.channelId);
+      }
+      if ((checkingChanged || connectedChanged) && channelLiveAt.size > 0)
+        notifyCleanRowChange();
       // Only live profiles traffic keeps unwatched authors' statuses current.
       statuses.live(
         snapshot.status === "connected" &&
@@ -6878,6 +7165,7 @@ export function createRelaySession(
         }
         return;
       }
+      let addedChannelLive = false;
       for (const id of typeof channelId === "string"
         ? [channelId]
         : channelId) {
@@ -6886,6 +7174,11 @@ export function createRelaySession(
         // connection last heard the relay: a view live at the drop is
         // contiguous again with no read. Any other view catches up.
         const resumed = !!continuous?.includes(id);
+        if (resumed) channelGapRepair.delete(id);
+        if (!channelLiveAt.has(id)) {
+          channelLiveAt.set(id, relayActivity?.lastOpStarted ?? 0);
+          addedChannelLive = true;
+        }
         for (const thread of threads)
           if (thread.channelId === id) void thread.established(resumed);
         ownMessages?.connected(id);
@@ -6902,6 +7195,7 @@ export function createRelaySession(
           else job.state = "deferred";
         }
       }
+      if (addedChannelLive) notifyCleanRowChange();
       publishLive();
       queueMicrotask(() => void catchUpNext());
     },
@@ -6920,7 +7214,9 @@ export function createRelaySession(
         repairUnread();
     },
     denied(channelId, reason) {
-      if (!closed) channels.denyChannel(channelId, new Error(reason));
+      if (closed) return;
+      dropChannelLive(channelId);
+      channels.denyChannel(channelId, new Error(reason));
     },
   });
   listenForControl();
@@ -7030,6 +7326,7 @@ export function createRelaySession(
         pendingThreadChecks = new Set();
         unread.clear();
         relayActivity?.clear();
+        resetCleanRows();
         inboxFeed.clear();
         requests.invalidate();
         retireBackoffs();

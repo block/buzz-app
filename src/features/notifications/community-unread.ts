@@ -8,7 +8,11 @@ import { rowAttention, rowUnread } from "../relay/unread";
 import type { ReadTarget } from "../relay/read-state-model";
 import type { OpenTarget } from "../navigation/targets";
 import type { ActivityState } from "../relay/activity-store";
-import type { ActivityTarget, ActivityTotals } from "../relay/activity-api";
+import type {
+  ActivityRow,
+  ActivityTarget,
+  ActivityTotals,
+} from "../relay/activity-api";
 
 /** Notification gates: only conversations they allow count as unread. */
 export type UnreadGates = Readonly<{
@@ -77,6 +81,30 @@ function mentionsBeside(
   return gated ? Math.min(beside, most) : Math.max(0, most - inRows);
 }
 
+/** The relay's totals minus unread rows in eligible channels quieted by a
+ * plugin's quiet-agent list. Archived/ineligible rows already sit outside
+ * relay totals, and mention totals are reconciled separately by
+ * `mentionsBeside`. */
+function totalsWithoutQuiet(
+  rows: ActivityState["rows"],
+  channelIds: ReadonlyMap<string, unknown>,
+  hidden: ReadonlySet<string>,
+  totals: ActivityTotals,
+  quietRow: (row: ActivityRow) => boolean,
+): ActivityTotals {
+  const next = { ...totals };
+  for (const row of rows.values())
+    if (
+      row.unread &&
+      !row.muted &&
+      channelIds.has(row.channelId) &&
+      !hidden.has(row.channelId) &&
+      quietRow(row) &&
+      next[row.kind] > 0
+    )
+      next[row.kind]--;
+  return next;
+}
 /** The relay's totals for `channelIds` alone, counted from its rows. Its
  * mention total names no conversation, so it is left out. */
 function totalsWithin(
@@ -84,18 +112,22 @@ function totalsWithin(
   channelIds: ReadonlyMap<string, unknown>,
   hidden: ReadonlySet<string>,
   limit: ActivityTotals,
+  quietRow?: (row: ActivityRow) => boolean,
 ): ActivityTotals {
   const totals = { channel: 0, dm: 0, solo: 0, thread: 0, mention: 0 };
   // Hidden DMs retain unread rows. Before visibility arrives, the relay's
   // whole-list totals still bound how many rows of each kind can count.
-  for (const { unread, channelId, kind } of rows.values())
+  for (const row of rows.values()) {
+    const { unread, channelId, kind } = row;
     if (
       unread &&
       channelIds.has(channelId) &&
       !hidden.has(channelId) &&
+      !quietRow?.(row) &&
       totals[kind] < limit[kind]
     )
       totals[kind]++;
+  }
   return totals;
 }
 
@@ -189,6 +221,10 @@ export function observeCommunityUnread(
       ? session.channelLifecycle
       : undefined;
   let hidden = new Set(visibility?.snapshot().hidden);
+  const quietRow =
+    session.relayActivity?.mode === "on"
+      ? session.relayActivity.quietRow
+      : undefined;
   const countRelay = (state: ActivityState) => {
     const { totals, mentions } = state;
     if (!totals) return;
@@ -219,8 +255,10 @@ export function observeCommunityUnread(
         gated,
       );
       const within = gated
-        ? totalsWithin(state.rows, channels, hidden, totals)
-        : totals;
+        ? totalsWithin(state.rows, channels, hidden, totals, quietRow)
+        : quietRow
+          ? totalsWithoutQuiet(state.rows, channels, hidden, totals, quietRow)
+          : totals;
       relayCount = {
         state,
         watches,
@@ -408,6 +446,13 @@ export function observeCommunityUnread(
     session.relayActivity?.mode === "on"
       ? session.relayActivity.subscribe(changed)
       : () => {};
+  const stopQuiet =
+    session.relayActivity?.mode === "on"
+      ? session.relayActivity.subscribeQuiet?.(() => {
+          relayCount = undefined;
+          if (!current) changed();
+        })
+      : undefined;
   roster();
   return () => {
     if (closed) return;
@@ -418,6 +463,7 @@ export function observeCommunityUnread(
     stopGates();
     stopLive();
     stopRelay();
+    stopQuiet?.();
     for (const { stop } of channels.values()) stop();
     channels.clear();
     watches = [];

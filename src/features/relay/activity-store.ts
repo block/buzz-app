@@ -495,6 +495,7 @@ class ActivityList {
       : row.unread || !row.muted;
     const next = { ...row, at, preview: { id, pubkey, createdAt }, unread };
     if (!unread && (row.unread || readHere.has(row))) readHere.add(next);
+    if (!unread && unconfirmedRow.has(row)) unconfirmedRow.add(next);
     this.put(next, true);
     return next;
   }
@@ -507,6 +508,9 @@ class ActivityList {
 /** Rows a message you sent here reads at once. The relay has not said so, and
  * still has a row that was marked unread as unread. */
 const readHere = new WeakSet<ActivityRow>();
+
+/** Rows carrying an optimistic intent mutation not yet echoed by the relay. */
+const unconfirmedRow = new WeakSet<ActivityRow>();
 
 /** When a failed read may run again: exponential backoff with jitter, or
  * the relay's `Retry-After` when that is longer. */
@@ -571,6 +575,19 @@ export class ActivityStore {
   /** Monotonic sequence incremented whenever any GET (`since` or `fill`)
    * starts, so a POST echo can tell a read that began after its dispatch. */
   private readSeq = 0;
+  /** Monotonic sequence incremented whenever any GET read or POST write
+   * starts, so callers can tell relay-confirmed reads begun after live
+   * coverage established for a channel. */
+  private opSeq = 0;
+  /** Monotonic sequence incremented whenever a live `observe()` touches a row. */
+  private liveSeq = 0;
+  /** Latest `liveSeq` applied to each row key by `observe()`. */
+  private readonly rowLiveSeq = new Map<string, number>();
+  /** Rows confirmed read and unmuted by the relay (`!unread && !muted`),
+   * mapped to the `opSeq` of the confirming GET or POST dispatch. */
+  private readonly confirmedRead = new Map<string, number>();
+  /** Bumped whenever relay-confirmed rows change (GET apply or POST echo). */
+  private confirmedSeq = 0;
   /** The latest read whose answer applied or will: a check's can be dropped,
    * so a check counts once applied. */
   private covering = 0;
@@ -975,6 +992,27 @@ export class ActivityStore {
     return this.readSeq;
   }
 
+  /** Monotonic sequence of the latest GET read or POST write started. */
+  get lastOpStarted() {
+    return this.opSeq;
+  }
+
+  /** Bumped whenever relay-confirmed rows are updated by a GET or POST echo. */
+  get confirmedRevision() {
+    return this.confirmedSeq;
+  }
+
+  /** Relay-confirmed rows without held-intent overlays. */
+  get confirmedRows(): ReadonlyMap<string, ActivityRow> {
+    return this.list.rows;
+  }
+
+  /** Rows confirmed read and unmuted by the relay, mapped to the `opSeq` of
+   * the confirming GET or POST dispatch. */
+  get confirmedReadRows(): ReadonlyMap<string, number> {
+    return this.confirmedRead;
+  }
+
   /** The latest `lastReadStarted` whose answer is not dropped. */
   get coveringRead() {
     return this.covering;
@@ -1211,10 +1249,18 @@ export class ActivityStore {
       readAt,
       unread: unread && !pageRow.muted,
     };
-    if (!preview) return merged;
+    const markedReadHere = marked !== undefined && readHere.has(marked);
+    const markedUnconfirmed =
+      marked !== undefined && unconfirmedRow.has(marked);
+    if (!preview) {
+      if (markedReadHere) readHere.add(merged);
+      if (markedUnconfirmed) unconfirmedRow.add(merged);
+      return merged;
+    }
     const { id, pubkey, createdAt, at } = preview;
     const next = { ...merged, preview: { id, pubkey, createdAt }, at };
-    if (pageRow.unread && !next.unread) readHere.add(next);
+    if ((pageRow.unread && !next.unread) || markedReadHere) readHere.add(next);
+    if (markedUnconfirmed) unconfirmedRow.add(next);
     return next;
   }
 
@@ -1283,6 +1329,7 @@ export class ActivityStore {
     shouldDrop: () => boolean,
   ) {
     const readSeq = ++this.readSeq;
+    const opSeq = ++this.opSeq;
     if (!isCheck) this.covering = readSeq;
     const live = new Map<string, LiveRowUpdate>();
     this.liveDuringRead = live;
@@ -1291,10 +1338,24 @@ export class ActivityStore {
         const sinceSeq = ++this.sinceStarted;
         const page = await this.readPage({ since: list.marker });
         if (shouldDrop())
-          return { list, sinceSeq, readSeq, page, dropped: true as const };
+          return {
+            list,
+            sinceSeq,
+            readSeq,
+            opSeq,
+            page,
+            dropped: true as const,
+          };
         if (!page.reset) {
           this.applyPageWithLive(list, page, live);
-          return { list, sinceSeq, readSeq, page, dropped: false as const };
+          return {
+            list,
+            sinceSeq,
+            readSeq,
+            opSeq,
+            page,
+            dropped: false as const,
+          };
         }
         this.readCounts.reset++;
       }
@@ -1304,6 +1365,7 @@ export class ActivityStore {
           list: filled,
           sinceSeq: undefined,
           readSeq,
+          opSeq,
           page: undefined,
           dropped: true as const,
         };
@@ -1321,6 +1383,7 @@ export class ActivityStore {
         list: filled,
         sinceSeq: undefined,
         readSeq,
+        opSeq,
         page: undefined,
         dropped: false as const,
       };
@@ -1365,14 +1428,15 @@ export class ActivityStore {
     this.deletedDuringRead = deleted;
     this.recheckDuringRead = false;
     try {
-      const { list, sinceSeq, readSeq, page, dropped } = await this.readOnce(
-        this.list,
-        isCheck,
-        () =>
-          this.closed ||
-          epoch !== this.epoch ||
-          (isCheck && this.writeSeq !== writeSeqAtStart),
-      );
+      const { list, sinceSeq, readSeq, opSeq, page, dropped } =
+        await this.readOnce(
+          this.list,
+          isCheck,
+          () =>
+            this.closed ||
+            epoch !== this.epoch ||
+            (isCheck && this.writeSeq !== writeSeqAtStart),
+        );
       // Cleared or closed meanwhile: this read was for what came before.
       if (this.closed || epoch !== this.epoch) return;
       if (dropped) {
@@ -1387,6 +1451,7 @@ export class ActivityStore {
       this.list = list;
       this.covering = readSeq;
       this.landedRead = readSeq;
+      if (!page) this.confirmedRead.clear();
       for (const [channelId, applied] of this.appliedStates)
         if (readSeq > applied.readSeq) this.appliedStates.delete(channelId);
         else this.restate(applied);
@@ -1401,6 +1466,19 @@ export class ActivityStore {
         for (const row of this.list.rows.values())
           this.rowReadSeq.set(activityRowKey(row), readSeq);
       }
+      for (const [key, row] of this.list.rows) {
+        if (
+          !row.unread &&
+          !row.muted &&
+          !readHere.has(row) &&
+          !unconfirmedRow.has(row)
+        ) {
+          const prev = this.confirmedRead.get(key) ?? 0;
+          if (opSeq > prev) this.confirmedRead.set(key, opSeq);
+        } else this.confirmedRead.delete(key);
+      }
+      this.pruneRowState();
+      this.confirmedSeq++;
       this.readCounts[page ? "since" : "fill"]++;
       this.healthSeq++;
       if (sinceSeq !== undefined) this.sinceCompleted = sinceSeq;
@@ -1734,11 +1812,21 @@ export class ActivityStore {
     live.set(key, update);
   }
 
+  /** Drops evicted or removed keys from auxiliary per-row trackers. */
+  private pruneRowState() {
+    for (const key of this.confirmedRead.keys())
+      if (!this.list.rows.has(key)) this.confirmedRead.delete(key);
+    for (const key of this.rowLiveSeq.keys())
+      if (!this.list.rows.has(key)) this.rowLiveSeq.delete(key);
+  }
+
   /** Applies echoed rows from a POST response unless a `since`/`fill` read
    * started after dispatch already updated that row. */
   private applyEchoedRows(
     rows: readonly ActivityRow[],
     readSeqAtDispatch: number,
+    opSeqAtDispatch: number,
+    liveSeqAtDispatch: number,
   ): ActivityRow[] {
     const applied: ActivityRow[] = [];
     for (const row of rows) {
@@ -1748,6 +1836,15 @@ export class ActivityStore {
       const previous = this.list.rows.get(key);
       this.list.put(row, true);
       this.keepMark(previous, row);
+      if (
+        !row.unread &&
+        !row.muted &&
+        (this.rowLiveSeq.get(key) ?? 0) <= liveSeqAtDispatch
+      ) {
+        const prev = this.confirmedRead.get(key) ?? 0;
+        if (opSeqAtDispatch > prev)
+          this.confirmedRead.set(key, opSeqAtDispatch);
+      } else this.confirmedRead.delete(key);
       // Writes can keep deferring the list read that clears these timestamps.
       this.echoedAt.delete(key);
       this.echoedAt.set(key, this.now());
@@ -1755,6 +1852,7 @@ export class ActivityStore {
         this.echoedAt.delete(this.echoedAt.keys().next().value as string);
       applied.push(row);
     }
+    if (applied.length) this.confirmedSeq++;
     return applied;
   }
 
@@ -1784,6 +1882,8 @@ export class ActivityStore {
           this.heldInFlight = batch;
           const dispatchedAt = this.now();
           const readSeqAtDispatch = this.readSeq;
+          const opSeqAtDispatch = ++this.opSeq;
+          const liveSeqAtDispatch = this.liveSeq;
           const { outcomes, rows, terminal, error } = await this.write(
             batch.map((entry) => entry.intent),
           );
@@ -1832,10 +1932,13 @@ export class ActivityStore {
               laterThrough.has(scopeKeyOf(entry.intent.target))
             )
               return;
-            this.keepMark(
-              this.list.intend(entry.intent),
-              this.list.rowFor(entry.intent),
-            );
+            const previous = this.list.intend(entry.intent);
+            const next = this.list.rowFor(entry.intent);
+            if (next) {
+              unconfirmedRow.add(next);
+              this.confirmedRead.delete(activityRowKey(next));
+            }
+            this.keepMark(previous, next);
             applied.push(entry.intent);
           });
           this.held.unshift(...retry);
@@ -1849,8 +1952,14 @@ export class ActivityStore {
             if (this.settleSamples.length > SETTLE_SAMPLES_MAX)
               this.settleSamples.shift();
           }
-          const appliedRows = this.applyEchoedRows(rows, readSeqAtDispatch);
+          const appliedRows = this.applyEchoedRows(
+            rows,
+            readSeqAtDispatch,
+            opSeqAtDispatch,
+            liveSeqAtDispatch,
+          );
           this.list.trim();
+          this.pruneRowState();
           if (appliedRows.length || applied.length) this.persist();
           this.healthSeq++;
           this.emit();
@@ -1997,6 +2106,8 @@ export class ActivityStore {
         for (let at = 0; at < intents.length; at += ACTIVITY_MAX_INTENTS) {
           if (gone()) return stop(0);
           const readSeqAtDispatch = this.readSeq;
+          const opSeqAtDispatch = ++this.opSeq;
+          const liveSeqAtDispatch = this.liveSeq;
           const markerAtDispatch = this.list.marker;
           const write = await this.write(
             intents.slice(at, at + ACTIVITY_MAX_INTENTS),
@@ -2015,8 +2126,14 @@ export class ActivityStore {
             stated = this.restate(applied) || stated;
           });
           this.holdMarker();
-          const echoed = this.applyEchoedRows(write.rows, readSeqAtDispatch);
+          const echoed = this.applyEchoedRows(
+            write.rows,
+            readSeqAtDispatch,
+            opSeqAtDispatch,
+            liveSeqAtDispatch,
+          );
           this.list.trim();
+          this.pruneRowState();
           if (echoed.length || stated) this.persist();
           this.emit();
           if (write.failed || write.retryAfterMs > 0)
@@ -2065,6 +2182,7 @@ export class ActivityStore {
     const row = this.list.rowFor(intent);
     if (row && !row.muted && (previous.muted || readHere.has(previous)))
       readHere.add(row);
+    this.confirmedRead.delete(activityRowKey(previous));
     if (previous.muted !== (intent.state === "muted")) {
       applied.rewound = true;
       this.rewoundMarker ??= { marker: applied.marker };
@@ -2139,6 +2257,12 @@ export class ActivityStore {
     if (!rows.length) {
       if (mentions) this.scheduleCheck();
       return;
+    }
+    const seq = ++this.liveSeq;
+    for (const row of rows) {
+      const key = activityRowKey(row);
+      this.rowLiveSeq.set(key, seq);
+      if (row.unread || message.sentHere) this.confirmedRead.delete(key);
     }
     for (const entry of covering)
       Object.assign(entry, capturePreview(this.list.rowFor(entry.intent)));
@@ -2219,6 +2343,9 @@ export class ActivityStore {
     this.flushingHeld = false;
     this.heldFailures = 0;
     this.rowReadSeq.clear();
+    this.rowLiveSeq.clear();
+    this.confirmedRead.clear();
+    this.confirmedSeq++;
     this.list = new ActivityList();
     this.status = "empty";
     void Promise.resolve(this.storage.clear()).catch(() => {});

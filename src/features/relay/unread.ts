@@ -1258,6 +1258,10 @@ export function createUnread({
   const notifyEvidence = () => {
     for (const listener of [...evidenceListeners]) notify(listener);
   };
+  const repairListeners = new Set<() => void>();
+  const notifyRepair = () => {
+    for (const listener of [...repairListeners]) notify(listener);
+  };
   function mentionsViewer(event: RelayEvent): boolean {
     const tagged = (name: string, value: string) =>
       event.tags.some((tag) => tag[0] === name && tag[1] === value);
@@ -3751,6 +3755,7 @@ export function createUnread({
         owing = false;
         error = undefined;
         sampled = true;
+        notifyRepair();
         return;
       }
       try {
@@ -3825,6 +3830,7 @@ export function createUnread({
         retained = new Set();
         publish();
         notifyEvidence();
+        notifyRepair();
         void findHomes(generation);
       } catch (cause) {
         if (!current()) return;
@@ -3834,6 +3840,7 @@ export function createUnread({
           cause instanceof Error ? cause.message : "Unread observation failed";
         publish();
         notifyEvidence();
+        notifyRepair();
       }
     })().finally(() => {
       refresh = undefined;
@@ -4153,6 +4160,7 @@ export function createUnread({
         freshness = "stale";
         owing = true;
         publish();
+        notifyRepair();
         return false;
       }
       if (events.size >= EVIDENCE_EVENTS || bytes + size > EVIDENCE_BYTES) {
@@ -6372,8 +6380,21 @@ export function createUnread({
         evidenceListeners.delete(listener);
       };
     },
-    /** O(1) dirty signal for debounced shadow comparison; passes affected
-     * channel IDs when known so unchanged members are never re-derived. */
+    /** Number of completed repair passes on this unread instance. */
+    repairCount: () => repairs,
+    /** Fires when repair state settles or invalidates (never on background
+     * conversation lookup batches), so row subscribers re-evaluate without
+     * waking Inbox listeners. */
+    subscribeRepair(listener: () => void) {
+      if (closed) return () => {};
+      repairListeners.add(listener);
+      return () => {
+        repairListeners.delete(listener);
+      };
+    },
+    /** O(1) dirty signal for shadow comparison and quiet-row badge updates;
+     * passes affected channel IDs when known so unchanged members are never
+     * re-derived. */
     subscribeShadowDirty(listener: (channelIds?: ReadonlySet<string>) => void) {
       if (closed) return () => {};
       if (shadowDirtyListeners.size === 0) {
@@ -6433,6 +6454,101 @@ export function createUnread({
       if (!quietAgentIds.has(id)) return undefined;
       const entry = byId.get(id);
       return entry && agentMention(entry) ? "mention" : "quiet";
+    },
+    /** Whether this device holds any manual or per-message unread mark on
+     * `channelId` (or one thread in it) that must keep its row unread. */
+    hasLocalRowUnread(channelId: string, rootId?: string) {
+      if (closed) return true;
+      indexEvidence();
+      const state = reads.state();
+      const key = rootId ? `thread:${rootId}` : channelId;
+      if (reads.localUnread(key)) return true;
+      if (
+        !rootId &&
+        overrideActive(
+          ownValue(state.overrides, channelId),
+          effectiveFrontier(state, channelId),
+        )
+      )
+        return true;
+      if (hasMissingMsgMark()) return true;
+      for (const entry of byChannel.get(channelId) ?? []) {
+        const inScope = rootId
+          ? entry.parentId !== undefined &&
+            (entry.rootId === rootId || entry.threadRootId === rootId)
+          : !entry.parentId || entry.broadcast;
+        if (inScope && reads.localUnread(`msg:${entry.event.id}`)) return true;
+      }
+      return false;
+    },
+    /** Whether complete, uninterrupted, uncapped retained history for
+     * `channelId` (or one thread in it) rules out any unread person, unknown
+     * sender, or counted mention — independent of channel-bottom reads,
+     * local thread-follow inference, and timestamp shortcuts. */
+    rowEvidenceClean(channelId: string, rootId?: string) {
+      if (
+        closed ||
+        !allowed(channelId) ||
+        freshness !== "observed" ||
+        owing ||
+        !sampled ||
+        !known.has(channelId) ||
+        narrowed.has(channelId) ||
+        capped.has(channelId)
+      )
+        return false;
+      indexEvidence();
+      if (rootId !== undefined) {
+        const rootEvent = structural(rootId);
+        const rootOk =
+          rootChannels.get(rootId) === channelId ||
+          (!!rootEvent &&
+            channelOf(rootEvent) === channelId &&
+            contentKind(rootEvent));
+        if (!rootOk) return false;
+      }
+      const state = reads.state();
+      for (const entry of byChannel.get(channelId) ?? []) {
+        const inScope = rootId
+          ? entry.parentId !== undefined &&
+            (entry.rootId === rootId || entry.threadRootId === rootId)
+          : !entry.parentId || entry.broadcast;
+        if (!inScope) continue;
+        if (entry.quiet) continue;
+        if (selfAuthored(entry)) {
+          if (relayPending(entry)) return false;
+          continue;
+        }
+        if (entry.agentQuiet && !agentMention(entry)) continue;
+        // Exact per-message receipt only: the relay uses arrival order, so
+        // timestamp frontiers can misclassify same-second or slow-clock posts.
+        if (ownValue(state.frontiers, `msg:${entry.event.id}`) === undefined)
+          return false;
+      }
+      return true;
+    },
+    /** Classifies one retained message that arrived live after a relay row was
+     * confirmed read: `"settled-quiet"` can never become unread without an
+     * explicit local mark, `"mention-quiet"` is quiet under the current policy
+     * but must be re-checked if mention policy changes, and `"unread"` keeps
+     * the row unread (person, unknown sender, counted mention, or evicted). */
+    classifyLiveQuiet(
+      id: string,
+    ): "settled-quiet" | "mention-quiet" | "unread" {
+      if (closed || !events.has(id)) return "unread";
+      indexEvidence();
+      const entry = byId.get(id);
+      if (!entry || reads.localUnread(`msg:${id}`)) return "unread";
+      if (entry.quiet) return "settled-quiet";
+      if (selfAuthored(entry)) {
+        if (relayPending(entry)) return "unread";
+        return entry.mentioned ? "mention-quiet" : "settled-quiet";
+      }
+      if (entry.agentQuiet) {
+        if (agentMention(entry)) return "unread";
+        return entry.mentioned ? "mention-quiet" : "settled-quiet";
+      }
+      return "unread";
     },
     /** Whether a thread, or without `rootId` a channel's timeline, still
      * retains an agent's message classified quiet. */
@@ -6543,6 +6659,7 @@ export function createUnread({
       owing = true;
       reads.stale();
       publish();
+      notifyRepair();
     },
     clear() {
       epoch++;
@@ -6575,6 +6692,7 @@ export function createUnread({
       freshness = "unknown";
       error = undefined;
       publish();
+      notifyRepair();
       if (requested && !refresh) void repair();
     },
     dispose() {
@@ -6599,6 +6717,7 @@ export function createUnread({
       activityDirty.clear();
       shadowDirtyListeners.clear();
       evidenceListeners.clear();
+      repairListeners.clear();
       previewEvents.clear();
       receiptHomes.clear();
       checkedReceiptIds.clear();

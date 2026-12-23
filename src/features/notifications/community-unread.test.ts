@@ -1170,3 +1170,101 @@ it("on /buzz/v1, a tag is placed when its message arrives, DM tags only when hid
   changes.emit();
   expect(published()).toEqual({ unread: true, attention: 4 });
 });
+
+it("on /buzz/v1, quieted rows leave the badge without dropping mentions, gated or not", () => {
+  const fake = fakeSession();
+  const changes = signal();
+  const quietChanges = signal();
+  const gate = signal();
+  const row = (kind: ActivityRow["kind"], id: string, channelId = id) =>
+    ({ kind, id, channelId, unread: true }) as ActivityRow;
+  const rows = new Map<string, ActivityRow>([
+    ["channel:room", row("channel", "room")],
+    ["solo:solo", row("solo", "solo")],
+    ["thread:reply", row("thread", "reply", "room")],
+    ["channel:other", row("channel", "other")],
+  ]);
+  const scopes = new Map<string, { channelId: string; rootId?: string }>([
+    ["tag-thread", { channelId: "room", rootId: "reply" }],
+    ["tag-solo", { channelId: "solo" }],
+  ]);
+  let quiet = new Set(["room", "solo", "reply"]);
+  let state: ActivityState = {
+    ...relayState(relayTotals({ channel: 1, solo: 1, thread: 1, mention: 1 })),
+    rows,
+  };
+  Object.assign(fake.session, {
+    relayActivity: {
+      mode: "on",
+      snapshot: () => state,
+      subscribe: changes.subscribe,
+      messageScope: (id: string) => scopes.get(id),
+      eventsRevision: () => 0,
+      quietRow: (item: ActivityRow) => quiet.has(item.id),
+      subscribeQuiet: quietChanges.subscribe,
+    },
+  });
+  let focus = false;
+  const publish = vi.fn<(state: CommunityUnread | undefined) => void>();
+  cleanups.push(
+    observeCommunityUnread(fake.session, viewer, one, publish, {
+      allows: (target) =>
+        !focus ||
+        (target.kind === "conversation" && target.channelId === "solo"),
+      subscribe: gate.subscribe,
+    }),
+  );
+  const published = () => publish.mock.lastCall?.[0];
+  fake.join("room", "solo", "other");
+  // Quieted rows are subtracted from totals by kind, leaving unplaced mentions intact.
+  expect(published()).toEqual({ unread: true, attention: 1 });
+  // Mentions placed inside quieted thread or Solo rows are absorbed by rowCounts
+  // and removed along with their quieted rows, leaving the badge at 0.
+  state = {
+    ...relayState(relayTotals({ solo: 1, thread: 1, mention: 2 })),
+    rows,
+    mentions: ["tag-thread", "tag-solo"],
+  };
+  changes.emit();
+  expect(published()).toEqual({ unread: false, attention: 0 });
+  // When a thread or Solo row is not quieted (e.g. mentionsOfMe: "count"), its
+  // mention still counts once rather than twice.
+  quiet = new Set(["room"]);
+  quietChanges.emit();
+  expect(published()).toEqual({ unread: true, attention: 2 });
+  // Without mentions, quieted rows leave the badge completely clear.
+  quiet = new Set(["room", "solo", "reply"]);
+  state = {
+    ...relayState(relayTotals({ channel: 1, solo: 1, thread: 1 })),
+    rows,
+  };
+  changes.emit();
+  expect(published()).toEqual({ unread: false, attention: 0 });
+  // Quiet policy changes refresh subscribers even when relay rows stay the same.
+  quiet = new Set(["room", "reply"]);
+  quietChanges.emit();
+  expect(published()).toEqual({ unread: true, attention: 1 });
+  // Floor at 0 when more rows are quieted than the relay total holds.
+  quiet = new Set(["room", "solo", "reply", "other"]);
+  quietChanges.emit();
+  expect(published()).toEqual({ unread: false, attention: 0 });
+  // Gated mode skips quieted rows inside allowed conversations too.
+  focus = true;
+  gate.emit();
+  expect(published()).toEqual({ unread: false, attention: 0 });
+  quiet = new Set(["room", "reply"]);
+  quietChanges.emit();
+  expect(published()).toEqual({ unread: true, attention: 1 });
+  // Archived/ineligible rows already sit outside relay totals, so quieting one
+  // must not subtract from another eligible channel's unread dot.
+  focus = false;
+  rows.set("channel:archived", row("channel", "archived"));
+  quiet = new Set(["archived"]);
+  state = {
+    ...relayState(relayTotals({ channel: 1 })),
+    rows,
+  };
+  gate.emit();
+  changes.emit();
+  expect(published()).toEqual({ unread: true, attention: 0 });
+});

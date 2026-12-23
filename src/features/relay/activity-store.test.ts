@@ -1607,6 +1607,8 @@ test("a held since response preserves newer live updates and reconciles totals",
     });
     gate.release();
     await gate.arrived();
+    // Local sentHere override during the first since read must not count as relay-confirmed read.
+    expect(store.confirmedReadRows.has(`channel:${CHANNEL}`)).toBe(false);
     gate.release();
     await vi.waitFor(() => expect(store.sinceReadCompleted).toBe(2));
     expect(row(store, `channel:${CHANNEL}`)).toMatchObject({

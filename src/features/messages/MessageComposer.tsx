@@ -7216,6 +7216,9 @@ function Composer({
                               !attachments.items.length &&
                               !gifs?.length)
                           }
+                          unavailable={
+                            pluginChips.length ? SCHEDULE_WITH_CHIPS : undefined
+                          }
                           onSchedule={(at) => void send(true, at)}
                         />
                       );
@@ -7301,12 +7304,6 @@ function Composer({
                                   menuSlot("workspace", project)}
                               </>
                             }
-                            unavailable={
-                              pluginChips.length
-                                ? SCHEDULE_WITH_CHIPS
-                                : undefined
-                            }
-                            onSchedule={(at) => void send(true, at)}
                           />
                         )}
                       </>

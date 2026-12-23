@@ -1812,6 +1812,23 @@ test("presence snapshot progresses while an ordinary response body is held", asy
     await h.close();
   }
 });
+test.each([
+  [{}, undefined],
+  [{ directMessageConversion: false }, undefined],
+  [{ directMessageConversion: true }, true],
+])(
+  "the web transport converts group DMs only where its relay says so: %o",
+  async (capabilities, expected) => {
+    const h = await harness(() => Response.json([]), capabilities);
+    try {
+      expect(
+        (await connectBrokerTransport(h.base)).directMessageConversion,
+      ).toBe(expected);
+    } finally {
+      await h.close();
+    }
+  },
+);
 test("real outbox creates, invites and sends", async () => {
   const h = await harness(
     (call) =>

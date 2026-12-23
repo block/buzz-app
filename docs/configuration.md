@@ -188,7 +188,9 @@ descriptor is public routing data, version 2:
   adding its own. `trigger` is optional: when named, each turn's requests
   carry what started the turn (`mention`, `watch`, `timer`, `source`,
   `plugin`, `attention` or `catch-up`). Name it only once the gateway accepts
-  that header.
+  that header. `parent_session` is also optional: when named, model requests
+  from a goose delegate carry the session ID of the goose session that
+  delegated it. No other request carries it.
 - `upstreams`: a base path per harness (`claude-code`, `goose`, `codex`, `pi`).
   A harness without one keeps the user's own setup. `pi-databricks` is a
   pass-through for Pi's Databricks provider: Pi sends that provider's own

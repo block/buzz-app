@@ -76,7 +76,10 @@ export type GatewayRole = (typeof GATEWAY_ROLES)[number];
 /** Roles a descriptor may leave out, after the required ones in wire order.
  * A role the descriptor doesn't name is never sent, so a build adds one
  * only once its gateway accepts the header. */
-export const OPTIONAL_GATEWAY_ROLES = Object.freeze(["trigger"] as const);
+export const OPTIONAL_GATEWAY_ROLES = Object.freeze([
+  "trigger",
+  "parent_session",
+] as const);
 export type OptionalGatewayRole = (typeof OPTIONAL_GATEWAY_ROLES)[number];
 /** The build's context header profile: the launcher value, each role's
  * header name and the prefixes reserved to Buzz. Deployed values come only
@@ -370,6 +373,8 @@ function bundle(
     message_id: fields.message_id,
     thread_id: fields.thread_id,
     trigger: fields.trigger,
+    // Native adds it, to a delegated child's requests only.
+    parent_session: undefined,
   };
   const headers: Record<string, string> = {};
   let bytes = 0;

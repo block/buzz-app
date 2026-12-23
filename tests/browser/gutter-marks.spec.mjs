@@ -42,7 +42,7 @@ for (const density of ["default", "compact"]) {
       browserName === "webkit" && process.platform === "darwin"
         ? "Alt+Tab"
         : "Tab";
-    if (density === "compact") await page.clock.install();
+    await page.clock.install();
     await page.setViewportSize({ width: 860, height: 700 });
     await page.goto(`/tests/fixtures/activity-groups.html?thread-title&gutter`);
     await page
@@ -78,6 +78,9 @@ for (const density of ["default", "compact"]) {
       // Crossing from the mark into the card must keep the row actionable.
       await previewRow.hover();
       if (width === 860) {
+        // Stay on the row through the hover grace period, then hold time
+        // still so a quick keyboard return races the pointer leaving.
+        await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
         await previewRow.click();
         await expect(mark).toBeFocused();
         await expect(page.locator("output")).toHaveText(
@@ -88,8 +91,13 @@ for (const density of ["default", "compact"]) {
         // still Tab back into the preview before any automatic handoff.
         await page.keyboard.press(`Shift+${tab}`);
         await page.keyboard.press(tab);
+        // Let the previous hover's delayed close fire after keyboard entry.
+        await page.clock.runFor(100);
+        await page.clock.resume();
         await expect(mark).toBeFocused();
         await expect(previewRow).toBeVisible();
+        await page.keyboard.press(tab);
+        await expect(previewRows.first()).toBeFocused();
         await page.keyboard.press("Escape");
         await expect(previewRows).toHaveCount(0);
         // The fixture's output moves history. Finish that reflow before

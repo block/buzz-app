@@ -519,7 +519,10 @@ export function GutterMarkRun({
   const [gap, setGap] = useState(emptyGap);
   const appliedGap = useRef(emptyGap);
   const refreshGap = useRef<() => boolean>(() => true);
-  const [preview, setPreview] = useState<GutterArrivalSide>();
+  const [preview, setPreview] = useState<{
+    side: GutterArrivalSide;
+    byFocus: boolean;
+  }>();
   const [focusRelayRequest, setFocusRelayRequest] = useState<
     { id: string; token: object } | undefined
   >(undefined);
@@ -1135,7 +1138,10 @@ export function GutterMarkRun({
     ? arrival?.active?.version
     : undefined;
   // An arrival replaces the preview. Dismissing it must not reopen the old list.
-  if (preview && (preview === activeArrivalSide || !sideGroups.has(preview)))
+  if (
+    preview &&
+    (preview.side === activeArrivalSide || !sideGroups.has(preview.side))
+  )
     setPreview(undefined);
 
   // A verified relay can move the entire group to the other side. Its old
@@ -1274,12 +1280,25 @@ export function GutterMarkRun({
             intent="gutter"
             side={side === "left" ? "right" : "left"}
             align="start"
-            open={!expanded && !activeArrival && preview === side}
+            open={!expanded && !activeArrival && preview?.side === side}
             onOpenChange={(open, details) => {
+              // A delayed mouseleave from the previous hover can arrive
+              // after Tab has already reopened this side by keyboard.
+              if (
+                !open &&
+                details.reason === "trigger-hover" &&
+                preview?.side === side &&
+                preview.byFocus &&
+                focusedGroup.current === side
+              ) {
+                details.cancel();
+                return;
+              }
+              const byFocus = details.reason === "trigger-focus";
               const pending = threadOpener.current;
               if (
                 open &&
-                details.reason === "trigger-focus" &&
+                byFocus &&
                 pending?.mark === details.event.target &&
                 !pending.tabbing
               ) {
@@ -1292,18 +1311,19 @@ export function GutterMarkRun({
                 open &&
                 (expanded ||
                   activeArrival ||
-                  (details.reason === "trigger-focus"
+                  (byFocus
                     ? focusAfterCollapse.current
                     : dismissedHover.current))
               ) {
                 details.cancel();
                 return;
               }
-              if (open) setPreview(side);
-              else {
+              if (open) {
+                setPreview({ side, byFocus });
+              } else {
                 // Blur can close the old side after Tab has opened the other.
                 setPreview((current) =>
-                  current === side ? undefined : current,
+                  current?.side === side ? undefined : current,
                 );
               }
             }}

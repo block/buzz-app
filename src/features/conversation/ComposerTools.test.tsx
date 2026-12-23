@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
-import { Activity } from "react";
+import { Activity, useContext } from "react";
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { RelaySession } from "../relay/session";
 import { ComposerTools } from "./ComposerTools";
 import type { ComposerTool, ContributionReader } from "./contracts";
+import { InsertTeamContext, type InsertTeam } from "./insert-team";
+import { bundledContribution } from "../../plugins/provenance";
 
 afterEach(cleanup);
 
@@ -84,4 +86,68 @@ it("keeps a hidden tool's commands retired after its workspace is shown again", 
   expect(first?.("stale")).toBe(false);
   expect(saved.at(-1)?.("two")).toBe(true);
   expect(typed).toEqual(["one", "two"]);
+});
+
+it("gives a bundled tool alone the team insert, until the tool goes", () => {
+  const seen = new Map<string, InsertTeam | undefined>();
+  const inserter = (pluginId: string) => ({
+    ...tool(pluginId, pluginId),
+    component: function Inserter() {
+      const insertTeam = useContext(InsertTeamContext);
+      seen.set(pluginId, insertTeam);
+      return null;
+    },
+  });
+  const listed = [inserter("buzz.mentions"), inserter("example.plugin")];
+  bundledContribution(listed[0] as never);
+  const insertTeam = vi.fn(() => true);
+  const view = render(
+    <ComposerTools
+      {...props}
+      insertTeam={insertTeam}
+      registry={{ snapshot: () => listed as never, subscribe: () => () => {} }}
+    />,
+  );
+  expect(seen.get("example.plugin")).toBeUndefined();
+  const insert = seen.get("buzz.mentions");
+  const crew = [{ pubkey: "a".repeat(64), name: "Mic" }];
+  expect(insert?.(crew, "Crew")).toBe(true);
+  expect(insertTeam).toHaveBeenCalledExactlyOnceWith(crew, "Crew");
+  view.unmount();
+  expect(insert?.(crew, "Crew")).toBe(false);
+  expect(insertTeam).toHaveBeenCalledOnce();
+});
+
+it("tells only a bundled tool how many faces are left out", () => {
+  const draw =
+    (id: string) =>
+    ({ audience }: { audience?: { overflow?: number } }) => (
+      <button type="button">
+        {`${id}${audience?.overflow ? ` +${audience.overflow}` : ""}`}
+      </button>
+    );
+  const ours = {
+    ...tool("example.stickers", "Stickers"),
+    component: draw("Stickers"),
+  };
+  bundledContribution(ours);
+  const theirs = {
+    ...tool("example.polls", "Polls"),
+    component: draw("Polls"),
+  };
+  const listed = [ours, theirs];
+  render(
+    <ComposerTools
+      {...props}
+      registry={{ snapshot: () => listed as never, subscribe: () => () => {} }}
+      audience={{
+        recipients: [],
+        named: false,
+        overflow: 2,
+        only: () => {},
+        toggle: () => {},
+      }}
+    />,
+  );
+  expect(names()).toEqual(["Polls", "Stickers +2"]);
 });

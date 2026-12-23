@@ -709,6 +709,7 @@ it("keeps stopped-turn notices on their request or direct reply when an unrelate
       <ChannelTimeline
         channelId="c"
         scope="stopped-relay-check"
+        startsThreads={false}
         viewer={viewer.pubkey}
         queries={session}
         window={makeWindow(rows)}
@@ -728,7 +729,7 @@ it("keeps stopped-turn notices on their request or direct reply when an unrelate
     nova.pubkey,
     11,
     "Checking staging now",
-    { request: request1.id },
+    { request: request1.id, threadTitle: true },
   );
   const unrelatedRelay1 = makeRow(
     "3".repeat(64),
@@ -759,6 +760,12 @@ it("keeps stopped-turn notices on their request or direct reply when an unrelate
   await act(() =>
     session.agentActivity.interrupt(nova.pubkey, "c", request1.id),
   );
+  expect(
+    within(rowEl(directReply.id)).getByRole("button", {
+      name: /Checking staging now/,
+      expanded: false,
+    }),
+  ).toBeVisible();
   expect(within(rowEl(directReply.id)).getByText("Stopped")).toBeVisible();
   expect(within(rowEl(request1.id)).queryByText("Stopped")).toBeNull();
 

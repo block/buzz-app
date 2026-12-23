@@ -1,4 +1,5 @@
 // biome-ignore-all lint/a11y/noNoninteractiveTabindex: The history region must support keyboard scrolling.
+import { useMinimization, useMinimizationFocus } from "./minimized-messages";
 import { findMessageRenderer } from "../conversation/MessageBody";
 import { TargetOpenerProvider } from "../conversation/opener";
 import { GutterMarkRun } from "./GutterMarkRun";
@@ -45,6 +46,7 @@ import type {
 import type { RelaySession } from "../relay/session";
 import type { MessageAttention } from "../relay/unread";
 import {
+  startTransition,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -55,7 +57,7 @@ import {
   Fragment,
   type KeyboardEvent,
   type ReactNode,
-  type Ref,
+  type RefObject,
 } from "react";
 import {
   Virtualizer,
@@ -203,9 +205,8 @@ function subscribeDocumentActive(listener: () => void) {
   };
 }
 const TIMELINE_PLACE = "timeline";
-// Rows Virtua keeps mounted beyond the viewport, in pixels. A visit first
-// mounts only Virtua's default margin, so opening a conversation renders the
-// rows in view; the scroll buffer follows once the main thread is idle.
+// Pixels beyond the viewport. Keep Virtua's default margin while finding
+// the opening position with estimated heights.
 const OPEN_BUFFER_PX = 200;
 const SCROLL_BUFFER_PX = 1600;
 /** Run `callback` once the main thread is idle: within 500ms, or after 50ms
@@ -219,21 +220,83 @@ function afterIdle(callback: () => void) {
   return () => clearTimeout(id);
 }
 
-/** Opens with Virtua's default overscan so switching paints visible rows
- * first, then raises the scroll buffer once idle without re-rendering
- * Timeline or its positioning effects. Waits one animation frame before
- * scheduling idle work so WebKit's timeout fallback cannot fire before the
- * opening click paints. */
-function DeferredVirtualizer<T>(
-  props: Omit<VirtualizerProps<T>, "bufferSize"> & {
-    ref?: Ref<VirtualizerHandle>;
-  },
-) {
+/** Virtua starts with 40px per row, so a viewport of tall messages mounts
+ * most of a page only to discard it after measuring. Seed the default with a
+ * bounded sample of recent rows. Leave every row unmeasured so Virtua still
+ * learns the actual median as soon as it has a screen of measurements. */
+function openingEstimate(
+  rows: readonly TimelineRow[],
+  folded: ReadonlySet<string>,
+): VirtualizerHandle["cache"] {
+  const sample = rows.slice(-12);
+  if (!sample.length) return [[], 40];
+  let pixels = 0;
+  for (const row of sample) {
+    // Folded rows still occupy a slot, but add no height. Most details
+    // show only a brief. Approximate its first block and four-line cap
+    // without parsing Markdown on the switch.
+    if (folded.has(row.id)) continue;
+    const details = row.audience === "details";
+    const text = details
+      ? (row.content.slice(0, 320).split(/\r?\n[ \t]*\r?\n/, 1)[0] ?? "")
+      : row.content.slice(0, 1600);
+    const extraLines =
+      Math.floor(text.length / 80) + text.split("\n", 12).length - 1;
+    pixels += 40 + (details ? Math.min(extraLines, 3) : extraLines) * 20;
+    // A clipped brief also has a Show more control and padding.
+    if (details && (text.length < row.content.length || extraLines > 3))
+      pixels += 60;
+    if (row.attachments.length) pixels += 160;
+    if (row.reactions.length) pixels += 32;
+  }
+  // Virtua fills an empty size list with unmeasured entries. Using
+  // itemSize here would disable its automatic estimation for this visit.
+  return [[], Math.max(40, Math.round(pixels / sample.length))];
+}
+
+/** With restored geometry, Virtua already knows which rows fill the
+ * viewport. Mount only those first. Let the next click interrupt rendering
+ * the offscreen buffer without re-running Timeline's positioning effects.
+ * Schedule idle work after a frame so WebKit's timeout fallback cannot
+ * fire before the opening click paints. */
+function DeferredVirtualizer({
+  startAtBottom,
+  foldedActivity,
+  ...props
+}: Omit<VirtualizerProps<TimelineRow>, "bufferSize"> & {
+  data: readonly TimelineRow[];
+  ref: RefObject<VirtualizerHandle | null>;
+  startAtBottom: boolean;
+  foldedActivity: ReadonlySet<string>;
+}) {
+  const [cache] = useState(
+    () => props.cache ?? openingEstimate(props.data, foldedActivity),
+  );
+  const openingBuffer = props.cache ? 0 : OPEN_BUFFER_PX;
+  const { scrollRef, ref } = props;
+  // A switch inside a frame can let the first viewport measurement paint
+  // older messages before the usual positioning frame. Scroll once Virtua
+  // has attached, while its viewport is still unmeasured. Leave saved reading
+  // positions and explicit jumps to the ordinary positioning logic.
+  useLayoutEffect(() => {
+    if (!startAtBottom || ref.current?.viewportSize !== 0) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      const scroller = scrollRef?.current;
+      if (!cancelled && scroller && ref.current?.viewportSize === 0)
+        followLayout(scroller, latestScrollTop(scroller));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [startAtBottom, scrollRef, ref]);
   const [buffered, setBuffered] = useState(false);
   useEffect(() => {
     let cancelIdle: (() => void) | undefined;
     const frame = requestAnimationFrame(() => {
-      cancelIdle = afterIdle(() => setBuffered(true));
+      cancelIdle = afterIdle(() => {
+        startTransition(() => setBuffered(true));
+      });
     });
     return () => {
       cancelAnimationFrame(frame);
@@ -243,7 +306,8 @@ function DeferredVirtualizer<T>(
   return (
     <Virtualizer
       {...props}
-      bufferSize={buffered ? SCROLL_BUFFER_PX : OPEN_BUFFER_PX}
+      cache={cache}
+      bufferSize={buffered ? SCROLL_BUFFER_PX : openingBuffer}
     />
   );
 }
@@ -998,16 +1062,21 @@ function Timeline({
       });
   }, []);
   const titlePresentation = useThreadTitlePresentation(scope, channelId);
-  const messageRenderers = useSyncExternalStore(
-    extensions?.messages?.subscribe ?? noSubscribe,
-    extensions?.messages?.snapshot ?? noContributions,
-    noContributions,
+  const { messageRenderers, minimized, kept, separate } = useMinimization(
+    chronologicalRows,
+    extensions,
+    viewer ?? queries.viewer,
+    "timeline",
+    undefined,
+    startsThreads,
   );
   const titleRuns = useMemo(() => {
     if (titlePresentation !== "gutter") return [];
     return gutterRuns(
       chronologicalRows,
       (row) => {
+        if (kept.has(row.id)) return false;
+        if (minimized.has(row.id)) return true;
         if (findMessageRenderer(messageRenderers, row)) return false;
         if (isGutterEligibleRelay(row))
           return !row.threadRootId && row.replyCount === 0;
@@ -1021,6 +1090,8 @@ function Timeline({
     chronologicalRows,
     startsThreads,
     messageRenderers,
+    minimized,
+    kept,
     newMessageBoundaryId,
   ]);
   const gutterIds = useMemo(
@@ -1028,13 +1099,20 @@ function Timeline({
     [titleRuns],
   );
   const relayed = useMemo(
-    () => relayedRuns(chronologicalRows, newMessageBoundaryId, gutterIds),
-    [chronologicalRows, newMessageBoundaryId, gutterIds],
+    () =>
+      relayedRuns(
+        chronologicalRows,
+        newMessageBoundaryId,
+        new Set([...gutterIds, ...separate]),
+      ),
+    [chronologicalRows, newMessageBoundaryId, gutterIds, separate],
   );
   const presentation = useActivityPresentation(
     chronologicalRows,
     queries.agentActivity,
     agentPubkeys,
+    undefined,
+    separate,
   );
   const followingAgents = useMemo(
     () => agentsPostingAfter(chronologicalRows, agentPubkeys),
@@ -1117,7 +1195,10 @@ function Timeline({
       : { id: initialPosition.anchor.id, intent: 0 },
   );
   if (activityRestore) {
-    if (intent.current !== activityRestore.intent)
+    if (
+      intent.current !== activityRestore.intent ||
+      kept.has(activityRestore.id)
+    )
       setActivityRestore(undefined);
     else if (
       noticeIds.has(activityRestore.id) ||
@@ -1542,9 +1623,19 @@ function Timeline({
   const detached = useRef(false);
   detached.current = !!window.hasNewer && !window.refreshing;
   const messageDensity = useMessageDensity();
+  useMinimizationFocus({
+    scroller,
+    kept,
+    focusedMessageId,
+    runs: titleRuns,
+    expandedActivity,
+    compact: messageDensity === "compact",
+    viewer: viewer ?? queries.viewer,
+  });
   const gutterArrival = useGutterArrivalPreview({
     enabled: titlePresentation === "gutter",
     runs: titleRuns,
+    minimized,
     rows,
     windowStatus: window.status,
     awaitingHead,
@@ -1706,8 +1797,11 @@ function Timeline({
     [rows, noticeIds],
   );
   const updateJumpToLatest = useCallback(
-    (element: HTMLElement) => {
+    (element: HTMLElement, followingLayout = false) => {
       const bottom = nearBottom(element);
+      // A layout gap must not dismiss a live gutter preview while following.
+      // Reaching the bottom still clears arrivals, including after a send.
+      if (!bottom && followingLayout) return;
       setShowJumpToLatest(!bottom);
       if (bottom) setNewMessageCount(0);
       else dismissGutterArrival();
@@ -1820,10 +1914,10 @@ function Timeline({
           : run.gutter.map((row) => row.id),
       ),
     );
-    if (!hidden.size) return;
+    if (!hidden.size && !kept.size) return;
     const toPrune: string[] = [];
     for (const id of openRelays) {
-      if (hidden.has(id)) toPrune.push(id);
+      if (hidden.has(id) || kept.has(id)) toPrune.push(id);
     }
     if (!toPrune.length) return;
     setOpenRelays((current) => {
@@ -1839,10 +1933,10 @@ function Timeline({
       for (const id of toPrune) next.delete(id);
       return next;
     });
-  }, [openRelays, titleRuns, expandedActivity]);
+  }, [openRelays, titleRuns, expandedActivity, kept]);
   const activityReveal = useRef<unknown[]>([]);
-  const relayReveal = useRef<
-    { id: string; request: unknown; relayed: boolean } | undefined
+  const disclosureReveal = useRef<
+    { id: string; request: unknown; inline: boolean } | undefined
   >(undefined);
   useLayoutEffect(() => {
     const id = targetId ?? revealMessageId;
@@ -1854,7 +1948,8 @@ function Timeline({
     // A target that joins a group later, as a relay does once its owner
     // verifies, opens that group. One that stays in a group stays as the
     // reader left it, even when paging or the unread line reshapes the group.
-    const visit = [request, !!older];
+    // A policy already showed the target. Let it fold when the policy clears.
+    const visit = [request, !!older || kept.has(id)];
     if (!visit.every((part, index) => part === activityReveal.current[index])) {
       activityReveal.current = visit;
       if (
@@ -1864,18 +1959,22 @@ function Timeline({
       )
         setExpandedActivity((expanded) => new Set([...expanded, ...older]));
     }
-    const relayedTarget = isVerifiedRelay(targetRow);
-    const prior = relayReveal.current;
+    // A late renderer or root can introduce a disclosure after navigation.
+    // A kept card is already visible, so clearing a policy is not a new reveal.
+    const inline = isVerifiedRelay(targetRow) || separate.has(targetRow.id);
+    const prior = disclosureReveal.current;
     const sameReveal = prior?.id === id && Object.is(prior.request, request);
-    if (!sameReveal || prior.relayed !== relayedTarget) {
-      relayReveal.current = { id, request, relayed: relayedTarget };
-      if (relayedTarget) {
+    if (!sameReveal || prior.inline !== inline) {
+      disclosureReveal.current = { id, request, inline };
+      if (inline && !kept.has(targetRow.id)) {
         setOpenRelays((current) =>
           current.has(id) ? current : new Set([...current, id]),
         );
       }
     }
   }, [
+    separate,
+    kept,
     activity,
     chronologicalRows,
     targetId,
@@ -2090,6 +2189,10 @@ function Timeline({
     window.rows,
     (row) => !row.membership && !row.huddle,
   );
+  const latestPublic = newestRow(
+    window.rows,
+    (row) => !row.membership && !row.huddle && row.audience !== "agents",
+  );
   // The channel's read mark stops at its newest top-level post: an "Also send
   // to channel" reply at the bottom is not one.
   const latestPost = newestRow(
@@ -2104,12 +2207,13 @@ function Timeline({
     settled,
     restoring,
     latestMessageId: latestRow?.id,
-    catchUpMessageId: latestPost?.id,
+    catchUpMessageId: latestPost?.id ?? null,
+    publicMessageId: latestPublic?.id,
     // Expanded details taller than the view show from their start (`tallOpened`).
     startMessageId:
-      latestPost?.id === latestRow?.id && latestPost?.audience === "details"
-        ? latestPost.id
-        : undefined,
+      latestPublic?.audience === "details" ? latestPublic.id : undefined,
+    agentsOnly: (id) =>
+      window.rows.find((row) => row.id === id)?.audience === "agents",
     // Reading before the entry boundary settles would erase the evidence it
     // waits for: catch-up reads every loaded row and observe the unread ones,
     // and either advances the read revision that settles it with no line.
@@ -3253,11 +3357,9 @@ function Timeline({
           edge.current?.clientWidth === size.width &&
           element.clientHeight === size.height
         ) {
-          recordPosition(
-            element,
-            layoutCorrection.current && !pointerHeld.current,
-          );
-          updateJumpToLatest(element);
+          const adjusting = layoutCorrection.current && !pointerHeld.current;
+          recordPosition(element, adjusting);
+          updateJumpToLatest(element, adjusting && follow.current);
         }
         if (upwardGesture.current)
           observePace(pace.current, element.scrollTop, performance.now());
@@ -3305,6 +3407,17 @@ function Timeline({
       />
       {width > 0 && (
         <DeferredVirtualizer
+          foldedActivity={foldedActivity}
+          startAtBottom={
+            rows.length > 0 &&
+            size.height > 0 &&
+            (initialPosition?.bottom || !initialPosition?.anchor) &&
+            !targetId &&
+            !returning &&
+            !revealMessageId &&
+            !window.hasNewer &&
+            !intent.current
+          }
           ref={handle}
           scrollRef={scroller}
           // Before Virtua measures its viewport there is no reading position
@@ -3428,7 +3541,7 @@ function Timeline({
             const stacksUnderPrevious =
               !!previousRow &&
               !foldedActivity.has(previousRow.id) &&
-              continuesMessageGroup(previousRow, row);
+              continuesMessageGroup(previousRow, row, minimized);
             const renderMessage = (
               row: ChannelMessage,
               inside = false,
@@ -3479,7 +3592,7 @@ function Timeline({
                       liveAgentsStackWithPrevious(liveAgents, row.authorId)) ||
                     (!!nextRow &&
                       !foldedActivity.has(nextRow.id) &&
-                      continuesMessageGroup(row, nextRow))
+                      continuesMessageGroup(row, nextRow, minimized))
                   }
                   session={queries}
                   scope={scope}
@@ -3501,6 +3614,8 @@ function Timeline({
                   canOpenLink={canOpenLink}
                   onOpenThread={onOpenThread}
                   onOpenTitle={onOpenTitle}
+                  minimized={minimized.get(row.id)}
+                  keepExpanded={kept.has(row.id)}
                   relayOpen={openRelays.has(row.id)}
                   onRelayOpenChange={handleRelayOpenChange}
                   startsThreads={startsThreads}
@@ -3574,6 +3689,7 @@ function Timeline({
                       })()}
                     {"gutter" in disclosure ? (
                       <GutterMarkRun
+                        minimized={minimized}
                         run={disclosure}
                         renderMembership={renderMembership}
                         gutterMarks={extensions?.gutterMarks}
@@ -3807,7 +3923,3 @@ function Timeline({
     </>
   );
 }
-
-const noSubscribe = () => () => {};
-const emptyContributions: readonly never[] = [];
-const noContributions = () => emptyContributions;

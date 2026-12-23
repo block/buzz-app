@@ -204,10 +204,10 @@ import {
   draftTokens,
   distinctTokens,
   MESSAGE_TOKENS_TAG,
-  messageTokenTags,
   readMessageTokens,
   signMessageTokens,
 } from "./message-tokens";
+import { draftChips, draftReferences } from "./draft-message";
 import { chipLabel } from "./composer-token";
 import type { RelaySession } from "../relay/session";
 import {
@@ -4849,10 +4849,7 @@ function Composer({
     let releaseAdded = () => {};
     let handedOff = false;
     try {
-      const tokens = signedTokens(captured);
-      const teams = draftTeams(captured);
-      teamMentionTags(teams);
-      messageTokenTags(tokens, composerMarkdown(captured), teams);
+      const { tokens, teams } = draftChips(captured);
       if (command && onCommand) {
         const handled = onCommand(command, attempt.signal);
         if (handled !== false) {
@@ -5961,7 +5958,7 @@ function Composer({
   useLayoutEffect(() => {
     chipTarget.current = chipDocument;
   }, [chipDocument]);
-  const draftChips = useMemo(
+  const rowChipCommands = useMemo(
     () => ({
       document: chipDocument,
       current: () => chipTarget.current,
@@ -5993,7 +5990,7 @@ function Composer({
           canOpen={canOpenLink ?? cannotOpen}
           open={accessoryCommands.open}
           onFocusedRemoval={toolCommands.focus}
-          draftChips={chipsRefused() ? undefined : draftChips}
+          draftChips={chipsRefused() ? undefined : rowChipCommands}
         />
       )}
     </div>
@@ -7314,6 +7311,7 @@ function Composer({
                                     menu
                                     hidden={hidden}
                                     slot={menuSlot}
+                                    installedRow={installedRow}
                                     {...toolProps}
                                   />
                                 ),

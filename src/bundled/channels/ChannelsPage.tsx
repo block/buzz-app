@@ -1,6 +1,12 @@
 import { viewerMember } from "../../features/relay/membership";
 import { splitPartition } from "../../features/relay/partition";
 import { useChannelHistoryFocus } from "./useChannelHistoryFocus";
+import {
+  ChannelContentView,
+  capitalized,
+  channelNoun,
+  useChannelView,
+} from "./ChannelView";
 import type { Conversation } from "../../features/conversation/service";
 import { StartLinkedChat, canStartLinkedChat } from "./StartLinkedChat";
 import {
@@ -995,6 +1001,15 @@ function ChannelWorkspace({
     !requestedThread
       ? requestedMessage
       : undefined;
+  // Exact destinations need the timeline, even in a channel a plugin draws.
+  const exactDestination =
+    !!(requestedMessage || requestedThread) ||
+    (navigation?.target.kind === "conversation" &&
+      !!(navigation.target.forward || navigation.target.context));
+  const channelView = useChannelView(
+    extensions?.channelViews,
+    composingMessage || draft || exactDestination ? undefined : current,
+  );
   const membersRequested =
     navigation?.target.kind === "conversation" &&
     navigation.target.panel === "members";
@@ -3371,7 +3386,7 @@ function ChannelWorkspace({
             key={`${current.id}:${!!current.archived}:${current.viewerRole}`}
             channel={current}
             session={queries}
-            noun={lifecycleNoun(current)}
+            noun={lifecycleNoun(current, handoff.channelViews)}
             choose={(action, trigger) =>
               handoff.openLifecycle(current, action, trigger)
             }
@@ -4006,6 +4021,19 @@ function ChannelWorkspace({
         : undefined,
     [drawerContext, openPinnedMessages, pinsPanel],
   );
+  const content =
+    channelView && current ? (
+      <ChannelContentView
+        key={current.id}
+        entry={channelView}
+        channel={current}
+        session={queries}
+        navigation={navigation}
+        fallback={body}
+      />
+    ) : (
+      body
+    );
   const workspace = (
     <SplitBoard
       channelId={currentId}
@@ -4203,7 +4231,7 @@ function ChannelWorkspace({
                 </SoloHeading>
               ) : null}
               {solo ? (
-                body
+                content
               ) : (
                 <div className={styles.mainWorkspace}>
                   {/* A floating dock covers these tabs but keeps them mounted, so they count as hidden. */}
@@ -4282,7 +4310,7 @@ function ChannelWorkspace({
                               ref={channelConversation}
                               className={styles.conversation}
                             >
-                              {body}
+                              {content}
                             </div>
                           ),
                         },
@@ -4380,7 +4408,7 @@ function ChannelWorkspace({
                           ? [
                               {
                                 id: "settings",
-                                label: "Channel settings",
+                                label: `${capitalized(channelNoun(current, handoff?.channelViews))} settings`,
                                 icon: <GearIcon size="1rem" />,
                                 close: closeSettings,
                                 content: settingsContent,

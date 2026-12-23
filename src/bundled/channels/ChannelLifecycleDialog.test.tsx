@@ -50,6 +50,8 @@ const warning = "This deletes the channel for everyone. You can’t undo this.";
 function mount(
   lifecycle: ChannelLifecycleCapability,
   action: ChannelLifecycleAction = "delete",
+  noun?: string,
+  visibility?: "public" | "private",
 ) {
   const callbacks = { close: vi.fn(), completed: vi.fn(), failed: vi.fn() };
   const view = render(
@@ -59,6 +61,8 @@ function mount(
         channelName="Fixture"
         action={action}
         lifecycle={lifecycle}
+        {...(noun && { noun })}
+        {...(visibility && { visibility })}
         {...callbacks}
       />
     </ToastProvider>,
@@ -283,4 +287,24 @@ it("reports a leave the relay stored for the channel's membership authority as r
   expect(completed).not.toHaveBeenCalled();
   expect(failed).not.toHaveBeenCalled();
   expect(close).toHaveBeenCalledOnce();
+});
+
+it("names a plugin's channel by its view's noun", async () => {
+  const lifecycle = capability();
+  const { view } = mount(lifecycle, "archive", "board");
+  expect(
+    screen.getByRole("dialog", { name: "Archive board: Fixture" }),
+  ).toHaveAccessibleDescription(
+    "Archive this board for everyone and remove it from the sidebar. Find it in search to unarchive it later.",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Archive board" }));
+  await flush();
+  expect(screen.getByText("Board archived: Fixture")).toBeInTheDocument();
+  view.unmount();
+  mount(lifecycle, "leave", "board", "public");
+  expect(
+    screen.getByRole("dialog", { name: "Leave board: Fixture" }),
+  ).toHaveAccessibleDescription(
+    "Leave this board and remove it from your sidebar.",
+  );
 });

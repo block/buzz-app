@@ -731,8 +731,10 @@ function relayReading(
   type History = {
     connection: unknown;
     marks: Map<string, Mark>;
-    /** The last catch-up sent, and what its reader was shown. */
-    caughtUp?: { mark: Mark; shown: ReadonlySet<string> } | undefined;
+    /** The catch-ups sent since a new message for people was shown, and what
+     * their reader was shown. An older one may be applied while a newer one
+     * is pending. */
+    caughtUp?: { marks: Mark[]; shown: ReadonlySet<string> } | undefined;
   };
   const sent = new Map<string, History>();
   const unsent = (
@@ -751,16 +753,19 @@ function relayReading(
     const read = rows.listsRead(scope);
     const row = shown && rows.row(scope);
     const preview = row?.preview?.id;
+    // A row marked unread, or a new message for people, needs a new catch-up.
+    if (
+      row?.unread ||
+      (shown &&
+        ![...shown].every(
+          (id) => caughtUp?.shown.has(id) || intents.forAgents(id),
+        ))
+    )
+      caughtUp = undefined;
     // The relay applied a catch-up past every message for people shown here,
     // so one for agents only has nothing left to read.
     const covered =
-      read &&
-      !!shown &&
-      !!caughtUp &&
-      store.throughApplied(caughtUp.mark) &&
-      [...shown].every(
-        (id) => caughtUp?.shown.has(id) || intents.forAgents(id),
-      );
+      read && caughtUp?.marks.some((mark) => store.throughApplied(mark));
     const fresh: Mark[] = [];
     for (const [index, messageId] of ids.entries()) {
       const previous = marks.get(messageId);
@@ -781,7 +786,10 @@ function relayReading(
     if (!fresh.length) return fresh;
     const first = fresh[0];
     if (shown && first && first.messageId === ids[0])
-      caughtUp = { mark: first, shown: new Set(shown) };
+      caughtUp = {
+        marks: [...(caughtUp?.marks ?? []), first].slice(-SENT_IDS),
+        shown: caughtUp?.shown ?? new Set(shown),
+      };
     for (const mark of fresh) {
       marks.set(mark.messageId, mark);
       if (marks.size > SENT_IDS)

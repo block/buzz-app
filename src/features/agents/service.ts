@@ -4301,7 +4301,15 @@ export class AgentsService extends Service implements Agents {
     return value;
   };
 
-  async create({ type, name, picture, config, community }: NewAgent) {
+  readonly createAttention = true as const;
+  async create({
+    type,
+    name,
+    picture,
+    config,
+    community,
+    attention,
+  }: NewAgent) {
     if (!name.trim()) throw new Error("Name the agent");
     // Checked against the store, not a rendered prop; every write below
     // reads the same selection in this same turn.
@@ -4311,6 +4319,14 @@ export class AgentsService extends Service implements Agents {
     )
       throw new CommunityChanged();
     const remote = this.types().find((entry) => entry.key === type)?.remote;
+    if (attention) {
+      if (remote)
+        throw new Error("A hosted agent's attention is its provider's");
+      // Checked before its key exists, so a refused object creates nothing.
+      let probe = blank("" as AgentKey);
+      for (const [slug, value] of Object.entries(attention))
+        probe = setAttention(probe, slug, value);
+    }
     if (remote) {
       const listed = recordPicture(picture);
       if (picture && !listed)
@@ -4345,7 +4361,7 @@ export class AgentsService extends Service implements Agents {
       async (native, destination, owner) => ({
         agent: await native.create(destination, owner, type, name.trim()),
       }),
-      { config, picture },
+      { config, picture, ...(attention ? { attention } : {}) },
     );
   }
   creationRequests = () => this.requests;

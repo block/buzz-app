@@ -11392,6 +11392,74 @@ it("saves nothing when native create fails", async () => {
   expect(storage.getItem("buzz.agents.v1")).toBeNull();
 });
 
+it("creates an agent complete in one call: its config with MCP servers, and its Interest and timer", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const { service, run, native } = await setup();
+  const mcpServers: McpList = {
+    enabledInherited: [],
+    servers: [
+      {
+        name: "tools",
+        enabled: true,
+        slot: "0123456789abcdef",
+        transport: "stdio",
+        command: "node",
+        args: ["server.mjs"],
+        env: [],
+      },
+    ],
+  };
+  const attention = {
+    "interest/report": {
+      type: "interest",
+      title: "Daily report",
+      instructions: "Post the report in the team channel.",
+    },
+    "watch/daily": {
+      type: "timer",
+      interest_id: "report",
+      prompt: "Write today's report",
+      enabled: true,
+      interval_secs: 60,
+      armed_at: 1_000,
+      max_occurrences: null,
+      expires_at: null,
+    },
+  } as const;
+  const agent = await service.create({
+    type: "example/echo",
+    name: "Echo",
+    config: { reply: "chosen", mcpServers },
+    attention,
+  });
+  // Only what it was given: none of the type's default attention.
+  expect(Object.keys(agent.attention)).toEqual([
+    "interest/report",
+    "watch/daily",
+  ]);
+  expect(service.currentMcp(agent.key)).toMatchObject({
+    ok: true,
+    list: mcpServers,
+  });
+  // The timer runs with no further step, on the config it was created with.
+  await vi.advanceTimersByTimeAsync(60_000);
+  await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+  expect(run.mock.calls[0]?.[0]).toMatchObject({
+    trigger: { type: "timer", slug: "watch/daily" },
+    config: { reply: "chosen", mcpServers },
+  });
+  // An object that can't be saved creates nothing.
+  native.create.mockClear();
+  await expect(
+    service.create({
+      type: "example/echo",
+      name: "Other",
+      attention: { "watch/bad": { ...attention["watch/daily"], prompt: "" } },
+    }),
+  ).rejects.toThrow("prompt is empty");
+  expect(native.create).not.toHaveBeenCalled();
+});
+
 it("creates an agent with the config it was given, not its type's defaults, and sets its picture", async () => {
   const storage = memoryStorage();
   const { service, native } = await setup({ storage });

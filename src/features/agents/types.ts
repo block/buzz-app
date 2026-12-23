@@ -1809,6 +1809,12 @@ export type NewAgent = Readonly<{
   /** Its starting config, from the type's `Create`; else the type's defaults.
    * Hosted setup retains it until the provider has applied it. */
   config?: unknown;
+  /** Its starting attention, by slug: Interests, watches and timers, in
+   * place of the type's defaults and saved with the agent in one write. An
+   * invalid object rejects before anything is created. Not for a hosted
+   * type, whose attention is its provider's. Feature-detect with
+   * `Agents.createAttention`. */
+  attention?: Readonly<Record<string, AttentionValue>>;
   /** The community the caller prepared it for, such as where `picture` was
    * uploaded. `create` writes nothing, with `CommunityChanged`, if another
    * one is selected. */
@@ -2195,6 +2201,8 @@ export type Agents = {
    * hosted type at its provider. A hosted one whose setup then fails is kept
    * as `unfinished`. */
   create(input: NewAgent): Promise<Agent>;
+  /** Set when `create` takes `attention`. */
+  readonly createAttention?: true;
   /** Local, unsaved requests; closing a review discards its request. */
   creationRequests(): readonly AgentCreationRequest[];
   dismissCreation(id: string): void;

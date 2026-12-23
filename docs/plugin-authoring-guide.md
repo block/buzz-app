@@ -1178,6 +1178,45 @@ built-in and other members' names are advisory. Concurrent writers in other
 sessions or devices can still race. The ordinary two-argument `add` retains
 its existing replacement behavior.
 
+## Create an agent with its attention
+
+`ctx.agents.create(input)` makes a local agent in the selected community at
+once, with no owner review. Pass `attention` to save the agent's Interests,
+watches and timers with it in one write, so it is never left half set up:
+
+```ts
+if (ctx.agents.createAttention !== true) return; // older hosts ignore `attention`
+const agent = await ctx.agents.create({
+  type: "buzz.claude-code/claude-code",
+  name: "Reporter",
+  attention: {
+    "interest/report": {
+      type: "interest",
+      title: "Daily report",
+      instructions: `Post the report in channel ${channelId}.`,
+    },
+    "watch/daily": {
+      type: "timer",
+      interest_id: "report",
+      prompt: "Write today's report",
+      enabled: true,
+      armed_at: Math.floor(Date.now() / 1000),
+      schedule: { time: "09:00", time_zone: "Australia/Hobart" },
+      max_occurrences: null,
+      expires_at: null,
+    },
+  },
+});
+```
+
+- `attention` takes the format of `ctx.agents.save(key, { attention })` and
+  replaces the type's default attention.
+- An invalid object rejects before anything is created. So does a hosted
+  type: its attention is its provider's.
+- Keep the returned `agent.pubkey` and look it up with
+  `ctx.agents.find(pubkey)` before creating again, or every launch creates
+  another agent.
+
 ## Create a channel from a section or template
 
 Check `session.channelCreation.supportsSectionAndTemplate === true` before

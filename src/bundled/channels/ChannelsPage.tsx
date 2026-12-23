@@ -484,16 +484,12 @@ const subscribeNever = () => () => {};
 
 type Revealed = {
   opening: string;
-  /** The top-level message a Members dialog closed over while the saved rows
-   * showed it, and the opening that dismissal started once known; openings
-   * in `skip` came before it. */
+  /** The opening that closing Members over a top-level message the saved
+   * rows showed started, or, until it starts, the visit and target it lands
+   * on; openings in `skip` came before it. */
   returning?:
-    | {
-        skip: readonly string[];
-        to?: string;
-        channelId: string;
-        messageId: string;
-      }
+    | { to: string }
+    | { skip: readonly string[]; entry: string; target: string }
     | undefined;
 };
 
@@ -1120,16 +1116,20 @@ function ChannelWorkspace({
       window.freshness === "cached" &&
       !!placeSavedOpening(window, target.messageId);
     const before = navigator.snapshot().attempt.id;
+    const landing = visitBeneath(navigator, [navigation.entryId]);
     revealed.returning = undefined;
     navigator.dismiss([navigation.entryId], target);
-    if (!returning || !target.messageId) return;
+    if (!returning) return;
+    // The dismissal's own opening: started at once, or, when history traverses
+    // later, the next opening of the visit it returns to with this target.
     const after = navigator.snapshot().attempt.id;
-    revealed.returning = {
-      skip: [navigation.openingId, before],
-      ...(after !== before && { to: after }),
-      channelId: target.channelId,
-      messageId: target.messageId,
-    };
+    if (after !== before) revealed.returning = { to: after };
+    else if (landing && targetKey(landing.target) === targetKey(target))
+      revealed.returning = {
+        skip: [navigation.openingId, before],
+        entry: landing.id,
+        target: targetKey(target),
+      };
   };
   const openMembers = (trigger: HTMLButtonElement) => {
     membersTrigger.current = trigger;
@@ -1434,15 +1434,24 @@ function ChannelWorkspace({
     quiet?: true;
   }>();
   useEffect(() => {
-    // Only the opening that closing Members starts returns to its message.
+    // Only the opening that closing Members starts returns to its message;
+    // any other opening ends the wait for it.
     const back = revealed.returning;
     if (
       back &&
-      !back.to &&
+      !("to" in back) &&
       navigation &&
       !back.skip.includes(navigation.openingId)
     )
-      back.to = navigation.openingId;
+      revealed.returning =
+        navigation.entryId === back.entry &&
+        targetKey(navigation.target) === back.target
+          ? { to: navigation.openingId }
+          : undefined;
+    const returnTo =
+      revealed.returning && "to" in revealed.returning
+        ? revealed.returning.to
+        : undefined;
     if (
       !navigation ||
       !requestedMessage ||
@@ -1491,10 +1500,8 @@ function ChannelWorkspace({
       const returned =
         held &&
         !requestedThread &&
-        (membersRequested ||
-          (back?.to === opening &&
-            back.channelId === currentId &&
-            back.messageId === requestedMessage));
+        !requestedInline &&
+        (membersRequested || returnTo === opening);
       if (window.freshness === "cached" && (kept || returned)) {
         if (!kept && shown) return;
         shown = true;
@@ -1526,6 +1533,7 @@ function ChannelWorkspace({
     navigation,
     requestedMessage,
     requestedThread,
+    requestedInline,
     requestedInChannel,
     currentId,
     queries,

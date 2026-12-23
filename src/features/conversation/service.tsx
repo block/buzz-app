@@ -1,11 +1,5 @@
 // FOUNDATION: Shared conversation UI and plugin-owned tools/renderers; never another data owner.
-import type {
-  ComponentType,
-  ForwardRefExoticComponent,
-  ReactNode,
-} from "react";
-import { SubtaskIcon } from "../../shared/design-system/icons";
-import type { IconProps } from "../../shared/design-system/icons/createDecorativeIcon";
+import type { ComponentType, ReactNode } from "react";
 import {
   EmbeddedConversation,
   EmbeddedThread,
@@ -24,6 +18,7 @@ import {
   type MessageComposerProps,
 } from "../messages/MessageComposer";
 import { MessageBubble } from "../messages/MessageBubble";
+import { draftMessage } from "../messages/draft-message";
 import { MessageRow, type MessageRowProps } from "../messages/MessageRow";
 import {
   PluginMessageBody,
@@ -174,12 +169,13 @@ export type Conversation = {
   /** Composer defaults accept explicit sets and the latest-message source. */
   readonly composerRecipientSets?: true;
   /** Where Buzz tells "the viewer never posted here" from "their latest message
-   * is not loaded", and looks that message up, for its own suggestions and the
-   * latest-message source. A failed lookup falls back to the loaded messages. A
-   * place left out may read the second as the first. */
+   * is not loaded", and looks that message up for the latest-message source. In
+   * threads its own suggestions use it too. A failed lookup falls back to the
+   * loaded messages. A place left out may read the second as the first. */
   readonly latestMessageLookup?: Readonly<{
     /** Threads, and a reply's own thread opened as a branch. */
     thread?: true;
+    /** A channel's or DM's top-level messages. */
     channel?: true;
     solo?: true;
   }>;
@@ -188,13 +184,10 @@ export type Conversation = {
    * composer's checks. Rejects when the session can't send it. */
   publish(session: RelaySession, message: OutgoingMessage): Promise<string>;
   ui: {
-    /**
-     * @deprecated Pass your own artwork as a gutter mark's `badge` or a
-     * message action's `icon`. Kept so plugins built against it keep their
-     * badge; it was never a general icon set. Absent on hosts from before
-     * gutter contributions.
-     */
-    readonly SubtaskIcon?: ForwardRefExoticComponent<IconProps> | undefined;
+    /** A composer draft as Send would publish it, for a plugin that delivers it
+     * through `Composer`'s `submission`; see `DraftMessage`. Hosts that have it
+     * also call `submission.onDraftRestore`. Absent on older hosts. */
+    readonly draftMessage?: typeof draftMessage | undefined;
     /** Host member picker, with optional plugin-owned actions, settings and link. */
     MembersDialog: ComponentType<ChannelMembersDialogProps>;
     /** Signed General access editor with optional resource wording and policy. */
@@ -355,7 +348,11 @@ export class ConversationService extends Service implements Conversation {
   private readonly threadBroadcastPolicyEntries;
   readonly composerDefaults;
   readonly composerRecipientSets = true as const;
-  readonly latestMessageLookup = { thread: true } as const;
+  readonly latestMessageLookup = {
+    thread: true,
+    channel: true,
+    solo: true,
+  } as const;
   private readonly composerDefaultEntries;
   private readonly tabEntries;
   private readonly workspaceEntries;
@@ -528,7 +525,6 @@ export class ConversationService extends Service implements Conversation {
       { supportsActionHeaderRef: true as const },
     );
     this.ui = {
-      SubtaskIcon,
       MembersDialog: ChannelMembersDialog,
       GeneralAccess: ChannelGeneralAccess,
       DocumentEditor,
@@ -552,6 +548,7 @@ export class ConversationService extends Service implements Conversation {
       ),
       Message,
       MessageBubble,
+      draftMessage,
       MessageBody: Object.assign(
         (props: MessageBodyProps) => (
           <PluginMessageBody
@@ -791,6 +788,11 @@ export class ConversationService extends Service implements Conversation {
     validate(value);
     if (value.placement !== undefined && value.placement !== "send")
       throw new Error("Invalid tool placement");
+    if (
+      value.menuComponent !== undefined &&
+      (!this.ctx.pluginOwner || !isBundledOwner(this.ctx.pluginOwner))
+    )
+      throw new Error("Tool menu rows are available only to bundled plugins");
     this.toolEntries.register(this.ctx, value);
   }
   registerCompletion(value: ComposerCompletion) {

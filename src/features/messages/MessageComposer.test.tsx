@@ -10,6 +10,7 @@ import type { HostCompletionResult } from "../conversation/completion";
 import { Context } from "@deepseek-ai/cordis";
 import { PluginRuntime } from "../../plugins/runtime";
 import { ConversationService } from "../conversation/service";
+import { WorkspaceControl } from "../solo/WorkspaceControl";
 import * as emojiPlugin from "../../bundled/emoji";
 import { File as NodeFile } from "node:buffer";
 import { createMemberAdditions } from "../channel-members/operations";
@@ -47,6 +48,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
+  Activity,
   type ComponentType,
   type ReactNode,
   useEffect,
@@ -101,6 +103,7 @@ import type { Agents, Models } from "../agents/service";
 import { ONLY_AGENTS_JOIN } from "../relay/direct-message-policy";
 import { SETTLE_MS } from "./ComposerLinkPreviews";
 import { MessageComposer, type MessageComposerProps } from "./MessageComposer";
+import { draftMessage } from "./draft-message";
 import { unsavedEditsHeld } from "./unsaved-edits";
 import { FixedDirectMessage } from "./mention-admission";
 import { ThreadPanel } from "./ThreadPanel";
@@ -119,6 +122,7 @@ import { InlineChip } from "../../shared/design-system/ui/InlineChip";
 import { MessageEditScope, useMessageEditScope } from "./MessageEditScope";
 import { registerMessageList } from "./message-selection";
 import { setEditWithUpArrowPreference } from "./edit-key-preference";
+import type { LatestOwn } from "../relay/own-messages";
 import { createRelaySession, type RelaySession } from "../relay/session";
 import {
   cachedRoster,
@@ -655,6 +659,7 @@ function mount(
   };
   bindChoices();
   let presented = true;
+  let activity: "visible" | "hidden" = "visible";
   let fixed: string | undefined;
   // A page workspace that holds replies, once a test sets it.
   let held: boolean | undefined;
@@ -727,7 +732,9 @@ function mount(
               />
             ) : (
               <>
-                {holding(<MessageComposer {...props} />)}
+                <Activity mode={activity}>
+                  {holding(<MessageComposer {...props} />)}
+                </Activity>
                 <ComposerCommit />
               </>
             )}
@@ -747,6 +754,11 @@ function mount(
     messages,
     present(active: boolean) {
       presented = active;
+      view.rerender(tree());
+    },
+    /** Hides or shows the composer inside `<Activity>`, as a page does. */
+    setActivity(mode: "visible" | "hidden") {
+      activity = mode;
       view.rerender(tree());
     },
     /** Show the DM `id` as Bestie does, with its members fixed. */
@@ -803,6 +815,8 @@ function mount(
     },
     onSend,
     session: props.session,
+    /** The session the composer has now, as after `retarget`. */
+    current: () => props.session,
     emojiListeners,
     user: userEvent.setup(),
     commands: () => commands,
@@ -1146,6 +1160,102 @@ it("types into a mention-heavy draft without redrawing its recipient chips", asy
   expect(renders).not.toHaveBeenCalled();
   expect(h.input()).toHaveValue(`${text}xyz`);
   expect(chips()).toHaveLength(20);
+});
+
+it("keeps a failed workspace move's message when the control folds, until a retry, and leaves other notices", async () => {
+  // jsdom lays nothing out: boxes are 30 wide, and the row is wide or tight.
+  let tight = false;
+  const resizes = new Set<() => void>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private readonly check: () => void) {}
+      observe() {
+        resizes.add(this.check);
+      }
+      unobserve() {}
+      disconnect() {
+        resizes.delete(this.check);
+      }
+    },
+  );
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    ...new DOMRect(0, 0, 30, 20).toJSON(),
+  });
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() =>
+    tight ? 60 : 1000,
+  );
+  vi.spyOn(Element.prototype, "scrollWidth", "get").mockImplementation(
+    function (this: Element) {
+      return this.querySelectorAll("button:not([hidden])").length * 30;
+    },
+  );
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+  const assign = vi.fn(async () => {});
+  assign.mockRejectedValueOnce(new Error("Couldn't move this chat"));
+  const snapshot = {
+    status: "ready",
+    data: {
+      sections: [{ id: "notes", name: "Notes", order: 0 }],
+      assignments: { channel: "notes" },
+      starred: [],
+      muted: [],
+    },
+  };
+  const session = {
+    sidebarPreferences: {
+      snapshot: () => snapshot,
+      subscribe: () => () => {},
+      assign,
+    },
+  } as unknown as RelaySession;
+  const h = mount({
+    trailingTool: <WorkspaceControl session={session} channelId="channel" />,
+  });
+  await h.user.click(screen.getByRole("button", { name: "Workspace: Notes" }));
+  await h.user.click(
+    await screen.findByRole("menuitemradio", { name: "No workspace" }),
+  );
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Couldn't move this chat",
+  );
+
+  await act(async () => {
+    tight = true;
+    for (const check of resizes) check();
+  });
+  expect(screen.queryByRole("button", { name: "Workspace: Notes" })).toBeNull();
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Couldn't move this chat",
+  );
+
+  // The retry comes from the menu, where the control is a new one.
+  const retry = async () => {
+    await h.user.click(screen.getByRole("button", { name: "More tools" }));
+    const row = await screen.findByRole("menuitem", { name: /^Workspace/ });
+    act(() => row.focus());
+    await h.user.keyboard("{ArrowRight}");
+    const none = await screen.findByRole("menuitemradio", {
+      name: "No workspace",
+    });
+    act(() => none.focus());
+    await h.user.keyboard("{Enter}");
+  };
+  await retry();
+  await waitFor(() => expect(assign).toHaveBeenCalledTimes(2));
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  // Another notice isn't the control's to clear.
+  act(() => {
+    h.commands().insertText("x".repeat(200_000));
+  });
+  expect(screen.getByRole("alert")).toHaveTextContent("Message is too long");
+  await retry();
+  await waitFor(() => expect(assign).toHaveBeenCalledTimes(3));
+  expect(screen.getByRole("alert")).toHaveTextContent("Message is too long");
 });
 
 it("retires reply controls immediately and preserves the draft when replying again", () => {
@@ -6279,7 +6389,7 @@ function soloModelPreferenceHarness(
       },
       channelWrites: {
         refreshMembership: vi.fn(async () => channel),
-        addAgents: vi.fn(async () => {}),
+        addAgents: vi.fn(async () => []),
       },
     });
     return composer;
@@ -7158,6 +7268,41 @@ it("sends and restores model and effort per Solo chat and agent", async () => {
   expect(reopened.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
   expect(reopened.messages.send.mock.calls[0]?.at(-1)).toEqual({
     [first.pubkey]: { model: "deep", effort: "high" },
+  });
+});
+
+it("sends a saved Solo model and effort while formatting hides the model control", async () => {
+  const { mountChat, write, openPicker, modelButton, send } =
+    soloModelPreferenceHarness();
+  const h = mountChat();
+  await write(h, "a");
+  await openPicker(h);
+  await h.user.click(modelButton());
+  await h.user.click(
+    await screen.findByRole("menuitemradio", { name: "Deep" }),
+  );
+  await send(h);
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  h.unmount();
+
+  // Reopened, the saved pick resolves while formatting hides the control.
+  const reopened = mountChat();
+  await write(reopened, "b");
+  // By keyboard, formatting opens without its exit animation, so what it
+  // hides leaves at once.
+  screen.getByRole("button", { name: "Toggle formatting" }).focus();
+  await reopened.user.keyboard("{Enter}");
+  await waitFor(() =>
+    expect(
+      reopened.container.querySelector('[aria-label^="Model and effort"]'),
+    ).toBeNull(),
+  );
+  await reopened.user.click(
+    screen.getByRole("button", { name: "Send message" }),
+  );
+  await waitFor(() => expect(reopened.messages.send).toHaveBeenCalledOnce());
+  expect(reopened.messages.send.mock.calls[0]?.at(-1)).toEqual({
+    [first.pubkey]: { model: "deep" },
   });
 });
 
@@ -8191,7 +8336,7 @@ it("publishes a queued Solo message with the model and effort captured at submit
           id: "channel",
           members: [first.pubkey],
         }),
-        addAgents: vi.fn(),
+        addAgents: vi.fn(async () => []),
       },
       agentActivity: {
         activate: () => () => {},
@@ -9091,6 +9236,72 @@ it("restores live profile avatars with one removal control per exact recipient",
   expect(
     screen.queryByRole("region", { name: "Explicit mentions" }),
   ).not.toBeInTheDocument();
+});
+
+it("shows up to three tagged faces, then two and a count that lists and removes everyone", async () => {
+  const h = mount();
+  const [one, two, three, four] = ["c", "d", "e", "f"].map((letter, index) => ({
+    pubkey: letter.repeat(64),
+    name: `Person ${index + 1}`,
+  })) as [
+    MentionRecipient,
+    MentionRecipient,
+    MentionRecipient,
+    MentionRecipient,
+  ];
+  act(() => {
+    for (const person of [one, two, three]) h.commands().insertMention(person);
+  });
+  const region = () =>
+    screen.getByRole("region", { name: "Explicit mentions" });
+  // Three fit as faces, with no count.
+  expect(within(region()).getAllByRole("button")).toHaveLength(3);
+  act(() => h.commands().insertMention(four));
+  // Four: two faces and "+2", so the count never hides just one.
+  const faces = region().querySelectorAll('[data-mention-recipient=""]');
+  expect(faces).toHaveLength(2);
+  const more = within(region()).getByRole("button", {
+    name: "2 more people tagged",
+  });
+  expect(more).toHaveTextContent("+2");
+  await h.user.click(more);
+  const list = await screen.findByRole("menu");
+  expect(within(list).getAllByRole("menuitem")).toHaveLength(4);
+  act(() =>
+    h.commands().insertMention({ pubkey: "9".repeat(64), name: "Person 5" }),
+  );
+  expect(
+    within(region()).getByRole("button", { name: "3 more people tagged" }),
+  ).toBeInTheDocument();
+  // Removing keeps the list open while people are still left out.
+  act(() =>
+    within(list)
+      .getByRole("menuitem", { name: "Remove mention Person 5" })
+      .click(),
+  );
+  expect(screen.getByRole("menu")).toBe(list);
+  expect(within(list).getAllByRole("menuitem")).toHaveLength(4);
+  // Focus moves to a neighbouring row, not back to the draft.
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      within(list).getByRole("menuitem", { name: "Remove mention Person 4" }),
+    ),
+  );
+  expect(screen.getByRole("menu")).toBe(list);
+  act(() =>
+    within(list)
+      .getByRole("menuitem", { name: "Remove mention Person 4" })
+      .click(),
+  );
+  await waitFor(() =>
+    expect(within(region()).queryByRole("button", { name: /more/ })).toBeNull(),
+  );
+  // Three left: everyone shows as a face again and the list closes itself.
+  expect(within(region()).getAllByRole("button")).toHaveLength(3);
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  expect(h.input().querySelectorAll(".inline-chip")).toHaveLength(3);
+  // The list closed itself, so focus returns to the draft.
+  await waitFor(() => expect(h.input()).toHaveFocus());
 });
 
 // Explicit notification intent must remain visible even where Markdown previews are suppressed.
@@ -10158,6 +10369,8 @@ it.each([
   { outcome: "unmount", visibility: "public" },
   { outcome: "disabled", visibility: "private" },
   { outcome: "denied", visibility: "public" },
+  { outcome: "requested", visibility: "private" },
+  { outcome: "refused after a request", visibility: "private" },
 ])(
   "waits for agent admission before saved $visibility Solo chat messages with a Guest default: $outcome",
   async ({ outcome, visibility }) => {
@@ -10178,12 +10391,21 @@ it.each([
     let release = () => {};
     const addAgents = vi.fn(
       () =>
-        new Promise<void>((resolve, reject) => {
+        new Promise<readonly string[]>((resolve, reject) => {
           release = () => {
             if (outcome === "denied") reject(new Error("Cannot add agents"));
+            // A later agent was refused after the first was stored.
+            else if (outcome === "refused after a request")
+              reject(
+                Object.assign(new Error("Cannot add agents"), {
+                  requested: [first.pubkey],
+                }),
+              );
+            // NIP-MA: stored for the membership authority, not yet a member.
+            else if (outcome === "requested") resolve([first.pubkey]);
             else {
               list.channels[0]?.members.push(first.pubkey);
-              resolve();
+              resolve([]);
             }
           };
         }),
@@ -10220,15 +10442,32 @@ it.each([
     if (outcome === "unmount") view.unmount();
     if (outcome === "disabled") view.retarget({ disabled: true });
     await act(async () => release());
-    if (outcome === "send") {
+    if (outcome === "send" || outcome === "requested") {
       await waitFor(() => expect(view.messages.send).toHaveBeenCalledOnce());
       expect(addAgents).toHaveBeenCalledOnce();
     } else expect(view.messages.send).not.toHaveBeenCalled();
-    if (outcome === "denied") {
+    if (outcome === "requested") {
+      // NIP-MA: the message still goes, and the receipt names who was asked
+      // for. They are not members yet, so they are not notified.
+      expect(view.messages.send.mock.calls[0]?.[2]).toEqual([]);
+      expect(view.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
+      const receipt = screen
+        .getAllByRole("status")
+        .find((node) => node.textContent?.includes("Honey"));
+      expect(receipt).toBeVisible();
+    }
+    if (outcome === "denied" || outcome === "refused after a request") {
       expect(await screen.findByRole("alert")).toHaveTextContent(
         "Cannot add agents",
       );
       expect(view.input()).toHaveTextContent("Honey");
+    }
+    if (outcome === "refused after a request") {
+      // The request the relay stored is still shown, beside the failure.
+      const receipt = screen
+        .getAllByRole("status")
+        .find((node) => node.textContent?.includes("Honey"));
+      expect(receipt).toBeVisible();
     }
   },
 );
@@ -10266,7 +10505,7 @@ it.each([
       },
       channelWrites: {
         refreshMembership: vi.fn(async () => channel),
-        addAgents: vi.fn(async () => {}),
+        addAgents: vi.fn(async () => []),
       },
     } as unknown as RelaySession;
     view.retarget({
@@ -10342,7 +10581,7 @@ it("an empty Solo chat with two agents waits for the Bestie's read before seedin
     },
     channelWrites: {
       refreshMembership: vi.fn(async () => channel),
-      addAgents: vi.fn(async () => {}),
+      addAgents: vi.fn(async () => []),
     },
     mainAgent: {
       read: () => new Promise<string>((resolve) => (finishRead = resolve)),
@@ -10396,7 +10635,7 @@ it("an empty Solo chat whose Bestie can't be read seeds from this device's cache
     },
     channelWrites: {
       refreshMembership: vi.fn(async () => channel),
-      addAgents: vi.fn(async () => {}),
+      addAgents: vi.fn(async () => []),
     },
     mainAgent: {
       read: () =>
@@ -10436,7 +10675,7 @@ it("requires explicit recipients when an ordinary Solo chat has multiple agents"
     channels: { list: () => list, subscribeList: () => () => {} },
     channelWrites: {
       refreshMembership: vi.fn(async () => list.channels[0]),
-      addAgents: vi.fn(async () => {}),
+      addAgents: vi.fn(async () => []),
     },
   } as unknown as RelaySession;
   view.retarget({ session, soloConversation: true });
@@ -10475,7 +10714,7 @@ it.each(["ready", "failed", "unmounted"])(
               : resolve(channel);
         }),
     );
-    const addAgents = vi.fn();
+    const addAgents = vi.fn(async () => []);
     const session = {
       ...view.session,
       channels: { list: () => list, subscribeList: () => () => {} },
@@ -10911,6 +11150,213 @@ it("follows a plugin's later answers in its own untouched prefill", () => {
   defaults.answer(first.pubkey);
   expect(h.input()).toHaveValue("@Bea thanks");
 });
+
+it("withdraws an untouched thread prefill when the thread's seed changes to one that tags no one", () => {
+  const h = mount({
+    threadRootId: "channel-id",
+    threadSeed: startedSeed([first.pubkey]),
+  });
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  expect(h.input()).toHaveValue("@Honey ");
+  h.retarget({ threadSeed: { id: "channel-id:other", mentions: [] } });
+  expect(h.input()).toHaveValue("");
+  h.retarget({ threadSeed: startedSeed([first.pubkey]) });
+  expect(h.input()).toHaveValue("@Honey ");
+});
+
+it("drops the agent Buzz tagged, and keeps the typed text, when the reply moves to someone else's message", async () => {
+  const h = mount({
+    threadRootId: "root",
+    replyParentId: "honey",
+    threadSeed: { id: "root:honey", mentions: [first.pubkey] },
+  });
+  h.setProfiles(honeyAgent);
+  await h.user.type(h.input(), "thanks");
+  expect(h.input().value).toContain("@Honey");
+  h.retarget({
+    replyParentId: "bob",
+    threadSeed: { id: "root:bob", mentions: [] },
+  });
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  const [, , text, mentions, , parent] = h.messages.reply.mock.calls[0] ?? [];
+  expect({ text: String(text).trim(), mentions, parent }).toEqual({
+    text: "thanks",
+    mentions: [],
+    parent: "bob",
+  });
+});
+
+const sentReply = (h: ReturnType<typeof mount>) => {
+  const [, , text, mentions, , parent] = h.messages.reply.mock.calls[0] ?? [];
+  return { text: String(text).trim(), mentions, parent };
+};
+it("drops the agent Buzz tagged from a typed draft restored when the thread is reopened on its saved rows", async () => {
+  writeView("scope", "draft:channel:thread:root", {
+    text: "@Honey thanks",
+    recipients: [
+      {
+        pubkey: first.pubkey,
+        name: "Honey",
+        start: 0,
+        end: 6,
+        seeded: true,
+      },
+    ],
+  });
+  // A reopened thread shows its saved rows first, which tag no one.
+  const h = mount({
+    threadRootId: "root",
+    threadSeed: { id: "root:", mentions: [] },
+  });
+  h.setProfiles(honeyAgent);
+  h.retarget({ threadSeed: { id: "root", mentions: [first.pubkey] } });
+  expect(h.input().value).toContain("@Honey");
+  h.retarget({
+    replyParentId: "bob",
+    threadSeed: { id: "root:bob", mentions: [] },
+  });
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(sentReply(h)).toEqual({ text: "thanks", mentions: [], parent: "bob" });
+});
+
+it("keeps a restored tag Buzz did not add, though the viewer's last message mentioned them, when the reply moves to someone else's message", async () => {
+  writeView("scope", "draft:channel:thread:root", {
+    text: "@Honey thanks",
+    recipients: [{ pubkey: first.pubkey, name: "Honey", start: 0, end: 6 }],
+  });
+  const h = mount({
+    threadRootId: "root",
+    threadSeed: editableMessage({ mentions: [first.pubkey] }),
+  });
+  h.setProfiles(honeyAgent);
+  h.retarget({
+    replyParentId: "bob",
+    threadSeed: { id: "root:bob", mentions: [] },
+  });
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(sentReply(h)).toMatchObject({
+    mentions: [first.pubkey],
+    parent: "bob",
+  });
+});
+
+it("keeps a team the viewer tagged, and drops only the agent Buzz tagged, when the reply moves to someone else's message", async () => {
+  writeView("scope", "draft:channel:thread:root", {
+    text: "@Honey @Crew thanks",
+    recipients: [
+      {
+        pubkey: first.pubkey,
+        name: "Honey",
+        start: 0,
+        end: 6,
+        seeded: true,
+      },
+      { ...second, team: "Crew", start: 7, end: 12 },
+    ],
+  });
+  const h = mount({
+    threadRootId: "root",
+    threadSeed: { id: "root", mentions: [first.pubkey] },
+  });
+  h.setProfiles(honeyAgent);
+  h.retarget({
+    replyParentId: "bob",
+    threadSeed: { id: "root:bob", mentions: [] },
+  });
+  expect(h.input()).toHaveValue("@Crew thanks");
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(sentReply(h)).toMatchObject({
+    mentions: [second.pubkey],
+    parent: "bob",
+  });
+});
+
+it("keeps the tag Buzz added once the viewer cuts and pastes it back, when the reply moves to someone else's message", async () => {
+  const h = mount({
+    threadRootId: "root",
+    replyParentId: "honey",
+    threadSeed: { id: "root:honey", mentions: [first.pubkey] },
+  });
+  h.setProfiles(honeyAgent);
+  await h.user.type(h.input(), "thanks");
+  const copied = new Map<string, string>();
+  act(() => h.input().setSelectionRange(0, h.input().value.length));
+  act(() => {
+    fireEvent.cut(h.input(), {
+      clipboardData: {
+        setData: (type: string, value: string) => copied.set(type, value),
+      },
+    });
+  });
+  expect(h.input()).toHaveValue("");
+  act(() => {
+    fireEvent.paste(h.input(), {
+      clipboardData: {
+        items: [],
+        getData: (type: string) => copied.get(type) ?? "",
+      },
+    });
+  });
+  h.retarget({
+    replyParentId: "bob",
+    threadSeed: { id: "root:bob", mentions: [] },
+  });
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(sentReply(h)).toMatchObject({
+    mentions: [first.pubkey],
+    parent: "bob",
+  });
+});
+
+it("keeps an agent the viewer tagged again after removing Buzz's tag, when the reply moves to someone else's message", async () => {
+  const h = mount({
+    threadRootId: "root",
+    replyParentId: "honey",
+    threadSeed: { id: "root:honey", mentions: [first.pubkey] },
+  });
+  h.setProfiles(honeyAgent);
+  await h.user.type(h.input(), "thanks");
+  removeHoney();
+  act(() => {
+    h.commands().insertMention(first);
+  });
+  h.retarget({
+    replyParentId: "bob",
+    threadSeed: { id: "root:bob", mentions: [] },
+  });
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(sentReply(h)).toMatchObject({
+    mentions: [first.pubkey],
+    parent: "bob",
+  });
+});
+
+it.each(["idle", "loading", "error"] as const)(
+  "withdraws the tagged agent for a reply to someone else's message while the agent list is %s",
+  async (status) => {
+    const h = mount({
+      threadRootId: "root",
+      replyParentId: "honey",
+      threadSeed: { id: "root:honey", mentions: [first.pubkey] },
+    });
+    h.setLibrary([], status);
+    h.setProfiles(honeyAgent);
+    expect(h.input()).toHaveValue("@Honey ");
+    h.retarget({
+      replyParentId: "bob",
+      threadSeed: { id: "root:bob", mentions: [] },
+    });
+    expect(h.input()).toHaveValue("");
+    await h.user.type(h.input(), "thanks");
+    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    const [, , text, mentions, , parent] = h.messages.reply.mock.calls[0] ?? [];
+    expect({ text, mentions, parent }).toEqual({
+      text: "thanks",
+      mentions: [],
+      parent: "bob",
+    });
+  },
+);
 
 it("starts a workspace's thread composer addressed to its composerDefault, whoever the viewer's latest reply tagged", () => {
   const h = mount({
@@ -11467,11 +11913,12 @@ it.each(["reopened", "left open"])(
 );
 
 it.each([
-  ["a set suggested", true],
-  ["the viewer named", false],
+  ["not one a set suggested", { automatic: true as const }],
+  ["one the viewer named", {}],
+  ["one Buzz tagged from the history", { seeded: true as const }],
 ])(
-  "at Send, adds an absent agent tagged in the text only if %s it",
-  async (_who, automatic) => {
+  "at Send, brings an absent agent tagged in the text into the chat: %s",
+  async (_who, mark) => {
     const text = "@Ada please look";
     writeView(
       "scope",
@@ -11485,7 +11932,7 @@ it.each([
               name: "Ada",
               start: 0,
               end: 4,
-              ...(automatic ? { automatic: true } : {}),
+              ...mark,
             },
           ],
         }),
@@ -11523,7 +11970,7 @@ it.each([
       ).toBeEnabled(),
     );
     h.submit();
-    if (automatic) {
+    if ("automatic" in mark) {
       expect(await screen.findByRole("alert")).toHaveTextContent(
         "Tag an agent to send.",
       );
@@ -11542,6 +11989,107 @@ it("leaves a latest-message set empty in a thread only an agent wrote in, where 
   h.setWorkspaceDefault({ source: "latest-message" });
   expect(h.input()).toHaveValue("");
   h.setWorkspaceDefault(undefined);
+  expect(h.input()).toHaveValue("@Ada ");
+});
+
+it.each(["before", "after"] as const)(
+  "drops the last target's agent when the target is cancelled while the thread is loading, typed %s",
+  async (typed) => {
+    const h = mount({
+      threadRootId: "root",
+      replyParentId: "honey",
+      threadSeed: { id: "root:honey", mentions: [first.pubkey] },
+    });
+    h.setProfiles(honeyAgent);
+    expect(h.input()).toHaveValue("@Honey ");
+    if (typed === "before") await h.user.type(h.input(), "thanks");
+    // Nothing says yet, or ever if the read fails, whom the thread tags.
+    h.retarget({ replyParentId: undefined, threadSeed: undefined });
+    if (typed === "after") await h.user.type(h.input(), "thanks");
+    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    expect(sentReply(h)).toMatchObject({ text: "thanks", mentions: [] });
+  },
+);
+
+it("tags the agent again when its message is chosen again after a cancel while the thread is loading", () => {
+  const honey = {
+    replyParentId: "honey",
+    threadSeed: { id: "root:honey", mentions: [first.pubkey] },
+  };
+  const h = mount({ threadRootId: "root", ...honey });
+  h.setProfiles(honeyAgent);
+  h.retarget({ replyParentId: undefined, threadSeed: undefined });
+  expect(h.input()).toHaveValue("");
+  h.retarget(honey);
+  expect(h.input()).toHaveValue("@Honey ");
+});
+
+it.each(["untouched", "typed after a send"] as const)(
+  "keeps a workspace's composerDefault through choosing and cancelling a reply target, %s",
+  async (draft) => {
+    const h = mount({ threadRootId: "channel-id" });
+    h.setProfiles(new Map([[second.pubkey, { name: "Bea", isAgent: true }]]));
+    h.setWorkspaceDefault(second.pubkey);
+    if (draft !== "untouched") {
+      h.holdReplies(false);
+      await h.user.type(h.input(), "first");
+      await h.user.click(screen.getByRole("button", { name: "Send message" }));
+      await h.user.type(h.input(), "thanks");
+    }
+    const text = draft === "untouched" ? "@Bea " : "@Bea thanks";
+    expect(h.input()).toHaveValue(text);
+    h.retarget({ replyParentId: "bob" });
+    expect(h.input()).toHaveValue(text);
+    h.retarget({ replyParentId: undefined });
+    expect(h.input()).toHaveValue(text);
+  },
+);
+
+it("tags the thread's agent once its seed arrives after a target cancelled while loading", () => {
+  const h = mount({
+    threadRootId: "root",
+    replyParentId: "honey",
+    threadSeed: { id: "root:honey", mentions: [first.pubkey] },
+  });
+  h.setProfiles(honeyAgent);
+  h.retarget({ replyParentId: undefined, threadSeed: undefined });
+  expect(h.input()).toHaveValue("");
+  h.retarget({ threadSeed: { id: "root", mentions: [first.pubkey] } });
+  expect(h.input()).toHaveValue("@Honey ");
+});
+
+it("withdraws the agent Buzz tagged from a typed draft when the reply moves to someone else's message while a set is on", async () => {
+  const h = mount({
+    threadRootId: "root",
+    replyParentId: "honey",
+    threadSeed: { id: "root:honey", mentions: [first.pubkey] },
+  });
+  h.setProfiles(honeyAgent);
+  await h.user.type(h.input(), "thanks");
+  h.setWorkspaceDefault({ source: "latest-message" });
+  expect(h.input().value).toContain("@Honey");
+  h.retarget({
+    replyParentId: "bob",
+    threadSeed: { id: "root:bob", mentions: [] },
+  });
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(sentReply(h)).toEqual({ text: "thanks", mentions: [], parent: "bob" });
+});
+
+it("keeps a latest-message set on the viewer's own message when the reply targets someone else's", () => {
+  const h = mount({
+    threadRootId: "root",
+    replyParentId: "bob",
+    threadSeed: {
+      id: "root:bob",
+      mentions: [],
+      standIn: true,
+      latest: { mentions: [first.pubkey] },
+    },
+  });
+  h.setProfiles(new Map([[first.pubkey, { name: "Ada", isAgent: true }]]));
+  expect(h.input()).toHaveValue("");
+  h.setWorkspaceDefault({ source: "latest-message" });
   expect(h.input()).toHaveValue("@Ada ");
 });
 
@@ -12349,6 +12897,106 @@ it("fills a latest-message set once the viewer's thread message is found, unless
     threadSeed: { ...startedSeed([second.pubkey]), id: "f".repeat(64) },
   });
   expect(h.input()).toHaveValue("Typed first");
+});
+
+it.each(["channel", "Solo chat"])(
+  "fills a latest-message set in a %s once the viewer's unloaded message is found, unless they typed or cleared it",
+  (place) => {
+    const viewer = "e".repeat(64);
+    const h =
+      place === "Solo chat"
+        ? mountSoloChat([first.pubkey, second.pubkey], { viewer }).h
+        : mount({}, undefined, viewer);
+    h.setProfiles(
+      new Map([
+        [first.pubkey, { name: "Ada", isAgent: true }],
+        [second.pubkey, { name: "Bea", isAgent: true }],
+      ]),
+    );
+    let latest: LatestOwn = "pending";
+    const listeners = new Set<() => void>();
+    const find = (next: LatestOwn) =>
+      act(() => {
+        latest = next;
+        for (const listener of [...listeners]) listener();
+      });
+    const found = (pubkey: string, id: string) =>
+      editableMessage({ id, authorId: viewer, mentions: [pubkey] });
+    const session = h.current();
+    h.retarget({
+      session: {
+        ...session,
+        channels: {
+          ...session.channels,
+          latestOwn: () => latest,
+          subscribeLatestOwn(_id: string, listener: () => void) {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+        },
+      } as unknown as RelaySession,
+    });
+    // No plugin asks for the latest message, so nothing is looked up.
+    expect(listeners.size).toBe(0);
+    const recipients = () =>
+      (h.commands().audience?.recipients ?? h.commands().recipients).map(
+        ({ pubkey }) => pubkey,
+      );
+    h.setWorkspaceDefault({ source: "latest-message" });
+    expect(recipients()).toEqual([]);
+    find("unknown");
+    expect(recipients()).toEqual([]);
+    // Nor while the viewer keeps Buzz from remembering agents.
+    act(() => {
+      setRememberAgentsPreference(false);
+    });
+    expect(listeners.size).toBe(0);
+    act(() => {
+      setRememberAgentsPreference(true);
+    });
+    find(found(second.pubkey, "1".repeat(64)));
+    expect(recipients()).toEqual([second.pubkey]);
+    if (place === "Solo chat") return;
+    h.fill("");
+    find(found(first.pubkey, "2".repeat(64)));
+    expect(recipients()).toEqual([]);
+    h.fill("Typed first");
+    find(found(second.pubkey, "3".repeat(64)));
+    expect(h.input()).toHaveValue("Typed first");
+  },
+);
+
+it("loads the name of the agent tagged in the viewer's unloaded message, and tags it", async () => {
+  const viewer = "e".repeat(64);
+  const h = mount({}, undefined, viewer);
+  h.setLibrary([]);
+  const session = h.current();
+  const latest = editableMessage({
+    authorId: viewer,
+    mentions: [second.pubkey],
+  });
+  h.retarget({
+    session: {
+      ...session,
+      channels: {
+        ...session.channels,
+        latestOwn: () => latest,
+        subscribeLatestOwn: () => () => {},
+      },
+      profiles: {
+        ...session.profiles,
+        // The relay's answer to a profile read.
+        ensure: async (pubkeys: readonly string[]) => {
+          if (pubkeys.includes(second.pubkey))
+            h.setProfiles(
+              new Map([[second.pubkey, { name: "Bea", isAgent: true }]]),
+            );
+        },
+      },
+    } as unknown as RelaySession,
+  });
+  h.setWorkspaceDefault({ source: "latest-message" });
+  await waitFor(() => expect(h.input()).toHaveValue("@Bea "));
 });
 
 it("leaves a reply typed before the viewer's latest message is known, and sends it to no one else", async () => {
@@ -13772,7 +14420,7 @@ it("pastes more than 32 quiet links inside a code block as literal text, since c
   expect(screen.queryByText(QUIET_LIMIT)).toBeNull();
 });
 
-it("says why pasted @.names for the agents a Solo chat sends to stay text, in one sentence for both", async () => {
+it("says why pasted @.names for the agents a Solo chat sends to stay text, in one sentence for both and once for a repeat", async () => {
   const { h, ada, bea, sendingTo } = mountSoloAgents();
   act(() => h.commands().audience?.only([ada, bea]));
   expect(sendingTo("Ada, Bea")).toBeInTheDocument();
@@ -13780,6 +14428,14 @@ it("says why pasted @.names for the agents a Solo chat sends to stay text, in on
   h.submit();
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "@Ada, @Bea are already agents you're sending to, so you can't name them without notifying them. Remove them with Change agents first. Send again to send them as text.",
+  );
+  expect(h.messages.send).not.toHaveBeenCalled();
+  // Naming one agent twice names one person.
+  await userEvent.clear(h.input());
+  pasteText(h.input(), "@.Ada @.Ada hi");
+  h.submit();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "@Ada is already one of the agents you're sending to, so you can't name them without notifying them. Remove them with Change agents first. Send again to send them as text.",
   );
   expect(h.messages.send).not.toHaveBeenCalled();
 });
@@ -14864,6 +15520,167 @@ it("brings the owner's agent from another community into a DM, then adds it ther
   expect(h.messages.send.mock.calls[0]?.[2]).toEqual([first.pubkey]);
 });
 
+it("sends the message when a brought agent's addition is requested of the membership authority, and one receipt names everyone asked for in the send", async () => {
+  const join = vi.fn(async () => ({ agent: {} as never, notes: [] }));
+  const snapshot = { agents: [] };
+  const types: never[] = [];
+  const agents = {
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+    find: () => undefined,
+    types: () => types,
+    joinable: () => [
+      {
+        key: first.pubkey,
+        pubkey: first.pubkey,
+        name: "Honey",
+        relay: "wss://oss.example.com",
+      },
+    ],
+    join,
+    ensure: vi.fn(async () => {}),
+  } as unknown as Agents;
+  const h = mount({}, undefined, undefined, agents);
+  // Another agent, switched on in the same send, is requested too.
+  const pollen = { pubkey: "c".repeat(64), name: "Pollen" };
+  h.setProfiles(
+    new Map([
+      [pollen.pubkey, { name: "Pollen", isAgent: true }],
+      [first.pubkey, { name: "Honey", isAgent: true }],
+    ]),
+  );
+  const real = h.session.agentChoices;
+  const offered = {
+    ...real.snapshot(),
+    identities: [{ ...pollen, managed: true }],
+    // Honey is also the viewer's own agent, which a send adds by itself.
+    selectable: [{ ...first, managed: true }],
+  };
+  // NIP-MA: stored for the authority; the roster does not change.
+  const add = vi.fn(
+    async (_channel: string, _pubkey: string) => "requested" as const,
+  );
+  const list = {
+    status: "ready",
+    channels: [
+      { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    scope: `https://relay.example.test:${"d".repeat(64)}`,
+    channels: { list: () => list, subscribeList: () => () => {} },
+    memberAdditions: { add },
+    memberAdministration: {},
+    agentChoices: { ...real, snapshot: () => offered },
+  });
+  // Picked in this draft, Honey is also added by the send itself.
+  pick(h, first);
+  act(() => {
+    h.commands().insertMention(pollen);
+  });
+  fireEvent.click(addSwitch("Pollen"));
+  fireEvent.submit(screen.getByRole("form"));
+  fireEvent.click(await screen.findByRole("button", { name: "Bring it here" }));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  // Honey was asked for once, by Bring; the send does not ask again.
+  expect(add.mock.calls.map((call) => call[1]).sort()).toEqual(
+    [first.pubkey, pollen.pubkey].sort(),
+  );
+  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual(
+    expect.arrayContaining([first.pubkey, pollen.pubkey]),
+  );
+  // One receipt for the send, naming both: the second step never replaces
+  // the first.
+  expect(
+    screen
+      .getAllByRole("status")
+      .some(
+        (node) =>
+          node.textContent?.includes("Honey") &&
+          node.textContent.includes("Pollen"),
+      ),
+  ).toBe(true);
+});
+
+it("notifies a brought agent whose request the authority applied by the time Retry confirms it, and drops only that agent from the receipt", async () => {
+  const pollen = { pubkey: "c".repeat(64), name: "Pollen" };
+  // Shares Honey's name, and is still undecided when Retry confirms Honey.
+  const twin = { pubkey: "e".repeat(64), name: "Honey" };
+  const join = vi.fn(async () => ({ agent: {} as never, notes: [] }));
+  const joinable = (person: { pubkey: string; name: string }) => ({
+    key: person.pubkey,
+    pubkey: person.pubkey,
+    name: person.name,
+    relay: "wss://oss.example.com",
+  });
+  const snapshot = { agents: [] };
+  const types: never[] = [];
+  const agents = {
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+    find: () => undefined,
+    types: () => types,
+    joinable: () => [joinable(first), joinable(twin), joinable(pollen)],
+    join,
+    ensure: vi.fn(async () => {}),
+  } as unknown as Agents;
+  const h = mount({}, undefined, undefined, agents);
+  // First try: Honey's and the twin's additions are stored for the authority
+  // and Pollen's is refused. The authority then applies Honey's, so Retry
+  // confirms Honey and Pollen, and the twin is still undecided.
+  let attempts = 0;
+  const add = vi.fn(async (_channel: string, key: string) => {
+    if (attempts === 0 && key === pollen.pubkey)
+      throw new Error("Invitation denied");
+    return attempts === 0 || key === twin.pubkey
+      ? ("requested" as const)
+      : undefined;
+  });
+  const list = {
+    status: "ready",
+    channels: [
+      { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
+    ],
+  };
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    scope: `https://relay.example.test:${"d".repeat(64)}`,
+    channels: { list: () => list, subscribeList: () => () => {} },
+    memberAdditions: { add },
+    memberAdministration: {},
+  });
+  pick(h, first);
+  pick(h, twin);
+  pick(h, pollen);
+  fireEvent.submit(screen.getByRole("form"));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Bring them here" }),
+  );
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Invitation denied",
+  );
+  expect(h.messages.send).not.toHaveBeenCalled();
+  attempts++;
+  fireEvent.click(screen.getByRole("button", { name: "Bring them here" }));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  // Honey and Pollen are members now and are notified; only the twin is a
+  // reference.
+  const [, , recipients] = h.messages.send.mock.calls[0] ?? [];
+  expect(recipients).toEqual(
+    expect.arrayContaining([first.pubkey, pollen.pubkey]),
+  );
+  expect(recipients).not.toContain(twin.pubkey);
+  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([twin.pubkey]);
+  // The receipt still names the twin, though Honey, who shares its name, was
+  // confirmed; it no longer names Pollen.
+  const receipt = screen
+    .getAllByRole("status")
+    .find((node) => node.textContent?.includes("Honey"));
+  expect(receipt).toBeVisible();
+  expect(receipt?.textContent).not.toContain("Pollen");
+});
+
 it("keeps a brought agent that could not sign in, and Retry adds it without joining again", async () => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
   let attempts = 0;
@@ -15045,6 +15862,45 @@ it.each(["off", "on"])(
     );
   },
 );
+
+it("sends the message when a switched-on addition is requested of the membership authority, and says who was asked for", async () => {
+  const h = mount();
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  const list = {
+    status: "ready",
+    channels: [
+      { id: "channel", channelType: "stream", members: ["d".repeat(64)] },
+    ],
+  };
+  // NIP-MA: stored for the authority; the roster does not change.
+  const add = vi.fn(async () => "requested" as const);
+  const real = h.session.agentChoices;
+  const offered = {
+    ...real.snapshot(),
+    identities: [{ ...first, managed: true }],
+  };
+  Object.assign(h.session, {
+    viewer: "d".repeat(64),
+    channels: { list: () => list, subscribeList: () => () => {} },
+    memberAdditions: { add },
+    agentChoices: { ...real, snapshot: () => offered },
+  });
+  act(() => {
+    h.commands().insertMention(first);
+  });
+  fireEvent.click(addSwitch("Honey"));
+  fireEvent.submit(screen.getByRole("form"));
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(add).toHaveBeenCalledOnce();
+  // Not a member yet, so the message does not notify them.
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
+  expect(
+    screen
+      .getAllByRole("status")
+      .some((node) => node.textContent?.includes("Honey")),
+  ).toBe(true);
+});
 
 it("Enter sends an outside person as a reference and never adds them, even twice", async () => {
   const h = mount();
@@ -16430,7 +17286,7 @@ it("names a queued Solo send from the retried cleanup of the draft it cleared", 
           id: "channel",
           members: [first.pubkey],
         }),
-        addAgents: vi.fn(),
+        addAgents: vi.fn(async () => []),
       },
       agentActivity: {
         activate: () => () => {},
@@ -17184,7 +18040,7 @@ it("keeps the draft when a failed Solo send's storage event arrives after the fa
         snapshot: () => library,
         subscribe: () => () => {},
       },
-      channelWrites: { refreshMembership, addAgents: vi.fn() },
+      channelWrites: { refreshMembership, addAgents: vi.fn(async () => []) },
     } as unknown as RelaySession,
   });
   h.fill("Unsent body");
@@ -17700,6 +18556,74 @@ it("holds an automatic restart while a submission draft could not be saved, unti
   expect(unsavedEditsHeld()).toBe(false);
 });
 
+it("sends a saved draft as draftMessage reports it", async () => {
+  const draft = {
+    text: "@Crew ask @Bea",
+    recipients: [{ ...first, team: "Crew", start: 0, end: 5 }],
+    quiet: [
+      {
+        pubkey: second.pubkey,
+        name: "Bea",
+        start: 10,
+        end: 14,
+        quiet: true as const,
+      },
+    ],
+    gifs: ["![Party](https://media.example/party.gif)"],
+  };
+  writeView("scope", "draft:channel", draft);
+  const h = mount();
+  let tags: string[][] = [];
+  h.messages.send.mockImplementation(() => {
+    tags = signedMessageTokenTags();
+    return "channel-id";
+  });
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+
+  expect(h.messages.send).toHaveBeenCalledOnce();
+  const [, content = "", mentions, , , references] =
+    h.messages.send.mock.calls[0] ?? [];
+  expect(tags).toEqual([[TEAM_MENTION_TAG, "Crew", first.pubkey]]);
+  expect(content).toContain("party.gif");
+  expect(draftMessage(draft)).toEqual({
+    text: content.trim(),
+    mentions,
+    references,
+    tags,
+  });
+});
+
+it("reports the saved draft a submission composer opens with, and nothing when it is empty", () => {
+  const onDraftRestore = vi.fn();
+  const submission = (draftKey: string) => ({
+    draftKey,
+    locked: false,
+    disabled: false,
+    onDraftRestore,
+    submit: vi.fn(),
+  });
+  mount({ submission: submission("empty-draft") }).unmount();
+  expect(onDraftRestore).not.toHaveBeenCalled();
+
+  writeView("scope", "saved-draft", { text: "Kept answer", recipients: [] });
+  writeView("scope", "next-draft", { text: "Next answer", recipients: [] });
+  const h = mount({ submission: submission("saved-draft") });
+  expect(onDraftRestore).toHaveBeenCalledOnce();
+  expect(onDraftRestore).toHaveBeenLastCalledWith(
+    expect.objectContaining({ text: "Kept answer" }),
+  );
+  // Showing a hidden page reruns effects, when the first draft may be outdated.
+  h.setActivity("hidden");
+  h.setActivity("visible");
+  expect(onDraftRestore).toHaveBeenCalledOnce();
+  // A new key reopens the composer, which reports that key's draft.
+  h.retarget({ submission: submission("next-draft") });
+  expect(onDraftRestore).toHaveBeenCalledTimes(2);
+  expect(onDraftRestore).toHaveBeenLastCalledWith(
+    expect.objectContaining({ text: "Next answer" }),
+  );
+});
+
 it("does not apply ordinary draft reconciliation to submission-owned recovery", () => {
   const submit = vi.fn();
   const h = mount({
@@ -17756,7 +18680,7 @@ it("rechecks the saved revision after held Solo chat admission before submitting
         snapshot: () => library,
         subscribe: () => () => {},
       },
-      channelWrites: { refreshMembership, addAgents: vi.fn() },
+      channelWrites: { refreshMembership, addAgents: vi.fn(async () => []) },
     } as unknown as RelaySession,
   });
   await h.user.click(screen.getByRole("button", { name: "First Honey" }));
@@ -18500,7 +19424,7 @@ it("thread follow-ups retain every selected agent, honor removal and share the o
           id: "channel",
           members: [first.pubkey, second.pubkey],
         }),
-        addAgents: vi.fn(),
+        addAgents: vi.fn(async () => []),
       },
     } as unknown as RelaySession,
   });
@@ -18553,7 +19477,7 @@ it("solo follow-ups keep every selected agent in the pill, never the text", asyn
           id: "channel",
           members: [first.pubkey, second.pubkey],
         }),
-        addAgents: vi.fn(),
+        addAgents: vi.fn(async () => []),
       },
     } as unknown as RelaySession,
   });
@@ -18656,7 +19580,7 @@ function mountSoloAgents(
           channelType: "solo",
           members: options.refreshed ?? members,
         }),
-        addAgents: vi.fn(),
+        addAgents: vi.fn(async () => []),
       },
     } as unknown as RelaySession,
   });
@@ -19462,7 +20386,7 @@ function mountSoloHistory(options: { remember?: boolean } = {}) {
           id: "channel",
           members: [first.pubkey, second.pubkey],
         }),
-        addAgents: vi.fn(),
+        addAgents: vi.fn(async () => []),
       },
     } as unknown as RelaySession,
   });
@@ -19964,7 +20888,7 @@ it("sends now a shared Solo chat message whose only tag is a reference, like unt
       channels: { ...h.session.channels, list: () => channelList },
       channelWrites: {
         refreshMembership: async () => channelList.channels[0],
-        addAgents: vi.fn(),
+        addAgents: vi.fn(async () => []),
       },
       agentActivity: {
         activate: () => () => {},
@@ -20046,7 +20970,7 @@ it.each(["joined", "left"] as const)(
         channelWrites: {
           refreshMembership: async () =>
             channel(change === "joined" ? after : before),
-          addAgents: vi.fn(),
+          addAgents: vi.fn(async () => []),
         },
         agentActivity: {
           activate: () => () => {},
@@ -20127,7 +21051,7 @@ it("queues a tagged agent follow-up while agent choices no longer list it", asyn
           id: "channel",
           members: [first.pubkey],
         }),
-        addAgents: vi.fn(),
+        addAgents: vi.fn(async () => []),
       },
       agentActivity: {
         activate: () => () => {},
@@ -20190,7 +21114,7 @@ it.each([
             id: "channel",
             members,
           }),
-          addAgents: vi.fn(),
+          addAgents: vi.fn(async () => []),
         },
         agentActivity: {
           activate: () => () => {},
@@ -20371,7 +21295,7 @@ it.each([true, false])(
     };
     const list = { status: "ready" as const, channels: [channel] };
     const refreshMembership = vi.fn(async () => channel);
-    const addAgents = vi.fn();
+    const addAgents = vi.fn(async () => []);
     const session = {
       ...h.session,
       channels: { list: () => list, subscribeList: () => () => {} },
@@ -20414,7 +21338,7 @@ it("adds a known agent while one agent source failed, but refuses a name it cann
     members: ["viewer"],
   };
   const list = { status: "ready" as const, channels: [channel] };
-  const addAgents = vi.fn();
+  const addAgents = vi.fn(async () => []);
   h.retarget({
     soloConversation: true,
     ownSoloConversation: true,
@@ -20593,7 +21517,7 @@ it("sends only to a restored agent chip a cold partial read has not listed yet",
           channelType: "solo",
           members: [first.pubkey],
         }),
-        addAgents: vi.fn(),
+        addAgents: vi.fn(async () => []),
       },
     } as unknown as RelaySession,
   });
@@ -20728,7 +21652,7 @@ it("recovers an uploaded follow-up instead of queuing it after its chat disappea
           id: "channel",
           members: [first.pubkey],
         }),
-        addAgents: vi.fn(),
+        addAgents: vi.fn(async () => []),
       },
       agentActivity: {
         activate: () => () => {},
@@ -20914,7 +21838,7 @@ async function mountGifComposer() {
   const plugin = {
     manifest: { id: "buzz.emoji", name: "Emoji", apiVersion: 1 as const },
     enabled: true,
-    source: "external" as const,
+    source: "bundled" as const,
     revision: "one",
     previous: null,
     reloadable: true,
@@ -22608,6 +23532,116 @@ it("keeps Enter from sending while the mention popup is still searching", async 
   expect(h.input()).toHaveValue("Hey @Mira Example ");
 });
 
+/** `@kel` finds the agent Kelp and Kelsey, whose names a held read verifies. */
+function mountVerifiedMention(name = "Kelsey") {
+  const authority = { pubkey: "f".repeat(64), multipleIssuers: false };
+  const kelsey = { pubkey: "c".repeat(64), name };
+  const reads: ReturnType<typeof deferred<unknown>>[] = [];
+  const h = mountDirectoryMention({
+    directMessages: {
+      verified: () => {
+        const read = deferred<unknown>();
+        reads.push(read);
+        return read.promise;
+      },
+    },
+  });
+  h.session.profiles.verifiedAuthority = () => authority;
+  return {
+    ...h,
+    reads,
+    page: {
+      people: [{ pubkey: "d".repeat(64), name: "Kelp", isAgent: true }, kelsey],
+      hasMore: false,
+    },
+    verify: (read: number) =>
+      act(async () =>
+        reads[read]?.resolve({
+          authority,
+          profiles: new Map([
+            [
+              kelsey.pubkey,
+              {
+                displayName: "Kelsey Ng",
+                username: "kel",
+                issuerLabel: "Example",
+                verifiedAt: 1,
+                status: "checked",
+                multipleIssuers: false,
+              },
+            ],
+          ]),
+        }),
+      ),
+  };
+}
+
+it("keeps Enter from sending while found people wait for their verified names", async () => {
+  const h = mountVerifiedMention();
+  await h.user.type(h.input(), "Hey @kel");
+  await waitFor(() => expect(h.people).toHaveBeenCalled());
+  await h.release(h.page);
+  await waitFor(() => expect(h.reads).toHaveLength(1));
+  expect(screen.getByText("Searching community…")).toBeInTheDocument();
+  expect(screen.queryByRole("option")).toBeNull();
+  await h.user.keyboard("{Enter}");
+  expect(h.messages.send).not.toHaveBeenCalled();
+  expect(h.input()).toHaveValue("Hey @kel");
+  await h.verify(0);
+  expect(screen.getAllByRole("option")[0]).toHaveTextContent("Kelsey Ng");
+  await h.user.keyboard("{Enter}");
+  expect(h.messages.send).not.toHaveBeenCalled();
+  expect(h.input()).toHaveValue("Hey @Kelsey Ng ");
+});
+
+it.each([
+  ["Kelsey Ng", false],
+  ["Kelsey Ng", true],
+  ["Kelsey ", false],
+])(
+  "Enter picks a person found by the words %j, verified first: %s",
+  async (words, verified) => {
+    const h = mountVerifiedMention("Kelsey Ng");
+    pasteText(h.input(), `Hey @${words}`);
+    await waitFor(() => expect(h.people).toHaveBeenCalled());
+    await h.release(h.page);
+    await waitFor(() => expect(h.reads).toHaveLength(1));
+    if (verified) await h.verify(0);
+    // No username has a space, so nobody waits for one.
+    await screen.findByRole("option", { name: /Kelsey Ng/ });
+    await h.user.keyboard("{Enter}");
+    expect(h.messages.send).not.toHaveBeenCalled();
+    expect(h.input()).toHaveValue("Hey @Kelsey Ng ");
+  },
+);
+
+it("shows a pasted public key's person without waiting for their verified name", async () => {
+  const h = mountVerifiedMention();
+  pasteText(h.input(), `@${"c".repeat(64)}`);
+  await waitFor(() => expect(h.people).toHaveBeenCalled());
+  await h.release({ ...h.page, people: h.page.people.slice(1) });
+  await waitFor(() => expect(h.reads).toHaveLength(1));
+  expect(screen.getByRole("option")).toHaveTextContent("Kelsey");
+});
+
+it("waits for verified names again when the mention popup reopens after a failed read", async () => {
+  const h = mountVerifiedMention();
+  await h.user.type(h.input(), "@kel");
+  await waitFor(() => expect(h.people).toHaveBeenCalled());
+  await h.release(h.page);
+  await waitFor(() => expect(h.reads).toHaveLength(1));
+  await act(async () => h.reads[0]?.reject(new Error("offline")));
+  // The failure ends the wait: both show by their profile names.
+  expect(screen.getAllByRole("option")[0]).toHaveTextContent("Kelp");
+  expect(screen.queryByText("Searching community…")).toBeNull();
+  await h.user.clear(h.input());
+  await h.user.type(h.input(), "@kel");
+  await waitFor(() => expect(h.reads.length).toBeGreaterThan(1));
+  expect(screen.queryByRole("option")).toBeNull();
+  await h.verify(h.reads.length - 1);
+  expect(screen.getAllByRole("option")[0]).toHaveTextContent("Kelsey Ng");
+});
+
 it("extends a chip held on punctuation over the rest of the longer member name it starts", async () => {
   // A member name still loading keeps `Pat O` from selecting, so `'` holds
   // it. The search then finds that member, `Pat O'Brien`; the words typed
@@ -22817,7 +23851,7 @@ function mountSavedSoloMention() {
     members: [viewer, claude.pubkey],
   };
   const list = { status: "ready" as const, channels: [saved] };
-  const addAgents = vi.fn(async () => {});
+  const addAgents = vi.fn(async () => []);
   h.retarget({
     session: {
       ...h.session,
@@ -23408,7 +24442,7 @@ it.each([
       channels: { ...h.session.channels, list: () => soloList },
       channelWrites: {
         refreshMembership: vi.fn(async () => soloList.channels[0]),
-        addAgents: vi.fn(async () => {}),
+        addAgents: vi.fn(async () => []),
       },
     });
   h.setLibrary([first]);

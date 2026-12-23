@@ -27,6 +27,7 @@ import {
 import { useWorkPlaces } from "../conversation/typing-presentation";
 import { RelayedRunPreview } from "./RelayedRunPreview";
 import { GutterMarkRun } from "./GutterMarkRun";
+import { useGutterArrivalPreview } from "./use-gutter-arrival-preview";
 import { useThreadTitlePresentation } from "./thread-title-preference";
 import { rememberAgentsPreference } from "./mention-preferences";
 import { DayDivider } from "./MessageTimestamp";
@@ -94,7 +95,11 @@ import {
   ownsSurface,
   publicMessageNeighbor,
 } from "./message-grouping";
-import { MessageComposer, type MessageComposerProps } from "./MessageComposer";
+import {
+  MessageComposer,
+  type ComposerSeed,
+  type MessageComposerProps,
+} from "./MessageComposer";
 import { ChannelJoinNotice } from "./ChannelJoinNotice";
 import { useListedChannel } from "../relay/listed-channel";
 import { useComposerWrites } from "./composer-writes";
@@ -121,7 +126,10 @@ import { useKnownAgentPubkeys } from "../agents/use-known";
 import { markThreadRoot } from "./missing-thread-roots";
 import type { ThreadCommitOptions } from "./thread-virtualizer/controller";
 import { messageElement } from "./thread-virtualizer/landmark";
-import { projectThreadReplyItems } from "./thread-virtualizer/reply-items";
+import {
+  projectThreadReplyItems,
+  unmountedBelow,
+} from "./thread-virtualizer/reply-items";
 import type { ThreadReplyItem } from "./thread-virtualizer/types";
 import {
   ThreadJumpButton,
@@ -982,7 +990,11 @@ function ThreadMessages({
     () => replyTree(snapshot.replies, snapshot.root?.id),
     [snapshot.replies, snapshot.root?.id],
   );
-  const titlePresentation = useThreadTitlePresentation(scope, channelId);
+  const titlePresentation = useThreadTitlePresentation(
+    scope,
+    channelId,
+    conversationKind,
+  );
   const leaves = useMemo(
     () =>
       (tree.children.get(undefined) ?? []).filter(
@@ -1136,44 +1148,65 @@ function ThreadMessages({
     );
     return root ? [root, ...level] : level;
   }, [snapshot.root, snapshot.replies]);
-  // Remembered agents follow the viewer's latest message here, not the root.
-  // Before the viewer writes, a level that only one of their own agents has
-  // written in is addressed to that agent; any other author ends that. Rows
-  // resumed from a closed view, or missing older pages, may not be the whole
-  // thread, so they never seed it. Keyed by the root, so the agent's next
-  // reply doesn't bring back a tag the viewer removed. Undefined until the
-  // first page lands: the seeded root is not yet the thread.
-  const threadSeed = useMemo(() => {
-    if (snapshot.status !== "ready") return undefined;
+  // A reply is addressed to the viewer's own agent whose message it answers.
+  // A chosen reply target decides alone, under its own key: one such an agent
+  // wrote tags that agent, and anyone else's tags no one, whatever the
+  // viewer's latest message tagged, so an untouched tag is withdrawn. With no
+  // target the box answers the root: remembered agents follow the viewer's
+  // latest message at this level, and before the viewer writes, a root one of
+  // their agents wrote tags that agent, whoever else has replied. Rows
+  // resumed from a closed view may hide the viewer's own message, and so may
+  // missing older pages unless the lookup found none of theirs, so they never
+  // seed the root's agent. That seed is keyed by
+  // the root, so the agent's next reply doesn't bring back a tag the viewer
+  // removed. A level that tags no one says so with an empty seed, not none,
+  // so a dropped target's tag is withdrawn too. With no
+  // target, undefined until the first page lands: the seeded root is not yet
+  // the thread. A target still decides while older replies load or a read
+  // fails, since its row can be on screen then.
+  const threadSeed = useMemo((): ComposerSeed | undefined => {
+    const root = snapshot.root;
+    if (!root || (snapshot.status !== "ready" && !replyParent))
+      return undefined;
+    const ownAgent = (pubkey: string) =>
+      agentChoices.identities.some(
+        (choice) => choice.pubkey === pubkey && !choice.deleting,
+      );
     // Their latest message may not be loaded: tag no one until that is known.
     // If it can't be, the loaded ones are the best evidence left.
     const earlier = snapshot.earlierOwn;
-    if (earlier === "pending") return undefined;
-    if (typeof earlier === "object") return earlier;
-    const own = levelRows
-      .filter((row) => row.authorId === session.viewer)
-      .at(-1);
-    const root = snapshot.root;
-    if (
-      own ||
-      !root ||
-      snapshot.canLoadMore ||
-      snapshot.limited ||
-      snapshot.resumed
-    )
-      return own;
-    return levelRows.every((row) => row.authorId === root.authorId) &&
-      agentChoices.identities.some(
-        (choice) => choice.pubkey === root.authorId && !choice.deleting,
-      )
-      ? { id: root.id, mentions: [root.authorId], standIn: true as const }
-      : undefined;
+    const own =
+      earlier === "pending"
+        ? undefined
+        : typeof earlier === "object"
+          ? earlier
+          : levelRows.filter((row) => row.authorId === session.viewer).at(-1);
+    if (replyParent) {
+      const target = snapshot.replies.find((row) => row.id === replyParent);
+      // A target not loaded yet, or deleted, tags no one under a key of its
+      // own, so the target's seed still applies once it is here.
+      return {
+        id: `${root.id}:${replyParent}${target ? "" : ":"}`,
+        mentions: target && ownAgent(target.authorId) ? [target.authorId] : [],
+        standIn: true,
+        latest: own,
+      };
+    }
+    if (own) return own;
+    return (earlier === "none" ||
+      (earlier !== "pending" && !snapshot.canLoadMore && !snapshot.limited)) &&
+      !snapshot.resumed &&
+      ownAgent(root.authorId)
+      ? { id: root.id, mentions: [root.authorId], standIn: true }
+      : { id: `${root.id}:`, mentions: [], standIn: true };
   }, [
     snapshot.status,
     snapshot.root,
     snapshot.canLoadMore,
     snapshot.limited,
     snapshot.resumed,
+    snapshot.replies,
+    replyParent,
     snapshot.earlierOwn,
     levelRows,
     session.viewer,
@@ -1184,6 +1217,7 @@ function ThreadMessages({
     ...new Set([
       ...rows.flatMap(rowProfileIds),
       ...(threadSeed?.mentions ?? []),
+      ...(threadSeed?.latest?.mentions ?? []),
     ]),
   ]
     .sort()
@@ -1537,15 +1571,60 @@ function ThreadMessages({
     () => new Set(topLevelGutterRuns.flatMap((run) => run.ids)),
     [topLevelGutterRuns],
   );
-  const foldedGutterIds = useMemo(
+  const foldedGutterRuns = useMemo(
     () =>
-      new Set(
-        topLevelGutterRuns
-          .filter((run) => !run.ids.some((id) => expandedActivity.has(id)))
-          .flatMap((run) => run.ids),
+      topLevelGutterRuns.filter(
+        (run) => !run.ids.some((id) => expandedActivity.has(id)),
       ),
     [topLevelGutterRuns, expandedActivity],
   );
+  const foldedGutterIds = useMemo(
+    () => new Set(foldedGutterRuns.flatMap((run) => run.ids)),
+    [foldedGutterRuns],
+  );
+  const previewArrivals =
+    titlePresentation === "gutter" &&
+    !body &&
+    (composerShown ?? active ?? true);
+  // A background repair can add history to an already ready thread. Only
+  // live deliveries and local sends can start a preview. Minimized plugin
+  // cards can share a mark with relays but keep their own presentation.
+  const incomingRelays = useRef(new Set<string>());
+  const sourceRoot = snapshot.root?.threadRootId ?? resolvedRoot;
+  useLayoutEffect(() => {
+    if (!previewArrivals || !sourceRoot) return;
+    const pending = incomingRelays.current;
+    const stop = session.subscribeIncoming?.((messages) => {
+      for (const message of messages) {
+        if (
+          message.channelId === channelId &&
+          message.threadRootId === sourceRoot &&
+          message.relayedFrom
+        )
+          pending.add(message.messageId);
+      }
+    });
+    return () => {
+      stop?.();
+      pending.clear();
+    };
+  }, [previewArrivals, session, channelId, sourceRoot]);
+  const arrivalRows = useMemo(() => {
+    if (!previewArrivals || !snapshot.root) return [];
+    // Anchor the hook's history cutoff at the root. Two live deliveries
+    // can arrive in reverse timestamp order.
+    const rows = [snapshot.root];
+    for (const reply of snapshot.replies) {
+      if (
+        !previousReplies.current.ids.has(reply.id) &&
+        isVerifiedRelay(reply) &&
+        !minimized.has(reply.id) &&
+        (reply.delivery || incomingRelays.current.has(reply.id))
+      )
+        rows.push(reply);
+    }
+    return rows;
+  }, [previewArrivals, snapshot.root, snapshot.replies, minimized]);
   // Relays hidden inside an unexpanded gutter mark start closed when that mark
   // is plain-clicked open later, while open relays leaving an expanded tray
   // (e.g. when their first nested reply arrives) stay expanded inline.
@@ -1780,6 +1859,73 @@ function ThreadMessages({
     },
   });
   const { controller } = virtual;
+  const {
+    active: activeArrival,
+    exiting: exitingArrival,
+    pulse,
+    reducedMotion,
+    getProgress,
+    subscribeProgress,
+    dismiss: dismissArrival,
+    setPaused,
+  } = useGutterArrivalPreview({
+    enabled: previewArrivals,
+    runs: foldedGutterRuns,
+    rows: arrivalRows,
+    windowStatus: countsArrivals(snapshot) ? "ready" : "loading",
+    awaitingHead: !!snapshot.recovering,
+    loadingOlder:
+      snapshot.readKind === "older" && snapshot.status === "loading",
+    detached: false,
+    scrollerRef: scroller,
+    // Closing a tray can leave the reader at the bottom without restoring follow.
+    isAtBottom: () =>
+      controller.positioned &&
+      (controller.following || controller.nearBottom()),
+    viewer: session.viewer,
+    compact: density === "compact",
+    expandedIds: expandedActivity,
+  });
+  // Only observe scrolling while a card is visible. Keep virtual list
+  // movement out of the panel's render path.
+  useLayoutEffect(() => {
+    if (!activeArrival) return;
+    const dismissIfAway = () => {
+      if (controller.getSnapshot().showJump) dismissArrival();
+    };
+    dismissIfAway();
+    return controller.subscribe(dismissIfAway);
+  }, [activeArrival, controller, dismissArrival]);
+  const arrivalFor = useCallback(
+    (runId: string | undefined) => {
+      if (!runId) return;
+      const active = activeArrival?.runId === runId ? activeArrival : undefined;
+      const exiting =
+        exitingArrival?.runId === runId ? exitingArrival : undefined;
+      const pulseSide = pulse?.runId === runId ? pulse.side : undefined;
+      if (!active && !exiting && !pulseSide) return;
+      return {
+        active,
+        exiting,
+        pulseSide,
+        reducedMotion,
+        getProgress,
+        subscribeProgress,
+        onDismiss: () => dismissArrival(runId),
+        onPauseChange: setPaused,
+      };
+    },
+    [
+      activeArrival,
+      exitingArrival,
+      pulse,
+      reducedMotion,
+      getProgress,
+      subscribeProgress,
+      dismissArrival,
+      setPaused,
+    ],
+  );
   const openedDetails = useCallback(
     (id: string) => {
       if (id !== latestId.current || handledAutoOpen.has(id)) return;
@@ -2361,6 +2507,7 @@ function ThreadMessages({
     [scope, videoOwner, videoAttachment, onOpenMediaReview, openRootMedia],
   );
   useLayoutEffect(() => {
+    incomingRelays.current.clear();
     const previous = previousReplies.current;
     const complete = countsArrivals(snapshot);
     // Initial traversal has no baseline. Once complete, retain the last
@@ -2876,6 +3023,7 @@ function ThreadMessages({
                 <GutterMarkRun
                   minimized={minimized}
                   run={group}
+                  arrival={arrivalFor(group.ids[0])}
                   renderMembership={() => null}
                   gutterMarks={extensions?.gutterMarks}
                   session={session}
@@ -3005,6 +3153,7 @@ function ThreadMessages({
       );
     },
     [
+      arrivalFor,
       stableActivity,
       anchoredAgents,
       workPlaces,
@@ -3147,11 +3296,28 @@ function ThreadMessages({
     (!!composerRoot ||
       (!preview &&
         !soloConversation &&
+        !rootMissing &&
+        // A page of older replies reads only once the root has loaded: a root
+        // now absent was deleted, as a thread opened at a reply cannot say.
+        !(snapshot.readKind === "older" && !snapshot.root) &&
         !snapshot.recovering &&
         (snapshot.status === "idle" ||
           snapshot.status === "loading" ||
           snapshot.targetStatus === "loading")));
   replyBoxComing.current = composerExpected;
+  // The join receipt held focus when approval removed it: the reply box takes
+  // it, or the thread's history when none is expected (a guest, a deleted
+  // root, an archived channel). Read at removal, when the approved access is
+  // already this panel's.
+  const receiptHandoff = useRef({ active, channelId, composerExpected });
+  receiptHandoff.current = { active, channelId, composerExpected };
+  const handOffReceiptFocus = useCallback((receiptChannel: string) => {
+    const now = receiptHandoff.current;
+    // A thread retargeted to another channel places its own focus.
+    if (!now.active || receiptChannel !== now.channelId) return;
+    if (now.composerExpected) setReplyFocus((value) => value + 1);
+    else scroller.current?.focus({ preventScroll: true });
+  }, []);
   const composerHandle = composerView?.handle;
   useLayoutEffect(() => {
     composerHandle?.expect(composerExpected);
@@ -3290,8 +3456,22 @@ function ThreadMessages({
       />
     </div>
   );
+  // Projected branches and replies with unavailable roots only mark visible rows.
+  // For a full thread, use display order to break same-second ties.
+  const newestReply = (test: (row: ChannelMessage) => boolean) =>
+    snapshot.root && !subthreadId
+      ? snapshot.replies.reduce<ChannelMessage | undefined>(
+          (latest, row) =>
+            test(row) && (!latest || compareMessages(row, latest) > 0)
+              ? row
+              : latest,
+          undefined,
+        )
+      : undefined;
+  const latestReply = newestReply(() => true);
+  const latestPublic = newestReply((row) => row.audience !== "agents");
   return (
-    <MessageEditScope>
+    <MessageEditScope threadRootId={knownRoot}>
       {!body && !localOnly && (
         <Reading
           session={session}
@@ -3304,16 +3484,22 @@ function ThreadMessages({
           // exact reply under an unavailable original shows alone, so it, not
           // its signed root, is the thread: its hidden siblings stay unread.
           rootId={snapshot.root?.id ?? messageId}
-          // Projected branches and replies with unavailable roots only mark visible rows.
-          // For a full thread, use display order to break same-second ties.
-          latestMessageId={
-            snapshot.root && !subthreadId
-              ? snapshot.replies.reduce<ChannelMessage | undefined>(
-                  (latest, row) =>
-                    !latest || compareMessages(row, latest) > 0 ? row : latest,
-                  undefined,
-                )?.id
-              : undefined
+          latestMessageId={latestReply?.id}
+          publicMessageId={latestPublic?.id}
+          // Expanded details taller than the view show from their start.
+          startMessageId={
+            latestPublic?.audience === "details" ? latestPublic.id : undefined
+          }
+          agentsOnly={(id) =>
+            snapshot.replies.find((row) => row.id === id)?.audience === "agents"
+          }
+          unmountedBelow={(id) =>
+            unmountedBelow(
+              projection,
+              snapshot.replies,
+              controller.getSnapshot().rows,
+              id,
+            )
           }
         />
       )}
@@ -3345,9 +3531,13 @@ function ThreadMessages({
           data-positioning={positioning || undefined}
           data-trailing={trailing ? "" : undefined}
           onFocus={(event) => {
-            const focusedRow =
-              event.target.closest<HTMLElement>("[data-message-id]");
-            const id = focusedRow?.dataset.messageId;
+            // Keep the mark mounted so dismissing a focused preview can
+            // return focus to it even after a jump outside the viewport.
+            const focusedRow = event.target.closest<HTMLElement>(
+              "[data-message-id], [data-arrival-item]",
+            );
+            const id =
+              focusedRow?.dataset.messageId ?? focusedRow?.dataset.arrivalItem;
             setFocusedMessageId(id && kept.has(id) ? id : undefined);
             controller.setPortalFocus(
               focusedRow && id && !rowsRef.current?.contains(focusedRow)
@@ -3378,7 +3568,13 @@ function ThreadMessages({
             // Every key is reader intent, including one message selection takes.
             // Selection scrolls the scroller itself, so it moves from the
             // place the reader sees only after waiting commits position.
-            controller.flushPending(true);
+            const jump =
+              event.key === "Home" ||
+              event.key === "End" ||
+              (event.metaKey &&
+                (event.key === "ArrowUp" || event.key === "ArrowDown"));
+            if (jump) controller.prepareAbsoluteScroll();
+            else controller.flushPending(true);
             intent.current++;
             moveMessageSelection(event);
             if (event.defaultPrevented) {
@@ -3401,6 +3597,7 @@ function ThreadMessages({
                 " ",
               ].includes(event.key)
             ) {
+              if (!jump) controller.endJump();
               keepReadingPosition();
               if (
                 ["ArrowUp", "PageUp", "Home"].includes(event.key) ||
@@ -3673,6 +3870,8 @@ function ThreadMessages({
           lifecycle={session.channelLifecycle}
           joinable={channelAccess === "joinable"}
           onJoin={() => setJoining(true)}
+          onJoinEnded={() => setJoining(false)}
+          onReceiptRemoved={handOffReceiptFocus}
           onHeightChange={setJoinNoticeHeight}
         />
       )}

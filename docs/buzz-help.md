@@ -148,6 +148,9 @@ if that desktop app is up and running.
   hidden. The main pane starts on the conversation unless you open a thread
   link. Closed tabs stay closed; inline sheets do not reopen. Calls and apps
   always open as tabs on the right.
+  A thread tab you rename keeps that name on this device after you close
+  it, and takes it again when the thread reopens. A tab opened from a link
+  to a reply takes its name, and can be renamed, once its thread has loaded.
 - **Canvas**: a channel with Canvas content shows **View canvas** in its
   header. Use **Channel actions → View canvas** to start one. Choose **Editing**
   for formatting tools. In Editing, toggle **Markdown source** to edit the
@@ -301,6 +304,15 @@ if that desktop app is up and running.
   them, and a copied name that wasn't notified pastes back as `@.Name`.
   Copies from other apps that contain handles inside code, quotes or links may
   keep all handles literal. Use Paste as plain text to keep all pasted handles literal.
+  A reply box can start with agents already mentioned. Choosing **Reply** on
+  a message from one of your agents mentions that agent. Otherwise a thread
+  starts with the agents your last message there mentioned or, before you've
+  written in it, your agent that started the thread. Replying to someone
+  else's message mentions no one. Remove the mention to drop it, or turn
+  this off with **Remember mentioned agents** in Settings.
+  In a channel with a membership manager, adding someone can come back as
+  **Requested**: the request was sent and the channel's membership manager
+  decides. Your message is still sent.
 - **Pasted tables.** A table of up to 1,000 cells copied on its own from a web
   page, spreadsheet or chat app pastes as a Markdown table, keeping bold,
   italics, code and links. Its header cells are bold. Larger tables, and Paste
@@ -334,13 +346,16 @@ if that desktop app is up and running.
   Use ↓ to return to the latest reply and follow new replies as they arrive.
   To find text across a long thread, use conversation search (⌘F or Ctrl+F).
   **Find on screen** and text selection cover only the part currently rendered.
-- **Thread replies.** Select **Also send to channel** beside Send when writing a
-  direct reply to show it in the channel as well as in the thread.
-- **Minimized messages.** In a channel or conversation **…**
-  menu, choose **Gutter marks** (the default) or **Compact rows** for
-  thread titles, verified agent relays and supported plugin cards, including
-  relays and cards in first-level thread replies. This choice is local to your
-  device and channel.
+- **Thread replies.** Select **Also send to channel** above the toolbar when
+  writing a direct reply to show it in the channel as well as in the thread.
+- **Minimize a message.** On your own top-level channel message, choose
+  **… → Minimize** to show it as a thread title for everyone. Choose
+  **… → Show in full** on the title to restore the message.
+- **Minimized messages.** In the **…** menu for a chat or channel, choose
+  how thread titles, verified agent relays and supported plugin cards appear,
+  including relays and cards in first-level thread replies. Solo chats default
+  to **Compact rows**. Other conversations default to **Gutter marks**.
+  Buzz remembers your choice for each conversation on this device.
   Click a thread title in a row or preview to open its thread. In Solo, a
   title without replies expands in place so you can see attachments and
   respond. Titles with replies still open their threads. Click a relay or
@@ -352,10 +367,11 @@ if that desktop app is up and running.
   in order with any membership notices. Press Escape to dismiss the preview
   or close the rows. Click the mark again to close the rows. Command- or
   Control-click a single-message mark to open that message directly.
-  Newly arriving messages briefly pop out beside their
-  mark (in full when short, or as a two-line preview when longer or with
-  attachments) before tucking back into the mark. Hover or focus the card or
-  mark to pause dismissal silently, click an item to open it, click the mark to
+  New messages briefly pop out beside their mark. This includes verified
+  agent relays that arrive while you're at the bottom of an open thread.
+  Short messages appear in full. Longer messages and those with attachments
+  show a two-line preview. Hover or focus the card or mark to pause dismissal
+  silently, click an item to open it, click the mark to
   show its rows inline, or press Escape to dismiss it. Previews appear while
   Buzz is visible, even when another window has focus. Arrivals settle straight
   into their mark when you scroll up, hide the conversation, or load history.
@@ -409,9 +425,17 @@ if that desktop app is up and running.
   a selected contact or the agents you tagged in your latest message. It may
   also leave recipients empty. Typing, clearing or choosing recipients keeps
   your choice; an agent-only chat still needs an agent before it can send.
-- **Schedule send.** Where the community supports it, the clock button beside
-  the formatting button posts the message later, even if your devices are off
-  then. It suggests in an hour, this time tomorrow or this time next week, or
+  The toolbar stays on one row where it can. When the message box is too
+  narrow for all of it, buttons move into **More tools** (**⋯**) one at a time from the right:
+  today's agent spend, the workspace, the model control, **Schedule send**,
+  issues and pull requests, voice notes, formatting, attaching files and, last,
+  emoji. They come back in reverse as it widens. Installed plugins' buttons
+  move there too, listed by name; picking one brings its button back while
+  you use it. If the toolbar still doesn't fit, it wraps, with Send at the end.
+  **Also send to channel** sits on its own line above the toolbar in threads.
+- **Schedule send.** Where the community supports it, the clock button after
+  the issues and pull requests button posts the message later, even if your
+  devices are off then. It suggests in an hour, this time tomorrow or this time next week, or
   **Pick date & time…** for any other. When a conversation has scheduled
   messages, a line above the message box shows how many and when the next
   sends; click it to see them over the message box, and click one to edit it.
@@ -469,6 +493,13 @@ if that desktop app is up and running.
   only). To have **New channel** start with Private on, turn on **Start new
   channels as private** in **Settings → Appearance**. The member avatars in the header manage members, access and roles.
   Archived channels are read-only, and owners and admins can unarchive them.
+- **Managed membership.** Some channels have a membership manager, shown as
+  **Membership** in the channel's details. It decides who joins, leaves,
+  changes role or is removed. There, **Join**, **Leave** or a member change can
+  come back as **Requested**: **Requested** means the request was sent. The
+  manager decides whether to apply the change. Membership stays as it was until
+  then. The receipt lasts while the channel stays open; reopening it offers
+  **Join** again.
 - **Workspaces.** Drag conversations in, or use **Move to**: it lists
   Favorites, then your workspaces in sidebar order, with the current place
   filled, and **Remove from** sends a conversation back. A workspace can
@@ -491,6 +522,10 @@ if that desktop app is up and running.
   messages. Right-click one to mark it read or unread, or to follow or
   unfollow its thread.
   **Mute** on a conversation silences everything but mentions.
+- **Mark as unread** on a message keeps it unread while you stay in the
+  conversation. When read state comes from the relay, its channel or thread
+  also shows unread on your other devices, until you read it again on any of
+  them.
 - **Message alerts.** Clicking a mention, DM, thread reply or Solo chat alert
   opens the message with the cursor in its composer, or in the thread's reply
   box for a thread reply. Alerts come from every community Buzz is connected
@@ -531,7 +566,9 @@ if that desktop app is up and running.
   **Settings → Plugins → GitHub → Links → Show GitHub cards** to hide those
   preview cards on this device; links stay clickable.
 
-- **Video speed.** The speed control opens a menu of playback speeds.
+- **Video playback.** You can play a video while other previews are still loading.
+  A spinner appears if playback has to wait for data, both in a message and in
+  the fullscreen viewer. The speed control opens a menu of playback speeds.
   Option-click (Alt-click) it to toggle the speed instead of picking from the
   menu: 2x from normal speed, or back to 1x from any other speed. An Option-click
   closes the menu if it was showing, and resting the pointer on the control
@@ -578,7 +615,16 @@ if that desktop app is up and running.
 - **An agent's page** has its identity and instructions, settings, **Memory**,
   **Activity** (its past sessions) and plugin tabs such as **Attention**.
   Local Claude and Codex transcripts can open on recent activity. Choose
-  **Load earlier activity** to see more history.
+  **Load earlier activity** to see more history. People's prompts and
+  replies posted to Buzz read in full in the three newest turns that have one, and
+  in turns that arrive while you watch; everything else starts collapsed, with
+  edited-file summaries, origin badges (**Timer**, **Watch**, **Handoff**,
+  **Wake**, **Compaction**) and inline failure excerpts. Open any row to inspect
+  its full details, or fold a prompt or reply you've read. A turn that stopped
+  partway, such as when Buzz restarted, reads **Interrupted**, and the turn that
+  carries it on reads **Resumed**. In a
+  transcript's header, **Show all replies** opens every loaded prompt and reply,
+  and **Fold replies** closes them.
 - **Harness** in an agent's settings moves a local agent to another harness
   when you save. Saving stops whatever it is working on, in every community,
   and Buzz asks whether to resume the requests it stopped: **Resume** gives each
@@ -631,6 +677,12 @@ if that desktop app is up and running.
   list, while switching to, from, or between external harness plugins keeps the
   list saved for its previous harness without sharing it until you explicitly
   share or clear it here.
+- **Delete** on a local agent takes it out of its channels before deleting it.
+  Where it's a channel's only owner and you're a member or admin there, you
+  become the owner first. If someone else owns the channel too, it just leaves.
+  If you're a guest or not in a channel only it owns, or the change is refused,
+  Delete names the channel and keeps the agent, stopped, so you can try again.
+  Removing it from one community works the same way there.
 - **Delete** on a hosted agent archives it, then asks its provider to remove
   it. If the provider can't (for example, it's signed in elsewhere) or an
   unfinished setup's provider isn't installed, Delete shows the provider's
@@ -717,7 +769,8 @@ if that desktop app is up and running.
   interrupted agents automatically** (off by default, this device) resumes them
   without asking and shows which did. It still asks about a request older than
   a day, one from someone who can no longer direct the agent, and one it
-  already resumed this way that was interrupted again. Turning it on does not
+  already resumed this way that was interrupted again; the agent's other
+  requests still resume. Turning it on does not
   answer a question Buzz is already asking.
 - When a Claude Code agent's request fails because Claude is signed out,
   Buzz keeps it and asks whether to resume it, the same way, once Claude
@@ -726,6 +779,12 @@ if that desktop app is up and running.
   itself. If you quit Buzz first, it is treated like any request the app
   stopped when you open Buzz again, so with that setting on Buzz tries it
   once, even if you are still signed out.
+- When an agent's request fails within two minutes of Buzz losing its
+  connection or getting it back, or while it is down, Buzz keeps it and asks
+  whether to resume it once the connection has held for a while. With that
+  setting on it resumes it by itself, once. If it fails again, or a newer
+  request in the same conversation has started since, Buzz asks. A request you
+  stopped never comes back.
 - **Settings → Agent setup → Base instructions** shows the instructions Buzz
   gives agents on this device. Open a section to read it. For editable
   sections, use **Save** or **Cancel**. **Options** lets you disable or enable
@@ -808,7 +867,8 @@ Each spoken line posts to the transcript after a second of quiet.
 Workflows are a plugin, off by default. A workflow belongs to a channel and
 runs on a message, reaction, schedule or webhook. It starts disabled, and only
 its author can edit, enable or run it. Your agents follow only workflows that
-you or your agents own.
+you or your agents own. Plugins can add other views of the Workflows page, and
+Buzz remembers which one you pick.
 
 ### Webhook workflows
 
@@ -1003,9 +1063,10 @@ pause or delete each item there. Every wake-up costs model tokens. Agents see
 how often each watch woke them in the last 7 days, and, while **Usage** is on,
 the cost of the turns it ran on its own.
 An agent watching a pull request hears about a failed check without waiting for
-the others to finish. Plugins can name checks that wait on a person, such as an
-approval gate. When only those are left, the agent hears whether CI passed and
-what it still waits on, and the pull request isn't called ready to merge yet.
+the others to finish, and once more when they have. Plugins can name checks that
+wait on a person, such as an approval gate. When only those are left, the agent
+hears whether CI passed and what it still waits on, and the pull request isn't
+called ready to merge yet.
 Ask the agent to check `interest_show`, `watch_show` or `watch_list` for recent
 Attention activity on this device. The tools keep up to seven days of metadata
 about fires, turn handoffs, completions and removals, including who removed an
@@ -1038,7 +1099,7 @@ Usage is a bundled plugin, off by default. Turn it on in **Settings → Plugins 
 Manage plugins**. **Settings → Plugins → Usage** estimates what your agents on
 this computer cost, at published API prices unless a harness records its own
 cost. It is an estimate, not your bill. While Usage is on, today's total shows
-beside Send and updates every 10 seconds while an agent works; select it
+beside Send and climbs as an agent works, settling when its turn ends; select it
 to see each agent's share, and **Open Usage** for sessions, models and dates.
 Hosted agents and agents on other devices are not counted. Only you see it.
 

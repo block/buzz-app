@@ -3,9 +3,11 @@ import {
   shortText,
   type PlainTextOptions,
 } from "../markdown/plain-text";
+import { flattenWithTeamNames } from "../messages/team-chips";
 import { workflowLabel } from "../relay/workflow-attribution";
 import type { ChannelSummary, Profile } from "../relay/contracts";
 import type { IncomingMessage } from "../relay/incoming";
+import type { AgentLibrary } from "../agents/library";
 import type { NotificationCategory } from "./preferences";
 
 export type NotificationText = Readonly<{
@@ -41,6 +43,9 @@ export function messageNotificationText(
   channel: ChannelSummary | undefined,
   profile: Profile | undefined,
   resolvedName?: string | undefined,
+  /** Who a tagged team's members are; a team is named only with all of them. */
+  profiles?: ReadonlyMap<string, Profile>,
+  agents?: AgentLibrary["identities"],
 ): NotificationText {
   const name =
     shortText(resolvedName ?? profile?.name ?? "", 64) ||
@@ -56,9 +61,21 @@ export function messageNotificationText(
       : category === "direct"
         ? "sent you a direct message"
         : `replied in ${destination}`;
+  // Cut only once a team's name is in place of its members'.
+  const body = message.teams
+    ? shortText(
+        flattenWithTeamNames(
+          { ...message.teams, content: message.previewContent },
+          profiles,
+          agents,
+          (content) => messagePreview(content, { limit: Infinity }),
+        ),
+        200,
+      )
+    : messagePreview(message.previewContent);
   return Object.freeze({
     title: `${sender} ${action}`,
-    body: messagePreview(message.previewContent),
+    body,
     withoutText: Object.freeze({ title: sender, body: action }),
   });
 }

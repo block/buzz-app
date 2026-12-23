@@ -1061,7 +1061,11 @@ function Timeline({
         return next;
       });
   }, []);
-  const titlePresentation = useThreadTitlePresentation(scope, channelId);
+  const titlePresentation = useThreadTitlePresentation(
+    scope,
+    channelId,
+    conversationKind,
+  );
   const { messageRenderers, minimized, kept, separate } = useMinimization(
     chronologicalRows,
     extensions,
@@ -2189,6 +2193,10 @@ function Timeline({
     window.rows,
     (row) => !row.membership && !row.huddle,
   );
+  const latestPublic = newestRow(
+    window.rows,
+    (row) => !row.membership && !row.huddle && row.audience !== "agents",
+  );
   // The channel's read mark stops at its newest top-level post: an "Also send
   // to channel" reply at the bottom is not one.
   const latestPost = newestRow(
@@ -2203,12 +2211,13 @@ function Timeline({
     settled,
     restoring,
     latestMessageId: latestRow?.id,
-    catchUpMessageId: latestPost?.id,
+    catchUpMessageId: latestPost?.id ?? null,
+    publicMessageId: latestPublic?.id,
     // Expanded details taller than the view show from their start (`tallOpened`).
     startMessageId:
-      latestPost?.id === latestRow?.id && latestPost?.audience === "details"
-        ? latestPost.id
-        : undefined,
+      latestPublic?.audience === "details" ? latestPublic.id : undefined,
+    agentsOnly: (id) =>
+      window.rows.find((row) => row.id === id)?.audience === "agents",
     // Reading before the entry boundary settles would erase the evidence it
     // waits for: catch-up reads every loaded row and observe the unread ones,
     // and either advances the read revision that settles it with no line.

@@ -2,8 +2,14 @@ import { isStableArray, publishStable } from "../../shared/freeze-array.ts";
 import { channelAt } from "../relay/list-index";
 import { checkedHandle } from "./profile-mentions";
 import { useChannelIdentityNames } from "../identity-names/react";
-import { Fragment, useMemo, useSyncExternalStore, type ReactNode } from "react";
-import { AtIcon, RobotIcon } from "../../shared/design-system/icons/index";
+import {
+  Fragment,
+  useMemo,
+  useSyncExternalStore,
+  type ComponentPropsWithRef,
+  type ReactNode,
+} from "react";
+import { RobotIcon } from "../../shared/design-system/icons/index";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { avatarMedia } from "../../shared/avatar-source";
 import type { RelaySession } from "../relay/session";
@@ -51,25 +57,27 @@ export function MentionLabel({
   label: string;
   avatar?: string | undefined;
 }) {
-  const Icon = agent ? RobotIcon : AtIcon;
   const lead = graphemes.segment(label).containing(0)?.segment ?? "";
   return (
     <>
       <span className={styles.lead}>
         <span role="img" aria-label={agent ? "agent @" : "@"}>
-          {avatar ? (
+          {avatar || !agent ? (
             <span className="inline-chip-avatar">
               <Avatar
                 src={avatar}
                 alt=""
                 fallback={label}
-                fallbackContent={<Icon aria-hidden="true" />}
+                decorativeInitial
+                fallbackContent={
+                  agent ? <RobotIcon aria-hidden="true" /> : undefined
+                }
                 size="fill"
                 shape={agent ? "squircle" : "circle"}
               />
             </span>
           ) : (
-            <Icon aria-hidden="true" className={styles.icon} />
+            <RobotIcon aria-hidden="true" className={styles.icon} />
           )}
         </span>
         {lead}
@@ -166,7 +174,7 @@ export function ProfileMention({
       title={reference ? `${label} wasn't notified` : undefined}
       data-profile-target={target}
       data-mention-name={label}
-      data-mention-avatar={avatar ? "" : undefined}
+      data-mention-avatar={avatar || !agent ? "" : undefined}
       aria-label={onOpen ? `View ${label} profile` : undefined}
       onClick={
         onOpen
@@ -179,6 +187,45 @@ export function ProfileMention({
     >
       <MentionLabel agent={agent} label={label} avatar={avatar} />
     </Mention>
+  );
+}
+/** A tagged team's chip, as messages show it: the team's name as sent, with
+ * an agent mention's look. It stands for its members' names in the text;
+ * `copied` is what a copy of it keeps of them, and `unnotified` the ones a
+ * copy must not notify either. A button with no action of its own, so a peek
+ * can take it as its trigger: extra props and `ref` go to the button. Inert
+ * previews draw a span. A `reference` is a team whose message notified none of its members. */
+export function TeamMentionChip({
+  name,
+  copied,
+  unnotified,
+  reference = false,
+  interactive = true,
+  ...rest
+}: {
+  name: string;
+  copied: string;
+  unnotified: readonly string[];
+  reference?: boolean;
+  interactive?: boolean;
+} & Omit<ComponentPropsWithRef<"button">, "children">) {
+  const chip = {
+    className: styles.link,
+    "data-mention-kind": "agent",
+    "data-buzz-team": copied,
+    "data-team-unnotified": unnotified.join(" ") || undefined,
+    "data-mention-reference": reference ? "" : undefined,
+    title: reference ? `${name} wasn't notified` : undefined,
+    // Selection copy reads the label as the text it shows.
+    "data-mention-name": name,
+  };
+  const label = <MentionLabel agent label={name} />;
+  return interactive ? (
+    <button type="button" aria-label={`Team ${name}`} {...rest} {...chip}>
+      {label}
+    </button>
+  ) : (
+    <span {...chip}>{label}</span>
   );
 }
 /** The only channel fields a reference may read; the rest can be out of date. */
@@ -557,7 +604,9 @@ export function ReferenceText({
           className={styles.link}
           data-mention-kind={reference.kind}
           data-mention-self={reference.id === session?.viewer ? "" : undefined}
-          data-mention-avatar={avatar ? "" : undefined}
+          data-mention-avatar={
+            avatar || reference.kind === "person" ? "" : undefined
+          }
           title={`${reference.kind === "agent" ? "Agent" : "Person"}: ${label}\n${reference.id}`}
         >
           <MentionLabel

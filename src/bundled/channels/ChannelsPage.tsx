@@ -1513,6 +1513,13 @@ function ChannelWorkspace({
         return;
       }
       selected = true;
+      // One the saved rows placed, or the opening closing Members started,
+      // stays in the timeline while the live head holds its row, whether or
+      // not its reveal has finished.
+      if (!kept && returned && (shown || returnTo === opening)) {
+        if (!shown) setExactOpening({ request: navigation, inTimeline: true });
+        return;
+      }
       // Freeze the presentation for this attempt. An isolated lookup or later
       // live event must not move an already-opened thread into the timeline.
       setExactOpening(

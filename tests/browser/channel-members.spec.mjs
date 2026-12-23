@@ -274,16 +274,27 @@ test.describe("scoped Members history", () => {
       ),
     ).toBeFocused();
   });
-  /** Opens `target`, then holds Alpha's live messages until `release` and
-   * reloads; `marker`, posted meanwhile, shows only once they arrive, and
-   * the relay counts the root's replies. */
-  async function reloadHeld(page, app, target, held) {
+  /** Opens each of `targets`, then holds Alpha's live messages until
+   * `release` and reloads; `marker`, posted meanwhile, shows only once they
+   * arrive, and the relay counts the root's replies. */
+  async function reloadHeld(page, app, targets, held) {
     await page.goto(app.origin);
     await openPage(page, "Messages");
     await page.waitForFunction(() => !!window.fixtureNavigation);
-    await page.evaluate((target) => {
-      void window.fixtureNavigation.open(target);
-    }, target);
+    const entries = [];
+    for (const target of targets) {
+      await page.evaluate((target) => {
+        void window.fixtureNavigation.open(target);
+      }, target);
+      await expect
+        .poll(() =>
+          page.evaluate(() => history.state.buzzNavigationV1.entry.target),
+        )
+        .toEqual(target);
+      entries.push(
+        await page.evaluate(() => history.state.buzzNavigationV1.entry.id),
+      );
+    }
     await expect(page.locator('[data-channel-timeline="alpha"]')).toBeVisible();
     await page.route("**/api/relay/primary/query", async (route) => {
       const filters = route.request().postDataJSON() ?? [];
@@ -312,6 +323,7 @@ test.describe("scoped Members history", () => {
     await page.reload();
     await page.waitForFunction(() => !!window.fixtureNavigation);
     return {
+      entries,
       row: page.locator(
         `[data-channel-timeline="alpha"] [data-message-id="${app.exact.root.id}"]`,
       ),
@@ -336,38 +348,79 @@ test.describe("scoped Members history", () => {
     channelId: "alpha",
     ...extra,
   });
-  test("closing Members before the live channel loads focuses the exact message in the timeline", async ({
-    page,
-    app,
-  }) => {
-    const live = gate();
-    let loading;
-    try {
-      loading = await reloadHeld(
-        page,
-        app,
-        alpha(app, { messageId: app.exact.root.id, panel: "members" }),
-        live.held,
-      );
-      const dialog = page.getByRole("dialog", {
-        name: "Manage members",
-        exact: true,
+  // Closing Members replaces its visit, or returns to the visit beneath it
+  // that showed the same message.
+  for (const beneath of [false, true]) {
+    test(`closing Members before the live channel loads focuses the exact message in the timeline${beneath ? ", returning to the visit beneath" : ""}`, async ({
+      page,
+      app,
+    }) => {
+      // Frames can be held, as a busy page holds the one in which the
+      // reveal records that it finished.
+      await page.addInitScript(() => {
+        const queued = [];
+        const request = window.requestAnimationFrame.bind(window);
+        window.requestAnimationFrame = (callback) => {
+          if (!window.holdFrames) return request(callback);
+          queued.push(callback);
+          return -queued.length;
+        };
+        window.releaseFrames = () => {
+          window.holdFrames = false;
+          for (const callback of queued.splice(0)) request(callback);
+        };
       });
-      // The device copy shows the message beneath the dialog.
-      await expect(dialog).toBeVisible();
-      await expect(loading.row).toBeVisible();
-      await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      const root = alpha(app, { messageId: app.exact.root.id });
+      const live = gate();
+      let loading;
+      try {
+        loading = await reloadHeld(
+          page,
+          app,
+          [...(beneath ? [root] : []), { ...root, panel: "members" }],
+          live.held,
+        );
+        const dialog = page.getByRole("dialog", {
+          name: "Manage members",
+          exact: true,
+        });
+        // The device copy shows the message beneath the dialog.
+        await expect(dialog).toBeVisible();
+        await expect(loading.row).toBeVisible();
+        // The live head arrives before the frame after the row takes focus,
+        // in which its reveal records that it finished.
+        await page.evaluate((id) => {
+          const row = `[data-channel-timeline="alpha"] [data-message-id="${id}"]`;
+          const hold = (event) => {
+            if (!event.target.matches?.(row)) return;
+            window.holdFrames = true;
+            document.removeEventListener("focusin", hold);
+          };
+          document.addEventListener("focusin", hold);
+        }, app.exact.root.id);
+        await dialog
+          .getByRole("button", { name: "Close", exact: true })
+          .click();
+        await expect(loading.row).toBeFocused();
+        await expect(loading.thread).toHaveCount(0);
+        await expect(loading.marker).toHaveCount(0);
+        // Closing returned to the visit beneath, or replaced Members' own.
+        const shown = await page.evaluate(
+          () => history.state.buzzNavigationV1.entry,
+        );
+        expect(shown.target).toEqual(root);
+        if (beneath) expect(shown.id).toBe(loading.entries[0]);
+        else expect(shown.id).not.toBe(loading.entries[0]);
+      } finally {
+        live.release();
+      }
+      await expect(loading.marker).toBeVisible();
+      await page.evaluate(() => window.releaseFrames());
+      await settle(page);
       await expect(loading.row).toBeFocused();
       await expect(loading.thread).toHaveCount(0);
-      await expect(loading.marker).toHaveCount(0);
-    } finally {
-      live.release();
-    }
-    await expect(loading.marker).toBeVisible();
-    await settle(page);
-    await expect(loading.row).toBeFocused();
-    await expect(loading.thread).toHaveCount(0);
-  });
+    });
+  }
   test("an exact link to a root with replies opened before the live channel loads still opens its thread", async ({
     page,
     app,
@@ -375,7 +428,7 @@ test.describe("scoped Members history", () => {
     const live = gate();
     let loading;
     try {
-      loading = await reloadHeld(page, app, alpha(app), live.held);
+      loading = await reloadHeld(page, app, [alpha(app)], live.held);
       await expect(loading.row).toBeVisible();
       await expect(loading.marker).toHaveCount(0);
       // The connection is live; only Alpha's messages wait.

@@ -40,10 +40,20 @@ pub(crate) fn init() -> TauriPlugin<tauri::Wry> {
         if stays_in_app(url, development) {
             return true;
         }
+        // Dropped on the page: not a link to open anywhere.
+        if url.scheme() == "file" {
+            return false;
+        }
         if let Err(error) = webview.opener().open_url(url.as_str(), None::<&str>) {
             eprintln!("Could not open a website link in the browser: {error}");
         }
         false
+    });
+    #[cfg(target_os = "linux")]
+    let builder = builder.on_webview_ready(|webview| {
+        if webview.label() == "main" {
+            crate::file_drops::watch(&webview);
+        }
     });
     #[cfg(target_os = "macos")]
     let builder = builder.on_webview_ready(|webview| {
@@ -57,8 +67,12 @@ pub(crate) fn init() -> TauriPlugin<tauri::Wry> {
 }
 
 /// Whether `url` may load in an app webview. Websites may not; other schemes
-/// (the app's own, `about:`, `blob:`) keep the platform's handling.
+/// (the app's own, `about:`, `blob:`) keep the platform's handling. Neither may
+/// a file: WebKitGTK loads one that was dropped where nothing took it.
 fn stays_in_app(url: &Url, development: Option<&Url>) -> bool {
+    if url.scheme() == "file" {
+        return false;
+    }
     if !matches!(url.scheme(), "http" | "https") {
         return true;
     }
@@ -228,6 +242,8 @@ mod tests {
             ("mailto:someone@example.org", None, true),
             ("https://github.com/example-org/example/pull/1", None, false),
             ("http://example.org/", None, false),
+            ("file:///home/sam/photo.png", None, false),
+            ("file:///home/sam/page.html", Some(&development), false),
             ("http://tauri.localhost.example.org/", None, false),
             ("http://tauri.localhost:8080/", None, false),
             ("http://127.0.0.1:1430/", Some(&development), false),

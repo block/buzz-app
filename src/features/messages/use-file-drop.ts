@@ -1,7 +1,9 @@
 import { useEffect, useEffectEvent, useState, type RefObject } from "react";
+import { revealHiddenFileDrops } from "./hidden-file-drops";
 
 /** An unclaimed file or link drop would navigate the webview to it, so the app rejects it. */
 export function useRejectUnclaimedDrops() {
+  useEffect(revealHiddenFileDrops, []);
   useEffect(() => {
     const reject = (event: DragEvent) => {
       const { target, dataTransfer } = event;

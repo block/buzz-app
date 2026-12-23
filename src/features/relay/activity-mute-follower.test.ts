@@ -495,7 +495,9 @@ it("sends only the mutes changed while the app was closed that the relay does no
   ];
   const h = await setup(rows(false), [DM, elsewhere], storage);
   h.mutes.follow();
-  await vi.waitFor(() => expect(storage.flagValue).toBeDefined());
+  await vi.waitFor(() =>
+    expect(storage.flagValue).toHaveProperty("preferredMutes", [DM, elsewhere]),
+  );
   expect(h.relay.writes()).toHaveLength(0);
   h.mutes.dispose();
   h.store.dispose();

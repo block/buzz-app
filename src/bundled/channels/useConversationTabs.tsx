@@ -72,6 +72,7 @@ import {
   panelTabId,
   threadLoaded,
   rootOfTab,
+  CONVERSATION_TAB,
   selectedTabId,
   tabPane,
   type ConversationTab as Tab,
@@ -555,12 +556,7 @@ export function useConversationTabs({
       panelHistory.current.onClosePanel?.(entry, remaining);
       return;
     }
-    // The conversation remains; the neighbouring main tab takes over.
-    const order = mainTabIds();
-    const index = order.indexOf(tabId(entry));
-    const rest = order.filter((id) => id !== tabId(entry));
-    if (tabState.mainSelected === tabId(entry))
-      tabState.selectMain(rest[Math.min(index, rest.length - 1)]);
+    afterMainClose(tabId(entry));
     panelHistory.current.onClosePanel?.(entry, remaining);
   };
   const drawerContext = useMemo(
@@ -730,15 +726,25 @@ export function useConversationTabs({
       panelHistory.current.onVisitPanel?.(opening.current);
     tabState.select(id);
   };
+  /** The tab a pane shows once `id`, its active one, closes: the last one
+   * viewed there, or its neighbour when none was. */
+  const tabAfterClosing = (id: string, order: readonly string[]) => {
+    const remaining = order.filter((tab) => tab !== id);
+    return (
+      tabState.lastViewed(remaining) ??
+      remaining[Math.min(order.indexOf(id), remaining.length - 1)]
+    );
+  };
+  const afterMainClose = (id: string) => {
+    if (id !== tabState.mainSelected) return;
+    const next = tabAfterClosing(id, [CONVERSATION_TAB, ...mainTabIds()]);
+    tabState.selectMain(next === CONVERSATION_TAB ? undefined : next);
+  };
   const afterClose = (id: string, trigger?: HTMLElement | null) => {
     if (id !== selectedTab) return;
-    const index = rootTabIds.indexOf(id);
-    const remaining = rootTabIds.filter((tab) => tab !== id);
-    selectPanelTab(
-      remaining[Math.min(index, remaining.length - 1)] ?? "",
-      false,
-    );
-    if (!remaining.length) {
+    const next = tabAfterClosing(id, rootTabIds);
+    selectPanelTab(next ?? "", false);
+    if (!next) {
       const resolve = () =>
         trigger?.isConnected ? trigger : fallbackFocus?.current;
       const target = resolve();
@@ -763,13 +769,8 @@ export function useConversationTabs({
       else onCloseThread?.(closing, !!wasActive, last);
     };
     if (closing && tabPane(closing) === "main") {
-      // The conversation remains; neighbours keep their order.
-      const order = mainTabIds();
-      const index = order.indexOf(id);
-      const remaining = order.filter((tabId) => tabId !== id);
-      if (tabState.mainSelected === id)
-        tabState.selectMain(remaining[Math.min(index, remaining.length - 1)]);
-      notify(!remaining.length);
+      afterMainClose(id);
+      notify(mainTabIds().every((tab) => tab === id));
       return;
     }
     afterClose(id);

@@ -239,6 +239,80 @@ it("closing a main thread selects the adjacent app and keeps focus in its pane",
   expect(screen.getByRole("tab", { name: "App" })).toHaveFocus();
 });
 
+it.each([
+  { pane: "side", from: "thread:alpha:a" },
+  { pane: "main", from: "thread:alpha:a" },
+  { pane: "main", from: "conversation" },
+] as const)(
+  "closing a $pane tab opened from $from returns there, not to its neighbour",
+  ({ pane, from }) => {
+    const channels = [{ id: "alpha", name: "Alpha" }];
+    const session = {
+      viewer: "viewer",
+      channels: { list: () => ({ channels }), window: () => ({ rows: [] }) },
+    } as unknown as RelaySession;
+    const available: RegisteredPanel[] = [];
+    const panels = {
+      snapshot: () => available,
+      subscribe: () => () => {},
+    } as unknown as Panels;
+    const relay = {
+      snapshot: () => ({ status: "ready", session }),
+    } as unknown as RelayData;
+    const h = renderHook(() => {
+      const state = useChannelTabState(session, "alpha");
+      const workspace = useConversationTabs({
+        profiles: new Map(),
+        state,
+        relay,
+        session,
+        panels,
+        current: channels[0],
+        channels,
+        scope: "scope:viewer",
+        conversationIcon: () => null,
+        leadingIds: [],
+        continuingVisit: true,
+        mainPane: true,
+        isLive: () => true,
+        openLink: () => false,
+      });
+      return { state, workspace };
+    });
+    const openThread = (root: string) =>
+      act(() =>
+        h.result.current.state.openThreadTab(
+          "alpha",
+          root,
+          root,
+          undefined,
+          pane,
+        ),
+      );
+    const shown = () =>
+      pane === "main"
+        ? h.result.current.workspace.selectedMain
+        : h.result.current.workspace.selectedTab;
+    openThread("a");
+    openThread("b");
+    act(() => {
+      if (pane === "side") h.result.current.state.select(from);
+      else
+        h.result.current.state.selectMain(
+          from === "conversation" ? undefined : from,
+        );
+    });
+    openThread("c");
+    expect(shown()).toBe("thread:alpha:c");
+    const { items, mainItems } = h.result.current.workspace;
+    const opened = [...items, ...mainItems].find(
+      (item) => item.id === "thread:alpha:c",
+    );
+    act(() => opened?.close?.());
+    expect(shown()).toBe(from);
+  },
+);
+
 it("background opening preserves the panel shown after moving a side thread to main", () => {
   const channels = [{ id: "alpha", name: "Alpha" }];
   const session = {

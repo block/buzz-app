@@ -4,6 +4,7 @@ import {
   createReservations,
 } from "../plugins/contributions";
 import { isIssuedOwner } from "../plugins/provenance";
+import { pluginCallerLive } from "../plugins/status";
 import { autocorrectSetting } from "../features/messages/autocorrect-preference";
 import { markdownAsTypedSetting } from "../features/messages/markdown-input-preference";
 import { emoticonSetting } from "../features/messages/emoticon-preference";
@@ -128,6 +129,11 @@ export function provideDeviceSettings(
       return settings.subscribe(listener);
     }
     set(key: unknown, value: unknown) {
+      // A stopped plugin's leftover timer changes nothing.
+      if (!pluginCallerLive(this.ctx))
+        throw new Error(
+          "This plugin has stopped; the setting was not changed.",
+        );
       const owner = this.ctx.pluginOwner;
       const issued = isIssuedOwner(owner) ? owner : undefined;
       if (coreKeys.has(key as string)) {
@@ -148,6 +154,16 @@ export function provideDeviceSettings(
         )
           throw new Error(
             "Declare host.pluginSettingWrites in the plugin manifest to change other plugins' settings",
+          );
+        // A replaced revision runs on while its agents' work drains; the
+        // settings are its replacement's by then.
+        if (
+          issued &&
+          holder?.pluginId === issued.id &&
+          holder.revision !== issued.revision
+        )
+          throw new Error(
+            "This plugin was replaced; the setting was not changed.",
           );
       }
       return settings.set(key, value);
@@ -173,9 +189,11 @@ export function provideDeviceSettings(
       const definition = addedSetting(key, setting);
       const remove = contributions.register(this.ctx, { id, definition });
       const release = reservations.reserve(this.ctx, key);
+      // Free the key before removal tells subscribers, so one of them can
+      // register it again.
       return () => {
-        remove();
         release();
+        remove();
       };
     }
   }

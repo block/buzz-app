@@ -680,8 +680,22 @@ it("lists plugins' own settings while they run, under their plugin's ID", async 
   vi.unstubAllGlobals();
   reported.mockRestore();
 
-  // Gone once unregistered, and its key free again.
+  // Gone once unregistered, and its key free again, even to a subscriber
+  // told of the removal.
+  let again: (() => void) | undefined;
+  const reregister = settings.subscribe(() => {
+    if (
+      again ||
+      settings.list().some(({ key }) => key === "example.rows_plus.compact")
+    )
+      return;
+    again = rows.register(own);
+  });
   unregister();
+  reregister();
+  expect(again).toBeTypeOf("function");
+  expect(settings.get("example.rows_plus.compact").value).toBe(compact);
+  again?.();
   expect(() => settings.get("example.rows_plus.compact")).toThrow(
     "No Buzz setting",
   );
@@ -703,7 +717,24 @@ it("lists plugins' own settings while they run, under their plugin's ID", async 
       .list()
       .filter((state) => state.key === "example.rows_plus.compact"),
   ).toHaveLength(1);
+  // The replaced revision still runs, but the setting is its replacement's.
+  const kept = compact;
+  expect(() => rows.set("example.rows_plus.compact", !kept)).toThrow(
+    "This plugin was replaced; the setting was not changed.",
+  );
+  expect(compact).toBe(kept);
   drained();
+  // A handle the replaced revision kept, such as a leftover timer's, changes
+  // nothing once that revision has stopped.
+  await vi.waitFor(() =>
+    expect(() => rows.set("example.rows_plus.compact", !compact)).toThrow(
+      "This plugin has stopped; the setting was not changed.",
+    ),
+  );
+  expect(
+    service("example.rows-plus").set("example.rows_plus.compact", !compact)
+      .value,
+  ).toBe(compact);
 
   // Stopping the plugin ends its settings and leaves the others'.
   runtime.reconcile([plugin("example.2fa"), plugin("appearance")]);

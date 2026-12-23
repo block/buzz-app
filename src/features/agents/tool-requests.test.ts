@@ -13,6 +13,7 @@ import {
   TOOL_REQUEST_REVIEWER,
   type ToolRequest,
   type ToolRequestInput,
+  visible,
 } from "./tool-requests";
 
 afterEach(() => {
@@ -68,6 +69,51 @@ it("runs a saved call only on the owner's Yes, and only once", async () => {
     "already answered",
   );
   expect(run).toHaveBeenCalledOnce();
+});
+
+it("takes a joiner only where emoji and scripts are written with one", async () => {
+  const ask = (text: string) =>
+    createToolRequests(memoryStorage()).ask(
+      {
+        ...asked,
+        summary: text,
+        arguments: JSON.stringify({ text }),
+      },
+      posted,
+    );
+  for (const text of [
+    "\u{1f9d1}\u200d\u{1f4bb}", // a person at a computer
+    "\u{1f9d1}\u{1f3fd}\u200d\u{1f4bb}",
+    "\u2764\ufe0f\u200d\u{1f525}",
+    "\u{1f3f3}\ufe0f\u200d\u{1f308} 1\ufe0f\u20e3",
+    "\u{1f468}\u200d\u{1f469}\u200d\u{1f467}",
+    "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", // Persian "I want"
+    "\u0915\u094d\u200d\u0937", // Hindi, after a vowel-killing mark
+  ]) {
+    const request = await ask(text);
+    expect(JSON.parse(request.arguments)).toEqual({ text });
+    expect(visible(text)).toBe(text);
+  }
+  for (const text of [
+    "pay\u200dpal",
+    "pay\u200cpal",
+    "1\u200d0",
+    "\u0661\u200c\u0660", // Arabic digits
+    "\u{1f9d1}\u200d",
+    "\u{1f9d1}\u200dx",
+    "\u{1f9d1}\u200c\u{1f4bb}",
+    "\u{1f9d1}\u200d\u200d\u{1f4bb}",
+    "\u0645\u200c",
+    "\u0645\u200ca",
+    "\u0645\u200c\u0915", // two scripts
+    "\u0645\u200b\u062e",
+    "\u0645\u034f\u200c\u062e", // a mark that draws blank
+    "\u{1f9d1}\ufe0f\ufe0f",
+    "\u0645\u202e\u062e",
+  ]) {
+    await expect(ask(text), JSON.stringify(text)).rejects.toThrow("plain text");
+    expect(visible(text)).not.toBe(text);
+  }
 });
 
 it("runs nothing on No or Change, and a later Yes is refused", async () => {

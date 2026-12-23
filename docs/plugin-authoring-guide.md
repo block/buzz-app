@@ -2173,8 +2173,9 @@ if (ctx.agents.toolRequests === true)
   `$ref` or `pattern`, can't be asked with.
 - Refused, never shortened: longer words, arguments over 4000 characters as
   JSON, and control or invisible characters in either. Line breaks and tabs are
-  fine in arguments; the joiners in some scripts and emoji are not. An agent holds at most 16 open requests, and one expires
-  after 7 days.
+  fine in arguments. The joiners U+200C and U+200D pass only inside a joined
+  emoji (U+200D) or between two letters of Arabic or an Indic script. An agent
+  holds at most 16 open requests, and one expires after 7 days.
 - A call outside a conversation is refused. `askOwner` cannot be combined with
   `hosted` or `operation`.
 - Older hosts ignore `askOwner` and would run the tool unasked, so add the tool

@@ -179,25 +179,57 @@ export function withoutToolRequests(store: AgentStore): AgentStore {
 
 const oneLine = (value: unknown) =>
   typeof value === "string" ? value.trim() : "";
+/** Scripts whose spelling uses the joiners U+200C and U+200D. */
+const JOINING_SCRIPTS = [
+  "Arabic",
+  "Bengali",
+  "Devanagari",
+  "Gujarati",
+  "Gurmukhi",
+  "Kannada",
+  "Malayalam",
+  "Oriya",
+  "Sinhala",
+  "Tamil",
+  "Telugu",
+];
+/** Ordinary writing that holds such characters: an emoji with its variation
+ * selector, U+200D between the pictures of one emoji, and either joiner
+ * between two letters of one such script, whose marks may follow a letter. */
+const WRITTEN = [
+  String.raw`(?:\p{Extended_Pictographic}\ufe0f?\p{Emoji_Modifier}*\u200d)*\p{Extended_Pictographic}[\ufe0e\ufe0f]?`,
+  String.raw`[\ufe0e\ufe0f]\u20e3`,
+  ...JOINING_SCRIPTS.map((script) => {
+    const letter = String.raw`(?=\p{L})\p{Script=${script}}(?:(?!\p{Default_Ignorable_Code_Point})\p{M})*`;
+    return String.raw`${letter}(?:[\u200c\u200d]${letter})+`;
+  }),
+].join("|");
 /** What shows as nothing, or changes how the text around it reads: control
  * characters, line breaks, every Unicode format character and the other marks
  * that draw blank. Shown raw, they could make a card read as something it is
- * not. A variation selector passes only where an emoji uses it. */
-const UNSEEN =
-  /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u2800]|(?![\ufe0e\ufe0f])\p{Default_Ignorable_Code_Point}|(?<!\p{Extended_Pictographic})[\ufe0e\ufe0f](?!\u20e3)/u;
-const EACH_UNSEEN = new RegExp(UNSEEN, "gu");
-const plain = (text: string) => !UNSEEN.test(text);
+ * not. `WRITTEN` is matched first and passed over. It must not become a
+ * lookbehind: WebKit, which runs the app on macOS and Linux, fails to match
+ * one on characters above U+FFFF, as most emoji are. */
+const EACH_UNSEEN = new RegExp(
+  String.raw`(?:${WRITTEN})|([\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800])`,
+  "gu",
+);
 const escaped = (mark: string) =>
   `\\u${(mark.codePointAt(0) ?? 0).toString(16).padStart(4, "0")}`;
+const unseenIn = (text: string) =>
+  [...text.matchAll(EACH_UNSEEN)].flatMap(([, mark]) => mark ?? []);
+const plain = (text: string) => unseenIn(text).length === 0;
 /** `text` with each such character but a line break as its `\u` escape. */
 export const visible = (text: string) =>
-  text.replace(EACH_UNSEEN, (mark) => (mark === "\n" ? mark : escaped(mark)));
+  text.replace(EACH_UNSEEN, (written, mark?: string) =>
+    mark === undefined || mark === "\n" ? written : escaped(mark),
+  );
 /** The first such character in any key or text of saved arguments, as its
  * `\u` escape. Line breaks and tabs are ordinary in a text argument. */
 function hiddenIn(saved: string) {
   let found: string | undefined;
   const look = (text: string) => {
-    for (const [mark] of text.matchAll(EACH_UNSEEN))
+    for (const mark of unseenIn(text))
       if (!/[\n\r\t]/.test(mark)) found ??= escaped(mark);
   };
   JSON.parse(saved, (key, value: unknown) => {

@@ -1431,14 +1431,38 @@ test("empty relay conversations disallow Mark as unread until a message or read 
   expect(h.sent).toEqual([]);
 
   // A chat whose messages were deleted after reading keeps readThrough and
-  // remains markable even with no local message.
+  // remains markable and clearable even with no local message, and readThrough
+  // takes precedence over a local latestMessage (which can be a thread reply).
   expect(
     h.unread.snapshot({ kind: "channel", channelId: SOLO }).canMarkUnread,
   ).toBeUndefined();
   await h.unread.markUnreadLocal({ kind: "channel", channelId: SOLO });
-  await h.written(1);
+  await h.unread.markChannelRead(SOLO);
+  await h.written(2);
+  localSnapshots.set(`channel:${SOLO}`, {
+    ...baseSnapshot({ kind: "channel", channelId: SOLO }),
+    latestMessage: { id: hex("f"), createdAt: 1796742806 },
+  });
+  await h.unread.markUnreadLocal({ kind: "channel", channelId: SOLO });
+  await h.unread.markChannelRead(SOLO);
+  await h.written(4);
   expect(h.sent).toEqual([
     [{ type: "mark_unread", target: { channelId: SOLO } }],
+    [
+      {
+        type: "mark_through",
+        target: { channelId: SOLO },
+        messageId: hex("e"),
+      },
+    ],
+    [{ type: "mark_unread", target: { channelId: SOLO } }],
+    [
+      {
+        type: "mark_through",
+        target: { channelId: SOLO },
+        messageId: hex("e"),
+      },
+    ],
   ]);
 
   // A chat with only agents-only messages has preview: null on the relay, but
@@ -1449,8 +1473,8 @@ test("empty relay conversations disallow Mark as unread until a message or read 
   ).toBeUndefined();
   await h.unread.markUnreadLocal({ kind: "channel", channelId: AGENTS_ONLY });
   await h.unread.markChannelRead(AGENTS_ONLY);
-  await h.written(3);
-  expect(h.sent.slice(1)).toEqual([
+  await h.written(6);
+  expect(h.sent.slice(4)).toEqual([
     [{ type: "mark_unread", target: { channelId: AGENTS_ONLY } }],
     [
       {
@@ -1477,8 +1501,8 @@ test("empty relay conversations disallow Mark as unread until a message or read 
     h.unread.snapshot({ kind: "channel", channelId: CHANNEL }).canMarkUnread,
   ).toBeUndefined();
   await h.unread.markUnreadLocal({ kind: "channel", channelId: CHANNEL });
-  await h.written(4);
-  expect(h.sent[3]).toEqual([
+  await h.written(7);
+  expect(h.sent[6]).toEqual([
     { type: "mark_unread", target: { channelId: CHANNEL } },
   ]);
 

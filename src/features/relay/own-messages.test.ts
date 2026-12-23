@@ -448,3 +448,48 @@ it("skips messages deleted while the newest one's edits are read", async () => {
   answer();
   await vi.waitFor(() => expect(h.latest()).toMatchObject({ id: oldest?.id }));
 });
+
+it("calls changed when trim evicts an idle entry holding events", async () => {
+  let changes = 0;
+  const own = createOwnMessages({
+    viewer: viewer.pubkey,
+    window: () =>
+      ({
+        status: "ready",
+        rows: [],
+        hasMore: true,
+      }) as unknown as ChannelWindow,
+    subscribeWindow: () => () => {},
+    read: async (id, [filter]) =>
+      filter?.authors ? [message(viewer, id, `mine ${id}`, 5)] : [],
+    canRead: () => true,
+    canAccess: () => true,
+    visible: (events) => events,
+    fold: (_id, events) =>
+      events
+        .filter(({ kind }) => kind === 9)
+        .map(
+          ({ id, pubkey, created_at }) =>
+            ({ id, authorId: pubkey, createdAt: created_at }) as ChannelMessage,
+        ),
+    maxAge: 1000,
+    now: () => 0,
+    notify: (listener) => listener(),
+    changed: () => {
+      changes++;
+    },
+  });
+  cleanup.push(own.dispose);
+
+  const stops: (() => void)[] = [];
+  for (let i = 0; i <= 32; i++) {
+    const id = `ch-${i}`;
+    const stop = own.subscribe(id, () => {});
+    await vi.waitFor(() => expect(typeof own.snapshot(id)).toBe("object"));
+    stops.push(stop);
+  }
+  for (let i = 0; i < 32; i++) stops[i]?.();
+  const beforeTrim = changes;
+  stops[32]?.();
+  expect(changes).toBeGreaterThan(beforeTrim);
+});

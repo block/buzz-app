@@ -6524,8 +6524,9 @@ export function createChannelStore(
             historyLimited: false,
             loadingOlder: false,
           });
-          retained.events = retained.events.filter((event) =>
-            delivered.has(event.id),
+          setWindowEvents(
+            retained,
+            retained.events.filter((event) => delivered.has(event.id)),
           );
         }
         retained.restored = false;

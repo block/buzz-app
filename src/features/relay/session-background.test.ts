@@ -6,8 +6,10 @@ import {
   bounds,
   type Key,
   keypair,
+  metadata,
   roster,
   scriptedTransport,
+  signed,
   unsigned,
 } from "./testing";
 
@@ -538,6 +540,171 @@ it("does not deliver queued observeAccepted callbacks after dispose during revoc
     expect(delivered).toEqual([]);
 
     triggerStream.dispose();
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("drops orphaned auxiliary events from observed views when disk catch-up replaces restored window events", async () => {
+  const viewer = keypair(),
+    relay = keypair(),
+    author = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  let live!: LiveCallbacks;
+  const restoredTarget = signed(author, {
+    kind: 9,
+    content: "Restored target",
+    created_at: epoch - 10,
+    tags: [["h", "c0"]],
+  });
+  const fresh = signed(author, {
+    kind: 9,
+    content: "Fresh head",
+    created_at: epoch + 10,
+    tags: [["h", "c0"]],
+  });
+  const owner = createRelaySession(
+    {
+      ...wire.transport,
+      subscribe(callbacks) {
+        live = callbacks;
+        return { update() {}, retry() {}, dispose() {} };
+      },
+    },
+    {
+      persistence: {
+        read: async () => [
+          {
+            channelId: "c0",
+            savedAt: Date.now() - 1_000,
+            events: [
+              restoredTarget,
+              bounds(relay, "c0", "head", {
+                has_more: false,
+                next_cursor: null,
+              }),
+            ],
+            profiles: [],
+          },
+        ],
+        write: async () => {},
+        remove: async () => {},
+        retain: async () => {},
+        clear: async () => {},
+        close() {},
+      },
+      prepared: true,
+      outboxStorage: { load: () => [], save() {} },
+    },
+  );
+  try {
+    live.state({ status: "connecting", routes: [] });
+    owner.session.channels.ensureList();
+    await vi.waitFor(() => expect(wire.pending.length).toBeGreaterThan(0));
+    while (wire.pending.length) {
+      wire
+        .next()
+        .respond([
+          metadata(relay, "c0", "c0"),
+          roster(relay, "c0", [viewer.pubkey, author.pubkey]),
+          metadata(relay, "other", "other"),
+          roster(relay, "other", [viewer.pubkey, author.pubkey]),
+        ]);
+    }
+    await owner.restore();
+    const stopWindow = owner.session.channels.subscribeWindow("c0", () => {});
+    owner.session.channels.ensure("c0");
+    await vi.waitFor(() =>
+      expect(
+        owner.session.channels
+          .window("c0")
+          .rows.some((row) => row.id === restoredTarget.id),
+      ).toBe(true),
+    );
+    while (wire.pending.length) {
+      wire.next().fail(new Error("offline"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+
+    live.receive(
+      [
+        unsigned(author, {
+          kind: 9,
+          content: "x".repeat(8_500_000),
+          created_at: epoch + 2000,
+          tags: [["h", "other"]],
+        }),
+      ],
+      { phase: "live", channelId: "other" },
+    );
+    const recentFiller = JSON.stringify({ name: "y".repeat(3_000_000) });
+    for (let index = 0; index < 3; index++) {
+      live.receive(
+        [
+          unsigned(keypair(), {
+            kind: 0,
+            content: recentFiller,
+            created_at: epoch + 2001 + index,
+            tags: [],
+          }),
+        ],
+        { phase: "live" },
+      );
+    }
+
+    const view = owner.session.observe([{ kinds: [5], limit: 50 }], {
+      passive: true,
+    });
+    const removal = unsigned(author, {
+      kind: 5,
+      content: "",
+      created_at: epoch + 1,
+      tags: [["e", restoredTarget.id]],
+    });
+    live.receive([removal], { phase: "live" });
+    expect(view.snapshot().events.map((item) => item.id)).toContain(removal.id);
+
+    live.state({ status: "connected", routes: [] });
+    live.established("c0");
+    await vi.waitFor(() => expect(wire.pending.length).toBeGreaterThan(0));
+    while (wire.pending.length) {
+      const request = wire.next();
+      if (request.filters.some((filter) => filter.top_level)) {
+        request.respond([
+          fresh,
+          bounds(relay, "c0", "head", { has_more: false, next_cursor: null }),
+        ]);
+      } else {
+        request.respond([]);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    await vi.waitFor(() =>
+      expect(
+        owner.session.channels
+          .window("c0")
+          .rows.some((row) => row.id === fresh.id),
+      ).toBe(true),
+    );
+
+    live.receive(
+      [
+        unsigned(keypair(), {
+          kind: 0,
+          content: JSON.stringify({ name: "Unrelated" }),
+          created_at: epoch + 20,
+          tags: [],
+        }),
+      ],
+      { phase: "live" },
+    );
+
+    expect(view.snapshot().events.map((item) => item.id)).not.toContain(
+      removal.id,
+    );
+
+    view.dispose();
+    stopWindow();
   } finally {
     owner.dispose();
   }

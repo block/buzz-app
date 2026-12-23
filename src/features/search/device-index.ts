@@ -7,6 +7,7 @@ import {
 } from "../../app/shell/useSearchMessages";
 import type { EventData } from "../relay/events";
 import { deletionApplies } from "../relay/fold";
+import { compareIds } from "../relay/message-order";
 import type { RelayData } from "../relay/service";
 import type { RelaySession } from "../relay/session";
 import { createCorpus, type FinderDoc } from "./fuzzy/corpus.ts";
@@ -16,6 +17,8 @@ export const DEVICE_ROWS = 20;
 
 /** Most messages the device index holds; past it, the oldest leave. */
 export const DEVICE_MESSAGES_CAP = 50_000;
+
+const DROP_RETAIN_CAP = 2_000;
 
 /** Most ⌘K rows kept built between keys; consecutive keys mostly find the
  * same messages. */
@@ -120,6 +123,7 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
     /** The names rows were indexed with, by author and by channel. */
     const authors = new Map<string, string>();
     const places = new Map<string, string>();
+    const skippedChannels = new Set<string>();
     const deleted = (event: EventData) =>
       !!tombstones
         .get(event.id)
@@ -157,7 +161,10 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
           allowed = deviceSearchable(session, channelId);
           searchable.set(channelId, allowed);
         }
-        if (!allowed) continue;
+        if (!allowed) {
+          skippedChannels.add(channelId);
+          continue;
+        }
         const message = searchMessageFromEvent(session, event);
         if (!message) continue;
         indexed.set(message.id, { event, channelId: message.channelId });
@@ -201,6 +208,7 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
     const stream = session.observeAccepted([...SEARCH_KINDS, 5, 9005], ingest, {
       onReset(clearAll) {
         if (clearAll) {
+          skippedChannels.clear();
           clear(false);
         } else {
           evict(true);
@@ -241,21 +249,35 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
     const stopList = session.channels.subscribeList(
       () => {
         evict();
+        const ready = [...skippedChannels].filter((id) =>
+          deviceSearchable(session, id),
+        );
+        if (ready.length) {
+          for (const id of ready) skippedChannels.delete(id);
+          ingest(stream.snapshot());
+        }
         relabel();
       },
       { traffic: false },
     );
     const stopProfiles = session.profiles.subscribe(relabel);
-    // Deletions made while the live connection was down may never arrive,
-    // so a drop keeps only what the session still holds.
     let connected = session.live.snapshot().status === "connected";
     const stopLive = session.live.subscribe(() => {
       const now = session.live.snapshot().status === "connected";
       if (connected && !now) {
+        const retained = [...indexed.values()]
+          .sort(
+            (a, b) =>
+              b.event.created_at - a.event.created_at ||
+              compareIds(a.event.id, b.event.id),
+          )
+          .slice(0, DROP_RETAIN_CAP)
+          .map(({ event }) => event);
+        const before = revision;
         corpus.clear();
         indexed.clear();
-        ingest(stream.snapshot());
-        changed();
+        ingest(retained);
+        if (revision === before) changed();
       }
       connected = now;
     });

@@ -4,7 +4,14 @@ import type { ReadFilter, RelayEvent } from "../relay/events";
 import type { LiveCallbacks } from "../relay/live";
 import type { RelayData, RelaySnapshot } from "../relay/service";
 import { createRelaySession } from "../relay/session";
-import { keypair, message, metadata, roster, signed } from "../relay/testing";
+import {
+  keypair,
+  message,
+  metadata,
+  roster,
+  signed,
+  unsigned,
+} from "../relay/testing";
 import { startDeviceIndex } from "./device-index";
 
 function queryEvents(
@@ -541,4 +548,198 @@ test("device-index subscribers see purged unread inbox during channel revocation
   live.receive([roster(relay, "lab", [author.pubkey], 1_700_000_100)]);
   expect(inboxDuringRevoke.length).toBeGreaterThan(0);
   expect(inboxDuringRevoke).toEqual(inboxDuringRevoke.map(() => false));
+});
+
+test("keeps the newest 2,000 indexed messages across live disconnect after non-search traffic evicts recent, honoring deletions", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const all: RelayEvent[] = [
+    metadata(relay, "crew", "crew"),
+    roster(relay, "crew", [viewer.pubkey, author.pubkey]),
+  ];
+  let live!: LiveCallbacks;
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    media: () => undefined,
+    async query(filters) {
+      return queryEvents(all, filters);
+    },
+    subscribe(callbacks) {
+      live = callbacks;
+      return { update() {}, retry() {}, dispose() {} };
+    },
+  });
+  dispose.push(owner.dispose);
+  live.state({ status: "connected", routes: [] });
+  owner.session.channels.ensureList();
+  await vi.waitFor(() =>
+    expect(owner.session.channels.list().status).toBe("ready"),
+  );
+
+  const snapshot: RelaySnapshot = {
+    status: "ready",
+    generation: 1,
+    scope: "community:viewer",
+    session: owner.session,
+  };
+  const data = {
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+  } as unknown as RelayData;
+  const index = startDeviceIndex(data);
+  dispose.push(index.dispose);
+
+  const messages = Array.from({ length: 2_005 }, (_, i) =>
+    unsigned(author, {
+      kind: 9,
+      content: `Entry ${i} quartz`,
+      created_at: now - 5_000 + i,
+      tags: [["h", "crew"]],
+    }),
+  );
+  live.receive(messages, { phase: "live", channelId: "crew" });
+
+  const deletedTarget = messages[2_004];
+  const newestKept = messages[2_003];
+  const oldestKept = messages[4];
+  const newestDropped = messages[3];
+  const oldestDropped = messages[0];
+  if (
+    !deletedTarget ||
+    !newestKept ||
+    !oldestKept ||
+    !newestDropped ||
+    !oldestDropped
+  )
+    throw new Error("missing fixture message");
+  live.receive(
+    [
+      unsigned(author, {
+        kind: 5,
+        content: "",
+        created_at: now,
+        tags: [
+          ["h", "crew"],
+          ["e", deletedTarget.id],
+        ],
+      }),
+    ],
+    { phase: "live", channelId: "crew" },
+  );
+  expect(index.has(deletedTarget.id)).toBe(false);
+  expect(index.has(oldestDropped.id)).toBe(true);
+  expect(index.has(newestKept.id)).toBe(true);
+
+  const reactions = Array.from({ length: 4_096 }, (_, i) =>
+    unsigned(author, {
+      kind: 7,
+      content: "+",
+      created_at: now + 1 + i,
+      tags: [
+        ["h", "crew"],
+        ["e", newestKept.id],
+      ],
+    }),
+  );
+  live.receive(reactions, { phase: "live", channelId: "crew" });
+
+  live.state({ status: "connecting", routes: [] });
+
+  expect(index.has(newestKept.id)).toBe(true);
+  expect(index.has(oldestKept.id)).toBe(true);
+  expect(index.has(newestDropped.id)).toBe(false);
+  expect(index.has(oldestDropped.id)).toBe(false);
+  expect(index.has(deletedTarget.id)).toBe(false);
+  expect(index.search("Entry 2003 quartz", 5).map((m) => m.id)).toContain(
+    newestKept.id,
+  );
+});
+
+test("re-ingests skipped messages once the channel list loads or a previewed public channel is joined", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const earlyOne = message(author, "crew", "Early one quartz", now - 30);
+  const earlyTwo = message(author, "crew", "Early two quartz", now - 20);
+  const preview = message(author, "away", "Preview away quartz", now - 10);
+  const listEvents: RelayEvent[] = [
+    metadata(relay, "crew", "crew"),
+    roster(relay, "crew", [viewer.pubkey, author.pubkey]),
+    metadata(relay, "away", "away", 1_700_000_000, [["public"]]),
+    roster(relay, "away", [author.pubkey]),
+  ];
+  let resolveList!: () => void;
+  const listGate = new Promise<void>((resolve) => {
+    resolveList = resolve;
+  });
+  let live!: LiveCallbacks;
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    media: () => undefined,
+    async query(filters) {
+      if (
+        filters.some(
+          (filter) =>
+            filter.kinds?.includes(39000) || filter.kinds?.includes(39002),
+        )
+      ) {
+        await listGate;
+        return queryEvents(listEvents, filters);
+      }
+      return [];
+    },
+    subscribe(callbacks) {
+      live = callbacks;
+      return { update() {}, retry() {}, dispose() {} };
+    },
+  });
+  dispose.push(owner.dispose);
+  live.state({ status: "connected", routes: [] });
+  owner.session.channels.ensureList();
+
+  const snapshot: RelaySnapshot = {
+    status: "ready",
+    generation: 1,
+    scope: "community:viewer",
+    session: owner.session,
+  };
+  const data = {
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+  } as unknown as RelayData;
+  const index = startDeviceIndex(data);
+  dispose.push(index.dispose);
+
+  live.receive([earlyOne, earlyTwo], { phase: "live", channelId: "crew" });
+  expect(index.search("quartz", 20)).toEqual([]);
+
+  resolveList();
+  await vi.waitFor(() =>
+    expect(owner.session.channels.list().status).toBe("ready"),
+  );
+  expect(
+    index
+      .search("quartz", 20)
+      .map((m) => m.text)
+      .sort(),
+  ).toEqual(["Early one quartz", "Early two quartz"]);
+
+  live.receive([
+    metadata(relay, "away", "away", 1_700_000_000, [["public"]]),
+    roster(relay, "away", [author.pubkey]),
+  ]);
+  live.receive([preview], { phase: "live", channelId: "away" });
+  expect(
+    index
+      .search("quartz", 20)
+      .map((m) => m.text)
+      .sort(),
+  ).toEqual(["Early one quartz", "Early two quartz"]);
+
+  live.receive([roster(relay, "away", [author.pubkey, viewer.pubkey], now)]);
+  expect(
+    index
+      .search("quartz", 20)
+      .map((m) => m.text)
+      .sort(),
+  ).toEqual(["Early one quartz", "Early two quartz", "Preview away quartz"]);
 });

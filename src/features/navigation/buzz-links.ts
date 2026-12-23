@@ -449,6 +449,19 @@ export function parseBuzzLink(
   }
 }
 
+/** Whether a message link names a community other than `communityOrigin`'s:
+ * only that community can answer for it. */
+export function namesAnotherCommunity(
+  link: BuzzLink,
+  communityOrigin: string | undefined,
+) {
+  return (
+    link.format === "legacy" &&
+    !!link.communityOrigin &&
+    link.communityOrigin !== normalizedOrigin(communityOrigin ?? "")
+  );
+}
+
 /** The fields a link names inside its community: not its format, nor the
  * community a message link names. */
 export function linkDestination(link: BuzzLink) {
@@ -507,12 +520,7 @@ export function buzzLinkTarget(href: string, scope: NavigationScope) {
       scope,
     } as const;
   // A message link that names another community opens only there.
-  if (
-    link.format === "legacy" &&
-    link.communityOrigin &&
-    link.communityOrigin !== normalizedOrigin(scope.communityOrigin)
-  )
-    return null;
+  if (namesAnotherCommunity(link, scope.communityOrigin)) return null;
   const destination = linkDestination(link);
   // The link was size-checked without its scope, which can push it past the target limit.
   try {

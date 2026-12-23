@@ -544,12 +544,20 @@ it("shows a message its saved head holds while the relay can't be reached", asyn
   if (!saved) throw new Error("No saved message");
   const first = h.visit(h.target("alpha", { messageId: saved.id }), "visit");
   h.go(first);
+  // The saved timeline is asked to reveal the message itself, in place: no
+  // thread opens over it while every relay read fails.
   await vi.waitFor(() =>
-    expect(latest("alpha")).toMatchObject({ navigation: first }),
+    expect(latest("alpha")?.navigation?.target).toMatchObject({
+      channelId: "alpha",
+      messageId: saved.id,
+    }),
   );
   expect(h.session.channels.window("alpha").freshness).toBe("cached");
+  expect(
+    h.session.channels.window("alpha").rows.map((row) => row.id),
+  ).toContain(saved.id);
   expect(latest("alpha")?.inlineTarget).toBeUndefined();
-  expect(first.resolve).not.toHaveBeenCalled();
+  expect(screen.queryByRole("tab")).not.toBeInTheDocument();
 });
 
 it("keeps channel settings opened from cached content through live hydration", async () => {

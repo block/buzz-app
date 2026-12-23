@@ -47,9 +47,11 @@ import {
 } from "../messages/composer-session";
 import {
   canonicalBuzzLink,
+  namesAnotherCommunity,
   parseBuzzLink,
   isBuzzLink,
 } from "../navigation/buzz-links";
+import { JoinedLinksContext } from "../navigation/JoinedLinksContext";
 import { isPrimaryModifiedClick } from "../navigation/use-open-modified-external-links";
 import { splitPartition } from "../relay/partition";
 import { safeLinkUrl } from "../relay/message-content";
@@ -224,7 +226,14 @@ export function MessageLink({
   const internal = buzz || panelTarget;
   const parsed = internal ? parseBuzzLink(url, communityOrigin) : null;
   const destination = parsed?.format === "legacy" ? parsed : undefined;
-  const host = fullSession(session);
+  // A link that names another community is that community's to answer: this
+  // session never looks up, previews or opens its channel. It opens there when
+  // the viewer has joined it, and nowhere otherwise.
+  const joinedLinks = useContext(JoinedLinksContext);
+  const foreign = !!parsed && namesAnotherCommunity(parsed, communityOrigin);
+  const refused =
+    foreign && !(session?.viewer && joinedLinks?.target(url, session.viewer));
+  const host = foreign ? undefined : fullSession(session);
   // Any Buzz link names a channel the reader may not have joined. A composer
   // decoration is the writer's own draft: it never looks one up.
   const lookedUp = interactive ? destination?.channelId : undefined;
@@ -238,7 +247,7 @@ export function MessageLink({
   const reference = useChannelReference(host?.channels, lookedUp);
   // Subscribe to the session's presentation, including chosen-name provenance.
   // A string snapshot stays stable when unrelated channel activity changes.
-  const channels = session?.channels;
+  const channels = foreign ? undefined : session?.channels;
   const chatName = useSyncExternalStore(
     channels?.subscribeList ?? subscribe,
     () =>
@@ -248,7 +257,7 @@ export function MessageLink({
     () => "",
   );
   const named = referenced ? namedChannel(reference) : undefined;
-  const withheld = reference.state === "withheld";
+  const withheld = refused || reference.state === "withheld";
   const withheldChannel = withheld && !!referenced;
   // A card focused while the lookup was pending stops being a link once the
   // channel is withheld, and its focused node is replaced: return focus to
@@ -348,14 +357,14 @@ export function MessageLink({
       : undefined;
   const openThreadTab = useContext(LinkThreadTabContext);
   const thread =
-    openThreadTab && destination?.messageId
+    openThreadTab && destination?.messageId && !foreign
       ? {
           channelId: destination.channelId,
           messageId: destination.messageId,
           rootId: destination.threadRootId ?? destination.messageId,
         }
       : undefined;
-  const menu = active && interactive && (external || !!thread);
+  const menu = active && interactive && (external || !!thread || foreign);
   // Base UI's trigger renders nothing here: it keeps its handlers for the link.
   const captureMenuGesture = (props: HTMLAttributes<HTMLElement>) => {
     menuGesture.current = props;
@@ -664,7 +673,19 @@ export function MessageLink({
           >
             <ContextMenuTrigger render={captureMenuGesture} />
             <MenuPopup size="compact" anchor={menuAnchor} finalFocus={trigger}>
-              {thread ? (
+              {foreign ? (
+                <MenuItem
+                  disabled={withheld}
+                  onClick={() => {
+                    if (active && !withheld) openInternal();
+                  }}
+                >
+                  <MenuIcon>
+                    <ThreadIcon size={16} />
+                  </MenuIcon>
+                  Open link
+                </MenuItem>
+              ) : thread ? (
                 <MenuItem
                   disabled={withheld}
                   onClick={() => {

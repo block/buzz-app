@@ -1,7 +1,7 @@
 import { finalizeEvent, generateSecretKey } from "nostr-tools";
-import { test, expect } from "./fixture.mjs";
-import { communitySwitcher } from "./navigation.mjs";
-import { open } from "./timeline.mjs";
+import { channels, test, expect } from "./fixture.mjs";
+import { communitySwitcher, selectCommunity } from "./navigation.mjs";
+import { open, settle } from "./timeline.mjs";
 
 // Both fixture communities hold an Alpha with the same channel ID, so only the
 // community a link names tells them apart.
@@ -183,6 +183,92 @@ test("an HTTPS link to another joined community's message opens it there", async
   await linkRow(page, message.id).getByRole("link").first().click();
   await expect(communitySwitcher(page, "Secondary")).toBeVisible();
   await expect(page.getByText("Linked by its address").first()).toBeVisible();
+});
+
+test.describe("a named link to a channel only another community lists", () => {
+  const only = "bb112233-4455-4677-8999-aabbccddeeff";
+  test.use({
+    channelIds: [...channels, only],
+    unlistedChannels: { primary: [only] },
+  });
+
+  /** Every Primary read that names the destination's channel or message. */
+  async function sourceReads(page, id) {
+    const reads = [];
+    await page.route("**/api/relay/primary/query", async (route) => {
+      const body = route.request().postData() ?? "";
+      if (body.includes(only) || body.includes(id)) reads.push(body);
+      await route.fallback();
+    });
+    return reads;
+  }
+
+  test("opens the exact message there, by click and from its menu, reading nothing here", async ({
+    page,
+    app,
+  }) => {
+    const target = seededMessage(app, "secondary", "Only Secondary lists it", {
+      channel: only,
+    });
+    const reads = await sourceReads(page, target.id);
+    await open(page, app);
+    const message = app.append(
+      "primary",
+      "alpha",
+      `[Named destination](buzz://message?channel=${only}&id=${target.id}&relay=${secondary})`,
+    );
+    const link = linkRow(page, message.id).getByRole("link", {
+      name: "Named destination",
+    });
+    await expect(link).toBeVisible();
+    await settle(page);
+    await link.hover();
+    await settle(page);
+    await expect(link).not.toHaveAttribute("aria-disabled", "true");
+    await link.click();
+    await expect(communitySwitcher(page, "Secondary")).toBeVisible();
+    await expect(
+      page.getByText("Only Secondary lists it").first(),
+    ).toBeVisible();
+
+    await selectCommunity(page, "Primary");
+    await link.focus();
+    await link.press("Shift+F10");
+    await page
+      .getByRole("menu")
+      .getByRole("menuitem", { name: "Open link", exact: true })
+      .click();
+    await expect(communitySwitcher(page, "Secondary")).toBeVisible();
+    await expect(
+      page.getByText("Only Secondary lists it").first(),
+    ).toBeVisible();
+    await selectCommunity(page, "Primary");
+    await expect(page.locator('[data-tab-value^="thread:"]')).toHaveCount(0);
+    expect(reads).toEqual([]);
+  });
+
+  test("stays inert when it names a community the reader hasn't joined", async ({
+    page,
+    app,
+  }) => {
+    const target = seededMessage(app, "secondary", "Not for an unknown relay", {
+      channel: only,
+    });
+    const reads = await sourceReads(page, target.id);
+    await open(page, app);
+    const message = app.append(
+      "primary",
+      "alpha",
+      `[Unknown destination](buzz://message?channel=${only}&id=${target.id}&relay=${encodeURIComponent("https://elsewhere.example")})`,
+    );
+    const link = linkRow(page, message.id).getByRole("link", {
+      name: "Unknown destination",
+    });
+    await expect(link).toHaveAttribute("aria-disabled", "true");
+    await link.click({ force: true });
+    await expect(communitySwitcher(page, "Primary")).toBeVisible();
+    expect(reads).toEqual([]);
+  });
 });
 
 test.describe("a pinned message", () => {

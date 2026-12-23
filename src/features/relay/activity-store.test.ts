@@ -510,6 +510,70 @@ test("a message you send leaves a row marked unread from a message unread until 
   expect(unread(store)).toBe(false);
 });
 
+test.each([
+  { sentHere: false, delay: 750 },
+  { sentHere: true, delay: 750 },
+  { sentHere: false, delay: POST_WRITE_SYNC_DEBOUNCE_MS + 1 },
+  { sentHere: true, delay: POST_WRITE_SYNC_DEBOUNCE_MS + 1 },
+])(
+  "an unlisted thread reply needs one refresh when the older page arrives after $delay ms (sentHere=$sentHere)",
+  async ({ sentHere, delay }) => {
+    vi.useFakeTimers();
+    const relay = scriptedRelay();
+    relay.read(firstPage([conversationRow(CHANNEL, { unread: false })]));
+    const store = createTestStore({
+      host: relay.host,
+      storage: memoryStorage(),
+      carried: true,
+      nipRsSettled: true,
+      postWriteSyncDebounceMs: POST_WRITE_SYNC_DEBOUNCE_MS,
+    });
+    await store.sync();
+    const mine = { ...message, rootId: ROOT, pubkey: ME, own: true, sentHere };
+    relay.read({
+      rows: [threadRow(ROOT, CHANNEL)],
+      totals: totals({ thread: 1 }),
+      marker: "100.6",
+    });
+    relay.read({
+      rows: [
+        {
+          ...threadRow(ROOT, CHANNEL, { unread: false, preview: mine.id }),
+          preview: { id: mine.id, pubkey: ME, created_at: mine.createdAt },
+        },
+      ],
+      totals: totals(),
+      marker: "100.7",
+    });
+    // Let a redundant request succeed so retries cannot affect the count.
+    relay.read({ rows: [], totals: null, marker: "100.8" });
+    const request = relay.host.request;
+    const gate = holdReads(relay);
+    const reading = store.sync();
+    await gate.arrived();
+    store.observe(mine);
+    await vi.advanceTimersByTimeAsync(delay);
+    relay.host.request = request;
+    gate.release();
+    await reading;
+    // A queued check runs immediately. A pending one keeps its original deadline.
+    await vi.advanceTimersByTimeAsync(
+      Math.max(0, POST_WRITE_SYNC_DEBOUNCE_MS - delay),
+    );
+    expect(relay.reads().at(-1)?.path).toBe("/me/activity?since=100.6");
+    await vi.advanceTimersByTimeAsync(2 * POST_WRITE_SYNC_DEBOUNCE_MS);
+    expect(row(store, `thread:${ROOT}`)).toMatchObject({
+      unread: false,
+      preview: { id: mine.id },
+    });
+    expect(relay.reads().map((read) => read.path)).toEqual([
+      "/me/activity?limit=500",
+      "/me/activity?since=100.5",
+      "/me/activity?since=100.6",
+    ]);
+  },
+);
+
 test("your own message from elsewhere leaves its rows as they were, and the relay says whether it read them", async () => {
   const mine = { ...message, id: hex("e"), pubkey: ME, own: true };
   const rows = (unread: boolean) => [

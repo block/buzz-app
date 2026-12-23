@@ -7159,6 +7159,20 @@ function Composer({
                                   menuSlot("workspace", project)}
                               </>
                             }
+                            // Tools beside Send show only for a new message.
+                            {...(extensions &&
+                              !editing.target && {
+                                sendRows: (
+                                  <ComposerTools
+                                    registry={extensions.tools}
+                                    placement="send"
+                                    menu
+                                    hidden={hidden}
+                                    slot={menuSlot}
+                                    {...toolProps}
+                                  />
+                                ),
+                              })}
                           />
                         )}
                       </>

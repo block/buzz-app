@@ -101,6 +101,7 @@ import {
   MemoryReads,
   READ_TIMEOUT_MS,
   recentNotesSection,
+  recentNotesSectionResult,
 } from "../../features/agent-harness/core-memory";
 import { readAuthorNames } from "../../features/agent-harness/author-names";
 import {
@@ -108,8 +109,12 @@ import {
   worksElsewhere,
 } from "../../features/agent-harness/project";
 import {
+  composeBase,
   placeOf,
   replacedSections,
+  sectionUpdates,
+  sectionsKey,
+  startedSections,
   sectionsOf,
 } from "../../features/agent-harness/sections/compose";
 import {
@@ -134,6 +139,7 @@ import {
   AgentSessions,
   type Attribute,
   localSessions,
+  type PromptContext,
   type SavedSession,
   Spare,
 } from "./sessions";
@@ -252,13 +258,16 @@ type Entry = {
   protected?: boolean;
   sessions: AgentSessions;
   config: Config;
-  /** The team sections of the latest run; a change restarts idle sessions. */
+  /** The team sections of the latest run. */
   team: string;
-  /** The agent's name, for its prompt; a rename restarts idle sessions. */
+  /** The agent's name, for its prompt. */
   name?: string;
-  /** Its `core` memory as its latest turn read it; a change restarts idle
-   * sessions, which resume with their history. */
+  /** Its `core` memory as its latest turn read it. */
   memory?: string | null | undefined;
+  /** Recent notes as its latest turn read them. */
+  notes?: string;
+  /** Whether a recent-notes read has already been attempted for this turn. */
+  notesRead?: boolean;
   /** The latest delivery's handle for tools without a routed turn. */
   handle?: AgentHandle;
   /** Where tools default to, with the active invocation's work handle. */
@@ -314,6 +323,48 @@ const listing = (added: readonly AddedTool[]): Listing => ({
       ? { ...tool, _meta: { "anthropic/alwaysLoad": true } }
       : tool,
 });
+
+/** Values that can change in the prompt a conversation first saved. */
+const promptContext = (
+  entry: Entry,
+  handle: AgentHandle,
+  team: string,
+  memory: string | null | undefined,
+  notes: string | undefined,
+  base: string,
+  cwd: string,
+  baseParts: Readonly<Record<string, string>>,
+  baseUpdates: PromptContext["baseUpdates"],
+): PromptContext => {
+  const values = Object.fromEntries(
+    Object.entries({
+      base: `<base>\n${base}\n</base>`,
+      workspace: `<workspace>\nCurrent working directory: ${cwd}\n</workspace>`,
+      identity: entry.name
+        ? `You are ${entry.name} (pubkey ${handle.pubkey}).`
+        : null,
+      instructions: entry.config.instructions ?? "",
+      team,
+      memory,
+      recentNotes: notes,
+    }).filter(([, value]) => value !== undefined),
+  ) as Record<string, string | null>;
+  return {
+    values,
+    fingerprints: Object.fromEntries(
+      Object.entries(values).map(([field, value]) => [
+        field,
+        sectionsKey({ value: JSON.stringify(value) }),
+      ]),
+    ),
+    baseParts,
+    ...(baseUpdates ? { baseUpdates } : {}),
+  };
+};
+const EMPTY_PROMPT_CONTEXT: PromptContext = {
+  fingerprints: {},
+  values: {},
+};
 
 /** How long a session start waits for the agent's recent notes. */
 const NOTES_WAIT_MS = 2_000;
@@ -1721,6 +1772,19 @@ export class ClaudeRuntime {
           });
           return {
             contextRoot: turn.contextRoot,
+            promptContext: entry.protected
+              ? undefined
+              : promptContext(
+                  entry,
+                  agent,
+                  team ?? "",
+                  turn.memory,
+                  turn.recentNotes,
+                  turn.base,
+                  turn.cwd,
+                  turn.baseParts,
+                  turn.baseUpdates,
+                ),
             text:
               trigger.type === "mention" && trigger.resumed
                 ? `${text}\n\n${RESUMED_PROMPT}`
@@ -1733,7 +1797,10 @@ export class ClaudeRuntime {
           delivered = Promise.resolve({ ok: true, stopped: true });
           return;
         }
-        const { text: prepared, contextRoot } = await prompt(false);
+        const preparedTurn = await prompt(false);
+        let currentPromptContext =
+          preparedTurn.promptContext ?? EMPTY_PROMPT_CONTEXT;
+        const { text: prepared, contextRoot } = preparedTurn;
         if (interrupted) {
           // Stopped before Claude ran it: no proof Claude can sign in.
           delivered = Promise.resolve({ ok: true, stopped: true });
@@ -1777,9 +1844,12 @@ export class ClaudeRuntime {
           ...(wake
             ? {
                 refresh: async (fresh = false) => {
+                  const refreshed = await prompt(fresh);
+                  currentPromptContext =
+                    refreshed.promptContext ?? EMPTY_PROMPT_CONTEXT;
                   const text = this.review(
                     entry,
-                    (await prompt(fresh)).text,
+                    refreshed.text,
                     notes,
                     channel,
                     noteRoot,
@@ -1790,21 +1860,21 @@ export class ClaudeRuntime {
               }
             : {}),
           steer: steerPrompt(text),
-          fresh: async () =>
-            [
+          fresh: async () => {
+            const refreshed = await prompt(true);
+            currentPromptContext =
+              refreshed.promptContext ?? EMPTY_PROMPT_CONTEXT;
+            return [
               turnContext,
-              this.review(
-                entry,
-                (await prompt(true)).text,
-                notes,
-                channel,
-                noteRoot,
-                key,
-              ),
+              this.review(entry, refreshed.text, notes, channel, noteRoot, key),
             ]
               .filter(Boolean)
-              .join("\n\n"),
+              .join("\n\n");
+          },
           ...(contextRoot ? { contextRoot } : {}),
+          ...(!entry.protected
+            ? { promptContext: () => currentPromptContext }
+            : {}),
           activityScope: topLevel ? channel : replyRoot,
           ...(step ? { step } : {}),
           ...(action ? { action } : {}),
@@ -2042,7 +2112,24 @@ export class ClaudeRuntime {
             this.controls,
             `${agent.key}/${COMMUNITY_SESSION}`,
             async (signal) => {
-              entry.memory = await this.core(agent.key);
+              const [memory, notes] = await Promise.all([
+                this.core(agent.key),
+                recentNotesSectionResult((slug) =>
+                  this.memories(
+                    agent.key,
+                    slug,
+                    AbortSignal.timeout(NOTES_WAIT_MS),
+                  ),
+                ),
+              ]);
+              entry.memory = memory;
+              entry.notesRead = true;
+              if (notes !== undefined) entry.notes = notes;
+              const promptBase = await this.promptBase(
+                entry,
+                agent,
+                COMMUNITY_SESSION,
+              );
               const text = await prompt();
               if (text === undefined || !delivery.current())
                 return { ok: true };
@@ -2072,6 +2159,22 @@ export class ClaudeRuntime {
                   0,
                   {
                     current: () => !signal.aborted && delivery.current(),
+                    ...(entry.protected
+                      ? {}
+                      : {
+                          promptContext: () =>
+                            promptContext(
+                              entry,
+                              agent,
+                              team ?? "",
+                              memory,
+                              notes,
+                              promptBase.base,
+                              promptBase.cwd,
+                              promptBase.baseParts,
+                              promptBase.baseUpdates,
+                            ),
+                        }),
                     accepted: () =>
                       entry.contexts.set(COMMUNITY_SESSION, {
                         context: {},
@@ -2297,6 +2400,35 @@ export class ClaudeRuntime {
     };
   }
 
+  /** The base prompt and workspace section the next process would launch with. */
+  private async promptBase(
+    entry: Entry,
+    agent: Pick<Agent, "key">,
+    key: string,
+  ) {
+    const assigned = await this.startFolder(agent.key, key);
+    const resolve = this.host.resolveDirectory?.bind(this.host);
+    const folder = assigned && (await existingFolder(resolve, assigned));
+    const home = folder && (await resolve?.(entry.config.workspace));
+    const cwd = folder || entry.config.workspace;
+    const facts = {
+      scope: entry.config.scope,
+      ...(home ? { ownFolder: home } : {}),
+      place: placeOf(key),
+    };
+    const choices = sectionsOf(entry.handle, key);
+    const base = composeBase(facts, choices);
+    return {
+      base: base.text,
+      baseParts: base.parts,
+      baseUpdates: (previous?: Readonly<Record<string, string>>) =>
+        previous === undefined
+          ? undefined
+          : sectionUpdates(startedSections(previous), facts, choices),
+      cwd,
+    };
+  }
+
   /** Where the event's turn goes, and what its prompt needs. */
   private async turn(
     entry: Entry,
@@ -2311,13 +2443,17 @@ export class ClaudeRuntime {
     route?: InvocationSubthread,
   ) {
     const reads = this.reads(agent.key);
-    const [summary, memory] = await Promise.all([
+    const [summary, memory, notes] = await Promise.all([
       reads?.channel(channelId),
       this.core(agent.key),
+      recentNotesSectionResult((slug) =>
+        this.memories(agent.key, slug, AbortSignal.timeout(NOTES_WAIT_MS)),
+      ),
     ]);
-    // Read as each turn starts, so a change made in any conversation restarts
-    // this one's idle session on its next message.
+    // Read as each turn starts; changed fields go with the next user message.
     entry.memory = memory;
+    entry.notesRead = true;
+    if (notes !== undefined) entry.notes = notes;
     const dm = summary?.dm === true;
     const thread = threadReference(event);
     const rootId = route?.root ?? thread?.rootId ?? event.id;
@@ -2430,6 +2566,7 @@ export class ClaudeRuntime {
     ]
       .filter(Boolean)
       .join("\n\n");
+    const prompt = await this.promptBase(entry, agent, key);
     return {
       key,
       event,
@@ -2450,6 +2587,9 @@ export class ClaudeRuntime {
           : {}),
       context: unseen,
       contextRoot,
+      memory,
+      recentNotes: notes,
+      ...prompt,
       total: earlier.length + 1,
       names,
       owner,
@@ -2643,18 +2783,24 @@ export class ClaudeRuntime {
           entry.config.effort,
           entry.config.compactAt,
           entry.config.workspace,
-          entry.config.instructions,
-          entry.config.scope,
           mcpOf(entry.config, entry.handle),
           mcpGeneration(pubkeyOf(agent)),
-          entry.team,
-          entry.name,
-          entry.memory,
           addedKey(this.added()),
           this.credentials,
+          ...(entry.protected
+            ? [
+                entry.config.instructions,
+                entry.config.scope,
+                entry.team,
+                entry.name,
+                entry.memory,
+              ]
+            : []),
         ]),
-      // A change gives the session the new prompt at its next turn.
-      sections: (key) => replacedSections(sectionsOf(entry.handle, key)),
+      // Protected agents restart for section changes; protection can change
+      // while an entry is alive, so evaluate it for each comparison.
+      sections: (key) =>
+        entry.protected ? replacedSections(sectionsOf(entry.handle, key)) : "",
       launch: async (key) => {
         const { workspace, instructions, scope } = entry.config;
         const gate = entry.handle?.protection;
@@ -2667,14 +2813,21 @@ export class ClaudeRuntime {
         const resolve = this.host.resolveDirectory?.bind(this.host);
         const folder = assigned && (await existingFolder(resolve, assigned));
         const home = folder && (await resolve?.(workspace));
-        // Notes are read once per process: a new note doesn't restart a
-        // session, and a slow read starts it without them. Core memory is the
-        // copy the fingerprint holds, once a turn has read it.
+        // Reuse the memory and notes read with the turn that starts this
+        // process. A one-off launch reads them here instead.
         const [memory, notes] = await Promise.all([
           "memory" in entry ? entry.memory : this.core(agent),
-          recentNotesSection((slug) =>
-            this.memories(agent, slug, AbortSignal.timeout(NOTES_WAIT_MS)),
-          ),
+          "notes" in entry
+            ? (entry.notes ?? "")
+            : entry.notesRead
+              ? ""
+              : recentNotesSection((slug) =>
+                  this.memories(
+                    agent,
+                    slug,
+                    AbortSignal.timeout(NOTES_WAIT_MS),
+                  ),
+                ),
         ]);
         const shared = key ? entry.directories.get(key) : undefined;
         const directories = home ? [home, ...(shared ?? [])] : shared;

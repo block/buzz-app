@@ -1785,6 +1785,67 @@ it("attributes a new conversation on the adopted spare and saves its binding bes
   expect(seen).toEqual([undefined, VECTOR_BINDING]);
 });
 
+it("updates dynamic prompt fields when resuming a legacy saved session", async () => {
+  const store = memoryStore();
+  store.set("c/root", { id: "old", seen: 1, at: 1 });
+  const { pool, claudes } = sessions({ store, known: new Set(["old"]) });
+  try {
+    await pool.deliver("c/root", "continue", 2, {
+      promptContext: () => ({
+        values: {
+          instructions:
+            "<agent-instructions>Current rules.</agent-instructions>",
+        },
+        fingerprints: { instructions: "current" },
+      }),
+    });
+    const [process] = claudes();
+    expect(process?.options.args).toContain("--resume");
+    expect(process?.prompts[0]).toContain(
+      "Current Buzz custom instructions replace all prior Buzz custom instructions.",
+    );
+    expect(process?.prompts[0]).toContain("<agent-instructions>Current rules.");
+  } finally {
+    await pool.shutdown();
+  }
+});
+
+it("reapplies a complete base prompt after manual compaction", async () => {
+  const store = memoryStore();
+  const { pool, claudes } = sessions({ store });
+  let base = "<base>\nInitial prompt.\n</base>";
+  let section = "initial";
+  const context = () => ({
+    values: { base },
+    fingerprints: { base },
+    baseParts: { section },
+    baseUpdates: (previous?: Readonly<Record<string, string>>) =>
+      previous?.section === section
+        ? ""
+        : `<base-section-updates>\n${section}\n</base-section-updates>`,
+  });
+  try {
+    await pool.deliver("c/root", "start", 1, { promptContext: context });
+    const [process] = claudes();
+    expect(process?.prompts).toEqual(["start"]);
+
+    await pool.compact("c/root");
+    base = "<base>\nCurrent prompt.\n</base>";
+    section = "current";
+    await pool.deliver("c/root", "continue", 2, { promptContext: context });
+
+    expect(process?.prompts.at(-1)).toContain(
+      "Current base instructions replace all prior base instructions.",
+    );
+    expect(process?.prompts.at(-1)).toContain("Current prompt.");
+    expect(store.get("c/root")?.promptContextBase).toEqual({
+      section: "current",
+    });
+  } finally {
+    await pool.shutdown();
+  }
+});
+
 it("gives a resumed session only the binding saved beside it", async () => {
   const store = memoryStore();
   store.set("c/root", {

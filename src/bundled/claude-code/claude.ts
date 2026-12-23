@@ -210,6 +210,8 @@ async function setsInheritedHeaders(check?: () => Promise<boolean>) {
 }
 
 export class ClaudeProcess {
+  /** Called when a session's reported context shrinks after compaction. */
+  onCompact?: () => void;
   /** Claude Code's own MCP servers as this process loaded them, at spawn,
    * with the folder it read them for. Never replaced. */
   nativeMcp:
@@ -266,6 +268,9 @@ export class ClaudeProcess {
   /** A `/compact` was sent: its failure fails the turn, unlike an automatic
    * compaction's mid-turn. */
   private compacting = false;
+  /** Claude reported compaction directly, so context-size heuristics aren't
+   * needed for this process. */
+  private compactionEventsSeen = false;
   private alive = true;
   /** The owner stopped the running turn, so how it ends is not a failure. */
   private stopping = false;
@@ -407,10 +412,10 @@ export class ClaudeProcess {
           "stream-json",
           "--verbose",
           "--replay-user-messages",
-          // A resumed session takes the system prompt it is launched with, not
-          // the one its session file saved when it began.
+          // Ordinary sessions keep their first prompt across turns and
+          // resumes. Protected and review sessions retain their own rules.
           "--system-prompt-snapshot",
-          "off",
+          security || launch.pinned ? "off" : "on",
           // Recent models return empty thinking unless asked for summaries.
           "--thinking-display",
           "summarized",
@@ -1197,18 +1202,28 @@ export class ClaudeProcess {
       this.edge(active);
       return;
     }
+    if (message.type === "system" && message.subtype === "compact_boundary") {
+      this.compactionEventsSeen = true;
+      this.onCompact?.();
+      return;
+    }
     // `/compact` ends in a successful result even when compacting failed.
     if (
-      this.compacting &&
       message.type === "system" &&
       message.subtype === "status" &&
-      message.compact_result === "failed"
+      typeof message.compact_result === "string"
     ) {
-      this.lastError =
-        typeof message.compact_error === "string" && message.compact_error
-          ? message.compact_error
-          : "Claude could not compact the session";
-      return;
+      if (message.compact_result === "failed" && this.compacting) {
+        this.lastError =
+          typeof message.compact_error === "string" && message.compact_error
+            ? message.compact_error
+            : "Claude could not compact the session";
+        return;
+      }
+      if (message.compact_result === "success") {
+        this.compactionEventsSeen = true;
+        this.onCompact?.();
+      }
     }
     if (
       message.type === "user" &&
@@ -1233,7 +1248,19 @@ export class ClaudeProcess {
     if (message.type === "assistant") {
       // Each model call's usage, repeated on each of its content blocks. A
       // subagent's calls have their own context.
-      if (!message.parent_tool_use_id) this.context.report(callSize(message));
+      if (!message.parent_tool_use_id) {
+        const size = callSize(message);
+        const previous = this.context.tokens;
+        if (
+          !this.compactionEventsSeen &&
+          size !== undefined &&
+          previous !== undefined &&
+          previous - size >= 50_000 &&
+          size <= previous * 0.75
+        )
+          this.onCompact?.();
+        this.context.report(size);
+      }
       if (message.isReplay !== true) this.onRequest?.(message);
       const content = (message.message as { content?: unknown } | undefined)
         ?.content;

@@ -7,6 +7,7 @@ import {
 } from "../../features/agents/local-activity";
 import { mcpFailureNote, mcpFailures } from "../../features/agents/mcp-servers";
 import type { AgentHandle } from "../../features/agents/service";
+import type { ClaudeProtection } from "./security";
 import { ClaudeProcess, stepLabel } from "./claude";
 vi.mock("../../features/agents/mcp-servers", async (importOriginal) => ({
   ...(await importOriginal<
@@ -50,7 +51,7 @@ it("starts Claude as the SDK does and initializes it with the system prompt", as
     "--verbose",
     "--replay-user-messages",
     "--system-prompt-snapshot",
-    "off",
+    "on",
     "--thinking-display",
     "summarized",
     "--strict-mcp-config",
@@ -94,12 +95,43 @@ it.each([
   );
 });
 
-it("resumes a session on the system prompt it is launched with, not the one it saved", async () => {
+it("keeps an ordinary session's captured system prompt on resume", async () => {
   const { spawn, processes } = fakeSpawn();
   await ClaudeProcess.start(spawn, { ...launch, resume: "old-session" });
   const args = processes[0]?.options.args ?? [];
   expect(args).toContain("--resume");
+  expect(args[args.indexOf("--system-prompt-snapshot") + 1]).toBe("on");
+});
+
+it("leaves pinned review launches with prompt snapshots off", async () => {
+  const { spawn, processes } = fakeSpawn();
+  await ClaudeProcess.start(spawn, {
+    ...launch,
+    pinned: true,
+    platform: async () => "Darwin arm64",
+  });
+  const args = processes[0]?.options.args ?? [];
   expect(args[args.indexOf("--system-prompt-snapshot") + 1]).toBe("off");
+});
+
+it("leaves protected launches with prompt snapshots off", async () => {
+  const { spawn, processes } = fakeSpawn();
+  const protection = {
+    gate: {
+      assertAvailable: vi.fn(),
+      processProtection: { readOnlyPaths: [], hiddenPaths: [] },
+    },
+    history: vi.fn(async () => []),
+  } as unknown as ClaudeProtection;
+  await ClaudeProcess.start(spawn, {
+    ...launch,
+    protection,
+    platform: async () => "Darwin arm64",
+  });
+  const args = processes[0]?.options.args ?? [];
+  expect(args[args.indexOf("--system-prompt-snapshot") + 1]).toBe("off");
+  expect(args).toContain("--system-prompt");
+  expect(args).toContain("--disable-slash-commands");
 });
 
 it("lets its Buzz credential act as its agent before it initializes", async () => {
@@ -1034,6 +1066,66 @@ it("gives each Buzz tool call its session's context size, from its last model ca
   fake.emit({ type: "system", subtype: "status", session_id: "s2" });
   await call();
   expect(sizes).toEqual([undefined, 435_323, undefined]);
+});
+
+it("uses Claude's compaction events instead of context-size shrinkage", async () => {
+  const { spawn, processes } = fakeSpawn();
+  const onCompact = vi.fn();
+  const claude = await ClaudeProcess.start(spawn, launch);
+  claude.onCompact = onCompact;
+  const fake = processes[0];
+  if (!fake) throw new Error("no process");
+  const assistant = (inputTokens: number) =>
+    fake.emit({
+      type: "assistant",
+      session_id: "s1",
+      message: { content: [], usage: { input_tokens: inputTokens } },
+    });
+
+  assistant(400_000);
+  assistant(390_000);
+  expect(onCompact).not.toHaveBeenCalled();
+
+  fake.emit({ type: "system", subtype: "compact_boundary", session_id: "s1" });
+  assistant(10_000);
+  expect(onCompact).toHaveBeenCalledTimes(1);
+});
+
+it("uses a successful compact result when no boundary event was emitted", async () => {
+  const { spawn, processes } = fakeSpawn();
+  const onCompact = vi.fn();
+  const claude = await ClaudeProcess.start(spawn, launch);
+  claude.onCompact = onCompact;
+  const fake = processes[0];
+  if (!fake) throw new Error("no process");
+  fake.emit({
+    type: "system",
+    subtype: "status",
+    compact_result: "success",
+    session_id: "s1",
+  });
+  expect(onCompact).toHaveBeenCalledTimes(1);
+});
+
+it("uses only a large context-size drop as the compaction fallback", async () => {
+  const { spawn, processes } = fakeSpawn();
+  const onCompact = vi.fn();
+  const claude = await ClaudeProcess.start(spawn, launch);
+  claude.onCompact = onCompact;
+  const fake = processes[0];
+  if (!fake) throw new Error("no process");
+  const assistant = (inputTokens: number) =>
+    fake.emit({
+      type: "assistant",
+      session_id: "s1",
+      message: { content: [], usage: { input_tokens: inputTokens } },
+    });
+
+  assistant(400_000);
+  assistant(390_000);
+  expect(onCompact).not.toHaveBeenCalled();
+  assistant(280_000);
+  expect(onCompact).toHaveBeenCalledTimes(1);
 });
 
 it.each([

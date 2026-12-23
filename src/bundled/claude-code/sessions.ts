@@ -6,6 +6,7 @@
 // watch or timer wake) gets a new session of its own, which is never saved,
 // resumed or shared.
 import { steerPrompt } from "./prompt";
+import { coreMemorySection } from "../../features/agent-harness/core-memory";
 import {
   ClaudeProcess,
   type ClaudeLaunch,
@@ -55,6 +56,12 @@ export type SavedSession = Readonly<{
   protection?: string;
   id: string;
   pending?: true;
+  /** Fingerprints of the dynamic prompt fields last supplied to this chat. */
+  promptContext?: Readonly<Record<string, string>>;
+  /** Base section fingerprints for constructing future section updates. */
+  promptContextBase?: Readonly<Record<string, string>>;
+  /** Prompt fields to resend after compaction, even if unchanged. */
+  promptContextDirty?: readonly string[];
   /** created_at of the newest event this session has been shown. */
   seen: number;
   /** Thread-local history in a shared channel session. Older saves have none. */
@@ -68,6 +75,47 @@ export type SessionStore = {
   get(key: string): SavedSession | undefined;
   set(key: string, session: SavedSession): void | Promise<void>;
   delete(key: string): void | Promise<void>;
+};
+
+/** Current host-owned prompt fields, with compact comparison keys. */
+export type PromptContext = Readonly<{
+  fingerprints: Readonly<Record<string, string>>;
+  values: Readonly<Record<string, string | null>>;
+  baseParts?: Readonly<Record<string, string>>;
+  baseUpdates?: (
+    previous?: Readonly<Record<string, string>>,
+  ) => string | undefined;
+}>;
+
+const REAPPLY_AFTER_COMPACTION = [
+  "base",
+  "workspace",
+  "identity",
+  "instructions",
+  "team",
+  "memory",
+  "recentNotes",
+];
+
+const promptContextUpdate = (field: string, value: string | null) => {
+  switch (field) {
+    case "base":
+      return `Current base instructions replace all prior base instructions.\n${value ?? "<base>\n</base>"}`;
+    case "workspace":
+      return `Current workspace section replaces the prior workspace section.\n${value ?? "<workspace>\n</workspace>"}`;
+    case "identity":
+      return `Current identity replaces all prior identity text.\n<identity>\n${value ?? ""}\n</identity>`;
+    case "instructions":
+      return `Current Buzz custom instructions replace all prior Buzz custom instructions. An empty section means no custom instructions apply.\n<agent-instructions>\n${value?.trim() ? value : ""}\n</agent-instructions>`;
+    case "team":
+      return `Current team sections replace all prior team sections. None means no team.\n${value?.trim() ? value : "<team>\n</team>"}`;
+    case "memory":
+      return `Current core memory replaces all prior core memory. An empty section means memory is cleared.\n${value?.trim() ? coreMemorySection(value) : "<core-memory>\n</core-memory>"}`;
+    case "recentNotes":
+      return `Current recent notes replace all prior recent notes. An empty section means no recent notes are present.\n${value || "<recent-notes>\n</recent-notes>"}`;
+    default:
+      return "";
+  }
 };
 
 export type SessionsOptions = Readonly<{
@@ -117,6 +165,8 @@ type DeliveryOptions = Readonly<{
   route?: () => Promise<TurnPick | undefined>;
   /** The thread whose history was supplied to a shared channel session. */
   contextRoot?: string;
+  /** Current prompt fields, refreshed if this delivery rebuilds its text. */
+  promptContext?: () => PromptContext;
   /** Rejects a turn the current settings can't start, asked after every
    * wait just before the prompt is sent. Not asked of a busy process, which
    * steers on the settings it already runs. */
@@ -153,6 +203,10 @@ type Stoppable = Readonly<{ kill(): unknown; exited: Promise<unknown> }>;
 type Live = {
   process: ClaudeProcess;
   submitted?: boolean;
+  promptContext?: Readonly<Record<string, string>>;
+  promptContextBase?: Readonly<Record<string, string>>;
+  promptContextDirty?: Set<string>;
+  resumed?: boolean;
   fingerprint: string;
   sections?: string | undefined;
   used: number;
@@ -406,6 +460,7 @@ export class AgentSessions {
       attribute,
       step,
       action,
+      promptContext,
       delivered: onDelivered,
       acknowledged,
       accepted,
@@ -485,6 +540,55 @@ export class AgentSessions {
         this.stale(key, live, true)
       )
         continue;
+      const stored = this.options.store.get(key);
+      const prior = stored?.id === live.process.sessionId ? stored : undefined;
+      if (
+        live.promptContext === undefined &&
+        prior?.promptContext !== undefined
+      )
+        live.promptContext = prior.promptContext;
+      if (
+        live.promptContextBase === undefined &&
+        prior?.promptContextBase !== undefined
+      )
+        live.promptContextBase = prior.promptContextBase;
+      live.promptContextDirty ??= new Set(prior?.promptContextDirty);
+      const currentContext = promptContext?.();
+      const changed = currentContext
+        ? Object.entries(currentContext.fingerprints).filter(
+            ([field, fingerprint]) =>
+              live?.promptContextDirty?.has(field) ||
+              live?.promptContext?.[field] !== fingerprint,
+          )
+        : [];
+      const contextUpdates = changed.map(([field]) => {
+        const dirty = live?.promptContextDirty?.has(field);
+        const base =
+          field === "base" && !dirty
+            ? currentContext?.baseUpdates?.(live?.promptContextBase)
+            : undefined;
+        return {
+          field,
+          text:
+            base ??
+            promptContextUpdate(field, currentContext?.values[field] ?? null),
+        };
+      });
+      const contextText =
+        currentContext &&
+        (live.resumed || live.promptContext || live.promptContextDirty?.size) &&
+        !live.process.busy &&
+        changed.length
+          ? contextUpdates
+              .map(({ text }) => text)
+              .filter(Boolean)
+              .join("\n\n")
+          : "";
+      const promptContextToSave =
+        currentContext && !live.process.busy
+          ? { ...live.promptContext, ...currentContext.fingerprints }
+          : undefined;
+      const promptContextFieldsSent = changed.map(([field]) => field);
       if (this.options.strictResume) live.submitted = true;
       const savedState = this.touch(key, live, seen, contextRoot);
       if (this.options.strictResume) {
@@ -513,8 +617,13 @@ export class AgentSessions {
       const answering = this.answer(
         key,
         live,
-        live.process.busy ? steer : note ? `${note}\n\n${text}` : text,
+        live.process.busy
+          ? steer
+          : [note, contextText, text].filter(Boolean).join("\n\n"),
         activity,
+        promptContextToSave,
+        currentContext?.baseParts,
+        promptContextFieldsSent,
       );
       // Later messages may steer this turn once its prompt has been submitted.
       handed();
@@ -642,7 +751,20 @@ export class AgentSessions {
       this.drop(key, live);
       return { ok: true };
     }
+    if (settled.ok && !settled.undelivered && !settled.stopped)
+      this.markPromptContextDirty(key, live);
     return settled;
+  }
+
+  private markPromptContextDirty(key: string, live: Live) {
+    live.promptContextDirty = new Set([
+      ...(live.promptContextDirty ?? []),
+      ...REAPPLY_AFTER_COMPACTION,
+      ...Object.keys(live.promptContext ?? {}),
+    ]);
+    void Promise.resolve(this.touch(key, live)).catch((error) =>
+      console.error(`Claude session ${key} was not saved`, error),
+    );
   }
 
   /** Runs one turn in a new session, then stops its process. The session is
@@ -826,7 +948,13 @@ export class AgentSessions {
       if (resume) this.options.resumed?.(resume, launch.systemPrompt);
       else if (process.sessionId)
         this.options.started?.(process.sessionId, launch.systemPrompt, once);
-      return { process, fingerprint, sections, used: this.now() };
+      return {
+        process,
+        fingerprint,
+        sections,
+        used: this.now(),
+        resumed: !!resume,
+      };
     }
     // Settings saved while it started: it would work with the old ones.
     void process.kill();
@@ -876,6 +1004,7 @@ export class AgentSessions {
   ) {
     live.process.conversation = key;
     live.process.onActivity = this.options.onChange;
+    live.process.onCompact = () => this.markPromptContextDirty(key, live);
     // Not a stop: a turn that reports finished work may be about to start.
     live.process.onQuiet = () => {
       if (this.live.get(key) === live)
@@ -906,13 +1035,37 @@ export class AgentSessions {
     live: Live,
     text: string,
     activity: TurnPick & ActivityReceipt,
+    promptContext?: Readonly<Record<string, string>>,
+    promptContextBase?: Readonly<Record<string, string>>,
+    promptContextFieldsSent: readonly string[] = [],
   ) {
-    const sent = live.process.send(text, activity);
+    let submitted = false;
+    const acceptPromptContext = () => {
+      if (!promptContext) return;
+      live.promptContext = promptContext;
+      if (promptContextBase) live.promptContextBase = promptContextBase;
+      for (const field of promptContextFieldsSent)
+        live.promptContextDirty?.delete(field);
+      if (!live.promptContextDirty?.size) live.promptContextDirty = new Set();
+    };
+    const sent = live.process.send(text, {
+      ...activity,
+      ...(promptContext
+        ? {
+            submitted: (uuid: string) => {
+              submitted = true;
+              acceptPromptContext();
+              activity.submitted?.(uuid);
+            },
+          }
+        : {}),
+    });
     // Sending made it busy; a snapshot read when it started is not.
     this.options.onChange?.();
     const settled = await sent;
     if (this.live.get(key) === live) {
       try {
+        if (promptContext && !submitted && settled.ok) acceptPromptContext();
         await this.touch(key, live);
       } catch (error) {
         return { ok: false, error: message(error) };
@@ -942,6 +1095,9 @@ export class AgentSessions {
       );
     }
     const gateway = live.binding ?? prior?.gateway;
+    const promptContext = live.promptContext ?? prior?.promptContext;
+    const promptContextDirty =
+      live.promptContextDirty ?? new Set(prior?.promptContextDirty);
     return this.options.store.set(key, {
       id,
       ...(this.options.strictResume &&
@@ -953,6 +1109,13 @@ export class AgentSessions {
       seen: Math.max(seen ?? 0, prior?.seen ?? 0),
       ...(threads ? { threads } : {}),
       ...(gateway ? { gateway } : {}),
+      ...(promptContext ? { promptContext } : {}),
+      ...(live.promptContextBase
+        ? { promptContextBase: live.promptContextBase }
+        : {}),
+      ...(promptContextDirty?.size
+        ? { promptContextDirty: [...promptContextDirty] }
+        : {}),
       at: live.used,
     });
   }

@@ -1,7 +1,6 @@
-import { teamMentionTags } from "../relay/team-mentions";
 import { composerMarkdown } from "./composer-markdown";
 import { draftTeams, type MentionDraft } from "./mention-draft";
-import { draftTokens, messageTokenTags } from "./message-tokens";
+import { chipTags, draftTokens } from "./message-tokens";
 import { MAX_QUIET, QUIET_LIMIT } from "./quiet-mentions";
 
 /** What Send takes from a composer draft, for a plugin that delivers it. */
@@ -21,11 +20,7 @@ export type DraftMessage = Readonly<{
 export function draftChips(draft: MentionDraft) {
   const tokens = draftTokens(draft);
   const teams = draftTeams(draft);
-  return {
-    tokens,
-    teams,
-    tags: [...messageTokenTags(tokens), ...teamMentionTags(teams)],
-  };
+  return { tokens, teams, tags: chipTags(tokens, teams) };
 }
 
 /** `others` plus everyone the draft names quietly and the message doesn't tag:

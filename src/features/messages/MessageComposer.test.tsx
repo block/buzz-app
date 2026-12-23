@@ -102,6 +102,7 @@ import type { Agents, Models } from "../agents/service";
 import { ONLY_AGENTS_JOIN } from "../relay/direct-message-policy";
 import { SETTLE_MS } from "./ComposerLinkPreviews";
 import { MessageComposer, type MessageComposerProps } from "./MessageComposer";
+import { draftMessage } from "./draft-message";
 import { unsavedEditsHeld } from "./unsaved-edits";
 import { FixedDirectMessage } from "./mention-admission";
 import { ThreadPanel } from "./ThreadPanel";
@@ -18546,6 +18547,43 @@ it("holds an automatic restart while a submission draft could not be saved, unti
   expect(unsavedEditsHeld()).toBe(false);
 });
 
+it("sends a saved draft as draftMessage reports it", async () => {
+  const draft = {
+    text: "@Crew ask @Bea",
+    recipients: [{ ...first, team: "Crew", start: 0, end: 5 }],
+    quiet: [
+      {
+        pubkey: second.pubkey,
+        name: "Bea",
+        start: 10,
+        end: 14,
+        quiet: true as const,
+      },
+    ],
+    gifs: ["![Party](https://media.example/party.gif)"],
+  };
+  writeView("scope", "draft:channel", draft);
+  const h = mount();
+  let tags: string[][] = [];
+  h.messages.send.mockImplementation(() => {
+    tags = signedMessageTokenTags();
+    return "channel-id";
+  });
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+
+  expect(h.messages.send).toHaveBeenCalledOnce();
+  const [, content = "", mentions, , , references] =
+    h.messages.send.mock.calls[0] ?? [];
+  expect(tags).toEqual([[TEAM_MENTION_TAG, "Crew", first.pubkey]]);
+  expect(content).toContain("party.gif");
+  expect(draftMessage(draft)).toEqual({
+    text: content.trim(),
+    mentions,
+    references,
+    tags,
+  });
+});
+
 it("reports the saved draft a submission composer opens with, and nothing when it is empty", () => {
   const onDraftRestore = vi.fn();
   const submission = (draftKey: string) => ({
@@ -18559,9 +18597,17 @@ it("reports the saved draft a submission composer opens with, and nothing when i
   expect(onDraftRestore).not.toHaveBeenCalled();
 
   writeView("scope", "saved-draft", { text: "Kept answer", recipients: [] });
-  mount({ submission: submission("saved-draft") });
+  writeView("scope", "next-draft", { text: "Next answer", recipients: [] });
+  const h = mount({ submission: submission("saved-draft") });
+  expect(onDraftRestore).toHaveBeenCalledOnce();
   expect(onDraftRestore).toHaveBeenLastCalledWith(
     expect.objectContaining({ text: "Kept answer" }),
+  );
+  // A new key reopens the composer, which reports that key's draft.
+  h.retarget({ submission: submission("next-draft") });
+  expect(onDraftRestore).toHaveBeenCalledTimes(2);
+  expect(onDraftRestore).toHaveBeenLastCalledWith(
+    expect.objectContaining({ text: "Next answer" }),
   );
 });
 

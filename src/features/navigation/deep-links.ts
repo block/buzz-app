@@ -258,7 +258,18 @@ export function bindDeepLinks(
       held = undefined;
       return host.navigation.open(step.open);
     }
-    if (step.fail === "invalid-target") return reject(client, incoming.launch);
+    if (step.fail === "invalid-target") {
+      // A link naming a community the viewer hasn't joined can't wait for a
+      // selection to admit it: a ready account refuses it on this visit.
+      const named = buzzLink(incoming.url);
+      const refused =
+        named?.format === "legacy" &&
+        !!named.communityOrigin &&
+        client.status === "ready" &&
+        !!client.viewer &&
+        !client.selected;
+      return reject(client, incoming.launch && !refused);
+    }
     // Only an unbound link fails here; it stays held for Retry.
     incoming.reported = true;
     host.fail(step.fail, openHeld);

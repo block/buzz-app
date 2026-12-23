@@ -786,6 +786,18 @@ it("a newer user visit cancels a malformed link waiting for a community", async 
     t.stop();
   }
 });
+it("refuses a launch link naming an unjoined community in Personal space at once", async () => {
+  const t = harness({ status: "ready", viewer, selected: null }, [
+    `${messageLink}&relay=${encodeURIComponent(elsewhere)}`,
+  ]);
+  try {
+    await vi.waitFor(() => expect(t.host.rejected).toHaveBeenCalledOnce());
+    expect(t.host.fail).not.toHaveBeenCalled();
+    expect(t.log).toEqual(["rejected"]);
+  } finally {
+    t.stop();
+  }
+});
 it("opens an OS message link carrying unknown query parameters as the bound conversation", async () => {
   const t = harness(ready);
   await settle();

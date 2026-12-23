@@ -351,11 +351,11 @@ if that desktop app is up and running.
 - **Minimize a message.** On your own top-level channel message, choose
   **… → Minimize** to show it as a thread title for everyone. Choose
   **… → Show in full** on the title to restore the message.
-- **Minimized messages.** In a channel or conversation **…**
-  menu, choose **Gutter marks** (the default) or **Compact rows** for
-  thread titles, verified agent relays and supported plugin cards, including
-  relays and cards in first-level thread replies. This choice is local to your
-  device and channel.
+- **Minimized messages.** In the **…** menu for a chat or channel, choose
+  how thread titles, verified agent relays and supported plugin cards appear,
+  including relays and cards in first-level thread replies. Solo chats default
+  to **Compact rows**. Other conversations default to **Gutter marks**.
+  Buzz remembers your choice for each conversation on this device.
   Click a thread title in a row or preview to open its thread. In Solo, a
   title without replies expands in place so you can see attachments and
   respond. Titles with replies still open their threads. Click a relay or
@@ -867,7 +867,8 @@ Each spoken line posts to the transcript after a second of quiet.
 Workflows are a plugin, off by default. A workflow belongs to a channel and
 runs on a message, reaction, schedule or webhook. It starts disabled, and only
 its author can edit, enable or run it. Your agents follow only workflows that
-you or your agents own.
+you or your agents own. Plugins can add other views of the Workflows page, and
+Buzz remembers which one you pick.
 
 ### Webhook workflows
 

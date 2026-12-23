@@ -26,6 +26,7 @@ import { ChannelLifecycleMenu } from "./ChannelLifecycleMenu";
 import { ChannelReadMenuItem } from "./ChannelReadMenuItem";
 import { MoveToSubmenu } from "./MoveToSubmenu";
 import { OpenInWindowItem } from "./OpenInWindow";
+import { ThreadTitlePresentationMenuItems } from "./ThreadTitlePresentationMenuItems";
 
 /** The one action list for a Solo chat. Its hosts own the dialogs it opens. */
 export function SoloChatMenuItems({
@@ -160,6 +161,11 @@ export function SoloChatMenuItems({
             {conversionLabel(session, channel.id)}
           </MenuItem>
         )}
+      <ThreadTitlePresentationMenuItems
+        scope={session.scope}
+        channel={channel}
+        separator
+      />
       {onLifecycle && showsLifecycle && (
         <ChannelLifecycleMenu
           channel={channel}

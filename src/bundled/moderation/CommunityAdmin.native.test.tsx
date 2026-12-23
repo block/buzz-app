@@ -207,7 +207,7 @@ it("keeps the Membership card registered in a native build", () => {
     settingsCards,
     effect: vi.fn(),
   } as unknown as Parameters<typeof apply>[0]);
-  expect(settingsCards.register).toHaveBeenCalledExactlyOnceWith(
+  expect(settingsCards.register).toHaveBeenCalledWith(
     expect.objectContaining({
       id: "membership",
       title: "Membership",

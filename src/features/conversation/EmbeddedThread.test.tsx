@@ -3,12 +3,6 @@ import {
   type ConversationInteractions,
 } from "./ConversationHost";
 import { ConversationPresentation } from "./ConversationPresentation";
-import { MessageLinksContext } from "../navigation/MessageLinksContext";
-import { MessageLinkNotice } from "../navigation/MessageLinkNotice";
-import { ToastProvider } from "../../shared/design-system/ui/Toast";
-import { linkRouting } from "../navigation/link-communities-testing";
-import { createNavigationController } from "../navigation/controller";
-import { createMemoryHistory } from "../navigation/history";
 // @vitest-environment jsdom
 const emptyTyping: never[] = [];
 import "@testing-library/jest-dom/vitest";
@@ -18,7 +12,6 @@ import {
   fireEvent,
   render,
   screen,
-  waitFor,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { EmbeddedConversation, EmbeddedThread } from "./EmbeddedThread";
@@ -434,102 +427,6 @@ it("the shared conversation host supplies live actions and retires them while it
   view.rerender(mount(true));
   fireEvent.click(screen.getByText("Open profile"));
   expect(screen.getByText("Linked content")).toBeVisible();
-});
-
-it.each([
-  ["this community", "found", "absent", "https://fixture.test"],
-  ["only another community", "absent", "found", "https://other.test"],
-  ["no community", "absent", "absent", undefined],
-] as const)(
-  "an embedded conversation opens a community-less link %s holds where it is",
-  async (_case, local, remote, opened) => {
-    const h = fixture();
-    const { navigation } = createNavigationController(createMemoryHistory());
-    const routing = linkRouting(
-      {
-        "https://fixture.test": { channels: ["c"], answer: local },
-        "https://other.test": { channels: ["c"], answer: remote },
-      },
-      navigation,
-    );
-    let captured: ConversationInteractions | undefined;
-    render(
-      <MessageLinksContext value={routing.links}>
-        <ToastProvider>
-          <MessageLinkNotice notices={routing.notices} />
-        </ToastProvider>
-        <ConversationPresentation value>
-          <ConversationHost {...h.props} host={{ ...h.props.host, navigation }}>
-            {(interactions) => {
-              captured = interactions;
-              return null;
-            }}
-          </ConversationHost>
-        </ConversationPresentation>
-      </MessageLinksContext>,
-    );
-    const id = "e".repeat(64);
-    act(() => {
-      expect(captured?.onOpenLink(`buzz://message?channel=c&id=${id}`)).toBe(
-        true,
-      );
-    });
-    if (opened)
-      await waitFor(() =>
-        expect(navigation.snapshot().entry.target).toMatchObject({
-          kind: "conversation",
-          channelId: "c",
-          messageId: id,
-          scope: { viewer: "a".repeat(64), communityOrigin: opened },
-        }),
-      );
-    else {
-      expect(
-        await screen.findByText(
-          "We couldn’t find this message in your communities",
-        ),
-      ).toBeVisible();
-      expect(navigation.snapshot().entry.target.kind).toBe("home");
-    }
-  },
-);
-
-it("an embedded conversation opens a link to another joined community there", () => {
-  const h = fixture();
-  const { navigation } = createNavigationController(createMemoryHistory());
-  const routing = linkRouting(
-    {
-      "https://fixture.test": { channels: ["c"] },
-      "https://other.test": { channels: ["c"] },
-    },
-    navigation,
-  );
-  let captured: ConversationInteractions | undefined;
-  render(
-    <MessageLinksContext value={routing.links}>
-      <ConversationPresentation value>
-        <ConversationHost {...h.props} host={{ ...h.props.host, navigation }}>
-          {(interactions) => {
-            captured = interactions;
-            return null;
-          }}
-        </ConversationHost>
-      </ConversationPresentation>
-    </MessageLinksContext>,
-  );
-  const id = "e".repeat(64);
-  act(() => {
-    expect(
-      captured?.onOpenLink(
-        `https://other.test/open/message?channel=c&id=${id}`,
-      ),
-    ).toBe(true);
-  });
-  expect(navigation.snapshot().entry.target).toMatchObject({
-    channelId: "c",
-    messageId: id,
-    scope: { communityOrigin: "https://other.test" },
-  });
 });
 
 it("removes the link action from an embedded reader when its panel becomes unavailable", () => {

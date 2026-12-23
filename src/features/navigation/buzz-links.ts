@@ -41,6 +41,8 @@ type BuzzLink =
       channelId: string;
       messageId?: string;
       threadRootId?: string;
+      /** The community a message link names, from its `relay` origin. */
+      communityOrigin?: string;
     };
 
 const OPEN_PREFIX = "/open/";
@@ -411,7 +413,7 @@ export function parseBuzzLink(
       return null;
     // A duplicated known key is ambiguous and still rejects.
     if (
-      ["channel", "id", "thread"].some(
+      ["channel", "id", "thread", "relay"].some(
         (key) => url.searchParams.getAll(key).length > 1,
       )
     )
@@ -419,10 +421,13 @@ export function parseBuzzLink(
     const channelId = url.searchParams.get("channel") ?? "";
     const messageId = url.searchParams.get("id") ?? "";
     const threadRootId = url.searchParams.get("thread");
+    const relay = url.searchParams.get("relay");
+    const named = relay === null ? undefined : normalizedOrigin(relay);
     if (
       !channelPattern.test(channelId) ||
       !eventPattern.test(messageId) ||
-      (threadRootId !== null && !eventPattern.test(threadRootId))
+      (threadRootId !== null && !eventPattern.test(threadRootId)) ||
+      named === null
     )
       return null;
     return {
@@ -430,10 +435,22 @@ export function parseBuzzLink(
       channelId,
       messageId: messageId.toLowerCase(),
       ...(threadRootId ? { threadRootId: threadRootId.toLowerCase() } : {}),
+      ...(named && { communityOrigin: named }),
     };
   } catch {
     return null;
   }
+}
+
+/** The fields a link names inside its community: not its format, nor the
+ * community a message link names. */
+export function linkDestination(link: BuzzLink) {
+  const { format: _format, ...destination } = link;
+  if ("communityOrigin" in destination) {
+    const { communityOrigin: _origin, ...inside } = destination;
+    return inside;
+  }
+  return destination;
 }
 
 /** A settings link's target; it has no community scope. */
@@ -482,7 +499,14 @@ export function buzzLinkTarget(href: string, scope: NavigationScope) {
       pageId: "repos",
       scope,
     } as const;
-  const { format: _format, ...destination } = link;
+  // A message link that names another community opens only there.
+  if (
+    link.format === "legacy" &&
+    link.communityOrigin &&
+    link.communityOrigin !== normalizedOrigin(scope.communityOrigin)
+  )
+    return null;
+  const destination = linkDestination(link);
   // The link was size-checked without its scope, which can push it past the target limit.
   try {
     return parseOpenTarget({

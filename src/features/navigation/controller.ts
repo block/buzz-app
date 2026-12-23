@@ -72,18 +72,7 @@ export type OpenAttempt = Readonly<{
   sidebar?: "preserve";
   /** History traversal returned to a visit it already held; not opened again. */
   traversal?: true;
-  /** Reopens the visit on screen, as Retry and its automatic recovery do. */
-  retry?: true;
 }>;
-
-/** Whether `next` moved on from `previous`: another visit, or the same one
- * opened again. Reopening it, as Retry and recovery do, doesn't. */
-export function movedOn(next: OpenAttempt, previous: OpenAttempt) {
-  return (
-    next.id !== previous.id &&
-    !(next.retry && next.entry.id === previous.entry.id)
-  );
-}
 export type NavigationSnapshot = Readonly<{
   entry: NavigationEntry;
   attempt: OpenAttempt;
@@ -281,12 +270,7 @@ export function createNavigationController(
         operation.reauthorizing = reauthorize(() =>
           transaction(() => {
             if (active === operation && !disposed)
-              start(
-                operation.attempt.focus,
-                false,
-                operation.attempt.sidebar,
-                true,
-              );
+              start(operation.attempt.focus, false, operation.attempt.sidebar);
           }),
         );
       });
@@ -296,7 +280,6 @@ export function createNavigationController(
     focus: NavigationFocus = "content",
     traversal = false,
     sidebar?: "preserve",
-    retry = false,
   ): Promise<OpenResult> {
     if (disposed) return Promise.resolve({ status: "cancelled" });
     ingressRetry = undefined;
@@ -316,7 +299,6 @@ export function createNavigationController(
       focus,
       ...(sidebar && { sidebar }),
       ...(traversal && { traversal }),
-      ...(retry && { retry }),
     });
     let resolve: (result: OpenResult) => void = () => {};
     const promise = new Promise<OpenResult>((settle) => {
@@ -649,7 +631,7 @@ export function createNavigationController(
         );
       }
       return transaction(() =>
-        start(snapshot.attempt.focus, false, snapshot.attempt.sidebar, true),
+        start(snapshot.attempt.focus, false, snapshot.attempt.sidebar),
       );
     },
   });
@@ -779,19 +761,6 @@ export function createNavigationController(
         const operation = active;
         finish(operation, { status: "cancelled" }, "host");
         effects.push(() => operation.controller.abort(NAVIGATION_ABORTED));
-      });
-    },
-    /** Host-only: put away an incoming link's failure once something else
-     * handles the link. The visit beneath it opens again. */
-    dismissIngress() {
-      transaction(() => {
-        if (!disposed && snapshot.ingress)
-          void start(
-            snapshot.attempt.focus,
-            false,
-            snapshot.attempt.sidebar,
-            true,
-          );
       });
     },
     /** Keep pre-navigation recovery separate from the previous history visit. */

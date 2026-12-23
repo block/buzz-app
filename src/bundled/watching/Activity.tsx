@@ -17,6 +17,8 @@ import {
   useRowProfiles,
 } from "../../features/relay/react";
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
+import { JoinedLinksContext } from "../../features/navigation/JoinedLinksContext";
+import { openJoinedLink } from "../../features/navigation/joined-links";
 import { openFromPanel, PanelPane } from "../../features/panels/opening-pane";
 import { plainText } from "../../features/markdown/plain-text";
 import { rowProfileIds } from "../../features/relay/membership";
@@ -120,6 +122,7 @@ export function createAttentionActivity(navigation: Context["navigation"]) {
     scope?: string | undefined;
   }) {
     const pane = React.useContext(PanelPane);
+    const joinedLinks = React.useContext(JoinedLinksContext);
     const row = React.useMemo(
       () => ({
         id: entry.id ?? `${author}:${entry.at}`,
@@ -156,18 +159,25 @@ export function createAttentionActivity(navigation: Context["navigation"]) {
           references={session}
           scope={entry.id ? scope : undefined}
           media={session?.media ?? (() => undefined)}
-          onOpenLink={(url) => {
-            const target =
-              scope &&
-              at > 0 &&
-              buzzLinkTarget(url, {
-                communityOrigin: scope.slice(0, at),
-                viewer: scope.slice(at + 1),
-              });
-            if (!target) return false;
-            openFromPanel(navigation, target, pane);
-            return true;
-          }}
+          onOpenLink={(url) =>
+            !!scope &&
+            at > 0 &&
+            openJoinedLink(
+              joinedLinks,
+              navigation,
+              url,
+              scope.slice(at + 1),
+              () => {
+                const target = buzzLinkTarget(url, {
+                  communityOrigin: scope.slice(0, at),
+                  viewer: scope.slice(at + 1),
+                });
+                if (!target) return false;
+                openFromPanel(navigation, target, pane);
+                return true;
+              },
+            )
+          }
           day={false}
           retry={undefined}
           layout="thread"

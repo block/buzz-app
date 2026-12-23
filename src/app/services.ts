@@ -34,11 +34,7 @@ import {
   bindDeepLinks,
   createRejectedLinks,
 } from "../features/navigation/deep-links";
-import {
-  createLinkNotices,
-  createMessageLinkRouting,
-  takesOver,
-} from "../features/navigation/message-link-community";
+import { createJoinedLinks } from "../features/navigation/joined-links";
 import { bindSearchUsage } from "../features/search/usage";
 import {
   communityDestination,
@@ -249,27 +245,7 @@ export function createServices() {
     subscribe: communities.subscribe,
     retained: communities.retained,
   });
-  const linkNotices = createLinkNotices();
-  const messageLinks = createMessageLinkRouting(
-    navigation,
-    communities,
-    linkNotices,
-    {
-      input(listener) {
-        if (typeof document === "undefined") return () => {};
-        const intent = (event: Event) => {
-          if (takesOver(event)) listener();
-        };
-        for (const type of ["pointerdown", "keydown"])
-          document.addEventListener(type, intent, true);
-        return () => {
-          for (const type of ["pointerdown", "keydown"])
-            document.removeEventListener(type, intent, true);
-        };
-      },
-    },
-  );
-  ctx.effect(() => messageLinks.dispose);
+  const joinedLinks = createJoinedLinks(communities);
   ctx.provide("knownCommunities", {
     snapshot: communities.snapshot,
     subscribe: communities.subscribe,
@@ -546,7 +522,6 @@ export function createServices() {
     authorize: externalApps.open,
     rejected: rejectedLinks.reject,
     accepted: () => rejectedLinks.clear(),
-    messageLinks,
     // As the router decides: Inbox waits on startup and its own activation.
     inbox: {
       status: () =>
@@ -639,8 +614,7 @@ export function createServices() {
     shadowReports: unread.shadowReports,
     invites,
     rejectedLinks,
-    linkNotices,
-    messageLinks,
+    joinedLinks,
     deepLinks,
     externalApps,
     appearance,

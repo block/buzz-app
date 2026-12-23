@@ -45,8 +45,8 @@ import {
   useRelayConnection,
 } from "../../features/relay/react";
 import { splitPartition } from "../../features/relay/partition";
-import { MessageLinksContext } from "../../features/navigation/MessageLinksContext";
-import { openFromTabHost } from "../../features/navigation/message-link-community";
+import { JoinedLinksContext } from "../../features/navigation/JoinedLinksContext";
+import { openJoinedLink } from "../../features/navigation/joined-links";
 import { channelIcon } from "../../features/channels/channel-icon";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import { PanelDock } from "../../features/panels/PanelDock";
@@ -332,7 +332,7 @@ export function PageTabs({
     };
   }, []);
   const fallbackFocus = useRef<HTMLDivElement>(null);
-  const messageLinks = useContext(MessageLinksContext);
+  const joinedLinks = useContext(JoinedLinksContext);
   const secondary = useConversationTabs({
     state: tabState,
     relay: host.relay,
@@ -350,21 +350,14 @@ export function PageTabs({
       const viewer = session.viewer;
       const communityOrigin = splitPartition(scope)?.communityOrigin;
       if (!viewer || !communityOrigin) return false;
-      const here = () => {
+      return openJoinedLink(joinedLinks, host.navigation, url, viewer, () => {
         const target =
           isBuzzLink(url, communityOrigin) &&
           buzzLinkTarget(url, { viewer, communityOrigin });
         if (!target) return false;
         openFromTab(host.navigation, target, pane);
         return true;
-      };
-      return openFromTabHost(
-        messageLinks,
-        host.navigation,
-        url,
-        { viewer, communityOrigin },
-        here,
-      );
+      });
     },
     fallbackFocus,
     mainPane: true,

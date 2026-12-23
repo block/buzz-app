@@ -11,8 +11,7 @@ import {
 } from "react";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { buzzLinkTarget } from "../navigation/buzz-links";
-import { MessageLinksContext } from "../navigation/MessageLinksContext";
-import type { OpenTarget } from "../navigation/targets";
+import { JoinedLinksContext } from "../navigation/JoinedLinksContext";
 import { PanelView } from "../panels/PanelView";
 import { panelOpening, type PanelOpening } from "../panels/service";
 import type { ThreadPanelProps } from "../messages/ThreadPanel";
@@ -120,29 +119,18 @@ export function ConversationHost({
     [host, panels],
   );
   /** Replacements stay in the opening message's thread, like Channels. */
-  const messageLinks = useContext(MessageLinksContext);
+  const joinedLinks = useContext(JoinedLinksContext);
   const open = useCallback(
     (url: string, rootId?: string) => {
       if (!active()) return false;
-      const scoped = { viewer, communityOrigin: relayUrl };
-      const visit = (target: OpenTarget | null | undefined) => {
-        if (!target) return false;
+      const target =
+        buzzLinkTarget(url, { viewer, communityOrigin: relayUrl }) ??
+        joinedLinks?.target(url, viewer);
+      if (target) {
         setOverlay(undefined);
         void host.navigation.open(target);
         return true;
-      };
-      // A message link without a community may be another joined one's.
-      if (
-        messageLinks?.route(
-          url,
-          scoped,
-          () => active() && visit(buzzLinkTarget(url, scoped)),
-        ) ||
-        visit(
-          buzzLinkTarget(url, scoped) ?? messageLinks?.elsewhere(url, viewer),
-        )
-      )
-        return true;
+      }
       const next = panelOpening(host.panels, channelId, url, rootId);
       // This host only has a dialog. Leave tab-only links to the normal URL fallback.
       if (!next || next.panel.inline === false) return false;
@@ -150,7 +138,7 @@ export function ConversationHost({
       setOverlay(next);
       return true;
     },
-    [active, enter, host, channelId, viewer, relayUrl, messageLinks],
+    [active, enter, host, channelId, viewer, relayUrl, joinedLinks],
   );
   const onOpenLink = useCallback<ConversationInteractions["onOpenLink"]>(
     (url, origin) => open(url, origin?.rootId),

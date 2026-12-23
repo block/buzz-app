@@ -1,13 +1,11 @@
 import { takeSignInRequest } from "../identity/sign-in-requests";
 import { createInviteIntent } from "../communities/invite-intent";
 import { afterEach, expect, it, vi } from "vitest";
-import { linkRouting } from "./link-communities-testing";
 import type { ClientSnapshot } from "../communities/service";
 import {
   bindDeepLinks,
   createDeepLinkShell,
   deepLinkStep,
-  type DeepLinkHost,
   type DeepLinkShell,
 } from "./deep-links";
 import type { OpenTarget } from "./targets";
@@ -154,11 +152,7 @@ it("rejects non-string shell payloads the same way", () => {
 });
 
 type Client = Pick<ClientSnapshot, "status" | "viewer" | "selected">;
-function harness(
-  initial: Client,
-  pending: string[] = [],
-  messageLinks?: DeepLinkHost["messageLinks"],
-) {
+function harness(initial: Client, pending: string[] = []) {
   const queue = [...pending];
   const watchers = new Set<() => void>();
   const take = vi.fn(async (): Promise<readonly string[]> => queue.splice(0));
@@ -195,7 +189,6 @@ function harness(
       log.push(`fail:${reason}`);
       controller.fail(reason, retry);
     }),
-    dismissIngress: () => controller.dismissIngress(),
     rejected: vi.fn(() => {
       log.push("rejected");
     }),
@@ -210,7 +203,6 @@ function harness(
     },
     accepted: vi.fn(),
     authorize: vi.fn(),
-    ...(messageLinks && { messageLinks }),
   };
   const stop = bindDeepLinks(
     host,
@@ -1421,306 +1413,6 @@ it("opens a warm plugin link through the navigation host", async () => {
       ]),
     );
   } finally {
-    t.stop();
-  }
-});
-
-const otherLink = `buzz://message?channel=other&id=${root}`;
-
-/** The app's message link routing over communities whose sessions answer
- * as `setup` says, opening where the harness navigates. */
-function routedHarness(
-  setup: Parameters<typeof linkRouting>[0],
-  pending: string[] = [],
-) {
-  let routing: ReturnType<typeof linkRouting> | undefined;
-  const t = harness(ready, pending, {
-    route: (...args) => routing?.links.route(...args) ?? false,
-    cancel: () => routing?.links.cancel(),
-  });
-  routing = linkRouting(setup, t.host.navigation, viewer);
-  return { ...t, routing };
-}
-
-it("opens the newer desktop link when the same visit recovers during the shell read, even if the older lookup answers last", async () => {
-  const setup: Parameters<typeof linkRouting>[0] = {
-    [origin]: { channels: ["general", "other"], answer: "absent" },
-    [elsewhere]: { channels: ["general"], answer: "hang" },
-  };
-  const t = routedHarness(setup);
-  try {
-    await settle();
-    t.arrive(messageLink);
-    // The older link waits on the other community's read.
-    await vi.waitFor(() =>
-      expect(t.routing.reads).toEqual([origin, elsewhere]),
-    );
-    let deliver = () => {};
-    t.take.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          deliver = () => resolve([otherLink]);
-        }),
-    );
-    for (const fn of t.watchers) fn();
-    await vi.waitFor(() => expect(t.take).toHaveBeenCalledTimes(3));
-    const retry = t.controller.navigation.retry();
-    t.controller.complete(t.controller.navigation.snapshot().attempt, {
-      status: "opened",
-    });
-    await retry;
-    deliver();
-    await settle();
-    const newer = {
-      kind: "conversation",
-      channelId: "other",
-      messageId: root,
-      scope: { viewer, communityOrigin: origin },
-    };
-    expect(t.host.navigation.snapshot().entry.target).toMatchObject(newer);
-    // The older lookup's community answers last, and changes nothing.
-    setup[elsewhere] = { channels: ["general"], answer: "found" };
-    t.routing.answered(elsewhere);
-    await settle();
-    expect(t.host.navigation.snapshot().entry.target).toMatchObject(newer);
-    expect(t.routing.notices.snapshot()).toBeUndefined();
-  } finally {
-    t.routing.links.dispose();
-    t.stop();
-  }
-});
-
-it("keeps the person's community choice over a link the shell was still reading", async () => {
-  const t = routedHarness({
-    [origin]: {
-      channels: ["general"],
-      session: "disconnected",
-      name: "Primary",
-    },
-    [elsewhere]: { channels: ["general"], answer: "found", name: "Secondary" },
-  });
-  try {
-    await settle();
-    t.arrive(messageLink);
-    await vi.waitFor(() =>
-      expect(t.routing.notices.snapshot()?.kind).toBe("choose"),
-    );
-    let deliver = () => {};
-    t.take.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          deliver = () => resolve(["buzz://channel/other"]);
-        }),
-    );
-    for (const fn of t.watchers) fn();
-    await vi.waitFor(() => expect(t.take).toHaveBeenCalledTimes(3));
-    t.routing.notices
-      .snapshot()
-      ?.open.find(({ name }) => name === "Secondary")
-      ?.open();
-    t.become({ selected: elsewhere });
-    const chosen = t.host.navigation.snapshot().entry.target;
-    expect(chosen).toMatchObject({
-      scope: { communityOrigin: elsewhere },
-      channelId: "general",
-      messageId: message,
-    });
-    deliver();
-    await settle();
-    expect(t.host.navigation.snapshot().entry.target).toEqual(chosen);
-  } finally {
-    t.routing.links.dispose();
-    t.stop();
-  }
-});
-
-/** Both communities list both channels; this one misses every message, and
- * the other's reads wait until the test answers them. */
-const pendingElsewhere = (): Parameters<typeof linkRouting>[0] => ({
-  [origin]: { channels: ["general", "other"], answer: "absent" },
-  [elsewhere]: { channels: ["general", "other"], answer: "hang" },
-});
-const olderLink = (communityOrigin: string) => ({
-  kind: "conversation",
-  channelId: "general",
-  messageId: message,
-  scope: { viewer, communityOrigin },
-});
-const newerLink = (communityOrigin: string) => ({
-  kind: "conversation",
-  channelId: "other",
-  messageId: root,
-  scope: { viewer, communityOrigin },
-});
-/** The other community answers its reads in progress: it holds them. */
-function answerElsewhere(t: ReturnType<typeof routedHarness>) {
-  t.routing.answered(elsewhere);
-}
-/** Delivers `urls` through a shell read the test releases. */
-async function heldRead(t: ReturnType<typeof routedHarness>, urls: string[]) {
-  let deliver = () => {};
-  t.take.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        deliver = () => resolve(urls);
-      }),
-  );
-  const reads = t.take.mock.calls.length;
-  for (const fn of t.watchers) fn();
-  await vi.waitFor(() => expect(t.take).toHaveBeenCalledTimes(reads + 1));
-  return deliver;
-}
-
-it("a lookup that opens its link while a newer one is read leaves that one to open", async () => {
-  const setup = pendingElsewhere();
-  const t = routedHarness(setup);
-  try {
-    await settle();
-    t.arrive(messageLink);
-    await vi.waitFor(() =>
-      expect(t.routing.reads).toEqual([origin, elsewhere]),
-    );
-    const deliver = await heldRead(t, [otherLink]);
-    // The older link's lookup opens it in the other community meanwhile.
-    setup[elsewhere] = { channels: ["general", "other"], answer: "found" };
-    answerElsewhere(t);
-    await vi.waitFor(() =>
-      expect(t.host.navigation.snapshot().entry.target).toMatchObject(
-        olderLink(elsewhere),
-      ),
-    );
-    t.become({ selected: elsewhere });
-    deliver();
-    await vi.waitFor(() =>
-      expect(t.host.navigation.snapshot().entry.target).toMatchObject(
-        newerLink(elsewhere),
-      ),
-    );
-  } finally {
-    t.routing.links.dispose();
-    t.stop();
-  }
-});
-
-it.each([
-  ["still opens its link after opening the app alone", "buzz://", true],
-  ["is stopped by a newer malformed link", "buzz://unknown/general", false],
-] as const)("a lookup in progress %s", async (_case, newer, opens) => {
-  const setup = pendingElsewhere();
-  const t = routedHarness(setup);
-  try {
-    await settle();
-    t.arrive(messageLink);
-    await vi.waitFor(() =>
-      expect(t.routing.reads).toEqual([origin, elsewhere]),
-    );
-    const reads = t.take.mock.calls.length;
-    t.arrive(newer);
-    await vi.waitFor(() => expect(t.take).toHaveBeenCalledTimes(reads + 1));
-    await settle();
-    setup[elsewhere] = { channels: ["general", "other"], answer: "found" };
-    answerElsewhere(t);
-    await settle();
-    const target = t.host.navigation.snapshot().entry.target;
-    if (opens) expect(target).toMatchObject(olderLink(elsewhere));
-    else expect(target).toEqual({ version: 1, kind: "home" });
-  } finally {
-    t.routing.links.dispose();
-    t.stop();
-  }
-});
-
-it("a lookup's local open doesn't excuse a later switch while a link is read", async () => {
-  const t = routedHarness({
-    [origin]: { channels: ["general", "other"], answer: "found" },
-    [elsewhere]: { channels: ["general"], answer: "absent" },
-  });
-  try {
-    await settle();
-    t.arrive(messageLink);
-    await vi.waitFor(() =>
-      expect(t.host.navigation.snapshot().entry.target).toMatchObject(
-        olderLink(origin),
-      ),
-    );
-    t.become({ selected: elsewhere });
-    const deliver = await heldRead(t, [otherLink]);
-    // The person switches back while the newer link is read.
-    t.become({ selected: origin });
-    deliver();
-    await settle();
-    expect(t.host.navigation.snapshot().entry.target).toMatchObject(
-      olderLink(origin),
-    );
-  } finally {
-    t.routing.links.dispose();
-    t.stop();
-  }
-});
-
-it.each([
-  ["viewer", { viewer: "c".repeat(64) }],
-  ["selection", { selected: elsewhere }],
-] as const)(
-  "a link read across a %s change leaves the lookup in progress to open its link",
-  async (_change, next) => {
-    const setup = pendingElsewhere();
-    const t = routedHarness(setup);
-    try {
-      await settle();
-      t.arrive(messageLink);
-      await vi.waitFor(() =>
-        expect(t.routing.reads).toEqual([origin, elsewhere]),
-      );
-      const deliver = await heldRead(t, [otherLink]);
-      t.become(next);
-      deliver();
-      await settle();
-      setup[elsewhere] = { channels: ["general", "other"], answer: "found" };
-      answerElsewhere(t);
-      await vi.waitFor(() =>
-        expect(t.host.navigation.snapshot().entry.target).toMatchObject(
-          olderLink(elsewhere),
-        ),
-      );
-    } finally {
-      t.routing.links.dispose();
-      t.stop();
-    }
-  },
-);
-
-it("discards a held link after a deliberate reopen even if that visit then retries", async () => {
-  const setup = pendingElsewhere();
-  const t = routedHarness(setup);
-  try {
-    await settle();
-    t.arrive(messageLink);
-    await vi.waitFor(() =>
-      expect(t.routing.reads).toEqual([origin, elsewhere]),
-    );
-    const deliver = await heldRead(t, [otherLink]);
-    const before = t.controller.navigation.snapshot().attempt;
-    await t.host.navigation.open(before.entry.target);
-    expect(t.controller.navigation.snapshot().attempt.entry.id).toBe(
-      before.entry.id,
-    );
-    const retry = t.controller.navigation.retry();
-    t.controller.complete(t.controller.navigation.snapshot().attempt, {
-      status: "opened",
-    });
-    await retry;
-    deliver();
-    await settle();
-    setup[elsewhere] = { channels: ["general", "other"], answer: "found" };
-    answerElsewhere(t);
-    await settle();
-    // Neither the older lookup nor the stale read opens over the reopening.
-    expect(t.host.navigation.snapshot().entry.target).toEqual(
-      before.entry.target,
-    );
-  } finally {
-    t.routing.links.dispose();
     t.stop();
   }
 });

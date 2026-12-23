@@ -110,7 +110,7 @@ it("captures the original message link with its thread hint", () => {
   const quote = captureSelectedQuote();
   expect([...(quote?.messageIds ?? [])]).toEqual([id]);
   expect(quote?.sourceLinks).toEqual([
-    `buzz://message?channel=general&id=${id}&thread=${root}`,
+    `https://relay.test/open/message?channel=general&id=${id}&thread=${root}`,
   ]);
   expect(quoteSelection(quote)).toBe(true);
   expect(vi.mocked(controller.quote).mock.calls[0]?.[1]).toEqual(
@@ -129,8 +129,8 @@ it("attributes each selected message and skips the next row when selection ends 
   element.append(second);
   const range = select(text(element, "strong"), 0, text(second, "p"));
   expect(captureSelectedQuote()?.sourceLinks).toEqual([
-    `buzz://message?channel=general&id=${firstId}`,
-    `buzz://message?channel=general&id=${secondId}`,
+    `https://relay.test/open/message?channel=general&id=${firstId}`,
+    `https://relay.test/open/message?channel=general&id=${secondId}`,
   ]);
   expect([...(captureSelectedQuote()?.messageIds ?? [])]).toEqual([
     firstId,
@@ -140,7 +140,7 @@ it("attributes each selected message and skips the next row when selection ends 
   const quote = captureSelectedQuote();
   expect([...(quote?.messageIds ?? [])]).toEqual([firstId]);
   expect(quote?.sourceLinks).toEqual([
-    `buzz://message?channel=general&id=${firstId}`,
+    `https://relay.test/open/message?channel=general&id=${firstId}`,
   ]);
   expect(quote?.text).toContain("Second author");
   expect(quote?.html).toContain("<strong>Second author</strong>");

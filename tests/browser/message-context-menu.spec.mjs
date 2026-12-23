@@ -134,7 +134,7 @@ test.describe("touch selection menus", () => {
       input.locator(":scope > p:first-child [data-source]"),
     ).toHaveAttribute(
       "data-source",
-      `buzz://message?channel=alpha&id=${message.id}`,
+      `https://primary.example/open/message?channel=alpha&id=${message.id}`,
     );
     await expect(input).toBeFocused();
   });

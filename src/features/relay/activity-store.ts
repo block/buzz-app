@@ -2332,6 +2332,8 @@ export class ActivityStore {
    * guess the fallback preview or mention count locally: only the relay knows. */
   observeDeletions(ids: ReadonlySet<string>, possibleMention = false) {
     if (this.closed || !ids.size) return;
+    // The recount's `limit=1` page has no mention ids to replace these with.
+    this.list.mentions = this.list.mentions?.filter((id) => !ids.has(id));
     if (this.liveDuringRead) {
       for (const update of this.liveDuringRead.values()) {
         if (update.preview && ids.has(update.preview.id)) {

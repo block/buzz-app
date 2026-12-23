@@ -638,38 +638,64 @@ test("a live deletion of a non-preview mention asks the relay only while totals.
   // Quiet-account case: when the mention deletion's since read returns
   // totals: null (past the relay's 30 s overlap with no other changes), one
   // page-one limit=1 read refreshes only totals.mention without adopting its
-  // marker or overwriting other totals.
+  // marker or overwriting other totals. That page names no mentions, so only
+  // the deleted id leaves the cached ones.
   relay.read({
     rows: [],
-    totals: totals({ channel: 1, mention: 1 }),
+    totals: totals({ channel: 1, mention: 2 }),
+    unread_mentions: { ids: [hex("a"), hex("f")], after: 1 },
     marker: "100.8",
   });
   await store.sync();
-  expect(store.snapshot().totals?.mention).toBe(1);
+  expect(store.snapshot().totals?.mention).toBe(2);
 
+  // Deleting a message that is not one of them keeps them all.
   relay.read({
     rows: [],
     totals: null,
+    unread_mentions: null,
     marker: "100.9",
   });
   relay.read({
     rows: [conversationRow(CHANNEL, { unread: false, preview: hex("0") })],
-    totals: totals({ channel: 9, mention: 0 }),
-    marker: "999.9",
+    totals: totals({ channel: 9, mention: 2 }),
+    unread_mentions: null,
+    marker: "999.8",
   });
-  store.observeDeletions(new Set([hex("a")]), true);
+  store.observeDeletions(new Set([hex("b")]), true);
   await vi.waitFor(() => expect(relay.reads()).toHaveLength(6));
   expect(relay.reads()[4]?.path).toBe("/me/activity?since=100.8");
   expect(relay.reads()[5]?.path).toBe("/me/activity?limit=1");
-  await vi.waitFor(() => expect(store.snapshot().totals?.mention).toBe(0));
+  await vi.waitFor(() => expect(store.sinceReadCompleted).toBe(4));
+  expect(store.snapshot().totals?.mention).toBe(2);
+  expect(store.snapshot().mentions).toEqual([hex("a"), hex("f")]);
+
+  relay.read({
+    rows: [],
+    totals: null,
+    unread_mentions: null,
+    marker: "100.10",
+  });
+  relay.read({
+    rows: [conversationRow(CHANNEL, { unread: false, preview: hex("0") })],
+    totals: totals({ channel: 9, mention: 1 }),
+    unread_mentions: null,
+    marker: "999.9",
+  });
+  store.observeDeletions(new Set([hex("a")]), true);
+  await vi.waitFor(() => expect(relay.reads()).toHaveLength(8));
+  expect(relay.reads()[6]?.path).toBe("/me/activity?since=100.9");
+  expect(relay.reads()[7]?.path).toBe("/me/activity?limit=1");
+  await vi.waitFor(() => expect(store.snapshot().totals?.mention).toBe(1));
+  expect(store.snapshot().mentions).toEqual([hex("f")]);
   expect(store.snapshot().totals?.channel).toBe(1);
   expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(true);
 
-  // The next since read continues from the since marker (100.9), not the
+  // The next since read continues from the since marker (100.10), not the
   // limit=1 page-one marker (999.9), so no pending row updates are skipped.
-  relay.read({ rows: [], totals: null, marker: "100.10" });
+  relay.read({ rows: [], totals: null, marker: "100.11" });
   await store.sync();
-  expect(relay.reads()[6]?.path).toBe("/me/activity?since=100.9");
+  expect(relay.reads()[8]?.path).toBe("/me/activity?since=100.10");
 });
 
 test("a live mention raises totals.mention via the relay, even in a muted channel or unlisted thread", async () => {

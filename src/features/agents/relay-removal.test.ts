@@ -408,12 +408,15 @@ it("publishes the owner's record of an agent with its runtime", async () => {
 
 it("keeps the settings and tags of the record it replaces", async () => {
   const { fixture, instance } = setup();
+  // Written by a device whose clock is ahead of this one.
+  const ahead = Math.floor(Date.now() / 1000) + 30;
   const written = await publishAgentRecord(
     instance.session,
     {
       pubkey: agent.pubkey,
       name: "Renamed",
       runtime: "example/echo",
+      supersedes: ahead,
       prior: {
         content: {
           name: "Agent",
@@ -433,6 +436,7 @@ it("keeps the settings and tags of the record it replaces", async () => {
     new AbortController().signal,
   );
   const [listed] = fixture.published;
+  expect(listed?.created_at).toBe(ahead + 1);
   const content = {
     name: "Renamed",
     parallelism: 3,

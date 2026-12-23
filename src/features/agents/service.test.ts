@@ -245,9 +245,9 @@ const records = vi.hoisted(() => ({
   unshare: vi.fn(),
 }));
 /** What `publishAgentRecord` resolves with, for a record sent now. */
-const written = () => ({
+const written = (supersedes = 0) => ({
   head: {
-    created_at: Math.floor(Date.now() / 1000),
+    created_at: Math.max(Math.floor(Date.now() / 1000), supersedes + 1),
     id: crypto.randomUUID(),
   },
 });
@@ -340,7 +340,9 @@ beforeEach(() => {
   leaveChannels.mockReset();
   leaveChannels.mockImplementation(async () => void steps.push("channels"));
   records.publish.mockReset();
-  records.publish.mockImplementation(async () => written());
+  records.publish.mockImplementation(async (_session, entry) =>
+    written(entry.supersedes),
+  );
   records.remove.mockReset();
   records.remove.mockImplementation(async () => void steps.push("record"));
   records.removeAgent.mockReset();
@@ -21915,7 +21917,7 @@ function cloud() {
 }
 
 it("lists each agent here in the owner's agent records, with its type as the runtime", async () => {
-  const { service, session } = await setup();
+  const { service, session, emit } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });
   await vi.waitFor(() =>
     expect(records.publish).toHaveBeenCalledWith(
@@ -21933,10 +21935,35 @@ it("lists each agent here in the owner's agent records, with its type as the run
   await vi.waitFor(() =>
     expect(records.publish).toHaveBeenLastCalledWith(
       session,
-      { pubkey: bot, name: "Echo Two", runtime: "example/echo" },
+      {
+        pubkey: bot,
+        name: "Echo Two",
+        runtime: "example/echo",
+        supersedes: expect.any(Number),
+      },
       expect.any(AbortSignal),
     ),
   );
+  // One replaces a record from a device whose clock is ahead too, with a
+  // single write. The refusal would end any repeats.
+  const ahead = Math.floor(Date.now() / 1000) + 30;
+  records.publish
+    .mockImplementationOnce(async (_session, entry) =>
+      written(entry.supersedes),
+    )
+    .mockRejectedValue(new Error("Listed again"));
+  emit({
+    events: [
+      record(bot, {
+        created_at: ahead,
+        content: JSON.stringify({ name: "Elsewhere" }),
+      }),
+    ],
+  });
+  await service.save(bot, { name: "Echo Three" });
+  await settle();
+  expect(records.publish).toHaveBeenCalledTimes(3);
+  expect(service.find(bot)?.name).toBe("Echo Three");
 });
 
 it("leaves an agent already listed under its name and type as it is", async () => {
@@ -22511,6 +22538,7 @@ it("renames a hosted agent through its provider and relists it; its settings are
       name: "Sea",
       picture: "https://example.test/sea.png",
       runtime: "example/cloud",
+      supersedes: expect.any(Number),
     },
     expect.any(AbortSignal),
   );
@@ -22544,6 +22572,9 @@ it("renames a hosted agent through its provider and relists it; its settings are
     });
     expect(service.find(hostedKey)?.name).toBe(shown);
   }
+  // A name saved here then replaces that one, whose clock is ahead.
+  await service.save(hostedKey, { name: "Bay" });
+  expect(service.find(hostedKey)?.name).toBe("Bay");
 });
 
 it("refuses to remove a hosted agent's picture, but still renames one that has none", async () => {
@@ -24014,6 +24045,7 @@ it("keeps an earlier system's settings when it lists an agent here under that re
         name: "Echo",
         runtime: "example/echo",
         prior: { content, tags },
+        supersedes: expect.any(Number),
       },
       expect.any(AbortSignal),
     ),

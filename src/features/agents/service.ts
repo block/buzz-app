@@ -8340,9 +8340,10 @@ export class AgentsService extends Service implements Agents {
     entry: Omit<Listing, "head"> & { runtime: string },
   ) {
     if (this.isDeleting(origin, entry.pubkey)) return;
+    const head = this.rowOf(origin, entry.pubkey)?.head;
     const written = await publishAgentRecord(
       binding.session,
-      entry,
+      { ...entry, ...(head && { supersedes: head.created_at }) },
       binding.controller.signal,
     );
     if (this.bound.get(origin)?.binding !== binding) return;

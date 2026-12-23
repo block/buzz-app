@@ -24,7 +24,6 @@ import { createPortal } from "react-dom";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import { isReactionShortcode } from "../../features/relay/emoji";
-import { catalogEmoji } from "../../features/messages/reaction-emoji";
 import { CustomEmoji } from "../emoji/CustomEmoji";
 import { selectProfiles } from "../../features/relay/profile-selection";
 import { useChannelIdentityNames } from "../../features/identity-names/react";
@@ -539,7 +538,8 @@ function WorkflowIcon({ kind }: { kind: WorkflowCardIcon }) {
 }
 
 /** A custom reaction trigger draws the community emoji, else the reaction icon.
- * Either way, hovering names the reaction. */
+ * Either way, hovering names the reaction. The relay matches the saved text
+ * exactly, so a different case keeps the icon: that emoji never fires it. */
 function WorkflowTriggerEmoji({
   shortcode,
   session,
@@ -555,7 +555,9 @@ function WorkflowTriggerEmoji({
   useEffect(() => {
     void session.emoji.ensure();
   }, [session.emoji]);
-  const emoji = catalogEmoji(catalog.entries, shortcode);
+  const emoji = catalog.entries.find(
+    (entry) => `:${entry.shortcode}:` === shortcode,
+  );
   const fallback = (
     <span title={shortcode}>
       <WorkflowIcon kind="reaction" />

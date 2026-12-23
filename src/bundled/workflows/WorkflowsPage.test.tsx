@@ -260,11 +260,15 @@ it("loads a remote owner picture through the session's media path, never the raw
 });
 
 it.each([
-  [":Stamp:", "media:emoji:https://relay.test/stamp.png"],
-  [":missing:", undefined],
+  [":stamp:", true],
+  [":Stamp:", false],
+  [":missing:", false],
 ])(
   "draws a custom reaction trigger %s as community emoji, never shortcode text",
-  async (emoji, src) => {
+  async (emoji, drawn) => {
+    // Failed images are remembered by URL, so each case needs its own.
+    const url = `https://relay.test/${emoji}.png`;
+    const src = drawn ? `media:emoji:${url}` : undefined;
     const emojiDirectory = createEmojiDirectory({
       read: async () => [
         signed(keypair(), {
@@ -273,7 +277,7 @@ it.each([
           content: "",
           tags: [
             ["d", "buzz:custom-emoji"],
-            ["emoji", "stamp", "https://relay.test/stamp.png"],
+            ["emoji", "stamp", url],
           ],
         }),
       ],
@@ -295,21 +299,27 @@ it.each([
         name: /^Open Message helper:/,
       });
       await waitFor(() =>
-        expect(card.querySelector("img[alt^=':']")?.getAttribute("src")).toBe(
-          src,
-        ),
+        expect(emojiDirectory.queries.snapshot().status).toBe("ready"),
+      );
+      expect(card.querySelector("img[alt^=':']")?.getAttribute("src")).toBe(
+        src,
       );
       fireEvent.click(card);
       const detail = screen.getByRole("region", { name: "Workflow details" });
       expect(detail.querySelector("img[alt^=':']")?.getAttribute("src")).toBe(
         src,
       );
-      expect(screen.queryByText(emoji, { exact: false })).toBeNull();
       // Hovering names the reaction, with or without artwork.
-      for (const view of [card, detail])
-        expect(
-          within(view).getByTitle(emoji.toLowerCase()),
-        ).toBeInTheDocument();
+      const namedOnHoverOnly = () => {
+        expect(screen.queryByText(emoji, { exact: false })).toBeNull();
+        for (const view of [card, detail])
+          expect(within(view).getByTitle(emoji)).toBeInTheDocument();
+      };
+      namedOnHoverOnly();
+      for (const image of screen.queryAllByAltText(emoji))
+        fireEvent.error(image);
+      expect(screen.queryByAltText(emoji)).toBeNull();
+      namedOnHoverOnly();
     } finally {
       cleanup();
       emojiDirectory.dispose();

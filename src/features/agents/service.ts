@@ -957,7 +957,11 @@ async function runToolRequest(
   running.addEventListener("abort", recheck);
   const unsubscribe = host.subscribe(recheck);
   try {
-    const reply = await callAddedTool(client, requestContext(request), tool, {
+    const context = Object.freeze({
+      ...requestContext(request),
+      request: request.id,
+    });
+    const reply = await callAddedTool(client, context, tool, {
       args: JSON.parse(request.arguments) as Record<string, unknown>,
       approved: true,
     });
@@ -1503,7 +1507,9 @@ export class AgentsService extends Service implements Agents {
       createContributions<AgentAvatarSource>(ctx);
     this.attentionControls = createContributions<{ id: string }>(ctx);
     this.addedTools = createContributions<AddedTool & { id: string }>(ctx);
-    toolRequestStores.set(this, createToolRequests(executionStorage(store)));
+    const requests = createToolRequests(executionStorage(store));
+    toolRequestStores.set(this, requests);
+    ctx.effect(() => requests.subscribe(() => this.notify()));
     toolRequestHosts.set(this, {
       viewer: () => this.communities.snapshot().viewer,
       // From `tools`, which also gives each its message queue.
@@ -2062,7 +2068,7 @@ export class AgentsService extends Service implements Agents {
             throw new Error("A hosted agent's key stays with its provider");
           if (input.instructions && !kind.adopt)
             throw new Error(`${kind.title} agents have no instructions to set`);
-          if (this.pendingRequests() >= 16)
+          if (this.waitingProposals() >= 16)
             throw new Error("Review the pending agent requests first");
           return {
             id: crypto.randomUUID(),
@@ -2141,7 +2147,7 @@ export class AgentsService extends Service implements Agents {
               draft = otherChanges;
             }
           }
-          if (this.pendingRequests() >= 16)
+          if (this.waitingProposals() >= 16)
             throw new Error("Review the pending agent requests first");
           return {
             id: crypto.randomUUID(),
@@ -2282,7 +2288,7 @@ export class AgentsService extends Service implements Agents {
         };
         if (Object.keys(change).length === 0)
           throw new Error("Propose at least one change");
-        if (this.pendingRequests() >= 16)
+        if (this.waitingProposals() >= 16)
           throw new Error("Review the pending agent requests first");
         const next: TeamUpdateRequest = {
           id: crypto.randomUUID(),
@@ -3335,6 +3341,23 @@ export class AgentsService extends Service implements Agents {
         return done;
       },
     };
+  }
+  /** The caller sees requests for its own tools only. */
+  readonly approvedRequests = true as const;
+  approvedRequest(id: string) {
+    const plugin = this.ctx.pluginOwner?.id;
+    return plugin === undefined
+      ? undefined
+      : toolRequestsOf(this).approvedFor(plugin, id);
+  }
+  pendingRequests() {
+    const plugin = this.ctx.pluginOwner?.id;
+    return plugin === undefined
+      ? []
+      : toolRequestsOf(this).pendingFor(
+          plugin,
+          this.communities.snapshot().viewer,
+        );
   }
   createToolOperation(id: string): AgentToolProvider {
     const ctx = this.ctx;
@@ -5039,7 +5062,7 @@ export class AgentsService extends Service implements Agents {
       this.approving.delete(id);
     }
   }
-  private pendingRequests() {
+  private waitingProposals() {
     return this.requests.length + this.updates.length + this.teamUpdates.length;
   }
   /** The community `agent` asks from. */

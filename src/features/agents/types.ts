@@ -1950,6 +1950,20 @@ export type Agents = {
    * to the agent's owner and run by the app on their Yes. An older host
    * lacks it and would run such a tool unasked, so don't add one there. */
   readonly toolRequests?: true;
+  /** Set where `approvedRequest`, `pendingRequests` and a tool call's
+   * `context.request` exist. */
+  readonly approvedRequests?: true;
+  /** A request the owner answered Yes to, for a tool this plugin added; any
+   * other id gives undefined. Its `state` is "approved" only while the app
+   * runs that call, so a tool can check the `context.request` it is given,
+   * and then "done", "failed" or "unknown". */
+  approvedRequest?(
+    id: string,
+  ): import("./tool-requests").ApprovedToolRequest | undefined;
+  /** The requests for this plugin's tools that wait for the owner, oldest
+   * first. Only the card answers one. The same array until they change;
+   * `subscribe` tells when. */
+  pendingRequests?(): readonly import("./tool-requests").PendingToolRequest[];
   /** Host receipts and a guarded wake for messages this plugin's tools queued. */
   readonly messageDelivery?: AgentMessageDelivery | undefined;
   /** A provider keeps the resolver and shares only its operation descriptor. */

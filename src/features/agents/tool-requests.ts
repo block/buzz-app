@@ -249,6 +249,31 @@ export function withoutToolRequests(store: AgentStore): AgentStore {
   } satisfies AgentStore);
 }
 
+/** One request as the plugin whose tool it calls may read it. */
+export type ApprovedToolRequest = Readonly<{
+  id: string;
+  tool: string;
+  args: Readonly<Record<string, unknown>>;
+  /** "approved" only while the app runs the call; then how it ended. */
+  state: "approved" | ToolRequestOutcome["status"];
+}>;
+export type PendingToolRequest = Readonly<{
+  id: string;
+  /** The pubkey of the agent that asked. */
+  agent: string;
+  tool: string;
+  args: Readonly<Record<string, unknown>>;
+  question: string;
+  channel: string;
+  root?: string;
+  askedAt: number;
+}>;
+/** A request's arguments as a copy nothing can change. */
+const argsOf = (request: ToolRequest) =>
+  JSON.parse(request.arguments, (_, value: unknown) =>
+    Object.freeze(value),
+  ) as Readonly<Record<string, unknown>>;
+
 const oneLine = (value: unknown) =>
   typeof value === "string" ? value.trim() : "";
 /** Scripts whose spelling uses the joiners U+200C and U+200D. */
@@ -393,6 +418,8 @@ export function createToolRequests(
   const again = new Map<string, { at: number; delay: number }>();
   /** Requests this program is answering, or running, now. */
   const busy = new Set<string>();
+  /** Requests whose approved call this program is in now. */
+  const running = new Set<string>();
   /** Requests being saved for the first time and posted, by id: the same
    * call asked again meanwhile ends as they do. */
   const asking = new Map<string, Promise<ToolRequest>>();
@@ -405,6 +432,8 @@ export function createToolRequests(
   const unsaved = new Set<string>();
   const listeners = new Set<() => void>();
   let list: readonly ToolRequest[] = freezeArray([]);
+  /** Each plugin's waiting requests, the same array until they change. */
+  const waitingFor = new Map<string, readonly PendingToolRequest[]>();
   const notify = () => {
     list = freezeArray(
       [...requests.values()].sort((a, b) => a.askedAt - b.askedAt),
@@ -733,6 +762,7 @@ export function createToolRequests(
         await prepare(request);
         const approved = await save(await claim(request, "approved"));
         let outcome: ToolRequestOutcome;
+        running.add(id);
         try {
           const result = await run(approved);
           outcome =
@@ -744,6 +774,8 @@ export function createToolRequests(
           }
         } catch (error) {
           outcome = failedWith(error);
+        } finally {
+          running.delete(id);
         }
         // First with the answer, which only this program writes.
         await saveOutcome(id, outcome);
@@ -751,6 +783,56 @@ export function createToolRequests(
       } finally {
         busy.delete(id);
       }
+    },
+    /** What the plugin `plugin` may read of a request for its own tool that
+     * the owner approved. It counts as approved only while this program runs
+     * it, so no saved text, whoever wrote it, passes for a Yes. */
+    approvedFor(plugin: string, id: string): ApprovedToolRequest | undefined {
+      const request = requests.get(id);
+      if (request?.plugin !== plugin || request.state !== "approved")
+        return undefined;
+      return Object.freeze({
+        id,
+        tool: request.tool,
+        args: argsOf(request),
+        state: running.has(id)
+          ? "approved"
+          : (request.outcome?.status ?? "unknown"),
+      });
+    },
+    /** The requests of `owner`'s agents for `plugin`'s tools whose cards wait
+     * for an answer, oldest first. */
+    pendingFor(plugin: string, owner: string | undefined) {
+      const waiting = list.filter(
+        (request) =>
+          request.plugin === plugin &&
+          request.owner === owner &&
+          request.state === "pending" &&
+          request.posted &&
+          !toolRequestExpired(request, now()),
+      );
+      const had = waitingFor.get(plugin) ?? [];
+      if (
+        had.length === waiting.length &&
+        had.every(({ id }, index) => id === waiting[index]?.id)
+      )
+        return had;
+      const next = freezeArray(
+        waiting.map((request) =>
+          Object.freeze({
+            id: request.id,
+            agent: request.pubkey,
+            tool: request.tool,
+            args: argsOf(request),
+            question: request.question,
+            channel: request.channel,
+            ...(request.root ? { root: request.root } : {}),
+            askedAt: request.askedAt,
+          }),
+        ),
+      );
+      waitingFor.set(plugin, next);
+      return next;
     },
     /** Approved requests with no outcome that this program is not running:
      * their run was cut off, or another program is still in it. */

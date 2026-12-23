@@ -331,4 +331,7 @@ export type Context = Readonly<{
    * `call` names the call across retries and restarts, and `turn` the turn
    * that made it. `channel` and `root` are then that turn's conversation. */
   hosted?: Readonly<{ call: string; turn: string }>;
+  /** Set only for the one run that follows the owner's Yes: the request it
+   * carries out, as `Agents.approvedRequest` knows it. */
+  request?: string;
 }>;

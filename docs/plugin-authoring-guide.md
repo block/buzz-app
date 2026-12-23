@@ -2184,8 +2184,16 @@ if (ctx.agents.toolRequests === true)
   the agent is told, as for any tool. What it refuses is withheld from the agent
   and not saved; the card still says that the call ran or failed.
 - Only the owner's click on the card answers, and a Yes runs only what that card
-  showed. A plugin can't answer or read requests, also not through
-  `ctx.agents.storage`.
+  showed. A plugin can't answer requests, and `ctx.agents.storage` leaves them
+  out.
+- Where `ctx.agents.approvedRequests === true`, a plugin can read the requests
+  for its own tools. `pendingRequests()` lists those that wait, as
+  `{ id, agent, tool, args, question, channel, root?, askedAt }`;
+  `ctx.agents.subscribe` tells when it changes. The call that follows a Yes has
+  `context.request`, and `approvedRequest(id)` gives
+  `{ id, tool, args, state }` for it. `state` is `"approved"` only while Buzz
+  runs that call, then `"done"`, `"failed"` or `"unknown"`. It is `undefined`
+  for a request the owner did not approve.
 - Before `askOwner`, Buzz checks the arguments against `inputSchema` and refuses
   a field it doesn't declare. A schema with a keyword Buzz can't check, such as
   `$ref` or `pattern`, can't be asked with.

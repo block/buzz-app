@@ -1370,6 +1370,58 @@ it("keeps saved requests and answers out of the storage plugins get", async () =
   expect(found.filter((key) => key.includes("tool-request"))).toEqual([]);
 });
 
+it("lets the plugin whose tool it is read a request, and no other plugin", async () => {
+  const f = await asking();
+  const mine = f.plugin.agents as AgentsService;
+  const other = f.ctx.extend({
+    pluginOwner: Object.freeze({ id: "other", revision: "1" }) as never,
+  }).agents as AgentsService;
+  expect(mine.approvedRequests).toBe(true);
+  expect(mine.pendingRequests()).toEqual([]);
+  const heard = vi.fn();
+  mine.subscribe(heard);
+  const args = { to: "ada@example.org", amount: 5 };
+  const { requestId: id } = await f.call(args);
+  expect(heard).toHaveBeenCalled();
+  const waiting = mine.pendingRequests();
+  expect(waiting).toEqual([
+    {
+      id,
+      agent: bot,
+      tool: "example_pay",
+      args,
+      question: "Pay ada@example.org 5 USD?",
+      channel,
+      askedAt: expect.any(Number),
+    },
+  ]);
+  expect(mine.pendingRequests()).toBe(waiting);
+  expect(Object.isFrozen(waiting[0]?.args)).toBe(true);
+  expect(mine.approvedRequest(id)).toBeUndefined();
+  expect(other.pendingRequests()).toEqual([]);
+
+  const during: unknown[] = [];
+  f.pay.mockImplementation(async (_client, context) => {
+    during.push(context, mine.approvedRequest(id), other.approvedRequest(id));
+    return "paid";
+  });
+  await f.review.approve(id, shown(f.review, id));
+  const read = { id, tool: "example_pay", args };
+  expect(during).toEqual([
+    { channel, request: id },
+    { ...read, state: "approved" },
+    undefined,
+  ]);
+  // Only while it runs: a second look is not a second Yes.
+  expect(mine.approvedRequest(id)).toEqual({ ...read, state: "done" });
+  expect(mine.pendingRequests()).toEqual([]);
+  expect(other.approvedRequest(id)).toBeUndefined();
+
+  const { requestId: no } = await f.call({ ...args, amount: 6 });
+  await f.review.answer(no, "denied");
+  expect(mine.approvedRequest(no)).toBeUndefined();
+});
+
 it("tells the agent No or the change asked for, and runs nothing", async () => {
   const f = await asking();
   const first = await f.call({ to: "ada@example.org", amount: 5 });

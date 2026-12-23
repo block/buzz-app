@@ -2495,6 +2495,17 @@ export function createRelaySession(
       listed = key;
       listedShown = shown;
       const rows = relayActivity.snapshot().rows;
+      for (const [rowKey, target] of deferredPreviews) {
+        const row = rows.get(rowKey);
+        if (
+          !row?.unread ||
+          unread.event(target.messageId) ||
+          (row.preview &&
+            row.preview.pubkey !== viewer &&
+            row.preview.id !== target.messageId)
+        )
+          deferredPreviews.delete(rowKey);
+      }
       if (shown) {
         const targets = [
           ...[...rows.values()].flatMap((row) =>
@@ -2506,17 +2517,12 @@ export function createRelaySession(
               : [],
           ),
           ...(upgrade ? listedThreads : []),
-          ...[...deferredPreviews.entries()].flatMap(([rowKey, target]) =>
-            rows.get(rowKey)?.unread ? [target] : [],
-          ),
+          ...deferredPreviews.values(),
         ];
         listedThreads = [];
-        deferredPreviews.clear();
         void unread.retain(targets);
         return;
       }
-      for (const [rowKey] of deferredPreviews)
-        if (!rows.get(rowKey)?.unread) deferredPreviews.delete(rowKey);
       const targets: { channelId: string; messageId: string }[] = [];
       for (const [rowKey, row] of rows) {
         if (!row.unread || !row.preview) continue;

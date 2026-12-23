@@ -1332,14 +1332,16 @@ it("without an Activity subscriber, a missed thread tag still follows for backgr
   });
 
   // Own scheduled message replaces DM's preview while still unread in the
-  // background; opening Activity later still reads the saved incoming preview.
+  // background; even if the first shown fetch fails, the saved incoming
+  // preview survives until the next repair loads it.
   const scheduled = message(h.viewer, DM, "scheduled", 21);
   h.receive([scheduled], { phase: "live", channelId: DM });
 
-  // Opening Activity later reads DM, Solo and muted rows, and still lists
-  // both the thread (with the live reply) and the DM (with the incoming peer
-  // message).
+  h.upstream.fails = true;
   h.show();
+  await vi.waitFor(() => expect(h.byId).toHaveLength(2));
+  h.upstream.fails = false;
+  await h.session.unread.refresh();
   await vi.waitFor(() =>
     expect(h.unread()).toMatchObject([
       {
@@ -1354,8 +1356,15 @@ it("without an Activity subscriber, a missed thread tag still follows for backgr
       { channelId: DM, preview: "quiet hello" },
     ]),
   );
+  const expectedDeferred = [
+    h.dm.id,
+    h.solo.id,
+    mutedRoot.id,
+    mutedTag.id,
+  ].sort();
   expect(h.byId.slice(1).map((ids) => [...ids].sort())).toEqual([
-    [h.dm.id, h.solo.id, mutedRoot.id, mutedTag.id].sort(),
+    expectedDeferred,
+    expectedDeferred,
   ]);
 });
 

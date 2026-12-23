@@ -187,6 +187,9 @@ export function InlineThreadSheet({
   // cancels this sheet's default even if navigation changes before reveal.
   const pendingFocus = usePendingRequest(1);
   const [openingFocus] = useState(() => document.activeElement);
+  const [openedFromPopup] = useState(() =>
+    Boolean(document.activeElement?.closest('[role="menu"], [role="dialog"]')),
+  );
   // A visit a page may claim is offered before the sheet draws: the view
   // beneath stays as it is until no page takes it, so a claimed thread opens
   // straight to its page.
@@ -253,18 +256,13 @@ export function InlineThreadSheet({
           placeholder,
           onReveal: () => {
             const focused = document.activeElement;
-            // Search and Settings restore focus to main as they close.
-            const returnedFromDialog = Boolean(
-              openingFocus?.closest('[role="dialog"]') &&
-                document.getElementById("main-content")?.contains(focused),
-            );
             // A channel's automatic composer handoff may finish during reveal;
             // another control's focus belongs to its owner.
             if (
               revealFocus.current &&
               !openedBy.current?.interrupted &&
               pendingFocus &&
-              (returnedFromDialog ||
+              (openedFromPopup ||
                 focused === openingFocus ||
                 focused === document.body ||
                 host.composer.contains(focused))

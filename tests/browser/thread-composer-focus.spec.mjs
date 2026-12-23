@@ -17,6 +17,40 @@ test.use({
 test.describe("inline reveal", () => {
   test.use({ threadPlacement: "inline" });
 
+  test("a conversation opened from Settings places its own default focus", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const root = app.histories
+      .get("primary/alpha")
+      .find((row) => row.content === "Thread root 0");
+    await page.evaluate(() =>
+      window.fixtureNavigation.open({ version: 1, kind: "settings" }),
+    );
+    const settings = page.getByRole("dialog", {
+      name: "Settings",
+      exact: true,
+    });
+    await expect(settings).toBeVisible();
+    await page.evaluate((messageId) => {
+      const scope = window.fixtureNavigation.snapshot().entry.target.scope;
+      window.fixtureNavigation.open({
+        version: 1,
+        kind: "conversation",
+        scope,
+        channelId: "alpha",
+        messageId,
+        threadRootId: messageId,
+      });
+    }, root.id);
+    const sheet = page.getByRole("dialog", { name: "Thread", exact: true });
+    const target = sheet.locator(`[data-message-id="${root.id}"]`);
+    await expect(settings).toBeHidden();
+    await expect(target).toBeVisible();
+    await expect(target).toBeFocused();
+  });
+
   for (const choice of [
     "untouched",
     "keyboard",

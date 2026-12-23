@@ -18963,8 +18963,8 @@ it("sends a saved draft as draftMessage reports it", async () => {
   writeView("scope", "draft:channel", draft);
   const h = mount();
   let tags: string[][] = [];
-  h.messages.send.mockImplementation(() => {
-    tags = signedMessageTokenTags();
+  h.messages.send.mockImplementation((...args: unknown[]) => {
+    tags = signedMessageTokenTags(String(args[1]));
     return "channel-id";
   });
   await h.user.click(screen.getByRole("button", { name: "Send message" }));

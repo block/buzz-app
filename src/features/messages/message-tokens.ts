@@ -133,6 +133,23 @@ export function withoutChipContext(
   });
 }
 
+/** The tags a message carries for its chips and teams; with `content`, the
+ * chips are bound to that text. */
+export function chipTags(
+  tokens: readonly ComposerToken[],
+  teams: readonly TeamMention[],
+  content?: string,
+): string[][] {
+  const tags = messageTokenTags(tokens);
+  return [
+    ...tags,
+    ...(tags.length && content !== undefined
+      ? [[MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest(content)]]
+      : []),
+    ...teamMentionTags(teams),
+  ];
+}
+
 const unsigned = { tokens: [], teams: [] } as const;
 // Undefined outside `signMessageTokens`: an edit made then keeps the
 // message's current chips.
@@ -165,14 +182,7 @@ export function signMessageTokens<T>(
 export function signedMessageTokenTags(content: string) {
   const { tokens, teams } = signing ?? unsigned;
   if (signing) signing = unsigned;
-  const tags = messageTokenTags(tokens);
-  return [
-    ...tags,
-    ...(tags.length
-      ? [[MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest(content)]]
-      : []),
-    ...teamMentionTags(teams),
-  ];
+  return chipTags(tokens, teams, content);
 }
 
 /** Whether a message's chips still describe its text: no binding, from

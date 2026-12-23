@@ -1,6 +1,11 @@
 import { composerMarkdown } from "./composer-markdown";
 import { draftTeams, type MentionDraft } from "./mention-draft";
-import { chipTags, draftTokens } from "./message-tokens";
+import {
+  chipTags,
+  distinctTokens,
+  draftTokens,
+  messageTokenTags,
+} from "./message-tokens";
 import { MAX_QUIET, QUIET_LIMIT } from "./quiet-mentions";
 
 /** What Send takes from a composer draft, for a plugin that delivers it. */
@@ -11,16 +16,20 @@ export type DraftMessage = Readonly<{
   mentions: readonly string[];
   /** People named with `@.`, who are not notified. */
   references: readonly string[];
-  /** The signed tags for the draft's skill, folder and team chips. */
+  /** The signed tags for the draft's skill, folder, plugin and team chips,
+   * the chips bound to `text`. */
   tags: readonly (readonly string[])[];
 }>;
 
-/** A draft's skill, folder and team chips. Throws what Send shows when one
- * can't be signed. */
+/** The chips a draft's message signs: its skill and folder chips, each
+ * once, its plugin chips and its teams. Throws what Send shows when they
+ * can't be signed or don't fit beside the text. */
 export function draftChips(draft: MentionDraft) {
-  const tokens = draftTokens(draft);
+  const tokens = distinctTokens(draftTokens(draft));
   const teams = draftTeams(draft);
-  return { tokens, teams, tags: chipTags(tokens, teams) };
+  messageTokenTags(tokens, composerMarkdown(draft), teams);
+  chipTags(tokens, teams);
+  return { tokens, teams };
 }
 
 /** `others` plus everyone the draft names quietly and the message doesn't tag:
@@ -52,10 +61,12 @@ export function draftMessage(draft: MentionDraft): DraftMessage {
     throw new Error("A name is still being looked up. Try sending again.");
   const mentions = [...new Set(draft.recipients.map((item) => item.pubkey))];
   if (mentions.length > 32) throw new Error("Choose at most 32 recipients");
+  const { tokens, teams } = draftChips(draft);
+  const text = composerMarkdown(draft).trim();
   return {
-    text: composerMarkdown(draft).trim(),
+    text,
     mentions,
     references: draftReferences(draft, mentions),
-    tags: draftChips(draft).tags,
+    tags: chipTags(tokens, teams, text),
   };
 }

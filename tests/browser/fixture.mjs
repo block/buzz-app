@@ -165,7 +165,8 @@ export const test = base.extend({
   // harness serves them all over one HTTP/1.1 origin; the native app does not.
   savedCommunities: [["primary", "secondary"], { option: true }],
   dmLabels: [false, { option: true }],
-  // DM id -> its other members: indexes into the peer keys, or hex pubkeys.
+  // DM id -> its other members: indexes into the peer keys, hex pubkeys, or
+  // `{ solo: n }` for the viewer's nth `soloAgentNames` agent.
   dmMembers: [{}, { option: true }],
   agentPeers: [false, { option: true }],
   inboxDm: [false, { option: true }],
@@ -1634,7 +1635,9 @@ export const test = base.extend({
                       "p",
                       typeof member === "string"
                         ? member
-                        : participants[member],
+                        : typeof member === "object"
+                          ? soloAgents[member.solo].pubkey
+                          : participants[member],
                       "",
                       "member",
                     ])

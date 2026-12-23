@@ -320,3 +320,63 @@ test.describe("a pinned message", () => {
     ).toBeVisible();
   });
 });
+
+test.describe("a Bestie conversation", () => {
+  // Honey, the viewer's own agent they have a DM with, is their Bestie.
+  test.use({
+    enabledPlugins: ["buzz.bestie"],
+    soloAgentNames: ["Honey"],
+    dmLabels: true,
+    dmMembers: { "dm-bestie": [{ solo: 0 }] },
+  });
+
+  test("opens a link naming another joined community's message there", async ({
+    page,
+    app,
+  }) => {
+    const bestie = app.soloAgents[0].pubkey;
+    await page.addInitScript(
+      ({ scope, bestie }) =>
+        localStorage.setItem(
+          `buzz-view.v1:${JSON.stringify([scope, "solo:default-agent"])}`,
+          JSON.stringify(bestie),
+        ),
+      { scope: `https://primary.example:${app.viewer}`, bestie },
+    );
+    const target = seededMessage(app, "secondary", "Found from Bestie");
+    seededMessage(
+      app,
+      "primary",
+      `[Secondary plan](buzz://message?channel=alpha&id=${target.id}&relay=${secondary})`,
+      { channel: "dm-bestie" },
+    );
+    const reads = await readsOf(page, "primary", target.id);
+    const bestiePage = encodeURIComponent(
+      JSON.stringify({
+        version: 1,
+        kind: "page",
+        pluginId: "buzz.bestie",
+        pageId: "bestie",
+        scope: {
+          viewer: app.viewer,
+          communityOrigin: "https://primary.example",
+        },
+      }),
+    );
+    await page.goto(`${app.origin}/#buzz=${bestiePage}`);
+    // Bestie shows its conversation with Honey.
+    await expect(
+      page.getByRole("textbox", { name: "Message Honey", exact: true }),
+    ).toBeVisible();
+    const link = page.getByRole("link", {
+      name: "Secondary plan",
+      exact: true,
+    });
+    await expect(link).toBeVisible();
+    await settle(page);
+    await link.click();
+    await expect(communitySwitcher(page, "Secondary")).toBeVisible();
+    await expect(page.getByText("Found from Bestie").first()).toBeVisible();
+    expect(reads).toEqual([]);
+  });
+});

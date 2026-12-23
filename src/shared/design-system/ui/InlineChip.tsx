@@ -5,7 +5,7 @@ import {
   RobotIcon,
   XIcon,
 } from "../icons/index";
-import { useSyncExternalStore } from "react";
+import { type HTMLAttributes, useSyncExternalStore } from "react";
 
 import type { ChipAddress, ChipKind } from "../chips/address";
 import {
@@ -44,6 +44,7 @@ export function InlineChip({
   interactive = true,
   muted,
   onActivate,
+  contextMenuEvents,
   onRemove,
 }: {
   address: ChipAddress;
@@ -66,6 +67,12 @@ export function InlineChip({
   muted?: string | undefined;
   /** An explicit owner-provided action; previews never imply a deep-open. */
   onActivate?: (address: ChipAddress) => void;
+  contextMenuEvents?:
+    | Pick<
+        HTMLAttributes<HTMLElement>,
+        "onContextMenu" | "onKeyDown" | "onPointerDown"
+      >
+    | undefined;
   /**
    * An editable surface's remove action for a resolved, inert person, agent
    * or group chip. Pointing at the chip swaps its leading artwork for an X; the X is
@@ -158,6 +165,7 @@ export function InlineChip({
   if (!interactive || !face.resolved || face.loading) {
     const chip = (
       <span
+        {...contextMenuEvents}
         data-buzz-ui=""
         className="inline-chip"
         data-kind={address.kind}
@@ -206,6 +214,7 @@ export function InlineChip({
     <PreviewCard
       trigger={
         <button
+          {...contextMenuEvents}
           type="button"
           data-buzz-ui=""
           className="inline-chip"

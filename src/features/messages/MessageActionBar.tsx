@@ -1,3 +1,5 @@
+import { selectionHolds } from "./selection-holds";
+import { messageIdentity, MessageIdentityItems } from "./IdentityContextMenu";
 import { useConversationPresentation } from "../conversation/ConversationPresentation";
 import {
   cloneElement,
@@ -58,19 +60,8 @@ export const useAfterMessageMenuClose = () => useContext(AfterMenuClose);
 // their own menus. A quotable selection takes precedence in the capture phase.
 const nativeMenuTarget =
   "a[href], img, video, audio, input, textarea, select, [contenteditable]:not([contenteditable='false'])";
-// Read at the press: macOS selects the word under a secondary click before
-// its contextmenu event.
-const selectionHolds = ({ target, clientX: x, clientY: y }: MouseEvent) => {
-  const selection = (target as Node).ownerDocument?.getSelection();
-  if (!selection || selection.isCollapsed) return false;
-  for (let index = 0; index < selection.rangeCount; index++)
-    for (const box of selection.getRangeAt(index).getClientRects())
-      if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom)
-        return true;
-  return false;
-};
-const keepsNativeMenu = (target: EventTarget, selected?: boolean) =>
-  selected || (target instanceof Element && !!target.closest(nativeMenuTarget));
+const keepsNativeMenu = (target: EventTarget) =>
+  target instanceof Element && !!target.closest(nativeMenuTarget);
 
 /** The message menu's groups, in display order, after any text-selection
  * items. `primary` holds the most important items, so it comes first. A
@@ -231,6 +222,7 @@ function MessageActionBarControls({
   const [open, setOpen] = useState(false);
   const [selection, setSelection] =
     useState<ReturnType<typeof captureSelectedQuote>>();
+  const [person, setPerson] = useState<ReturnType<typeof messageIdentity>>();
   const [contextLink, setContextLink] = useState<string>();
   // A hidden conversation, or a list's removed row, retires its open menu.
   if (open && (!active || (host && !messageId))) setOpen(false);
@@ -323,6 +315,10 @@ function MessageActionBarControls({
     busy.current = false;
     setCopying(false);
   };
+  const afterMenuClose = (action: () => void) => {
+    setHandingOffFocus(true);
+    afterClose.current = action;
+  };
   const popup = (
     <MenuPopup
       ref={(element) => {
@@ -349,12 +345,7 @@ function MessageActionBarControls({
         return target;
       }}
     >
-      <AfterMenuClose.Provider
-        value={(action) => {
-          setHandingOffFocus(true);
-          afterClose.current = action;
-        }}
-      >
+      <AfterMenuClose.Provider value={afterMenuClose}>
         <MenuSection>
           {selection && (
             <>
@@ -402,6 +393,11 @@ function MessageActionBarControls({
                 </MenuItem>
               )}
             </>
+          )}
+        </MenuSection>
+        <MenuSection>
+          {person && (
+            <MessageIdentityItems person={person} afterClose={afterMenuClose} />
           )}
         </MenuSection>
         <MenuSection>{menuItems?.primary}</MenuSection>
@@ -502,6 +498,7 @@ function MessageActionBarControls({
       host?.release();
       setSelection(undefined);
       setContextLink(undefined);
+      setPerson(undefined);
       const action = afterClose.current;
       afterClose.current = undefined;
       action?.();
@@ -569,6 +566,7 @@ function MessageActionBarControls({
               event.preventDefault();
               event.stopPropagation();
               selectedAtPress.current = undefined;
+              setPerson(undefined);
               setSelection(quote);
               setContextLink(
                 (event.target as Element)
@@ -593,9 +591,11 @@ function MessageActionBarControls({
                 event.preventBaseUIHandler();
                 return;
               }
+              const identity = messageIdentity(event.nativeEvent);
               if (
                 selected === "touch" ||
-                keepsNativeMenu(event.target, selected) ||
+                selected ||
+                (!identity && keepsNativeMenu(event.target)) ||
                 (host && !host.select(event.target as Element))
               ) {
                 event.preventBaseUIHandler();
@@ -605,9 +605,12 @@ function MessageActionBarControls({
               }
               setSelection(undefined);
               setContextAnchor(undefined);
-              contextFocus.current = withToolbar
-                ? null
-                : event.currentTarget.querySelector("button");
+              setPerson(identity);
+              contextFocus.current =
+                identity?.focus ??
+                (withToolbar
+                  ? null
+                  : event.currentTarget.querySelector("button"));
             }}
             // A message's long press stays the browser's: text selection and
             // link and image callouts. Touch reaches its actions through ⋯.
@@ -639,6 +642,7 @@ function MessageActionBarControls({
                 if (host && !host.select(event.target as Element)) return;
                 event.preventDefault();
                 setSelection(undefined);
+                setPerson(messageIdentity(event.nativeEvent));
                 contextFocus.current = event.target as HTMLElement;
                 setContextAnchor(contextFocus.current);
                 setHandingOffFocus(false);

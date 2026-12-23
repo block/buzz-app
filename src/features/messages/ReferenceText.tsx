@@ -22,6 +22,7 @@ import { parseBuzzLink } from "../navigation/buzz-links";
 import type { AgentLibrary } from "../agents/library";
 import { profileKey } from "../profiles/target";
 import styles from "../../shared/InlineReference.module.css";
+import { messageIdentityEvents } from "./IdentityContextMenu";
 
 const emptyProfiles: ReadonlyMap<string, Profile> = new Map();
 /** Each directory snapshot's verified usernames, with how many people hold
@@ -103,6 +104,8 @@ export function ProfileMention({
   handles,
   hideAvatar,
   media,
+  contextActions,
+  actionProfiles,
 }: {
   text: string;
   target: string;
@@ -116,13 +119,21 @@ export function ProfileMention({
   agents: AgentLibrary["identities"];
   viewer: string | undefined;
   resolveName: (pubkey: string, fallback: string) => string;
-  onOpen?: ((target: string) => unknown) | undefined;
+  onOpen?: ((target: string) => boolean) | undefined;
   /** Suppress even inline pictures in text-only previews. */
   hideAvatar?: boolean;
   /** Resolves remote avatars. Inline pictures need no media lookup. */
   media?: ((url: string, size: "small") => string | undefined) | undefined;
+  contextActions?: ConversationExtensions["identityContextActions"];
+  actionProfiles?: RelaySession["profiles"] | undefined;
 }) {
   const key = profileKey(target);
+  const menuEvents = messageIdentityEvents(
+    contextActions,
+    key,
+    actionProfiles,
+    onOpen && { open: onOpen, destination: target },
+  );
   const agent =
     !!key &&
     (agents.some((entry) => entry.pubkey === key) ||
@@ -165,6 +176,7 @@ export function ProfileMention({
   // Selection copy reads the identity and the whole label (selection-copy.ts).
   return (
     <Mention
+      {...menuEvents}
       type={onOpen ? "button" : undefined}
       className={styles.link}
       data-mention-kind={agent ? "agent" : "person"}

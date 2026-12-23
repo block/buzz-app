@@ -519,6 +519,23 @@ export type MessageRenderer = Readonly<{
 }>;
 /** The message menu groups a message action can join. */
 export type MessageActionGroup = "primary" | "share" | "more";
+/** The identity the host resolved for an author, avatar or mention chip. */
+export type IdentityContextTarget = Readonly<{
+  pubkey: string;
+  profiles: RelaySession["profiles"];
+}>;
+/** An action for a person or agent's native context menu. Actions follow
+ * Open profile in ascending contribution key order. A throwing matches hides
+ * the item. If run throws or rejects, Buzz shows an error toast. */
+export type IdentityContextAction = Readonly<{
+  id: string;
+  title: string;
+  matches(target: IdentityContextTarget): boolean;
+  /** Runs in the user's click/key gesture. Return text to confirm success. */
+  run(
+    target: IdentityContextTarget,
+  ): string | undefined | Promise<string | undefined>;
+}>;
 /** A message action. The host owns placement, focus and row lifetime. */
 export type MessageAction = Readonly<{
   id: string;
@@ -674,6 +691,7 @@ export type ConversationExtensions = Readonly<{
   attachments?: ContributionReader<AttachmentRenderer>;
   messages?: ContributionReader<MessageRenderer>;
   actions?: ContributionReader<MessageAction>;
+  identityContextActions?: ContributionReader<IdentityContextAction>;
   identityMarks?: ContributionReader<IdentityMark>;
   accessories?: ContributionReader<ComposerAccessory>;
   tools: ContributionReader<ComposerTool>;

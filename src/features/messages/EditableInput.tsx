@@ -192,6 +192,7 @@ export type EditorDecoration = {
   end: number;
   content: ReactNode;
   editAsText?: boolean;
+  identityPubkey?: string | undefined;
 };
 /** Pastes from this length paint as text before their chips render. */
 const deferredPasteLength = 1000;
@@ -470,6 +471,9 @@ export type EditableInputProps = Omit<
   onPastedMentions?: ((chips: readonly PendingChip[]) => void) | undefined;
   /** Right-click or Mod+. on a shown annotation. Without it, marks are inert. */
   onAnnotationMenu?: ((request: AnnotationMenuRequest) => void) | undefined;
+  onMentionContextMenu?:
+    | ((pubkey: string, chip: HTMLElement, editor: HTMLElement) => boolean)
+    | undefined;
 };
 
 const tableComponents: typeof sharedComponents = {
@@ -545,6 +549,7 @@ export function EditableInput({
   currentTeam,
   onPastedMentions,
   onAnnotationMenu,
+  onMentionContextMenu,
   keepsAgent,
   ...events
 }: EditableInputProps & {
@@ -4449,6 +4454,43 @@ export function EditableInput({
           )
             return;
           events.onKeyDown?.(event as KeyboardEvent<ComposerInputElement>);
+          const editor = view.current;
+          if (
+            !event.defaultPrevented &&
+            event.target === event.currentTarget &&
+            editor &&
+            onMentionContextMenu &&
+            (event.key === "ContextMenu" ||
+              (event.shiftKey && event.key === "F10"))
+          ) {
+            const { $from, from, to, empty } = editor.state.selection;
+            // A selected chip must be the full selection. At a caret shared
+            // by two chips, use the one immediately before it.
+            const before = empty ? $from.nodeBefore : null;
+            const after = $from.nodeAfter;
+            const identityAt = (token: EditorNode | null, position: number) => {
+              if (token?.type !== composerSchema.nodes.token) return undefined;
+              return (
+                token.attrs.recipient?.pubkey ??
+                (projection &&
+                  artwork.get(projection.source(position))?.identityPubkey)
+              );
+            };
+            const beforePosition = from - (before?.nodeSize ?? 0);
+            const beforeIdentity = identityAt(before, beforePosition);
+            const pubkey = beforeIdentity ?? identityAt(after, from);
+            const position = beforeIdentity ? beforePosition : from;
+            if (pubkey && (empty || to === from + (after?.nodeSize ?? 0))) {
+              const chip = editor.nodeDOM(position);
+              if (
+                chip instanceof HTMLElement &&
+                onMentionContextMenu(pubkey, chip, editor.dom)
+              ) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+            }
+          }
           const apple = isApplePlatform(navigator.platform);
           if (
             !event.defaultPrevented &&

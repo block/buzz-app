@@ -798,6 +798,10 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
         <ProfileMention
           text={text}
           target={target}
+          contextActions={
+            interactive ? extensions?.identityContextActions : undefined
+          }
+          actionProfiles={session?.profiles}
           reference={namedWithoutNotifying(row, key)}
           profiles={profiles}
           agents={directory.agents}

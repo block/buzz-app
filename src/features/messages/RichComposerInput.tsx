@@ -30,6 +30,10 @@ import { splitPartition } from "../relay/partition";
 import { messageReferences } from "./message-references";
 import { namedWithoutNotifying } from "./profile-mentions";
 import { EditableInput, type EditableInputProps } from "./EditableInput";
+import {
+  type IdentityProfileNavigation,
+  useIdentityContextMenu,
+} from "./IdentityContextMenu";
 
 /** Token artwork with props that hold across keystrokes, so typing prose does
  * not re-render every link chip in a long draft. */
@@ -89,6 +93,9 @@ const TokenChip = memo(function TokenChip({
   qualifier,
   reveal,
   muted,
+  contextActions,
+  actionProfiles,
+  profileNavigation,
   onRemove,
 }: {
   kind: "agent" | "person";
@@ -99,31 +106,47 @@ const TokenChip = memo(function TokenChip({
   reveal: boolean;
   /** Why the chip is muted, read after the name; absent when it is not. */
   muted: string | undefined;
+  contextActions: ConversationExtensions["identityContextActions"];
+  actionProfiles: ComposerSession["profiles"];
+  profileNavigation: IdentityProfileNavigation | undefined;
   /** Removes this recipient's mentions; absent for a chip that names no recipient. */
   onRemove: ((pubkey: string) => void) | undefined;
 }) {
+  const {
+    popup,
+    events: { onContextMenu, onPointerDown },
+  } = useIdentityContextMenu(
+    contextActions,
+    id,
+    actionProfiles,
+    profileNavigation,
+  );
   return (
-    <InlineChip
-      address={{ kind, id }}
-      face={{
-        label,
-        avatarUrl: avatar ?? null,
-        loading: false,
-        resolved: true,
-      }}
-      qualifier={
-        qualifier
-          ? {
-              text: `· ${qualifier}`,
-              reveal,
-              accessibleLabel: `public key ending ${qualifier.split("").join(" ")}`,
-            }
-          : undefined
-      }
-      muted={muted}
-      interactive={false}
-      onRemove={onRemove && ((address) => onRemove(address.id))}
-    />
+    <>
+      <InlineChip
+        contextMenuEvents={{ onContextMenu, onPointerDown }}
+        address={{ kind, id }}
+        face={{
+          label,
+          avatarUrl: avatar ?? null,
+          loading: false,
+          resolved: true,
+        }}
+        qualifier={
+          qualifier
+            ? {
+                text: `· ${qualifier}`,
+                reveal,
+                accessibleLabel: `public key ending ${qualifier.split("").join(" ")}`,
+              }
+            : undefined
+        }
+        muted={muted}
+        interactive={false}
+        onRemove={onRemove && ((address) => onRemove(address.id))}
+      />
+      {popup}
+    </>
   );
 });
 
@@ -213,6 +236,7 @@ export function RichComposerInput({
   mutedPlace = "channel",
   notified,
   onRemoveMention,
+  profileNavigation,
   onRemoveQuiet,
   onRemoveTeam,
   ...input
@@ -233,11 +257,18 @@ export function RichComposerInput({
   notified?: readonly string[] | undefined;
   /** A stable callback; each recipient chip offers it while editable. */
   onRemoveMention?: ((pubkey: string) => void) | undefined;
+  profileNavigation?: IdentityProfileNavigation | undefined;
   /** A quiet chip's X, by the draft offset its span starts at. */
   onRemoveQuiet?: ((start: number) => void) | undefined;
   /** A team chip's X, by the draft offset its span starts at. */
   onRemoveTeam?: ((start: number) => void) | undefined;
 }) {
+  const { popup, openAt } = useIdentityContextMenu(
+    extensions?.identityContextActions,
+    null,
+    session.profiles,
+    profileNavigation,
+  );
   const gifDraftPreview = useGifDraftPreview(extensions?.tools);
   const directory = useReferenceDirectory(session);
   const members = useListedChannel(
@@ -579,8 +610,12 @@ export function RichComposerInput({
           start,
           end,
           editAsText: !!editAsText,
+          identityPubkey: identity,
           content: identity ? (
             <TokenChip
+              contextActions={extensions?.identityContextActions}
+              actionProfiles={session.profiles}
+              profileNavigation={profileNavigation}
               kind={
                 directory.profiles.get(identity)?.isAgent ||
                 directory.agents.some((agent) => agent.pubkey === identity)
@@ -633,6 +668,24 @@ export function RichComposerInput({
     return decorations;
   }
   return (
-    <EditableInput {...input} draft={draft} decorationsFor={decorationsFor} />
+    <>
+      <EditableInput
+        {...input}
+        draft={draft}
+        decorationsFor={decorationsFor}
+        onMentionContextMenu={
+          (profileNavigation || extensions?.identityContextActions) &&
+          ((pubkey, chip, editor) => {
+            const bounds = chip.getBoundingClientRect();
+            return openAt(
+              pubkey,
+              editor,
+              new DOMRect(bounds.left, bounds.bottom, 0, 0),
+            );
+          })
+        }
+      />
+      {popup}
+    </>
   );
 }

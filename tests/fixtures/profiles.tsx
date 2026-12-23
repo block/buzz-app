@@ -66,6 +66,7 @@ const localAgentProbe = new URLSearchParams(location.search).has("local-agent");
 const memberMessageProbe = new URLSearchParams(location.search).has(
   "member-message",
 );
+const editProbe = new URLSearchParams(location.search).has("edit-message");
 // With existing-dm, the viewer already has the DM with Mic, so Message opens
 // it; without, Message drafts one and the DM appears only once opened.
 const existingDmProbe = new URLSearchParams(location.search).has("existing-dm");
@@ -178,8 +179,12 @@ function session() {
               dmOpened = true;
               return "member-dm";
             },
+          }
+        : {}),
+      ...(memberMessageProbe || editProbe
+        ? {
             writer: {
-              kinds: [9],
+              kinds: editProbe ? [9, 40003] : [9],
               sign: async (template: Parameters<typeof signed>[1]) =>
                 signed(viewer, template),
               publish: async () => {

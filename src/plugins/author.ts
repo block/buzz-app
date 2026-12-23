@@ -224,6 +224,8 @@ export type {
   MinimizedMessageContext,
   MinimizedMessagePresentation,
   MessageAction,
+  IdentityContextAction,
+  IdentityContextTarget,
   IdentityMark,
   ConversationKind,
   ThreadBroadcastPolicy,

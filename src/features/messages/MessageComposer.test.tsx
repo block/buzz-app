@@ -9016,6 +9016,71 @@ it("removes a mention from its own chip without leaving the draft", async () => 
   expect(h.input()).toHaveFocus();
 });
 
+it("opens a draft mention’s identity actions from the editor keyboard", async () => {
+  const h = mount();
+  act(() => {
+    h.commands().insertMention(first);
+    h.commands().insertText("hello");
+  });
+  const subscribe = () => () => {};
+  const empty: readonly never[] = [];
+  const run = vi.fn(() => "Username copied");
+  const actions = [
+    {
+      id: "copy-username",
+      key: "test/copy-username",
+      pluginId: "test",
+      revision: "1",
+      title: "Copy username",
+      matches: () => true,
+      run,
+    },
+  ];
+  h.retarget({
+    extensions: {
+      tools: { snapshot: () => empty, subscribe },
+      inline: { snapshot: () => empty, subscribe },
+      identityContextActions: { snapshot: () => actions, subscribe },
+    },
+  });
+  const editor = h.input();
+  editor.focus();
+  act(() => editor.setSelectionRange(editor.value.length, editor.value.length));
+  fireEvent.keyDown(editor, { key: "ContextMenu" });
+  expect(screen.queryByRole("menuitem", { name: "Copy username" })).toBeNull();
+  act(() => editor.setSelectionRange(0, 0));
+  fireEvent.keyDown(editor, { key: "F10", shiftKey: true });
+  await h.user.click(
+    await screen.findByRole("menuitem", { name: "Copy username" }),
+  );
+  expect(run).toHaveBeenCalledWith(
+    expect.objectContaining({ pubkey: first.pubkey }),
+  );
+  await waitFor(() => expect(editor).toHaveFocus());
+  expect(editor).toHaveValue("@Honey hello");
+
+  const reference = `[Honey](${profileTarget(first.pubkey)})`;
+  h.fill(`${reference} hello`);
+  expect(
+    within(editor).getByRole("img", {
+      name: "Person Honey, won't be notified",
+    }),
+  ).toBeVisible();
+  act(() => editor.setSelectionRange(0, reference.length));
+  fireEvent.keyDown(editor, { key: "F10", shiftKey: true });
+  await h.user.click(
+    await screen.findByRole("menuitem", { name: "Copy username" }),
+  );
+  expect(run).toHaveBeenCalledTimes(2);
+  expect(run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ pubkey: first.pubkey }),
+  );
+  await waitFor(() => expect(editor).toHaveFocus());
+  expect(editor).toHaveValue(`${reference} hello`);
+  h.submit();
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+});
+
 it("restores live profile avatars with one removal control per exact recipient", async () => {
   const h = mount();
   const media = vi

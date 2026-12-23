@@ -66,6 +66,7 @@ import {
   threadChannel,
   threadReference,
 } from "../features/relay/thread-reference";
+import { metadataMembershipAuthority } from "../features/relay/membership-authority";
 import {
   editedTags,
   quoted as quotedValue,
@@ -126,7 +127,27 @@ const path = {
 } as const;
 const files = {
   type: "array",
-  items: str,
+  items: {
+    anyOf: [
+      str,
+      {
+        type: "object",
+        properties: {
+          path: str,
+          name: {
+            ...str,
+            description: "The file name people see; never a path.",
+          },
+          type: {
+            ...str,
+            description: "A MIME type hint; the file's bytes take precedence.",
+          },
+        },
+        required: ["path"],
+        additionalProperties: false,
+      },
+    ],
+  },
   description: "Local files to attach.",
 } as const;
 const request = {
@@ -198,7 +219,7 @@ export async function captureToolBody(
     name !== "canvas_set"
   )
     return;
-  if (message && list(args.files).length)
+  if (message && attachmentInputs(args.files).length)
     throw new Error(
       "Protected attachment uploads are not supported; send reviewable text instead.",
     );
@@ -223,13 +244,13 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "agent_create",
-    "Submit an unsaved agent-creation draft for your owner to review. Nothing is created until they save it. Use a type key from agent_types; instructions are optional; picture is a local image file for its avatar.",
+    "Submit an unsaved agent-creation draft for your owner to review. Nothing is created until they save it. Use a type key from agent_types; instructions are optional; picture is a local image file for its avatar; an animated GIF or WebP up to 512 × 512 px and 3.5 MB plays.",
     { type: str, name: str, instructions: str, picture: str },
     ["type", "name"],
   ),
   tool(
     "agent_update",
-    "Submit an unsaved draft of changes to one of your owner's agents, yourself included, for them to review. agent is its pubkey or exact name; type is a key from agent_types; picture is a local image file for its avatar. Supported runtime settings can be proposed for your owner’s local agents in this community. Nothing changes until the owner saves it.",
+    "Submit an unsaved draft of changes to one of your owner's agents, yourself included, for them to review. agent is its pubkey or exact name; type is a key from agent_types; picture is a local image file for its avatar; an animated GIF or WebP up to 512 × 512 px and 3.5 MB plays. Supported runtime settings can be proposed for your owner’s local agents in this community. Nothing changes until the owner saves it.",
     {
       agent: str,
       name: str,
@@ -416,7 +437,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "workspace_conversations",
-    "List the conversations you can read that your owner filed in a workspace. Local host only. A false complete flag means a scan or output limit was reached. Live relay changes can affect results during pagination.",
+    "List the conversations you can read that your owner filed in a workspace. Local host only. A false complete flag means a scan or output limit was reached, or that a conversation's membership could not be confirmed now and it was left out. Live relay changes can affect results during pagination.",
     {
       workspace: { ...str, description: "Exact ID from workspace_list." },
       include_archived: {
@@ -436,7 +457,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "channel_create",
-    "Create a channel. template: one of your owner's, by name. solo: a private Solo chat, with members added in the create.",
+    "Create a channel. template: one of your owner's, by name. solo: start a new private Solo chat (stream; no about or template); put your owner in members to include them.",
     {
       name: str,
       visibility: { type: "string", enum: ["open", "private"] },
@@ -450,10 +471,14 @@ export const TOOLS: readonly Tool[] = [
       ttl,
       join_role: joinRole,
       template: str,
-      solo: { type: "boolean" },
+      solo: {
+        type: "boolean",
+        description:
+          "A Solo chat: visibility private, type stream, no about or template.",
+      },
       members: {
         ...strs,
-        description: "Pubkeys or npubs who join in the create.",
+        description: "Pubkeys or npubs to add as members.",
       },
       workspace: {
         ...str,
@@ -2247,12 +2272,12 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
   async media_get(tools, args) {
     const media = await tools.client.media(required(args, "url"));
     const saved = `Saved ${media.path} (${media.type}, ${media.size} bytes).`;
-    if (media.data) {
+    const data = media.data ?? media.preview;
+    if (data) {
       // The first 12 bytes name the type.
-      const head = atob(media.data.slice(0, 16));
+      const head = atob(data.slice(0, 16));
       const type = sniff(Uint8Array.from(head, (c) => c.charCodeAt(0)));
-      if (type?.startsWith("image/"))
-        return { data: media.data, type, text: saved };
+      if (type?.startsWith("image/")) return { data, type, text: saved };
     }
     return `${saved} Open it with your own tools.`;
   },
@@ -2405,16 +2430,16 @@ async function post(
   extra: readonly string[][],
   root: string | undefined,
 ) {
-  const paths = list(args.files);
-  const body = (await tools.body(args, !paths.length)) ?? "";
+  const attached = attachmentInputs(args.files);
+  const body = (await tools.body(args, !attached.length)) ?? "";
   // Refuse an overlong message or invalid code block before uploading its files.
   checkLength(args.audience as "everyone" | "details" | "agents", body);
   await checkCodeBlocks(body);
   // The claim, checked as the timeline would fold the message it sends.
   const claim = threadTitleOf(args) ? [["thread-title", "1"]] : [];
   if (claim.length) {
-    const placeholders = paths.map((path, index) => {
-      const name = attachmentName(path.split(/[\\/]/).pop() ?? "");
+    const placeholders = attached.map((file, index) => {
+      const name = attachmentLabel(file);
       const url = `https://placeholder.invalid/${index}`;
       return {
         tag: ["imeta", `url ${url}`, `filename ${name}`],
@@ -2477,7 +2502,7 @@ async function post(
     "Nothing was posted.",
     deadline,
   );
-  const files = await tools.attach(paths);
+  const files = await tools.attach(attached);
   const content = messageWithAttachmentLinks(body, files.links);
   const template: Template = {
     kind: 9,
@@ -3120,6 +3145,16 @@ class Tools {
       : "The community accepted the update but does not show it yet.";
   }
 
+  /** Whether the channel's metadata names a membership authority (NIP-MA),
+   * which decides its membership changes: an accepted one may wait for it. */
+  async decidedByAuthority(channel: string) {
+    return !!metadataMembershipAuthority(
+      (await this.metadata(channel).catch(() => undefined)) as
+        | RelayEvent
+        | undefined,
+    );
+  }
+
   /** Adds and removes members, each tried on its own, and reports each as the
    * roster shows it. `changed` is whether any was accepted. */
   async change(
@@ -3162,6 +3197,12 @@ class Tools {
     );
     const who = (key: string) =>
       names.has(key) ? `${key} ${names.get(key)}` : key;
+    const pending =
+      roster instanceof Error ||
+      add.some((key) => !refused.has(key) && !added(roster, key)) ||
+      remove.some((key) => !refused.has(key) && !removed(roster, key))
+        ? await this.decidedByAuthority(channel)
+        : false;
     // With no role asked for, the relay gives a new member the channel's
     // join_role, which is guest on an announce channel.
     const shown = (key: string) =>
@@ -3176,7 +3217,9 @@ class Tools {
           ? `${who(key)}: the community accepted it but ${roster.message}`
           : done?.(roster, key)
             ? `${verb} ${who(key)}${verb === "added" && (role || shown(key) !== "member") ? ` as ${shown(key)}` : ""}`
-            : `${who(key)}: the community accepted it but does not show it yet`;
+            : pending
+              ? `${who(key)}: requested; the channel's membership authority decides`
+              : `${who(key)}: the community accepted it but does not show it yet`;
     return {
       changed: refused.size < add.length + remove.length,
       lines: [
@@ -3789,13 +3832,14 @@ class Tools {
 
   /** Uploads each file and returns its `imeta` tags and the links to append.
    * Any file the community accepts attaches; it decides the type. */
-  async attach(paths: readonly string[]) {
+  async attach(files: readonly AttachmentInput[]) {
     const tags: string[][] = [];
     const links: string[] = [];
     // Bound bookkeeping, not ordinary attachment count. On overflow omit all hints.
     const candidates = new Map<string, ManagedAttachment | null>();
     let overflow = false;
-    for (const path of paths) {
+    for (const file of files) {
+      const { path, type } = file;
       const data = await this.client.read(path);
       const size = data.byteLength;
       // Hints are optional: hash support/failure must not break an ordinary send.
@@ -3816,7 +3860,7 @@ class Tools {
       }
       const upload = await this.client.upload(
         data,
-        sniff(data) ?? "application/octet-stream",
+        sniff(data) ?? type ?? "application/octet-stream",
       );
       if (!overflow) {
         if (!candidates.has(path) && candidates.size === 16) {
@@ -3837,7 +3881,7 @@ class Tools {
           );
         }
       }
-      const name = attachmentName(path.split(/[\\/]/).pop() ?? "");
+      const name = attachmentLabel(file);
       tags.push([...imeta(upload), `filename ${name}`]);
       links.push(attachmentMarkdown(name, upload));
     }
@@ -4499,6 +4543,14 @@ async function lifecycle(
   };
   const now = await until(shown, Boolean).catch(unread);
   if (now === true) return `${done[action]} ${channel}`;
+  // Only a readback that completed and doesn't show the change can be waiting
+  // on an authority; a failed read keeps its own reason below.
+  if (
+    now === false &&
+    (action === "join" || action === "leave") &&
+    (await tools.decidedByAuthority(channel))
+  )
+    return `${action === "join" ? "Join" : "Leave"} requested; the channel's membership authority decides.`;
   return `The community accepted ${action} but ${now ? now.message : "does not show it yet"}.`;
 }
 
@@ -4688,6 +4740,68 @@ function ignoreBlankFields(args: Args, fields: readonly string[]): Args {
   for (const field of fields)
     if (isBlank(checked[field])) delete checked[field];
   return checked;
+}
+/** An attachment as send takes it: a path its harness reads, with an
+ * optional label and type hint that never change what is read. */
+type AttachmentInput = Readonly<{ path: string; name?: string; type?: string }>;
+const ATTACHMENT_FIELDS = ["path", "name", "type"];
+/** `files` checked whole, so a bad entry refuses the send before any upload. */
+function attachmentInputs(value: unknown): readonly AttachmentInput[] {
+  if (value === undefined || value === null || isBlank(value)) return [];
+  const invalid = () =>
+    new Error("files must be a list of paths or {path, name, type} objects.");
+  if (!Array.isArray(value)) throw invalid();
+  return value.map((item: unknown) => {
+    if (typeof item === "string") {
+      if (!item.trim()) throw invalid();
+      return { path: item };
+    }
+    if (
+      !item ||
+      typeof item !== "object" ||
+      Array.isArray(item) ||
+      Object.keys(item).some((key) => !ATTACHMENT_FIELDS.includes(key))
+    )
+      throw invalid();
+    const { path, name, type } = item as Record<string, unknown>;
+    if (typeof path !== "string" || !path.trim()) throw invalid();
+    const label = attachmentMetadata(name, "name");
+    const hint = attachmentMetadata(type, "type");
+    const mime = hint && mimeType(hint);
+    if (hint && !mime)
+      throw new Error(
+        "A file's type must be a MIME type such as application/pdf.",
+      );
+    return { path, ...(label && { name: label }), ...(mime && { type: mime }) };
+  });
+}
+/** The name people see for `file`: its label, else its path's basename. */
+function attachmentLabel(file: AttachmentInput) {
+  return attachmentName(file.name ?? file.path.split(/[\\/]/).pop() ?? "");
+}
+/** An optional name or type: blank is left out, and it is at most 1 KiB. */
+function attachmentMetadata(value: unknown, field: string) {
+  if (value === undefined || isBlank(value)) return undefined;
+  if (
+    typeof value !== "string" ||
+    new TextEncoder().encode(value).length > 1024
+  )
+    throw new Error(`A file's ${field} must be text of at most 1 KiB.`);
+  return value.trim();
+}
+/** A `type/subtype` MIME, lowercase and without parameters, as native
+ * uploads accept it. */
+function mimeType(value: string) {
+  const mime = value.split(";")[0]?.trim().toLowerCase() ?? "";
+  const token = /^[a-z0-9.+_-]{1,127}$/;
+  const [kind, subtype, ...rest] = mime.split("/");
+  return kind &&
+    subtype &&
+    !rest.length &&
+    token.test(kind) &&
+    token.test(subtype)
+    ? mime
+    : undefined;
 }
 const list = (value: unknown) =>
   Array.isArray(value)

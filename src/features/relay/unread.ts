@@ -3,7 +3,7 @@ import {
   type ActivityRow,
   type ActivityTarget,
 } from "./activity-api";
-import { cachedByteSize } from "./budget";
+import { cachedByteSize, listByteSize } from "./budget";
 import { channelRowChannel, channelRowKind, viewerMember } from "./membership";
 import type { ProfileQueries } from "./profile-directory";
 import { workflowOwner } from "./workflow-attribution";
@@ -16,6 +16,7 @@ import {
 } from "./inbox";
 import type { ChannelMessage, ChannelQueries } from "./contracts";
 import type { EventData, RelayEvent } from "./events";
+import type { PreviewMentions } from "../messages/PreviewText";
 import {
   effectiveFrontier,
   overrideActive,
@@ -33,6 +34,7 @@ import type { ReadJournal } from "./read-state-storage";
 import { markMessage } from "./read-state-retention";
 import { LIVE_RESUME_LAG } from "./live";
 import type { Priority, RelayReader } from "./reader";
+import { eventVisibility } from "./event-access";
 import { foldMessages, deletionApplies, messageAuthor } from "./fold";
 import { reactionTarget } from "./reaction-target";
 import { compareIds, eventMs } from "./message-order";
@@ -44,6 +46,7 @@ import {
   type ThreadFollowStorage,
 } from "./thread-follows";
 import { freezeArray } from "../../shared/freeze-array.ts";
+import type { TimingSamples } from "./timing-samples";
 import {
   agentSender,
   relayedAgentPending,
@@ -52,18 +55,40 @@ import {
   type QuietAgentView,
 } from "./quiet-agents";
 
+/** What Mark all as read swept of one channel in the relay's list: the newest
+ * message time its swept rows preview (`undefined` when they preview none),
+ * and the roots of its swept thread rows. */
+export type SweptChannel = Readonly<{
+  at: number | undefined;
+  roots: readonly string[];
+}>;
+/** `unread.markChannelsReadThrough`, for the relay's Activity list only. */
+export type MarkChannelsReadThrough = (
+  swept: ReadonlyMap<string, SweptChannel>,
+) => Promise<{ result?: ReadMutationResult; stale: ReadonlySet<string> }>;
 /** One active member channel evaluated by `unread.planCarryover`. */
-export type CarryoverChannel = Readonly<{ id: string; dm: boolean }>;
+export type CarryoverChannel = Readonly<{
+  id: string;
+  dm: boolean;
+  /** A Solo chat started here that the relay has not confirmed yet. */
+  pending?: true;
+}>;
 
 /** Engine-owned carryover plan result:
  * - `wait`: passive wait for engine signals (`subscribeEvidence`, roster, sync)
  *   while repair or thread lookups are still running;
  * - `retry`: transient relay read failed or an empty preview needs backoff;
- * - `ready`: exact `(channelId, rootId?)` targets to send as `carry_unread`. */
+ * - `ready`: exact `(channelId, rootId?)` targets to send as `carry_unread`,
+ *   plus whole-thread manual marks (`manualThreads`) to send as `mark_unread`
+ *   after every carry settles so they do not expire after 30 days. */
 export type CarryoverPlanResult =
   | Readonly<{ kind: "wait" }>
   | Readonly<{ kind: "retry" }>
-  | Readonly<{ kind: "ready"; targets: readonly ActivityTarget[] }>;
+  | Readonly<{
+      kind: "ready";
+      targets: readonly ActivityTarget[];
+      manualThreads?: readonly ActivityTarget[];
+    }>;
 
 /** Passive, no-fetch, no-refold unread state for one channel with observed local
  * evidence, used by debounced shadow comparison without triggering lookups or
@@ -108,6 +133,10 @@ export type UnreadSnapshot = Readonly<{
    * sent anywhere), and how many of them count as attention. Part of the
    * snapshot's equality, so a mark alone notifies. Absent when none. */
   marked?: Readonly<{ count: number; attention: number }>;
+  /** Channel targets: `false` when the relay lists the channel with no
+   * clearable anchor (no preview, read anchor, or local message), so marking
+   * it unread cannot be cleared until a message arrives. */
+  canMarkUnread?: false;
   error?: string | undefined;
   /** Channel targets with observed evidence: what the channel's sidebar row
    * shows. Opening a channel sees everything in it (`seen:`), so the row
@@ -130,17 +159,24 @@ export type UnreadSnapshot = Readonly<{
 /** A Map that counts its changes, so readers can tell when it may differ. */
 class RevisedMap<K, V> extends Map<K, V> {
   revision = 0;
+  removals = 0;
   override set(key: K, value: V) {
     this.revision++;
     return super.set(key, value);
   }
   override delete(key: K) {
     const deleted = super.delete(key);
-    if (deleted) this.revision++;
+    if (deleted) {
+      this.revision++;
+      this.removals++;
+    }
     return deleted;
   }
   override clear() {
-    if (this.size) this.revision++;
+    if (this.size) {
+      this.revision++;
+      this.removals++;
+    }
     super.clear();
   }
 }
@@ -156,6 +192,17 @@ export function rowUnread(
     !!snapshot.row?.markedCount ||
     ((observedCount ?? 0) > 0 && (dm || !muted || (attentionCount ?? 0) > 0))
   );
+}
+
+export function rowAttention(
+  snapshot: Pick<UnreadSnapshot, "manual" | "attentionCount" | "row">,
+  direct: boolean,
+  muted: boolean,
+) {
+  const count = (snapshot.row ?? snapshot).attentionCount ?? 0;
+  return direct && !muted && snapshot.manual !== "none"
+    ? Math.max(count, 1)
+    : count;
 }
 
 export type MessageAttention = Readonly<{
@@ -190,6 +237,8 @@ export type ThreadActivityItem = Readonly<{
   workflowOwnerId?: string | undefined;
   createdAt: number;
   preview: string;
+  /** What the preview's chips bind by; absent binds no one. */
+  previewMentions?: PreviewMentions | undefined;
   unreadCount: number;
   /** An unread reply is in a conversation of the viewer's own, rather than
    * counting only as a mention or broadcast. */
@@ -207,6 +256,8 @@ export type MentionActivityItem = Readonly<{
   workflowOwnerId?: string | undefined;
   createdAt: number;
   preview: string;
+  /** What the preview's chips bind by; absent binds no one. */
+  previewMentions?: PreviewMentions | undefined;
 }>;
 export type ThreadActivitySnapshot = Readonly<{
   channelId: string;
@@ -407,6 +458,8 @@ const REPAIR_OVERLAP = LIVE_RESUME_LAG;
 const REPAIR_LIMIT = 500;
 const MESSAGES_LIMIT = 200;
 const MESSAGES_MAX = 500;
+const DELETION_EVENTS = 1024;
+const DELETION_BYTES = 1024 * 1024;
 /** Retained evidence bounds. A full window drops its oldest rows down to the
  * low-water marks, so eviction runs once per quarter-window of arrivals. */
 const EVIDENCE_EVENTS = 4096;
@@ -435,18 +488,43 @@ const previewText = (message: ChannelMessage) => {
     ? `${noun[0]?.toUpperCase()}${noun.slice(1)}`
     : `${count} ${noun}s`;
 };
-/** Only what an Inbox preview binds, so other changes to the message keep the
+/** Only what a preview binds, so other changes to the message keep the
  * snapshot equal. */
-const rowPreviewMentions = (row: ChannelMessage) => ({
+const rowPreviewMentions = (row: ChannelMessage): PreviewMentions => ({
   content: row.content,
   // A patch shows as raw text, so it binds no one.
   mentions: row.diff ? [] : row.mentions,
   ...(row.mentionReferences && !row.diff
     ? { mentionReferences: row.mentionReferences }
     : {}),
+  ...(row.teamMentions && !row.diff ? { teamMentions: row.teamMentions } : {}),
   ...(row.edited ? { edited: true as const } : {}),
   ...(row.attachmentSeams ? { attachmentSeams: row.attachmentSeams } : {}),
+  ...(row.sentFromThread ? { sentFromThread: row.sentFromThread } : {}),
+  ...(row.emoji?.length && !row.diff ? { emoji: row.emoji } : {}),
 });
+const sameList = (a?: readonly unknown[], b?: readonly unknown[]) =>
+  a === b ||
+  (a?.length === b?.length && !!a?.every((item, index) => item === b?.[index]));
+const samePreviewMentions = (a?: PreviewMentions, b?: PreviewMentions) =>
+  a === b ||
+  (!!a &&
+    !!b &&
+    a.content === b.content &&
+    a.edited === b.edited &&
+    a.sentFromThread === b.sentFromThread &&
+    sameList(a.mentions, b.mentions) &&
+    sameList(a.mentionReferences, b.mentionReferences) &&
+    sameList(a.attachmentSeams, b.attachmentSeams) &&
+    // Each fold builds new entries, so compare what they map.
+    sameList(
+      a.teamMentions?.flatMap(({ name, members }) => [name, ...members]),
+      b.teamMentions?.flatMap(({ name, members }) => [name, ...members]),
+    ) &&
+    sameList(
+      a.emoji?.flatMap(({ shortcode, url }) => [shortcode, url]),
+      b.emoji?.flatMap(({ shortcode, url }) => [shortcode, url]),
+    ));
 
 /** Folded Inbox preview and verified thread root for one retained message. */
 export type InboxMessageProjection = Readonly<{
@@ -587,7 +665,9 @@ export function createUnread({
   quietAgents,
   notify = (listener) => listener(),
   follows = memoryThreadFollows(),
+  followTaggedThreads = false,
   incrementalInbox = true,
+  foldTiming,
 }: {
   reads: ReturnType<typeof createReadState>;
   channels: ChannelQueries;
@@ -601,8 +681,13 @@ export function createUnread({
   quietAgents?: QuietAgentView;
   notify?: (listener: () => void) => void;
   follows?: ThreadFollowStorage;
+  /** When relay Activity is on, a non-quiet reply tagging the viewer
+   * automatically follows the thread unless the relay lists it muted. */
+  followTaggedThreads?: boolean;
   /** Off, every Inbox projection rebuilds all channels. */
   incrementalInbox?: boolean;
+  /** Durations of uncached channel folds, for shadow diagnostics. */
+  foldTiming?: TimingSamples | undefined;
 }) {
   let closed = false,
     epoch = 0;
@@ -669,6 +754,8 @@ export function createUnread({
    * only what channel windows and live traffic delivered. A later repair only
    * adds evidence, so this stays set while it runs. */
   let sampled = false;
+  /** Repairs that finished, so evidence listeners can tell one from a lookup. */
+  let repairs = 0;
   /** Channels whose last repair batch filled its limit, with the oldest
    * message that batch returned: older rows of each may be missing. */
   const capped = new Map<string, number>();
@@ -918,6 +1005,20 @@ export function createUnread({
   let indexed = false;
   // Rows folded from the indexed events, so read marks reuse them.
   const foldedRows = new Map<string, readonly ChannelMessage[]>();
+  let channelGenerationSequence = 0;
+  let globalChannelGeneration = 0;
+  const channelGenerations = new Map<string, number>();
+  const channelGeneration = (channelId: string) =>
+    Math.max(globalChannelGeneration, channelGenerations.get(channelId) ?? 0);
+  const invalidateChannelFold = (channelId: string) => {
+    foldedRows.delete(channelId);
+    channelGenerations.set(channelId, ++channelGenerationSequence);
+  };
+  const invalidateAllFolds = () => {
+    foldedRows.clear();
+    globalChannelGeneration = ++channelGenerationSequence;
+    channelGenerations.clear();
+  };
   /** A message's sender as its byline names it. A workflow keeps the key
    * that signed it, which its owner's attribution replaces. */
   function inboxSender(event: RelayEvent): InboxSender {
@@ -989,6 +1090,7 @@ export function createUnread({
   function folded(channelId: string) {
     let rows = foldedRows.get(channelId);
     if (!rows) {
+      const startedAt = foldTiming?.start();
       indexEvidence();
       const own = foldRows.get(channelId) ?? [];
       // The overlays of its rows, and those of the overlays (a deleted edit).
@@ -1014,6 +1116,7 @@ export function createUnread({
           agentOwner: profiles?.owner && agentOwner,
         },
       );
+      foldTiming?.add(foldTiming.since(startedAt));
       foldedRows.set(channelId, rows);
     }
     return rows;
@@ -1030,8 +1133,20 @@ export function createUnread({
   const own = new Map<string, string>();
   const joined = new Set<string>();
   // `channel:root` of every thread the viewer wrote or replied in, from
-  // retained messages and lookup witnesses: the automatic follow.
+  // retained messages and lookup witnesses: the permanent automatic follow.
   const ownThreads = new Set<string>();
+  // `channel:root` of every thread where a retained non-quiet reply explicitly
+  // tagged the viewer (when `followTaggedThreads` is on). Kept separate from
+  // `ownThreads` so relay mutes override it and Mark as unread still saves an
+  // explicit follow.
+  const taggedThreads = new Set<string>();
+  /** Threads the relay lists as muted, by `channel:root`; undefined until the
+   * relay's list is read. Suppresses tag-only automatic follows, all of them
+   * while undefined, keeping direct mentions and own participation. */
+  let mutedThreads: ReadonlySet<string> | undefined;
+  const autoFollows = (key: string) =>
+    ownThreads.has(key) ||
+    (taggedThreads.has(key) && mutedThreads?.has(key) === false);
   // Relay lookups for parents the sampled window cannot decide. They are kept
   // apart from counted evidence: fetched events never count, never fill the
   // window and survive its overflow reset, because whether the viewer wrote or
@@ -1072,12 +1187,6 @@ export function createUnread({
     string,
     { since: number; channelSig: string; hit: Evidence | boolean }
   >();
-  /** Thread roots omitted by a successful relay ID read (e.g. deleted roots of
-   * still-listed threads), distinct from failed reads. */
-  const missingRoots = new Set<string>();
-  /** Cached viewer-participation checks (`viewerReplies`) for fetched thread
-   * previews whose root is peer-authored or deleted, keyed by `channelId:rootId`. */
-  const previewMembership = new Map<string, boolean>();
   const queued = new Map<
     string,
     {
@@ -1109,13 +1218,19 @@ export function createUnread({
       return;
     }
     lookup.evidence = event.id;
+    const existed = witnesses.has(event.id);
     witnesses.delete(event.id);
     witnesses.set(event.id, event);
+    if (existed) witnesses.removals--;
     for (const [oldest] of witnesses) {
       if (witnesses.size <= 4096) break;
       witnesses.delete(oldest);
-      for (const [key, other] of lookups)
-        if (other.evidence === oldest) lookups.delete(key);
+      for (const [key, other] of lookups) {
+        if (other.evidence === oldest) {
+          lookups.delete(key);
+          channelGenerations.set(other.channelId, ++channelGenerationSequence);
+        }
+      }
     }
   }
   let scheduled = false;
@@ -1196,20 +1311,27 @@ export function createUnread({
   function indexContent(event: RelayEvent) {
     const channel = channelOf(event);
     if (!channel) return;
-    const reference = threadReference(event);
-    const parentId = reference?.parentId;
+    const entry = evidenceOf(event, channel);
+    const { parentId, threadRootId } = entry;
     if (event.pubkey === viewer) {
       own.set(event.id, channel);
-      ownThreads.add(conversationKey(channel, reference?.rootId ?? event.id));
+      ownThreads.add(conversationKey(channel, threadRootId ?? event.id));
       if (parentId) {
         joined.add(`${channel}:${parentId}`);
         // A later reply of the viewer outlives the window that showed it.
         const lookup = lookups.get(conversationKey(channel, parentId));
         if (lookup?.done) witness(lookup, event);
       }
+    } else if (
+      followTaggedThreads &&
+      threadRootId !== undefined &&
+      entry.mentioned &&
+      !entry.quiet &&
+      (!entry.agentQuiet || agentMention(entry))
+    ) {
+      taggedThreads.add(conversationKey(channel, threadRootId));
     }
     const rows = byChannel.get(channel) ?? [];
-    const entry = evidenceOf(event, channel);
     rows.push(entry);
     byChannel.set(channel, rows);
     byId.set(event.id, entry);
@@ -1229,14 +1351,13 @@ export function createUnread({
     markReferenced(event);
     const channel = indexContent(event);
     indexFoldInput(event);
-    if (channel) foldedRows.delete(channel);
+    if (channel) invalidateChannelFold(channel);
     return true;
   }
   function indexEvidence() {
     if (indexed) return;
     indexed = true;
     indexGeneration++;
-    foldedRows.clear();
     foldRows.clear();
     overlayRefs.clear();
     overlaySeq = 0;
@@ -1247,6 +1368,7 @@ export function createUnread({
     own.clear();
     joined.clear();
     ownThreads.clear();
+    taggedThreads.clear();
     for (const event of events.values()) {
       markReferenced(event);
       indexFoldInput(event);
@@ -1341,11 +1463,13 @@ export function createUnread({
       : choices().get(conversationKey(channelId, threadRootId));
   /** The reply is in a conversation the viewer is part of in its own channel:
    * the viewer follows its thread, or (without an explicit choice) wrote or
-   * replied anywhere in that thread, wrote the parent, or also replied to the
-   * same parent. Undecided parents are not members until their lookup finishes.
-   * A finished lookup counts only through `ownThreads`, under the root its
-   * witness names, so the reply's own root decides it and the label and the
-   * effect read one set even if replies to one parent disagree on its root. */
+   * replied anywhere in that thread, was explicitly tagged in an unmuted thread
+   * (when `followTaggedThreads` is on), wrote the parent, or also replied to
+   * the same parent. Undecided parents are not members until their lookup
+   * finishes. A finished lookup counts only through `ownThreads`, under the
+   * root its witness names, so the reply's own root decides it and the label
+   * and the effect read one set even if replies to one parent disagree on its
+   * root. */
   const conversation = (entry: Evidence) => {
     const { parentId, channelId, threadRootId } = entry;
     if (!parentId) return false;
@@ -1353,7 +1477,7 @@ export function createUnread({
     if (explicit !== undefined) return explicit;
     return (
       (threadRootId !== undefined &&
-        ownThreads.has(conversationKey(channelId, threadRootId))) ||
+        autoFollows(conversationKey(channelId, threadRootId))) ||
       own.get(parentId) === channelId ||
       joined.has(conversationKey(channelId, parentId))
     );
@@ -1460,11 +1584,6 @@ export function createUnread({
     const rootId = earlier === undefined ? entry.rootId : undefined;
     const own = effectiveFrontier(state, `msg:${event.id}`, channelId, rootId);
     const frontier = earlier === undefined ? own : Math.max(own ?? -1, earlier);
-    // Only whole-channel groups sync; message and thread unread is local.
-    const forced = overrideActive(
-      ownValue(state.overrides, channelId),
-      effectiveFrontier(state, channelId),
-    );
     // Channel catch-up writes the channel frontier, so replies and mentions
     // older than its cut are read too. An `activity:` frontier still covers
     // ordinary top-level messages only.
@@ -1474,7 +1593,7 @@ export function createUnread({
     const thread = rootId
       ? state.frontiers[`thread-activity:${rootId}`]
       : undefined;
-    // Past the retention window everything is read; overrides still force.
+    // Past the retention window everything is read.
     const caughtUp = Math.max(
       frontier ?? -1,
       ordinary ?? -1,
@@ -1482,7 +1601,7 @@ export function createUnread({
       seen,
       reads.floor(),
     );
-    return event.created_at > caughtUp || !!forced;
+    return event.created_at > caughtUp;
   }
   /** Through when the channel's row has seen this entry; seeing reads nothing.
    * Ordinary messages go by the channel's `seen:` cut. Attention goes only by
@@ -1778,11 +1897,7 @@ export function createUnread({
     if (
       entry.parentId === undefined ||
       entry.rootId !== undefined ||
-      rootId === undefined ||
-      overrideActive(
-        ownValue(state.overrides, entry.channelId),
-        effectiveFrontier(state, entry.channelId),
-      )
+      rootId === undefined
     )
       return false;
     const threadThrough = Math.max(
@@ -2122,8 +2237,14 @@ export function createUnread({
       );
       const row = rowsById.get(event.id);
       return row
-        ? previewText(row)
-        : previewBody(event.content, messageAudience(event));
+        ? {
+            preview: previewText(row),
+            previewMentions: rowPreviewMentions(row),
+          }
+        : {
+            preview: previewBody(event.content, messageAudience(event)),
+            previewMentions: noMentions,
+          };
     };
     for (const evidence of byChannel.get(channelId) ?? []) {
       const { event, rootId } = evidence;
@@ -2142,7 +2263,7 @@ export function createUnread({
               authorId: relayedAuthor(event) ?? event.pubkey,
               workflowOwnerId: workflowOwner(event, workflowAuthority),
               createdAt: event.created_at,
-              preview: previewOf(event),
+              ...previewOf(event),
             }),
           );
         continue;
@@ -2154,7 +2275,7 @@ export function createUnread({
       )
         continue;
       const current = grouped.get(rootId);
-      const preview = previewOf(event);
+      const shown = previewOf(event);
       const participating = conversation(evidence)
         ? true
         : current?.participating;
@@ -2170,7 +2291,7 @@ export function createUnread({
               authorId: relayedAuthor(event) ?? event.pubkey,
               workflowOwnerId: workflowOwner(event, workflowAuthority),
               createdAt: event.created_at,
-              preview,
+              ...shown,
             })
           : current?.mention;
       // A marked root counts toward its thread, as its replies do.
@@ -2195,7 +2316,7 @@ export function createUnread({
             authorId: relayedAuthor(event) ?? event.pubkey,
             workflowOwnerId: workflowOwner(event, workflowAuthority),
             createdAt: event.created_at,
-            preview,
+            ...shown,
             unreadCount: 1,
             ...marks,
           }),
@@ -2219,7 +2340,10 @@ export function createUnread({
             ? workflowOwner(event, workflowAuthority)
             : current.workflowOwnerId,
           createdAt: latest ? event.created_at : current.createdAt,
-          preview: latest ? preview : current.preview,
+          preview: latest ? shown.preview : current.preview,
+          previewMentions: latest
+            ? shown.previewMentions
+            : current.previewMentions,
           unreadCount: current.unreadCount + 1,
           ...marks,
         }),
@@ -2265,12 +2389,17 @@ export function createUnread({
             item.workflowOwnerId === other.workflowOwnerId &&
             item.createdAt === other.createdAt &&
             item.preview === other.preview &&
+            samePreviewMentions(item.previewMentions, other.previewMentions) &&
             item.unreadCount === other.unreadCount &&
             item.participating === other.participating &&
             item.marked === other.marked &&
             item.mention?.messageId === other.mention?.messageId &&
             item.mention?.authorId === other.mention?.authorId &&
-            item.mention?.preview === other.mention?.preview
+            item.mention?.preview === other.mention?.preview &&
+            samePreviewMentions(
+              item.mention?.previewMentions,
+              other.mention?.previewMentions,
+            )
           );
         }))) &&
     (a.mentions?.length ?? 0) === (b.mentions?.length ?? 0) &&
@@ -2281,7 +2410,8 @@ export function createUnread({
         mention.authorId === other.authorId &&
         mention.workflowOwnerId === other.workflowOwnerId &&
         mention.createdAt === other.createdAt &&
-        mention.preview === other.preview
+        mention.preview === other.preview &&
+        samePreviewMentions(mention.previewMentions, other.previewMentions)
       );
     });
   function activity(channelId: string) {
@@ -2403,12 +2533,7 @@ export function createUnread({
       Math.max(ownValue(state.frontiers, channelId) ?? -1, reads.floor()) < cut
     )
       return true;
-    return (
-      overrideActive(
-        ownValue(state.overrides, channelId),
-        effectiveFrontier(state, channelId),
-      ) || hasMissingMsgMark()
-    );
+    return hasMissingMsgMark();
   }
   function snapshot(target: ReadTarget) {
     const key = keyFor(target),
@@ -2536,12 +2661,13 @@ export function createUnread({
         if (!channelEvidence?.length) continue;
         visited.add(channel.id);
         const previous = inboxChannels.get(channel.id);
+        const generation = channelGeneration(channel.id);
         if (
           previous &&
           !rebuildAll &&
           !stale.has(channel.id) &&
           !readStale.has(channel.id) &&
-          previous.generation === indexGeneration &&
+          previous.generation === generation &&
           previous.type === channel.channelType &&
           previous.count === channelEvidence.length &&
           previous.floorFrom <= floor &&
@@ -2568,7 +2694,7 @@ export function createUnread({
             return old && inboxJson(old) === JSON.stringify(item) ? old : item;
           });
           inboxChannels.set(channel.id, {
-            generation: indexGeneration,
+            generation,
             type: channel.channelType,
             count: channelEvidence.length,
             floorFrom,
@@ -2770,14 +2896,16 @@ export function createUnread({
                 readThrough.some(
                   ({ target }) => !!reads.localUnread(targetKey(target)),
                 ) ||
+                ((dm || timeline) &&
+                  (!!reads.localUnread(channel.id) ||
+                    overrideActive(
+                      ownValue(state.overrides, channel.id),
+                      effectiveFrontier(state, channel.id),
+                    ))) ||
                 (timeline &&
-                  (entries.some(
+                  entries.some(
                     (entry) => !!reads.localUnread(`msg:${entry.event.id}`),
-                  ) ||
-                    // A Solo chat marked unread as a whole: the mark that
-                    // bolds its row also makes it need you.
-                    snapshot({ kind: "channel", channelId: channel.id })
-                      .manual !== "none")),
+                  )),
               ...(timeline ? { timeline: true as const } : {}),
               readThrough: freezeArray(
                 readThrough.map((step) =>
@@ -3029,6 +3157,7 @@ export function createUnread({
       return;
     }
     const changed = new Set<string>();
+    let participationChanged = false;
     for (const [channelId, rows] of byChannel) {
       const named = quietAgents.names(channelId);
       if (!named && !listChanged) continue;
@@ -3037,6 +3166,7 @@ export function createUnread({
         if (entry.agentQuiet) {
           if (!listChanged || !entry.mentioned) continue;
           changed.add(channelId);
+          if (entry.threadRootId !== undefined) participationChanged = true;
           // Remember how mentions count while the conversation is listed.
           const mentions = named
             ? quietAgents.match(channelId, quietRoot(entry.event))?.mentions
@@ -3045,9 +3175,12 @@ export function createUnread({
         } else if (named && quietAgent(entry.event, channelId)) {
           entry.agentQuiet = true;
           changed.add(channelId);
+          if (entry.mentioned && entry.threadRootId !== undefined)
+            participationChanged = true;
         }
       }
     }
+    if (followTaggedThreads && participationChanged) indexed = false;
     if (changed.size) publish(changed);
   }
   const stopQuietAgents = quietAgents?.subscribe(() =>
@@ -3067,7 +3200,7 @@ export function createUnread({
     // Owners resolve one at a time, so a fold since the last notification can
     // already hold a newer answer than another channel's cached fold. Folds
     // read profiles only through owners, so unchanged answers keep their rows.
-    foldedRows.clear();
+    invalidateAllFolds();
     publish();
   });
   /** A choice changes relevance in every projection and held live alert. */
@@ -3091,10 +3224,12 @@ export function createUnread({
       if (!allowed(channelOf(event) ?? "")) lookupEvents.delete(id);
     for (const [id, event] of previewEvents)
       if (!allowed(channelOf(event) ?? "")) previewEvents.delete(id);
+    for (const [id, event] of sentDeletions) {
+      const channel = channelOf(event);
+      if (channel !== undefined && !allowed(channel)) forgetDeletion(id);
+    }
     for (const [id, ch] of receiptHomes)
       if (!allowed(ch)) receiptHomes.delete(id);
-    missingRoots.clear();
-    previewMembership.clear();
     emptyPreviews.clear();
     missingPreviews.clear();
     afterFrontierCache.clear();
@@ -3120,11 +3255,14 @@ export function createUnread({
     const owners = channelOwnership((targetId) => retained.get(targetId));
     for (const [id, event] of retained) {
       const channels = owners(event);
-      if (!channels || [...channels].some((channel) => !allowed(channel)))
+      if (!channels || [...channels].some((channel) => !allowed(channel))) {
         events.delete(id);
+        unedited.delete(id);
+      }
     }
     pruneRoots();
     indexed = false;
+    invalidateAllFolds();
     for (const id of inboxChannels.keys())
       if (!allowed(id)) inboxChannels.delete(id);
     // Reference-only tombstones are retained only with a still-accessible target.
@@ -3267,11 +3405,11 @@ export function createUnread({
   function resetLookups() {
     lookups.clear();
     lookupEvents.clear();
-    missingRoots.clear();
-    previewMembership.clear();
     queued.clear();
     retracted.clear();
+    forgetDeletions();
     witnesses.clear();
+    unedited.clear();
     failures = 0;
     if (retry) clearTimeout(retry);
     retry = undefined;
@@ -3283,9 +3421,10 @@ export function createUnread({
   function remember(key: string, lookup: Lookup) {
     lookups.delete(key);
     lookups.set(key, lookup);
-    for (const [oldest] of lookups) {
+    for (const [oldest, other] of lookups) {
       if (lookups.size <= 4096) break;
       lookups.delete(oldest);
+      channelGenerations.set(other.channelId, ++channelGenerationSequence);
     }
   }
   function keep(event: RelayEvent) {
@@ -3493,6 +3632,7 @@ export function createUnread({
           if (chosen) witness(lookup, chosen);
         }
         indexed = false;
+        channelGenerations.set(channelId, ++channelGenerationSequence);
         // A background lookup, not a user action: its batches share one
         // Inbox recompute instead of refolding every channel per batch.
         publish(new Set([channelId]), true);
@@ -3506,14 +3646,74 @@ export function createUnread({
       resolving = false;
     }
   }
+  /** Held messages a repair or `retain` added, until their edits are read. */
+  const unedited = new Set<string>();
+  let evictions = 0;
+  /** `evictions` when the last successful repair began. */
+  let settledEvictions = 0;
+  /** The page of edits being read; aborted when a message read needs its slot. */
+  let editPage: AbortController | undefined;
+  /** Reads their edits: the relay honors `include_aux` only on window and
+   * thread reads. One page at a time, and only while no message read needs the
+   * slot. The original text stays if a page fails, or if its edits would push
+   * messages out of a full window; the pages after it wait for the next pass,
+   * as does a page that was stopped or whose access changed. */
+  async function readEdits() {
+    if (editPage) return;
+    try {
+      // After a failed repair, edits would mark its partial sample as observed.
+      // After an eviction they wait for a repair that evicts nothing, so a full
+      // window does not fetch the same ones every time.
+      while (
+        !closed &&
+        !refresh &&
+        !retaining &&
+        !owing &&
+        evictions === settledEvictions
+      ) {
+        const generation = epoch;
+        const ids = [...unedited].slice(0, 500);
+        if (!ids.length) return;
+        for (const id of ids) unedited.delete(id);
+        const page = new AbortController();
+        editPage = page;
+        const found = await reader
+          .read([{ kinds: [40003], "#e": ids, limit: 500 }], {
+            signal: AbortSignal.any([lookupSignal(), page.signal]),
+            priority: "background",
+          })
+          .catch((cause) => {
+            if (!page.signal.aborted && generation === epoch) throw cause;
+          });
+        if (!found || closed || owing || generation !== epoch) {
+          for (const id of ids) if (events.has(id)) unedited.add(id);
+          continue;
+        }
+        const edits = withDeletions(
+          found.filter(eventVisibility(allowed, (id) => events.get(id))),
+        );
+        if (
+          events.size + edits.length > EVIDENCE_EVENTS ||
+          bytes + listByteSize(edits) > EVIDENCE_BYTES
+        )
+          return;
+        admit(edits);
+      }
+    } catch {
+    } finally {
+      editPage = undefined;
+    }
+  }
   async function repair(priority: Priority = "foreground") {
     requested = true;
     if (closed) return;
     if (refresh) return refresh;
+    editPage?.abort();
     repairAgain = false;
     inboxLoading = true;
     const generation = epoch;
     const reset = resets;
+    const evictedBefore = evictions;
     const current = () => !closed && generation === epoch && reset === resets;
     refresh = (async () => {
       await reads.ensure();
@@ -3534,7 +3734,7 @@ export function createUnread({
         return;
       }
       try {
-        // The relay caps aggregate explicit #h values at 128 per request.
+        // The relay caps #h values at 2048 per request; each batch asks for 128.
         // Keep roster scope: an unscoped read also includes unjoined open channels.
         // Each bounded batch owns its queue-inclusive deadline after marker sync;
         // optional profiles must not block the initial user-visible observation.
@@ -3579,7 +3779,7 @@ export function createUnread({
             else capped.set(id, cut);
           // Accepting notifies subscribers (the Inbox after its window), and one
           // may refresh from there.
-          if (!accept(result) || !current()) return;
+          if (!accept(result, unedited) || !current()) return;
           // The mark is anchored on what the relay returned, not the clock: a
           // skewed clock or a future-dated event cannot move the window past
           // unseen history. Only a read that returned fewer than its limit saw
@@ -3598,8 +3798,11 @@ export function createUnread({
         }
         freshness = "observed";
         owing = false;
+        settledEvictions = evictedBefore;
         error = undefined;
         sampled = true;
+        repairs++;
+        retained = new Set();
         publish();
         notifyEvidence();
         void findHomes(generation);
@@ -3617,6 +3820,7 @@ export function createUnread({
       inboxLoading = false;
       publish();
       if (!closed && repairAgain) void repair();
+      void readEdits();
     });
     publish();
     return refresh;
@@ -3710,15 +3914,27 @@ export function createUnread({
     // Lookup witnesses and fetched events feed the evidence index.
     indexed = false;
     const changed = new Set<string>();
+    const affected = new Set<string>();
     for (const id of ids) {
       retracted.delete(id);
       retracted.add(id);
-      witnesses.delete(id);
+      const witnessed = witnesses.get(id);
+      if (witnessed) {
+        const channel = channelOf(witnessed);
+        if (channel) affected.add(channel);
+        witnesses.delete(id);
+      }
       // A deleted message must be fetched again, not reused from the cache.
-      lookupEvents.delete(id);
+      const fetched = lookupEvents.get(id);
+      if (fetched) {
+        const channel = channelOf(fetched);
+        if (channel) affected.add(channel);
+        lookupEvents.delete(id);
+      }
       for (const [key, lookup] of lookups) {
         if (lookup.evidence !== id) continue;
         changed.add(lookup.channelId);
+        affected.add(lookup.channelId);
         // Other messages of the viewer may still hold the membership: ask
         // again (the retracted message stays excluded) rather than end it.
         if (lookup.more) lookups.delete(key);
@@ -3730,7 +3946,13 @@ export function createUnread({
     const gone = new Set(ids);
     for (const [reply, rootId] of verifiedRoots)
       if (gone.has(rootId)) verifiedRoots.delete(reply);
-    for (const id of gone) rootChannels.delete(id);
+    for (const id of gone) {
+      const channel = rootChannels.get(id);
+      if (channel) affected.add(channel);
+      rootChannels.delete(id);
+    }
+    for (const channel of affected)
+      channelGenerations.set(channel, ++channelGenerationSequence);
     for (const id of retracted) {
       if (retracted.size <= 1024) break;
       retracted.delete(id);
@@ -3745,16 +3967,26 @@ export function createUnread({
    * edits left without a target. Batch marks stay: each channel still retains
    * everything newer than its oldest kept row, and reading every batch in full
    * would only bring the dropped rows back. */
-  function evictOldest(size: number) {
+  function evictOldest(size: number, affected: Set<string>) {
     const fits = () =>
       events.size < EVIDENCE_LOW_EVENTS && bytes + size <= EVIDENCE_LOW_BYTES;
     const drop = (event: RelayEvent) => {
       if (!events.delete(event.id)) return;
+      unedited.delete(event.id);
       bytes -= eventBytes(event);
       if (contentKind(event)) {
         const channel = channelOf(event);
-        if (channel) narrowed.add(channel);
+        if (channel) {
+          narrowed.add(channel);
+          affected.add(channel);
+          invalidateChannelFold(channel);
+        }
         return;
+      }
+      const channel = channelOf(event);
+      if (channel) {
+        affected.add(channel);
+        invalidateChannelFold(channel);
       }
       for (const [name, id] of event.tags) {
         const target = name === "e" && id ? events.get(id) : undefined;
@@ -3780,22 +4012,101 @@ export function createUnread({
     indexed = false;
   }
   /** Drops retained deletions and edits whose target is gone, as `purge` does. */
-  function dropOrphans() {
+  function dropOrphans(affected: Set<string>) {
     const retained = new Map(events);
     const owners = channelOwnership((targetId) => retained.get(targetId));
+    const markReachable = (event: RelayEvent, seen = new Set<string>()) => {
+      if (seen.has(event.id)) return;
+      seen.add(event.id);
+      const channel = channelOf(event);
+      if (channel) {
+        affected.add(channel);
+        invalidateChannelFold(channel);
+      }
+      for (const [name, id] of event.tags) {
+        const target = name === "e" && id ? retained.get(id) : undefined;
+        if (target) markReachable(target, seen);
+      }
+    };
     for (const [id, event] of retained)
       if (!owners(event)) {
         events.delete(id);
         bytes -= eventBytes(event);
+        markReachable(event);
       }
   }
-  function accept(batch: readonly RelayEvent[]) {
+  /** Deletions as the relay sent them, by id and by target. The session drops
+   * one whose target it does not hold, but a read sent before the deletion, or
+   * answered by a lagging replica, can still return that target. */
+  const sentDeletions = new Map<string, RelayEvent>();
+  const deletionsByTarget = new Map<string, Set<RelayEvent>>();
+  let deletionBytes = 0;
+  const deletionTargets = (event: RelayEvent) =>
+    event.tags.flatMap(([name, id]) => (name === "e" && id ? [id] : []));
+  function forgetDeletion(id: string) {
+    const event = sentDeletions.get(id);
+    if (!event) return;
+    sentDeletions.delete(id);
+    deletionBytes -= eventBytes(event);
+    for (const target of deletionTargets(event)) {
+      const held = deletionsByTarget.get(target);
+      held?.delete(event);
+      if (!held?.size) deletionsByTarget.delete(target);
+    }
+  }
+  function forgetDeletions() {
+    sentDeletions.clear();
+    deletionsByTarget.clear();
+    deletionBytes = 0;
+  }
+  function rememberDeletions(sent: readonly RelayEvent[]) {
+    for (const event of sent) {
+      if (event.kind !== 5 && event.kind !== 9005) continue;
+      const targets = deletionTargets(event);
+      if (!targets.length) continue;
+      // One sent again becomes the newest.
+      forgetDeletion(event.id);
+      sentDeletions.set(event.id, event);
+      deletionBytes += eventBytes(event);
+      for (const target of targets) {
+        const held = deletionsByTarget.get(target) ?? new Set();
+        deletionsByTarget.set(target, held.add(event));
+      }
+      for (const oldest of sentDeletions.keys()) {
+        if (
+          sentDeletions.size <= DELETION_EVENTS &&
+          deletionBytes <= DELETION_BYTES
+        )
+          break;
+        forgetDeletion(oldest);
+      }
+    }
+  }
+  /** `received` and the remembered deletions of its events. */
+  function withDeletions(received: readonly RelayEvent[]) {
+    const incoming = new Map(received.map((event) => [event.id, event]));
+    const visible = eventVisibility(
+      allowed,
+      (id) => incoming.get(id) ?? events.get(id),
+    );
+    for (const { id } of received)
+      for (const deletion of deletionsByTarget.get(id) ?? [])
+        if (visible(deletion)) incoming.set(deletion.id, deletion);
+    return [...incoming.values()];
+  }
+  /** `added` collects the messages this adds. */
+  function accept(received: readonly RelayEvent[], added?: Set<string>) {
+    return admit(withDeletions(received), added);
+  }
+  /** Adds exactly `batch`, so a caller can check first that it fits. */
+  function admit(batch: readonly RelayEvent[], added?: Set<string>) {
     if (closed) return false;
     retract(batch);
     const changed = new Set<string>();
     const incoming = new Map(batch.map((event) => [event.id, event]));
     const owners = channelOwnership((id) => incoming.get(id) ?? events.get(id));
     let evicted = false;
+    let admittedEdits: RelayEvent[] | undefined;
     // Roots of this batch's replies, resolved before an eviction can drop
     // them and recorded as each reply is admitted.
     const pendingRoots = new Map<string, string>();
@@ -3807,9 +4118,11 @@ export function createUnread({
       const size = eventBytes(event);
       if (size > EVIDENCE_BYTES) {
         events.clear();
+        unedited.clear();
         verifiedRoots.clear();
         rootChannels.clear();
         indexed = false;
+        invalidateAllFolds();
         forget();
         known.clear();
         capped.clear();
@@ -3831,10 +4144,16 @@ export function createUnread({
           if (found !== undefined && found !== pending.id)
             pendingRoots.set(pending.id, found);
         }
-        evictOldest(size);
+        evictOldest(size, changed);
+        evictions++;
         evicted = true;
       }
       events.set(event.id, event);
+      if (event.kind === 40003) {
+        if (!admittedEdits) admittedEdits = [];
+        admittedEdits.push(event);
+      }
+      if (contentKind(event)) added?.add(event.id);
       const pendingRoot = pendingRoots.get(event.id);
       if (pendingRoot !== undefined) recordRoot(event, pendingRoot);
       bytes += size;
@@ -3842,19 +4161,21 @@ export function createUnread({
       for (const channel of channels) {
         known.add(channel);
         changed.add(channel);
+        invalidateChannelFold(channel);
       }
       // The recursively resolved owner set already includes every activity
       // projection affected by a deletion, including delete-of-edit chains.
     }
-    if (evicted) dropOrphans();
+    if (evicted) dropOrphans(changed);
     if (changed.size) {
       // The session admits profiles from this same batch after unread evidence.
-      if (profiles)
+      if (profiles && admittedEdits?.length) {
+        const editsToCheck = admittedEdits;
         queueMicrotask(() => {
           if (closed) return;
           const authors = new Set<string>();
-          for (const edit of events.values()) {
-            if (edit.kind !== 40003) continue;
+          for (const edit of editsToCheck) {
+            if (!events.has(edit.id)) continue;
             for (const [name, id] of edit.tags) {
               const original = name === "e" && id ? events.get(id) : undefined;
               if (original && contentKind(original)) {
@@ -3866,10 +4187,11 @@ export function createUnread({
           if (authors.size)
             void profiles.ensure([...authors], "background").catch(() => {});
         });
-      const global = evicted || freshness !== "observed";
+      }
+      const freshnessChanged = freshness !== "observed";
       freshness = "observed";
       // A freshness change is state, not just new evidence: settle it now.
-      publish(global ? undefined : changed, !global);
+      publish(freshnessChanged ? undefined : changed, !freshnessChanged);
       const quietChannels = quietAgents
         ? [...changed].filter((id) => quietAgents.names(id))
         : [];
@@ -4000,6 +4322,19 @@ export function createUnread({
       }
     });
   }
+  /** A channel's key and those of its messages and threads held here: what a
+   * read of the channel fences on and clears. */
+  function retainedKeys(channelId: string) {
+    const keys = new Set([channelId]);
+    for (const { event, rootId } of byChannel.get(channelId) ?? []) {
+      keys.add(`msg:${event.id}`);
+      if (rootId) keys.add(`thread:${rootId}`);
+      // A retained top-level message establishes its thread's channel even
+      // when that thread's replies are outside our bounded evidence window.
+      if (!threadReference(event)) keys.add(`thread:${event.id}`);
+    }
+    return keys;
+  }
   // Capture evidence and time once per click, including every channel in a sweep.
   function channelReadIntent(
     channelId: string,
@@ -4025,14 +4360,7 @@ export function createUnread({
             (newest, { event }) => Math.max(newest, event.created_at),
             clickedAt,
           );
-    const keys = new Set([channelId]);
-    for (const { event, rootId } of rows) {
-      keys.add(`msg:${event.id}`);
-      if (rootId) keys.add(`thread:${rootId}`);
-      // A retained top-level message establishes its thread's channel even
-      // when that thread's replies are outside our bounded evidence window.
-      if (!threadReference(event)) keys.add(`thread:${event.id}`);
-    }
+    const keys = retainedKeys(channelId);
     const valid = channelIntentValid(channelId);
     const visit = visits.get(channelId) ?? 0;
     const undoValid = () => valid() && (visits.get(channelId) ?? 0) === visit;
@@ -4055,6 +4383,21 @@ export function createUnread({
       return result;
     };
   }
+  /** Whether Mark all as read sweeps this channel from what is held here:
+   * unread evidence or a local mark. The sidebar can be quiet while unopened
+   * replies still have receipts, and explicit Mark all must consume retained
+   * unread intent, not styling. */
+  const sweeps = (
+    channel: ReturnType<typeof channels.list>["channels"][number],
+  ) =>
+    compute({ kind: "channel", channelId: channel.id }).manual !== "none" ||
+    (byChannel.get(channel.id) ?? []).some(
+      (entry) =>
+        isUnread(entry, reads.state(), channel.channelType === "dm") ||
+        !!(entry.rootId && reads.localUnread(`thread:${entry.rootId}`)) ||
+        (!threadReference(entry.event) &&
+          !!reads.localUnread(`thread:${entry.event.id}`)),
+    );
   const capability: UnreadCapability = Object.freeze<UnreadCapability>({
     inbox,
     subscribeInbox(listener) {
@@ -4127,8 +4470,9 @@ export function createUnread({
       if (explicit !== undefined) return explicit;
       indexEvidence();
       // The reference's automatic follow, which `conversation` applies to
-      // every reply under the root: the viewer wrote or replied in the thread.
-      return ownThreads.has(key);
+      // every reply under the root: the viewer wrote or replied in the thread,
+      // or was tagged in an unmuted thread when `followTaggedThreads` is on.
+      return autoFollows(key);
     },
     async follow(channelId, rootId, following) {
       if (closed || !allowed(channelId) || !/^[0-9a-f]{64}$/i.test(rootId))
@@ -4238,21 +4582,30 @@ export function createUnread({
               (local) => reads.localUnread(local) && !shields(local, stay),
             );
           dmReadCut = cut;
-          dmRead =
-            (ownValue(reads.state().frontiers, channelId) ?? -1) < cut ||
-            manual(channelId) ||
-            reminders.length
-              ? ordered.read(
+          const state = reads.state();
+          const needsRead = (ownValue(state.frontiers, channelId) ?? -1) < cut;
+          const endManual =
+            !!manual(channelId) ||
+            overrideActive(
+              ownValue(state.overrides, channelId),
+              effectiveFrontier(state, channelId),
+            );
+          const fresh = (journal: ReadJournal) =>
+            valid(journal) &&
+            requireMessage(target, id) === event &&
+            reminders.every(
+              (local) => manual(local, journal) <= manualRevision,
+            );
+          dmRead = needsRead
+            ? ordered.read(channelId, cut, fresh, true, [
+                channelId,
+                ...reminders,
+              ])
+            : endManual || reminders.length
+              ? ordered.clearLocalUnread(
                   channelId,
-                  cut,
-                  (journal) =>
-                    valid(journal) &&
-                    requireMessage(target, id) === event &&
-                    reminders.every(
-                      (local) => manual(local, journal) <= manualRevision,
-                    ),
-                  true,
-                  [channelId, ...reminders],
+                  endManual ? [channelId, ...reminders] : reminders,
+                  fresh,
                 )
               : Promise.resolve();
           return dmRead;
@@ -4532,8 +4885,7 @@ export function createUnread({
           }));
         // Reading a Solo chat from Activity also ends its whole-chat mark.
         const marked = snapshot(target).manual !== "none";
-        const covered =
-          (ownValue(state.frontiers, channelId) ?? -1) >= cut && !marked;
+        const covered = (ownValue(state.frontiers, channelId) ?? -1) >= cut;
         return reads.readMessages(
           covered
             ? marks
@@ -4542,7 +4894,7 @@ export function createUnread({
           valid,
           false,
           undefined,
-          [],
+          marked ? [channelId] : [],
           { explicit: true },
         );
       });
@@ -4799,23 +5151,7 @@ export function createUnread({
           (channel) =>
             allowed(channel.id) && (!channelIds || channelIds.has(channel.id)),
         )
-        .filter((channel) => {
-          const current = compute({ kind: "channel", channelId: channel.id });
-          // The sidebar can be quiet while unopened replies still have receipts.
-          // Explicit Mark all must consume retained unread intent, not styling.
-          return (
-            current.manual !== "none" ||
-            (byChannel.get(channel.id) ?? []).some(
-              (entry) =>
-                isUnread(entry, reads.state(), channel.channelType === "dm") ||
-                !!(
-                  entry.rootId && reads.localUnread(`thread:${entry.rootId}`)
-                ) ||
-                (!threadReference(entry.event) &&
-                  !!reads.localUnread(`thread:${entry.event.id}`)),
-            )
-          );
-        });
+        .filter(sweeps);
       // All channels share one saved revision cut, reserved before queued writes.
       const savedCut = selected.length
         ? reads.captureLocalUnreadRevision()
@@ -4891,17 +5227,23 @@ export function createUnread({
       );
       endCoveredLocal();
       // A reply in a thread you don't follow would never show as unread, so
-      // marking it follows the thread, as replying would.
+      // marking it follows the thread, as replying would. Save an explicit
+      // follow when only a temporary tag (not an explicit choice or own
+      // participation) follows the thread, so deleting or evicting the tag
+      // keeps the reminder visible.
       const root =
         target.kind === "message"
           ? byId.get(target.messageId)?.rootId
           : undefined;
       const rootEvent = root ? events.get(root) : undefined;
+      indexEvidence();
+      const lastingFollow = (key: string) =>
+        choices().get(key) ?? ownThreads.has(key);
       if (
         root &&
         !isDm(target.channelId) &&
         !(rootEvent && agentAudience(rootEvent)) &&
-        !capability.following(target.channelId, root)
+        !lastingFollow(conversationKey(target.channelId, root.toLowerCase()))
       )
         // The mark is saved; a follow that fails to save leaves it standing.
         void capability
@@ -4974,11 +5316,8 @@ export function createUnread({
     const known = times.filter((time) => time !== undefined);
     return known.length ? Math.max(...known) : undefined;
   };
-  const previewTargetKey = (
-    channelId: string,
-    messageId: string,
-    rootId?: string,
-  ) => `${channelId}:${messageId}:${rootId ?? ""}`;
+  const previewTargetKey = (channelId: string, messageId: string) =>
+    `${channelId}:${messageId}`;
   const afterFrontierCacheKey = (
     channelId: string,
     previewId: string,
@@ -5001,11 +5340,7 @@ export function createUnread({
     rootId: string,
   ) =>
     effectiveFrontier(state, `thread:${rootId}`, channelId) !== undefined ||
-    ownValue(state.frontiers, `thread-activity:${rootId}`) !== undefined ||
-    overrideActive(
-      ownValue(state.overrides, channelId),
-      ownValue(state.frontiers, channelId),
-    );
+    ownValue(state.frontiers, `thread-activity:${rootId}`) !== undefined;
   const isChannelCutOff = (channelId: string, state: ReadState) =>
     !closed &&
     allowed(channelId) &&
@@ -5122,14 +5457,12 @@ export function createUnread({
     channelId: string,
     messageId: string,
     state: ReadState,
-    rootId?: string,
     muted = false,
   ): boolean | undefined {
     if (closed || !allowed(channelId)) return undefined;
     indexEvidence();
     if (tombstones.has(messageId)) return false;
     let entry = byId.get(messageId);
-    const fromPreview = !entry;
     if (!entry) {
       const fetched =
         previewEvents.get(messageId) ?? lookupEvents.get(messageId);
@@ -5137,39 +5470,6 @@ export function createUnread({
         entry = evidenceOf(fetched, channelId);
     }
     if (!entry || entry.channelId !== channelId) return undefined;
-    const dm = isDm(channelId);
-    if (rootId !== undefined) {
-      const knownRoot = entry.rootId ?? entry.threadRootId;
-      if (
-        selfAuthored(entry) ||
-        entry.quiet ||
-        (entry.agentQuiet && !agentMention(entry)) ||
-        !entry.parentId ||
-        (knownRoot !== undefined
-          ? knownRoot !== rootId
-          : entry.parentId !== rootId)
-      )
-        return false;
-      if (coveredByFallbackThreadRoot(entry, state, rootId)) return false;
-      const explicitChoice = choices().get(conversationKey(channelId, rootId));
-      if (explicitChoice === false && !entry.mentioned) return false;
-      const rootEvent =
-        byId.get(rootId)?.event ??
-        lookupEvents.get(rootId) ??
-        previewEvents.get(rootId);
-      const key = conversationKey(channelId, rootId);
-      const inThread =
-        explicitChoice === true ||
-        entry.mentioned ||
-        conversation(entry) ||
-        rootEvent?.pubkey === viewer ||
-        previewMembership.get(key) === true;
-      if (inThread) return afterFrontier(entry, state, dm);
-      if (previewMembership.get(key) === false) return false;
-      if (fromPreview || (dm && entry.rootId === undefined)) return undefined;
-      if (unknownConversation(entry, dm)) return undefined;
-      return false;
-    }
     return timelineUnread(entry, state, muted);
   }
   /** Whether a timeline message counts as unread for carryover: not covered
@@ -5216,120 +5516,103 @@ export function createUnread({
     }
     return true;
   }
+  type Retained = readonly Readonly<{ channelId: string; messageId: string }>[];
+  let retaining = false;
+  /** The newest `retain` call not yet started. */
+  let toRetain: Retained | undefined;
+  /** What passes since the last repair covered, found or not. */
+  let retained = new Set<string>();
+  /** Reads messages the repair's newest sample missed into evidence, one pass
+   * at a time. Until the next repair, a pass asks only for messages the last
+   * one did not cover. Does nothing until the first sample is in. */
+  async function retain(targets: Retained): Promise<void> {
+    if (closed || !sampled) return;
+    toRetain = targets;
+    if (retaining) return;
+    retaining = true;
+    try {
+      while (toRetain) {
+        const ids = new Set(
+          toRetain.flatMap(({ channelId, messageId }) =>
+            allowed(channelId) ? [messageId] : [],
+          ),
+        );
+        toRetain = undefined;
+        const missing = [...ids].filter(
+          (id) => !retained.has(id) && !events.has(id),
+        );
+        if (missing.length) editPage?.abort();
+        const repair = repairs;
+        if (
+          (await readIdsInBatches(missing, contentKinds, true, (found) =>
+            accept(found, unedited),
+          )) &&
+          repair === repairs
+        ) {
+          if (retained.size > 10_000) retained = ids;
+          else for (const id of ids) retained.add(id);
+        }
+      }
+    } finally {
+      retaining = false;
+      void readEdits();
+    }
+  }
+  /** Replaces the threads the relay lists as muted; undefined when its list
+   * isn't read yet. */
+  function setMutedThreads(
+    threads: readonly Readonly<{ channelId: string; id: string }>[] | undefined,
+  ) {
+    if (closed) return;
+    indexEvidence();
+    const before = new Set([...taggedThreads].filter(autoFollows));
+    mutedThreads =
+      threads &&
+      new Set(
+        threads.map(({ channelId, id }) =>
+          conversationKey(channelId, id.toLowerCase()),
+        ),
+      );
+    const changed = new Set<string>();
+    for (const key of taggedThreads)
+      if (before.has(key) !== autoFollows(key))
+        changed.add(key.slice(0, key.indexOf(":")));
+    if (changed.size) followsChanged(changed);
+  }
   async function resolvePreviewsForCarryover(
     targets: readonly Readonly<{
       channelId: string;
       messageId: string;
-      rootId?: string;
     }>[],
   ): Promise<boolean> {
     if (closed || !targets.length) return true;
     indexEvidence();
     const wanted = new Map<string, string>();
-    const wantedRoots = new Set<string>();
-    const addWanted = (channelId: string, id: string, isRoot = false) => {
+    for (const { channelId, messageId } of targets) {
       if (
         !allowed(channelId) ||
-        byId.has(id) ||
-        tombstones.has(id) ||
-        lookupEvents.has(id) ||
-        previewEvents.has(id) ||
-        (isRoot && missingRoots.has(id))
-      )
-        return;
-      wanted.set(id, channelId);
-      if (isRoot) wantedRoots.add(id);
-    };
-    for (const { channelId, messageId, rootId } of targets) {
-      addWanted(channelId, messageId);
-      if (rootId) addWanted(channelId, rootId, true);
-    }
-    const ids = [...wanted.keys()];
-    const generation = epoch;
-    const fetchedAll = await readIdsInBatches(
-      ids,
-      contentKinds,
-      true,
-      (fetched, batch) => {
-        const deletions = collectDeletions(fetched);
-        for (const event of fetched) {
-          if (!contentKind(event)) continue;
-          const expectedChannel = wanted.get(event.id);
-          if (!expectedChannel || channelOf(event) !== expectedChannel)
-            continue;
-          if (deletedBy(deletions, event)) {
-            tombstones.add(event.id);
-            continue;
-          }
-          missingRoots.delete(event.id);
-          previewEvents.set(event.id, event);
-        }
-        for (const id of batch) {
-          if (
-            wantedRoots.has(id) &&
-            !byId.has(id) &&
-            !tombstones.has(id) &&
-            !lookupEvents.has(id) &&
-            !previewEvents.has(id)
-          ) {
-            missingRoots.add(id);
-          }
-        }
-      },
-    );
-    if (!fetchedAll) return false;
-    for (const { channelId, messageId, rootId } of targets) {
-      if (!rootId || !allowed(channelId)) continue;
-      if (closed || generation !== epoch) return false;
-      const key = conversationKey(channelId, rootId);
-      if (previewMembership.has(key)) continue;
-      if (choices().get(key) !== undefined) continue;
-      const previewEvent =
-        byId.get(messageId)?.event ??
-        previewEvents.get(messageId) ??
-        lookupEvents.get(messageId);
-      if (!previewEvent || channelOf(previewEvent) !== channelId) continue;
-      const reference = threadReference(previewEvent);
-      if (!reference) continue;
-      const entry = byId.get(messageId) ?? evidenceOf(previewEvent, channelId);
-      if (
-        selfAuthored(entry) ||
-        entry.quiet ||
-        (entry.agentQuiet && !agentMention(entry)) ||
-        entry.mentioned ||
-        conversation(entry)
+        byId.has(messageId) ||
+        tombstones.has(messageId) ||
+        lookupEvents.has(messageId) ||
+        previewEvents.has(messageId)
       )
         continue;
-      const rootEvent =
-        byId.get(rootId)?.event ??
-        lookupEvents.get(rootId) ??
-        previewEvents.get(rootId);
-      if (rootEvent?.pubkey === viewer) continue;
-      if (byId.has(messageId) && !isDm(channelId)) continue;
-      const target: Target = {
-        parentId: reference.parentId,
-        rootId,
-      };
-      let replies: readonly RelayEvent[];
-      try {
-        replies = await viewerReplies(channelId, [target]);
-      } catch {
-        return false;
-      }
-      if (closed || generation !== epoch) return false;
-      const replyDeletions = collectDeletions(replies);
-      const participated = replies.some(
-        (event) =>
-          event.pubkey === viewer &&
-          contentKind(event) &&
-          channelOf(event) === channelId &&
-          !deletedBy(replyDeletions, event) &&
-          !retracted.has(event.id) &&
-          decides(event, target),
-      );
-      previewMembership.set(key, participated);
+      wanted.set(messageId, channelId);
     }
-    return true;
+    const ids = [...wanted.keys()];
+    return readIdsInBatches(ids, contentKinds, true, (fetched) => {
+      const deletions = collectDeletions(fetched);
+      for (const event of fetched) {
+        if (!contentKind(event)) continue;
+        const expectedChannel = wanted.get(event.id);
+        if (!expectedChannel || channelOf(event) !== expectedChannel) continue;
+        if (deletedBy(deletions, event)) {
+          tombstones.add(event.id);
+          continue;
+        }
+        previewEvents.set(event.id, event);
+      }
+    });
   }
   async function resolveUnattributedReceipts(): Promise<boolean> {
     if (closed) return true;
@@ -5462,6 +5745,67 @@ export function createUnread({
   }
   return {
     capability,
+    /** Host-only, like `planCarryover`: by itself it sends no relay marks.
+     * Saves, in one write, a read position for each accessible channel in
+     * `swept` that `markAllChannelsRead` leaves alone: one with no unread
+     * evidence and no local mark here, which the relay's list shows unread.
+     * Each is read through the newest message time its swept rows preview,
+     * raised to the newest message loaded here; a channel with neither is
+     * skipped. Never the click's own time: a message arriving later that
+     * second would read as seen on other clients. Its place and unread
+     * revisions are reserved at the call. As a single channel's read does, it
+     * clears a mark unread saved before the click, on the channel, on a
+     * message or thread of it held here, or on a swept thread, even where the
+     * read position stays put. `stale` names the channels left out because
+     * access changed or a newer mark unread, on any of those, was saved
+     * first. Saves nothing on a host without read-state sync. */
+    async markChannelsReadThrough(
+      swept: ReadonlyMap<string, SweptChannel>,
+    ): ReturnType<MarkChannelsReadThrough> {
+      if (closed) throw new Error("Read target unavailable");
+      const none = { stale: new Set<string>() };
+      if (reads.snapshot().capability !== "frontier-sync") return none;
+      indexEvidence();
+      const added = channels
+        .list()
+        .channels.filter(
+          (channel) =>
+            allowed(channel.id) && swept.has(channel.id) && !sweeps(channel),
+        )
+        .flatMap(({ id }) => {
+          const timestamp = (byChannel.get(id) ?? []).reduce(
+            (newest, { event }) => Math.max(newest, event.created_at),
+            swept.get(id)?.at ?? 0,
+          );
+          return timestamp ? [{ channelId: id, timestamp }] : [];
+        });
+      if (!added.length) return none;
+      // One saved revision cut and each channel's place, reserved now: a mark
+      // unread saved after this call is newer than the click.
+      const savedCut = reads.captureLocalUnreadRevision();
+      const reading = added.map((channel) => {
+        // A swept thread often has no message loaded here.
+        const keys = [
+          ...new Set([
+            ...retainedKeys(channel.channelId),
+            ...(swept.get(channel.channelId)?.roots ?? []).map(
+              (rootId) => `thread:${rootId}`,
+            ),
+          ]),
+        ];
+        return {
+          ...channel,
+          keys,
+          valid: channelIntentValid(channel.channelId),
+          fence: reads.captureLocalUnread(keys, savedCut),
+        };
+      });
+      const { result, stale } = await serializeChannels(
+        reading.map(({ channelId }) => channelId),
+        () => reads.readChannels(reading),
+      );
+      return { ...(result && { result }), stale: new Set(stale) };
+    },
     /** Passive, no-fetch, no-refold local unread state for shadow comparison.
      * Shares `foldUnreadTarget()` with `compute()` (omitting `want()`), and
      * returns `undefined` when `channelId` has no local evidence and no manual
@@ -5768,7 +6112,6 @@ export function createUnread({
                 channel.id,
                 preview.id,
                 state,
-                undefined,
                 channelMuted,
               );
           const channelThrough = newestTime(
@@ -5847,72 +6190,18 @@ export function createUnread({
             ? true
             : undefined;
         };
-        /** The thread row's verdict; undefined when its preview must be
-         * fetched first. */
-        const threadVerdict = (row: ActivityRow): boolean | undefined => {
-          const { preview } = row;
-          if (!preview || preview.pubkey === viewer) return false;
-          const retained = sharedPreviewUnreadOf(
-            row.channelId,
-            preview.id,
-            state,
-            row.id,
-          );
-          if (retained !== undefined) return retained;
-          if (
-            missingPreviews.has(
-              previewTargetKey(row.channelId, preview.id, row.id),
-            )
-          )
-            return false;
-          if (channelOverride(row.channelId, state)) return undefined;
-          const through = newestTime(
-            effectiveFrontier(
-              state,
-              `msg:${preview.id}`,
-              row.channelId,
-              row.id,
-            ),
-            ownValue(state.frontiers, `thread-activity:${row.id}`),
-            floor,
-          );
-          return through !== undefined && preview.createdAt <= through
-            ? false
-            : undefined;
-        };
-        /** Listed thread rows the read state does not already decide. */
-        const undecidedThreads = (channel: ListedChannel) => {
-          const shared = sharedUnreadThreadsOf(channel.id, state);
-          return channel.threads.filter(
-            (row) =>
-              !shared.has(row.id) && threadStoredIn(state, channel.id, row.id),
-          );
-        };
-
-        // 3. Batch-resolve ambiguous unretained previews and DM/thread roots.
+        // 3. Batch-resolve ambiguous unretained timeline previews.
         const needPreviews: {
           channelId: string;
           messageId: string;
-          rootId?: string;
         }[] = [];
         const seenPreviewKeys = new Set<string>();
-        const addPreview = (
-          channelId: string,
-          messageId: string,
-          rootId?: string,
-        ) => {
-          if (
-            missingPreviews.has(previewTargetKey(channelId, messageId, rootId))
-          )
+        const addPreview = (channelId: string, messageId: string) => {
+          if (missingPreviews.has(previewTargetKey(channelId, messageId)))
             return;
-          const key = `${messageId}:${rootId ?? ""}`;
-          if (seenPreviewKeys.has(key)) return;
-          seenPreviewKeys.add(key);
-          needPreviews.push(
-            rootId
-              ? { channelId, messageId, rootId }
-              : { channelId, messageId },
-          );
+          if (seenPreviewKeys.has(messageId)) return;
+          seenPreviewKeys.add(messageId);
+          needPreviews.push({ channelId, messageId });
         };
         for (const channel of listed) {
           if (evidenceDecides(channel, state, lookupIdx)) continue;
@@ -5935,10 +6224,6 @@ export function createUnread({
               facts.underOrdinaryCut)
           )
             addPreview(channel.id, facts.preview.id);
-          for (const thread of undecidedThreads(channel)) {
-            if (thread.preview && threadVerdict(thread) === undefined)
-              addPreview(channel.id, thread.preview.id, thread.id);
-          }
         }
         if (needPreviews.length) {
           const ok = await resolvePreviewsForCarryover(needPreviews).catch(
@@ -5947,16 +6232,11 @@ export function createUnread({
           if (closed) return { kind: "wait" };
           if (!ok) return { kind: "retry" };
           for (const target of needPreviews) {
-            const key = previewTargetKey(
-              target.channelId,
-              target.messageId,
-              target.rootId,
-            );
+            const key = previewTargetKey(target.channelId, target.messageId);
             const resolved = sharedPreviewUnreadOf(
               target.channelId,
               target.messageId,
               state,
-              target.rootId,
               muted.has(target.channelId),
             );
             if (resolved !== undefined) {
@@ -6011,6 +6291,7 @@ export function createUnread({
         const finalLookups = lookupStateOf(finalListed.map((c) => c.id));
 
         const targets: ActivityTarget[] = [];
+        const manualThreads: ActivityTarget[] = [];
         for (const channel of finalListed) {
           const { id: channelId } = channel;
           const sharedUnread = sharedUnreadOf(channel);
@@ -6032,24 +6313,21 @@ export function createUnread({
                 : found;
           }
           if (timeline === undefined) return { kind: "retry" };
-          const carriedThreads = new Set<string>([
-            ...[...sharedUnreadThreadsOf(channelId, state)].filter((rootId) =>
-              threadStoredIn(state, channelId, rootId),
-            ),
-            ...activeManualThreads(channelId, state),
-          ]);
-          if (!evidenceDecides(channel, state, finalLookups)) {
-            for (const row of undecidedThreads(channel)) {
-              const verdict = threadVerdict(row);
-              if (verdict === undefined) return { kind: "retry" };
-              if (verdict) carriedThreads.add(row.id);
-            }
-          }
+          // Carry only loaded unread threads; hand-marked threads go as
+          // mark_unread after carries settle. Older threads outside the loaded
+          // sample are never fetched or carried.
+          const manual = activeManualThreads(channelId, state);
           if (timeline) targets.push({ channelId });
-          for (const rootId of carriedThreads)
-            targets.push({ channelId, rootId });
+          for (const rootId of sharedUnreadThreadsOf(channelId, state)) {
+            if (!manual.has(rootId) && threadStoredIn(state, channelId, rootId))
+              targets.push({ channelId, rootId });
+          }
+          for (const rootId of manual)
+            manualThreads.push({ channelId, rootId });
         }
-        return { kind: "ready", targets };
+        return manualThreads.length
+          ? { kind: "ready", targets, manualThreads }
+          : { kind: "ready", targets };
       }
       // Reads kept landing mid-plan: run again on the next trigger instead
       // of backing off.
@@ -6126,6 +6404,19 @@ export function createUnread({
       const entry = byId.get(id);
       return entry && agentMention(entry) ? "mention" : "quiet";
     },
+    /** Whether a thread, or without `rootId` a channel's timeline, still
+     * retains an agent's message classified quiet. */
+    hasAgentQuiet(channelId: string, rootId?: string) {
+      indexEvidence();
+      return (byChannel.get(channelId) ?? []).some(
+        (entry) =>
+          entry.agentQuiet &&
+          !agentMention(entry) &&
+          (rootId
+            ? (entry.rootId ?? entry.threadRootId) === rootId
+            : !entry.threadRootId || entry.broadcast),
+      );
+    },
     /** When the channel's newest retained message that is not quiet was
      * posted: agents' messages where agents are quiet and agents-audience
      * coordination are skipped, a mention that still counts is not. */
@@ -6155,6 +6446,7 @@ export function createUnread({
     // bounded, fail-closed ancestry used for retention.
     /** Changes whenever `event` may answer differently. */
     eventsRevision: () => events.revision + witnesses.revision,
+    eventsRemovals: () => events.removals + witnesses.removals,
     event(id: string) {
       if (closed) return;
       const witnessed = witnesses.get(id);
@@ -6199,6 +6491,10 @@ export function createUnread({
       });
     },
     accept,
+    retain,
+    repairs: () => repairs,
+    rememberDeletions,
+    setMutedThreads,
     purge,
     /** `covered`: the membership route's replay was continuous, so read state
      * resumes from it instead of reading its snapshot again. */
@@ -6227,6 +6523,7 @@ export function createUnread({
       // repair the epoch bump abandons settles.
       repairAgain = requested;
       indexed = false;
+      invalidateAllFolds();
       events.clear();
       verifiedRoots.clear();
       rootChannels.clear();
@@ -6278,11 +6575,10 @@ export function createUnread({
       emptyPreviews.clear();
       missingPreviews.clear();
       afterFrontierCache.clear();
-      missingRoots.clear();
-      previewMembership.clear();
       hasMissingMsgMark.reset();
       receiptChannels.reset();
       events.clear();
+      invalidateAllFolds();
       verifiedRoots.clear();
       rootChannels.clear();
       clearInboxTimer();

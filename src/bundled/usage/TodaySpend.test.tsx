@@ -10,7 +10,7 @@ import type {
   SessionUsage,
 } from "../../features/agents/service";
 import { todayStore } from "./today";
-import { SHOWN_AGENTS, TodaySpend } from "./TodaySpend";
+import { SHOWN_AGENTS, TodaySpend, TodaySpendRow } from "./TodaySpend";
 
 afterEach(cleanup);
 
@@ -159,19 +159,32 @@ it("shows this thread's share above today's total", async () => {
     conversationReads: () => reads,
   } as unknown as Agents;
   const store = todayStore(agents);
+  const conversation = { channelId: "channel-1", threadRootId: "thread-1" };
   render(
-    <TodaySpend
-      store={store}
-      openUsage={vi.fn()}
-      channelId="channel-1"
-      threadRootId="thread-1"
-    />,
+    <>
+      <TodaySpend store={store} openUsage={vi.fn()} {...conversation} />
+      <TodaySpendRow
+        store={store}
+        openUsage={vi.fn()}
+        Row={({ label, detail, submenu }) => (
+          <section aria-label={label}>
+            {detail}
+            {submenu}
+          </section>
+        )}
+        {...conversation}
+      />
+    </>,
   );
   expect(
     await screen.findByRole("button", {
       name: "Estimated agent spend today: this thread $1.25, all $3.75",
     }),
   ).toBeTruthy();
+  // Folded into the composer's tool menu, the row's breakdown leads with it.
+  expect(screen.getByRole("region", { name: "Today" }).textContent).toContain(
+    "$3.75This thread$1.25",
+  );
 });
 
 it("shows today's total alone where agents spent nothing today", async () => {

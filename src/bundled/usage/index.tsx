@@ -4,7 +4,7 @@ import type { Agents } from "../../features/agents/service";
 import type { Navigation } from "../../features/navigation/controller";
 import type { RelayData } from "../../features/relay/service";
 import { ChartBarIcon } from "../../shared/design-system/icons";
-import { TodaySpend } from "./TodaySpend";
+import { TodaySpend, TodaySpendRow } from "./TodaySpend";
 import { todayStore } from "./today";
 import { UsagePage } from "./UsagePage";
 
@@ -44,6 +44,15 @@ export const apply: PluginModule["apply"] = (ctx) => {
       <TodaySpend
         store={today}
         openUsage={openUsage}
+        channelId={channelId}
+        threadRootId={threadRootId}
+      />
+    ),
+    menuComponent: ({ Row, channelId, threadRootId }) => (
+      <TodaySpendRow
+        store={today}
+        openUsage={openUsage}
+        Row={Row}
         channelId={channelId}
         threadRootId={threadRootId}
       />

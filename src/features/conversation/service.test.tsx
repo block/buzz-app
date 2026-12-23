@@ -29,7 +29,10 @@ const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const dispose of cleanups.splice(0)) await dispose();
 });
-function harness(module: PluginModule) {
+function harness(
+  module: PluginModule,
+  source: "external" | "bundled" = "external",
+) {
   const root = new Context();
   const runtime = new PluginRuntime(root, async () => module);
   const service = new ConversationService(root);
@@ -40,7 +43,7 @@ function harness(module: PluginModule) {
   const plugin = {
     manifest: { id: "test.tools", name: "Tools", apiVersion: 1 as const },
     enabled: true,
-    source: "external" as const,
+    source,
     revision: "one",
     previous: null,
     reloadable: true,
@@ -145,7 +148,7 @@ it("reports no slots for a ui.Workspace provider that declares none", async () =
   expect(h.service.workspaceSlots).toBeUndefined();
 });
 it("bundled Emoji really registers a picker and a renderer, including reaction metadata", async () => {
-  const h = harness(emoji);
+  const h = harness(emoji, "bundled");
   h.runtime.reconcile([h.plugin]);
   await vi.waitFor(() => expect(h.service.tools.snapshot()).toHaveLength(1));
   const custom = { shortcode: "party", url: "https://a.test/body" };
@@ -237,7 +240,7 @@ it("validates ranges, skips failures, and deterministically resolves overlap", (
 });
 
 it("bundled Mentions registers only a chooser and removal leaves the host UI available", async () => {
-  const h = harness(mentions);
+  const h = harness(mentions, "bundled");
   const composer = h.service.ui.Composer;
   h.runtime.reconcile([h.plugin]);
   await vi.waitFor(() => expect(h.service.tools.snapshot()).toHaveLength(1));
@@ -277,7 +280,7 @@ it("draws a plugin link with its plugin's renderer, not one a scope registered u
 });
 
 it("bundled Links registers, withdraws, and restores a fresh renderer", async () => {
-  const h = harness(links);
+  const h = harness(links, "bundled");
   h.runtime.reconcile([h.plugin]);
   await vi.waitFor(() => expect(h.service.links.snapshot()).toHaveLength(1));
   const first = h.service.links.snapshot()[0];
@@ -296,6 +299,14 @@ it("accepts a boolean ownsSurface on a message renderer and rejects anything els
     inject: ["conversation"],
     apply(ctx) {
       const base = { title: "Card", matches: () => true, component: Component };
+      for (const minimized of [null, { badge: 1 }, { title: "Card" }])
+        expect(() =>
+          ctx.conversation.registerMessage({
+            ...base,
+            id: "bad",
+            minimized,
+          } as never),
+        ).toThrow("minimized");
       for (const ownsSurface of ["true", 1, null, {}])
         expect(() =>
           ctx.conversation.registerMessage({
@@ -376,6 +387,43 @@ it("accepts a tool placed beside Send and rejects any other placement", async ()
   expect(h.service.tools.snapshot().map((tool) => tool.placement)).toEqual([
     "send",
   ]);
+});
+
+it("lets only a bundled plugin give a tool a menu row", async () => {
+  const tool = {
+    id: "snippets",
+    title: "Snippets",
+    component: Component,
+    menuComponent: Component,
+  };
+  const external = harness({
+    inject: ["conversation"],
+    apply(ctx) {
+      expect(() => ctx.conversation.registerTool(tool)).toThrow(
+        "only to bundled plugins",
+      );
+    },
+  });
+  external.runtime.reconcile([external.plugin]);
+  await vi.waitFor(() =>
+    expect(
+      external.runtime.snapshot()[external.plugin.manifest.id]?.status,
+    ).toBe("active"),
+  );
+  expect(external.service.tools.snapshot()).toEqual([]);
+  const bundled = harness(
+    {
+      inject: ["conversation"],
+      apply(ctx) {
+        ctx.conversation.registerTool(tool);
+      },
+    },
+    "bundled",
+  );
+  bundled.runtime.reconcile([bundled.plugin]);
+  await vi.waitFor(() =>
+    expect(bundled.service.tools.snapshot()).toHaveLength(1),
+  );
 });
 
 it("rejects a message action popover without a title and component, or off a menu action, and keeps an accepted one as registered", async () => {
@@ -606,10 +654,30 @@ it("registers a details policy and withdraws it with its plugin", async () => {
   );
 });
 
-it("registers a thread broadcast policy and withdraws it with its plugin", async () => {
+it("withdraws minimization and thread broadcast policies with their plugin", async () => {
   const h = harness({
     inject: ["conversation"],
     apply(ctx) {
+      expect(ctx.conversation.minimizedMessages).toBe(true);
+      for (const invalid of [
+        { id: undefined },
+        { subscribe: null },
+        { keepExpanded: true },
+      ])
+        expect(() =>
+          ctx.conversation.registerMinimizationPolicy?.({
+            id: "invalid",
+            keepExpanded: () => false,
+            subscribe: () => () => {},
+            ...invalid,
+          } as never),
+        ).toThrow("minimization");
+      ctx.conversation.registerMinimizationPolicy?.({
+        id: "mentions",
+        keepExpanded: ({ message, viewer }) =>
+          !!viewer && message.mentions.includes(viewer),
+        subscribe: () => () => {},
+      });
       ctx.conversation.registerThreadBroadcastPolicy?.({
         id: "private-replies",
         hide: ({ hasOtherHuman }) => !hasOtherHuman,
@@ -621,10 +689,12 @@ it("registers a thread broadcast policy and withdraws it with its plugin", async
   await vi.waitFor(() =>
     expect(h.service.threadBroadcastPolicies.snapshot()).toHaveLength(1),
   );
+  expect(h.service.minimizationPolicies.snapshot()).toHaveLength(1);
   h.runtime.reconcile([]);
   await vi.waitFor(() =>
     expect(h.service.threadBroadcastPolicies.snapshot()).toHaveLength(0),
   );
+  expect(h.service.minimizationPolicies.snapshot()).toHaveLength(0);
 });
 
 it("registers a composer default and withdraws it with its plugin", async () => {
@@ -817,11 +887,11 @@ it("makes a supplement only through registerCompletionSupplement", async () => {
 });
 it.each([
   [emoji, ["typeahead"]],
-  [mentions, ["typeahead", "folders", "skills"]],
+  [mentions, ["typeahead", "quiet", "folders", "skills"]],
 ])(
   "bundled plugin registers its own completion providers",
   async (module, ids) => {
-    const h = harness(module);
+    const h = harness(module, "bundled");
     h.runtime.reconcile([h.plugin]);
     await vi.waitFor(() =>
       expect(h.service.completions.snapshot().map(({ id }) => id)).toEqual(ids),

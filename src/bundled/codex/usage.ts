@@ -657,9 +657,14 @@ export async function readUsage(
   agent: Readonly<{ key: string; pubkey: string; name: string }>,
   since: number,
   signal: AbortSignal,
+  waiting = false,
 ): Promise<SessionUsage[]> {
   const { spawn } = host;
-  const queue = await withServer(spawn, signal, async (rpc) => {
+  // `spawn` itself keys what is kept between reads, so only the start differs.
+  const start: Spawn = waiting
+    ? (id, options) => spawn(id, { ...options, makeRoom: { signal } })
+    : spawn;
+  const queue = await withServer(start, signal, async (rpc) => {
     const named = await list(rpc, { searchTerm: `· ${agent.name}` }, since);
     return Promise.all(
       named

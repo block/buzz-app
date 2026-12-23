@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EventData } from "../../features/relay/events";
 import { turnPrompt } from "../claude-code/prompt";
 import { REQUEST_TIMEOUT_MS } from "./goose";
+import { PROCESS_LIMIT } from "../../features/host/service";
 import { type FakeSession, fakeSpawn } from "./goose-testing";
 import { standalonePrompt } from "./runtime";
 import { GooseHistory, marked } from "./transcript";
@@ -1493,4 +1494,70 @@ it("counts a community lifetime first opened by an unaddressed wake", () => {
   ]);
   expect(session?.observations).toHaveLength(1);
   expect(session?.channelId).toBeUndefined();
+});
+
+/** A goose on a host at its process limit: only a start that makes room gets
+ * one. `hold`, when given, delays each refusal until it resolves. */
+function full(hold?: Promise<void>) {
+  const fake = fakeSpawn({
+    home: "/home/test",
+    history: [
+      {
+        sessionId: "mine",
+        title: "Grok · #general · mine",
+        cwd: "/home/test/.buzz",
+        updatedAt: "2026-06-15T08:00:00Z",
+        conversation: [user(ask()), reply(start + 1, tokens(1, 2, 3, 0.5))],
+      },
+    ],
+  });
+  const spawn = vi.fn(async (...args: Parameters<typeof fake.spawn>) => {
+    if (!args[1]?.makeRoom) {
+      await hold;
+      throw PROCESS_LIMIT;
+    }
+    return fake.spawn(...args);
+  });
+  return { spawn, history: new GooseHistory({ ...fake, spawn }) };
+}
+const usageOf = (history: GooseHistory, waiting?: boolean) =>
+  readUsage(
+    history,
+    agent,
+    "~/.buzz",
+    Date.parse("2026-06-01T00:00:00Z"),
+    new AbortController().signal,
+    [],
+    undefined,
+    undefined,
+    waiting,
+  );
+const ids = (sessions: readonly { id: string }[]) =>
+  sessions.map((session) => session.id);
+
+it("makes room at the process limit for a read someone waits on", async () => {
+  expect(ids(await usageOf(full().history, true))).toEqual(["mine"]);
+});
+
+it("never makes room for a read nobody waits on", async () => {
+  const goose = full();
+  await expect(usageOf(goose.history)).rejects.toBe(PROCESS_LIMIT);
+  expect(goose.spawn).toHaveBeenCalledTimes(1);
+});
+
+it("makes room for a waited read that joins a background listing", async () => {
+  let release = () => {};
+  const goose = full(
+    new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  );
+  const background = usageOf(goose.history);
+  await vi.waitFor(() => expect(goose.spawn).toHaveBeenCalled());
+  const waited = usageOf(goose.history, true);
+  await new Promise((resolve) => setTimeout(resolve));
+  release();
+  expect(ids(await waited)).toEqual(["mine"]);
+  expect(ids(await background)).toEqual(["mine"]);
+  expect(goose.spawn).toHaveBeenCalledTimes(2);
 });

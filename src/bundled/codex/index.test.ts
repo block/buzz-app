@@ -34,14 +34,18 @@ afterEach(() => {
 });
 
 /** Applies the plugin to a stand-in context and returns the registered type. */
-function applied(binding?: AgentExecutionBinding, applyType = apply) {
+function applied(
+  binding?: AgentExecutionBinding,
+  applyType = apply,
+  spawn = vi.fn(),
+) {
   let type: AgentType | undefined;
   const subscribe = () => () => undefined;
   const ctx = {
     agentProtection: { registerModels: vi.fn() },
     settingsCards: { register: vi.fn() },
     pluginOwner: { id: "buzz.codex", revision: "r1" },
-    host: { spawn: vi.fn(), readFile: vi.fn(), request: vi.fn() },
+    host: { spawn, readFile: vi.fn(), request: vi.fn() },
     agents: {
       executionBinding: () => binding,
       inspectExecution: async () => binding,
@@ -359,4 +363,25 @@ it("reports remote usage as unavailable before reading desktop history", async (
       signal: new AbortController().signal,
     }),
   ).rejects.toThrow("Usage is unavailable for remote Codex agents");
+});
+
+it("makes room for a usage read someone waits on", async () => {
+  const spawn = vi.fn().mockRejectedValue(new Error("refused"));
+  const type = applied(undefined, apply, spawn);
+  const signal = new AbortController().signal;
+  await expect(
+    type?.usage?.(
+      {
+        key: "a".repeat(64),
+        name: "Sol",
+        relay: "wss://relay.example.com",
+        owner: "f".repeat(64),
+      } as never,
+      { since: 0, signal, waiting: true },
+    ),
+  ).rejects.toThrow("refused");
+  expect(spawn).toHaveBeenCalledWith(
+    "app-server",
+    expect.objectContaining({ makeRoom: { signal } }),
+  );
 });

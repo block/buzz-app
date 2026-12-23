@@ -56,8 +56,8 @@ function rowCounts(
  * still counts. With a gate only the ones known to be in `channelIds` do. Ones
  * in `unplaced` channels are treated as if their message were not held. */
 function mentionsBeside(
-  { rows, mentions = [] }: ActivityState,
-  scopeOf: (id: string) => ActivityTarget | undefined,
+  rows: ActivityState["rows"],
+  scopes: readonly (ActivityTarget | undefined)[],
   channelIds: ReadonlyMap<string, unknown>,
   unplaced: ReadonlySet<string>,
   total: number,
@@ -65,8 +65,7 @@ function mentionsBeside(
 ): number {
   let inRows = 0;
   let beside = 0;
-  for (const id of mentions) {
-    const scope = scopeOf(id);
+  for (const scope of scopes) {
     if (!scope || !channelIds.has(scope.channelId)) continue;
     if (unplaced.has(scope.channelId)) continue;
     if (rowCounts(rows, scope)) inRows++;
@@ -175,7 +174,7 @@ export function observeCommunityUnread(
   // Whether a gate leaves out a conversation the relay's totals include.
   let gated = false;
   // Every watch hears each relay change, so one count serves them all. Reset
-  // when `gated`, `dms` or what is known to be hidden changes.
+  // when `gated`, `dms` or `hidden` changes.
   let relayCount:
     | {
         state: ActivityState;
@@ -190,7 +189,6 @@ export function observeCommunityUnread(
       ? session.channelLifecycle
       : undefined;
   let hidden = new Set(visibility?.snapshot().hidden);
-  let hiddenLoaded = visibility?.snapshot().status === "ready";
   const countRelay = (state: ActivityState) => {
     const { totals, mentions } = state;
     if (!totals) return;
@@ -202,13 +200,19 @@ export function observeCommunityUnread(
       relayCount.watches !== watches ||
       relayCount.revision !== revision
     ) {
+      const scopes = (mentions ?? []).map((id) =>
+        session.relayActivity?.messageScope(id),
+      );
+      const inHidden = scopes.filter(
+        (scope) => scope && hidden.has(scope.channelId),
+      ).length;
       // The relay names mentions in hidden DMs but leaves them out of its total.
-      // Until this session knows which are hidden, a difference could be any DM.
+      // A difference the known hidden DMs don't explain could be any DM.
       const unplaced =
-        hiddenLoaded || mentions?.length === totals.mention ? hidden : dms;
+        scopes.length - inHidden === totals.mention ? hidden : dms;
       const mention = mentionsBeside(
-        state,
-        (id) => session.relayActivity?.messageScope(id),
+        state.rows,
+        scopes,
         channels,
         unplaced,
         totals.mention,
@@ -390,16 +394,8 @@ export function observeCommunityUnread(
     if (membership || typesChanged || gated !== wasGated || !current) changed();
   };
   const stopVisibility = visibility?.subscribe(() => {
-    const { status, hidden: ids } = visibility.snapshot();
-    // A refresh keeps the last list; `idle` means it was dropped.
-    const loaded = status === "ready" || (hiddenLoaded && status !== "idle");
-    if (
-      loaded === hiddenLoaded &&
-      ids.length === hidden.size &&
-      ids.every((id) => hidden.has(id))
-    )
-      return;
-    hiddenLoaded = loaded;
+    const ids = visibility.snapshot().hidden;
+    if (ids.length === hidden.size && ids.every((id) => hidden.has(id))) return;
     hidden = new Set(ids);
     relayCount = undefined;
     if (!current) changed();

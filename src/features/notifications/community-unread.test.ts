@@ -13,7 +13,11 @@ import {
   type UnreadGates,
 } from "./community-unread";
 import { soloConversation } from "../../bundled/focus/status";
-import type { ActivityRow, ActivityTotals } from "../relay/activity-api";
+import type {
+  ActivityRow,
+  ActivityTarget,
+  ActivityTotals,
+} from "../relay/activity-api";
 import type { ActivityState } from "../relay/activity-store";
 
 const viewer = "a".repeat(64);
@@ -1103,13 +1107,13 @@ it.each<{
   },
 );
 
-it("on /buzz/v1, a tag is placed when its message arrives, and tags that may be archived or hidden don't change the relay's total", () => {
+it("on /buzz/v1, a tag is placed when its message arrives, DM tags only when hidden DMs explain the relay's total, and tags past 99 by id", () => {
   const fake = fakeSession();
   const changes = signal();
   const visibility = signal();
-  let status = "loading";
+  let hidden: string[] = [];
   let revision = 0;
-  const scopes = new Map<string, { channelId: string }>();
+  const scopes = new Map<string, ActivityTarget>();
   const dm = { kind: "dm", id: "dm", channelId: "dm", unread: true };
   let state: ActivityState = {
     ...relayState(relayTotals({ dm: 1, mention: 1 })),
@@ -1118,7 +1122,7 @@ it("on /buzz/v1, a tag is placed when its message arrives, and tags that may be 
   };
   Object.assign(fake.session, {
     channelLifecycle: {
-      snapshot: () => ({ status, hidden: [] }),
+      snapshot: () => ({ hidden }),
       subscribe: visibility.subscribe,
     },
     relayActivity: {
@@ -1138,23 +1142,31 @@ it("on /buzz/v1, a tag is placed when its message arrives, and tags that may be 
   fake.set("dm", {});
   expect(published()).toEqual({ unread: true, attention: 1 });
 
-  // The relay leaves one tag out of its total. Until this session knows which
-  // DMs are hidden, that could be the DM's.
+  // The relay leaves one tag out of its total. That could be the DM's, hidden on
+  // another device, until this session can tell which one it is.
   state = { ...state, mentions: ["tag0", "tag1"] };
   changes.emit();
   expect(published()).toEqual({ unread: true, attention: 2 });
-  status = "ready";
-  visibility.emit();
-  expect(published()).toEqual({ unread: true, attention: 1 });
-  // A refresh keeps what was loaded.
-  status = "loading";
+  scopes.set("tag1", { channelId: "away" });
+  hidden = ["away"];
   visibility.emit();
   expect(published()).toEqual({ unread: true, attention: 1 });
 
-  // 99 in the DM, and one more whose message isn't held.
-  const mentions = Array.from({ length: 100 }, (_, i) => `tag${i}`);
-  for (const id of mentions.slice(0, 99)) scopes.set(id, { channelId: "dm" });
-  state = { ...state, totals: relayTotals({ dm: 1, mention: 99 }), mentions };
+  // The relay's total stops at 99: 99 tags in one thread, 3 in its channel.
+  fake.channelType("team", "stream");
+  const thread = { kind: "thread", id: "root", channelId: "team" };
+  const mentions = Array.from({ length: 102 }, (_, i) => `tag${i}`);
+  mentions.forEach((id, i) => {
+    scopes.set(id, { channelId: "team", ...(i < 99 && { rootId: "root" }) });
+  });
+  state = {
+    ...state,
+    totals: relayTotals({ thread: 1, mention: 99 }),
+    rows: new Map([
+      ["thread:root", { ...thread, unread: true } as ActivityRow],
+    ]),
+    mentions,
+  };
   changes.emit();
-  expect(published()).toEqual({ unread: true, attention: 1 });
+  expect(published()).toEqual({ unread: true, attention: 4 });
 });

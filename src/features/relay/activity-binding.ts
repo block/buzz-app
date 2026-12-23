@@ -175,7 +175,9 @@ function joinWatcher(
 /** Calls `changed` when the confirmed set of hidden DMs changes. The first
  * `ready` snapshot—and the first after an `idle` reset such as `clearCache`—
  * sets the baseline without triggering a read, since the list's start read
- * already excludes DMs hidden beforehand. */
+ * already excludes DMs hidden beforehand. A change before that first snapshot
+ * (or in a background community whose sidebar has not refreshed visibility)
+ * still waits for the next list refresh. */
 function hiddenWatcher(
   visibility: Pick<ChannelLifecycleCapability, "snapshot" | "subscribe">,
   changed: () => void,
@@ -313,11 +315,33 @@ export function bindRelayActivity({
   });
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let routesSettled = false;
+  /** True from `interrupted()` until `reconnect()` arms the catch-up timer. */
+  let interrupted = false;
+  /** Latest `store.lastReadStarted` predating the pending reconnect wait or any
+   * visibility change folded into it. */
+  let reconnectReadsBefore = 0;
+  /** A visibility change was folded into the pending reconnect catch-up, so its
+   * read uses `store.syncNow()` to consume any eligible post-write timer. */
+  let visibilityDeferred = false;
   let mutesReady = false;
   let lastSinceSeq = store.sinceReadCompleted;
   let carryScheduled = false;
   let closed = false;
   const sync = () => void store.sync();
+  /** Reads `since` on a hidden-DM change, or folds it into an interruption or
+   * reconnect wait so reconnect keeps its random spread and avoids a second
+   * read. */
+  const onVisibilityChange = () => {
+    if (interrupted || reconnectTimer !== undefined) {
+      visibilityDeferred = true;
+      reconnectReadsBefore = Math.max(
+        reconnectReadsBefore,
+        store.lastReadStarted,
+      );
+      return;
+    }
+    void store.syncNow();
+  };
   let followsDue = false;
   let focused = false;
   let catchingUp = false;
@@ -354,17 +378,20 @@ export function bindRelayActivity({
    * message replayed before then never reaches the rows. */
   const syncSoon = () => {
     const settled = routesSettled && signals?.settled() !== false;
-    const readsBefore = store.lastReadStarted;
+    reconnectReadsBefore = store.lastReadStarted;
     clearTimeout(reconnectTimer);
     reconnectTimer = setTimeout(
       () => {
+        reconnectTimer = undefined;
         let clearedRead = false;
         if (reconnectPending) {
           reconnectPending = false;
           clearedRead = store.reconnect();
         }
-        const covered = !clearedRead && store.coveringRead > readsBefore;
-        const readList = covered ? store.whenRead : store.sync;
+        const covered = !clearedRead && store.coveringRead > reconnectReadsBefore;
+        const read = visibilityDeferred ? store.syncNow : store.sync;
+        visibilityDeferred = false;
+        const readList = covered ? store.whenRead : read;
         if (reconnected) catchUp(readList);
         else void readList();
       },
@@ -439,7 +466,7 @@ export function bindRelayActivity({
       if (!store.isCarried) carry();
     }),
     ...(visibility
-      ? [visibility.subscribe(hiddenWatcher(visibility, sync))]
+      ? [visibility.subscribe(hiddenWatcher(visibility, onVisibilityChange))]
       : []),
   ];
   const onFocus = () => {
@@ -459,12 +486,14 @@ export function bindRelayActivity({
      * renewal, which keeps them, does neither. */
     interrupted() {
       routesSettled = false;
+      interrupted = true;
       reconnectPending = false;
       clearTimeout(reconnectTimer);
       reconnectTimer = undefined;
     },
     reconnect() {
       routesSettled = true;
+      interrupted = false;
       reconnected = true;
       reconnectPending = true;
       signals?.connected();

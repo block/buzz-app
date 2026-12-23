@@ -2420,19 +2420,22 @@ export function createRelaySession(
   let retainListed = () => {};
   const unreadCapability = relayActivity
     ? createActivityUnread({
-        base: {
-          ...unread.capability,
-          subscribeInbox(listener) {
-            const stop = unread.capability.subscribeInbox(listener);
-            const view = {};
-            inboxViews.add(view);
-            retainListed();
-            return () => {
-              inboxViews.delete(view);
-              stop();
-            };
-          },
-        },
+        base:
+          activityMode === "on"
+            ? {
+                ...unread.capability,
+                subscribeInbox(listener) {
+                  const stop = unread.capability.subscribeInbox(listener);
+                  const view = {};
+                  inboxViews.add(view);
+                  retainListed();
+                  return () => {
+                    inboxViews.delete(view);
+                    stop();
+                  };
+                },
+              }
+            : unread.capability,
         store: relayActivity,
         viewer: transport?.viewer ?? "",
         event: unread.event,
@@ -2468,22 +2471,22 @@ export function createRelaySession(
     // Activity lists conversations from their messages, and a repair reads only
     // the newest across many channels. Read what the relay's other unread DM,
     // Solo and thread rows show; a thread also needs its root to open. Once per
-    // list read or repair, so other traffic asks for nothing, and only while
-    // something shows Activity.
+    // list read or repair, so other traffic asks for nothing. While nothing
+    // shows Activity, keep reading unmuted thread rows so missed tags still
+    // follow their threads for background alerts; DM, Solo and muted rows wait
+    // until Activity is shown.
     let listed = "";
     retainListed = () => {
-      if (
-        !inboxViews.size ||
-        !relayActivity.isCarried ||
-        !relayActivity.isRefreshed
-      )
-        return;
-      const key = `${relayActivity.listReads}:${unread.repairs()}`;
+      if (!relayActivity.isCarried || !relayActivity.isRefreshed) return;
+      const shown = inboxViews.size > 0;
+      const key = `${shown}:${relayActivity.listReads}:${unread.repairs()}`;
       if (key === listed) return;
       listed = key;
       void unread.retain(
         [...relayActivity.snapshot().rows.values()].flatMap((row) =>
-          row.unread && row.kind !== "channel" && row.preview
+          row.unread &&
+          row.preview &&
+          (shown ? row.kind !== "channel" : row.kind === "thread" && !row.muted)
             ? [row.preview.id, ...(row.kind === "thread" ? [row.id] : [])].map(
                 (messageId) => ({ channelId: row.channelId, messageId }),
               )

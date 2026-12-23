@@ -478,6 +478,20 @@ class ActivityList {
     return view;
   }
 
+  /** A broadcast read in its thread can leave a channel looking read
+   * while an older mention still counts against the channel position. */
+  needsOwnPostCheck({ channelId, rootId }: LiveActivityMessage) {
+    if (this.totals?.mention !== 0) return true;
+    const key = this.conversationKey(channelId);
+    const conversation = key && this.rows.get(key);
+    if (!conversation || conversation.unread || conversation.muted) return true;
+    if (!rootId) return false;
+    const thread = this.rows.get(`thread:${rootId}`);
+    return (
+      !thread || thread.channelId !== channelId || thread.unread || thread.muted
+    );
+  }
+
   /** Keys of listed rows that `message` applies to. */
   targets(message: LiveActivityMessage) {
     return messageTargets(message).flatMap((target) => {
@@ -2244,8 +2258,8 @@ export class ActivityStore {
   }
 
   /** Applies a live message to its rows (the contract's rule), until the
-   * next `since` read corrects them. Only the relay knows all that your own
-   * message read or listed, so ask after each one. A reply for people to your
+   * next `since` read corrects them. Ask when your own post could
+   * clear unread state or list a row. A reply for people to your
    * message, in a thread you follow or in a DM lists its thread, so if it is
    * not listed, ask. Ask too when someone mentions you. */
   observe(message: LiveActivityMessage) {
@@ -2299,6 +2313,14 @@ export class ActivityStore {
         }
       }
     }
+    // Check before a local send reads the row. An outstanding read can
+    // still install a mention count from before this post.
+    const checkOwn =
+      message.own &&
+      !message.agents &&
+      (this.reading !== undefined ||
+        this.status !== "ready" ||
+        this.list.needsOwnPostCheck(message));
     if (this.list.observe(message, at).length) {
       for (const entry of covering)
         Object.assign(entry, capturePreview(this.list.rowFor(entry.intent)));
@@ -2310,7 +2332,7 @@ export class ActivityStore {
       !!rootId &&
       !this.list.rows.has(`thread:${rootId}`) &&
       (message.listsThread || this.list.rows.has(`dm:${channelId}`));
-    if (message.own || missingThread || mentions) this.scheduleCheck();
+    if (checkOwn || missingThread || mentions) this.scheduleCheck();
   }
 
   /** An archive removes the channel for all live subscribers at once. */

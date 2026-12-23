@@ -2492,12 +2492,14 @@ export function createRelaySession(
     // follow their threads for background alerts; DM, Solo and muted rows wait
     // until Activity is shown.
     let listed = "";
+    let listedShown = false;
     retainListed = () => {
       if (!relayActivity.isCarried || !relayActivity.isRefreshed) return;
       const shown = inboxViews.size > 0;
-      const key = `${shown}:${relayActivity.listReads}:${unread.repairs()}`;
-      if (key === listed) return;
+      const key = `${relayActivity.listReads}:${unread.repairs()}`;
+      if (key === listed && (listedShown || !shown)) return;
       listed = key;
+      listedShown = shown;
       void unread.retain(
         [...relayActivity.snapshot().rows.values()].flatMap((row) =>
           row.unread &&

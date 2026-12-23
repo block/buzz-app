@@ -1503,7 +1503,8 @@ Let the body grow inside a scrollable surface. Keep the same message mounted
 with a stable key to preserve expansion. Body clicks remain available to
 the caller. Exclude links and buttons from surrounding click and keyboard
 actions. The button's `aria-controls` identifies the body and `aria-expanded`
-reports its state. Focusing a link in a clipped body expands it.
+reports its state. Tabbing to a link in a clipped body expands it. Clicking
+a visible link keeps the body folded so the link stays under the pointer.
 
 This mode accepts up to 32,768 UTF-16 code units under the same counting
 rules. Longer messages show “Message too long to preview”. Excessive inline

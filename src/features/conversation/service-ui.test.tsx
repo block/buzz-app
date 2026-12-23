@@ -414,6 +414,48 @@ it("expands the complete safe preview and keeps it open only for the same messag
   }
 });
 
+it.each(["everyone", "details"] as const)(
+  "keeps a visible link steady on pointer press and expands on keyboard focus (%s)",
+  async (audience) => {
+    const { MessageBody } = previewService();
+    const user = userEvent.setup();
+    const onOpenLink = vi.fn(() => true);
+    // jsdom has no layout. Supply overflow so the ordinary preview folds.
+    const height = vi
+      .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+      .mockReturnValue(500);
+    try {
+      render(
+        <MessageBody
+          preview
+          collapsible
+          row={{
+            ...message("report", "[Read](https://example.org/report)\n\nMore"),
+            ...(audience === "details" && { audience }),
+          }}
+          media={() => undefined}
+          onOpenLink={onOpenLink}
+        />,
+      );
+      const toggle = screen.getByRole("button");
+      const link = screen.getByRole("link");
+      await user.pointer({ target: link, keys: "[MouseLeft>]" });
+      expect(link).toHaveFocus();
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      await user.pointer("[/MouseLeft]");
+      expect(onOpenLink).toHaveBeenCalledWith("https://example.org/report");
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      await user.tab();
+      expect(toggle).toHaveFocus();
+      await user.tab({ shift: true });
+      expect(link).toHaveFocus();
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+    } finally {
+      height.mockRestore();
+    }
+  },
+);
+
 it("keeps details folded until the reader uses the toggle or focuses a clipped link", async () => {
   setDetailsDisplayPreference("open");
   const { preview } = previewService();

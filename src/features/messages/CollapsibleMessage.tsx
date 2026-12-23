@@ -33,8 +33,10 @@ export function CollapsibleMessage({
         data-compact={compact || undefined}
         data-expanded={expanded || undefined}
         data-overflows={overflows || undefined}
-        onFocusCapture={() => {
-          if (overflows) setExpanded(true);
+        onFocusCapture={(event) => {
+          // A mouse press focuses a link before release. Keep it under the pointer.
+          if (overflows && event.target.matches(":focus-visible"))
+            setExpanded(true);
         }}
       >
         {children}

@@ -126,7 +126,7 @@ export function DetailsMessage({
    * expands. */
   preview: ReactNode;
   /** Set false to reserve body clicks for the surrounding surface. In that
-   * mode, focusing a link in the clipped body expands it. */
+   * mode, keyboard focus in the clipped body expands it. */
   expandOnClick?: boolean;
   /** Expanding or folding, which is reading intent. */
   onExpand?: (() => void) | undefined;
@@ -249,9 +249,16 @@ export function DetailsMessage({
         id={id}
         ref={clip}
         className={expanded ? styles.detailsBody : styles.detailsClip}
-        onFocusCapture={() => {
-          // In previews a link can receive focus below the visible brief.
-          if (!expandOnClick && clipped && !expanded) toggle(true);
+        onFocusCapture={(event) => {
+          // Reveal links reached by keyboard without moving a pressed link
+          // out from under the pointer before the click completes.
+          if (
+            !expandOnClick &&
+            clipped &&
+            !expanded &&
+            event.target.matches(":focus-visible")
+          )
+            toggle(true);
         }}
         onClick={(event) => {
           // Links, mentions and selected text keep their own meaning.

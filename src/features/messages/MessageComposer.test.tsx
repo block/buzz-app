@@ -55,6 +55,7 @@ import {
 } from "react";
 import { createRecovery, RECOVERY_NOTICE_DELAY_MS } from "../relay/recovery";
 import { readyAgentChoices } from "../agents/test-fakes";
+import type { LiveCallbacks } from "../relay/live";
 import type { ThreadSnapshot } from "../relay/threads";
 import type { ThreadBroadcastPolicy } from "../conversation/contracts";
 import type { Contribution } from "../../plugins/contributions";
@@ -1390,6 +1391,55 @@ it("holds a message whose audience grows while its file uploads", async () => {
   expect(await screen.findAllByText(/The audience changed/)).not.toEqual([]);
   expect(h.publish).not.toHaveBeenCalled();
 });
+
+it.each(["text", "file"])(
+  "asks the relay who can read a private channel while the live stream reconnects (%s)",
+  async (kind) => {
+    const members = [first.pubkey];
+    const h = await mountUploadComposer({
+      sourcePrivacy: "private",
+      members,
+      live: true,
+    });
+    h.connect();
+    await act(() =>
+      h.owner.session.read([
+        { kinds: [39000, 39002], "#d": ["channel"], limit: 2 },
+      ]),
+    );
+    h.fill("For Honey");
+    if (kind === "file") {
+      attachByPaste(h.input());
+      await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+      fireEvent.click(h.send());
+      h.drop();
+      await act(async () =>
+        h.uploadCalls[0]?.result.resolve(uploadDescriptor()),
+      );
+    } else {
+      h.drop();
+      fireEvent.click(h.send());
+    }
+    await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+    expect(screen.queryByText(/Can’t verify who can read/)).toBeNull();
+    if (kind === "file") return;
+    // A reader the stream never announced still needs confirmation.
+    h.connect();
+    await act(() =>
+      h.owner.session.read([
+        { kinds: [39000, 39002], "#d": ["channel"], limit: 2 },
+      ]),
+    );
+    h.fill("Also for Honey");
+    h.drop();
+    members.push(second.pubkey);
+    fireEvent.click(h.send());
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent(
+      "More people",
+    );
+    expect(h.publish).toHaveBeenCalledOnce();
+  },
+);
 
 it("consumes a handled slash command without publishing it", async () => {
   const onCommand = vi.fn((command: string) =>
@@ -2769,6 +2819,8 @@ async function mountUploadComposer(
     requireMention?: boolean;
     /** The channel is a generated huddle room, as a legacy room's metadata shows. */
     huddle?: boolean;
+    /** Holds a live stream, which `drop` interrupts. */
+    live?: boolean;
   } = {},
 ) {
   vi.stubGlobal(
@@ -2793,8 +2845,17 @@ async function mountUploadComposer(
     options.publish ??
       (async (_event: RelayEvent, _signal?: AbortSignal) => {}),
   );
+  let live: LiveCallbacks | undefined;
   const owner = createRelaySession(
     {
+      ...(options.live
+        ? {
+            subscribe(callbacks: LiveCallbacks) {
+              live = callbacks;
+              return { update() {}, retry() {}, dispose() {} };
+            },
+          }
+        : {}),
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
       scope: "https://relay.example.test",
@@ -2877,7 +2938,15 @@ async function mountUploadComposer(
                 : [],
         );
       },
-      writer: { kinds: options.editable ? [9, 40003, 5] : [9], sign, publish },
+      writer: {
+        kinds: options.editable
+          ? [9, 40003, 5]
+          : options.live
+            ? [9, 9000]
+            : [9],
+        sign,
+        publish,
+      },
     },
     { outboxStorage: { load: () => [], save() {} } },
   );
@@ -2966,6 +3035,8 @@ async function mountUploadComposer(
     sign,
     publish,
     otherMembership,
+    connect: () => act(() => live?.state({ status: "connected", routes: [] })),
+    drop: () => act(() => live?.state({ status: "retrying", routes: [] })),
     retargetChannel: (id: string) => {
       destination = id;
       view.rerender(composer());

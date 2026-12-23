@@ -47,10 +47,8 @@ function unmarkedChannel(session: LabelSupport, chat: ChannelSummary) {
   );
 }
 
-export const membershipMoving = (
-  session: AudienceSupport,
-  chat: ChannelSummary,
-) => session.channels.membership?.(chat.id)?.status === "transition";
+const membershipMoving = (session: AudienceSupport, chat: ChannelSummary) =>
+  session.channels.membership?.(chat.id)?.status === "transition";
 
 /** Who can read the chat now, or undefined while that is unknown. Nothing is
  * wider than an `original` of everyone, so that needs no current metadata. */

@@ -189,7 +189,6 @@ import {
   draftAudience,
   draftBaseline,
   editedAudience,
-  membershipMoving,
   widerAudienceThan,
   unverifiedAudience,
 } from "../solo/private-history";
@@ -4243,6 +4242,16 @@ function Composer({
     !editing.target &&
     !addressed.length &&
     !value.pending?.length;
+  /** Reads who may read this chat from the relay, or refuses the send. */
+  async function refreshAudience(signal: AbortSignal) {
+    try {
+      await session.channelWrites.refreshMembership(channelId, signal);
+    } catch {
+      signal.throwIfAborted();
+      throw new Error(unverifiedAudience);
+    }
+    signal.throwIfAborted();
+  }
   async function prepareRecipients(
     requested: readonly string[],
     fromPill = false,
@@ -4777,19 +4786,16 @@ function Composer({
     try {
       const original = replaced || submission ? undefined : originalReaders();
       const audienceChat = original && mentionChannel(session, channelId);
-      // A promotion may already be on the relay while its live update is in flight.
-      // Only private rosters with posting-only members, or whose authority is
-      // changing, need this extra read.
+      // Ask the relay when what's held can't say who may read, as while the
+      // live stream reconnects. A private roster with posting-only members is
+      // read again too: a promotion's live update may still be in flight.
       if (
-        audienceChat?.visibility === "private" &&
-        (audienceChat.readers || membershipMoving(session, audienceChat))
+        audienceChat &&
+        (!draftAudience(session, audienceChat, original) ||
+          (audienceChat.visibility === "private" && audienceChat.readers))
       ) {
         setSending(true);
-        await session.channelWrites.refreshMembership(
-          channelId,
-          attempt.signal,
-        );
-        attempt.signal.throwIfAborted();
+        await refreshAudience(attempt.signal);
         if (
           valueRef.current !== captured ||
           !sameAttachmentSelection(sendingFiles(), capturedAttachments)
@@ -5211,6 +5217,13 @@ function Composer({
         readers && readers !== "public"
           ? [...new Set([...readers, ...invited])]
           : readers;
+      // The stream can drop during an upload. Nothing to wait for otherwise.
+      const confirmAudience = (signal: AbortSignal) =>
+        approvedReaders &&
+        approvedReaders !== "public" &&
+        !draftAudience(session, mentionChannel(session, channelId))
+          ? refreshAudience(signal)
+          : undefined;
       function checkAudience(sender: ComposerSession) {
         if (!approvedReaders || approvedReaders === "public") return;
         const latest = draftAudience(sender, mentionChannel(sender, channelId));
@@ -5542,6 +5555,7 @@ function Composer({
         setSending(true);
         const uploaded = await attachments.store.prepareForSend(attempt.signal);
         attempt.signal.throwIfAborted();
+        await confirmAudience(attempt.signal);
         // The detached owner receives the revision captured for this send.
         const current = viewRevision(scope, draftKey);
         if (current !== savedRevision) {
@@ -5569,7 +5583,9 @@ function Composer({
               : { link: conversationLink(channelId, threadRootId) }),
           },
           capturedAttachments,
-          async (uploaded) => {
+          async (uploaded, signal) => {
+            const confirming = confirmAudience(signal);
+            if (confirming) await confirming;
             // Report a synchronous publication before the new row can render.
             const result = publish(uploaded);
             const sent = typeof result === "string" ? result : await result;
@@ -5673,7 +5689,12 @@ function Composer({
           ? await sendingStore.prepareForSend(attempt.signal)
           : [];
         attempt.signal.throwIfAborted();
-        const result = publish(uploaded, !waits);
+        const confirming = confirmAudience(attempt.signal);
+        if (confirming) {
+          setSending(true);
+          await confirming;
+        }
+        const result = publish(uploaded, !waits && !confirming);
         if (typeof result !== "string") setSending(true);
         id = typeof result === "string" ? result : await result;
         if (id)

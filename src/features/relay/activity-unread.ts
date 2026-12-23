@@ -125,14 +125,13 @@ export function indexRows(rows: ReadonlyMap<string, ActivityRow>): RowIndex {
 }
 
 /** Relay-known anchor for `mark_through`: the live preview, otherwise the
- * previous read anchor (still accepted after every message is deleted, and
- * guaranteed to belong to the row's timeline). */
+ * previous read anchor. After a rewind and deletion of the only message,
+ * the relay still accepts the message it names in unread_from. */
 const relayRowAnchor = (row: ActivityRow | undefined) =>
-  row?.preview?.id ?? row?.readThrough;
+  row?.preview?.id ?? row?.readThrough ?? row?.unreadFrom;
 
 /** Whether a listed conversation row has a message that `mark_through` can
- * later clear: a live relay preview, an earlier read anchor, or a locally
- * loaded message (such as an agents-only message the relay never previews). */
+ * later clear: a relay anchor or a local message the relay never previews. */
 const canClearRow = (row: ActivityRow, base: UnreadSnapshot) =>
   !!(relayRowAnchor(row) ?? base.latestMessage?.id);
 
@@ -281,17 +280,17 @@ const locallyUnread = (item: InboxItem) =>
 function itemUnreadOnRelay(
   item: InboxItem,
   index: RowIndex,
-  quiet?: (row: ActivityRow) => boolean,
+  quiet: (row: ActivityRow, item: InboxItem) => boolean,
 ): boolean {
   if (item.target.kind !== "channel" && !item.timeline) {
     const rootId =
       item.target.kind === "thread" ? item.target.rootId : item.rootId;
     const row = rootId && index.thread.get(rootId);
-    return !!row && row.unread && !quiet?.(row);
+    return !!row && row.unread && !quiet(row, item);
   }
   const conversation = index.conversation.get(item.channelId);
   if (conversation?.unread)
-    return conversation.kind !== "solo" || !quiet?.(conversation);
+    return conversation.kind !== "solo" || !quiet(conversation, item);
   // A DM's replies share its item. A Solo chat's threads have their own.
   return (
     conversation?.kind === "dm" &&
@@ -304,7 +303,7 @@ function itemUnreadOnRelay(
 const relayUnread = (
   item: InboxItem,
   index: RowIndex,
-  quiet?: (row: ActivityRow) => boolean,
+  quiet: (row: ActivityRow, item: InboxItem) => boolean,
 ): InboxItem =>
   !locallyUnread(item) && itemUnreadOnRelay(item, index, quiet)
     ? Object.freeze({ ...item, unreadCount: 1 })
@@ -544,10 +543,8 @@ class ActivityIntents {
       }));
   }
 
-  /** A row read through what it shows: the relay's preview, otherwise its
-   * previous read anchor (still accepted when every message was deleted, and
-   * guaranteed to belong to the row's timeline), otherwise the newest message
-   * local evidence holds. */
+  /** A whole-row read prefers a relay anchor to the latest local message,
+   * which may be a reply in a different scope. */
   throughRow(target: ReadTarget): ReadIntent[] {
     const messageId =
       relayRowAnchor(this.rows.row(target)) ??
@@ -937,6 +934,7 @@ class MessageMarks {
  * something they read changes. */
 function rowViews(
   base: UnreadCapability,
+  intents: ActivityIntents,
   rows: RelayRows,
   store: ActivityStore,
   event: EventLookup,
@@ -962,6 +960,25 @@ function rowViews(
     quietRevision++;
     for (const listener of [...listeners]) listener();
   });
+  const quiet = (row: ActivityRow, item: InboxItem) => {
+    if (!quietAgents?.suppress(row)) return false;
+    // A reminder overrides silence only if this item's Mark as read can
+    // reach it. A quiet or missing message can outlive every click.
+    const id = row.unreadFrom;
+    if (!id || !item.messageIds.includes(id)) return true;
+    if (item.timeline)
+      return !intents
+        .timeline(item.channelId, item.messageIds)
+        .some(
+          (intent) => intent.type === "mark_through" && intent.messageId === id,
+        );
+    return !item.readThrough.some(
+      ({ target, messageId }) =>
+        target.kind === "thread" &&
+        target.rootId === row.id &&
+        messageId === id,
+    );
+  };
   const inboxView = memo(
     (inbox: InboxSnapshot, index: RowIndex, _quietRevision: number) =>
       Object.freeze({
@@ -970,7 +987,7 @@ function rowViews(
           relayUnread(
             relayRead(item, index, isMarked, projection),
             index,
-            quietAgents?.suppress,
+            quiet,
           ),
         ),
       }),
@@ -1560,7 +1577,7 @@ export function createActivityUnread({
   return Object.freeze<UnreadCapability>({
     ...base,
     ...(display === "relay"
-      ? rowViews(base, rows, store, event, projection, quietAgents)
+      ? rowViews(base, intents, rows, store, event, projection, quietAgents)
       : {}),
     reading: relayReading(
       store,

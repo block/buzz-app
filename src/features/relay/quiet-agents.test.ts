@@ -28,6 +28,7 @@ import {
   threadRow,
   totals,
   firstPage,
+  scriptedRelay,
   memoryStorage,
   applied,
 } from "./activity-relay-fixture";
@@ -108,6 +109,8 @@ function setup(
     activity?: (channelIds: readonly string[]) => Promise<RelayEvent[]>;
     /** Messages a read by id finds, as a background lookup asks. */
     stored?: readonly RelayEvent[];
+    /** Script the relay replies to read actions. */
+    writes?: ReturnType<typeof scriptedRelay>;
     /** Enable relay Activity mode so local tags auto-follow threads. */
     relayPage?: ReturnType<typeof firstPage>;
   } = {},
@@ -134,12 +137,14 @@ function setup(
       ...(options.relayPage
         ? {
             activityApi: {
-              request: async (_path: string, body?: unknown) =>
-                body
-                  ? Response.json(
-                      applied((body as { intents: unknown[] }).intents.length),
-                    )
-                  : Response.json(options.relayPage),
+              request: async (path, body, signal) => {
+                if (!body) return Response.json(options.relayPage);
+                if (options.writes)
+                  return options.writes.host.request(path, body, signal);
+                return Response.json(
+                  applied((body as { intents: unknown[] }).intents.length),
+                );
+              },
             },
           }
         : {}),
@@ -739,29 +744,94 @@ it("a thread and a Solo chat marked unread elsewhere show in Activity when your 
   ).toEqual(["room", "solo"]);
 });
 
-it("a quiet thread marked unread from a message elsewhere shows in Activity", async () => {
-  const rows: Record<string, unknown>[] = [];
-  const h = setup({
-    relayPage: firstPage(rows, { totals: totals({ thread: 1 }) }),
-  });
-  const root = message(h.viewer, "room", "question", 10);
-  const tags = [["e", root.id, "", "reply"]];
-  const reply = message(h.person, "room", "answer", 11, tags);
-  const quiet = message(h.agent, "room", "status", 12, tags);
-  rows.push({
-    ...threadRow(root.id, "room", { preview: quiet.id }),
-    unread_from: reply.id,
-  });
-  await h.profiles();
-  h.lists.add("example-ci", [{ channelId: "room", rootId: root.id }]);
-  await h.unread.ensure();
-  h.emit([root, reply, quiet]);
-  await h.unread.markMessageRead("room", reply.id);
-  await flush();
-  expect(
-    h.unread.inbox().items.filter((item) => item.unreadCount),
-  ).toHaveLength(1);
-});
+it.each(["thread", "solo"])(
+  "a quiet %s only resurfaces for a mark its Activity action can clear",
+  async (kind) => {
+    const rows: Record<string, unknown>[] = [];
+    const relay = scriptedRelay();
+    const relayPage = firstPage(rows, { totals: totals({ [kind]: 1 }) });
+    const h = setup({ relayPage, writes: relay });
+    const solo = kind === "solo";
+    const channelId = solo ? "solo" : "room";
+    const root = message(h.viewer, channelId, "question", 10);
+    const tags = solo ? [] : [["e", root.id, "", "reply"]];
+    const reply = message(h.person, channelId, "answer", 11, tags);
+    const quiet = message(h.agent, channelId, "status", 12, tags);
+    const row = solo
+      ? conversationRow(channelId, { kind, preview: quiet.id })
+      : threadRow(root.id, channelId, { preview: quiet.id });
+    rows.push({ ...row, unread_from: reply.id });
+    if (solo)
+      h.emit([
+        roster(h.relay, channelId, [h.viewer.pubkey]),
+        metadata(h.relay, channelId, "Solo", 1_700_000_000, [
+          ["t", "stream"],
+          ["t", SOLO_LABEL],
+        ]),
+      ]);
+    await h.profiles();
+    h.lists.add("example-ci", [{ channelId }]);
+    await h.unread.ensure();
+    h.emit([root, reply, quiet]);
+    relay.write(applied(1, rows));
+    await h.unread.markMessageRead(channelId, reply.id);
+    await vi.waitFor(() => expect(relay.writes()).toHaveLength(1));
+    const unread = () =>
+      h.unread.inbox().items.filter((item) => item.unreadCount);
+    const item = unread()[0];
+
+    assert(item);
+    relay.write(
+      applied(1, [
+        { ...row, unread: false, read_through: { id: reply.id, at: 11 } },
+      ]),
+    );
+    if (item.timeline)
+      await h.unread.markTimelineRead(channelId, item.messageIds);
+    else
+      for (const save of h.unread.prepareReadThrough(item.readThrough))
+        await save();
+    await vi.waitFor(() =>
+      expect(relay.writes()[1]?.body).toMatchObject({
+        intents: [{ type: "mark_through", message_id: reply.id }],
+      }),
+    );
+    const key = solo ? "solo:solo" : `thread:${root.id}`;
+    const current = () => h.session.relayActivity?.snapshot().rows.get(key);
+    await vi.waitFor(() => expect(current()?.readAt).toBe(11));
+    expect(current()?.readThrough).toBe(reply.id);
+    expect(unread()).toEqual([]);
+    // Later relay replies can name a quiet message or one missing here.
+    for (const unread_from of ["f".repeat(64), quiet.id]) {
+      relay.write(applied(1, [{ ...row, unread_from }]));
+      await h.unread.markMessageRead(channelId, reply.id);
+      await vi.waitFor(() => expect(current()?.unreadFrom).toBe(unread_from));
+      expect(unread()).toEqual([]);
+    }
+    // A later quiet post can carry forward the deleted message’s anchor.
+    h.emit(
+      [
+        signed(h.agent, {
+          kind: 5,
+          content: "",
+          tags: [
+            ["e", quiet.id],
+            ["h", channelId],
+          ],
+        }),
+      ],
+      { phase: "live", channelId },
+    );
+    const later = message(h.agent, channelId, "later status", 14, tags);
+    h.emit([later], { phase: "live", channelId });
+    expect(current()).toMatchObject({
+      preview: { id: later.id },
+      unreadFrom: quiet.id,
+      unread: true,
+    });
+    expect(unread()).toEqual([]);
+  },
+);
 
 it("a Solo chat's row never shows a quiet agent message", async () => {
   const h = setup();

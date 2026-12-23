@@ -214,6 +214,9 @@ export function projectThreadReplyItems(
               ? effectiveContainer === "bubble"
               : continuation);
       const estimate = STRUCTURAL_ESTIMATES[estimateKind];
+      // Gutter marks measure the surrounding rows even when a response breaks
+      // message grouping. Keep their neighbors independent of that boundary.
+      const gutter = group && "gutter" in group;
       items.push({
         id: row.id,
         row,
@@ -225,8 +228,13 @@ export function projectThreadReplyItems(
         day,
         unreadLine,
         unreadAfter,
-        previousId: previousRow?.id ?? rootId,
-        nextId: nextRow?.id,
+        previousId: gutter
+          ? (publicMessageNeighbor(siblings, index, -1, levelGutterIds)?.id ??
+            rootId)
+          : undefined,
+        nextId: gutter
+          ? publicMessageNeighbor(siblings, index, 1, levelGutterIds)?.id
+          : undefined,
         orphanNote,
         descendants,
         unreadCount,

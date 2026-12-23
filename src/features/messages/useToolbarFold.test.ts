@@ -340,6 +340,26 @@ it("settles folded when a control frees more than it reads, and unfolds once the
   // Someone tagged leaves: the same width has room again.
   toolbar.base -= 40;
   expect(settle(folded, full - 2, toolbar).state.hidden).toEqual([]);
+
+  // Past a zero-width step (a channel has no lone agent pill to compact), a
+  // misread control after it must settle instead of cycling across the step.
+  const channel: Bar = {
+    ...bar(),
+    steps: { compact: 0, faces: 0 },
+    misread: { emoji: 2 },
+  };
+  const edge = channel.base + (channel.controls.emoji ?? 0) + channel.more;
+  for (const available of [edge - 2, edge - 1, edge]) {
+    const settled = settle(unfolded, available, channel);
+    expect(settled.reads).toBeLessThan(8);
+  }
+  const pastStep = settle(unfolded, edge - 2, channel).state;
+  expect(pastStep.hidden).toContain("emoji");
+  expect(settle(pastStep, full, channel).state.hidden).toEqual([]);
+  channel.base -= 40;
+  expect(settle(pastStep, edge - 2, channel).state.hidden).not.toContain(
+    "emoji",
+  );
 });
 
 it("starts over when the text scale changes, so nothing stays hidden with room for it", () => {

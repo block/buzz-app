@@ -245,7 +245,7 @@ export type LiveActivityMessage = Readonly<{
   broadcast: boolean;
   agents: boolean;
   own: boolean;
-  /** Your own message, sent from this client. */
+  /** Your own message, sent from this client and not relayed for an agent. */
   sentHere?: boolean;
   /** Whether the message tags the viewer with `p`. */
   mentionsViewer?: boolean;

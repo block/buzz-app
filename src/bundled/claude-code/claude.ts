@@ -1253,7 +1253,8 @@ export class ClaudeProcess {
         const previous = this.context.tokens;
         if (
           !this.compactionEventsSeen &&
-          size !== undefined &&
+          // Claude's own error messages report no usage at all.
+          size &&
           previous !== undefined &&
           previous - size >= 50_000 &&
           size <= previous * 0.75

@@ -338,6 +338,7 @@ const promptContext = (
   baseParts: StartedSections,
   baseUpdates: PromptContext["baseUpdates"],
   repositories: string,
+  instructions: string | undefined,
 ): PromptContext => {
   const values = Object.fromEntries(
     Object.entries({
@@ -345,7 +346,7 @@ const promptContext = (
       workspace: `<workspace>\nCurrent working directory: ${cwd}\n</workspace>`,
       identity: entry.name ? `You are ${entry.name} (pubkey ${pubkey}).` : null,
       repositories: repositories || null,
-      instructions: entry.config.instructions ?? "",
+      instructions: instructions ?? "",
       team,
       memory,
       recentNotes: notes,
@@ -1787,6 +1788,7 @@ export class ClaudeRuntime {
                   turn.baseParts,
                   turn.baseUpdates,
                   this.repositories(this.reads(agent.key)?.scope),
+                  entry.config.instructions,
                 ),
             text:
               trigger.type === "mention" && trigger.resumed
@@ -2187,6 +2189,7 @@ export class ClaudeRuntime {
                               promptBase.baseParts,
                               promptBase.baseUpdates,
                               this.repositories(this.reads(agent.key)?.scope),
+                              entry.config.instructions,
                             ),
                         }),
                     accepted: () =>
@@ -2927,6 +2930,8 @@ export class ClaudeRuntime {
                   startedSections(base.parts),
                   baseUpdates,
                   repositories,
+                  // The launched copy: a save since then is still unsent.
+                  instructions,
                 ),
               }
             : {}),

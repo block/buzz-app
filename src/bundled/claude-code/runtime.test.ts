@@ -1943,12 +1943,35 @@ it("refreshes core memory after a queued community wake acquires ownership", asy
   }
 });
 
-it("sends memory reread by a wake after its new session starts", async () => {
-  const f = setup();
+it("sends memory and instructions changed while a wake's new session starts", async () => {
+  let launching = false;
+  const f = setup([], {
+    readFile: async () => {
+      // The launch reads this file after it has read the old instructions.
+      if (launching) {
+        launching = false;
+        instruct("NEW_INSTRUCTIONS");
+      }
+      throw new Error("missing");
+    },
+  });
+  const instruct = (instructions: string) =>
+    f.runtime.sync([
+      {
+        ...f.agent,
+        key: self,
+        config: { ...DEFAULT_CONFIG, instructions },
+      } as unknown as Agent,
+    ]);
   f.core
-    .mockResolvedValueOnce("OLD_WAKE_MEMORY")
+    .mockImplementationOnce(async () => {
+      // This read comes just before the launch.
+      launching = true;
+      return "OLD_WAKE_MEMORY";
+    })
     .mockResolvedValueOnce("NEW_WAKE_MEMORY");
   try {
+    instruct("OLD_INSTRUCTIONS");
     await f.deliver({ ...pluginWake(), topLevel: true }, {
       wakeText: async () => "wake request",
     } as unknown as Partial<Delivery>);
@@ -1960,6 +1983,8 @@ it("sends memory reread by a wake after its new session starts", async () => {
     );
     expect(process?.prompts[0]).toContain("NEW_WAKE_MEMORY");
     expect(process?.prompts[0]).not.toContain("OLD_WAKE_MEMORY");
+    expect(systemPromptOf(process)).toContain("OLD_INSTRUCTIONS");
+    expect(process?.prompts[0]).toContain("NEW_INSTRUCTIONS");
     expect(process?.prompts[0]).not.toContain(
       "Current base instructions replace all prior base instructions.",
     );
@@ -2168,51 +2193,85 @@ it("resends current memory after manual compaction", async () => {
   }
 });
 
-it("resends current memory after automatic compaction", async () => {
-  const root = message("1", "@Claude start", {
-    tags: [
-      ["h", channel],
-      ["p", self],
-    ],
-  });
-  const update = message("2", "@Claude update", {
-    tags: [
-      ["h", channel],
-      ["e", root.id, "", "reply"],
-      ["p", self],
-    ],
-  });
-  const after = message("3", "@Claude after compact", {
-    tags: [
-      ["h", channel],
-      ["e", root.id, "", "reply"],
-      ["p", self],
-    ],
-  });
-  const f = setup([root, update, after]);
-  try {
-    f.core.mockResolvedValue("Old rules.");
-    await f.deliver({ type: "mention", event: root });
-    await flush(10);
-    f.core.mockResolvedValue("New rules.");
-    await f.deliver({ type: "mention", event: update });
-    await flush(10);
-    const process = f.claudes().find((item) => item.prompts.length);
-    process?.emit({ type: "system", subtype: "compact_boundary" });
-    await f.deliver({ type: "mention", event: after });
-    await flush(10);
-    expect(process?.prompts.at(-1)).toContain(
-      "Current core memory replaces all prior core memory.",
-    );
-    expect(process?.prompts.at(-1)).toContain(
-      "<core-memory>\nNew rules.\n</core-memory>",
-    );
-  } finally {
-    f.runtime.dispose();
-  }
+const contextSize = (input_tokens: number) => ({
+  type: "assistant",
+  message: { usage: { input_tokens }, content: [] },
 });
 
-it("does not resend prompt fields after a small context-size change", async () => {
+it.each([
+  ["a boundary", { type: "system", subtype: "compact_boundary" }, 100_000],
+  [
+    "a successful result",
+    { type: "system", subtype: "status", compact_result: "success" },
+    100_000,
+  ],
+  ["only a large context-size drop", contextSize(280_000), 279_000],
+])(
+  "resends current memory once after automatic compaction reports %s",
+  async (_, signal, nextSize) => {
+    const root = message("1", "@Claude start", {
+      tags: [
+        ["h", channel],
+        ["p", self],
+      ],
+    });
+    const update = message("2", "@Claude update", {
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "reply"],
+        ["p", self],
+      ],
+    });
+    const after = message("3", "@Claude after compact", {
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "reply"],
+        ["p", self],
+      ],
+    });
+    const later = message("4", "@Claude later", {
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "reply"],
+        ["p", self],
+      ],
+    });
+    const f = setup([root, update, after, later]);
+    try {
+      f.core.mockResolvedValue("Old rules.");
+      await f.deliver({ type: "mention", event: root });
+      await flush(10);
+      f.core.mockResolvedValue("New rules.");
+      await f.deliver({ type: "mention", event: update });
+      await flush(10);
+      const process = f.claudes().find((item) => item.prompts.length);
+      process?.emit(contextSize(400_000));
+      process?.emit(signal);
+      await f.deliver({ type: "mention", event: after });
+      await flush(10);
+      expect(process?.prompts.at(-1)).toContain(
+        "Current core memory replaces all prior core memory.",
+      );
+      expect(process?.prompts.at(-1)).toContain(
+        "<core-memory>\nNew rules.\n</core-memory>",
+      );
+      process?.emit(contextSize(nextSize));
+      await f.deliver({ type: "mention", event: later });
+      await flush(10);
+      expect(process?.prompts.at(-1)).toContain("@Claude later");
+      expect(process?.prompts.at(-1)).not.toContain(
+        "Current core memory replaces all prior core memory.",
+      );
+    } finally {
+      f.runtime.dispose();
+    }
+  },
+);
+
+it.each([
+  ["a small context-size change", 390_000],
+  ["a message with no usage", 0],
+])("does not resend prompt fields after %s", async (_, size) => {
   const root = message("1", "@Claude start", {
     tags: [
       ["h", channel],
@@ -2232,14 +2291,8 @@ it("does not resend prompt fields after a small context-size change", async () =
     await f.deliver({ type: "mention", event: root });
     await flush(10);
     const process = f.claudes().find((item) => item.prompts.length);
-    process?.emit({
-      type: "assistant",
-      message: { usage: { input_tokens: 400_000 }, content: [] },
-    });
-    process?.emit({
-      type: "assistant",
-      message: { usage: { input_tokens: 390_000 }, content: [] },
-    });
+    process?.emit(contextSize(400_000));
+    process?.emit(contextSize(size));
     await f.deliver({ type: "mention", event: next });
     await flush(10);
     expect(process?.prompts[1]).not.toContain(

@@ -1068,66 +1068,6 @@ it("gives each Buzz tool call its session's context size, from its last model ca
   expect(sizes).toEqual([undefined, 435_323, undefined]);
 });
 
-it("uses Claude's compaction events instead of context-size shrinkage", async () => {
-  const { spawn, processes } = fakeSpawn();
-  const onCompact = vi.fn();
-  const claude = await ClaudeProcess.start(spawn, launch);
-  claude.onCompact = onCompact;
-  const fake = processes[0];
-  if (!fake) throw new Error("no process");
-  const assistant = (inputTokens: number) =>
-    fake.emit({
-      type: "assistant",
-      session_id: "s1",
-      message: { content: [], usage: { input_tokens: inputTokens } },
-    });
-
-  assistant(400_000);
-  assistant(390_000);
-  expect(onCompact).not.toHaveBeenCalled();
-
-  fake.emit({ type: "system", subtype: "compact_boundary", session_id: "s1" });
-  assistant(10_000);
-  expect(onCompact).toHaveBeenCalledTimes(1);
-});
-
-it("uses a successful compact result when no boundary event was emitted", async () => {
-  const { spawn, processes } = fakeSpawn();
-  const onCompact = vi.fn();
-  const claude = await ClaudeProcess.start(spawn, launch);
-  claude.onCompact = onCompact;
-  const fake = processes[0];
-  if (!fake) throw new Error("no process");
-  fake.emit({
-    type: "system",
-    subtype: "status",
-    compact_result: "success",
-    session_id: "s1",
-  });
-  expect(onCompact).toHaveBeenCalledTimes(1);
-});
-
-it("uses only a large context-size drop as the compaction fallback", async () => {
-  const { spawn, processes } = fakeSpawn();
-  const onCompact = vi.fn();
-  const claude = await ClaudeProcess.start(spawn, launch);
-  claude.onCompact = onCompact;
-  const fake = processes[0];
-  if (!fake) throw new Error("no process");
-  const assistant = (inputTokens: number) =>
-    fake.emit({
-      type: "assistant",
-      session_id: "s1",
-      message: { content: [], usage: { input_tokens: inputTokens } },
-    });
-
-  assistant(400_000);
-  assistant(390_000);
-  expect(onCompact).not.toHaveBeenCalled();
-  assistant(280_000);
-  expect(onCompact).toHaveBeenCalledTimes(1);
-});
-
 it.each([
   [
     "reports its state",

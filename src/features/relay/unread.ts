@@ -633,7 +633,6 @@ export function createUnread({
   notify = (listener) => listener(),
   follows = memoryThreadFollows(),
   followTaggedThreads = false,
-  deferEdits = false,
   incrementalInbox = true,
   foldTiming,
 }: {
@@ -652,10 +651,6 @@ export function createUnread({
   /** When relay Activity is on, a non-quiet reply tagging the viewer
    * automatically follows the thread unless the relay lists it muted. */
   followTaggedThreads?: boolean;
-  /** Defer background edit reads until something subscribes to the inbox,
-   * so background communities skip edit traffic and deferred message reads
-   * share one edit batch when Activity opens. */
-  deferEdits?: boolean;
   /** Off, every Inbox projection rebuilds all channels. */
   incrementalInbox?: boolean;
   /** Durations of uncached channel folds, for shadow diagnostics. */
@@ -3630,7 +3625,6 @@ export function createUnread({
         !refresh &&
         !retaining &&
         !owing &&
-        (!deferEdits || inboxListeners.size > 0) &&
         evictions === settledEvictions
       ) {
         const generation = epoch;
@@ -4289,90 +4283,11 @@ export function createUnread({
       return result;
     };
   }
-  async function markAllChannelsRead(
-    channelIds?: ReadonlySet<string>,
-    also?: ReadonlyMap<string, number>,
-  ) {
-    if (closed) throw new Error("Read target unavailable");
-    // Decide the sweep from the list at invocation; channels granted later wait
-    // for the next explicit action, like arrivals after a per-channel cut.
-    const clickedAt = Math.floor(Date.now() / 1000);
-    const selected = channels
-      .list()
-      .channels.filter(
-        (channel) =>
-          allowed(channel.id) && (!channelIds || channelIds.has(channel.id)),
-      )
-      .filter((channel) => {
-        if (also?.has(channel.id)) return true;
-        const current = compute({ kind: "channel", channelId: channel.id });
-        // The sidebar can be quiet while unopened replies still have receipts.
-        // Explicit Mark all must consume retained unread intent, not styling.
-        return (
-          current.manual !== "none" ||
-          (byChannel.get(channel.id) ?? []).some(
-            (entry) =>
-              isUnread(entry, reads.state(), channel.channelType === "dm") ||
-              !!(entry.rootId && reads.localUnread(`thread:${entry.rootId}`)) ||
-              (!threadReference(entry.event) &&
-                !!reads.localUnread(`thread:${entry.event.id}`)),
-          )
-        );
-      });
-    // All channels share one saved revision cut, reserved before queued writes.
-    const savedCut = selected.length
-      ? reads.captureLocalUnreadRevision()
-      : undefined;
-    const pending = selected.map((channel) => ({
-      channelId: channel.id,
-      read: channelReadIntent(
-        channel.id,
-        Math.max(clickedAt, also?.get(channel.id) ?? 0),
-        undefined,
-        savedCut,
-      ),
-    }));
-    const results: ReadMutationResult[] = [];
-    let failure: unknown;
-    let failed = false;
-    let prior = Promise.resolve();
-    for (const { channelId, read } of pending) {
-      // Reserve each channel's place now, before a newer manual action. Saves
-      // still run sequentially; a revoked channel is skipped when its turn arrives.
-      const before = prior;
-      const write = serialize(channelId, async () => {
-        await before;
-        if (allowed(channelId)) return read();
-      });
-      prior = write.then(
-        (result) => {
-          if (result) {
-            results.push({
-              operationId: result.operationId,
-              durability: result.durability,
-              sync: result.sync,
-            });
-          }
-        },
-        (error) => {
-          if (!failed) failure = error;
-          failed = true;
-        },
-      );
-    }
-    await prior;
-    if (failed) throw failure;
-    return results;
-  }
   const capability: UnreadCapability = Object.freeze<UnreadCapability>({
     inbox,
     subscribeInbox(listener) {
       inbox();
       inboxListeners.add(listener);
-      if (deferEdits && unedited.size && !editPage)
-        queueMicrotask(() => {
-          if (!closed && inboxListeners.size) void readEdits();
-        });
       return () => inboxListeners.delete(listener);
     },
     snapshot,
@@ -5102,7 +5017,74 @@ export function createUnread({
           return result;
         });
     },
-    markAllChannelsRead: (channelIds) => markAllChannelsRead(channelIds),
+    async markAllChannelsRead(channelIds) {
+      if (closed) throw new Error("Read target unavailable");
+      // Decide the sweep from the list at invocation; channels granted later wait
+      // for the next explicit action, like arrivals after a per-channel cut.
+      const clickedAt = Math.floor(Date.now() / 1000);
+      const selected = channels
+        .list()
+        .channels.filter(
+          (channel) =>
+            allowed(channel.id) && (!channelIds || channelIds.has(channel.id)),
+        )
+        .filter((channel) => {
+          const current = compute({ kind: "channel", channelId: channel.id });
+          // The sidebar can be quiet while unopened replies still have receipts.
+          // Explicit Mark all must consume retained unread intent, not styling.
+          return (
+            current.manual !== "none" ||
+            (byChannel.get(channel.id) ?? []).some(
+              (entry) =>
+                isUnread(entry, reads.state(), channel.channelType === "dm") ||
+                !!(
+                  entry.rootId && reads.localUnread(`thread:${entry.rootId}`)
+                ) ||
+                (!threadReference(entry.event) &&
+                  !!reads.localUnread(`thread:${entry.event.id}`)),
+            )
+          );
+        });
+      // All channels share one saved revision cut, reserved before queued writes.
+      const savedCut = selected.length
+        ? reads.captureLocalUnreadRevision()
+        : undefined;
+      const pending = selected.map((channel) => ({
+        channelId: channel.id,
+        read: channelReadIntent(channel.id, clickedAt, undefined, savedCut),
+      }));
+      const results: ReadMutationResult[] = [];
+      let failure: unknown;
+      let failed = false;
+      let prior = Promise.resolve();
+      for (const { channelId, read } of pending) {
+        // Reserve each channel's place now, before a newer manual action. Saves
+        // still run sequentially; a revoked channel is skipped when its turn arrives.
+        const before = prior;
+        const write = serialize(channelId, async () => {
+          await before;
+          if (allowed(channelId)) return read();
+        });
+        prior = write.then(
+          (result) => {
+            if (result) {
+              results.push({
+                operationId: result.operationId,
+                durability: result.durability,
+                sync: result.sync,
+              });
+            }
+          },
+          (error) => {
+            if (!failed) failure = error;
+            failed = true;
+          },
+        );
+      }
+      await prior;
+      if (failed) throw failure;
+      return results;
+    },
     async markUnreadLocal(target) {
       const key = targetKey(target);
       const channelValid = channelIntentValid(target.channelId);
@@ -6331,7 +6313,6 @@ export function createUnread({
     accept,
     retain,
     repairs: () => repairs,
-    markAllChannelsRead,
     rememberDeletions,
     setMutedThreads,
     purge,

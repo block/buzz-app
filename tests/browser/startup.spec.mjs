@@ -325,10 +325,9 @@ test.describe("one saved community", () => {
     await retained.dispose();
   });
 
-  test("a saved message a link opens offline is revealed once, leaving focus where the reader puts it through retries", async ({
-    page,
-    app,
-  }) => {
+  /** Reloads offline onto a link to alpha's saved message, every session read
+   * failing; `attempts()` counts those reads. */
+  async function openSavedOffline(page, app) {
     await open(page, app);
     await expect
       .poll(async () =>
@@ -360,23 +359,64 @@ test.describe("one saved community", () => {
       location.hash = `buzz=${target}`;
     }, target);
     await page.reload({ waitUntil: "domcontentloaded" });
+    return {
+      attempts: () => attempts,
+      row: page.locator(
+        `[data-channel-timeline] [data-message-id="${saved.id}"]`,
+      ),
+      /** One failed reconnect, which binds the opening to a new connection. */
+      async retry() {
+        const tried = attempts;
+        await page.evaluate(() => window.dispatchEvent(new Event("online")));
+        await expect.poll(() => attempts).toBeGreaterThan(tried);
+      },
+    };
+  }
+
+  test("a saved message a link opens offline is revealed once, leaving focus where the reader puts it through retries", async ({
+    page,
+    app,
+  }) => {
+    const offline = await openSavedOffline(page, app);
     await expect(
       page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
     ).toBeDisabled();
-    await expect(
-      page.locator(`[data-channel-timeline] [data-message-id="${saved.id}"]`),
-    ).toBeFocused();
-    // The reader moves on; each failed retry binds the same opening to a
-    // new connection, and none takes focus back to the message.
+    await expect(offline.row).toBeFocused();
+    // The reader moves on; no failed retry takes focus back to the message.
     const search = page.getByRole("button", { name: /^Search/ }).first();
     await search.focus();
     await expect(search).toBeFocused();
-    for (const tried of [attempts, attempts + 1, attempts + 2]) {
-      await page.evaluate(() => window.dispatchEvent(new Event("online")));
-      await expect.poll(() => attempts).toBeGreaterThan(tried);
-    }
+    for (let retry = 0; retry < 3; retry++) await offline.retry();
     await settle(page);
     await expect(search).toBeFocused();
+  });
+
+  test("a saved message a reconnect interrupts before it is placed is revealed on the next connection", async ({
+    page,
+    app,
+  }) => {
+    // On the link's launch, hold every animation frame, which the reveal
+    // needs to place its row.
+    await page.addInitScript(() => {
+      if (!location.hash.startsWith("#buzz=")) return;
+      const queued = [];
+      const request = window.requestAnimationFrame.bind(window);
+      window.holdFrames = true;
+      window.requestAnimationFrame = (callback) => {
+        if (!window.holdFrames) return request(callback);
+        queued.push(callback);
+        return -queued.length;
+      };
+      window.releaseFrames = () => {
+        window.holdFrames = false;
+        for (const callback of queued.splice(0)) request(callback);
+      };
+    });
+    const offline = await openSavedOffline(page, app);
+    await expect(offline.row).toBeAttached();
+    await offline.retry();
+    await page.evaluate(() => window.releaseFrames());
+    await expect(offline.row).toBeFocused();
   });
 });
 

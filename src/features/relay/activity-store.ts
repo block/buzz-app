@@ -565,10 +565,6 @@ type LiveRowUpdate = {
     createdAt: number;
     at: number;
   }>;
-  /** Whether an own message from elsewhere arrived during this read with no
-   * later definite state; if the completing read reveals an unread row, ask
-   * the relay whether that message read it. */
-  elsewhere?: boolean;
   /** Latest definite read/unread live message (`sentHere` -> `"read"`, someone
    * else's -> `"unread"` with its event id). Undefined if only own messages
    * from elsewhere arrived. */
@@ -654,9 +650,8 @@ export class ActivityStore {
   /** Deleted target IDs observed while a read is in flight, checked against
    * the resulting rows when that read applies. */
   private deletedDuringRead: Set<string> | undefined;
-  /** Set when an in-flight read discarded a `liveDuringRead` override, exceeded
-   * the per-read deleted ID cap, or met a `sentHere` message on an unread
-   * relay row (which it may or may not have read), forcing a follow-up check. */
+  /** Check again if a read discarded a `liveDuringRead` override or exceeded
+   * the per-read deleted ID cap. */
   private recheckDuringRead = false;
   private staleSyncTimer: ReturnType<typeof setTimeout> | undefined;
   private staleSyncAt = 0;
@@ -1235,11 +1230,6 @@ export class ActivityStore {
     let unread = pageRow.unread;
     if (marked) unread = marked.unread;
     else if (definite?.state === "read") {
-      // The relay can clear the flag and still name the message, so ask.
-      // A queued refresh already covers this response. A newer post
-      // still settling has its own timer.
-      if (pageRow.unread && !pageRow.muted && !this.again)
-        this.recheckDuringRead = true;
       if (!pageRow.unreadFrom) unread = false;
     } else if (definite?.state === "unread" && pageId !== definite.messageId)
       unread = true;
@@ -1252,7 +1242,6 @@ export class ActivityStore {
       readPreview,
       unread: unread && !pageRow.muted,
     };
-    if (update.elsewhere && merged.unread) this.recheckDuringRead = true;
     if (!preview) return merged;
     const { id, pubkey, createdAt, at } = preview;
     const next = { ...merged, preview: { id, pubkey, createdAt }, at };
@@ -1823,7 +1812,6 @@ export class ActivityStore {
     const messageId = row.preview?.id;
     if (update.preview && update.preview.id !== messageId) return;
     update.definite = { state: "marked", row };
-    update.elsewhere = false;
     live.set(scope, update);
   }
 
@@ -2239,12 +2227,8 @@ export class ActivityStore {
         }
         if (!message.own) {
           update.definite = { state: "unread", messageId: message.id };
-          update.elsewhere = false;
         } else if (message.sentHere) {
           update.definite = { state: "read" };
-          update.elsewhere = false;
-        } else if (!key) {
-          update.elsewhere = true;
         }
       }
     }

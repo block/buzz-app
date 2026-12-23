@@ -394,7 +394,7 @@ it.each([
   },
 );
 
-it("lets an admin grant and revoke Maintainer on a grants-capable relay", async () => {
+it("keeps member actions locked until an accepted Maintainer grant is confirmed", async () => {
   const user = userEvent.setup();
   const calls = broker({
     member: () => Response.json({ accepted: true }),
@@ -417,9 +417,7 @@ it("lets an admin grant and revoke Maintainer on a grants-capable relay", async 
   await user.click(
     await screen.findByRole("menuitem", { name: "Make maintainer" }),
   );
-  read.mockResolvedValue([
-    snapshot([...roster, ["grant", member, "maintainer"]]),
-  ]);
+  read.mockResolvedValueOnce([snapshot(roster)]);
   const grant = await screen.findByRole("alertdialog");
   expect(grant).toHaveTextContent(
     "They get the Maintainer grant. Their community role stays Member.",
@@ -427,7 +425,18 @@ it("lets an admin grant and revoke Maintainer on a grants-capable relay", async 
   await user.click(
     within(grant).getByRole("button", { name: "Make maintainer" }),
   );
+  expect(await screen.findByRole("alert")).toHaveTextContent(/out of date/i);
+  expect(screen.queryByText(/Member · Maintainer/)).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: /^Actions for / }),
+  ).not.toBeInTheDocument();
+
+  read.mockResolvedValueOnce([
+    snapshot([...roster, ["grant", member, "maintainer"]]),
+  ]);
+  await user.click(screen.getByRole("button", { name: "Retry" }));
   expect(await screen.findByText(/Member · Maintainer/)).toBeVisible();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   await user.click(
     screen.getAllByRole("button", { name: /^Actions for / })[0] as HTMLElement,
   );

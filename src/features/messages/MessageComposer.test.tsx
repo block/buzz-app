@@ -48,6 +48,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
+  Activity,
   type ComponentType,
   type ReactNode,
   useEffect,
@@ -658,6 +659,7 @@ function mount(
   };
   bindChoices();
   let presented = true;
+  let activity: "visible" | "hidden" = "visible";
   let fixed: string | undefined;
   // A page workspace that holds replies, once a test sets it.
   let held: boolean | undefined;
@@ -730,7 +732,9 @@ function mount(
               />
             ) : (
               <>
-                {holding(<MessageComposer {...props} />)}
+                <Activity mode={activity}>
+                  {holding(<MessageComposer {...props} />)}
+                </Activity>
                 <ComposerCommit />
               </>
             )}
@@ -750,6 +754,11 @@ function mount(
     messages,
     present(active: boolean) {
       presented = active;
+      view.rerender(tree());
+    },
+    /** Hides or shows the composer inside `<Activity>`, as a page does. */
+    setActivity(mode: "visible" | "hidden") {
+      activity = mode;
       view.rerender(tree());
     },
     /** Show the DM `id` as Bestie does, with its members fixed. */
@@ -18585,11 +18594,6 @@ it("sends a saved draft as draftMessage reports it", async () => {
 });
 
 it("reports the saved draft a submission composer opens with, and nothing when it is empty", () => {
-  // StrictMode's simulated effect remount would repeat the report.
-  composerStrictMode = false;
-  onTestFinished(() => {
-    composerStrictMode = true;
-  });
   const onDraftRestore = vi.fn();
   const submission = (draftKey: string) => ({
     draftKey,
@@ -18608,6 +18612,10 @@ it("reports the saved draft a submission composer opens with, and nothing when i
   expect(onDraftRestore).toHaveBeenLastCalledWith(
     expect.objectContaining({ text: "Kept answer" }),
   );
+  // Showing a hidden page reruns effects, when the first draft may be outdated.
+  h.setActivity("hidden");
+  h.setActivity("visible");
+  expect(onDraftRestore).toHaveBeenCalledOnce();
   // A new key reopens the composer, which reports that key's draft.
   h.retarget({ submission: submission("next-draft") });
   expect(onDraftRestore).toHaveBeenCalledTimes(2);

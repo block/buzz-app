@@ -1225,7 +1225,12 @@ function Composer({
       : { value: saved, applied, automatic: false };
   });
   const [value, updateDraft] = useState(initial.value);
+  // Effects run again when a hidden <Activity> is shown, but `initial` is then
+  // older than the draft, so report it only once.
+  const restoreReported = useRef(false);
   const reportRestored = useEffectEvent(() => {
+    if (restoreReported.current) return;
+    restoreReported.current = true;
     if (hasDraftContent(initial.value))
       submission?.onDraftRestore?.(initial.value);
   });

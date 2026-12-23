@@ -38,20 +38,13 @@ tall(
       ),
     ).toHaveCount(0);
     await history(page).hover();
-    // Distance from the bottom: rows above that measure taller raise
-    // scrollTop by their growth while the reader's row stays put.
-    const fromBottom = () =>
-      history(page).evaluate((e) => e.scrollHeight - e.scrollTop);
+    // Let each wheel gesture complete and settle Virtua's deferred row-resize
+    // jump before sending the next one: reading scrollHeight - scrollTop while
+    // a resize hold is pending can inflate the baseline above the post-wheel
+    // offset, and flushing that hold mid-wheel interrupts Linux WebKit's scroll.
     for (let i = 0; i < 100 && !app.pending.length; i++) {
-      const before = await fromBottom();
-      await page.mouse.wheel(0, -450);
-      // Each wheel step must land (scroll moves or the older page is
-      // requested) before the next one.
-      await expect
-        .poll(
-          async () => app.pending.length > 0 || (await fromBottom()) > before,
-        )
-        .toBe(true);
+      if ((await history(page).evaluate((e) => e.scrollTop)) < 4) break;
+      await wheel(page, -450);
       if (
         await history(page)
           .getByRole("button", { name: "Loading older…", exact: true })
@@ -394,11 +387,39 @@ test.describe("pages inside one second", () => {
   // More rows share a second than a page holds. Relay pages break ties by id,
   // rows by send time, so the next page lands among the loaded rows of that second.
   test.use({ historyRowsPerSecond: 30 });
-  // Hold the read ahead on open while reading `depth` px above the newest rows.
+  // Hold the read ahead on open while reading `depth` px above the newest rows
+  // (or at the top edge when `depth` is "top").
   async function reading(page, app, depth) {
     await open(page, app, { cold: true, hold: true });
     await history(page).hover();
-    await wheel(page, -depth);
+    if (depth === "top") await edge(page, -1);
+    else {
+      // A single wheel gesture can end short on Linux WebKit when newly
+      // rendered rows above measure differently from their estimate; keep
+      // wheeling until the reader reaches `depth` above the bottom or the top.
+      const position = () =>
+        history(page).evaluate((element) => ({
+          top: element.scrollTop,
+          fromBottom:
+            element.scrollHeight - element.scrollTop - element.clientHeight,
+        }));
+      for (let gesture = 0; gesture < 8; gesture++) {
+        const before = await position();
+        if (before.top < 4 || before.fromBottom >= depth - 4) break;
+        const step = Math.min(before.top, depth - before.fromBottom);
+        await wheel(page, -step);
+        const after = await position();
+        expect(
+          after.fromBottom,
+          "reading gesture moves away from bottom",
+        ).toBeGreaterThan(before.fromBottom);
+      }
+      const final = await position();
+      expect(
+        final.top < 4 || final.fromBottom >= depth - 4,
+        `reading position reaches ${depth}px above bottom or the top`,
+      ).toBe(true);
+    }
     expect(app.pending).toHaveLength(1);
     const pending = app.pending.shift();
     // The page starts among the loaded rows of that second.
@@ -445,7 +466,7 @@ test.describe("pages inside one second", () => {
       page,
       app,
     }) => {
-      const pending = await reading(page, app, 3000);
+      const pending = await reading(page, app, "top");
       const before = await anchor(page);
       const first = history(page).locator("[data-message-id]").first();
       await expect(first).toHaveAttribute("data-message-id", before.id);

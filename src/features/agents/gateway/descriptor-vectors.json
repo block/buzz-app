@@ -198,7 +198,7 @@
       }
     },
     {
-      "name": "optional parent session header",
+      "name": "the optional trigger role",
       "descriptor": {
         "version": 2,
         "gateway": "https://gateway.example",
@@ -219,20 +219,10 @@
           "channel_id": "x-gw-ctx-channel-id",
           "message_id": "x-gw-ctx-message-id",
           "thread_id": "x-gw-ctx-thread-id",
-          "parent_session": "x-gw-parent-session"
+          "trigger": "x-gw-ctx-trigger"
         },
-        "reserved_prefixes": ["x-gw-ctx-"],
-        "upstreams": {
-          "claude-code": {
-            "base": "/upstream/claude"
-          },
-          "goose": {
-            "base": "/upstream/goose"
-          },
-          "pi": {
-            "base": "/upstream/pi"
-          }
-        }
+        "reserved_prefixes": [],
+        "upstreams": {}
       },
       "expect": {
         "version": 2,
@@ -254,20 +244,10 @@
           "channel_id": "x-gw-ctx-channel-id",
           "message_id": "x-gw-ctx-message-id",
           "thread_id": "x-gw-ctx-thread-id",
-          "parent_session": "x-gw-parent-session"
+          "trigger": "x-gw-ctx-trigger"
         },
-        "reserved_prefixes": ["x-gw-ctx-"],
-        "upstreams": {
-          "claude-code": {
-            "base": "/upstream/claude"
-          },
-          "goose": {
-            "base": "/upstream/goose"
-          },
-          "pi": {
-            "base": "/upstream/pi"
-          }
-        }
+        "reserved_prefixes": [],
+        "upstreams": {}
       },
       "expect_native": {
         "gateway": "https://gateway.example",
@@ -281,17 +261,80 @@
           "channel_id": "x-gw-ctx-channel-id",
           "message_id": "x-gw-ctx-message-id",
           "thread_id": "x-gw-ctx-thread-id",
-          "parent_session": "x-gw-parent-session"
+          "trigger": "x-gw-ctx-trigger"
         },
-        "reserved_prefixes": ["x-gw-ctx-"],
-        "upstreams": {
-          "claude-code": {
-            "base": "/upstream/claude"
-          },
-          "goose": {
-            "base": "/upstream/goose"
+        "reserved_prefixes": [],
+        "upstreams": {}
+      }
+    },
+    {
+      "name": "the optional parent session role",
+      "descriptor": {
+        "version": 2,
+        "gateway": "https://gateway.example",
+        "communities": [
+          {
+            "id": "22222222-2222-4222-8222-222222222222",
+            "origin": "https://relay.example"
           }
-        }
+        ],
+        "access_path": "/v9/access",
+        "launcher_client": "client-a",
+        "headers": {
+          "launcher_client": "x-gw-launcher-client",
+          "launcher_session": "x-gw-launcher-session",
+          "human_pubkey": "x-gw-ctx-human-pubkey",
+          "agent_pubkey": "x-gw-ctx-agent-pubkey",
+          "community_id": "x-gw-ctx-community-id",
+          "channel_id": "x-gw-ctx-channel-id",
+          "message_id": "x-gw-ctx-message-id",
+          "thread_id": "x-gw-ctx-thread-id",
+          "parent_session": "x-gw-ctx-parent-session"
+        },
+        "reserved_prefixes": [],
+        "upstreams": {}
+      },
+      "expect": {
+        "version": 2,
+        "gateway": "https://gateway.example",
+        "communities": [
+          {
+            "id": "22222222-2222-4222-8222-222222222222",
+            "origin": "https://relay.example"
+          }
+        ],
+        "access_path": "/v9/access",
+        "launcher_client": "client-a",
+        "headers": {
+          "launcher_client": "x-gw-launcher-client",
+          "launcher_session": "x-gw-launcher-session",
+          "human_pubkey": "x-gw-ctx-human-pubkey",
+          "agent_pubkey": "x-gw-ctx-agent-pubkey",
+          "community_id": "x-gw-ctx-community-id",
+          "channel_id": "x-gw-ctx-channel-id",
+          "message_id": "x-gw-ctx-message-id",
+          "thread_id": "x-gw-ctx-thread-id",
+          "parent_session": "x-gw-ctx-parent-session"
+        },
+        "reserved_prefixes": [],
+        "upstreams": {}
+      },
+      "expect_native": {
+        "gateway": "https://gateway.example",
+        "launcher_client": "client-a",
+        "headers": {
+          "launcher_client": "x-gw-launcher-client",
+          "launcher_session": "x-gw-launcher-session",
+          "human_pubkey": "x-gw-ctx-human-pubkey",
+          "agent_pubkey": "x-gw-ctx-agent-pubkey",
+          "community_id": "x-gw-ctx-community-id",
+          "channel_id": "x-gw-ctx-channel-id",
+          "message_id": "x-gw-ctx-message-id",
+          "thread_id": "x-gw-ctx-thread-id",
+          "parent_session": "x-gw-ctx-parent-session"
+        },
+        "reserved_prefixes": [],
+        "upstreams": {}
       }
     },
     {
@@ -3427,6 +3470,90 @@
       }
     },
     {
+      "name": "trigger header name not a string",
+      "error": "header_name",
+      "descriptor": {
+        "version": 2,
+        "gateway": "https://gateway.example",
+        "communities": [
+          {
+            "id": "22222222-2222-4222-8222-222222222222",
+            "origin": "https://relay.example"
+          }
+        ],
+        "access_path": "/v9/access",
+        "headers": {
+          "launcher_client": "x-gw-launcher-client",
+          "launcher_session": "x-gw-launcher-session",
+          "human_pubkey": "x-gw-ctx-human-pubkey",
+          "agent_pubkey": "x-gw-ctx-agent-pubkey",
+          "community_id": "x-gw-ctx-community-id",
+          "channel_id": "x-gw-ctx-channel-id",
+          "message_id": "x-gw-ctx-message-id",
+          "thread_id": "x-gw-ctx-thread-id",
+          "trigger": null
+        },
+        "reserved_prefixes": [],
+        "upstreams": {}
+      }
+    },
+    {
+      "name": "trigger header name protected",
+      "error": "header_protected",
+      "descriptor": {
+        "version": 2,
+        "gateway": "https://gateway.example",
+        "communities": [
+          {
+            "id": "22222222-2222-4222-8222-222222222222",
+            "origin": "https://relay.example"
+          }
+        ],
+        "access_path": "/v9/access",
+        "headers": {
+          "launcher_client": "x-gw-launcher-client",
+          "launcher_session": "x-gw-launcher-session",
+          "human_pubkey": "x-gw-ctx-human-pubkey",
+          "agent_pubkey": "x-gw-ctx-agent-pubkey",
+          "community_id": "x-gw-ctx-community-id",
+          "channel_id": "x-gw-ctx-channel-id",
+          "message_id": "x-gw-ctx-message-id",
+          "thread_id": "x-gw-ctx-thread-id",
+          "trigger": "authorization"
+        },
+        "reserved_prefixes": [],
+        "upstreams": {}
+      }
+    },
+    {
+      "name": "trigger header name duplicating another role",
+      "error": "header_duplicate",
+      "descriptor": {
+        "version": 2,
+        "gateway": "https://gateway.example",
+        "communities": [
+          {
+            "id": "22222222-2222-4222-8222-222222222222",
+            "origin": "https://relay.example"
+          }
+        ],
+        "access_path": "/v9/access",
+        "headers": {
+          "launcher_client": "x-gw-launcher-client",
+          "launcher_session": "x-gw-launcher-session",
+          "human_pubkey": "x-gw-ctx-human-pubkey",
+          "agent_pubkey": "x-gw-ctx-agent-pubkey",
+          "community_id": "x-gw-ctx-community-id",
+          "channel_id": "x-gw-ctx-channel-id",
+          "message_id": "x-gw-ctx-message-id",
+          "thread_id": "x-gw-ctx-thread-id",
+          "trigger": "x-gw-ctx-thread-id"
+        },
+        "reserved_prefixes": [],
+        "upstreams": {}
+      }
+    },
+    {
       "name": "duplicate header names",
       "error": "header_duplicate",
       "descriptor": {
@@ -3449,123 +3576,6 @@
           "channel_id": "x-gw-ctx-channel-id",
           "message_id": "x-gw-ctx-message-id",
           "thread_id": "x-gw-ctx-message-id"
-        },
-        "reserved_prefixes": ["x-gw-ctx-"],
-        "upstreams": {
-          "claude-code": {
-            "base": "/upstream/claude"
-          },
-          "goose": {
-            "base": "/upstream/goose"
-          },
-          "pi": {
-            "base": "/upstream/pi"
-          }
-        }
-      }
-    },
-    {
-      "name": "parent session header name 'X-Gw-Parent'",
-      "error": "header_name",
-      "descriptor": {
-        "version": 2,
-        "gateway": "https://gateway.example",
-        "communities": [
-          {
-            "id": "22222222-2222-4222-8222-222222222222",
-            "origin": "https://relay.example"
-          }
-        ],
-        "access_path": "/v9/access",
-        "launcher_client": "client-a",
-        "headers": {
-          "launcher_client": "x-gw-launcher-client",
-          "launcher_session": "x-gw-launcher-session",
-          "human_pubkey": "x-gw-ctx-human-pubkey",
-          "agent_pubkey": "x-gw-ctx-agent-pubkey",
-          "community_id": "x-gw-ctx-community-id",
-          "channel_id": "x-gw-ctx-channel-id",
-          "message_id": "x-gw-ctx-message-id",
-          "thread_id": "x-gw-ctx-thread-id",
-          "parent_session": "X-Gw-Parent"
-        },
-        "reserved_prefixes": ["x-gw-ctx-"],
-        "upstreams": {
-          "claude-code": {
-            "base": "/upstream/claude"
-          },
-          "goose": {
-            "base": "/upstream/goose"
-          },
-          "pi": {
-            "base": "/upstream/pi"
-          }
-        }
-      }
-    },
-    {
-      "name": "protected parent session header name 'authorization'",
-      "error": "header_protected",
-      "descriptor": {
-        "version": 2,
-        "gateway": "https://gateway.example",
-        "communities": [
-          {
-            "id": "22222222-2222-4222-8222-222222222222",
-            "origin": "https://relay.example"
-          }
-        ],
-        "access_path": "/v9/access",
-        "launcher_client": "client-a",
-        "headers": {
-          "launcher_client": "x-gw-launcher-client",
-          "launcher_session": "x-gw-launcher-session",
-          "human_pubkey": "x-gw-ctx-human-pubkey",
-          "agent_pubkey": "x-gw-ctx-agent-pubkey",
-          "community_id": "x-gw-ctx-community-id",
-          "channel_id": "x-gw-ctx-channel-id",
-          "message_id": "x-gw-ctx-message-id",
-          "thread_id": "x-gw-ctx-thread-id",
-          "parent_session": "authorization"
-        },
-        "reserved_prefixes": ["x-gw-ctx-"],
-        "upstreams": {
-          "claude-code": {
-            "base": "/upstream/claude"
-          },
-          "goose": {
-            "base": "/upstream/goose"
-          },
-          "pi": {
-            "base": "/upstream/pi"
-          }
-        }
-      }
-    },
-    {
-      "name": "parent session header duplicating a role",
-      "error": "header_duplicate",
-      "descriptor": {
-        "version": 2,
-        "gateway": "https://gateway.example",
-        "communities": [
-          {
-            "id": "22222222-2222-4222-8222-222222222222",
-            "origin": "https://relay.example"
-          }
-        ],
-        "access_path": "/v9/access",
-        "launcher_client": "client-a",
-        "headers": {
-          "launcher_client": "x-gw-launcher-client",
-          "launcher_session": "x-gw-launcher-session",
-          "human_pubkey": "x-gw-ctx-human-pubkey",
-          "agent_pubkey": "x-gw-ctx-agent-pubkey",
-          "community_id": "x-gw-ctx-community-id",
-          "channel_id": "x-gw-ctx-channel-id",
-          "message_id": "x-gw-ctx-message-id",
-          "thread_id": "x-gw-ctx-thread-id",
-          "parent_session": "x-gw-launcher-session"
         },
         "reserved_prefixes": ["x-gw-ctx-"],
         "upstreams": {

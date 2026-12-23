@@ -48,8 +48,12 @@ import {
 import { WorkspaceSettings } from "../solo/WorkspaceSettings";
 import { SoloDisclosure } from "./SoloDisclosure";
 import { RegionDestinationContext } from "./SoloDestination";
+import { HeldHeaderAction, HeldMenuActions } from "./HeldMenuActions";
 import { soloNavigationFor } from "./solo-navigation";
-import type { SoloWorkspaceProps } from "./solo-navigation-contract";
+import type {
+  SoloHeaderCreateAction,
+  SoloWorkspaceProps,
+} from "./solo-navigation-contract";
 import channelStyles from "../../bundled/channels/Channels.module.css";
 import workspaceStyles from "../../bundled/channels/SoloWorkspaces.module.css";
 import styles from "./WorkspaceComposition.module.css";
@@ -71,7 +75,7 @@ export type WorkspaceComposition = Readonly<{
     frame(children: ReactNode): ReactNode;
     header(
       primary: ReactNode,
-      newTask?: ReactNode,
+      createAction?: ReactNode,
       actions?: ReactNode,
       trailing?: WorkspaceHeaderTrailing,
     ): ReactNode;
@@ -156,7 +160,7 @@ export function deriveIndependentWorkspaceGroups(
   return derived;
 }
 
-/** Ordinary chats remain available in task views that group by status or time. */
+/** Ordinary chats remain available in workspace views that group by status or time. */
 export function RegionChats({ all = false }: { all?: boolean }) {
   const parts = useContext(WorkspaceCompositionContext);
   return (all ? parts?.ordinary : parts?.chats) ?? null;
@@ -200,12 +204,12 @@ function renderWorkspaceHeading({
 
 function WorkspaceSourceMenuActions({
   leading,
-  onNewTask,
+  createAction,
   headerMenuActions,
   runAction,
 }: {
   leading: SoloWorkspaceProps["headerLeading"];
-  onNewTask?: (() => void) | undefined;
+  createAction?: SoloHeaderCreateAction | undefined;
   headerMenuActions?: SoloWorkspaceProps["headerMenuActions"];
   runAction?:
     | ((action: () => void | Promise<void>) => Promise<void>)
@@ -213,43 +217,45 @@ function WorkspaceSourceMenuActions({
 }) {
   return (
     <>
-      {leading && (
-        <MenuItem onClick={leading.onActivate}>{leading.label}</MenuItem>
-      )}
-      {onNewTask && <MenuItem onClick={onNewTask}>New task</MenuItem>}
-      {headerMenuActions?.map((action) => (
-        <MenuItem
-          key={action.id}
-          onClick={() => void runAction?.(() => action.onSelect())}
-        >
-          {action.label}
-        </MenuItem>
-      ))}
+      <HeldHeaderAction action={leading} />
+      <HeldHeaderAction action={createAction} />
+      <HeldMenuActions actions={headerMenuActions}>
+        {(saved, offered) => (
+          <MenuItem
+            key={saved.id}
+            disabled={!offered}
+            onClick={() =>
+              offered && void runAction?.(() => offered.onSelect())
+            }
+          >
+            {saved.label}
+          </MenuItem>
+        )}
+      </HeldMenuActions>
     </>
   );
 }
 
-function WorkspaceNewTaskButton({
+function WorkspaceCreateButton({
   title,
-  onNewTask,
+  action,
 }: {
   title: string;
-  onNewTask?: (() => void) | undefined;
+  action: SoloHeaderCreateAction;
 }) {
-  if (!onNewTask) return null;
   return (
     <IconButton
       size="compact"
-      data-solo-workspace-new-task=""
-      aria-label={`New task in ${title}`}
-      title="New task"
+      data-solo-workspace-create-action=""
+      aria-label={`${action.label} in ${title}`}
+      title={action.label}
       icon={<PlusIcon size={15} strokeWidth={2.5} />}
-      onClick={onNewTask}
+      onClick={() => action.onActivate()}
     />
   );
 }
 
-/** One shared workspace surface. A source supplies its tasks and selection. */
+/** One shared workspace surface. A source supplies its content and selection. */
 export function RegionWorkspace(props: SoloWorkspaceProps) {
   const parts = useContext(WorkspaceCompositionContext);
   const destination = useContext(RegionDestinationContext);
@@ -260,6 +266,7 @@ export function RegionWorkspace(props: SoloWorkspaceProps) {
   if (!workspace || !props.id) return null;
   const title = props.id ? workspace.name : "Unfiled";
   const leading = props.headerLeading;
+  const createAction = props.headerCreateAction;
   const accessory =
     props.headerAccessory != null && typeof props.headerAccessory !== "boolean"
       ? props.headerAccessory
@@ -267,7 +274,7 @@ export function RegionWorkspace(props: SoloWorkspaceProps) {
   const disclosure = (
     <SoloDisclosure
       leading={leading}
-      label={`${workspace.open ? "Hide" : "Show"} tasks and chats in ${title}`}
+      label={`${workspace.open ? "Hide" : "Show"} ${props.contentLabel || "content"} and chats in ${title}`}
       summary={props.id ? "" : title}
       expanded={workspace.open}
       controls={`workspace-${workspace.id || "unfiled"}`}
@@ -291,12 +298,12 @@ export function RegionWorkspace(props: SoloWorkspaceProps) {
       >
         {workspace.header(
           primary,
-          props.onNewTask && (
-            <WorkspaceNewTaskButton title={title} onNewTask={props.onNewTask} />
+          createAction && (
+            <WorkspaceCreateButton title={title} action={createAction} />
           ),
           <WorkspaceSourceMenuActions
             leading={leading}
-            onNewTask={props.onNewTask}
+            createAction={createAction}
             headerMenuActions={props.headerMenuActions}
             runAction={destination?.runAction}
           />,
@@ -523,11 +530,13 @@ function IndependentRegionWorkspace(props: SoloWorkspaceProps) {
         if (destination.active()) props.onSelect?.();
       }
     : undefined;
-  const onNewTask = props.onNewTask
-    ? () => {
-        if (destination.active()) props.onNewTask?.();
-      }
-    : undefined;
+  const sourceCreateAction = props.headerCreateAction;
+  const createAction = sourceCreateAction && {
+    label: sourceCreateAction.label,
+    onActivate: () => {
+      if (destination.active()) sourceCreateAction.onActivate();
+    },
+  };
   const accessory =
     props.headerAccessory != null && typeof props.headerAccessory !== "boolean"
       ? props.headerAccessory
@@ -647,7 +656,7 @@ function IndependentRegionWorkspace(props: SoloWorkspaceProps) {
     <>
       <WorkspaceSourceMenuActions
         leading={leading}
-        onNewTask={onNewTask}
+        createAction={createAction}
         headerMenuActions={props.headerMenuActions}
         runAction={destination.runAction}
       />
@@ -730,15 +739,15 @@ function IndependentRegionWorkspace(props: SoloWorkspaceProps) {
   const disclosure = (
     <SoloDisclosure
       leading={leading}
-      label={`${open ? "Hide" : "Show"} tasks in ${title}`}
+      label={`${open ? "Hide" : "Show"} ${props.contentLabel || "content"} in ${title}`}
       summary=""
       expanded={open}
       controls={panelId}
       onToggle={() => toggleWorkspace(!open)}
     />
   );
-  const newTask = onNewTask && (
-    <WorkspaceNewTaskButton title={title} onNewTask={onNewTask} />
+  const createButton = createAction && (
+    <WorkspaceCreateButton title={title} action={createAction} />
   );
   return (
     <Collapsible.Root
@@ -830,7 +839,7 @@ function IndependentRegionWorkspace(props: SoloWorkspaceProps) {
                 actions={
                   <>
                     {overflow}
-                    {newTask}
+                    {createButton}
                   </>
                 }
               >

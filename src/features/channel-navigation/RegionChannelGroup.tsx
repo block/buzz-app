@@ -28,6 +28,7 @@ import type {
   SoloChannelGroupProps,
   SoloRowControl,
 } from "./solo-navigation-contract";
+import { HeldHeaderAction, HeldMenuActions } from "./HeldMenuActions";
 import { placeAfterName } from "./place-after-name";
 import { RegionDestinationContext } from "./SoloDestination";
 import { SoloDisclosure } from "./SoloDisclosure";
@@ -322,14 +323,24 @@ export function TeamRowControlMenuItems({
 }) {
   const [group] = useTeamRowGroup(session, channelId);
   const owner = group?.owner;
-  if (!group?.controls || !group.controlSlot || !owner?.activate) return null;
-  return group.controls.map(
-    (shape) =>
-      shape.menuLabel !== undefined && (
-        <MenuItem key={shape.id} onClick={() => owner.activate?.(shape.id)}>
-          {shape.menuLabel}
+  const actions =
+    group?.controlSlot && owner?.activate
+      ? group.controls?.flatMap(({ id, menuLabel }) =>
+          menuLabel === undefined ? [] : [{ id, label: menuLabel }],
+        )
+      : undefined;
+  return (
+    <HeldMenuActions key={channelId} actions={actions}>
+      {(saved, offered) => (
+        <MenuItem
+          key={saved.id}
+          disabled={!offered}
+          onClick={() => offered && owner?.activate?.(offered.id)}
+        >
+          {saved.label}
         </MenuItem>
-      ),
+      )}
+    </HeldMenuActions>
   );
 }
 
@@ -338,10 +349,12 @@ export function TeamRowControlMenuItems({
 function TeamRowControl({
   channelId,
   control,
+  activeSibling = false,
   onActivate,
 }: {
   channelId: string;
   control: SoloRowControl;
+  activeSibling?: boolean;
   onActivate(): void;
 }) {
   const ref = useRef<HTMLButtonElement>(null);
@@ -381,7 +394,7 @@ function TeamRowControl({
   const button = (
     <Button
       ref={ref}
-      variant="subtle"
+      variant="row-control"
       size="xs"
       data-team-row-control=""
       data-icon={hasIcon(control.icon) ? "" : undefined}
@@ -404,7 +417,14 @@ function TeamRowControl({
     </Button>
   );
   // Like SoloHeaderLeading, wrapControls gets a container of the button.
-  const wrapped = <span className={styles.controlWrap}>{button}</span>;
+  const wrapped = (
+    <span
+      className={styles.controlWrap}
+      data-row-control-active={activeSibling ? "" : undefined}
+    >
+      {button}
+    </span>
+  );
   return control.wrapControls?.(wrapped) ?? wrapped;
 }
 
@@ -424,7 +444,11 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
   const context = useContext(RegionDestinationContext);
   const channels = useContext(ChannelGroupsContext);
   const trigger = useRef<HTMLButtonElement>(null);
+  const groupRef = useRef<HTMLDivElement>(null);
+  const headingRef = useRef<HTMLButtonElement>(null);
   const channel = channels.get(props.channelId);
+  const expandable = props.expandable !== false;
+  const expanded = expandable && props.expanded;
   const eligible = (item: ChannelSummary | undefined) =>
     !!(
       context?.active() &&
@@ -485,13 +509,13 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
   useLayoutEffect(() => {
     owner.activate = rowControls.length ? activateControl : undefined;
   });
-  const portalSlot =
-    teamRows && (!teamRow?.owner || teamRow.owner === owner)
-      ? teamRow?.slot
-      : undefined;
-  // The disclosure and New task leave with the group: return focus to its row.
+  const inTeamRow = !!teamRows && (!teamRow?.owner || teamRow.owner === owner);
+  const portalSlot = inTeamRow ? teamRow?.slot : undefined;
+  // The disclosure and create action leave with the group: return focus to its row.
   // A move to the region removes them before this cleanup runs, so track focus.
-  const slotFocus = useRef<{ destination: boolean }>(undefined);
+  const slotFocus = useRef<{ destination: boolean; collapsible: boolean }>(
+    undefined,
+  );
   useLayoutEffect(() => {
     if (!portalSlot) return;
     const channelId = props.channelId;
@@ -500,12 +524,20 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
       portalSlot
         .closest("[data-sidebar-section]")
         ?.getAttribute("data-sidebar-section") ?? "";
+    const classify = (target: EventTarget | null) =>
+      target instanceof Element
+        ? {
+            destination: !!target.closest("[data-solo-destination-root]"),
+            collapsible: !!target.closest(
+              "[data-solo-disclosure], [data-team-row-body]",
+            ),
+          }
+        : undefined;
+    if (document.activeElement && portalSlot.contains(document.activeElement)) {
+      slotFocus.current = classify(document.activeElement);
+    }
     const enter = (event: FocusEvent) => {
-      const target = event.target;
-      slotFocus.current =
-        target instanceof Element
-          ? { destination: !!target.closest("[data-solo-destination-root]") }
-          : undefined;
+      slotFocus.current = classify(event.target);
     };
     const leave = (event: FocusEvent) => {
       const next = event.relatedTarget;
@@ -538,73 +570,150 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
       });
     };
   }, [portalSlot, props.channelId]);
+  // When a Team-row group becomes non-expandable while its slot stays mounted,
+  // focus inside the removed disclosure or body returns to the row.
+  useLayoutEffect(() => {
+    if (!portalSlot || !expandable) return;
+    const channelId = props.channelId;
+    const section =
+      portalSlot
+        .closest("[data-sidebar-section]")
+        ?.getAttribute("data-sidebar-section") ?? "";
+    return () => {
+      const focus = slotFocus.current;
+      if (!focus || focus.destination || !focus.collapsible) return;
+      slotFocus.current = undefined;
+      queueMicrotask(() => {
+        if (document.activeElement !== document.body) return;
+        focusTeamRow(channelId, section);
+      });
+    };
+  }, [portalSlot, expandable, props.channelId]);
+  // When an in-region group becomes non-expandable, focus inside the removed
+  // disclosure or body returns to the group's channel heading button.
+  const regionFocus = useRef<{ destination: boolean; collapsible: boolean }>(
+    undefined,
+  );
+  useLayoutEffect(() => {
+    const node = groupRef.current;
+    if (!node || !shown || inTeamRow || !expandable) return;
+    const classify = (target: EventTarget | null) =>
+      target instanceof Element
+        ? {
+            destination: !!target.closest("[data-solo-destination-root]"),
+            collapsible: !!target.closest(
+              "[data-solo-disclosure], .navigation-card-body",
+            ),
+          }
+        : undefined;
+    if (document.activeElement && node.contains(document.activeElement)) {
+      regionFocus.current = classify(document.activeElement);
+    }
+    const enter = (event: FocusEvent) => {
+      regionFocus.current = classify(event.target);
+    };
+    const leave = (event: FocusEvent) => {
+      const next = event.relatedTarget;
+      if (next instanceof Node && node.contains(next)) return;
+      if (next) regionFocus.current = undefined;
+      else if (event.target instanceof Node) {
+        const target = event.target;
+        queueMicrotask(() => {
+          if (target.isConnected) regionFocus.current = undefined;
+        });
+      }
+    };
+    node.addEventListener("focusin", enter);
+    node.addEventListener("focusout", leave);
+    return () => {
+      node.removeEventListener("focusin", enter);
+      node.removeEventListener("focusout", leave);
+      const focus = regionFocus.current;
+      regionFocus.current = undefined;
+      if (!focus || focus.destination || !focus.collapsible) return;
+      queueMicrotask(() => {
+        if (document.activeElement !== document.body) return;
+        const heading = headingRef.current;
+        if (heading?.isConnected && !heading.closest("[hidden], [inert]")) {
+          heading.focus();
+        }
+      });
+    };
+  }, [shown, inTeamRow, expandable]);
   if (!context || !shown || !channel) return null;
   const { session, navigator, scope, active } = context;
   const current = () =>
     session.channels
       .list()
       .channels.find((item) => item.id === props.channelId);
-  // New task keeps its channel rules: a live, unarchived channel the viewer
+  // The create action keeps its channel rules: a live, unarchived channel the viewer
   // can write to. Starting a chat from a message needs only a writer.
   const writable = (item: ChannelSummary) =>
     canStartLinkedChat(session) &&
     !item.cached &&
     !item.archived &&
     !item.readOnly;
-  const newTask =
-    props.onNewTask && writable(channel)
-      ? () => {
-          const latest = current();
-          if (eligible(latest) && latest && writable(latest))
-            props.onNewTask?.();
+  const sourceCreateAction = props.headerCreateAction;
+  const createAction =
+    sourceCreateAction && writable(channel)
+      ? {
+          label: sourceCreateAction.label,
+          onActivate: () => {
+            const latest = current();
+            if (eligible(latest) && latest && writable(latest))
+              sourceCreateAction.onActivate();
+          },
         }
       : undefined;
-  const newTaskButton = newTask && (
+  const createButton = createAction && (
     <IconButton
       size="compact"
-      data-solo-channel-new-task=""
-      aria-label={`New task in ${channel.name}`}
-      title="New task"
+      data-solo-channel-create-action=""
+      aria-label={`${createAction.label} in ${channel.name}`}
+      title={createAction.label}
       icon={<PlusIcon size={15} strokeWidth={2.5} />}
-      onClick={newTask}
+      onClick={() => createAction.onActivate()}
     />
   );
-  const inTeamRow = !!teamRows && (!teamRow?.owner || teamRow.owner === owner);
   // The Team row's own icon is its leading slot: header extras stay in the region.
   const leading = inTeamRow ? undefined : props.headerLeading;
   const activateLeading = () => {
     if (eligible(current())) leading?.onActivate();
   };
+  const boundLeading = leading && { ...leading, onActivate: activateLeading };
   const accessory =
     typeof props.headerAccessory === "boolean"
       ? undefined
       : props.headerAccessory;
-  const disclosure = (
-    <SoloDisclosure
-      leading={leading && { ...leading, onActivate: activateLeading }}
-      label={props.disclosureLabel}
-      summary=""
-      expanded={props.expanded}
-      controls={props.controls}
-      onToggle={() => {
-        if (eligible(current())) props.onToggle();
-      }}
-    />
-  );
+  const disclosure =
+    expandable || boundLeading ? (
+      <SoloDisclosure
+        leading={boundLeading}
+        expandable={expandable}
+        label={props.disclosureLabel}
+        summary=""
+        expanded={expanded}
+        controls={props.controls}
+        onToggle={() => {
+          if (eligible(current())) props.onToggle();
+        }}
+      />
+    ) : null;
   const select = () => {
     if (eligible(current())) props.onSelect();
   };
-  const body = (
-    <div id={props.controls} hidden={!props.expanded}>
+  const body = expandable ? (
+    <div id={props.controls} hidden={!expanded}>
       {props.children}
     </div>
-  );
+  ) : undefined;
   // A second group asking for the same row renders in place.
   if (inTeamRow) {
     const controlSlot =
       rowControls.length && teamRow?.controls?.length
         ? teamRow.controlSlot
         : undefined;
+    const hasActiveControl = rowControls.some((control) => control.selected);
     return (
       <>
         {controlSlot &&
@@ -614,6 +723,7 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
                 key={control.id}
                 channelId={props.channelId}
                 control={control}
+                activeSibling={hasActiveControl && !control.selected}
                 onActivate={() => activateControl(control.id)}
               />
             )),
@@ -623,13 +733,16 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
           createPortal(
             <>
               {disclosure}
-              {newTaskButton}
-              {/* Rows read the region's sidebar measurements. */}
-              <div
-                className={`${styles.teamRowBody} ${rowStyles.sidebarContents}`}
-              >
-                {body}
-              </div>
+              {createButton}
+              {body && (
+                /* Rows read the region's sidebar measurements. */
+                <div
+                  className={`${styles.teamRowBody} ${rowStyles.sidebarContents}`}
+                  data-team-row-body=""
+                >
+                  {body}
+                </div>
+              )}
             </>,
             portalSlot,
           )}
@@ -655,8 +768,14 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
     channelTabs(session).openSettings(channel.id, attempt.id);
   };
   return (
-    <div className={styles.group} data-solo-channel-group={channel.id}>
+    <div
+      ref={groupRef}
+      className={styles.group}
+      data-solo-channel-group={channel.id}
+    >
       <NavigationCard tone="tonal" body={body}>
+        {/* Keep `disclosure` for the row-heading padding/action layout even when
+            the disclosure caret and body are omitted (`expandable={false}`). */}
         <NavigationSectionHeading
           disclosure
           revealActions="in-flow"
@@ -680,78 +799,74 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
                 size="compact"
                 label={`Actions for ${channel.name}`}
                 openDetails={() => void openDetails()}
-                leadingAction={
-                  leading && (
-                    <MenuItem onClick={activateLeading}>
-                      {leading.label}
-                    </MenuItem>
-                  )
-                }
-                startChat={
-                  newTask && <MenuItem onClick={newTask}>New task</MenuItem>
-                }
-                afterDetails={(close) =>
-                  props.headerMenuActions?.map((action) => {
-                    const item = (
-                      <MenuItem
-                        key={action.id}
-                        label={action.label}
-                        onBlur={(event) => {
-                          // The menu restores focus to itself as the pointer
-                          // leaves the item. Let the hint track that pointer.
-                          if (
-                            action.hint &&
-                            event.relatedTarget ===
-                              event.currentTarget.closest('[role="menu"]')
-                          )
-                            event.preventBaseUIHandler();
-                        }}
-                        onKeyDown={(event) => {
-                          if (
-                            event.key !== "Escape" ||
-                            event.nativeEvent.isComposing ||
-                            !event.currentTarget.hasAttribute(
-                              "aria-describedby",
+                leadingAction={<HeldHeaderAction action={boundLeading} />}
+                startChat={<HeldHeaderAction action={createAction} />}
+                afterDetails={(close) => (
+                  <HeldMenuActions actions={props.headerMenuActions}>
+                    {(action, offered) => {
+                      const item = (
+                        <MenuItem
+                          key={action.id}
+                          label={action.label}
+                          disabled={!offered}
+                          onBlur={(event) => {
+                            // The menu restores focus to itself as the pointer
+                            // leaves the item. Let the hint track that pointer.
+                            if (
+                              action.hint &&
+                              event.relatedTarget ===
+                                event.currentTarget.closest('[role="menu"]')
                             )
-                          )
-                            return;
-                          // The hint would otherwise consume Escape before the menu.
-                          event.preventDefault();
-                          event.stopPropagation();
-                          close();
-                        }}
-                        onClick={() => {
-                          if (eligible(current()))
-                            void context.runAction(() => action.onSelect());
-                        }}
-                      >
-                        {action.icon != null && (
-                          <MenuIcon>{action.icon}</MenuIcon>
-                        )}
-                        {action.label}
-                      </MenuItem>
-                    );
-                    return action.hint ? (
-                      <Tooltip
-                        key={action.id}
-                        content={action.hint}
-                        side="right"
-                      >
-                        {item}
-                      </Tooltip>
-                    ) : (
-                      item
-                    );
-                  })
-                }
+                              event.preventBaseUIHandler();
+                          }}
+                          onKeyDown={(event) => {
+                            if (
+                              event.key !== "Escape" ||
+                              event.nativeEvent.isComposing ||
+                              !event.currentTarget.hasAttribute(
+                                "aria-describedby",
+                              )
+                            )
+                              return;
+                            // The hint would otherwise consume Escape before the menu.
+                            event.preventDefault();
+                            event.stopPropagation();
+                            close();
+                          }}
+                          onClick={() => {
+                            if (offered && eligible(current()))
+                              void context.runAction(() => offered.onSelect());
+                          }}
+                        >
+                          {action.icon != null && (
+                            <MenuIcon>{action.icon}</MenuIcon>
+                          )}
+                          {action.label}
+                        </MenuItem>
+                      );
+                      return action.hint ? (
+                        <Tooltip
+                          key={action.id}
+                          content={action.hint}
+                          side="right"
+                        >
+                          {item}
+                        </Tooltip>
+                      ) : (
+                        item
+                      );
+                    }}
+                  </HeldMenuActions>
+                )}
               />
-              {newTaskButton}
+              {createButton}
             </>
           }
         >
           <div className={styles.heading}>
-            {leading && disclosure}
+            {boundLeading && disclosure}
             <SpringLoadedNavigationItem
+              ref={headingRef}
               label={channel.name}
               title={channel.name}
               icon={<Icon size={14} />}
@@ -759,7 +874,7 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
               onClick={select}
               onSpring={select}
             />
-            {!leading && disclosure}
+            {!boundLeading && disclosure}
           </div>
         </NavigationSectionHeading>
       </NavigationCard>

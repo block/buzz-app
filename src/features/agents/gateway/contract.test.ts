@@ -4,8 +4,8 @@ import {
   discoveryBundle,
   identityErrors,
   inferenceBundle,
-  newBuzzSession,
-  parentSession,
+  type GatewayProfile,
+  TURN_TRIGGERS,
   turnErrors,
   type TurnContext,
 } from "./contract";
@@ -129,6 +129,8 @@ describe("validators", () => {
     ["a dropped trigger kind", { trigger_kind: "message" }],
     ["a dropped trigger id", { trigger_id: "c".repeat(64) }],
     ["a dropped message time", { message_created_at: 1 }],
+    ["an unknown trigger", { trigger: "message" }],
+    ["a null trigger", { trigger: null }],
   ])("rejects %s", (_name, change) => {
     expect(turnErrors({ ...MESSAGE, ...change })).toBeDefined();
     expect(
@@ -145,9 +147,56 @@ describe("validators", () => {
       turnErrors({ channel_id: null, message_id: null, thread_id: null }),
     ).toBeUndefined();
   });
+
+  it("accepts every trigger type, and a turn without one", () => {
+    for (const trigger of TURN_TRIGGERS)
+      expect(turnErrors({ ...MESSAGE, trigger })).toBeUndefined();
+    expect(turnErrors(MESSAGE)).toBeUndefined();
+  });
 });
 
 describe("bundles", () => {
+  const TRIGGER_PROFILE: GatewayProfile = {
+    ...VECTOR_PROFILE,
+    headers: { ...VECTOR_PROFILE.headers, trigger: "x-gw-ctx-trigger" },
+  };
+
+  it("name a parent session only when the turn has one and the profile names it", () => {
+    const name = "x-gw-ctx-parent-session";
+    const profile = {
+      ...VECTOR_PROFILE,
+      headers: { ...VECTOR_PROFILE.headers, parent_session: name },
+    };
+    const child: TurnContext = { ...MESSAGE, parent_session: "parent-1" };
+    for (const [using, turn, sent] of [
+      [profile, child, "parent-1"],
+      [profile, MESSAGE, undefined],
+      [VECTOR_PROFILE, child, undefined],
+    ] as const) {
+      const built = inferenceBundle(using, VECTOR_BINDING, turn);
+      expect(built.ok && built.value[name]).toBe(sent);
+    }
+  });
+
+  it("send the trigger last, only when the profile names its header", () => {
+    const watch: TurnContext = { ...MESSAGE, trigger: "watch" };
+    const named = inferenceBundle(TRIGGER_PROFILE, VECTOR_BINDING, watch);
+    expect(named.ok && Object.entries(named.value).at(-1)).toEqual([
+      "x-gw-ctx-trigger",
+      "watch",
+    ]);
+    const unnamed = inferenceBundle(VECTOR_PROFILE, VECTOR_BINDING, watch);
+    expect(unnamed.ok && Object.keys(unnamed.value)).toHaveLength(8);
+    const untriggered = inferenceBundle(
+      TRIGGER_PROFILE,
+      VECTOR_BINDING,
+      MESSAGE,
+    );
+    expect(untriggered.ok && Object.keys(untriggered.value)).toHaveLength(8);
+    const discovery = discoveryBundle(TRIGGER_PROFILE, route, VECTOR_BINDING);
+    expect(discovery.ok && discovery.value["x-gw-ctx-trigger"]).toBeUndefined();
+  });
+
   it("fit their byte budget with every field at its largest", () => {
     const bundle = inferenceBundle(VECTOR_PROFILE, VECTOR_BINDING, MESSAGE);
     expect(bundle.ok).toBe(true);
@@ -173,53 +222,6 @@ describe("bundles", () => {
         VECTOR_BINDING,
       ).ok,
     ).toBe(false);
-  });
-
-  it("name a child session's parent where the profile has a header for it, and only then", () => {
-    const PARENT_HEADER = "x-gw-parent-session";
-    const profile = {
-      ...VECTOR_PROFILE,
-      headers: { ...VECTOR_PROFILE.headers, parent_session: PARENT_HEADER },
-    };
-    const parent = newBuzzSession();
-    const child = inferenceBundle(profile, VECTOR_BINDING, MESSAGE, parent);
-    expect(child.ok && child.value[PARENT_HEADER]).toBe(parent);
-    expect(child.ok && child.value["x-gw-launcher-session"]).toBe(
-      VECTOR_BINDING.client_session_id,
-    );
-    // A standalone turn has no parent and sends no header.
-    const standalone = inferenceBundle(profile, VECTOR_BINDING, MESSAGE);
-    expect(standalone.ok && standalone.value).not.toHaveProperty(PARENT_HEADER);
-    expect(standalone.ok && Object.keys(standalone.value)).toHaveLength(8);
-    // Without the header in the profile, a child's parent is not sent.
-    const unnamed = inferenceBundle(
-      VECTOR_PROFILE,
-      VECTOR_BINDING,
-      MESSAGE,
-      parent,
-    );
-    expect(unnamed.ok && Object.keys(unnamed.value)).toHaveLength(8);
-    // A parent is another canonical Buzz session.
-    for (const bad of ["x", VECTOR_BINDING.client_session_id])
-      expect(inferenceBundle(profile, VECTOR_BINDING, MESSAGE, bad).ok).toBe(
-        false,
-      );
-  });
-
-  it("take a parent session only from a binding minted for the same identity", () => {
-    expect(parentSession({ ...VECTOR_BINDING }, VECTOR_IDENTITY)).toBe(
-      VECTOR_BINDING.client_session_id,
-    );
-    expect(
-      parentSession(VECTOR_BINDING, {
-        ...VECTOR_IDENTITY,
-        agent_pubkey: "f".repeat(64),
-      }),
-    ).toBeUndefined();
-    expect(parentSession(undefined, VECTOR_IDENTITY)).toBeUndefined();
-    expect(
-      parentSession({ ...VECTOR_BINDING, v: 2 }, VECTOR_IDENTITY),
-    ).toBeUndefined();
   });
 
   it("refuse a malformed binding", () => {

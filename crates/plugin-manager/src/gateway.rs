@@ -35,9 +35,9 @@ pub const FIELDS: [&str; 8] = [
     "message_id",
     "thread_id",
 ];
-/// The optional context field a descriptor may also map: the parent session
-/// a child session's requests name. A descriptor without it sends none.
-pub const PARENT_SESSION: &str = "parent_session";
+/// Context fields a descriptor may leave out. One it doesn't name is never
+/// sent, so a build adds one only once its gateway accepts the header.
+pub const OPTIONAL_FIELDS: [&str; 2] = ["trigger", "parent_session"];
 const PREFIX_LIMIT: usize = 4;
 /// The stable capability names an upstream may be configured for.
 /// `pi-databricks` is Pi's Databricks provider, apart from `pi`'s base.
@@ -388,21 +388,24 @@ fn protected(name: &str) -> bool {
     PROTECTED_EXACT.contains(&name) || PROTECTED_FAMILIES.iter().any(|f| name.starts_with(f))
 }
 
-/// The eight context header names, and the optional parent session's: plain
-/// lowercase tokens, none protected, each distinct.
+/// The eight required context header names and any optional ones named:
+/// plain lowercase tokens, none protected, each distinct.
 fn headers(value: &Value) -> Result<BTreeMap<String, String>, Invalid> {
-    let names = value.as_object().ok_or(Invalid::HeaderName)?;
-    let parent = names.contains_key(PARENT_SESSION);
+    let object = value.as_object().ok_or(Invalid::HeaderName)?;
     let fields: Vec<&str> = FIELDS
         .into_iter()
-        .chain(parent.then_some(PARENT_SESSION))
+        .chain(
+            OPTIONAL_FIELDS
+                .into_iter()
+                .filter(|f| object.contains_key(*f)),
+        )
         .collect();
-    if !exactly(names, &fields) {
+    if !exactly(object, &fields) {
         return Err(Invalid::HeaderName);
     }
     let mut headers = BTreeMap::new();
     for field in fields.iter().copied() {
-        let name = names[field]
+        let name = object[field]
             .as_str()
             .filter(|name| token(name, 1))
             .ok_or(Invalid::HeaderName)?;

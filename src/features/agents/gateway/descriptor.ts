@@ -2,9 +2,9 @@ import { relayOrigin } from "../../communities/destination.ts";
 import {
   foldHeader,
   GATEWAY_ROLES,
-  type GatewayHeaderNames,
+  type GatewayProfile,
   isBuzzUuid,
-  PARENT_SESSION_ROLE,
+  OPTIONAL_GATEWAY_ROLES,
 } from "./contract.ts";
 import { freezeArray } from "../../../shared/freeze-array.ts";
 
@@ -23,7 +23,7 @@ export type GatewayDescriptor = Readonly<{
   communities: readonly Readonly<{ id: string; origin: string }>[];
   access_path: string;
   launcher_client: string;
-  headers: GatewayHeaderNames;
+  headers: GatewayProfile["headers"];
   reserved_prefixes: readonly string[];
   upstreams: Readonly<Partial<Record<UpstreamKey, Readonly<{ base: string }>>>>;
 }>;
@@ -113,7 +113,7 @@ const MESSAGES: Record<DescriptorError, string> = {
   launcher_client:
     "launcher_client must be 1 to 64 letters, digits, '.', '_' or '-'",
   header_name:
-    "headers must name exactly the eight roles, and optionally parent_session, each a lowercase header name of up to 64 bytes",
+    "headers must name exactly the eight roles, each a lowercase header name of up to 64 bytes",
   header_duplicate: "header names must be unique",
   header_protected: "a header name collides with a protected header",
   prefix:
@@ -208,12 +208,13 @@ export function parseGatewayDescriptor(raw: string): GatewayDescriptor | null {
     fail("launcher_client");
 
   const headers = value.headers;
-  const roles: readonly string[] =
-    plain(headers) && PARENT_SESSION_ROLE in headers
-      ? [...GATEWAY_ROLES, PARENT_SESSION_ROLE]
-      : GATEWAY_ROLES;
+  if (!plain(headers)) return fail("header_name");
+  // Every required role, and any optional role the descriptor names.
+  const roles = [
+    ...GATEWAY_ROLES,
+    ...OPTIONAL_GATEWAY_ROLES.filter((role) => role in headers),
+  ];
   if (
-    !plain(headers) ||
     keys(headers) !== [...roles].sort().join() ||
     !roles.every(
       (role) => typeof headers[role] === "string" && HEADER.test(headers[role]),

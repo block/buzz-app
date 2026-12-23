@@ -21,6 +21,22 @@ export type PromptSection = Readonly<{ tag: string; body: string }>;
 type Base = { id: string; at: number };
 /** ACP `diff` tool content; a missing old text is a new file. */
 export type ToolDiff = { path: string; oldText?: string; newText: string };
+
+/** Builds a `ToolDiff` list from a file path, required string `newText`, and optional `oldText`. */
+export function textToolDiff(
+  path: string,
+  newText: unknown,
+  oldText?: unknown,
+): ToolDiff[] {
+  if (!path || typeof newText !== "string") return [];
+  return [
+    {
+      path,
+      ...(typeof oldText === "string" ? { oldText } : {}),
+      newText,
+    },
+  ];
+}
 /** Tool names and inputs are adapter-specific, so they are shown as sent;
  * only ACP's standard `kind`, `status`, `locations` and content are read.
  * One exception is a Buzz tool, which is labeled with its title
@@ -239,7 +255,7 @@ export function promptMessage(
 }
 
 /** The ids of the Buzz events a tool result reports sending, as Buzz's
- * message tools answer, `sent <event-id>`. */
+ * message tools answer, `sent <event-id> · <link>`. */
 export const sentEventIds = (output: string) =>
   [...output.matchAll(/\bsent ([0-9a-f]{64})\b/g)].flatMap(
     (match) => match[1] ?? [],

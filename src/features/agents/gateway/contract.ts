@@ -23,13 +23,30 @@ export type GatewayIdentity = Readonly<{
   human_pubkey: string;
   agent_pubkey: string;
 }>;
-/** Where one native turn happened and the signed event that caused it, if
- * any, frozen when it was dispatched. Tool calls, continuations, retries and
- * steering within the turn keep it. */
+/** What started an agent's turn: its trigger's type. A watch turn carries
+ * the event it matched as its message, so only this tells it from a
+ * mention. */
+export const TURN_TRIGGERS = Object.freeze([
+  "mention",
+  "watch",
+  "timer",
+  "source",
+  "plugin",
+  "attention",
+  "catch-up",
+] as const);
+export type TurnTrigger = (typeof TURN_TRIGGERS)[number];
+/** Where one native turn happened, the signed event that caused it, if any,
+ * and what started it, frozen when it was dispatched. Tool calls,
+ * continuations, retries and steering within the turn keep it. A session
+ * control (compaction) has no trigger. */
 export type TurnContext = Readonly<{
   channel_id: string | null;
   message_id: string | null;
   thread_id: string | null;
+  trigger?: TurnTrigger;
+  /** The harness session this turn's own session branched from. */
+  parent_session?: string;
 }>;
 /** The Buzz product session saved beside a harness session: its UUID and the
  * identity it was minted for. Distinct from every native session id. */
@@ -58,19 +75,22 @@ export const GATEWAY_ROLES = Object.freeze([
   "thread_id",
 ] as const);
 export type GatewayRole = (typeof GATEWAY_ROLES)[number];
-/** The optional role a descriptor may also name: the Buzz session of the
- * parent a child session's requests are made for. A profile without it
- * sends no parent. */
-export const PARENT_SESSION_ROLE = "parent_session";
-export type GatewayHeaderNames = Readonly<
-  Record<GatewayRole, string> & { [PARENT_SESSION_ROLE]?: string }
->;
+/** Roles a descriptor may leave out, after the required ones in wire order.
+ * A role the descriptor doesn't name is never sent, so a build adds one
+ * only once its gateway accepts the header. */
+export const OPTIONAL_GATEWAY_ROLES = Object.freeze([
+  "trigger",
+  "parent_session",
+] as const);
+export type OptionalGatewayRole = (typeof OPTIONAL_GATEWAY_ROLES)[number];
 /** The build's context header profile: the launcher value, each role's
  * header name and the prefixes reserved to Buzz. Deployed values come only
  * from the build's descriptor; this code has none. */
 export type GatewayProfile = Readonly<{
   launcher_client: string;
-  headers: GatewayHeaderNames;
+  headers: Readonly<
+    Record<GatewayRole, string> & Partial<Record<OptionalGatewayRole, string>>
+  >;
   reserved_prefixes: readonly string[];
 }>;
 
@@ -101,8 +121,14 @@ export function identityErrors(identity: unknown): string | undefined {
 }
 
 export function turnErrors(turn: unknown): string | undefined {
-  if (!record(turn) || !exactKeys(turn, TURN_KEYS))
+  if (!record(turn)) return "Turn context is malformed";
+  const { parent_session: parent, ...rest } = turn;
+  if (!exactKeys(rest, "trigger" in turn ? TRIGGERED_TURN_KEYS : TURN_KEYS))
     return "Turn context is malformed";
+  if (parent !== undefined && typeof parent !== "string")
+    return "The turn's parent session ID isn't a string";
+  if ("trigger" in turn && !TURN_TRIGGERS.some((t) => t === turn.trigger))
+    return "The turn's trigger isn't a known trigger type";
   const nullable = (value: unknown, valid: (value: unknown) => boolean) =>
     value === null || valid(value);
   if (!nullable(turn.channel_id, isBuzzUuid))
@@ -187,42 +213,17 @@ export function parseBinding(saved: unknown): GatewayBinding | undefined {
   });
 }
 
-/** The inference headers for one request of the turn, all or nothing.
- * `parent` is the Buzz session of the session this one was started for, a
- * delegate child's or an invocation subthread's; a standalone session has
- * none. */
+/** The inference headers for one request of the turn, all or nothing. */
 export function inferenceBundle(
   profile: GatewayProfile,
   binding: GatewayBinding,
   turn: TurnContext,
-  parent?: string,
 ): Checked<GatewayHeaders> {
   const parsed = parseBinding(binding);
   if (!parsed) return failed("The Buzz session binding is malformed");
   const invalid = turnErrors(turn);
   if (invalid) return failed(invalid);
-  if (
-    parent !== undefined &&
-    (!isBuzzUuid(parent) || parent === parsed.client_session_id)
-  )
-    return failed("The parent Buzz session isn't another canonical UUID");
-  return bundle(profile, parsed.client_session_id, parsed.identity, {
-    ...turn,
-    ...(parent ? { parent } : {}),
-  });
-}
-
-/** The Buzz session saved beside a parent conversation, for its children's
- * requests: only one minted for `identity`, so a child never names another
- * membership's session. */
-export function parentSession(
-  saved: unknown,
-  identity: GatewayIdentity,
-): string | undefined {
-  const parsed = parseBinding(saved);
-  return parsed && sameIdentity(parsed.identity, identity)
-    ? parsed.client_session_id
-    : undefined;
+  return bundle(profile, parsed.client_session_id, parsed.identity, turn);
 }
 
 /** Discovery headers for a membership: available identity only, with the
@@ -327,6 +328,7 @@ export function bindingAdmits<Reason extends string>(
 
 const IDENTITY_KEYS = ["agent_pubkey", "community_id", "human_pubkey"];
 const TURN_KEYS = ["channel_id", "message_id", "thread_id"];
+const TRIGGERED_TURN_KEYS = [...TURN_KEYS, "trigger"];
 const BINDING_KEYS = ["client_session_id", "identity", "v"];
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" &&
@@ -351,18 +353,21 @@ type BundleFields = Readonly<{
   channel_id?: string | null;
   message_id?: string | null;
   thread_id?: string | null;
-  parent?: string;
+  trigger?: TurnTrigger;
+  parent_session?: string;
 }>;
 /** The wire form: lowercase names, an omitted header for null, the
- * roles' order, then the parent where the profile names it, and the whole
- * block within its byte budget. */
+ * roles' order, and the whole block within its byte budget. */
 function bundle(
   profile: GatewayProfile,
   session: string | null,
   identity: GatewayIdentity,
   fields: BundleFields,
 ): Checked<GatewayHeaders> {
-  const values: Record<GatewayRole, string | null | undefined> = {
+  const values: Record<
+    GatewayRole | OptionalGatewayRole,
+    string | null | undefined
+  > = {
     launcher_client: profile.launcher_client,
     launcher_session: session,
     human_pubkey: identity.human_pubkey,
@@ -371,25 +376,22 @@ function bundle(
     channel_id: fields.channel_id,
     message_id: fields.message_id,
     thread_id: fields.thread_id,
+    trigger: fields.trigger,
+    // A delegated child's is added natively instead.
+    parent_session: fields.parent_session,
   };
   const headers: Record<string, string> = {};
   let bytes = 0;
-  for (const role of GATEWAY_ROLES) {
+  for (const role of [...GATEWAY_ROLES, ...OPTIONAL_GATEWAY_ROLES]) {
     const name = profile.headers[role];
     const value = values[role];
-    if (value === null || value === undefined) continue;
+    if (name === undefined || value == null) continue;
     const text = String(value);
     // Every value is validated ASCII, so characters are bytes.
     if (!/^[\x21-\x7e]+$/.test(text))
       return failed(`${name} has a non-printable value`);
     headers[name] = text;
     bytes += name.length + 2 + text.length + 2;
-  }
-  // A validated UUID, sent only where the build's descriptor names it.
-  const parent = profile.headers[PARENT_SESSION_ROLE];
-  if (parent && fields.parent) {
-    headers[parent] = fields.parent;
-    bytes += parent.length + 2 + fields.parent.length + 2;
   }
   if (bytes > GATEWAY_HEADER_BUDGET)
     return failed("The gateway headers exceed their 2048-byte budget");

@@ -8,6 +8,7 @@ import {
 import { AgentDefaults } from "../bundled/agents/AgentDefaults";
 import { AgentEnvironment } from "../bundled/agents/AgentEnvironment";
 import { BaseInstructions } from "../features/agents/BaseInstructions";
+import { AutoResumePreference } from "../features/agents/AutoResumePreference";
 import { Header, InlineHeader } from "../shared/design-system/ui/Header";
 
 import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
@@ -108,10 +109,13 @@ export function AgentSettings({
         <SettingsGroup>
           <SwitchPreferenceRow
             label="Remember mentioned agents"
-            description="Keep the same agents selected for your next message in this channel or thread."
+            description="Start your next message with the agents you last mentioned, or your agent whose message you're replying to."
             checked={rememberAgents}
             onCheckedChange={changeRememberAgents}
           />
+          {agents && (
+            <AutoResumePreference store={agents.storage} active={active} />
+          )}
           {types.map((type) => {
             const Behavior = type.Behavior;
             if (!Behavior) return null;

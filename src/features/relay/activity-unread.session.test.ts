@@ -3718,3 +3718,27 @@ it("deleting a non-preview mention drops totals.mention without focusing, while 
   );
   expect(offline.session.relayActivity?.snapshot().totals?.mention).toBe(0);
 });
+
+it("an agent's message sent from here as yours leaves earlier messages unread", async () => {
+  const h = listed([conversationRow(CHANNEL, { unread: true })]);
+  await vi.waitFor(() =>
+    expect(h.session.relayActivity?.snapshot().status).toBe("ready"),
+  );
+  const send = async (content: string, ...tags: string[][]) => {
+    const count = h.published.length;
+    h.session.outbox?.send({
+      kind: 9,
+      content,
+      tags: [["h", CHANNEL], ...tags],
+    });
+    await vi.waitFor(() => expect(h.published).toHaveLength(count + 1));
+    h.receive(h.published.slice(count), { phase: "live", channelId: CHANNEL });
+  };
+  const unread = () =>
+    [...(h.session.relayActivity?.snapshot().rows.values() ?? [])][0]?.unread;
+
+  await send("an update", ["relayed-from", hex("e")]);
+  expect(unread()).toBe(true);
+  await send("my own");
+  expect(unread()).toBe(false);
+});

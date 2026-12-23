@@ -20,6 +20,7 @@ import {
 import { OWN_SIGNALS_MAX, type ActivityStore } from "./activity-store";
 import { liveMessage } from "./activity-unread";
 import type { RelayEvent } from "./events";
+import { relayedFromClaim } from "./relayed-from";
 import type { CarryoverChannel } from "./unread";
 import type { OwnFilter, OwnSink } from "./live";
 
@@ -119,7 +120,13 @@ function liveObserver(
       if (seen.size > SEEN_LIMIT)
         seen.delete(seen.values().next().value as string);
       store.observe(
-        message.own ? { ...message, sentHere: sentHere(message.id) } : message,
+        message.own
+          ? {
+              ...message,
+              // An agent's message sent from here reads nothing for you.
+              sentHere: sentHere(message.id) && !relayedFromClaim(event),
+            }
+          : message,
       );
     }
     let targets: Set<string> | undefined;

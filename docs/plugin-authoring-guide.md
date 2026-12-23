@@ -701,6 +701,31 @@ if (read?.place === "here")
   answers the `memory` and `teams` routes with `{ status: "failed" }`; fall
   back to `{ agent }` or the page.
 
+### Read and propose remote global instructions
+
+A signed-in Builderlab account has global instructions that every one of its
+remote agents carries. With `inject: ["builderlab"]` and
+`host.agentInstructionReads: true`, a plugin can read them and propose a change:
+
+```ts
+const { globalInstructions } = await ctx.builderlab.globalInstructions(signal);
+// Opens Settings → Builderlab → Remote agents → Instructions with the draft.
+await ctx.builderlab.proposeGlobalInstructions(text);
+```
+
+- Reading refuses without the grant, so the install review lists it. A plugin
+  that stopped reads nothing.
+- Proposing never saves. Buzz opens the form with `text` as the draft, names
+  your plugin, and the user chooses Save or Discard. The draft stays in memory,
+  not in the navigation link. It rejects before opening Settings when the text
+  is blank or over 20,000 characters, or when the account is signed out or has
+  no remote agents. An empty string proposes clearing the instructions.
+- A proposal belongs to the account that was signed in; another account never
+  sees it, and unsaved text the user had in the form stays until they choose
+  **Use proposal**.
+- The rest of `ctx.builderlab` (agent lists, models, per-agent instructions) is
+  for bundled plugins and refuses everyone else.
+
 ### Message action popovers
 
 Give a `placement: "menu"` action a `popover` to show a short form for the
@@ -1236,7 +1261,7 @@ Declare in `manifest.json` the commands, processes, network origins and files yo
 - Setting `"agentEnv": true` on an entry in `host.processes` lets `ctx.host.spawn` pass `secrets: ["agent-env"]` on unprotected launches for the device-wide agent environment variables and, with `envAgent: agent.pubkey`, the saved variables of an unprotected local agent of the plugin's own type. Buzz derives the per-agent **Environment variables** editor automatically from that manifest grant (no separate `AgentType` flag). Each agent's saved per-agent list is tagged with the plugin it was saved for (and legacy untagged lists stay bundled-only): switching between bundled harnesses continues to share the list, while switching to, from, or between external harness plugins keeps keys saved without sharing them until the person shares or clears the list in **Environment variables** (or switches back to restore it). `mcpSlots` and including saved agent variables in `envPresence`/`proxyEnvironment` (`spawn_environment`) remain bundled-only. As with other host grants, plugins run full-trust: Buzz passes values into the child environment rather than returning a JavaScript map, but a plugin granted `agentEnv` can read those values through the processes it spawns, and an unsandboxed plugin can call native host commands with another plugin's id. Older hosts refuse `agent-env` for non-bundled plugins and hide the per-agent editor for non-bundled types.
 - `files: true` enables `ctx.host.readFile`, `ctx.host.resolveDirectory`, and `ctx.host.probeDirectory` (which resolves an existing directory to a canonical path, returns `null` only for confirmed absence, and rejects on any other check failure).
 - `webhookGateway: true` enables `ctx.host.webhookGateway` (desktop only). `relay` is one of the user's communities, by its `wss://` or `https://` origin; `ctx.host` refuses any other before a request, but the native command doesn't, so an unsandboxed plugin can reach the gateway another relay names. The host discovers the community’s gateway with `discover(relay)` and signs calls as the user. `createIntegration(relay, body)` returns the gateway-assigned ID and delivery URL. `putIntegration(relay, integrationId, body)` updates an existing webhook's settings. `putIntegrationSecret(relay, integrationId, body)` sets or rotates its provider signing secret, with the gateway's `operation_id`, next `revision` and `secret`. `listIntegrations(relay, after?)` lists the user’s webhooks. `deleteIntegration(relay, integrationId)` deletes one. Each call rejects on a non-2xx answer, a 2xx that isn't a JSON object, a redirect, a sign-in or proxy page, or a local failure. A rejection carries `status`, the gateway's error `code` and, for a `stale_revision` conflict, the gateway's `current` revision. A write was refused only when `status` is a 4xx and `code` is set. Any other rejection, with or without a `status`, may have been applied, so retry it with the same `operation_id` and revision. A delete has no `operation_id` and a repeat delete returns 404, so after an uncertain delete, a 404 or the webhook's absence from `listIntegrations` means it's gone. The grant names a well-behaved plugin, not proof: an unsandboxed plugin can call the host command with another plugin's id.
-- `agentInstructionReads: true` enables `ctx.agents.instructionBlocks` and `subscribeInstructions` (see [Read an agent's instruction blocks](#read-an-agents-instruction-blocks)). The blocks hold the agent's `core` memory, the owner's Canvas and other plugins' instructions, so the install review lists the grant. Without it both refuse.
+- `agentInstructionReads: true` enables `ctx.agents.instructionBlocks` and `subscribeInstructions` (see [Read an agent's instruction blocks](#read-an-agents-instruction-blocks)). The blocks hold the agent's `core` memory, the owner's Canvas and other plugins' instructions, so the install review lists the grant. Without it both refuse. It also enables `ctx.builderlab.globalInstructions` (see [Read and propose remote global instructions](#read-and-propose-remote-global-instructions)).
 
 `host.secrets` declares credential slots, each with an `id`, a `label` and the request policy it's for. Your plugin asks the user to enter a value in Buzz's own form, and users can also save one in your plugin's details in Settings; your plugin never receives or sets one. Buzz adds a saved value to the requests that name its slot:
 

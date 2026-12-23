@@ -1,0 +1,7 @@
+{
+  "id": "example.local-agents-sync",
+  "name": "Local AGENTS.md Sync",
+  "apiVersion": 1,
+  "description": "Keeps remote agents' global instructions in step with a local AGENTS.md.",
+  "host": { "files": true, "agentInstructionReads": true }
+}

@@ -239,6 +239,17 @@ agents are not migrated into this type.
   failed save keeps the draft, and **Import from file** loads a local `.md` or
   `.txt` into the editor with no extra host grant. Changes apply on each agent's
   next turn.
+  Plugins reach the same instructions through `ctx.builderlab` (a Cordis
+  service, so each call is checked against its caller): `globalInstructions`
+  reads them for bundled plugins and for installed ones declaring
+  `host.agentInstructionReads`, and `proposeGlobalInstructions(draft)` validates
+  the draft, keeps it in memory (`proposals.ts`) and opens
+  Remote agents → Instructions with it and the proposer's name. The user's
+  Save or Discard decides; the proposal never writes. Its Settings link carries
+  only `{ view: "instructions", proposal: <token> }`. A proposal for another
+  account is dropped, and unsaved text already in the editor is kept until the
+  user chooses **Use proposal**. Agent lists, models and per-agent instruction
+  updates on that service stay bundled-only.
 - `known-communities/` keeps the account's community list in step with this
   device through the `knownCommunities` capability while signed in, in native
   builds with a configured service. The list is an account-scoped set behind

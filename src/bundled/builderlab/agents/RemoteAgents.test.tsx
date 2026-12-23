@@ -8,6 +8,7 @@ import { deferred, createTestSession } from "../test-helpers";
 import { createAgentClient } from "./client";
 import { RemoteAgents } from "./RemoteAgents";
 import { Login } from "../login/Login";
+import { createProposals } from "../proposals";
 import { ToastProvider } from "../../../shared/design-system/ui/Toast";
 
 afterEach(() => {
@@ -496,4 +497,87 @@ it("imports a markdown file into the editor and refuses text over the limit", as
   );
   expect(await screen.findByRole("alert")).toHaveTextContent("at most 20,000");
   expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+});
+
+async function proposalView(
+  options: { subject?: string; unsaved?: string; saved?: string } = {},
+) {
+  const h = await fixture();
+  const saves: string[] = [];
+  h.request.mockImplementation(async (input) => {
+    if (input.url.endsWith("get-remote-agent-settings"))
+      return settingsBody(options.saved ?? "Initial remote instructions.");
+    if (input.url.endsWith("save-remote-agent-settings")) {
+      const text = JSON.parse(input.body ?? "{}").settings.global_instructions;
+      saves.push(text);
+      return settingsBody(text);
+    }
+    return response([row]);
+  });
+  const proposals = createProposals();
+  if (options.unsaved !== undefined)
+    proposals.setUnsaved("user", options.unsaved);
+  const token = proposals.add({
+    draft: "# AGENTS\nUse small PRs.",
+    by: "Local Sync",
+    subject: options.subject ?? "user",
+  });
+  render(
+    <RemoteAgents
+      {...h}
+      active={() => true}
+      proposals={proposals}
+      initialView="instructions"
+      proposal={token}
+    />,
+  );
+  return { proposals, token, saves };
+}
+it("opens a plugin's proposal for review and saves only when the user does", async () => {
+  const { proposals, token, saves } = await proposalView();
+  const box = await screen.findByRole("textbox", {
+    name: "Global instructions",
+  });
+  expect(box).toHaveValue("# AGENTS\nUse small PRs.");
+  expect(screen.getByText(/Proposed by Local Sync/)).toBeVisible();
+  expect(saves).toEqual([]);
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(saves).toEqual(["# AGENTS\nUse small PRs."]));
+  await waitFor(() =>
+    expect(screen.queryByText(/Proposed by/)).not.toBeInTheDocument(),
+  );
+  expect(proposals.get(token)).toBeUndefined();
+});
+it("discards a proposal back to the saved instructions", async () => {
+  const { proposals, token, saves } = await proposalView();
+  await screen.findByText(/Proposed by Local Sync/);
+  await userEvent.click(screen.getByRole("button", { name: "Discard" }));
+  expect(
+    screen.getByRole("textbox", { name: "Global instructions" }),
+  ).toHaveValue("Initial remote instructions.");
+  expect(screen.queryByText(/Proposed by/)).not.toBeInTheDocument();
+  expect(proposals.get(token)).toBeUndefined();
+  expect(saves).toEqual([]);
+});
+it("keeps the user's unsaved text until they choose the proposal", async () => {
+  await proposalView({ unsaved: "My half-written rules." });
+  const box = await screen.findByRole("textbox", {
+    name: "Global instructions",
+  });
+  expect(box).toHaveValue("My half-written rules.");
+  expect(
+    screen.getByText(/unsaved changes are still in the editor/),
+  ).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Use proposal" }));
+  expect(box).toHaveValue("# AGENTS\nUse small PRs.");
+});
+it("does not apply a proposal made for another account", async () => {
+  const { proposals, token } = await proposalView({ subject: "someone-else" });
+  const box = await screen.findByRole("textbox", {
+    name: "Global instructions",
+  });
+  expect(box).toHaveValue("Initial remote instructions.");
+  expect(screen.getByText(/different Builderlab account/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  await waitFor(() => expect(proposals.get(token)).toBeUndefined());
 });

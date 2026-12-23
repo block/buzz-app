@@ -1,3 +1,4 @@
+import { createProposals, instructionsRoute } from "./proposals";
 import { LinkSettingsAction } from "./LinkSettingsAction";
 import { createLinkOutcomes } from "./link-outcomes";
 import { BuilderlabIdentityRow } from "./login/IdentityRow";
@@ -172,6 +173,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   // surface made it, so Settings explains the latest refusal.
   const linkOutcomes = createLinkOutcomes();
   const agents = createAgentClient(agentSession, undefined, linkOutcomes);
+  const proposals = createProposals();
   if (loginAvailable)
     ctx.effect(() =>
       startTurnStatusRecovery({
@@ -282,7 +284,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
       dev?.connectSpeech,
       openIdentity,
     );
-    ctx.provide("builderlab", hostedAgentSettings(agentSession, agents));
+    hostedAgentSettings(ctx, agentSession, agents, proposals, (target) =>
+      ctx.navigation.open(target),
+    );
   }
   // Link the Buzz key at sign-in. Best effort: activation links again and
   // reports why when it cannot. A refused key stays explained in Settings.
@@ -440,6 +444,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       route?.version === 1 && route.params === "create-community";
     const connectionsRequested =
       route?.version === 1 && route.params === "connections";
+    const instructions = instructionsRoute(route);
     const saved = useAgentsSnapshot(ctx.agents);
     const [connectionOverview, setConnectionOverview] =
       useState<OverviewSnapshot>({ kind: "pending" });
@@ -455,9 +460,11 @@ export const apply: PluginModule["apply"] = (ctx) => {
         initialSection={
           createRequested
             ? "communities"
-            : connectionsRequested && connections
-              ? "connections"
-              : undefined
+            : instructions
+              ? "agents"
+              : connectionsRequested && connections
+                ? "connections"
+                : undefined
         }
         // Another server's sections bring their own sign-in; a refused link
         // always keeps the account row so its explanation stays visible.
@@ -528,6 +535,11 @@ export const apply: PluginModule["apply"] = (ctx) => {
               ) : undefined
             }
             active={active}
+            proposals={proposals}
+            {...(instructions && {
+              initialView: "instructions" as const,
+              proposal: instructions.proposal,
+            })}
             onOverview={setAgentOverview}
             savedAgents={saved?.agents ?? []}
             openAgent={(pubkey) => {

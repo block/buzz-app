@@ -5,6 +5,8 @@ export type { PluginManifest, PluginModule } from "./api";
 export type * from "./status";
 export type { SettingsCard, SettingsCards } from "../features/settings/service";
 export type { Context } from "@deepseek-ai/cordis";
+export type { RemoteGlobalInstructions } from "../bundled/builderlab/service";
+export type { RemoteAgentSettings } from "../bundled/builderlab/agents/client";
 export type {
   Host,
   HostRequest,

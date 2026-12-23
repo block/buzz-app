@@ -3986,8 +3986,13 @@ export function createUnread({
    * so no retained message loses one; the caller then drops deletions and
    * edits left without a target. Batch marks stay: each channel still retains
    * everything newer than its oldest kept row, and reading every batch in full
-   * would only bring the dropped rows back. */
-  function evictOldest(size: number, affected: Set<string>) {
+   * would only bring the dropped rows back. Held rows that a read just
+   * `returned` go last, with the edits and deletions that name them. */
+  function evictOldest(
+    size: number,
+    affected: Set<string>,
+    returned?: ReadonlyMap<string, RelayEvent>,
+  ) {
     const fits = () =>
       events.size < EVIDENCE_LOW_EVENTS && bytes + size <= EVIDENCE_LOW_BYTES;
     const drop = (event: RelayEvent) => {
@@ -4013,22 +4018,34 @@ export function createUnread({
         if (target) drop(target);
       }
     };
-    // Newest first, so each channel's oldest row pops off the end.
-    const byAge = new Map<string, RelayEvent[]>();
-    for (const event of [...events.values()].sort((a, b) => order(b, a))) {
-      const channel = channelOf(event) ?? "";
-      const rows = byAge.get(channel) ?? [];
-      rows.push(event);
-      byAge.set(channel, rows);
-    }
-    while (!fits()) {
-      let busiest: RelayEvent[] | undefined;
-      for (const rows of byAge.values())
-        if (!busiest || rows.length > busiest.length) busiest = rows;
-      const oldest = busiest?.pop();
-      if (!oldest) break;
-      drop(oldest);
-    }
+    const spared = (event: RelayEvent): boolean =>
+      !!returned?.has(event.id) ||
+      (auxiliaryKind(event) &&
+        event.tags.some(([name, id]) => {
+          const target = name === "e" && id ? events.get(id) : undefined;
+          return !!target && spared(target);
+        }));
+    const dropOldest = (rows: RelayEvent[]) => {
+      // Newest first, so each channel's oldest row pops off the end.
+      const byAge = new Map<string, RelayEvent[]>();
+      for (const event of rows.sort((a, b) => order(b, a))) {
+        const channel = channelOf(event) ?? "";
+        const rows = byAge.get(channel) ?? [];
+        rows.push(event);
+        byAge.set(channel, rows);
+      }
+      while (!fits()) {
+        let busiest: RelayEvent[] | undefined;
+        for (const rows of byAge.values())
+          if (!busiest || rows.length > busiest.length) busiest = rows;
+        const oldest = busiest?.pop();
+        if (!oldest) break;
+        drop(oldest);
+      }
+    };
+    if (returned)
+      dropOldest([...events.values()].filter((event) => !spared(event)));
+    if (!fits()) dropOldest([...events.values()]);
     indexed = false;
   }
   /** Drops retained deletions and edits whose target is gone, as `purge` does. */
@@ -4125,35 +4142,21 @@ export function createUnread({
     const changed = new Set<string>();
     const incoming = new Map(received.map((event) => [event.id, event]));
     const owners = channelOwnership((id) => incoming.get(id) ?? events.get(id));
-    // Evict before a batch whose missing rows overflow, and add its newest rows
-    // last, so making room does not drop the rows it just added. Held rows stay
-    // in the batch, so one that eviction drops is added back.
+    // Only rows this will add count toward making room. Evict before a batch
+    // that overflows, and add its newest rows last, so making room does not
+    // drop the rows it just added.
     const batch = [...incoming.values()]
       .filter((event) => {
-        if (!ACCEPTED_KINDS.has(event.kind)) return false;
+        if (!ACCEPTED_KINDS.has(event.kind) || events.has(event.id))
+          return false;
         const channels = owners(event);
         return !!channels && [...channels].every(allowed);
       })
       .sort(order);
-    const missing = batch.filter((event) => !events.has(event.id));
     let fits =
-      events.size + missing.length <= EVIDENCE_EVENTS &&
-      missing.reduce((total, event) => total + eventBytes(event), bytes) <=
+      events.size + batch.length <= EVIDENCE_EVENTS &&
+      batch.reduce((total, event) => total + eventBytes(event), bytes) <=
         EVIDENCE_BYTES;
-    if (!fits) {
-      // A row added back needs its held edits and deletions too, or an old body
-      // or a deleted message would return.
-      for (const held of events.values())
-        if (
-          auxiliaryKind(held) &&
-          !incoming.has(held.id) &&
-          held.tags.some(([name, id]) => name === "e" && id && incoming.has(id))
-        ) {
-          incoming.set(held.id, held);
-          batch.push(held);
-        }
-      batch.sort(order);
-    }
     let evicted = false;
     let admittedEdits: RelayEvent[] | undefined;
     // Roots of this batch's replies, resolved before an eviction can drop
@@ -4184,10 +4187,9 @@ export function createUnread({
       }
       if (
         !fits ||
-        (!events.has(event.id) &&
-          (events.size >= EVIDENCE_EVENTS || bytes + size > EVIDENCE_BYTES))
+        events.size >= EVIDENCE_EVENTS ||
+        bytes + size > EVIDENCE_BYTES
       ) {
-        fits = true;
         verifyHeldRoots();
         for (const pending of batch.slice(index)) {
           if (pendingRoots.has(pending.id)) continue;
@@ -4196,11 +4198,13 @@ export function createUnread({
           if (found !== undefined && found !== pending.id)
             pendingRoots.set(pending.id, found);
         }
-        evictOldest(size, changed);
+        // Only the first eviction spares the batch's held rows: sparing the
+        // ones just added would let a huge batch empty the quiet channels.
+        evictOldest(size, changed, fits ? undefined : incoming);
+        fits = true;
         evictions++;
         evicted = true;
       }
-      if (events.has(event.id)) continue;
       events.set(event.id, event);
       if (event.kind === 40003) {
         if (!admittedEdits) admittedEdits = [];

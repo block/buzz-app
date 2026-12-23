@@ -38,6 +38,10 @@ for (const density of ["default", "compact"]) {
     browserName,
     page,
   }) => {
+    const tab =
+      browserName === "webkit" && process.platform === "darwin"
+        ? "Alt+Tab"
+        : "Tab";
     if (density === "compact") await page.clock.install();
     await page.setViewportSize({ width: 860, height: 700 });
     await page.goto(`/tests/fixtures/activity-groups.html?thread-title&gutter`);
@@ -80,6 +84,14 @@ for (const density of ["default", "compact"]) {
           `Opened thread ${density === "compact" ? "2".repeat(64) : "activity-3"}`,
         );
         await page.mouse.move(0, 0);
+        // The fixture records the open but never returns focus. A user can
+        // still Tab back into the preview before any automatic handoff.
+        await page.keyboard.press(`Shift+${tab}`);
+        await page.keyboard.press(tab);
+        await expect(mark).toBeFocused();
+        await expect(previewRow).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(previewRows).toHaveCount(0);
         // The fixture's output moves history. Finish that reflow before
         // starting a fresh hover rest on the mark at its new position.
         await virtuaIdle(page, history);
@@ -134,10 +146,6 @@ for (const density of ["default", "compact"]) {
         await expect(previewRows).toHaveCount(0);
       }
     }
-    const tab =
-      browserName === "webkit" && process.platform === "darwin"
-        ? "Alt+Tab"
-        : "Tab";
     if (density === "default") {
       // After collapse, returning by keyboard works without moving the mouse.
       // Crossing from one preview to the next must keep the new one open.
@@ -869,6 +877,21 @@ test("keyboard focus follows the gutter mark when an arrival replaces its previe
     await expect(mark).toBeFocused();
     await expect(title).toBeVisible();
   }
+
+  // The preview lives outside the history. Its focused row still owns the run.
+  const second = page.getByRole("button", {
+    name: /^Open thread: Second thread title/,
+  });
+  await page.keyboard.press(tab);
+  await expect(title).toBeFocused();
+  await page.keyboard.press(tab);
+  await expect(second).toBeFocused();
+  await page.mouse.move(400, 300);
+  await wheel(page, -4000, history);
+  await expect(mark).not.toBeInViewport();
+  await expect(second).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(mark).toBeFocused();
 });
 
 test("live gutter arrivals reveal in a clamped seam callout with R1 rim, hover pause, burst coalescing, and scrolled-up silence", async ({

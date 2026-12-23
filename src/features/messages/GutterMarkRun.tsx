@@ -527,6 +527,11 @@ export function GutterMarkRun({
   const dismissedHover = useRef<AbortController | undefined>(undefined);
   const trayId = useId();
   const opener = useRef<HTMLButtonElement>(null);
+  const threadOpener = useRef<{
+    mark: HTMLButtonElement;
+    controller: AbortController;
+    tabbing: boolean;
+  } | null>(null);
   const leftPreviewRef = useRef<HTMLButtonElement>(null);
   const rightPreviewRef = useRef<HTMLButtonElement>(null);
   const leftMarkRef = useRef<HTMLButtonElement>(null);
@@ -568,6 +573,11 @@ export function GutterMarkRun({
     setFocusRelayRequest({ id, token: {} });
     if (!expanded) onToggle();
   };
+  // A minimized card still owns its replies, even though it expands inline.
+  const hasThread = (row: ChannelMessage) =>
+    !row.threadRootId &&
+    !isVerifiedRelay(row) &&
+    (!minimized?.has(row.id) || row.replyCount > 0);
   const openRow = (row: ChannelMessage) => {
     const inline = minimized?.get(row.id);
     const mark = inline?.renderer
@@ -578,7 +588,28 @@ export function GutterMarkRun({
       revealRelay(row.id);
       return;
     }
-    onOpenThread?.(row.id, row.id);
+    if (!onOpenThread) return;
+    threadOpener.current?.controller.abort();
+    threadOpener.current = null;
+    const button = [leftMarkRef.current, rightMarkRef.current].find(
+      (element) => element === document.activeElement,
+    );
+    if (button) {
+      // The side panel can focus a fallback before handing focus back.
+      // Only a real Tab into the mark should open a preview during that visit.
+      const controller = new AbortController();
+      const pending = { mark: button, controller, tabbing: false };
+      threadOpener.current = pending;
+      const trackTab = (event: KeyboardEvent) => {
+        pending.tabbing = event.type === "keydown" && event.key === "Tab";
+      };
+      for (const event of ["keydown", "keyup"] as const)
+        button.ownerDocument.addEventListener(event, trackTab, {
+          capture: true,
+          signal: controller.signal,
+        });
+    }
+    onOpenThread(row.id, row.id);
   };
   const latest = useRef({ rows, openRow, onReveal });
   useLayoutEffect(() => {
@@ -722,6 +753,7 @@ export function GutterMarkRun({
   const sides = groups.map((group) => group.side).join(",");
   useLayoutEffect(
     () => () => {
+      threadOpener.current?.controller.abort();
       dismissedHover.current?.abort();
       dismissedHover.current = undefined;
     },
@@ -1214,9 +1246,7 @@ export function GutterMarkRun({
         const singleChat = singleRelay ? relayChatLabel(item) : undefined;
         const activeArrival =
           !expanded && activeArrivalSide === side ? arrival?.active : undefined;
-        const hasThreadRow = items.some(
-          (row) => !isVerifiedRelay(row) && !minimized?.has(row.id),
-        );
+        const hasThreadRow = items.some(hasThread);
         const sidePreviewRef =
           side === "left" ? leftPreviewRef : rightPreviewRef;
         const previewRef = hasThreadRow ? sidePreviewRef : undefined;
@@ -1246,6 +1276,18 @@ export function GutterMarkRun({
             align="start"
             open={!expanded && !activeArrival && preview === side}
             onOpenChange={(open, details) => {
+              const pending = threadOpener.current;
+              if (
+                open &&
+                details.reason === "trigger-focus" &&
+                pending?.mark === details.event.target &&
+                !pending.tabbing
+              ) {
+                pending.controller.abort();
+                threadOpener.current = null;
+                details.cancel();
+                return;
+              }
               if (
                 open &&
                 (expanded ||
@@ -1376,8 +1418,9 @@ export function GutterMarkRun({
                 <PreviewRow
                   key={row.id}
                   row={row}
+                  data-activity-group-id={first.id}
                   ref={index === 0 ? previewRef : undefined}
-                  unread={relayed || inline ? undefined : session.unread}
+                  unread={hasThread(row) ? session.unread : undefined}
                   tabIndex={previewRef ? 0 : -1}
                   onFocus={onFocus}
                   onBlur={onBlur}
@@ -1390,10 +1433,7 @@ export function GutterMarkRun({
                     chatLabel,
                   })}
                   onClick={() => {
-                    const markButton =
-                      root.current?.querySelector<HTMLButtonElement>(
-                        `[data-gutter-side="${side}"]`,
-                      ) ?? null;
+                    const markButton = markRef.current;
                     opener.current = markButton;
                     // Thread navigation remembers the opener for return focus.
                     if (!relayed) markButton?.focus({ preventScroll: true });

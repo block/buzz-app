@@ -269,6 +269,8 @@ const cardRows: ChannelMessage[] = [
   },
   {
     ...update(1, false),
+    id: unreadThread.target.rootId,
+    replyCount: 4,
     threadTitle: true,
     messageData: "weather",
     content: "Saturday forecast\nSunny and warm.",
@@ -496,7 +498,7 @@ function Fixture() {
   );
   // The visit and unread evidence follow the rows the fixture shows.
   currentWindow = channelWindow;
-  unreadIds = unreadFrom(rows);
+  unreadIds = unreadFrom(channelWindow.rows);
   // Only the New messages case owns a visit; other cases keep a bare timeline.
   const wrap = (timeline: ReactNode) =>
     !hasUnreadBoundary ? (

@@ -4273,21 +4273,30 @@ export function createUnread({
               (local) => reads.localUnread(local) && !shields(local, stay),
             );
           dmReadCut = cut;
-          dmRead =
-            (ownValue(reads.state().frontiers, channelId) ?? -1) < cut ||
-            manual(channelId) ||
-            reminders.length
-              ? ordered.read(
+          const state = reads.state();
+          const needsRead = (ownValue(state.frontiers, channelId) ?? -1) < cut;
+          const endManual =
+            !!manual(channelId) ||
+            overrideActive(
+              ownValue(state.overrides, channelId),
+              effectiveFrontier(state, channelId),
+            );
+          const fresh = (journal: ReadJournal) =>
+            valid(journal) &&
+            requireMessage(target, id) === event &&
+            reminders.every(
+              (local) => manual(local, journal) <= manualRevision,
+            );
+          dmRead = needsRead
+            ? ordered.read(channelId, cut, fresh, true, [
+                channelId,
+                ...reminders,
+              ])
+            : endManual || reminders.length
+              ? ordered.clearLocalUnread(
                   channelId,
-                  cut,
-                  (journal) =>
-                    valid(journal) &&
-                    requireMessage(target, id) === event &&
-                    reminders.every(
-                      (local) => manual(local, journal) <= manualRevision,
-                    ),
-                  true,
-                  [channelId, ...reminders],
+                  endManual ? [channelId, ...reminders] : reminders,
+                  fresh,
                 )
               : Promise.resolve();
           return dmRead;

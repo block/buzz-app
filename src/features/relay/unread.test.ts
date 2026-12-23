@@ -4622,6 +4622,8 @@ it("bottom catch-up covers older attention that arrives during its save", async 
 it.each(["catchUp", "observe"] as const)(
   "reading a DM (%s) reads all of it and ends its manual unread",
   async (step) => {
+    const now = 5_000_000;
+    clock(now);
     const h = setup();
     h.grant("room");
     const first = message(h.alice, "room", "first", 11);
@@ -4656,6 +4658,43 @@ it.each(["catchUp", "observe"] as const)(
       manual: "none",
     });
     lease.dispose();
+
+    h.emit([
+      await signReadState(
+        {
+          slot: "a".repeat(32),
+          createdAt: now,
+          blob: {
+            v: 2,
+            client_id: "peer",
+            contexts: {
+              room: 14,
+              "ov_s:room": now,
+              "ov_c:room": 0,
+              "ov_b:room": 14,
+            },
+          },
+        },
+        h.viewer.secret,
+        now,
+      ),
+    ]);
+    await vi.waitFor(() => {
+      expect(h.snapshot().manual).toBe("remote");
+    });
+    const syncedLease = h.session.unread.reading("room");
+    if (step === "catchUp") await syncedLease.catchUp(row.id);
+    else await syncedLease.observe([row.id]);
+    expect(h.journal()?.state.frontiers).toEqual({ room: 14 });
+    expect(h.snapshot()).toMatchObject({
+      observedCount: 0,
+      attentionCount: 0,
+      manual: "none",
+    });
+    expect(h.journal()?.state.overrides.room?.clear).toBeGreaterThanOrEqual(
+      now,
+    );
+    syncedLease.dispose();
   },
 );
 

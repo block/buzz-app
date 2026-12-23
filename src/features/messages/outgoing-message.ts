@@ -1,4 +1,3 @@
-import type { Contribution } from "../../plugins/contributions";
 import type {
   ContributionReader,
   OutgoingTitlePolicy,
@@ -53,70 +52,40 @@ function titleChannel(session: RelaySession, channelId: string) {
   );
 }
 
-/** Resolve once for the whole send, before the composer accepts the draft. */
+/** Ask in contribution order. Undefined means no policy was consulted. */
 export function requestOutgoingTitle(
   policies: ContributionReader<OutgoingTitlePolicy> | undefined,
   session: RelaySession,
   channelId: string,
   recipients: readonly string[],
-  attempt: AbortSignal,
-): false | Promise<boolean> {
-  const entries = policies?.snapshot();
+): boolean | undefined {
+  if (!policies) return;
+  const entries = policies.snapshot();
   const { viewer, scope } = session;
-  if (
-    !entries?.length ||
-    !viewer ||
-    attempt.aborted ||
-    !titleChannel(session, channelId)
-  )
-    return false;
-
-  const controller = new AbortController();
+  if (!entries.length || !viewer || !titleChannel(session, channelId)) return;
   const context = Object.freeze({
     channelId,
     viewer,
     scope,
     recipients: Object.freeze([...new Set(recipients)]),
-    signal: controller.signal,
   });
-  return new Promise<boolean>((resolve) => {
-    const stop = () => finish(false);
-    const budget = 1500;
-    const deadline = performance.now() + budget;
-    const timer = setTimeout(stop, budget);
-    attempt.addEventListener("abort", stop, { once: true });
-    function finish(title: boolean) {
-      clearTimeout(timer);
-      attempt.removeEventListener("abort", stop);
-      resolve(title);
-      controller.abort();
+  for (const entry of [...entries].sort((a, b) =>
+    a.key < b.key ? -1 : a.key > b.key ? 1 : 0,
+  )) {
+    try {
+      if (!policies.snapshot().includes(entry)) continue;
+      const answer = entry.requestTitle(context);
+      if (answer === true && policies.snapshot().includes(entry))
+        return titleChannel(session, channelId);
+      // A JavaScript plugin can still return a rejected promise. Ignore it
+      // without leaking an unhandled rejection or waiting for an answer.
+      if (typeof answer !== "boolean")
+        void Promise.resolve(answer).catch(() => {});
+    } catch {
+      // A failed policy cannot prevent another policy or the send.
     }
-    let remaining = entries.length;
-    async function ask(entry: Contribution<OutgoingTitlePolicy>) {
-      try {
-        const answer = await entry.requestTitle(context);
-        if (controller.signal.aborted) return;
-        // A promise can settle before an overdue timer gets a turn.
-        if (performance.now() >= deadline) return stop();
-        if (
-          answer === true &&
-          policies?.snapshot().includes(entry) &&
-          titleChannel(session, channelId)
-        )
-          return finish(true);
-      } catch {
-        // A failed policy cannot prevent another policy or the send.
-      }
-      if (--remaining === 0) stop();
-    }
-    const ordered = [...entries].sort((a, b) =>
-      a.key < b.key ? -1 : a.key > b.key ? 1 : 0,
-    );
-    for (const entry of ordered) {
-      if (performance.now() >= deadline) return stop();
-      void ask(entry);
-    }
-  });
+  }
+  return false;
 }
 
 /** The first gate answer other than false: true when a gate keeps the

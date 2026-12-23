@@ -126,11 +126,13 @@ export function apply(ctx: Context) {
   ctx.conversation.registerGutterMark?.({ id: "count", title: "Count", matches: () => true, badge: ({ message }) => createElement("span", null, message?.replyCount) });
   const title: OutgoingTitlePolicy = {
     id: "updates",
-    requestTitle: async ({ channelId, recipients, signal }) => !signal.aborted && channelId === "updates" && !recipients.length,
+    requestTitle: ({ channelId, recipients }) => channelId === "updates" && !recipients.length,
   };
   // @ts-expect-error Older hosts omit outgoing title policies.
   ctx.conversation.registerOutgoingTitlePolicy(title);
   ctx.conversation.registerOutgoingTitlePolicy?.(title);
+  // @ts-expect-error A title policy must decide synchronously.
+  ctx.conversation.registerOutgoingTitlePolicy?.({ id: "late", requestTitle: async () => true });
   // @ts-expect-error A policy cannot rewrite a message.
   ctx.conversation.registerOutgoingTitlePolicy?.({ id: "rewrite", requestTitle: () => ({ text: "changed" }) });
   const gate: SendGate = { id: "later", hold: (message: OutgoingMessage) => message.text === "Later" };

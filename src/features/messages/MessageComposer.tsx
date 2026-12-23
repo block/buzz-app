@@ -640,12 +640,6 @@ function TargetComposer({
 }: MessageComposerProps & { evidenceOwner?: typeof hostComposerProvenance }) {
   const ownerProvenance = evidenceOwner === hostComposerProvenance;
   const hold = useReplyHold();
-  // Entering a workspace hold can replace the editor with a separate draft.
-  // Cancel the previous editor's send even when it never renders the hold.
-  const pendingTitleSend = useRef<AbortController | null>(null);
-  useLayoutEffect(() => {
-    if (hold.held) pendingTitleSend.current?.abort();
-  }, [hold.held]);
   // The confirmed target's composer takes the held text before it shows its
   // draft. It can mount long after the release, once its thread loads.
   const heldKey = props.submission ? undefined : hold.draftKey;
@@ -708,7 +702,6 @@ function TargetComposer({
           {props.ownSoloConversation ? (
             <PersonalComposer
               {...props}
-              pendingTitleSend={pendingTitleSend}
               ownerProvenance={ownerProvenance}
               heldSlot={hold.draftKey}
               workspaceDefault={hold.composerDefault}
@@ -716,7 +709,6 @@ function TargetComposer({
           ) : (
             <Composer
               {...props}
-              pendingTitleSend={pendingTitleSend}
               ownerProvenance={ownerProvenance}
               heldSlot={hold.draftKey}
               workspaceDefault={hold.composerDefault}
@@ -729,7 +721,6 @@ function TargetComposer({
 }
 
 type OwnedComposerProps = MessageComposerProps & {
-  pendingTitleSend: RefObject<AbortController | null>;
   ownerProvenance: boolean;
   /** The workspace's held slot, which only this editor may read. */
   heldSlot?: string | undefined;
@@ -849,7 +840,6 @@ function sameAttachmentSelection(
 }
 
 function Composer({
-  pendingTitleSend,
   heldSlot,
   workspaceDefault,
   session,
@@ -916,21 +906,14 @@ function Composer({
   const onPending = submission?.onPending;
   useEffect(() => onPending?.(sending), [onPending, sending]);
   const sendAttempt = useRef<AbortController | null>(null);
-  // Once all prompts have passed, leaving during the optional lookup
-  // drops only the title. A hold or lost write access cancels the send.
-  const titleLookup = useRef<AbortController | null>(null);
-  const leaveComposer = useCallback(() => {
-    (titleLookup.current ?? sendAttempt.current)?.abort();
-  }, []);
+  useLayoutEffect(() => () => sendAttempt.current?.abort(), []);
   useLayoutEffect(() => {
-    if (disabled || replyHeld) sendAttempt.current?.abort();
-    else if (!active) leaveComposer();
-    else if (!shown) titleLookup.current?.abort();
-  }, [disabled, active, shown, replyHeld, leaveComposer]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Retargeting invalidates an in-flight reply, not the root-keyed draft.
+    if (disabled || !active || replyHeld) sendAttempt.current?.abort();
+  }, [disabled, active, replyHeld]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Retargeting invalidates an in-flight send, not the root-keyed draft.
   useLayoutEffect(
-    () => leaveComposer,
-    [leaveComposer, replyParentId, mediaTargetUrl],
+    () => () => sendAttempt.current?.abort(),
+    [replyParentId, mediaTargetUrl],
   );
   const inputId = useId();
   const forwardDisclosureId = useId();
@@ -4980,41 +4963,21 @@ function Composer({
         }
         if (!current()) return;
       }
-      let threadTitle = false;
-      if (
-        !threadRootId &&
-        !captured.forward &&
-        !replaced &&
-        host &&
-        extensions?.outgoingTitlePolicies
-      ) {
-        const lookup = new AbortController();
-        titleLookup.current = lookup;
-        pendingTitleSend.current = attempt;
-        try {
-          const request = requestOutgoingTitle(
-            extensions.outgoingTitlePolicies,
-            host,
-            channelId,
-            recipients,
-            AbortSignal.any([attempt.signal, lookup.signal]),
-          );
-          if (request) {
-            setSending(true);
-            threadTitle = (await request) && !lookup.signal.aborted;
-            // The original composer may no longer be subscribed to permission changes.
-            if (
-              !draftReady() ||
-              !writableChannel(channelAt(channels(), channelId))
+      const threadTitle =
+        !threadRootId && !captured.forward && !replaced && host
+          ? requestOutgoingTitle(
+              extensions?.outgoingTitlePolicies,
+              host,
+              channelId,
+              recipients,
             )
-              return;
-          }
-        } finally {
-          titleLookup.current = null;
-          if (pendingTitleSend.current === attempt)
-            pendingTitleSend.current = null;
-        }
-      }
+          : undefined;
+      // A contribution can synchronously change drafts or permissions.
+      if (
+        threadTitle !== undefined &&
+        (!draftReady() || !writableChannel(channelAt(channels(), channelId)))
+      )
+        return;
       // Every prompt passed, so this message goes out to who was declined.
       oldAgents.decline(declinedImports);
       // The reader keeps the reply this draft is aimed at beside the draft. A
@@ -5530,7 +5493,7 @@ function Composer({
       // the next keystroke to consume after inserting its first character.
       caret.current = changed ? followUp.text.length : undefined;
       input.current?.reset(followUp);
-      if (presentedRef.current) input.current?.focus();
+      input.current?.focus();
       if (!changed)
         input.current?.setSelectionRange(
           followUp.text.length,
@@ -5542,7 +5505,7 @@ function Composer({
       autoTagged.current =
         pluginDefault && !followUp.recipients.length ? undefined : draftKey;
       adoptPrefill(followUp);
-      if (id && live.current) onSend?.(id);
+      if (id) onSend?.(id);
       if (replaced) {
         // The edit never wrote the saved draft. The draft set aside for it
         // comes back, and leaving the edit reads any newer saved one.

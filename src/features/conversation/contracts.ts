@@ -789,9 +789,9 @@ export type ComposerDefault = Readonly<{
   subscribe(listener: () => void): () => void;
 }>;
 /** Requests a signed thread title for a new top-level stream or forum post
- * from the composer. Buzz starts policies in contribution-key order without
- * waiting between them. Any active policy answering exactly true wins.
- * Throws, rejections and answers after the shared 1500 ms limit are ignored.
+ * from the composer. Buzz calls policies synchronously in contribution-key
+ * order until an active policy returns exactly true. Use only available
+ * state. Exceptions and non-boolean results are ignored.
  * The host retains signing, content, recipients, cancellation and send gates. */
 export type OutgoingTitlePolicy = Readonly<{
   id: string;
@@ -803,10 +803,8 @@ export type OutgoingTitlePolicy = Readonly<{
       viewer: string;
       /** Unique notification recipients after removing references. */
       recipients: readonly string[];
-      /** Aborted on navigation, send cancellation, timeout or a decision. */
-      signal: AbortSignal;
     }>,
-  ): boolean | Promise<boolean>;
+  ): boolean;
 }>;
 
 /** Decides whether a message a conversation composer is about to publish

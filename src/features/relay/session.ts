@@ -2367,6 +2367,7 @@ export function createRelaySession(
     followTaggedThreads: Boolean(
       transport?.activityApi && activityMode === "on",
     ),
+    deferEdits: Boolean(transport?.activityApi && activityMode === "on"),
     foldTiming,
   });
   threadRoot = unread.threadRoot;
@@ -2433,6 +2434,21 @@ export function createRelaySession(
                     inboxViews.delete(view);
                     stop();
                   };
+                },
+                markAllChannelsRead(channelIds) {
+                  let also: Map<string, number> | undefined;
+                  if (relayActivity.isRefreshed) {
+                    also = new Map();
+                    for (const row of relayActivity.snapshot().rows.values()) {
+                      if (!row.unread) continue;
+                      const at = row.preview?.createdAt ?? 0;
+                      also.set(
+                        row.channelId,
+                        Math.max(also.get(row.channelId) ?? 0, at),
+                      );
+                    }
+                  }
+                  return unread.markAllChannelsRead(channelIds, also);
                 },
               }
             : unread.capability,

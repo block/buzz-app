@@ -142,6 +142,7 @@ function setup(
     relayKey,
     published,
     follows,
+    journal: () => journal,
     receive,
     snapshot,
     establish: (...args: Parameters<LiveCallbacks["established"]>) =>
@@ -1238,6 +1239,8 @@ function behindBusyChannels(flags?: unknown, heldList?: Promise<void>) {
 it("Activity lists unread conversations whose messages the newest sample missed, and reads them", async () => {
   const h = behindBusyChannels(CARRIED_FLAGS);
   const thread = { kind: "thread", channelId: CHANNEL, rootId: h.root.id };
+  const sample = message(h.peer, CHANNEL, "in the sample", 16);
+  h.upstream.sample = [sample];
   await h.session.unread.ensure();
   await vi.waitFor(() =>
     expect(h.session.relayActivity?.snapshot().status).toBe("ready"),
@@ -1246,10 +1249,11 @@ it("Activity lists unread conversations whose messages the newest sample missed,
   await vi.waitFor(() =>
     expect(h.byId.map((ids) => [...ids].sort())).toEqual([background]),
   );
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await new Promise<void>((resolve) => queueMicrotask(resolve));
   // Open only for its agents or its badge, the community reads only unmuted
-  // threads, leaving DM and Solo rows for Activity.
+  // threads, deferring DM, Solo and edit reads until Activity is shown.
   expect(h.byId.map((ids) => [...ids].sort())).toEqual([background]);
+  expect(h.edited).toEqual([]);
   h.show();
   await vi.waitFor(() =>
     expect(h.unread()).toMatchObject([
@@ -1258,9 +1262,13 @@ it("Activity lists unread conversations whose messages the newest sample missed,
       { target: thread, preview: "quiet answer" },
     ]),
   );
-  // One remaining read for DM and Solo, and nothing for read-dm.
+  // One remaining read for DM and Solo (nothing for read-dm), and one edit
+  // batch covering both the sample and retained messages.
   const deferred = [h.dm.id, h.solo.id].sort();
   expect(h.byId.map((ids) => [...ids].sort())).toEqual([background, deferred]);
+  expect(h.edited.map((ids) => [...ids].sort())).toEqual([
+    [sample.id, h.root.id, h.reply.id, h.dm.id, h.solo.id].sort(),
+  ]);
 
   const [chat, , reply] = h.unread();
   if (!chat || !reply) throw new Error("not listed");
@@ -1351,6 +1359,40 @@ it("without an Activity subscriber, a missed thread tag still follows for backgr
   expect(h.byId.slice(1).map((ids) => [...ids].sort())).toEqual([
     [h.dm.id, h.solo.id, mutedRoot.id, mutedTag.id].sort(),
   ]);
+});
+
+it("Mark all as read on a background community still writes local read state for missed DM and Solo rows", async () => {
+  const h = behindBusyChannels(CARRIED_FLAGS);
+  await h.session.unread.ensure();
+  await vi.waitFor(() =>
+    expect(h.session.relayActivity?.snapshot().status).toBe("ready"),
+  );
+  await vi.waitFor(() => expect(h.byId).toHaveLength(1));
+
+  // Neither DM nor Solo messages were fetched locally, yet the sweep clears
+  // both on the relay and in the local NIP-RS journal (leaving read-dm alone).
+  const results = await h.session.unread.markAllChannelsRead();
+  expect(results).toHaveLength(3);
+  expect(h.journal()?.state.frontiers[DM]).toBeGreaterThan(0);
+  expect(h.journal()?.state.frontiers.chat).toBeGreaterThan(0);
+  expect(h.journal()?.state.frontiers[CHANNEL]).toBeGreaterThan(0);
+  expect(h.journal()?.state.frontiers["read-dm"]).toBeUndefined();
+  await vi.waitFor(() =>
+    expect(h.marks).toEqual(
+      expect.arrayContaining([
+        {
+          type: "mark_through",
+          target: { channel_id: DM },
+          message_id: h.dm.id,
+        },
+        {
+          type: "mark_through",
+          target: { channel_id: "chat" },
+          message_id: h.solo.id,
+        },
+      ]),
+    ),
+  );
 });
 
 it("missed messages are read once carryover finishes, and again only after a list read or repair", async () => {

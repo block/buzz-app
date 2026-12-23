@@ -153,6 +153,29 @@ it("reports a write the owner did not take, and one it could not save", () => {
   );
 });
 
+it("refuses a write that returns a promise instead of applying the value", async () => {
+  let value: SettingValue = "one";
+  const late = fake({
+    read: () => ({ value }),
+    write: ((next: SettingValue) =>
+      Promise.resolve().then(() => {
+        value = next;
+      })) as unknown as DeviceSetting["write"],
+  }).setting;
+  expect(() => createDeviceSettings([late]).set(late.key, "two")).toThrow(
+    "example.choice's write returned a promise: apply the value before it returns, and report a failed save in read().unsaved.",
+  );
+  const rejected = fake({
+    write: (() =>
+      Promise.reject(new Error("no"))) as unknown as DeviceSetting["write"],
+  }).setting;
+  expect(() =>
+    createDeviceSettings([rejected]).set(rejected.key, "two"),
+  ).toThrow("returned a promise");
+  // The rejection is handled, so nothing reaches the console unhandled.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+});
+
 it("changes nothing once the setting's owner has stopped", () => {
   const { setting, write } = fake({ live: () => false });
   expect(() => createDeviceSettings([setting]).set(setting.key, "two")).toThrow(

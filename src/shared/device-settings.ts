@@ -23,7 +23,10 @@ export type DeviceSetting<K extends string = string> = Readonly<{
   applies?: string;
   /** The live value, and why it is not saved on this device when it isn't. */
   read(): Readonly<{ value: SettingValue; unsaved?: string | null }>;
-  /** Applies and saves `value`, which the schema has already admitted. */
+  /** Applies and saves `value`, which the schema has already admitted. The
+   * value must be live when `write` returns, since `set` reads it back at
+   * once; a save that fails later shows as `read().unsaved`, and one that
+   * can't start throws. A `write` that returns a promise is refused. */
   write(value: SettingValue): void;
   /** False once its owner has stopped, when a write would change nothing. */
   live?(): boolean;
@@ -498,7 +501,16 @@ export function createDeviceSettings<const K extends string>(
         );
       if (definition.live?.() === false)
         throw new Error("Buzz is closing; the setting was not changed.");
-      definition.write(value as SettingValue);
+      const pending: unknown = definition.write(value as SettingValue);
+      if (
+        typeof (pending as PromiseLike<unknown> | null)?.then === "function"
+      ) {
+        // Its outcome is unknown here; keep a late failure off the console.
+        void Promise.resolve(pending).catch(() => {});
+        throw new Error(
+          `${definition.key}'s write returned a promise: apply the value before it returns, and report a failed save in read().unsaved.`,
+        );
+      }
       const after = state(entry);
       if (after.value !== value)
         throw new Error(

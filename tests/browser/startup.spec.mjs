@@ -1,6 +1,7 @@
 import { openChannelDetails } from "./channel-details.mjs";
 import { test, expect } from "./fixture.mjs";
 import { open, edge, settle } from "./timeline.mjs";
+import { finalizeEvent, generateSecretKey } from "nostr-tools";
 
 // These journeys cover real document boot, IndexedDB reload, React session
 // replacement and DOM continuity. Failure/corruption matrices live in Vitest.
@@ -389,12 +390,28 @@ test.describe("one saved community", () => {
     for (let retry = 0; retry < 3; retry++) await offline.retry();
     await settle(page);
     await expect(search).toBeFocused();
+    // Alpha moved on while the reader was offline.
+    const missed = finalizeEvent(
+      {
+        kind: 9,
+        content: "posted while you were offline",
+        tags: [["h", "alpha"]],
+        created_at: Math.floor(Date.now() / 1000),
+      },
+      generateSecretKey(),
+    );
+    app.histories.get("primary/alpha").push(missed);
+    const caughtUp = page.locator(
+      `[data-channel-timeline] [data-message-id="${missed.id}"]`,
+    );
+    await expect(caughtUp).toHaveCount(0);
     // The relay is back: the live head arrives, and still nothing moves focus.
     await page.unroute("**/api/relay/*/session");
     await page.evaluate(() => window.dispatchEvent(new Event("online")));
     await expect(
       page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
     ).toBeEditable();
+    await expect(caughtUp).toContainText("posted while you were offline");
     await expect(offline.row).toBeVisible();
     await settle(page);
     await expect(search).toBeFocused();

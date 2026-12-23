@@ -34,6 +34,7 @@ export type ThreadReplyItemsOptions = Readonly<{
   lineRow: string | null | undefined;
   joinsLive: boolean;
   lastMessageId: string | undefined;
+  continuesGroup?: typeof continuesMessageGroup;
   rowOwnsSurface?: ((row: ChannelMessage) => boolean) | undefined;
   stabilizeGroup?:
     | ((group: ActivityPresentation) => ActivityPresentation)
@@ -48,6 +49,7 @@ export type ThreadReplyItemsOptions = Readonly<{
 export function projectThreadReplyItems(
   options: ThreadReplyItemsOptions,
 ): ThreadProjection {
+  const continuesGroup = options.continuesGroup ?? continuesMessageGroup;
   const { root, tree, expanded, expandedActivity, lineRow } = options;
   const rootId = root?.id;
   const ownerOf = new Map<string, string>();
@@ -134,7 +136,7 @@ export function projectThreadReplyItems(
         !!previousReply &&
         previousReply !== root &&
         previousParent === parent &&
-        continuesMessageGroup(previousRow, row, options.minimized);
+        continuesGroup(previousRow, row, options.minimized);
       // Only the directly rendered row above: an activity group drawn in
       // between keeps its own gap.
       const previousOwnsSurface =
@@ -159,7 +161,7 @@ export function projectThreadReplyItems(
         presentation.bubbleAnchors.has(row.id) ||
         (options.joinsLive && row.id === options.lastMessageId) ||
         (!!nextRow &&
-          continuesMessageGroup(row, nextRow, options.minimized) &&
+          continuesGroup(row, nextRow, options.minimized) &&
           !children?.length);
       const unreadLine = !parent && row.id === lineRow;
       const nextUnitRow = siblings[index + (group ? group.ids.length : 1)];

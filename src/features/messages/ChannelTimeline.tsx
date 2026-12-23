@@ -1,4 +1,5 @@
 // biome-ignore-all lint/a11y/noNoninteractiveTabindex: The history region must support keyboard scrolling.
+import { useMessageGrouping } from "./message-actions";
 import { useMinimization, useMinimizationFocus } from "./minimized-messages";
 import { findMessageRenderer } from "../conversation/MessageBody";
 import { TargetOpenerProvider } from "../conversation/opener";
@@ -69,7 +70,6 @@ import { MessageLoading, timelineLoadingAt } from "./MessageLoading";
 import { MessageContextMenus } from "./MessageActionBar";
 import {
   gutterRuns,
-  continuesMessageGroup,
   newestRow,
   latestConversationMessage,
   liveAgentsStackWithPrevious,
@@ -1062,6 +1062,7 @@ function Timeline({
       });
   }, []);
   const titlePresentation = useThreadTitlePresentation(scope, channelId);
+  const continuesGroup = useMessageGrouping(extensions?.actions, queries);
   const { messageRenderers, minimized, kept, separate } = useMinimization(
     chronologicalRows,
     extensions,
@@ -3541,7 +3542,7 @@ function Timeline({
             const stacksUnderPrevious =
               !!previousRow &&
               !foldedActivity.has(previousRow.id) &&
-              continuesMessageGroup(previousRow, row, minimized);
+              continuesGroup(previousRow, row, minimized);
             const renderMessage = (
               row: ChannelMessage,
               inside = false,
@@ -3592,7 +3593,7 @@ function Timeline({
                       liveAgentsStackWithPrevious(liveAgents, row.authorId)) ||
                     (!!nextRow &&
                       !foldedActivity.has(nextRow.id) &&
-                      continuesMessageGroup(row, nextRow, minimized))
+                      continuesGroup(row, nextRow, minimized))
                   }
                   session={queries}
                   scope={scope}

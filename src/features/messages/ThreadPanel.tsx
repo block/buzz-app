@@ -85,6 +85,7 @@ import { createMediaSeek, type MediaSeek } from "./collapsed-media";
 import type { DetailsState } from "./DetailsMessage";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
 import { useMessageDensity } from "../../shared/theme/message-density";
+import { useMessageGrouping } from "./message-actions";
 import { useMinimization, useMinimizationFocus } from "./minimized-messages";
 import { findMessageRenderer } from "../conversation/MessageBody";
 import { TargetOpenerProvider } from "../conversation/opener";
@@ -1002,6 +1003,10 @@ function ThreadMessages({
       ),
     [tree, snapshot.root?.id],
   );
+  const continuesGroup = useMessageGrouping(
+    localOnly ? undefined : extensions?.actions,
+    session,
+  );
   const { messageRenderers, minimized, kept, separate } = useMinimization(
     leaves,
     localOnly ? undefined : extensions,
@@ -1766,6 +1771,7 @@ function ThreadMessages({
   const projection = useMemo(() => {
     void threadUnread;
     return projectThreadReplyItems({
+      continuesGroup,
       root: snapshot.root,
       loadedRows,
       tree,
@@ -1808,6 +1814,7 @@ function ThreadMessages({
     lineRow,
     joinsLive,
     lastMessage?.id,
+    continuesGroup,
     messageRenderers,
     session.unread,
     channelId,

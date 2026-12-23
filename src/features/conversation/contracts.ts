@@ -664,6 +664,11 @@ export type MessageAction = Readonly<{
    * Rendered only while `matches` passes: hiding the menu entry hides the mark.
    */
   marker?: ComponentType<{ message: ChannelMessage; session: RelaySession }>;
+  /** Which mark a matching action shows beside the timestamp. Return null
+   * when the marker renders nothing. Different keys start a new byline.
+   * Omit for a single mark shown whenever the action matches. Notify
+   * subscribers when this value changes for a displayed message. */
+  markerKey?(message: ChannelMessage, session: RelaySession): string | null;
 }>;
 /** Presentation after a person's name in @mention suggestions, such as an
  * identity check. The host owns placement, focus and the row; the component

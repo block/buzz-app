@@ -145,6 +145,8 @@ export type Conversation = {
   /** `registerMessageAction` accepts `popover`, and passes its `menu`
    * component `openPopover`. Absent on older hosts, which ignore `popover`. */
   readonly messageActionPopovers?: true;
+  /** The timeline and thread bylines respect message actions' markerKey. */
+  readonly messageMarkerKeys?: true;
   /** `registerAccessory` accepts `placement: "summary"`. Absent on older
    * hosts, which refuse that placement. */
   readonly summaryAccessories?: true;
@@ -306,6 +308,7 @@ const settingsCardId = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 export class ConversationService extends Service implements Conversation {
   readonly messageOpenActions = true as const;
   readonly messageActionPopovers = true as const;
+  readonly messageMarkerKeys = true as const;
   readonly summaryAccessories = true as const;
   readonly attachmentSizes = true as const;
   readonly sendTools = true as const;
@@ -619,6 +622,8 @@ export class ConversationService extends Service implements Conversation {
         typeof value.subscribe !== "function") ||
       (value.icon !== undefined && typeof value.icon !== "function") ||
       (value.marker !== undefined && typeof value.marker !== "function") ||
+      (value.markerKey !== undefined &&
+        typeof value.markerKey !== "function") ||
       (value.pressed !== undefined && typeof value.pressed !== "function")
     )
       throw new Error("A message action needs a matcher");

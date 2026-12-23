@@ -3415,6 +3415,7 @@ it.each([false, true])(
       {
         target: { kind: "thread", channelId: "room", rootId: root.id },
         messageId: child.id,
+        wholeItem: true,
       },
     ]);
     const release = h.holdSave();
@@ -4484,8 +4485,10 @@ it("a Solo chat row previewing unfinished workflow output that is not its eviden
   // Fill the bounded addressed page so the row's own mention stays settled.
   h.events.unshift(
     output,
-    ...Array.from({ length: 49 }, (_, i) =>
-      message(h.viewer, "room", `Note ${i}`, 1 + i, [["p", h.viewer.pubkey]]),
+    ...Array.from({ length: 499 }, (_, i) =>
+      message(h.viewer, "room", `Note ${i}`, 1 + (i % 49), [
+        ["p", h.viewer.pubkey],
+      ]),
     ),
   );
   const release = h.holdAux();

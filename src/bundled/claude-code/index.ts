@@ -28,6 +28,7 @@ import { ClaudeDefaults } from "./defaults";
 import { HARNESS } from "./attribution";
 import { routeFor, upstreamFor } from "../../features/agents/gateway/route";
 import { ClaudeRuntime, type Config, config, DEFAULT_CONFIG } from "./runtime";
+import { grantOf } from "./grant";
 import { ClaudeSetup } from "./setup";
 import { claudeNative, type NativeHost, withClaude } from "./native";
 import { bundledFileWrites, type Host } from "../../features/host/service";
@@ -421,6 +422,12 @@ export const apply: PluginModule["apply"] = (ctx) => {
       return [
         { id: "model", label: "Model", isOverride: Boolean(model.trim()) },
         { id: "thinking", label: "Thinking", isOverride: Boolean(effort) },
+        // No other agent type holds an agent to granted tools.
+        {
+          id: "tools",
+          label: "Only granted tools",
+          isOverride: grantOf(config(saved)) !== undefined,
+        },
       ];
     },
     summary: (agent) => {

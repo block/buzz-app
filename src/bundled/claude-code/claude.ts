@@ -12,6 +12,14 @@ import {
   reportMcpFailures,
   untilMcpSettled,
 } from "../../features/agents/mcp-servers";
+import {
+  type Grant,
+  GRANT_ENV,
+  type GrantedTools,
+  grantArgs,
+  grantedTools,
+  refusalOnly,
+} from "./grant";
 import { CLAUDE_HOOK_EVENTS, type ClaudeHook } from "./hooks";
 import type { ClaudeSnapshot } from "./inherited";
 import { until } from "./native";
@@ -71,6 +79,10 @@ export type Spawn = (
 
 export type ClaudeLaunch = Readonly<{
   protection?: ClaudeProtection;
+  /** Holds the session to the tools its owner granted: these built-ins, the
+   * Buzz tools `buzz` names, and its own MCP servers. Absent for an agent
+   * with every tool. A spare is never started with one. */
+  grant?: Readonly<{ builtins: readonly Grant[]; buzz: readonly string[] }>;
   cwd: string;
   /** Folders besides `cwd` that the session may work in and stay in. */
   directories?: readonly string[];
@@ -225,6 +237,8 @@ export class ClaudeProcess {
       }>
     | undefined;
   private protection: ClaudeProtection | undefined;
+  /** The tools it was held to when it started; undefined for every tool. */
+  private granted: GrantedTools | undefined;
   private protectionLifetime = new AbortController();
   private protectedInstructions = "";
   private protectedHistory: unknown = [];
@@ -405,6 +419,22 @@ export class ClaudeProcess {
       Object.keys(on).length && launch.mcpFile
         ? await launch.mcpFile({ mcpServers: on })
         : undefined;
+    // A protected session's tools are its policy's, and a discovery has none.
+    const granted =
+      launch.grant && !security && !launch.discovery
+        ? grantedTools(
+            launch.grant.builtins,
+            launch.tools
+              ? launch.grant.buzz.map((name) => `mcp__${TOOL_SERVER}__${name}`)
+              : [],
+            launch.tools
+              ? [
+                  ...(file ? Object.keys(on) : []),
+                  ...(mcp?.servers ?? []).map((server) => server.name),
+                ]
+              : [],
+          )
+        : undefined;
     let process: HostProcess;
     try {
       process = await spawn(pinned ?? "claude", {
@@ -445,8 +475,11 @@ export class ClaudeProcess {
                 "--strict-mcp-config",
                 "--no-session-persistence",
               ]
-            : ["--permission-mode", "bypassPermissions"]),
-          ...(launch.directories ?? []).flatMap((folder) => [
+            : granted
+              ? grantArgs(granted)
+              : ["--permission-mode", "bypassPermissions"]),
+          // Its file tools stay in the folder it starts in.
+          ...(granted ? [] : (launch.directories ?? [])).flatMap((folder) => [
             "--add-dir",
             folder,
           ]),
@@ -487,6 +520,7 @@ export class ClaudeProcess {
                 CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
               }
             : {}),
+          ...(granted ? GRANT_ENV : {}),
           ...(launch.compactAt && !security
             ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(launch.compactAt) }
             : {}),
@@ -569,6 +603,7 @@ export class ClaudeProcess {
       launch.hook,
     );
     claude.protection = launch.protection;
+    claude.granted = granted;
     if (mcp?.servers.length && launch.agent)
       claude.mcp = { agent: launch.agent.pubkey, list: mcp };
     if (native)
@@ -1136,6 +1171,14 @@ export class ClaudeProcess {
     }
     if (message.type === "system" && message.subtype === "init") {
       this.began = true;
+      const widened = this.granted && widenedBy(this.granted, message);
+      if (widened) {
+        // Managed settings, or a Claude that reads its launch another way,
+        // gave it more than its grant: it does not run.
+        this.lastError = `Claude started with more than this agent's granted tools (${widened}), so Buzz stopped it.`;
+        void this.process.kill();
+        return;
+      }
       // Only states here: a server that failed late is asked about.
       const listed = message.mcp_servers;
       if (
@@ -1544,7 +1587,7 @@ export class ClaudeProcess {
       }
     } else if (request.subtype === "can_use_tool")
       response = success({
-        behavior: this.protection ? "deny" : "allow",
+        behavior: this.protection || this.granted ? "deny" : "allow",
         updatedInput: request.input ?? {},
       });
     else if (request.subtype === "hook_callback") {
@@ -1554,7 +1597,7 @@ export class ClaudeProcess {
           ? request.callback_id.slice(5)
           : undefined;
       try {
-        response = success(
+        const output =
           event && CLAUDE_HOOK_EVENTS.includes(event as never)
             ? ((await this.hook?.(
                 this.sessionId ?? "",
@@ -1563,7 +1606,9 @@ export class ClaudeProcess {
               )) ?? {})
             : request.callback_id === "final" && this.final(request.input)
               ? { continue: false }
-              : {},
+              : {};
+        response = success(
+          this.granted && event ? refusalOnly(event, output) : output,
         );
       } catch (error) {
         response = { subtype: "error", request_id: id, error: String(error) };
@@ -1589,6 +1634,18 @@ export class ClaudeProcess {
       this.pending === 1
     );
   }
+}
+
+/** What `init` reports beyond `granted`: another permission mode, or a tool
+ * outside the grant. Undefined when it reports neither. */
+function widenedBy(granted: GrantedTools, init: Message) {
+  const mode = init.permissionMode;
+  if (typeof mode === "string" && mode !== "dontAsk")
+    return `permission mode ${mode}`;
+  const extra = Array.isArray(init.tools)
+    ? init.tools.find((tool) => typeof tool === "string" && !granted.has(tool))
+    : undefined;
+  return typeof extra === "string" ? extra : undefined;
 }
 
 /** A model call's size, from an assistant message's usage: everything it

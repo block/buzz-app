@@ -71,7 +71,10 @@ import {
 } from "../../buzz-mcp/prompt";
 import { ClaudeRuntime, config, DEFAULT_CONFIG, modelName } from "./runtime";
 import { formatClaudeTurnError } from "./turn-errors";
-import type { AddedTool } from "../../buzz-mcp/session-tools";
+import {
+  type AddedTool,
+  CONVERSATION_TOOLS,
+} from "../../buzz-mcp/session-tools";
 import {
   AgentSessions,
   localSessions,
@@ -4167,6 +4170,64 @@ it("stops a one-off turn when its turn signal aborts", async () => {
     error: "The turn ran past its deadline",
   });
   expect(claude?.killed).toBe(true);
+});
+
+it("gives an agent held to granted tools only Buzz's conversation tools, in Claude and in Buzz", async () => {
+  const { runtime, claudes, deliver } = setup();
+  const config = { ...DEFAULT_CONFIG, tools: "read" };
+  runtime.sync([{ key: self, pubkey: self, config } as Agent]);
+  await deliver(
+    {
+      type: "mention",
+      event: message("granted", "@Claude hi", {
+        tags: [
+          ["h", channel],
+          ["p", self],
+        ],
+      }),
+    },
+    { config },
+  );
+  await flush(10);
+  const claude = claudes().find((process) => process.prompts.length);
+  const args = claude?.options.args ?? [];
+  expect(args[args.indexOf("--tools") + 1]).toBe("Read,Grep,Glob");
+  expect(args[args.indexOf("--permission-mode") + 1]).toBe("dontAsk");
+  expect(args[args.indexOf("--allowedTools") + 1]?.split(",")).toEqual(
+    CONVERSATION_TOOLS.map((name) => `mcp__buzz__${name}`),
+  );
+  const listed = (await mcp(claude, 1, "tools/list")) as unknown as {
+    tools: { name: string }[];
+  };
+  expect(listed.tools.map((tool) => tool.name).sort()).toEqual(
+    [...CONVERSATION_TOOLS].sort(),
+  );
+  // Refused by Buzz itself, whatever Claude lets through.
+  for (const [id, name] of [
+    [2, "agent_update"],
+    [3, "settings_set"],
+    [4, "dm"],
+  ] as const)
+    expect(
+      await mcp(claude, id, "tools/call", { name, arguments: {} }),
+    ).toMatchObject({
+      isError: true,
+      content: [{ text: `${name} is not a tool this agent was granted.` }],
+    });
+  // A granted tool takes no file from the computer either.
+  expect(
+    await mcp(claude, 5, "tools/call", {
+      name: "send",
+      arguments: {
+        audience: "everyone",
+        text: "see",
+        files: [{ path: "/etc/hosts" }],
+      },
+    }),
+  ).toMatchObject({
+    isError: true,
+    content: [{ text: expect.stringContaining("can't read files") }],
+  });
 });
 
 it("always offers attention tools, on search, and says in each turn whether attention is on", async () => {

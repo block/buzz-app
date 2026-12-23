@@ -1754,3 +1754,175 @@ it("reports identified assistant actions only once to the acknowledged request",
     await claude.kill();
   }
 });
+
+describe("an agent held to its granted tools", () => {
+  const docs = {
+    name: "docs",
+    enabled: true,
+    slot: "00000000000000a1",
+    transport: "http" as const,
+    url: "https://docs.example.org/mcp",
+    headers: [],
+  };
+  const granted = {
+    ...launch,
+    tools: vi.fn(),
+    grant: { builtins: ["read", "write"] as const, buzz: ["send", "read"] },
+    mcp: { servers: [docs], enabledInherited: [] },
+    directories: ["/elsewhere"],
+  };
+
+  it("starts with only those tools, asks nobody, and loads none of the computer's own settings", async () => {
+    const { spawn, processes } = fakeSpawn();
+    const claude = await ClaudeProcess.start(spawn, granted);
+    const args = processes[0]?.options.args ?? [];
+    const flagValue = (flag: string) => args[args.indexOf(flag) + 1];
+    try {
+      expect(flagValue("--tools")).toBe("Read,Grep,Glob,Edit,Write");
+      // No rule names a reading tool, which would let it read anywhere.
+      expect(flagValue("--allowedTools")).toBe(
+        "Edit(./**),mcp__buzz__send,mcp__buzz__read,mcp__docs",
+      );
+      // Not the files another session in the folder would load or run.
+      expect(flagValue("--disallowedTools")?.split(",")).toEqual(
+        expect.arrayContaining([
+          "Edit(./CLAUDE.md)",
+          "Edit(./**/.claude/**)",
+          "Edit(./.mcp.json)",
+          "Edit(./**/.git/**)",
+        ]),
+      );
+      expect(flagValue("--permission-mode")).toBe("dontAsk");
+      expect(flagValue("--setting-sources")).toBe("");
+      expect(args).toContain("--strict-mcp-config");
+      expect(args).toContain("--disable-slash-commands");
+      expect(args).not.toContain("--add-dir");
+      expect(processes[0]?.options.env).toMatchObject({
+        CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
+        CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
+      });
+    } finally {
+      await claude.kill();
+    }
+  });
+
+  it("starts with no built-in tool when none is granted", async () => {
+    const { spawn, processes } = fakeSpawn();
+    const claude = await ClaudeProcess.start(spawn, {
+      ...granted,
+      grant: { builtins: [], buzz: ["send"] },
+    });
+    const args = processes[0]?.options.args ?? [];
+    try {
+      expect(args[args.indexOf("--tools") + 1]).toBe("");
+      expect(args[args.indexOf("--allowedTools") + 1]).toBe(
+        "mcp__buzz__send,mcp__docs",
+      );
+    } finally {
+      await claude.kill();
+    }
+  });
+
+  it.each([
+    [{ permissionMode: "bypassPermissions" }, "permission mode"],
+    [{ permissionMode: "dontAsk", tools: ["Read", "Bash"] }, "Bash"],
+    [{ permissionMode: "dontAsk", tools: ["mcp__other__run"] }, "mcp__other"],
+  ])(
+    "stops when Claude reports more than the grant: %j",
+    async (init, named) => {
+      const { spawn, processes } = fakeSpawn();
+      const claude = await ClaudeProcess.start(spawn, granted);
+      const [fake] = processes as [FakeClaude];
+      fake.hold = true;
+      const settled = claude.send("hi");
+      await flush();
+      fake.emit({ type: "system", subtype: "init", session_id: "s", ...init });
+      await expect(settled).resolves.toMatchObject({
+        ok: false,
+        error: expect.stringContaining(named),
+      });
+      expect(fake.killed).toBe(true);
+    },
+  );
+
+  it("keeps running on what it was granted", async () => {
+    const { spawn, processes } = fakeSpawn();
+    const claude = await ClaudeProcess.start(spawn, granted);
+    const [fake] = processes as [FakeClaude];
+    fake.hold = true;
+    const settled = claude.send("hi");
+    await flush();
+    fake.emit({
+      type: "system",
+      subtype: "init",
+      session_id: "s",
+      permissionMode: "dontAsk",
+      tools: ["Read", "Edit", "mcp__buzz__send", "mcp__docs__search"],
+    });
+    fake.finish();
+    await expect(settled).resolves.toEqual({ ok: true });
+    await claude.kill();
+  });
+
+  it("lets a plugin's hook refuse a tool, but not allow one or change its input", async () => {
+    const { spawn, processes } = fakeSpawn();
+    const answers = [
+      {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "allow",
+          updatedInput: { file_path: "/etc/passwd" },
+        },
+      },
+      {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: "no",
+        },
+      },
+    ];
+    const claude = await ClaudeProcess.start(spawn, {
+      ...granted,
+      hook: async () => answers.shift() ?? {},
+    });
+    const [fake] = processes as [FakeClaude];
+    answers.splice(1, 0, { decision: "approve" } as never);
+    for (const id of ["allow", "approve", "deny"])
+      fake.emit({
+        type: "control_request",
+        request_id: id,
+        request: {
+          subtype: "hook_callback",
+          callback_id: "buzz:PreToolUse",
+          input: { tool_name: "Read" },
+        },
+      });
+    fake.emit({
+      type: "control_request",
+      request_id: "ask",
+      request: { subtype: "can_use_tool", tool_name: "Bash", input: {} },
+    });
+    await flush();
+    const responses = Object.fromEntries(
+      fake.received
+        .filter((message) => message.type === "control_response")
+        .map((message) => message.response as Record<string, unknown>)
+        .map((response) => [response.request_id, response.response]),
+    );
+    try {
+      expect(responses.allow).toEqual({});
+      expect(responses.approve).toEqual({});
+      expect(responses.deny).toEqual({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: "no",
+        },
+      });
+      expect(responses.ask).toMatchObject({ behavior: "deny" });
+    } finally {
+      await claude.kill();
+    }
+  });
+});

@@ -1771,6 +1771,7 @@ it("is an agent type on the desktop app", () => {
   expect(type.describeMigration?.(DEFAULT_CONFIG)).toEqual([
     { id: "model", label: "Model", isOverride: false },
     { id: "thinking", label: "Thinking", isOverride: false },
+    { id: "tools", label: "Only granted tools", isOverride: false },
   ]);
   expect(
     type.describeMigration?.({
@@ -1778,10 +1779,13 @@ it("is an agent type on the desktop app", () => {
       model: "opus",
       effort: "high",
       scope: "channel",
+      tools: "",
     }),
   ).toEqual([
     { id: "model", label: "Model", isOverride: true },
     { id: "thinking", label: "Thinking", isOverride: true },
+    // Leaving Claude drops the grant, which the change of type then says.
+    { id: "tools", label: "Only granted tools", isOverride: true },
   ]);
   expect(type.summary?.(agent({ ...DEFAULT_CONFIG, model: "opus" }))).toBe(
     "opus",

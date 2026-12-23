@@ -720,6 +720,30 @@ if that desktop app is up and running.
   the agent's MCP servers pause until you reset them or go back to your
   revision in History.
   Protected agents and security reviews run no MCP servers but Buzz's own.
+- **Settings → Agent details → Only granted tools** holds a local Claude Code
+  agent, on this computer, to the tools you grant: Buzz's conversation tools
+  (read, search, send, reply, edit, delete, react, list channels and people,
+  help), the MCP servers switched on for it, and the built-in tools you turn
+  on: **Read files** and **Edit files** (only in the folder it works in),
+  **Use the web**, and **Run commands** (a shell isn't held to a folder).
+  Nothing is granted until you turn it on. Buzz enforces this by how it
+  starts Claude Code, not by instructions: a tool that isn't granted doesn't
+  exist in the session, nothing else is approved while it runs, and your own
+  Claude Code settings, CLAUDE.md files, hooks, commands and MCP servers
+  don't load. Buzz refuses its other tools itself, plugins' tools included,
+  a plugin's hook can refuse a tool but not allow one, and its Buzz tools
+  take no file from the computer. With **Edit files** it can't change
+  CLAUDE.md, AGENTS.md, `.mcp.json`, `.claude` or `.git` there, but give it a
+  folder of its own: other agents that work in the same folder act on what
+  it writes. It can still message your other agents, which act for you with
+  their own tools. If Claude Code reports another permission mode or a tool
+  outside the grant, Buzz stops the session and says so; an organization's
+  managed settings still apply. A Claude setup kept in your own Claude Code
+  settings file, such as a key helper, doesn't load for it. The setting is
+  saved on this computer only, so set it on each computer the agent runs
+  on; an older Buzz ignores it; and other agent types don't have it, so
+  changing the agent's type drops it. Protection is separate: a protected
+  agent's tools are its policy's.
 - The servers in a harness's own config, such as `~/.codex/config.toml`,
   Claude Code's `~/.claude.json` (its own servers and those it keeps for a
   folder) and the servers of the plugins your own settings enable, or goose's

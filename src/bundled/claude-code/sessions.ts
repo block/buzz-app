@@ -440,6 +440,8 @@ export class AgentSessions {
           ...(launch.protection
             ? { protection: launch.protection, discovery: true }
             : {}),
+          // A read of its models needs no tools, so it starts with none.
+          ...(launch.grant && !launch.protection ? { discovery: true } : {}),
           ...(launch.platform ? { platform: launch.platform } : {}),
           ...(launch.model ? { model: launch.model } : {}),
           ...(launch.effort ? { effort: launch.effort } : {}),
@@ -1097,8 +1099,11 @@ export class AgentSessions {
     spawn: Spawn,
     spawned?: (process: ClaudeProcess) => void,
   ) {
+    // A spare started with every tool, before anyone's grant was known.
     const spare =
-      !launch.protection && (await this.options.spare?.take(launch));
+      !launch.protection &&
+      !launch.grant &&
+      (await this.options.spare?.take(launch));
     if (spare)
       try {
         if (this.disposed) throw new Error("Claude was stopped");

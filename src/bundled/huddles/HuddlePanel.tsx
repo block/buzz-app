@@ -13,6 +13,8 @@ import {
 } from "../../features/huddle/discussion";
 import { HuddleDiscussionView } from "./HuddleDiscussionView";
 import { parseHuddleTarget } from "./HuddleCard";
+import { JoinedLinksContext } from "../../features/navigation/JoinedLinksContext";
+import type { JoinedLinks } from "../../features/navigation/joined-links";
 
 export function HuddlePanel({
   target,
@@ -25,12 +27,17 @@ export function HuddlePanel({
   relay: RelayData;
   /** Opens a link the host's opener left, from the pane this panel is in. */
   openLink?:
-    | ((url: string, pane: "main" | "side" | undefined) => boolean)
+    | ((
+        url: string,
+        pane: "main" | "side" | undefined,
+        joinedLinks: JoinedLinks | undefined,
+      ) => boolean)
     | undefined;
   extensions?: ConversationExtensions | undefined;
 }) {
   const connection = useRelayConnection(relay);
   const pane = useContext(PanelPane);
+  const joinedLinks = useContext(JoinedLinksContext);
   const parsed = parseHuddleTarget(target);
   const room = parsed?.room;
   const parent = parsed?.parent;
@@ -63,7 +70,10 @@ export function HuddlePanel({
   return valid && room && owner && discussion ? (
     <HuddleDiscussionView
       discussion={discussion}
-      openLink={(url) => context?.open(url) || openLink?.(url, pane) || false}
+      references={connection.session}
+      openLink={(url) =>
+        context?.open(url) || openLink?.(url, pane, joinedLinks) || false
+      }
       composer={
         <MessageComposer
           evidenceOwner={hostComposerProvenance}

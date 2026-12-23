@@ -2058,18 +2058,15 @@ export function createRelaySession(
     });
   if (ownMessages) observations.add(ownMessages.receive);
   /** An agent's lookup of `ids`, which makes each one known for agents alone
-   * if the viewer doesn't know it. Only into a ready list: a lookup may extend
-   * discovery, never stand in for it, and marking earlier could take a channel
-   * the viewer really has for an agents-only one. A channel the session
-   * already knows needs no marking, so it passes while the list is in error
-   * (a failed metadata refresh keeps its channels):
-   * only the readiness gate is skipped, since the lookup's own read still
-   * decides access. */
+   * if the viewer doesn't know it. That needs a ready list: a lookup may
+   * extend discovery, never stand in for it, and marking earlier could take a
+   * channel the viewer really has for an agents-only one. A channel the
+   * session already knows is never marked, so it passes whatever the list's
+   * status; the lookup's own read still decides access. */
   const beginAgentLookup = (ids: readonly string[]) => {
-    const { status } = channels.queries.list();
     if (
-      status !== "ready" &&
-      !(status === "error" && ids.every((id) => channels.queries.get?.(id)))
+      channels.queries.list().status !== "ready" &&
+      !ids.every((id) => channels.queries.get?.(id))
     )
       throw new ReadError("unavailable", "Channels are not discovered yet.");
     for (const id of ids) learnedByAgents(id);

@@ -1370,12 +1370,14 @@ it("keeps explicit agent metadata admission out of viewer provenance", async () 
   expect(h.owner.session.unattended(OPEN, false)).toBe(false);
 });
 
-it.each(["loading", "error"] as const)(
+it.each(["idle", "loading", "error"] as const)(
   "refuses agent metadata admission while discovery is %s",
   async (status) => {
     const h = harness();
-    h.connect();
-    await vi.waitFor(() => expect(h.wire.pending).toHaveLength(1));
+    if (status !== "idle") {
+      h.connect();
+      await vi.waitFor(() => expect(h.wire.pending).toHaveLength(1));
+    }
     if (status === "error") h.wire.next().fail(new Error("Discovery failed"));
     await vi.waitFor(() =>
       expect(h.owner.session.channels.list().status).toBe(status),
@@ -1830,6 +1832,52 @@ it("keeps the channel list in error through an agent's resolve of a known channe
   expect(h.owner.session.channels.list().error).toBeTruthy();
   await unknownRefused();
 });
+
+it.each(["succeeds", "fails"] as const)(
+  "lets a known chat through while a refresh retry is loading, changing neither the list's status nor a retry that %s",
+  async (outcome) => {
+    const { h, answerAll, lookup, status, unknownRefused } =
+      await knownInError();
+    h.owner.session.channels.refreshList?.();
+    const retry = () =>
+      h.wire.pending.findIndex(
+        (entry) =>
+          !entry.signal?.aborted &&
+          !entry.filters.some((filter) => filter["#d"] || filter["#h"]),
+      );
+    await vi.waitFor(() => expect(retry()).not.toBe(-1));
+    expect(status()).toBe("loading");
+    await unknownRefused();
+    const known = lookup(OPEN);
+    await answerAll(OPEN, (id) => channel(id, "public") as RelayEvent[], known);
+    expect((await known).roster?.tags).toContainEqual(["p", other.pubkey]);
+    const resolving = h.owner.session.channels.resolve?.([OPEN], {
+      viewerLookup: false,
+    });
+    assert(resolving);
+    await answerAll(
+      OPEN,
+      (id) => channel(id, "public") as RelayEvent[],
+      resolving,
+    );
+    await resolving;
+    expect(status()).toBe("loading");
+    await unknownRefused();
+    // The retry's own result still decides.
+    if (outcome === "fails") {
+      h.wire.pending.splice(retry(), 1)[0]?.fail(new Error("down again"));
+      await vi.waitFor(() => expect(status()).toBe("error"));
+      await unknownRefused();
+      return;
+    }
+    await vi.waitFor(() => {
+      const index = retry();
+      if (index !== -1) h.wire.pending.splice(index, 1)[0]?.respond([]);
+      expect(status()).toBe("ready");
+    });
+    expect(h.owner.session.channels.list().error).toBeUndefined();
+  },
+);
 
 /** The relay's metadata and roster of a stream `OPEN` that `other` created, as
  * a newer version of what the session holds, so its creation is read. */

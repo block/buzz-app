@@ -39,9 +39,10 @@ export type Rosters = Readonly<{
 }>;
 
 /** The signed-in host joins its filing to metadata read under the agent key.
- * Membership is never read from a list found here: the viewer's discovery
- * decides it (`rosters`), the agent and the owner each judged against the same
- * accepted list. */
+ * Whoever signs a channel's list decides who is in it, the agent and the
+ * owner each judged against the same list. Where that is the relay, a listing
+ * reads the relay's own list; where the metadata names an authority, only the
+ * list the viewer's discovery accepted counts (`rosters`). */
 export function workspaceLookups(
   filing: Pick<SidebarGroups, "sections" | "assignments">,
   agent: string,
@@ -49,8 +50,8 @@ export function workspaceLookups(
   authority: string,
   read: (filters: readonly object[]) => Promise<readonly RelayEvent[]>,
   rosters: Rosters,
-  /** The relay supports NIP-MA. Without it the relay signs every list, so its
-   * own list is the only authority there is. */
+  /** The relay supports NIP-MA. Without it the relay signs every list, whatever
+   * a channel's metadata names. */
   membershipAuthority = false,
 ) {
   const query = async (
@@ -122,7 +123,8 @@ export function workspaceLookups(
       }
       // The agent's own view of the lists that name it: one broad scan by the
       // agent's key, which names no filed channel and runs for every listing.
-      // A list the viewer's discovery holds counts only if this scan returned
+      // It decides a channel the relay signs for. Under a named authority, the
+      // list the viewer's discovery holds counts only if this scan returned
       // that very list.
       let agentLists: Promise<Map<string, Map<string, RelayEvent>>> | undefined;
       let agentListsComplete = true;
@@ -171,42 +173,70 @@ export function workspaceLookups(
       // asked never depends on how channels are filed.
       await listsNamingAgent();
       const conversations = [];
-      // A filed channel whose list the viewer's discovery doesn't hold as
-      // current can't be confirmed now: it is left out, and the listing says
-      // it is incomplete. This never reads to settle one, since a read by id
-      // would name the channels filed in this workspace to the relay.
+      // A filed channel whose current list can't be confirmed now is left out,
+      // and the listing says it is incomplete. This never reads to settle one,
+      // since a read by id would name the channels filed in this workspace to
+      // the relay.
       let confirmed = true;
       for (const [channel, event] of candidates) {
         if (regional(event)) continue;
         const open = openMetadata(event);
         // An open channel that isn't unlisted is listed without a roster;
         // any other needs the agent (and, if private, the owner) on one.
-        if (open && !membershipAuthority && unlisted(event)) {
-          // Off NIP-MA the relay's list is the only authority, and this owner
-          // may never have joined: the agent's own list is the evidence.
-          if (!(await listsNamingAgent()).has(channel)) continue;
-        } else if (!open || unlisted(event)) {
-          // Listed only by the current list: the agent's scan returned the
-          // exact list the viewer's discovery holds, and no list from any
-          // author the scan asked supersedes it. Anything else (another,
-          // newer or no list, or a successor `#p` could hide) is deferred.
-          const seen = [
-            ...((await listsNamingAgent()).get(channel)?.values() ?? []),
-          ];
-          // Decided from the list held now, after the scan: discovery may have
-          // taken a newer one while it was in flight.
-          const roster = rosters.held(channel);
+        if (!open || unlisted(event)) {
+          const byAuthor = (await listsNamingAgent()).get(channel);
+          const seen = [...(byAuthor?.values() ?? [])];
           if (
-            !roster ||
-            !seen.some((list) => list.id === roster.id) ||
-            seen.some(
-              (list) => list.id !== roster.id && newer(roster, list) === list,
-            )
+            rosterSigner(event, authority, membershipAuthority) === authority
           ) {
-            confirmed = false;
-            continue;
+            // The relay serves its own current list, so what the scan found is
+            // the answer, a "no" included, even when the viewer's discovery
+            // holds nothing (as once the owner has left).
+            const own = byAuthor?.get(authority);
+            // Two things make it unconfirmed instead. Another key's list newer
+            // than anything the relay signed: an authority took over after the
+            // metadata was read. (An older one is from before the channel was
+            // handed back to the relay.)
+            const last = own ?? event;
+            const tookOver = (list: RelayEvent) =>
+              list.pubkey !== authority && newer(last, list) === list;
+            // Or no list of the relay's while the viewer still holds one that
+            // would list the channel: the relay retired or re-signed its list
+            // while the scan was paging, or the scan never asked the new
+            // authority.
+            const held = own ? undefined : rosters.held(channel);
+            if (
+              seen.some(tookOver) ||
+              (held &&
+                (held.pubkey === authority || tookOver(held)) &&
+                hasTag(held, "p", agent) &&
+                (open || both(held)))
+            ) {
+              confirmed = false;
+              continue;
+            }
+            if (!own || (!open && !both(own))) continue;
+          } else {
+            // Listed only by the current list: the agent's scan returned the
+            // exact list the viewer's discovery holds, and no list from any
+            // author the scan asked supersedes it. Anything else (another,
+            // newer or no list, or a successor `#p` could hide) is deferred.
+            // Decided from the list held now, after the scan: discovery may have
+            // taken a newer one while it was in flight.
+            const roster = rosters.held(channel);
+            if (
+              !roster ||
+              !seen.some((list) => list.id === roster.id) ||
+              seen.some(
+                (list) => list.id !== roster.id && newer(roster, list) === list,
+              )
+            ) {
+              confirmed = false;
+              continue;
+            }
+            if (!hasTag(roster, "p", agent) || (!open && !both(roster)))
+              continue;
           }
-          if (!hasTag(roster, "p", agent) || (!open && !both(roster))) continue;
         }
         const archived = event.tags.some(([key]) => key === "archived");
         if (archived && !includeArchived) continue;

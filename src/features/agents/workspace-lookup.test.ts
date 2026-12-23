@@ -43,12 +43,26 @@ const reader =
       ),
     );
 
-const metadata = event(relayKey, 39000, [["name", "plans"], ["private"]]);
+const named = ["membership_authority", authorityKey.pubkey];
+/** A private channel a membership authority signs the list of. */
+const metadata = event(relayKey, 39000, [
+  ["name", "plans"],
+  ["private"],
+  named,
+]);
+/** One the relay signs the list of. */
+const ordinary = event(relayKey, 39000, [["name", "plans"], ["private"]]);
 const open = event(relayKey, 39000, [["name", "plans"], ["public"]]);
 const unlisted = event(relayKey, 39000, [
   ["name", "plans"],
   ["public"],
   ["unlisted"],
+]);
+const unlistedNamed = event(relayKey, 39000, [
+  ["name", "plans"],
+  ["public"],
+  ["unlisted"],
+  named,
 ]);
 const roster = (signer: ReturnType<typeof keypair>, members = [agent, owner]) =>
   event(
@@ -97,7 +111,8 @@ describe("workspace lookups from the viewer's accepted roster", () => {
 
   it("judges the agent and the owner against the same roster", async () => {
     for (const members of [[agent], [owner], []]) {
-      const lookups = lookup(roster(authorityKey, members), [metadata]);
+      const accepted = roster(authorityKey, members);
+      const lookups = lookup(accepted, [metadata, accepted]);
       expect(
         (await lookups.conversations("work", false)).conversations,
       ).toEqual([]);
@@ -152,17 +167,17 @@ describe("workspace lookups from the viewer's accepted roster", () => {
       lookup(undefined, [open], held).locate(channel),
     ).resolves.toEqual({ id: "work", name: "Work" });
     // A list that omits the agent isn't one its own scan returns: deferred.
-    const ownerOnly = roster(relayKey, [owner]);
-    const hidden = await lookup(ownerOnly, [unlisted, ownerOnly]).conversations(
-      "work",
-      false,
-    );
+    const ownerOnly = roster(authorityKey, [owner]);
+    const hidden = await lookup(ownerOnly, [
+      unlistedNamed,
+      ownerOnly,
+    ]).conversations("work", false);
     expect(hidden.conversations).toEqual([]);
     expect(hidden.complete).toBe(false);
-    const agentOnly = roster(relayKey, [agent]);
+    const agentOnly = roster(authorityKey, [agent]);
     expect(
       (
-        await lookup(agentOnly, [unlisted, agentOnly]).conversations(
+        await lookup(agentOnly, [unlistedNamed, agentOnly]).conversations(
           "work",
           false,
         )
@@ -170,35 +185,175 @@ describe("workspace lookups from the viewer's accepted roster", () => {
     ).toEqual([channel]);
   });
 
-  it("off NIP-MA lists an unlisted open channel the owner never joined by the relay's list naming the agent", async () => {
-    const held = rosters(undefined);
-    const listing = (members: string[], membershipAuthority: boolean) =>
+  describe.each([
+    [
+      "the relay doesn't support NIP-MA, whatever the metadata names",
+      false,
+      { hidden: metadata, unlisted: unlistedNamed },
+    ],
+    ["the channel names no authority", true, { hidden: ordinary, unlisted }],
+  ])("where the relay signs the list, as %s", (_, membershipAuthority, of) => {
+    // The viewer's discovery holds nothing, as after a restart.
+    const listing = (events: RelayEvent[]) =>
       lookup(
         undefined,
-        [unlisted, roster(relayKey, members)],
-        held,
+        events,
+        rosters(undefined),
         membershipAuthority,
       ).conversations("work", false);
-    const listed = await listing([agent], false);
-    expect(listed.conversations.map(({ id }) => id)).toEqual([channel]);
-    expect(listed.complete).toBe(true);
-    // Only the relay signs a list there.
-    expect(
-      (
-        await lookup(
-          undefined,
-          [unlisted, roster(strangerKey, [agent])],
-          held,
-          false,
-        ).conversations("work", false)
-      ).conversations,
-    ).toEqual([]);
-    expect((await listing([owner], false)).conversations).toEqual([]);
-    // With a membership authority the viewer's discovery stays the only source.
-    const authorityListing = await listing([agent], true);
-    expect(authorityListing.conversations).toEqual([]);
-    expect(authorityListing.complete).toBe(false);
+
+    it.each([
+      ["private, both on it", "hidden", [agent, owner], true],
+      ["private, the owner left", "hidden", [agent], false],
+      ["private, the agent left", "hidden", [owner], false],
+      ["unlisted, the owner never joined", "unlisted", [agent], true],
+      ["unlisted, the agent isn't on it", "unlisted", [owner], false],
+    ] as const)(
+      "decides by the relay's own list: %s",
+      async (_, about, members, on) => {
+        const inventory = await listing([
+          of[about],
+          roster(relayKey, [...members]),
+        ]);
+        expect(inventory.conversations.map(({ id }) => id)).toEqual(
+          on ? [channel] : [],
+        );
+        // Either way it is an answer, not a channel left unconfirmed.
+        expect(inventory.complete).toBe(true);
+      },
+    );
+
+    it("counts no other key's list", async () => {
+      const inventory = await listing([of.hidden, roster(strangerKey)]);
+      expect(inventory.conversations).toEqual([]);
+    });
   });
+
+  it("leaves out a channel the relay signed for when the scan also returned another key's newer list, and says the listing is incomplete", async () => {
+    const at = (signer: ReturnType<typeof keypair>, created_at: number) =>
+      signed(signer, {
+        kind: 39002,
+        content: "",
+        created_at,
+        tags: [
+          ["d", channel],
+          ["p", agent, "", "member"],
+          ["p", owner, "", "member"],
+        ],
+      });
+    const listing = (authorityAt: number) => {
+      const other = at(authorityKey, authorityAt);
+      return lookup(other, [ordinary, at(relayKey, 20), other]).conversations(
+        "work",
+        false,
+      );
+    };
+    // An authority took over between the metadata read and the roster read.
+    const moved = await listing(30);
+    expect(moved.conversations).toEqual([]);
+    expect(moved.complete).toBe(false);
+    // One that handed the channel back before the relay's list is history.
+    const handedBack = await listing(10);
+    expect(handedBack.conversations.map(({ id }) => id)).toEqual([channel]);
+    expect(handedBack.complete).toBe(true);
+  });
+
+  it("says a listing is incomplete when a new authority's list is the only one left, but not when an old one is", async () => {
+    const listing = (created_at: number) => {
+      const other = signed(authorityKey, {
+        kind: 39002,
+        content: "",
+        created_at,
+        tags: [
+          ["d", channel],
+          ["p", agent, "", "member"],
+          ["p", owner, "", "member"],
+        ],
+      });
+      return lookup(other, [ordinary, other]).conversations("work", false);
+    };
+    // The relay stops serving its own list once a channel has an authority.
+    const moved = await listing(ordinary.created_at + 1);
+    expect(moved.conversations).toEqual([]);
+    expect(moved.complete).toBe(false);
+    // Handed back since, and the relay's own list doesn't name the agent.
+    const removed = await listing(ordinary.created_at - 1);
+    expect(removed.conversations).toEqual([]);
+    expect(removed.complete).toBe(true);
+  });
+
+  it.each([
+    [
+      "the relay's list naming both",
+      ordinary,
+      relayKey,
+      0,
+      [agent, owner],
+      false,
+    ],
+    [
+      "a new authority's list naming both",
+      ordinary,
+      authorityKey,
+      1,
+      [agent, owner],
+      false,
+    ],
+    [
+      "an old authority's list naming both",
+      ordinary,
+      authorityKey,
+      -1,
+      [agent, owner],
+      true,
+    ],
+    [
+      "the relay's list without the owner",
+      ordinary,
+      relayKey,
+      0,
+      [agent],
+      true,
+    ],
+    [
+      "the relay's list without the owner, unlisted",
+      unlisted,
+      relayKey,
+      0,
+      [agent],
+      false,
+    ],
+    [
+      "the relay's list without the agent, unlisted",
+      unlisted,
+      relayKey,
+      0,
+      [owner],
+      true,
+    ],
+  ] as const)(
+    "where the relay signs the list and the agent's scan returned none, checks what the viewer holds after it: %s",
+    async (_, about, signer, later, members, complete) => {
+      const held = signed(signer, {
+        kind: 39002,
+        content: "",
+        created_at: about.created_at + later,
+        tags: [
+          ["d", channel],
+          ...members.map((key) => ["p", key, "", "member"]),
+        ],
+      });
+      // Discovery takes it while the scan is in flight, so its key isn't asked.
+      const during = rosters(held);
+      vi.mocked(during.held).mockReturnValueOnce(undefined);
+      const inventory = await lookup(undefined, [about], during).conversations(
+        "work",
+        false,
+      );
+      expect(inventory.conversations).toEqual([]);
+      expect(inventory.complete).toBe(complete);
+    },
+  );
 
   it("names no filed channel when it lists a workspace, and asks only for the lists that name the agent", async () => {
     const read = vi.fn(reader([metadata]));

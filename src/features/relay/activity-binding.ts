@@ -13,11 +13,13 @@ import {
   type CarryoverSource,
 } from "./activity-carryover";
 import { createFollowRelay, type FollowChoices } from "./activity-follows";
-import { READ_STATE_SIGNAL_KIND } from "./activity-api";
+import {
+  ACTIVITY_ELIGIBLE_KINDS,
+  READ_STATE_SIGNAL_KIND,
+} from "./activity-api";
 import { OWN_SIGNALS_MAX, type ActivityStore } from "./activity-store";
 import { liveMessage } from "./activity-unread";
 import type { RelayEvent } from "./events";
-import { deletionTargets } from "./threads";
 import type { CarryoverChannel } from "./unread";
 import type { OwnFilter, OwnSink } from "./live";
 
@@ -47,6 +49,9 @@ export type RelayActivityBinding = Readonly<{
   follows: FollowChoices;
   /** Whether this client sent the message with this id. */
   sentHere(id: string): boolean;
+  /** Locally held event by id, so live deletions targeting a known
+   * non-mention do not trigger a `totals.mention` recheck. */
+  event?: (id: string) => RelayEvent | undefined;
   /** Confirmed mute preferences for the mute sync: continues reporting
    * confirmed changes even if a later preferences refresh fails (whereas
    * `source.muted` waits for `status === "ready"`). */
@@ -64,11 +69,43 @@ export type RelayActivityBinding = Readonly<{
   target?: Pick<EventTarget, "addEventListener" | "removeEventListener">;
 }>;
 
+const ELIGIBLE_KINDS = new Set(ACTIVITY_ELIGIBLE_KINDS.map(String));
+
+/** Whether a deletion targeting an unheld event can represent an unread
+ * mention. Kind 5 deletions with neither `h` nor `k` are skipped (mobile, MCP,
+ * and CLI unreactions carry only `e`); deletions with `k` must name an
+ * eligible kind, while kind 9005 or channel-scoped (`h`) kind 5 without `k`
+ * stay eligible. */
+function deletionMayTargetUnknownMention(deletion: RelayEvent) {
+  let sawKind = false;
+  let sawChannel = false;
+  for (const [name, value] of deletion.tags) {
+    if (!value) continue;
+    if (name === "k") {
+      sawKind = true;
+      if (ELIGIBLE_KINDS.has(value)) return true;
+    } else if (name === "h") {
+      sawChannel = true;
+    }
+  }
+  if (sawKind) return false;
+  return deletion.kind === 9005 || sawChannel;
+}
+
+/** Whether `event` is an attention-earning mention of `viewer`. */
+function isViewerMention(event: RelayEvent, viewer: string) {
+  const message = liveMessage(event, viewer);
+  return Boolean(
+    message && !message.own && !message.agents && message.mentionsViewer,
+  );
+}
+
 /** Applies new live messages and live deletions to the rows once each. */
 function liveObserver(
   store: ActivityStore,
   viewer: string,
   sentHere: (id: string) => boolean,
+  eventLookup?: (id: string) => RelayEvent | undefined,
 ) {
   const seen = new Set<string>();
   return (
@@ -85,21 +122,48 @@ function liveObserver(
         message.own ? { ...message, sentHere: sentHere(message.id) } : message,
       );
     }
-    store.observeDeletions(deletionTargets(raw));
+    let targets: Set<string> | undefined;
+    let possibleMention = false;
+    for (const item of raw) {
+      if (item.kind !== 5 && item.kind !== 9005) continue;
+      const mayTargetUnknown = deletionMayTargetUnknownMention(item);
+      for (const [name, id] of item.tags) {
+        if (name !== "e" || !id) continue;
+        targets ??= new Set();
+        targets.add(id);
+        if (!possibleMention) {
+          const target = eventLookup?.(id);
+          if (target ? isViewerMention(target, viewer) : mayTargetUnknown)
+            possibleMention = true;
+        }
+      }
+    }
+    if (targets?.size) store.observeDeletions(targets, possibleMention);
   };
 }
 
-/** Calls `gained` with the member channels just added. */
+/** Calls `gained` with the member channels just added, or `lost` when a
+ * confirmed member channel leaves and none were added. */
 function joinWatcher(
   source: CarryoverSource,
   gained: (channels: readonly CarryoverChannel[]) => void,
+  lost: () => void,
 ) {
-  let members = new Set(source.channels().map((channel) => channel.id));
+  let members = new Map(
+    source.channels().map((channel) => [channel.id, Boolean(channel.pending)]),
+  );
   return () => {
     const channels = source.channels();
+    const next = new Map(
+      channels.map((channel) => [channel.id, Boolean(channel.pending)]),
+    );
     const added = channels.filter((channel) => !members.has(channel.id));
-    members = new Set(channels.map((channel) => channel.id));
+    const removed = [...members].some(
+      ([id, pending]) => !pending && !next.has(id),
+    );
+    members = next;
     if (added.length) gained(added);
+    else if (removed) lost();
   };
 }
 
@@ -198,6 +262,7 @@ export function bindRelayActivity({
   source,
   follows,
   sentHere,
+  event,
   followerMuted,
   subscribeRoster,
   subscribeMuted,
@@ -227,6 +292,8 @@ export function bindRelayActivity({
   /** A reconnect's read of the follows is due after its wait, unless another
    * one runs meanwhile. */
   let reconnected = false;
+  /** Whether a reconnect backoff clear is pending for the next timer fire. */
+  let reconnectPending = false;
   /** With the channels known, so a later one is a join. */
   const followsReady = () =>
     store.relayStatus === "ready" && source.confirmed();
@@ -259,7 +326,12 @@ export function bindRelayActivity({
     clearTimeout(reconnectTimer);
     reconnectTimer = setTimeout(
       () => {
-        const covered = store.coveringRead > readsBefore;
+        let clearedRead = false;
+        if (reconnectPending) {
+          reconnectPending = false;
+          clearedRead = store.reconnect();
+        }
+        const covered = !clearedRead && store.coveringRead > readsBefore;
         const readList = covered ? store.whenRead : store.sync;
         if (reconnected) catchUp(readList);
         else void readList();
@@ -302,13 +374,17 @@ export function bindRelayActivity({
       void carryover.run().then(checkMutesReady);
     });
   };
-  const joined = joinWatcher(source, (added) => {
-    // A Solo chat started here has no earlier follows to read.
-    const joins = added.filter((channel) => !channel.pending);
-    if (!joins.length) return sync();
-    followRelay.joined(new Set(joins.map((channel) => channel.id)));
-    catchUp();
-  });
+  const joined = joinWatcher(
+    source,
+    (added) => {
+      // A Solo chat started here has no earlier follows to read.
+      const joins = added.filter((channel) => !channel.pending);
+      if (!joins.length) return sync();
+      followRelay.joined(new Set(joins.map((channel) => channel.id)));
+      catchUp();
+    },
+    () => store.observeChannelRemoval(),
+  );
   const stops = [
     store.subscribe(() => {
       readFollows();
@@ -340,7 +416,7 @@ export function bindRelayActivity({
   catchUp();
   return {
     /** New live events only, never replay or history. */
-    live: liveObserver(store, source.viewer, sentHere),
+    live: liveObserver(store, source.viewer, sentHere, event),
     /** `set_state` for a mute the preferences already show, with its outcome. */
     mute: (channelId: string, muted: boolean) =>
       mutes.request(channelId, muted ? "muted" : "default"),
@@ -348,10 +424,14 @@ export function bindRelayActivity({
      * renewal, which keeps them, does neither. */
     interrupted() {
       routesSettled = false;
+      reconnectPending = false;
+      clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
     },
     reconnect() {
       routesSettled = true;
       reconnected = true;
+      reconnectPending = true;
       signals?.connected();
       syncSoon();
     },

@@ -22,12 +22,14 @@ import {
   MenuSeparator,
 } from "../../shared/design-system/ui/Menu";
 import { ChannelLifecycleMenu } from "./ChannelLifecycleMenu";
+import { ChannelCopyNameMenuItem } from "./ChannelCopyMenuItems";
 import { lifecycleNoun } from "./ChannelLifecycleDialog";
 import { ThreadTitlePresentationMenuItems } from "./ThreadTitlePresentationMenuItems";
 
 /** Entry points only: editors and the sidebar retain dialog and mutation ownership. */
 export function ChannelHeaderMenu({
   channel,
+  copyName,
   session,
   origin: lifetime,
   trigger,
@@ -43,6 +45,8 @@ export function ChannelHeaderMenu({
   children,
 }: {
   channel: ChannelSummary | undefined;
+  /** The title shown by a host that names the conversation differently. */
+  copyName?: string | undefined;
   session: RelaySession;
   origin?: AbortSignal | undefined;
   trigger: RefObject<HTMLButtonElement | null>;
@@ -65,6 +69,7 @@ export function ChannelHeaderMenu({
   const origin = trigger.current;
   const surface: ChannelMenuSurface = {
     signal: lifetime,
+    copyName,
     close: (focus) => {
       finalFocus.current = focus;
       readAction.reset();
@@ -202,10 +207,14 @@ function ChannelHeaderActions({
 }) {
   const menuActions = useChannelMenuActions();
   const actions = menuActions?.(channel, surface);
-  return actions?.length ? (
+  return (
     <>
       <MenuSeparator />
-      {actions}
+      {actions?.length ? (
+        actions
+      ) : (
+        <ChannelCopyNameMenuItem name={surface.copyName ?? channel.name} />
+      )}
     </>
-  ) : null;
+  );
 }

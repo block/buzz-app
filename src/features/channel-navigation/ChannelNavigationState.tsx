@@ -29,6 +29,7 @@ import type { ChannelLifecycleAction } from "../relay/channel-lifecycle-protocol
 export type ChannelMenuSurface = {
   /** Navigation presentation lifetime, not the session-owned write lifetime. */
   signal?: AbortSignal | undefined;
+  copyName?: string | undefined;
   close(finalFocus?: () => HTMLElement | false): void;
   focus(): void;
   pending: boolean;

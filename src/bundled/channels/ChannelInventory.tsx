@@ -145,7 +145,7 @@ import {
   XIcon,
 } from "../../shared/design-system/icons";
 import { ChannelReadMenuItem } from "./ChannelReadMenuItem";
-import { ChannelCopyLinkMenuItem } from "./ChannelCopyLinkMenuItem";
+import { ChannelCopyMenuItems } from "./ChannelCopyMenuItems";
 import {
   ChannelSidebarItem,
   useContributedSidebarRow,
@@ -2283,9 +2283,10 @@ export function ChannelInventory({
         />,
       );
     actions.push(
-      <ChannelCopyLinkMenuItem
-        key="copy-link"
-        channelId={channel.id}
+      <ChannelCopyMenuItems
+        key="copy"
+        channel={channel}
+        name={surface?.copyName}
         communityOrigin={splitPartition(queries.scope)?.communityOrigin}
       />,
     );
@@ -2718,9 +2719,10 @@ export function ChannelInventory({
       // A not-joined preview has no sidebar row to place, mute or mark read.
       if (channel.readOnly && channel.viewerRole !== "guest")
         return [
-          <ChannelCopyLinkMenuItem
-            key="copy-link"
-            channelId={channel.id}
+          <ChannelCopyMenuItems
+            key="copy"
+            channel={channel}
+            name={surface?.copyName}
             communityOrigin={splitPartition(queries.scope)?.communityOrigin}
           />,
         ];

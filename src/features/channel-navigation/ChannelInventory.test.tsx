@@ -1548,6 +1548,52 @@ it("copies a channel link that opens the same channel", async () => {
   ).toBeInTheDocument();
 });
 
+it.each([
+  { id: "alpha", name: "Release planning", channelType: "stream" },
+  { id: "dm", name: "Alice, Dana", channelType: "dm" },
+  { id: "solo", name: "Ideas to revisit", channelType: "solo" },
+] satisfies ChannelSummary[])(
+  "copies the displayed sidebar name for $channelType",
+  async (channel) => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const h = fixture(undefined, "ready", [channel]);
+    render(h.view(channel.id));
+    fireEvent.keyDown(
+      await screen.findByRole("button", { name: channel.name }),
+      {
+        key: "ContextMenu",
+      },
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy name" }));
+    expect(writeText).toHaveBeenCalledWith(channel.name);
+    expect(await screen.findByText("Name copied.")).toBeVisible();
+  },
+);
+
+it("copies the Bestie title from the shared header actions", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  const dm = { id: "dm", name: "Stored DM name", channelType: "dm" } as const;
+  const h = fixture(undefined, "ready", [dm]);
+  render(
+    h.view(
+      dm.id,
+      <ChannelHeaderMenu
+        channel={dm}
+        copyName="Guide"
+        session={h.session}
+        trigger={createRef<HTMLButtonElement>()}
+        openDetails={() => {}}
+      />,
+    ),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Channel actions" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Copy name" }));
+  expect(await screen.findByText("Name copied.")).toBeVisible();
+  expect(writeText).toHaveBeenCalledWith("Guide");
+});
+
 it("offers DMs a Move conversation menu and relocates them into a saved group", async () => {
   const saved: SidebarPreferences = {
     sections: [{ id: "work", name: "Work", order: 0 }],
@@ -2401,7 +2447,7 @@ it("rejects a deferred header Create section after its navigation origin retires
   preferences.dispose();
 });
 
-it("offers only Copy link for a not-joined preview, keeping sidebar actions for a joined guest", async () => {
+it("offers copy actions for a not-joined preview, keeping sidebar actions for a joined guest", async () => {
   const preferences = createSidebarPreferencesStore({
     read: async () => ({
       sections: [],

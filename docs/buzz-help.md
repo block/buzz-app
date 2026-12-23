@@ -497,6 +497,12 @@ if that desktop app is up and running.
   the agent's name, turn on **Bitties** in **Settings → Plugins → Manage
   plugins** (it is off by default) and use the avatar picker's **Bitties** tab.
   The avatar is saved as an ordinary image, so later renames don't change it.
+- **Agents on a computer that stays on.** `buzz-agent-host` runs agents with no
+  Buzz window on a Mac, a Linux computer or a container, so they answer and run
+  their timers while your own computer is off. Its `install` command keeps it
+  running from every login. An agent that already runs on this device can't be
+  moved there. Setup is in
+  [deploy/buzz-agent-host](../deploy/buzz-agent-host/README.md).
 - **A Pi agent's provider** is set in **Provider and model**. A provider that
   signs in, such as GitHub Copilot or Databricks, has a **Sign in** button
   there: Buzz asks its questions and opens your browser. Keys and sign-ins are

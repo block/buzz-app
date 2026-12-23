@@ -86,18 +86,49 @@ if (artifactReadMode) {
 // `joined`: the viewer has also joined Secondary, and a doc links to a message
 // there and to a community the viewer hasn't joined.
 const joined = params.has("joined");
-const secondary = {
-  origin: "https://secondary.example",
+const elsewhere = joined
+  ? await docsFixture({
+      live: true,
+      community: { origin: "https://secondary.example", viewer: f.viewer },
+    })
+  : undefined;
+const secondary = elsewhere && {
+  origin: elsewhere.origin,
   channelId: "22222222-2222-4222-8222-222222222222",
-  messageId: "e".repeat(64),
+  messageId: "",
 };
-const named = (label: string, origin: string) =>
-  `[${label}](buzz://message?channel=${secondary.channelId}&id=${secondary.messageId}&relay=${encodeURIComponent(origin)})`;
-if (joined)
+if (elsewhere && secondary) {
+  elsewhere.channels.set(secondary.channelId, {
+    id: secondary.channelId,
+    name: "secondary-plans",
+    creator: elsewhere.carl.pubkey,
+    labels: [],
+    type: "stream",
+    roles: {
+      [elsewhere.carl.pubkey]: "owner",
+      [elsewhere.viewer.pubkey]: "member",
+    },
+    created: 1_790_000_000,
+    updated: 1_790_000_000,
+  });
+  const found = message(
+    elsewhere.carl,
+    secondary.channelId,
+    "Found from Docs",
+    1_790_000_100,
+  );
+  elsewhere.accepted.push(found);
+  secondary.messageId = found.id;
+  await elsewhere.session.channels.resolve?.([secondary.channelId], {
+    consistency: "strong",
+  });
+  const named = (label: string, origin: string) =>
+    `[${label}](buzz://message?channel=${secondary.channelId}&id=${secondary.messageId}&relay=${encodeURIComponent(origin)})`;
   f.seed(
     "Secondary handoff",
     `# Secondary handoff\n\n${named("Secondary plan", secondary.origin)}\n\n${named("Unknown plan", "https://elsewhere.example")}`,
   );
+}
 const general = "00000001-1111-4111-8111-111111111111";
 f.channels.set(general, {
   id: general,
@@ -157,6 +188,22 @@ const relay: RelayData = {
   disconnect() {},
   clearCache: () => f.owner.clearCache(),
 };
+const secondarySnapshot: RelaySnapshot | undefined = elsewhere && {
+  status: "ready",
+  generation: 1,
+  viewer: elsewhere.viewer.pubkey,
+  scope: elsewhere.session.scope,
+  origin: elsewhere.origin,
+  session: elsewhere.session,
+};
+const secondaryRelay: RelayData | undefined = elsewhere &&
+  secondarySnapshot && {
+    snapshot: () => secondarySnapshot,
+    subscribe: () => () => {},
+    retry() {},
+    disconnect() {},
+    clearCache: () => elsewhere.owner.clearCache(),
+  };
 const ctx = new Context();
 ctx.provide("pluginStatus", {
   isActive: () => true,
@@ -178,7 +225,7 @@ const communitySnapshot = {
   profile: { name: "", picture: "", about: "" },
   memberships: [
     { id: f.origin, name: "Docs fixture" },
-    ...(joined ? [{ id: secondary.origin, name: "Secondary" }] : []),
+    ...(secondary ? [{ id: secondary.origin, name: "Secondary" }] : []),
   ],
   sync: { known: [], outbox: [] },
 };
@@ -342,6 +389,12 @@ function Fixture() {
   const entries = useSyncExternalStore(pages.subscribe, pages.snapshot);
   const Entry = entries.find((entry) => entry.id === "docs")?.component;
   const target = navigation.entry.target;
+  const shownRelay =
+    secondaryRelay &&
+    target.kind === "conversation" &&
+    target.scope.communityOrigin === secondary?.origin
+      ? secondaryRelay
+      : relay;
   const cards = useSyncExternalStore(settings.subscribe, settings.snapshot);
   const SettingsCard =
     target.kind === "settings"
@@ -428,8 +481,9 @@ function Fixture() {
               style={{ height: "100%" }}
             >
               <ChannelWorkspaceFixture
+                key={shownRelay === relay ? "docs" : "secondary"}
                 extensions={conversation}
-                relay={relay}
+                relay={shownRelay}
                 panels={panels}
                 pages={pages}
                 host={host}
@@ -452,4 +506,5 @@ window.addEventListener("pagehide", () => {
   void scope.dispose();
   void ctx.fiber.dispose();
   f.dispose();
+  elsewhere?.dispose();
 });

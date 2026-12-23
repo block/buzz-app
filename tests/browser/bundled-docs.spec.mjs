@@ -1095,17 +1095,19 @@ test("a doc's link naming another joined community opens its message there", asy
   await expect.poll(shown).toMatchObject({ kind: "page" });
   const link = doc.getByRole("link", { name: "Secondary plan", exact: true });
   await expect(link).not.toHaveAttribute("aria-disabled", "true");
+  const sourceReads = () =>
+    page.evaluate(
+      ({ channelId, messageId }) =>
+        window.docsFixture
+          .reads()
+          .filter(
+            (filters) =>
+              filters.includes(channelId) || filters.includes(messageId),
+          ),
+      secondary,
+    );
   await link.hover();
-  // The doc's own community never reads the other community's message. (Once
-  // opened, this fixture shows any conversation in its one community.)
-  const read = await page.evaluate(() => window.docsFixture.reads());
-  expect(
-    read.filter(
-      (filters) =>
-        filters.includes(secondary.channelId) ||
-        filters.includes(secondary.messageId),
-    ),
-  ).toEqual([]);
+  expect(await sourceReads()).toEqual([]);
   await link.click();
   await expect.poll(shown).toMatchObject({
     kind: "conversation",
@@ -1113,4 +1115,7 @@ test("a doc's link naming another joined community opens its message there", asy
     channelId: secondary.channelId,
     messageId: secondary.messageId,
   });
+  await expect(page.getByText("Found from Docs").first()).toBeVisible();
+  // The doc's own community never reads the other community's message.
+  expect(await sourceReads()).toEqual([]);
 });

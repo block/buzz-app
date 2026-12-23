@@ -1331,8 +1331,14 @@ it("without an Activity subscriber, a missed thread tag still follows for backgr
     unread: true,
   });
 
+  // Own scheduled message replaces DM's preview while still unread in the
+  // background; opening Activity later still reads the saved incoming preview.
+  const scheduled = message(h.viewer, DM, "scheduled", 21);
+  h.receive([scheduled], { phase: "live", channelId: DM });
+
   // Opening Activity later reads DM, Solo and muted rows, and still lists
-  // the thread with the live reply.
+  // both the thread (with the live reply) and the DM (with the incoming peer
+  // message).
   h.show();
   await vi.waitFor(() =>
     expect(h.unread()).toMatchObject([
@@ -1430,19 +1436,61 @@ it("missed messages are read one pass at a time, and only new ones until the nex
   await vi.advanceTimersByTimeAsync(1_000);
   expect(h.byId.slice(3)).toEqual([[gone]]);
 
-  // Nothing shows Activity, as after switching community: a repair still reads
-  // unmuted threads, but skips DM/Solo until Activity is shown again.
+  // Nothing shows Activity, as after switching community: a list read while
+  // hidden keeps already-checked DM ids out of the next shown pass until a
+  // repair, and a repair still reads unmuted threads while skipping DM/Solo.
   const goneDm = hex("f");
   h.upstream.rows[0] = conversationRow(DM, { kind: "dm", preview: goneDm });
   await listRead(22);
   expect(h.byId.slice(4)).toEqual([[goneDm]]);
   hide();
+  await listRead(23);
+  const hideAgain = h.show();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(h.byId).toHaveLength(5);
+  hideAgain();
   await h.session.unread.refresh();
   await vi.advanceTimersByTimeAsync(1_000);
   expect(h.byId.slice(5)).toEqual([[gone]]);
-  h.show();
+  const hideQueued = h.show();
   await vi.advanceTimersByTimeAsync(1_000);
   expect(h.byId.slice(6)).toEqual([[goneDm]]);
+
+  // Switching in while a background thread pass is queued keeps its mention id
+  // even after a live untagged reply replaces the row's preview.
+  hideQueued();
+  hold();
+  await h.session.unread.refresh();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(h.byId.slice(7)).toEqual([[gone]]);
+  const queuedRoot = message(h.peer, CHANNEL, "queued thread", 24);
+  const queuedTag = message(h.peer, CHANNEL, "queued @viewer", 25, [
+    ["e", queuedRoot.id, "", "root"],
+    ["e", queuedRoot.id, "", "reply"],
+    ["p", h.viewer.pubkey],
+  ]);
+  h.upstream.extra.push(queuedRoot, queuedTag);
+  h.upstream.rows.push(
+    threadRow(queuedRoot.id, CHANNEL, { preview: queuedTag.id }),
+  );
+  await listRead(26);
+  const queuedLater = message(h.peer, CHANNEL, "after tag", 27, [
+    ["e", queuedRoot.id, "", "root"],
+    ["e", queuedTag.id, "", "reply"],
+  ]);
+  h.receive([queuedLater], { phase: "live", channelId: CHANNEL });
+  h.show();
+  release();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect([...(h.byId.at(-1) ?? [])].sort()).toEqual(
+    [goneDm, queuedRoot.id, queuedTag.id].sort(),
+  );
+  expect(h.session.unread.attention(CHANNEL, queuedLater.id)).toMatchObject({
+    status: "eligible",
+    category: "thread",
+    rootId: queuedRoot.id,
+    unread: true,
+  });
 });
 
 it("edits give way to message reads, and are not read after a repair that evicts", async () => {

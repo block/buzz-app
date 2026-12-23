@@ -281,8 +281,8 @@ export interface ReadTransport {
     signal: AbortSignal,
   ): Promise<string | undefined>;
   readonly profiling?: RelayProfiler;
-  /** Verifies events read back from device storage as a relay read does, with
-   * the host's batch check. Rejects on any bad record or host failure. */
+  /** Verifies events no relay read has admitted (device storage, state snapshots)
+   * with the host's batch check. Rejects on any bad record or host failure. */
   verifyStored?(
     values: readonly unknown[],
     signal?: AbortSignal,

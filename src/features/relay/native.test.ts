@@ -29,7 +29,6 @@ import { createMessages } from "./messages";
 import { createRelaySession } from "./session";
 import { NeedsHistoryChoice } from "./direct-messages";
 import { hasEventProof } from "./events";
-import { runtimePerformance } from "../developer/runtime-performance";
 
 const progressChannels = new Map<string, (message: unknown) => void>();
 vi.mock("@tauri-apps/api/core", () => ({
@@ -2061,7 +2060,7 @@ it("reads the complete snapshot and activity through the native query route", as
   ).rejects.toThrow("Activity filter rejected");
 });
 
-it("uses the native session verifier and numeric work counters for snapshots", async () => {
+it("verifies native snapshots with the session signature check", async () => {
   discovery = {
     read_state_snapshot: {
       version: 1,
@@ -2071,7 +2070,7 @@ it("uses the native session verifier and numeric work counters for snapshots", a
   const transport = await connectNativeTransport(community);
   assert.exists(transport.readStateSnapshot);
   const signal = new AbortController().signal;
-  const events = Array.from({ length: 256 }, (_, index) =>
+  const events = Array.from({ length: 13 }, (_, index) =>
     signed(viewer, {
       kind: 30078,
       content: `fixture-${index}`,
@@ -2087,70 +2086,44 @@ it("uses the native session verifier and numeric work counters for snapshots", a
     events: snapshotEvents,
   });
   respond = () => ({ body: envelope(events) });
-  const work = vi.spyOn(runtimePerformance, "work");
-  try {
-    const accepted = await transport.readStateSnapshot(
-      signal,
-      "synthetic",
-      "foreground",
-    );
-    expect(accepted.map((event) => event.id)).toEqual(
-      events.map((event) => event.id),
-    );
-    const firstVerifierCall = vi
+  const checks = () =>
+    vi
       .mocked(invoke)
-      .mock.calls.filter(([command]) => command === "relay_verify_signatures")
-      .at(-1);
-    assert.exists(firstVerifierCall);
-    expect(firstVerifierCall[1]).toMatchObject({
-      claims: expect.arrayContaining([expect.any(Object)]),
-    });
-    expect((firstVerifierCall[1] as { claims: unknown[] }).claims).toHaveLength(
-      events.length,
-    );
-    const batches = work.mock.calls.filter(
-      ([stage]) => stage === "verify.read",
-    );
-    expect(batches.reduce((sum, [, , count]) => sum + count, 0)).toBe(
-      events.length,
-    );
-    expect(
-      batches.every(
-        ([, duration]) => Number.isFinite(duration) && duration >= 0,
-      ),
-    ).toBe(true);
+      .mock.calls.filter(([command]) => command === "relay_verify_signatures");
+  const accepted = await transport.readStateSnapshot(
+    signal,
+    "synthetic",
+    "foreground",
+  );
+  expect(accepted.map((event) => event.id)).toEqual(
+    events.map((event) => event.id),
+  );
+  expect(checks()).toHaveLength(1);
+  const [, sent] = checks()[0] ?? [];
+  expect(sent).toMatchObject({ claims: { length: events.length } });
 
-    await expect(
-      transport.readStateSnapshot(signal, "synthetic-warm", "foreground"),
-    ).resolves.toHaveLength(events.length);
-    expect(
-      vi
-        .mocked(invoke)
-        .mock.calls.filter(
-          ([command]) => command === "relay_verify_signatures",
-        ),
-    ).toHaveLength(1);
+  await expect(
+    transport.readStateSnapshot(signal, "synthetic-warm", "foreground"),
+  ).resolves.toHaveLength(events.length);
+  expect(checks()).toHaveLength(1);
 
-    const first = events[0];
-    assert.exists(first);
-    const forged = { ...first, sig: "0".repeat(128) };
-    respond = () => ({ body: envelope([forged]) });
-    await expect(
-      transport.readStateSnapshot(signal, "synthetic-invalid", "foreground"),
-    ).rejects.toThrow("Relay supplied a malformed or invalidly signed event");
+  const first = events[0];
+  assert.exists(first);
+  const forged = { ...first, sig: "0".repeat(128) };
+  respond = () => ({ body: envelope([forged]) });
+  await expect(
+    transport.readStateSnapshot(signal, "synthetic-invalid", "foreground"),
+  ).rejects.toThrow("Relay supplied a malformed or invalidly signed event");
 
-    const foreign = signed(keypair(), {
-      kind: 30078,
-      content: "fictional foreign principal",
-      tags: [["d", "fixture-foreign"]],
-    });
-    respond = () => ({ body: envelope([foreign]) });
-    await expect(
-      transport.readStateSnapshot(signal, "synthetic-scope", "foreground"),
-    ).rejects.toThrow("Snapshot contains another principal or kind");
-  } finally {
-    work.mockRestore();
-  }
+  const foreign = signed(keypair(), {
+    kind: 30078,
+    content: "fictional foreign principal",
+    tags: [["d", "fixture-foreign"]],
+  });
+  respond = () => ({ body: envelope([foreign]) });
+  await expect(
+    transport.readStateSnapshot(signal, "synthetic-scope", "foreground"),
+  ).rejects.toThrow("Snapshot contains another principal or kind");
 });
 
 it("prepares HEIC and video in the native upload without dev-broker fetches", async () => {

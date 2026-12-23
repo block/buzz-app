@@ -16,6 +16,7 @@ import type {
   ActivityStore,
 } from "./activity-store";
 import {
+  rowAttention,
   rowUnread,
   type ShadowChannelState,
   type UnreadCapability,
@@ -688,16 +689,11 @@ function diffUnread(
       if (includedInBadge && relayHasUnreadFor(member.id)) deferBadge = true;
       continue;
     }
+    const direct = member.kind === "dm" || member.kind === "solo";
     const localUnread = rowUnread(snap, member.kind === "dm", member.muted);
     const rowOrBase = snap.row ?? snap;
     const rawAttentionCount = rowOrBase.attentionCount ?? 0;
-    const manualAttention =
-      (member.kind === "dm" || member.kind === "solo") &&
-      !member.muted &&
-      snap.manual !== "none";
-    const localAttentionCount = manualAttention
-      ? Math.max(rawAttentionCount, 1)
-      : rawAttentionCount;
+    const localAttentionCount = rowAttention(snap, direct, member.muted);
     const localAttention = localAttentionCount > 0;
 
     // Compute local state with device-only message marks removed so
@@ -714,9 +710,11 @@ function diffUnread(
     const rawAttentionWithoutMarks = sharedRow
       ? sharedRow.attentionCount
       : Math.max(0, rawAttentionCount - markedAttention);
-    const attentionWithoutMarks = manualAttention
-      ? Math.max(rawAttentionWithoutMarks, 1)
-      : rawAttentionWithoutMarks;
+    const attentionWithoutMarks = rowAttention(
+      { manual: snap.manual, attentionCount: rawAttentionWithoutMarks },
+      direct,
+      member.muted,
+    );
     const localUnreadWithoutMarks =
       snap.manual !== "none" ||
       (observedWithoutMarks > 0 &&

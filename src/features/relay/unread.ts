@@ -166,6 +166,17 @@ export function rowUnread(
   );
 }
 
+export function rowAttention(
+  snapshot: Pick<UnreadSnapshot, "manual" | "attentionCount" | "row">,
+  direct: boolean,
+  muted: boolean,
+) {
+  const count = (snapshot.row ?? snapshot).attentionCount ?? 0;
+  return direct && !muted && snapshot.manual !== "none"
+    ? Math.max(count, 1)
+    : count;
+}
+
 export type MessageAttention = Readonly<{
   status: "unknown" | "ineligible" | "eligible";
   category?: "mention" | "direct" | "thread";

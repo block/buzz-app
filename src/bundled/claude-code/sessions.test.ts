@@ -873,9 +873,17 @@ it("starts over when a saved session no longer loads", async () => {
   const store = memoryStore();
   store.set("c/root", { id: "lost", seen: 4, at: 1 });
   const { pool, claudes } = sessions({ store });
+  let instructions = "first";
+  const context = () => ({
+    values: {
+      instructions: `<agent-instructions>${instructions} rules.</agent-instructions>`,
+    },
+    fingerprints: { instructions },
+  });
   await expect(
     pool.deliver("c/root", "hello", 9, {
       fresh: async () => "hello, with the thread so far",
+      promptContext: context,
     }),
   ).resolves.toEqual({ ok: true });
   const [failed, fresh] = claudes();
@@ -883,6 +891,14 @@ it("starts over when a saved session no longer loads", async () => {
   expect(fresh?.options.args).toContain("--session-id");
   expect(fresh?.prompts).toEqual(["hello, with the thread so far"]);
   expect(store.get("c/root")).toMatchObject({ id: "new-1", seen: 9 });
+  // The replacement session records the fingerprints it started over with,
+  // so a prompt field that changes afterwards still reaches it.
+  instructions = "current";
+  await pool.deliver("c/root", "next", 10, { promptContext: context });
+  expect(fresh?.prompts.at(-1)).toContain(
+    "Current Buzz custom instructions replace all prior Buzz custom instructions.",
+  );
+  expect(fresh?.prompts.at(-1)).toContain("<agent-instructions>current rules.");
 });
 
 it("compacts a quiet conversation's saved session in place", async () => {

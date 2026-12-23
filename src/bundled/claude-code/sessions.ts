@@ -661,6 +661,7 @@ export class AgentSessions {
           ...(attribute ? { attribute } : {}),
           ...(refresh ? { refresh: () => refresh(true) } : {}),
           ...(contextRoot ? { contextRoot } : {}),
+          ...(promptContext ? { promptContext } : {}),
           ...activity,
         });
       }

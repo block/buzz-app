@@ -123,6 +123,7 @@ import {
   MenuItem,
   MenuPopup,
   MenuRoot,
+  MenuSeparator,
   MenuSubmenu,
   MenuSubmenuPopup,
   MenuSubmenuTrigger,
@@ -2120,6 +2121,7 @@ export function ChannelInventory({
             <Menu key={key} session={queries} channelId={channel.id} />
           ))}
         </SoloChatMenuItems>,
+        <MenuSeparator key="after-chat-tools" />,
       );
     }
     if (preferences.starWritable && !regions.managed.has(channel.id))
@@ -2292,7 +2294,7 @@ export function ChannelInventory({
     if (includeRowOnly && !channel.archived) {
       actions.push(
         <ChannelLifecycleMenu
-          key="lifecycle"
+          key={`lifecycle:${channel.id}`}
           separator={false}
           noun={lifecycleNoun(channel)}
           channel={channel}

@@ -13,6 +13,10 @@ export type MentionRecipient = Readonly<{
   name: string;
   /** A recipient selected in the editor. Automatic and legacy spans omit it. */
   explicit?: true;
+  /** Buzz put this tag in itself, from the thread or the viewer's history. A
+   * recipient set's suggestion is `automatic` instead, never both: it is saved and
+   * sent differently. */
+  seeded?: true;
   /** The chooser offered this recipient as an agent. */
   agent?: true;
   /** Typed with `@.`: the message names them without notifying them, as a
@@ -47,6 +51,7 @@ export function editorMention({
   name,
   agent,
   quiet,
+  seeded,
 }: MentionRecipient): MentionRecipient {
   return {
     pubkey,
@@ -54,6 +59,7 @@ export function editorMention({
     ...(humanMentionSelection ? { explicit: true } : {}),
     ...(agent === true ? { agent } : {}),
     ...(quiet === true ? { quiet } : {}),
+    ...(seeded === true && !humanMentionSelection ? { seeded } : {}),
   };
 }
 
@@ -201,7 +207,17 @@ export function mentionDraft(value: unknown): MentionDraft {
     recipients: safe
       .slice(0, 32)
       .map(
-        ({ pubkey, name, team, start, end, explicit, agent, automatic }) => ({
+        ({
+          pubkey,
+          name,
+          team,
+          start,
+          end,
+          explicit,
+          agent,
+          automatic,
+          seeded,
+        }) => ({
           pubkey,
           name,
           ...(team === undefined ? {} : { team }),
@@ -210,6 +226,7 @@ export function mentionDraft(value: unknown): MentionDraft {
           ...(explicit === true ? { explicit } : {}),
           ...(agent === true ? { agent } : {}),
           ...(automatic === true ? { automatic } : {}),
+          ...(seeded === true && automatic !== true ? { seeded } : {}),
         }),
       ),
     ...(named.length
@@ -238,6 +255,34 @@ export function hasDraftContent(value: MentionDraft, files = 0): boolean {
     !!value.gifs?.length ||
     (!!value.text.trim() && !legacyFollowupDraft(value))
   );
+}
+/** One draft with everything in both: `first`, then `second`, unless one's
+ * text only continues the other's. */
+export function joinDrafts(
+  first: MentionDraft,
+  second: MentionDraft,
+): MentionDraft {
+  const document = (draft: MentionDraft) =>
+    readComposerDocument(draft, [...draft.recipients, ...(draft.quiet ?? [])]);
+  const start = document(first);
+  const joined = second.text.startsWith(first.text)
+    ? second
+    : first.text.startsWith(second.text)
+      ? first
+      : projectComposerDocument(
+          start.copy(start.content.append(document(second).content)),
+        ).draft;
+  const forward = second.forward ?? first.forward;
+  const chatCards = [
+    ...new Set([...(first.chatCards ?? []), ...(second.chatCards ?? [])]),
+  ];
+  const gifs = [...new Set([...(first.gifs ?? []), ...(second.gifs ?? [])])];
+  return {
+    ...joined,
+    ...(forward ? { forward } : {}),
+    ...(chatCards.length ? { chatCards } : {}),
+    ...(gifs.length ? { gifs } : {}),
+  };
 }
 /** A remembered-agent follow-up that a release through preview.177.1 saved
  * as the draft: selected recipients and nothing else, without the editor
@@ -311,7 +356,7 @@ export function followupDraft(
       name,
       start,
       end: next.text.length - 1,
-      ...(automatic ? { automatic } : {}),
+      ...(automatic ? { automatic } : { seeded: true as const }),
     });
   }
   return mentionDraft({ text: next.text, recipients: spans });

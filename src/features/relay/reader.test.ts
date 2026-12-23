@@ -67,6 +67,13 @@ it("an access change cancels every running and queued background read", async ()
   h.invalidate();
   await Promise.all(lost);
   expect(wires.every((wire) => wire.signal?.aborted)).toBe(true);
+  expect(
+    wires.every(
+      (wire) =>
+        (wire.signal?.reason as { name?: string } | undefined)?.name ===
+        "AbortError",
+    ),
+  ).toBe(true);
   expect(h.pending).toHaveLength(0);
 });
 it("removes cancelled queued work and rejects late results after invalidation", async () => {
@@ -103,6 +110,13 @@ it("gives a queued read its whole deadline once sent, bounds its wait and permit
   await vi.advanceTimersByTimeAsync(101);
   await stalled;
   expect(wires.every((wire) => wire.signal?.aborted)).toBe(true);
+  expect(
+    wires.every(
+      (wire) =>
+        (wire.signal?.reason as { name?: string } | undefined)?.name ===
+        "TimeoutError",
+    ),
+  ).toBe(true);
   // The two that waited are sent now, each with a deadline of its own.
   expect(h.pending).toHaveLength(2);
   const late = expect(f).rejects.toThrow("timed out");

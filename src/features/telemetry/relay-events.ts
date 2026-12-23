@@ -17,6 +17,7 @@ export type RequestOutcome =
   | "ok"
   | "timeout"
   | "rate_limited"
+  | "refused"
   | "http_5xx"
   | "aborted"
   | "network";

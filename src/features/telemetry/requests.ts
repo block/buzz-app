@@ -6,7 +6,13 @@ import type {
 } from "./relay-events.ts";
 
 export function requestFailure(error: unknown): RequestOutcome {
-  const name = error instanceof Error ? error.name : "";
+  const name =
+    error &&
+    typeof error === "object" &&
+    "name" in error &&
+    typeof error.name === "string"
+      ? error.name
+      : "";
   return name === "TimeoutError"
     ? "timeout"
     : name === "AbortError"
@@ -19,9 +25,11 @@ export function httpOutcome(status: number): RequestOutcome {
     ? "rate_limited"
     : status >= 500
       ? "http_5xx"
-      : status >= 400
-        ? "network"
-        : "ok";
+      : status === 408
+        ? "timeout"
+        : status >= 400
+          ? "refused"
+          : "ok";
 }
 
 export function startRequest(

@@ -146,7 +146,8 @@ if that desktop app is up and running.
   pane and order on this device after a restart, once their conversations are
   available. The side pane keeps its selection and whether it was shown or
   hidden. The main pane starts on the conversation unless you open a thread
-  link. Closed tabs stay closed; inline sheets do not reopen. Calls and apps
+  link. Closing a tab returns to the last one you viewed in its pane.
+  Closed tabs stay closed; inline sheets do not reopen. Calls and apps
   always open as tabs on the right.
   A thread tab you rename keeps that name on this device after you close
   it, and takes it again when the thread reopens. A tab opened from a link

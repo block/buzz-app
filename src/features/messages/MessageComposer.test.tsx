@@ -599,6 +599,7 @@ function mount(
       list: () => channelList,
       subscribeList: () => () => {},
     },
+    live: { snapshot: () => ({ status: "unavailable" }) },
   } as unknown as RelaySession;
   const session = {
     ...rawSession,
@@ -1402,6 +1403,7 @@ it.each(["text", "file"])(
       live: true,
     });
     h.connect();
+    h.catchUp();
     await act(() =>
       h.owner.session.read([
         { kinds: [39000, 39002], "#d": ["channel"], limit: 2 },
@@ -1422,22 +1424,117 @@ it.each(["text", "file"])(
     }
     await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
     expect(screen.queryByText(/Can’t verify who can read/)).toBeNull();
-    if (kind === "file") return;
-    // A reader the stream never announced still needs confirmation.
+  },
+);
+
+it.each(["still down", "back but not caught up"])(
+  "asks before a later private send reaches someone added during an outage (stream %s)",
+  async (stream) => {
+    const members = [first.pubkey];
+    const h = await mountUploadComposer({
+      sourcePrivacy: "private",
+      members,
+      live: true,
+    });
     h.connect();
+    h.catchUp();
     await act(() =>
       h.owner.session.read([
         { kinds: [39000, 39002], "#d": ["channel"], limit: 2 },
       ]),
     );
-    h.fill("Also for Honey");
     h.drop();
+    h.fill("For Honey");
+    fireEvent.click(h.send());
+    await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+    h.fill("Also for Honey");
     members.push(second.pubkey);
+    if (stream !== "still down") {
+      h.connect();
+      // Its metadata alone says nothing about who was added.
+      await act(() =>
+        h.owner.session.read([{ kinds: [39000], "#d": ["channel"], limit: 1 }]),
+      );
+    }
     fireEvent.click(h.send());
     expect(await screen.findByRole("alertdialog")).toHaveTextContent(
       "More people",
     );
     expect(h.publish).toHaveBeenCalledOnce();
+  },
+);
+
+it("holds a private upload when someone is added while the live stream is down", async () => {
+  const members = [first.pubkey];
+  const h = await mountUploadComposer({
+    sourcePrivacy: "private",
+    members,
+    live: true,
+  });
+  h.connect();
+  h.catchUp();
+  await act(() =>
+    h.owner.session.read([
+      { kinds: [39000, 39002], "#d": ["channel"], limit: 2 },
+    ]),
+  );
+  h.drop();
+  h.fill("For Honey");
+  attachByPaste(h.input());
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  fireEvent.click(h.send());
+  // The send left the composer, so its first check has finished.
+  await waitFor(() => expect(h.input()).toHaveValue(""));
+  members.push(second.pubkey);
+  await act(async () => h.uploadCalls[0]?.result.resolve(uploadDescriptor()));
+  await waitFor(() => expect(h.input()).toHaveValue("For Honey"));
+  expect(h.publish).not.toHaveBeenCalled();
+});
+
+it.each(["sent", "changed"])(
+  "does not send a private draft %s in another window during the last read of its members",
+  async (change) => {
+    const held = deferred<void>();
+    let reads = 0;
+    let dropped = false;
+    const h = await mountUploadComposer({
+      sourcePrivacy: "private",
+      members: [first.pubkey],
+      live: true,
+      async rosterRead() {
+        // Send reads once first; hold the read just before it publishes.
+        if (dropped && ++reads === 2) await held.promise;
+      },
+    });
+    h.connect();
+    h.catchUp();
+    await act(() =>
+      h.owner.session.read([
+        { kinds: [39000, 39002], "#d": ["channel"], limit: 2 },
+      ]),
+    );
+    h.fill("For Honey");
+    saveInFocus(h.input());
+    h.drop();
+    dropped = true;
+    fireEvent.click(h.send());
+    await waitFor(() => expect(reads).toBe(2));
+    const scope = h.owner.session.scope;
+    act(() => {
+      if (change === "sent") clearDraft({ scope }, "draft:channel");
+      else writeView(scope, "draft:channel", "Changed elsewhere");
+    });
+    await act(async () => {
+      held.resolve();
+      // Long enough for the held send to publish, were it going to.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(h.publish).not.toHaveBeenCalled();
+    if (change === "sent") expect(h.input()).toHaveValue("");
+    else
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "This draft changed elsewhere",
+      );
   },
 );
 
@@ -2821,6 +2918,8 @@ async function mountUploadComposer(
     huddle?: boolean;
     /** Holds a live stream, which `drop` interrupts. */
     live?: boolean;
+    /** Runs before each read of the channel's members. */
+    rosterRead?: () => Promise<void>;
   } = {},
 ) {
   vi.stubGlobal(
@@ -2887,6 +2986,14 @@ async function mountUploadComposer(
             );
         const searched = filters.find((filter) => filter.search)?.search;
         if (searched && options.search) return options.search(searched);
+        if (
+          filters.some(
+            (filter) =>
+              filter.kinds?.includes(39002) &&
+              filter["#d"]?.includes("channel"),
+          )
+        )
+          await options.rosterRead?.();
         if (filters.some((filter) => filter.kinds?.includes(0)))
           return [...(options.profiles ?? [])];
         if (
@@ -3036,6 +3143,8 @@ async function mountUploadComposer(
     publish,
     otherMembership,
     connect: () => act(() => live?.state({ status: "connected", routes: [] })),
+    /** Finishes the channel's replay on this connection. */
+    catchUp: () => act(() => live?.established("channel")),
     drop: () => act(() => live?.state({ status: "retrying", routes: [] })),
     retargetChannel: (id: string) => {
       destination = id;

@@ -191,6 +191,7 @@ import {
   editedAudience,
   widerAudienceThan,
   unverifiedAudience,
+  type Audience,
 } from "../solo/private-history";
 import { fullSession, type ComposerSession } from "./composer-session";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
@@ -4242,6 +4243,20 @@ function Composer({
     !editing.target &&
     !addressed.length &&
     !value.pending?.length;
+  /** Whether to ask the relay before a send: who may read is unknown, or the
+   * live stream hasn't replayed this chat since it connected (`heads`), so
+   * someone added meanwhile may be missing. */
+  function audienceUnconfirmed(original?: Audience) {
+    const chat = mentionChannel(session, channelId);
+    const live = host?.live.snapshot();
+    return (
+      !draftAudience(session, chat, original) ||
+      (chat?.visibility === "private" &&
+        !!live &&
+        live.status !== "unavailable" &&
+        !live.heads.some((head) => head.channelId === channelId))
+    );
+  }
   /** Reads who may read this chat from the relay, or refuses the send. */
   async function refreshAudience(signal: AbortSignal) {
     try {
@@ -4786,12 +4801,11 @@ function Composer({
     try {
       const original = replaced || submission ? undefined : originalReaders();
       const audienceChat = original && mentionChannel(session, channelId);
-      // Ask the relay when what's held can't say who may read, as while the
-      // live stream reconnects. A private roster with posting-only members is
-      // read again too: a promotion's live update may still be in flight.
+      // A private roster with posting-only members is always read again: a
+      // promotion's live update may still be in flight.
       if (
         audienceChat &&
-        (!draftAudience(session, audienceChat, original) ||
+        (audienceUnconfirmed(original) ||
           (audienceChat.visibility === "private" && audienceChat.readers))
       ) {
         setSending(true);
@@ -5217,11 +5231,10 @@ function Composer({
         readers && readers !== "public"
           ? [...new Set([...readers, ...invited])]
           : readers;
-      // The stream can drop during an upload. Nothing to wait for otherwise.
+      // Readers can change unannounced during an upload while the stream is
+      // down. Nothing to wait for otherwise.
       const confirmAudience = (signal: AbortSignal) =>
-        approvedReaders &&
-        approvedReaders !== "public" &&
-        !draftAudience(session, mentionChannel(session, channelId))
+        approvedReaders && approvedReaders !== "public" && audienceUnconfirmed()
           ? refreshAudience(signal)
           : undefined;
       function checkAudience(sender: ComposerSession) {
@@ -5693,6 +5706,18 @@ function Composer({
         if (confirming) {
           setSending(true);
           await confirming;
+          // Another window can send or change this draft during the read.
+          if (
+            valueRef.current !== captured ||
+            !sameAttachmentSelection(sendingFiles(), capturedAttachments)
+          )
+            return;
+          const current = viewRevision(scope, draftKey);
+          if (current !== savedRevision) {
+            diagnose("send-publish-conflict", savedRevision, current);
+            reportConflict();
+            return;
+          }
         }
         const result = publish(uploaded, !waits && !confirming);
         if (typeof result !== "string") setSending(true);

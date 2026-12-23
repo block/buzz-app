@@ -1417,3 +1417,37 @@ it("makes room at the process limit only while someone waits", async () => {
   const waited = full();
   await expect(readUsage(waited, named, 0, signal, true)).resolves.toEqual([]);
 });
+
+it("stops one idle chat for reads that hit the limit together", async () => {
+  // A full host, where a place comes free only when its process exits.
+  const codex = processes(() => ({ data: [], nextCursor: null }));
+  let free = 0;
+  let stopped = 0;
+  const spawn = async (id: string, options?: HostProcessOptions) => {
+    if (!free) {
+      if (!options?.makeRoom) throw PROCESS_LIMIT;
+      stopped += 1;
+      free += 1;
+    }
+    free -= 1;
+    const process = await codex(id, options);
+    void process.exited.then(() => {
+      free += 1;
+    });
+    return process;
+  };
+  const signal = new AbortController().signal;
+  const host = { spawn, readFile: vi.fn() };
+  await Promise.all(
+    Array.from({ length: 5 }, (_, index) =>
+      readUsage(
+        host,
+        { ...sol, key: `${index}`.repeat(64), name: "Sol" },
+        0,
+        signal,
+        true,
+      ),
+    ),
+  );
+  expect(stopped).toBe(1);
+});

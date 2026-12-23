@@ -1,5 +1,6 @@
 import type { AgentExecutionBinding } from "../../features/agents/execution";
 // @vitest-environment jsdom
+import { PROCESS_LIMIT } from "../../features/host/service";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentType } from "../../features/agents/service";
 import { CodexLogoIcon } from "../../shared/design-system/icons";
@@ -366,7 +367,10 @@ it("reports remote usage as unavailable before reading desktop history", async (
 });
 
 it("makes room for a usage read someone waits on", async () => {
-  const spawn = vi.fn().mockRejectedValue(new Error("refused"));
+  const spawn = vi.fn(async (_: string, options?: { makeRoom?: unknown }) => {
+    // Full: only a start that makes room gets as far as starting.
+    throw options?.makeRoom ? new Error("refused") : PROCESS_LIMIT;
+  });
   const type = applied(undefined, apply, spawn);
   const signal = new AbortController().signal;
   await expect(

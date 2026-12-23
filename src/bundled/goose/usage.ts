@@ -22,6 +22,7 @@ import {
   withRevision,
 } from "../../features/agents/session-usage";
 import type { GooseProcess } from "./goose";
+import { NOBODY_WAITING } from "../../features/host/process-room";
 import {
   type GooseHistory,
   type GooseSessionRow,
@@ -228,6 +229,8 @@ type Workspace = {
         readers: number;
         /** Readers someone is waiting on; while any, its start makes room. */
         waiting: number;
+        /** Ends a wait for room once the last of them leaves. */
+        room?: AbortController | undefined;
         stop: AbortController;
         /** The caches of the communities taking part in it, saved to. */
         targets: Set<UsageCache>;
@@ -432,13 +435,17 @@ export async function readUsage(
       shown = sessions;
       partial(sessions);
     }, PARTIAL_MS);
+  // Leaves every listing once one fails, as nobody waits on the rest then.
+  const ended = new AbortController();
+  const reading = AbortSignal.any([signal, ended.signal]);
   try {
     await Promise.all(
       listings.map(([key, paths]) =>
-        listing(history, key, paths, since, signal, agent, usage, waiting),
+        listing(history, key, paths, since, reading, agent, usage, waiting),
       ),
     );
   } finally {
+    ended.abort();
     clearInterval(timer);
   }
   return found();
@@ -579,7 +586,13 @@ async function listing(
         from,
         stop.signal,
         saveSettled,
-        () => (started.waiting ? { signal: stop.signal } : undefined),
+        () => {
+          if (!started.waiting) return;
+          started.room ??= new AbortController();
+          return {
+            signal: AbortSignal.any([stop.signal, started.room.signal]),
+          };
+        },
       )
         .then((before) => {
           // Memory lost sessions since: the listing no longer holds.
@@ -626,6 +639,11 @@ async function listing(
   const count = (by: number) => {
     shared.readers += by;
     if (waiting) shared.waiting += by;
+    // With no reader left, `stop` ends the wait instead.
+    if (!shared.waiting && shared.readers) {
+      shared.room?.abort(NOBODY_WAITING);
+      shared.room = undefined;
+    }
   };
   count(1);
   const leave = () => {

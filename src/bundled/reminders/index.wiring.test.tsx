@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { cleanup, render, renderHook, waitFor } from "@testing-library/react";
 import type { ComponentType } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DecisionResult } from "../../features/decisions/service";
@@ -7,6 +7,7 @@ import type { MessageAction } from "../../features/conversation/contracts";
 import type { ChannelMessage } from "../../features/relay/contracts";
 import type { Reminder } from "../../features/relay/reminders";
 import type { RelaySession } from "../../features/relay/session";
+import { useMessageGrouping } from "../../features/messages/message-actions";
 import { apply } from "./index";
 
 afterEach(cleanup);
@@ -179,14 +180,32 @@ it("asks nothing without a provider, in a direct message, or for a labeled item"
   }
 });
 
-it("shows Save pressed once the save lands, and tells rows to look again", async () => {
+it("shows Save pressed and splits both sides of the saved row when the save lands", async () => {
   const h = mount({ noProvider: true });
-  const changed = vi.fn();
-  const off = h.save.subscribe?.(changed);
+  const registered = [
+    {
+      ...h.save,
+      key: "buzz.reminders/save",
+      pluginId: "buzz.reminders",
+      revision: "one",
+    },
+  ];
+  const registry = { snapshot: () => registered, subscribe: () => () => {} };
+  const middle = { ...message, createdAt: 1 };
+  const before = { ...middle, id: "before" };
+  const after = { ...middle, id: "after" };
+  const { result } = renderHook(() => {
+    const grouped = useMessageGrouping(registry, h.session);
+    return [
+      grouped(before, middle),
+      grouped(middle, after),
+      grouped(before, after),
+    ];
+  });
+  expect(result.current).toEqual([true, true, true]);
   expect(h.save.pressed?.(message, h.session)).toBe(false);
   h.activate();
   await waitFor(() => expect(h.close).toHaveBeenCalled());
-  expect(changed).toHaveBeenCalled();
   expect(h.save.pressed?.(message, h.session)).toBe(true);
-  off?.();
+  expect(result.current).toEqual([false, false, true]);
 });

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import type {
   ConversationExtensions,
   MessageAction,
@@ -72,37 +72,48 @@ export function useActionSubscription(
   );
 }
 
-/** A shared byline can describe both rows only when the same marker actions match.
- * Compare action identity, not the number of markers. Never mount a plugin to probe it. */
+/** Menu availability and byline visibility can differ, e.g. Save is
+ * available on an unsaved message but has no bookmark to display. */
+function markerKey(
+  action: MessageAction,
+  row: ChannelMessage,
+  session: RelaySession,
+) {
+  if (!actionMatches(action, row, session)) return null;
+  try {
+    return action.markerKey ? action.markerKey(row, session) : action.id;
+  } catch {
+    return null;
+  }
+}
+
 export function useMessageGrouping(registry: Actions, session: RelaySession) {
   const changes = useRef(0);
   const subscribe = useActionSubscription(registry, changes, true);
-  useSyncExternalStore(
+  const revision = useSyncExternalStore(
     subscribe,
     () => changes.current,
     () => 0,
   );
-  const markers = registry?.snapshot().filter((action) => action.marker) ?? [];
-  if (!markers.length) return continuesMessageGroup;
-  // Limit matching to visible, otherwise groupable rows. The comparisons on
-  // either side of a row share the result for this render only.
-  const cache = new Map<ChannelMessage, MessageAction[]>();
-  function matched(row: ChannelMessage) {
-    const saved = cache.get(row);
-    if (saved) return saved;
-    const result = markers.filter((action) =>
-      actionMatches(action, row, session),
-    );
-    cache.set(row, result);
-    return result;
-  }
-  return (previous: ChannelMessage | undefined, current: ChannelMessage) => {
-    if (!previous || !continuesMessageGroup(previous, current)) return false;
-    const before = matched(previous),
-      after = matched(current);
-    return (
-      before.length === after.length &&
-      before.every((action, i) => action === after[i])
-    );
-  };
+  const actions = registry?.snapshot();
+  return useMemo(() => {
+    void revision;
+    const markers = actions?.filter((action) => action.marker) ?? [];
+    if (!markers.length) return continuesMessageGroup;
+    // Compare each action separately so two different marks with the same key
+    // never collapse. Keep the existing time, minimization and author rules.
+    const continues: typeof continuesMessageGroup = (
+      previous,
+      current,
+      minimized,
+    ) =>
+      !!previous &&
+      continuesMessageGroup(previous, current, minimized) &&
+      markers.every(
+        (action) =>
+          markerKey(action, previous, session) ===
+          markerKey(action, current, session),
+      );
+    return continues;
+  }, [actions, revision, session]);
 }

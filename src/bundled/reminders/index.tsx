@@ -342,6 +342,14 @@ export const apply: PluginModule["apply"] = (ctx) => {
     );
   }
 
+  function savedMark(state: ReturnType<Reminders["snapshot"]>, id: string) {
+    const items = savedForMessages(state).get(id);
+    if (!items) return null;
+    return items.some((item) => item.notBefore !== undefined)
+      ? "alarm"
+      : "bookmark";
+  }
+
   /** A saved message's mark: an alarm while it has a due time. */
   function Marker({
     message,
@@ -356,9 +364,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
       reminders?.snapshot ?? noState,
       reminders?.snapshot ?? noState,
     );
-    const saved = savedForMessages(state).get(message.id);
-    if (!saved) return null;
-    const dated = saved.some((item) => item.notBefore !== undefined);
+    const mark = savedMark(state, message.id);
+    if (!mark) return null;
+    const dated = mark === "alarm";
     const label = dated ? "Saved with a reminder" : "Saved";
     const Icon = dated ? AlarmIcon : BookmarkFilledIcon;
     return (
@@ -417,6 +425,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
     subscribe: subscribeSaved,
     component: SaveAction,
     marker: Marker,
+    markerKey: (message, session) =>
+      session.reminders
+        ? savedMark(session.reminders.snapshot(), message.id)
+        : null,
   });
 
   ctx.conversation.registerMessageAction({

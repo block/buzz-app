@@ -1,3 +1,6 @@
+import { useContext } from "react";
+import type { ComposerToolProps } from "../../features/conversation/contracts";
+import { InsertTeamContext } from "../../features/conversation/insert-team";
 import { MentionCompletion, QuietMentionCompletion } from "./MentionCompletion";
 import { mentionQuery, quietMentionQuery } from "./mention-query";
 import type { PluginModule } from "../../plugins/api";
@@ -7,6 +10,36 @@ import { FolderCompletion, folderQuery } from "./FolderCompletion";
 import { SkillCompletion, skillQuery } from "./SkillCompletion";
 
 export const inject = ["conversation"];
+function MentionTool({
+  session,
+  scope,
+  channelId,
+  disabled,
+  insertMention,
+  insertMentions,
+  inviteAgents,
+  audience,
+  focus,
+  compact,
+}: ComposerToolProps) {
+  // A host that draws no team chips tags the members one by one.
+  const insertTeam = useContext(InsertTeamContext);
+  return (
+    <MentionPicker
+      session={session}
+      scope={scope}
+      channelId={channelId}
+      disabled={disabled}
+      inviteAgents={inviteAgents}
+      audience={audience}
+      select={insertMention}
+      selectTeam={insertTeam ?? insertMentions}
+      focusDraft={focus}
+      compact={compact}
+    />
+  );
+}
+
 export const apply: PluginModule["apply"] = (ctx) => {
   ctx.conversation.registerCompletion({
     id: "typeahead",
@@ -46,29 +79,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ctx.conversation.registerTool({
     id: "picker",
     title: "Mentions",
-    order: -10,
-    component: ({
-      session,
-      scope,
-      channelId,
-      disabled,
-      insertMention,
-      insertMentions,
-      inviteAgents,
-      audience,
-      focus,
-    }) => (
-      <MentionPicker
-        session={session}
-        scope={scope}
-        channelId={channelId}
-        disabled={disabled}
-        inviteAgents={inviteAgents}
-        audience={audience}
-        select={insertMention}
-        selectTeam={insertMentions}
-        focusDraft={focus}
-      />
-    ),
+    // With the recipients at the row's start, which never folds.
+    order: -100,
+    component: MentionTool,
   });
 };

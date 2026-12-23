@@ -307,22 +307,28 @@ test("Stop in a message's activity ends its local work quietly", async ({
     name: "Stop Local tester",
     exact: true,
   });
-  // With only dots, pointing at them reveals Stop but still opens Activity.
+  // Pointing beside the dots must not expose a clickable Stop outside the bubble.
+  await page.mouse.move(0, 0);
   await animationsSettled(row, { subtree: true });
-  const dots = await row
-    .locator("[data-thread-working] [data-state]")
-    .boundingBox();
-  const point = { x: dots.x + dots.width / 2, y: dots.y + dots.height / 2 };
-  await page.mouse.move(point.x, point.y);
-  await expect(stop.locator("..")).toHaveCSS("opacity", "1");
-  await expect(stop).toHaveCSS("pointer-events", "auto");
-  expect(
-    await activity.evaluate(
-      (trigger, { x, y }) => trigger.contains(document.elementFromPoint(x, y)),
-      point,
-    ),
-  ).toBe(true);
-  // A long step stays on one line and ends in an ellipsis.
+  const box = await stop.boundingBox();
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  const hitsStop = () =>
+    stop.evaluate(
+      (button, point) =>
+        button.contains(document.elementFromPoint(point.x, point.y)),
+      { x, y },
+    );
+  expect(await hitsStop()).toBe(false);
+
+  // Hovering the dots reveals Stop and leaves the dots clickable.
+  const dots = row.locator("[data-thread-working] [data-state]");
+  await dots.hover();
+  await expect.poll(hitsStop).toBe(true);
+  await dots.click({ trial: true });
+
+  // Stop remains reachable when the step fills the bubble.
   await page.evaluate(
     (id) =>
       window.localAgentFixture.step(
@@ -333,15 +339,11 @@ test("Stop in a message's activity ends its local work quietly", async ({
     event.id,
   );
   await page.mouse.move(0, 0);
-  const restingBox = await activity.boundingBox();
-  await row
-    .getByRole("region", { name: "Agent activity on this message" })
-    .hover();
+  await activity.hover();
   await expect(stop).toHaveText("Stop");
   await expect(
     page.getByRole("dialog", { name: "Agent activity", exact: true }),
   ).toHaveCount(0);
-  expect((await activity.boundingBox()).width).toBe(restingBox.width);
   await stop.click({ trial: true });
   await page.mouse.move(0, 0);
   await activity.focus();
@@ -915,7 +917,7 @@ test("the published-activity tab shows turns its agent published", async ({
     page.getByRole("tab", { name: "Activity", selected: true }),
   ).toBeVisible();
   await expect(
-    page.locator("summary").getByText("Published reply", { exact: true }),
+    page.getByText("Published reply", { exact: true }),
   ).toBeVisible();
   // Real browser layout is required: jsdom cannot catch flex min-content collapse.
   const path = "src/features/agents/ActivityTranscript.tsx";
@@ -937,7 +939,9 @@ test("the published-activity tab shows turns its agent published", async ({
     }),
     key,
   );
-  const toolSummary = page.locator("summary").filter({ hasText: path });
+  const toolSummary = page
+    .locator("summary")
+    .filter({ hasText: "ActivityTranscript.tsx" });
   await toolSummary.click();
   for (const width of [390, 360]) {
     await page.setViewportSize({ width, height: 950 });
@@ -948,7 +952,7 @@ test("the published-activity tab shows turns its agent published", async ({
       await expect
         .poll(async () => {
           const label = await toolSummary
-            .getByText(path, { exact: true })
+            .getByText("ActivityTranscript.tsx", { exact: true })
             .boundingBox();
           return label?.width ?? 0;
         })

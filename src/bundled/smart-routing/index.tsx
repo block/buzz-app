@@ -1174,6 +1174,14 @@ export const apply: PluginModule["apply"] = (ctx) => {
       );
     },
     marker: Marker,
+    markerKey: (message, session) => {
+      const entry = entryOf(sessionScope(session), message.id);
+      if (entry?.status !== "picked") return null;
+      return JSON.stringify([
+        entry.agentPubkey ?? entry.agent,
+        isUndelivered(entry),
+      ]);
+    },
   });
 
   ctx.agents.addTool({

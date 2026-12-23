@@ -2,6 +2,7 @@
 import { Context } from "@deepseek-ai/cordis";
 import "@testing-library/jest-dom/vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -382,10 +383,26 @@ it("expands the complete safe preview and keeps it open only for the same messag
   );
   const view = render(preview(row));
   expect(view.container).not.toHaveTextContent("Start");
-  // jsdom has no layout. Supply overflow while exercising the real disclosure.
+  // jsdom has no layout. The body only overflows when folded.
+  const observers = new Set<() => void>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private resize: () => void) {}
+      observe() {
+        observers.add(this.resize);
+      }
+      disconnect() {
+        observers.delete(this.resize);
+      }
+    },
+  );
   const height = vi
     .spyOn(HTMLElement.prototype, "scrollHeight", "get")
     .mockReturnValue(500);
+  const visible = vi
+    .spyOn(HTMLElement.prototype, "clientHeight", "get")
+    .mockReturnValue(100);
   try {
     view.rerender(preview(row, true));
     expect(screen.getByRole("link", { name: "reference" })).toHaveAttribute(
@@ -400,7 +417,13 @@ it("expands the complete safe preview and keeps it open only for the same messag
     expect(view.container).not.toHaveTextContent("secret");
     expect(screen.getByText("last item").closest("li")).not.toBeNull();
     expect(screen.getByText("finish").closest("pre")).not.toBeNull();
+    visible.mockReturnValue(500);
+    act(() => {
+      for (const resize of observers) resize();
+    });
+    visible.mockReturnValue(100);
     await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Show more" })).toHaveFocus();
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     await user.keyboard(" ");
     expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -409,7 +432,14 @@ it("expands the complete safe preview and keeps it open only for the same messag
       "aria-expanded",
       "false",
     );
+    // In a wider pane, even the folded message fits.
+    await user.click(screen.getByRole("button"));
+    visible.mockReturnValue(500);
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("button")).toBeNull();
   } finally {
+    vi.unstubAllGlobals();
+    visible.mockRestore();
     height.mockRestore();
   }
 });

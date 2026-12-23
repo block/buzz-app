@@ -1,4 +1,10 @@
-import { useCallback, useId, useState, type ReactNode } from "react";
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Button } from "../../shared/design-system/ui/Button";
 import styles from "./CollapsibleMessage.module.css";
 
@@ -16,19 +22,23 @@ export function CollapsibleMessage({
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
   const id = useId();
-  const measure = useCallback((node: HTMLDivElement | null) => {
-    if (!node) return;
+  const body = useRef<HTMLDivElement>(null);
+  // Only the folded body can overflow. Keep its last measurement while open
+  // so folding doesn't unmount the focused button before we measure again.
+  useLayoutEffect(() => {
+    const node = body.current;
+    if (!node || expanded) return;
     const check = () => setOverflows(node.scrollHeight > node.clientHeight + 1);
     check();
     const observer = new ResizeObserver(check);
     observer.observe(node);
     return () => observer.disconnect();
-  }, []);
+  }, [expanded]);
   return (
     <>
       <div
         id={id}
-        ref={measure}
+        ref={body}
         className={styles.body}
         data-compact={compact || undefined}
         data-expanded={expanded || undefined}
@@ -41,7 +51,7 @@ export function CollapsibleMessage({
       >
         {children}
       </div>
-      {(overflows || expanded) && (
+      {overflows && (
         <Button
           size="inline"
           variant="subtle"

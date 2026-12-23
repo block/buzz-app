@@ -1071,7 +1071,7 @@ export function PageTabs({
                                   {canOpenPrimary && primaryChannel && (
                                     <ThreadTitlePresentationMenuItems
                                       scope={scope}
-                                      channelId={primaryChannel.id}
+                                      channel={primaryChannel}
                                       separator={!!workspace?.actions?.length}
                                     />
                                   )}

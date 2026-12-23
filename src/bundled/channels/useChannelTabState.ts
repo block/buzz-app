@@ -1092,8 +1092,7 @@ export function useChannelTabState(
         return {
           ...s,
           entries,
-          // Pages open tabs from effects that follow this list, so one that
-          // loses nothing stays the same list: a new one would run them again.
+          // Unchanged panes keep their list, so saving tabs isn't a change.
           mainEntries:
             kept?.length === s.mainEntries?.length
               ? s.mainEntries
@@ -1318,7 +1317,11 @@ export function useChannelTabState(
         const left = entryPane(state.mainEntries, entry) !== pane;
         const others = (state.mainEntries ?? []).filter((item) => item !== id);
         const placed = pane === "main" ? [...others, id] : others;
-        const mainEntries = placed.length ? placed : undefined;
+        const mainEntries = !left
+          ? state.mainEntries
+          : placed.length
+            ? placed
+            : undefined;
         return {
           ...state,
           mainEntries,
@@ -1579,6 +1582,10 @@ export function useChannelTabState(
     () => snapshot()[key]?.mainSelected,
     [key, snapshot],
   );
+  const getMainEntries = useCallback(
+    () => snapshot()[key]?.mainEntries,
+    [key, snapshot],
+  );
   const getSelection = useCallback(
     () => selectionOf(snapshot()[key] ?? empty),
     [key, snapshot],
@@ -1594,6 +1601,7 @@ export function useChannelTabState(
       getEntries,
       getSelected,
       getMainSelected,
+      getMainEntries,
       getSelection,
       threadVisits,
       detailVisits,
@@ -1623,6 +1631,7 @@ export function useChannelTabState(
       key,
       getSelected,
       getMainSelected,
+      getMainEntries,
       getSelection,
       threadVisits,
       detailVisits,

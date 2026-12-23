@@ -821,9 +821,10 @@ it("restores a panel moved beside the conversation in the channel and thread it 
   expect(shown()).toEqual(moved);
 });
 
-it("opens a linked panel beside an app tab in the main pane", async () => {
+// A linked panel's page with an app tab, whose pane the caller chooses.
+async function appTabPanels() {
   let asked = 0;
-  const { h, alpha, visit } = await linkPanels({
+  const page = await linkPanels({
     ...linkPanel,
     // Reopening it forever would hang the test rather than fail it.
     matches: (target) => {
@@ -841,17 +842,52 @@ it("opens a linked panel beside an app tab in the main pane", async () => {
     matches: (target: string) => target === "list:mine",
     component: () => <p>List content</p>,
   };
-  (h.panels.snapshot() as RegisteredPanel[]).push(list);
-  const tabs = renderHook(() => useChannelTabState(h.session, "alpha"));
+  (page.h.panels.snapshot() as RegisteredPanel[]).push(list);
+  const tabs = renderHook(() => useChannelTabState(page.h.session, "alpha"));
   act(() => {
     expect(
-      h.panels.requestOpen({ channelId: "alpha", target: "list:mine" }),
+      page.h.panels.requestOpen({ channelId: "alpha", target: "list:mine" }),
     ).toBe(true);
   });
-  act(() => tabs.result.current.moveEntry("fixture:list:list:mine", "main"));
+  const move = (pane: "main" | "side") =>
+    act(() => tabs.result.current.moveEntry("fixture:list:list:mine", pane));
+  return { ...page, tabs, move };
+}
+
+it.each(["its own link", "its source message"])(
+  "opens a panel from %s beside an app tab in the main pane",
+  async (from) => {
+    const { h, alpha, visit, move } = await appTabPanels();
+    move("main");
+    const source = signed(keypair(), {
+      kind: 9,
+      tags: [["h", "alpha"]],
+      content: "Source message",
+    });
+    h.events.push(source);
+    visit({
+      ...alpha,
+      ...(from === "its source message" && {
+        messageId: source.id,
+        context: "channel",
+      }),
+      detail: { target: first },
+    });
+    expect(
+      await screen.findByText(`${first} in alpha/undefined`),
+    ).toBeVisible();
+    expect(screen.getByRole("tab", { name: "List" })).toBeVisible();
+  },
+);
+
+it("leaves a hidden linked panel hidden when an app tab changes panes", async () => {
+  const { alpha, visit, tabs, move } = await appTabPanels();
   visit({ ...alpha, detail: { target: first } });
-  expect(await screen.findByText(`${first} in alpha/undefined`)).toBeVisible();
-  expect(screen.getByRole("tab", { name: "List" })).toBeVisible();
+  await screen.findByText(`${first} in alpha/undefined`);
+  act(() => tabs.result.current.setPaneOpen(false));
+  move("main");
+  expect(tabs.result.current.mainSelected).toBe("fixture:list:list:mine");
+  expect(tabs.result.current.paneOpen).toBe(false);
 });
 
 it("keeps a panel's tab open when a link selects the tab that already shows its thread", async () => {

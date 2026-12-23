@@ -313,7 +313,7 @@ for (const variant of Object.keys(titles))
       });
       await row.scrollIntoViewIfNeeded();
     }
-    await row.getByRole("button", { name: /^Open / }).click();
+    await activate(row.getByRole("button", { name: /^Open / }));
     const channel = inbox.getByRole("button", { name: "#Beta", exact: true });
     await expect(channel).toBeVisible();
     await expect(row).toBeInViewport();

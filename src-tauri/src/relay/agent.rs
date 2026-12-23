@@ -118,7 +118,7 @@ pub(crate) struct AgentEvent {
     pub(crate) tags: Vec<Vec<String>>,
     pub(crate) content: String,
 }
-const MAX_VERIFIED_SIGNATURES: usize = 2048;
+const MAX_VERIFIED_SIGNATURES: usize = MEMORY_EVENTS;
 
 type VerifiedSignatureKey = ([u8; 32], [u8; 32], [u8; 64]);
 
@@ -333,30 +333,6 @@ fn control_template(
         content,
     })
 }
-#[cfg(test)]
-fn decode_observer_with_key(secret: &[u8; 32], viewer: &str, event: &AgentEvent) -> Result<Value> {
-    if event.kind != 24200 {
-        return Err("Invalid observer envelope".into());
-    }
-    decode_archive(secret, viewer, event, false)
-}
-
-#[cfg(test)]
-pub(crate) fn decode_archive(
-    secret: &[u8; 32],
-    viewer: &str,
-    event: &AgentEvent,
-    history: bool,
-) -> Result<Value> {
-    let secret = NostrSecretKey::from_slice(secret).map_err(|_| "Invalid identity")?;
-    let agent = NostrPublicKey::from_hex(&event.pubkey).map_err(|_| "Invalid agent envelope")?;
-    let conversation =
-        ConversationKey::derive(&secret, &agent).map_err(|_| "Invalid encrypted agent envelope")?;
-    let mut bytes = zeroize::Zeroizing::new([0u8; 32]);
-    bytes.copy_from_slice(conversation.as_bytes());
-    decode_archive_with_conversation(&bytes, viewer, event, history)
-}
-
 pub(crate) fn decode_archive_with_conversations(
     conversations: &ConversationResolver,
     viewer: &str,
@@ -368,17 +344,6 @@ pub(crate) fn decode_archive_with_conversations(
         .conversation_key(&event.pubkey)
         .map_err(|_| "Invalid encrypted agent envelope".to_owned())?;
     decrypt_archive_payload(&conversation, event)
-}
-
-#[cfg(test)]
-fn decode_archive_with_conversation(
-    conversation: &[u8; 32],
-    viewer: &str,
-    event: &AgentEvent,
-    history: bool,
-) -> Result<Value> {
-    validate_archive_envelope(viewer, event, history)?;
-    decrypt_archive_payload(conversation, event)
 }
 
 fn validate_archive_envelope(viewer: &str, event: &AgentEvent, history: bool) -> Result<()> {
@@ -1551,8 +1516,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn encrypted_memory_and_observer_fixtures() {
+    #[tokio::test]
+    async fn encrypted_memory_and_observer_fixtures() {
         let (viewer_secret, viewer) = fixture();
         let agent_secret = [2; 32];
         let agent_key = NostrSecretKey::from_slice(&agent_secret).unwrap();
@@ -1777,26 +1742,56 @@ mod tests {
             .unwrap()
             .as_secs();
         resign(&mut observer, &agent_secret);
+        let identity = IdentityHost::fixture_with_secret(viewer_secret);
+        let decode_history = |event: &AgentEvent, expected_viewer: &str| {
+            let identity = identity.clone();
+            let event = event.clone();
+            let expected_viewer = expected_viewer.to_string();
+            async move {
+                identity
+                    .with_conversations(move |conversations, _| {
+                        decode_archive_with_conversations(
+                            conversations,
+                            &expected_viewer,
+                            &event,
+                            true,
+                        )
+                    })
+                    .await
+            }
+        };
         assert_eq!(
-            decode_observer_with_key(&viewer_secret, &viewer, &observer).unwrap()["agent"],
+            decode_observer_with_host(&identity, observer.clone())
+                .await
+                .unwrap()["agent"],
             agent
         );
+        let mut wrong_kind = observer.clone();
+        wrong_kind.kind = 30174;
+        resign(&mut wrong_kind, &agent_secret);
+        assert!(decode_observer_with_host(&identity, wrong_kind)
+            .await
+            .is_err());
         let mut historical = observer.clone();
         historical.created_at -= 3600;
         resign(&mut historical, &agent_secret);
-        assert!(decode_observer_with_key(&viewer_secret, &viewer, &historical).is_err());
+        assert!(decode_observer_with_host(&identity, historical.clone())
+            .await
+            .is_err());
         assert_eq!(
-            decode_archive(&viewer_secret, &viewer, &historical, true).unwrap()["plaintext"],
+            decode_history(&historical, &viewer).await.unwrap()["plaintext"],
             r#"{"type":"status","message":"active"}"#
         );
-        assert!(decode_archive(&viewer_secret, &agent, &historical, true).is_err());
+        assert!(decode_history(&historical, &agent).await.is_err());
         historical.created_at -= 90 * 24 * 60 * 60;
         resign(&mut historical, &agent_secret);
-        assert!(decode_archive(&viewer_secret, &viewer, &historical, true).is_err());
+        assert!(decode_history(&historical, &viewer).await.is_err());
         observer.tags.push(vec!["p".into(), viewer.clone()]);
         resign(&mut observer, &agent_secret);
-        assert!(decode_observer_with_key(&viewer_secret, &viewer, &observer).is_err());
-        assert!(decode_archive(&viewer_secret, &viewer, &observer, true).is_err());
+        assert!(decode_observer_with_host(&identity, observer.clone())
+            .await
+            .is_err());
+        assert!(decode_history(&observer, &viewer).await.is_err());
     }
 
     /// Pages `events` the way the relay answers `until`, `before_id` and

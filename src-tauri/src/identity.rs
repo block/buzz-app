@@ -1502,14 +1502,32 @@ impl IdentityHost {
         .await
     }
 
+    async fn run_with_key_snapshot<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&Self, Arc<Key>, String, u64) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (key, viewer, generation) = self.key_snapshot().await?;
+        let host = self.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if !host.is_generation_current(generation) {
+                return Err(SIGNING_OUT.into());
+            }
+            let result = action(&host, key, viewer, generation);
+            if !host.is_generation_current(generation) {
+                return Err(SIGNING_OUT.into());
+            }
+            result
+        })
+        .await
+        .map_err(|_| "Identity operation could not complete")?
+    }
+
     /// Only verified, self-authored sidebar coordinates may cross the decrypt boundary.
     pub(crate) async fn decode_sidebar(
         &self,
         events: Vec<serde_json::Value>,
     ) -> Result<serde_json::Value> {
-        let (key, viewer, generation) = self.key_snapshot().await?;
-        let host = self.clone();
-        tauri::async_runtime::spawn_blocking(move || {
+        self.run_with_key_snapshot(move |host, key, viewer, generation| {
             if events.len() > 5
                 || serde_json::to_vec(&events)
                     .map_err(|_| "Invalid sidebar records")?
@@ -1556,13 +1574,9 @@ impl IdentityHost {
                     serde_json::from_str(&plaintext).map_err(|_| "Invalid sidebar record")?,
                 );
             }
-            if !host.is_generation_current(generation) {
-                return Err(SIGNING_OUT.into());
-            }
             Ok(serde_json::Value::Object(decoded))
         })
         .await
-        .map_err(|_| "Identity operation could not complete")?
     }
 
     /// Admit for publication only a record shaped exactly like `sign_sidebar` output.
@@ -1595,15 +1609,13 @@ impl IdentityHost {
         if plaintext.len() > 128 * 1024 {
             return Err("Sidebar plaintext budget exceeded".into());
         }
-        let (key, viewer, generation) = self.key_snapshot().await?;
-        let host = self.clone();
-        tauri::async_runtime::spawn_blocking(move || {
+        self.run_with_key_snapshot(move |host, key, viewer, generation| {
             let conversation = host
                 .conversation_key_for(&key, &viewer, generation, &viewer)
                 .map_err(|_| "Could not encrypt sidebar preferences")?;
             let content = encrypt_with_conversation(&conversation, &plaintext)
                 .map_err(|_| "Could not encrypt sidebar preferences")?;
-            let signed = key.sign_bounded(
+            key.sign_bounded(
                 EventTemplate {
                     kind: 30078,
                     created_at,
@@ -1614,62 +1626,37 @@ impl IdentityHost {
                     ],
                 },
                 192 * 1024,
-            )?;
-            if !host.is_generation_current(generation) {
-                return Err(SIGNING_OUT.into());
-            }
-            Ok(signed)
+            )
         })
         .await
-        .map_err(|_| "Identity operation could not complete")?
     }
 
-    // Only host-owned purpose-bound operations may use this closure. Never expose the
-    // secret, or a general decrypt/sign command, to the webview.
+    /// Only host-owned purpose-bound operations may use this closure. Never expose the
+    /// secret, or a general decrypt/sign command, to the webview. The closure runs
+    /// without the identity lock (so `close()` does not wait for it), must have no
+    /// side effects, and has its result dropped on sign-out or key rotation.
     pub(crate) async fn with_key<T: Send + 'static>(
         &self,
         action: impl FnOnce(&[u8; 32], &str) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let (key, viewer, generation) = self.key_snapshot().await?;
-        let host = self.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            if !host.is_generation_current(generation) {
-                return Err(SIGNING_OUT.into());
-            }
-            let result = action(&key.0, &viewer);
-            if !host.is_generation_current(generation) {
-                return Err(SIGNING_OUT.into());
-            }
-            result
-        })
-        .await
-        .map_err(|_| "Identity operation could not complete")?
+        self.run_with_key_snapshot(move |_host, key, viewer, _generation| action(&key.0, &viewer))
+            .await
     }
 
     pub(crate) async fn with_conversations<T: Send + 'static>(
         &self,
         action: impl FnOnce(&ConversationResolver, &str) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let (key, viewer, generation) = self.key_snapshot().await?;
-        let host = self.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            if !host.is_generation_current(generation) {
-                return Err(SIGNING_OUT.into());
-            }
+        self.run_with_key_snapshot(move |host, key, viewer, generation| {
             let resolver = ConversationResolver {
                 host: host.clone(),
                 key,
                 viewer: viewer.clone(),
                 generation,
             };
-            let result = action(&resolver, &viewer);
-            if !host.is_generation_current(generation) {
-                return Err(SIGNING_OUT.into());
-            }
-            result
+            action(&resolver, &viewer)
         })
         .await
-        .map_err(|_| "Identity operation could not complete")?
     }
 
     /// Decrypt only verified, self-authored NIP-RS slots.
@@ -1677,9 +1664,7 @@ impl IdentityHost {
         &self,
         events: Vec<serde_json::Value>,
     ) -> Result<serde_json::Value> {
-        let (key, viewer, generation) = self.key_snapshot().await?;
-        let host = self.clone();
-        tauri::async_runtime::spawn_blocking(move || {
+        self.run_with_key_snapshot(move |host, key, viewer, generation| {
             if events.len() > 16
                 || serde_json::to_vec(&events)
                     .map_err(|_| "Read-state decode capacity exceeded")?
@@ -1738,13 +1723,9 @@ impl IdentityHost {
                 }
                 result.push(serde_json::json!({"eventId": event.id.to_hex(), "blob": blob}));
             }
-            if !host.is_generation_current(generation) {
-                return Err(SIGNING_OUT.into());
-            }
             Ok(serde_json::Value::Array(result))
         })
         .await
-        .map_err(|_| "Identity operation could not complete")?
     }
 
     /// Sign only bounded NIP-RS intent, never caller-supplied ciphertext.
@@ -1754,9 +1735,7 @@ impl IdentityHost {
         created_at: u64,
         blob: serde_json::Value,
     ) -> Result<serde_json::Value> {
-        let (key, viewer, generation) = self.key_snapshot().await?;
-        let host = self.clone();
-        tauri::async_runtime::spawn_blocking(move || {
+        self.run_with_key_snapshot(move |host, key, viewer, generation| {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|_| "System clock is unavailable")?
@@ -1778,7 +1757,7 @@ impl IdentityHost {
                 .map_err(|_| "Read-state signing failed")?;
             let content = encrypt_with_conversation(&conversation, &plaintext)
                 .map_err(|_| "Read-state signing failed")?;
-            let signed = key.sign(EventTemplate {
+            key.sign(EventTemplate {
                 created_at,
                 kind: 30078,
                 content,
@@ -1786,14 +1765,9 @@ impl IdentityHost {
                     vec!["d".into(), format!("{namespace}:{slot}")],
                     vec!["t".into(), namespace.into()],
                 ],
-            })?;
-            if !host.is_generation_current(generation) {
-                return Err(SIGNING_OUT.into());
-            }
-            Ok(signed)
+            })
         })
         .await
-        .map_err(|_| "Identity operation could not complete")?
     }
 
     /// Decrypt only verified, self-authored thread-follows slots. An own event
@@ -1802,9 +1776,7 @@ impl IdentityHost {
         &self,
         events: Vec<serde_json::Value>,
     ) -> Result<serde_json::Value> {
-        let (key, viewer, generation) = self.key_snapshot().await?;
-        let host = self.clone();
-        tauri::async_runtime::spawn_blocking(move || {
+        self.run_with_key_snapshot(move |host, key, viewer, generation| {
             if events.len() > 16
                 || serde_json::to_vec(&events)
                     .map_err(|_| "Thread-follows decode capacity exceeded")?
@@ -1860,13 +1832,9 @@ impl IdentityHost {
                     .unwrap_or(serde_json::Value::Null);
                 result.push(serde_json::json!({"eventId": event.id.to_hex(), "payload": payload}));
             }
-            if !host.is_generation_current(generation) {
-                return Err(SIGNING_OUT.into());
-            }
             Ok(serde_json::Value::Array(result))
         })
         .await
-        .map_err(|_| "Identity operation could not complete")?
     }
 
     /// Sign only bounded thread-follows intent, never caller-supplied ciphertext.
@@ -1895,9 +1863,7 @@ impl IdentityHost {
         payload: serde_json::Value,
         clock: fn() -> Result<u64>,
     ) -> Result<serde_json::Value> {
-        let (key, viewer, generation) = self.key_snapshot().await?;
-        let host = self.clone();
-        tauri::async_runtime::spawn_blocking(move || {
+        self.run_with_key_snapshot(move |host, key, viewer, generation| {
             let now = clock()?;
             if !valid_follow_coordinate(&format!("thread-follows:{slot}"))
                 || created_at > u32::MAX as u64
@@ -1916,7 +1882,7 @@ impl IdentityHost {
                 .map_err(|_| "Thread-follows signing failed")?;
             let content = encrypt_with_conversation(&conversation, &plaintext)
                 .map_err(|_| "Thread-follows signing failed")?;
-            let signed = key.sign(EventTemplate {
+            key.sign(EventTemplate {
                 created_at,
                 kind: 30078,
                 content,
@@ -1924,14 +1890,9 @@ impl IdentityHost {
                     vec!["d".into(), format!("thread-follows:{slot}")],
                     vec!["t".into(), "thread-follows".into()],
                 ],
-            })?;
-            if !host.is_generation_current(generation) {
-                return Err(SIGNING_OUT.into());
-            }
-            Ok(signed)
+            })
         })
         .await
-        .map_err(|_| "Identity operation could not complete")?
     }
 
     pub(crate) async fn sign(&self, event: EventTemplate) -> Result<serde_json::Value> {
@@ -2247,25 +2208,18 @@ pub(crate) mod tests;
 impl IdentityHost {
     /// Only recipe plaintext may cross this boundary. Never export arbitrary decrypt.
     pub(crate) async fn kit_cipher(&self, ciphertext: String, encrypt: bool) -> Result<String> {
-        let (key, viewer, generation) = self.key_snapshot().await?;
-        let host = self.clone();
-        tauri::async_runtime::spawn_blocking(move || {
+        self.run_with_key_snapshot(move |host, key, viewer, generation| {
             let conversation = host
                 .conversation_key_for(&key, &viewer, generation, &viewer)
                 .map_err(|_| "Invalid channel recipe")?;
-            let result = if encrypt {
+            if encrypt {
                 encrypt_with_conversation(&conversation, &ciphertext)
                     .map_err(|_| "Invalid channel recipe".into())
             } else {
                 decrypt_with_conversation(&conversation, &ciphertext)
                     .map_err(|_| "Invalid channel recipe".into())
-            };
-            if !host.is_generation_current(generation) {
-                return Err(SIGNING_OUT.into());
             }
-            result
         })
         .await
-        .map_err(|_| "Identity operation could not complete")?
     }
 }

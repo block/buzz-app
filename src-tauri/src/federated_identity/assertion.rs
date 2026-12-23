@@ -3236,4 +3236,29 @@ mod tests {
         identity.close();
         assert!(host.admit_assertion(&identity, &rotated).await.is_err());
     }
+
+    #[tokio::test]
+    async fn admit_assertion_uses_cached_viewer_while_signing_lock_is_held() {
+        use super::super::tests::{host, Memory};
+        use futures_util::FutureExt;
+        let host = host(Arc::new(Memory::default()));
+        signed_in(&host);
+        let identity = IdentityHost::fixture_with_secret([7u8; 32]);
+        let viewer = identity.viewer().await.unwrap();
+        let assertion = Assertion {
+            header: Zeroizing::new("Bearer fixture".into()),
+            expires_at: Instant::now() + std::time::Duration::from_secs(60),
+            revision: host.snapshot().revision,
+            viewer,
+            relay: "wss://relay.example".into(),
+            refresh_at: Instant::now(),
+            received: Received::sample(),
+            server: Arc::downgrade(&host.0),
+        };
+        let _busy = identity.hold();
+        assert!(host
+            .admit_assertion(&identity, &assertion)
+            .now_or_never()
+            .is_some_and(|result| result.is_ok()));
+    }
 }

@@ -220,8 +220,6 @@ it("does not offer View only for a private doc that has another person", async (
 it("keeps View only blocked for someone added since opening when a reread fails", async () => {
   const fixture = await workspaceFixture();
   const doc = fixture.seed("Plan", "Original");
-  const channel = fixture.channels.get(doc.channel);
-  if (!channel) throw new Error("missing doc channel");
   render(
     <DocSharing
       doc={doc}
@@ -240,7 +238,15 @@ it("keeps View only blocked for someone added since opening when a reread fails"
   ).not.toHaveAttribute("aria-disabled", "true");
 
   const { memberAdministration } = fixture.session;
-  channel.roles[fixture.sam.pubkey] = "member";
+  await fixture.client(fixture.viewer).publish({
+    kind: 9000,
+    content: "",
+    tags: [
+      ["h", doc.channel],
+      ["p", fixture.sam.pubkey],
+      ["role", "member"],
+    ],
+  });
   await act(() => memberAdministration.refresh(doc.channel));
   const blocked = () =>
     expect(screen.getByRole("option", { name: "View only" })).toHaveAttribute(

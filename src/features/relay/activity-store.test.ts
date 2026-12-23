@@ -1838,6 +1838,9 @@ test("a held since response preserves newer live updates and reconciles totals",
       await multiGate.arrived();
       multiGate.release();
       await vi.advanceTimersByTimeAsync(10_000);
+      // A read held at the gate is not in `reads()` yet.
+      multiGate.release();
+      await vi.advanceTimersByTimeAsync(0);
       expect(multiRelay.reads().map((r) => r.path)).toEqual([
         "/me/activity?since=100.5",
         "/me/activity?limit=1",

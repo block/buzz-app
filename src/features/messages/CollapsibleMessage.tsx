@@ -7,9 +7,11 @@ import styles from "./CollapsibleMessage.module.css";
 export function CollapsibleMessage({
   children,
   compact = false,
+  expandLabel = "Show full message",
 }: {
   children: ReactNode;
   compact?: boolean;
+  expandLabel?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
@@ -31,7 +33,9 @@ export function CollapsibleMessage({
         data-compact={compact || undefined}
         data-expanded={expanded || undefined}
         data-overflows={overflows || undefined}
-        onFocusCapture={() => setExpanded(true)}
+        onFocusCapture={() => {
+          if (overflows) setExpanded(true);
+        }}
       >
         {children}
       </div>
@@ -43,7 +47,7 @@ export function CollapsibleMessage({
           aria-controls={id}
           onClick={() => setExpanded(!expanded)}
         >
-          {expanded ? "Show less" : "Show full message"}
+          {expanded ? "Show less" : expandLabel}
         </Button>
       )}
     </>

@@ -1473,12 +1473,14 @@ Pass the original loaded message and its session. Set `own` for the viewer's
 own messages, accounting for verified relay attribution. The bubble supplies
 the raised fill, ink, padding and shadow in either chat density. It adds no
 actions. The caller decides which messages to show and owns placement,
-attachments and controls. Clip inside the bubble and keep clipped anchors
-out of the tab order. The ordinary body's `lines` clamp does not apply here.
+attachments and controls. By default, clip inside the bubble and keep
+clipped anchors out of the tab order. The ordinary body's `lines` clamp
+does not apply here.
 
-Preview uses message Markdown, keeps spoilers masked and shows only the brief
-of a details message. It uses displayable fallback text or a neutral label
-for structured messages. Above 4,096 UTF-16 code units of Markdown source,
+Preview uses message Markdown, keeps spoilers masked and uses displayable
+fallback text or a neutral label for structured messages. By default it
+shows only the brief of a details message and omits any forwarded copy
+on that message. Above 4,096 UTF-16 code units of source,
 it shows a neutral label without parsing the message. This limit applies
 before extracting a brief and counts a forward's note and copy together.
 Links with blank labels are omitted.
@@ -1489,6 +1491,25 @@ On activation, `onOpenLink` can handle a link by returning true. Otherwise
 Buzz routes valid internal destinations in the session and leaves ordinary
 web links to the browser. Unavailable references stay text. Without
 `preview`, the ordinary body can still show interactive plugin content.
+
+When `MessageBody.supportsCollapsiblePreview === true`, pass both `preview`
+and `collapsible` to let Buzz offer **Show more** and **Show less** in place.
+Ordinary messages collapse by rendered height. Details start at the opening
+brief, regardless of chat preferences or details policies. Expanding reveals
+the rest of the safe body, including any forwarded copy. When nothing is
+held back, Buzz shows no toggle.
+
+Let the body grow inside a scrollable surface. Keep the same message mounted
+with a stable key to preserve expansion. Body clicks remain available to
+the caller. Exclude links and buttons from surrounding click and keyboard
+actions. The button's `aria-controls` identifies the body and `aria-expanded`
+reports its state. Focusing a link in a clipped body expands it.
+
+This mode accepts up to 32,768 UTF-16 code units under the same counting
+rules. Longer messages show “Message too long to preview”. Excessive inline
+Markdown work or long unbroken autolink candidates can also produce a
+neutral label. Buzz never cuts the source to fit. Older hosts with preview
+support ignore `collapsible` and keep the default limit.
 
 ## Message cards
 

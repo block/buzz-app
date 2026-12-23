@@ -1,6 +1,8 @@
 import { useMemo, type CSSProperties, type ReactNode } from "react";
 import { MessagePreviewLink } from "../conversation/MessagePreviewLink";
 import type { Navigation } from "../navigation/controller";
+import { CollapsibleMessage } from "./CollapsibleMessage";
+import { DetailsMessage } from "./DetailsMessage";
 import { messagePreview } from "./message-preview";
 import styles from "./Messages.module.css";
 import { MessageBody } from "../conversation/MessageBody";
@@ -24,8 +26,11 @@ export type MessageBodyProps = Pick<
   /** Host-only Markdown with native links, masked spoilers and no media
    * or plugin renderers. Requires MessageBody.supportsPreview === true. */
   preview?: true | undefined;
-  /** Clamps the ordinary body. Preview callers own clipping and link focus. */
+  /** Clamps the ordinary body only. */
   lines?: number | undefined;
+  /** With preview and MessageBody.supportsCollapsiblePreview, let Buzz
+   * expand long messages and details in place. The caller owns scrolling. */
+  collapsible?: true | undefined;
 };
 
 const noMedia = () => undefined;
@@ -40,6 +45,7 @@ export function PluginMessageBody({
   canOpenLink,
   lines,
   preview,
+  collapsible,
   extensions,
   navigation,
 }: MessageBodyProps & {
@@ -48,8 +54,8 @@ export function PluginMessageBody({
 }) {
   const directory = useReferenceDirectory(session, participantProfiles);
   const projection = useMemo(
-    () => (preview ? messagePreview(row) : undefined),
-    [preview, row],
+    () => (preview ? messagePreview(row, collapsible) : undefined),
+    [preview, row, collapsible],
   );
   if (projection !== undefined) {
     const link = (url: string, label: ReactNode) => (
@@ -83,7 +89,7 @@ export function PluginMessageBody({
           <div className={styles.plainText}>{projection}</div>
         </div>
       );
-    return (
+    const body = (
       <div className={styles.previewBody}>
         {projection.body && render(projection.body)}
         {projection.quote && (
@@ -93,6 +99,21 @@ export function PluginMessageBody({
           </blockquote>
         )}
       </div>
+    );
+    if (!collapsible) return body;
+    if (row.audience === "details")
+      return (
+        <DetailsMessage
+          key={row.id}
+          messageId={row.id}
+          preview={body}
+          expandOnClick={false}
+        />
+      );
+    return (
+      <CollapsibleMessage key={row.id} expandLabel="Show more">
+        {body}
+      </CollapsibleMessage>
     );
   }
   const markdown = (

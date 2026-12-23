@@ -5642,7 +5642,7 @@ html[data-keyboard-navigation]
   align-self: stretch;
   min-width: 0;
 }
-.detailsPreview[data-clipped] .detailsClip {
+.detailsPreview[data-expand-on-click] .detailsClip {
   cursor: pointer;
 }
 .detailsClip .text > * {
@@ -5660,7 +5660,8 @@ html[data-keyboard-navigation]
   -webkit-line-clamp: var(--details-lines);
 }
 /* Past a parse limit, the body is one block of text: its first lines show. */
-.detailsClip > .plainText {
+.detailsClip > .plainText,
+.detailsClip > .previewBody > .plainText {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: var(--details-lines);
@@ -5684,6 +5685,10 @@ html[data-keyboard-navigation]
   + * {
   margin-top: 0;
 }
+/* After a note, peek at the forwarded label. Without a note, the label
+   is the brief and the copy supplies the peek. */
+.detailsClip .previewBody > blockquote:not(:only-child),
+.detailsClip .previewBody > blockquote:only-child > :last-child,
 .detailsClip
   .text
   > :is(
@@ -5692,13 +5697,22 @@ html[data-keyboard-navigation]
   ) {
   max-height: calc(var(--text-message) * var(--text-message--line-height));
   margin-block: var(--space-2) 0;
+  overflow: hidden;
   mask-image: linear-gradient(to bottom, black, transparent);
 }
 .detailsClip
   .text
   > :not(:first-child):not(:first-child + *):not(
     :is(h1, h2, h3, h4, h5, h6):first-child + * + *
-  ) {
+  ),
+/* A note with its own peek already fills the brief. */
+  .detailsClip
+  .previewBody
+  > .text:has(
+    > :first-child:not(:is(h1, h2, h3, h4, h5, h6)) + *,
+    > :is(h1, h2, h3, h4, h5, h6):first-child + * + *
+  )
+  + blockquote {
   display: none;
 }
 .detailsMore {

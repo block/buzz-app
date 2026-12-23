@@ -1,5 +1,6 @@
 import {
   type ReactNode,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -64,7 +65,13 @@ const briefLines = (clip: HTMLElement) =>
  * details message has one. Past a parse limit, the chat shows the body as one
  * block of text, and the brief is its first lines. */
 function holdsBack(clip: HTMLElement) {
-  const text = clip.firstElementChild;
+  let text = clip.firstElementChild;
+  // Plugin previews wrap the Markdown and an optional forwarded copy.
+  // With no note the copy's label serves as the brief.
+  if (text?.classList.contains(styles.previewBody ?? "")) {
+    if (text.childElementCount > 1) return true;
+    text = text.firstElementChild;
+  }
   if (!text) return false;
   if (text.classList.contains(styles.plainText ?? "")) {
     const lines = briefLines(clip);
@@ -104,6 +111,7 @@ export type DetailsState = {
 export function DetailsMessage({
   messageId,
   preview,
+  expandOnClick = true,
   onExpand,
   onAutoOpen,
   kept,
@@ -117,6 +125,9 @@ export function DetailsMessage({
   /** The whole message as the chat renders it; only its brief shows until it
    * expands. */
   preview: ReactNode;
+  /** Set false to reserve body clicks for the surrounding surface. In that
+   * mode, focusing a link in the clipped body expands it. */
+  expandOnClick?: boolean;
   /** Expanding or folding, which is reading intent. */
   onExpand?: (() => void) | undefined;
   /** Drawn expanded as the latest, before the list places it. */
@@ -194,6 +205,7 @@ export function DetailsMessage({
     onExpand?.();
     setToggled(next);
   };
+  const id = useId();
   const clip = useRef<HTMLDivElement>(null);
   const [clipped, setClipped] = useState(false);
   // Expanded, nothing is held back; the toggle stays for Show less. One that
@@ -227,15 +239,24 @@ export function DetailsMessage({
     };
   }, [expanded]);
   return (
-    <div className={styles.detailsPreview} data-clipped={clipped || undefined}>
+    <div
+      className={styles.detailsPreview}
+      data-expand-on-click={(expandOnClick && clipped) || undefined}
+    >
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: Show more is the keyboard path; this only widens the pointer target. */}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: Show more is the keyboard path; this only widens the pointer target. */}
       <div
+        id={id}
         ref={clip}
         className={expanded ? styles.detailsBody : styles.detailsClip}
+        onFocusCapture={() => {
+          // In previews a link can receive focus below the visible brief.
+          if (!expandOnClick && clipped && !expanded) toggle(true);
+        }}
         onClick={(event) => {
           // Links, mentions and selected text keep their own meaning.
           if (
+            !expandOnClick ||
             !clipped ||
             expanded ||
             (event.target instanceof Element &&
@@ -254,6 +275,7 @@ export function DetailsMessage({
             variant="link"
             size="inline"
             aria-expanded={expanded}
+            aria-controls={id}
             onClick={() => toggle(!expanded)}
           >
             {expanded ? "Show less" : "Show more"}

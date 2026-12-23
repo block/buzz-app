@@ -165,8 +165,9 @@ export type ThreadPanelProps = {
   localOnly?: boolean | undefined;
   /** The hosting tab strip owns the title, close and Escape. */
   tabbed?: boolean | undefined;
-  /** Called with the reader's verified thread root once it is known. */
-  onResolvedRoot?: ((rootId: string) => void) | undefined;
+  /** Called with the reader's verified thread root once it is known, and
+   * again for each message it confirms under that root, naming the message. */
+  onResolvedRoot?: ((rootId: string, messageId: string) => void) | undefined;
   /** Workspace identity is retained when a link's claimed root was wrong. */
   onDifferentThread?: ((requested: string, kept: string) => void) | undefined;
   /** Retry a failed routed opening with fresh navigation authority. */
@@ -1430,10 +1431,23 @@ function ThreadMessages({
   const rootTarget =
     navigation?.target.kind === "conversation" &&
     navigation.target.threadRootId === messageId;
-  const verifiedRoot = useCallback(
-    () => verifiedThreadRoot(view.snapshot(), messageId),
-    [view, messageId],
-  );
+  const verifiedRoot = useCallback(() => {
+    const current = view.snapshot();
+    const verified = verifiedThreadRoot(current, messageId);
+    if (verified) return verified;
+    // Ordinary readers have no exact-target slot; their admitted reply is
+    // the evidence. Exact readers must confirm their independently read target.
+    const { rootVerified, root, targetStatus, replies } = current;
+    if (
+      rootVerified &&
+      root &&
+      !root.delivery &&
+      !root.threadRootId &&
+      targetStatus === undefined &&
+      replies.some((reply) => reply.id === messageId && !reply.delivery)
+    )
+      return root.id;
+  }, [view, messageId]);
   const offeringLink = useMessageLinkOffer(
     active ? (linkNavigation ?? navigation) : undefined,
     verifiedRoot,
@@ -1449,9 +1463,17 @@ function ThreadMessages({
     )
       linkNavigation.complete({ status: "opened" });
   }, [linkNavigation, offeringLink, snapshot.status, snapshot.targetStatus]);
+  // A displayed root may be resumed or its selected reply still unconfirmed.
+  // Use the reader's proof for both, just as the link offer does. Projected
+  // inline visits leave resolution to that offer, not host canonicalization.
+  const confirmedRoot = verifiedRoot();
+  // Each settled routed selection reports again, even for the same message:
+  // a fresh visit has its own record to verify. Retarget retains the previous
+  // navigation until the reader confirms the new selection.
   useEffect(() => {
-    if (resolvedRoot && !linkNavigation) reportRoot.current?.(resolvedRoot);
-  }, [resolvedRoot, linkNavigation]);
+    if (confirmedRoot && !linkNavigation && !navigation?.signal.aborted)
+      reportRoot.current?.(confirmedRoot, messageId);
+  }, [confirmedRoot, messageId, navigation, linkNavigation]);
   // Ordinary opens are positioned, not revealed; so is a return to a saved place.
   const positionedVisit = rootTarget || returning;
   // Ordinary opens follow the latest reply after bounded history finishes.

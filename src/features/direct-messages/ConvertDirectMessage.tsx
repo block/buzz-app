@@ -88,11 +88,18 @@ export function ConvertDirectMessage({
     (changed) => channels.subscribeList(changed, { traffic: false }),
     () => (channels.get?.(id)?.channelType ?? "dm") === "dm",
   );
+  // Said once, whether the list or the relay's refusal brings the news.
+  const left = useRef(false);
+  const leave = () => {
+    if (left.current) return;
+    left.current = true;
+    notify(new AlreadyConverted().message, "info");
+    setOpen(false);
+  };
   // biome-ignore lint/correctness/useExhaustiveDependencies: only the conversation changing, or our own attempt ending, decides
   useEffect(() => {
     if (stillDirectMessage || busy || completed.current) return;
-    notify(new AlreadyConverted().message, "info");
-    setOpen(false);
+    leave();
   }, [stillDirectMessage, busy]);
   const convert = async () => {
     const controller = lifetime.current;
@@ -119,11 +126,8 @@ export function ConvertDirectMessage({
       if (active.aborted) return;
       // Nothing is left to convert: leave, don't offer a button that can
       // only repeat the refusal.
-      if (reason instanceof AlreadyConverted) {
-        notify(reason.message, "info");
-        setOpen(false);
-      } else
-        setError(reason instanceof Error ? reason.message : String(reason));
+      if (reason instanceof AlreadyConverted) leave();
+      else setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       if (!controller.signal.aborted) setBusy(false);
     }

@@ -1845,16 +1845,19 @@ export function createRelaySession(
   canAccess = channels.canAccess;
   accessVersion = channels.accessVersion;
   // Kept for the session: a channel's type settles once metadata arrives,
-  // though leaving it or losing access drops it from the list. Solo chats can
-  // convert to streams, so flatChannels tracks the latest settled kind.
+  // though leaving it or losing access drops it from the list. Solo chats
+  // and group DMs can convert to streams, so both track the latest settled
+  // kind.
   const readChannelTypes = () => {
-    let dmAdded = false;
+    let dmChanged = false;
     const flatChanged: string[] = [];
     for (const item of channels.queries.list().channels) {
       if (item.metadataPending || !item.channelType) continue;
-      if (!channelDms.has(item.id)) {
-        channelDms.set(item.id, item.channelType === "dm");
-        dmAdded = true;
+      // A group DM can become a channel in place.
+      const dm = item.channelType === "dm";
+      if (channelDms.get(item.id) !== dm) {
+        channelDms.set(item.id, dm);
+        dmChanged = true;
       }
       const flat = item.channelType === "dm" || item.channelType === "solo";
       if (flatChannels.get(item.id) !== flat) {
@@ -1862,7 +1865,7 @@ export function createRelaySession(
         flatChanged.push(item.id);
       }
     }
-    if (dmAdded) for (const listener of [...dmListeners]) listener();
+    if (dmChanged) for (const listener of [...dmListeners]) listener();
     if (flatChanged.length) activity.channelsChanged(flatChanged);
   };
   readChannelTypes();

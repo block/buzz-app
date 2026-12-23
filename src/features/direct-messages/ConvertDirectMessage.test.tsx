@@ -11,7 +11,10 @@ import {
 import userEvent from "@testing-library/user-event";
 import { finalizeEvent, getPublicKey, type EventTemplate } from "nostr-tools";
 import { afterEach, assert, expect, it, vi } from "vitest";
-import { createChannelDetails } from "../relay/channel-details";
+import {
+  AlreadyConverted,
+  createChannelDetails,
+} from "../relay/channel-details";
 import {
   conversionNoticeTemplate,
   directMessageConversionTemplate,
@@ -31,6 +34,7 @@ import { continuesMessageGroup, isNoteRow } from "../messages/message-grouping";
 import { lastEditableMessage } from "../messages/useMessageEdit";
 import { useConversionLine } from "../messages/useConversionLine";
 import { foldMessages } from "../relay/fold";
+import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import {
   canConvertDirectMessage,
   ConvertDirectMessage,
@@ -59,6 +63,13 @@ function setup(
 ) {
   let type = "dm";
   let name = "Group DM (3)";
+  // The dialog watches the list for the conversation changing under it.
+  let listed: ChannelSummary["channelType"] = "dm";
+  const listeners = new Set<() => void>();
+  const changed = (next: ChannelSummary["channelType"]) => {
+    listed = next;
+    for (const listener of listeners) listener();
+  };
   const stored: RelayEvent[] = [];
   const record = (kind: number, tags: string[][]) =>
     finalizeEvent(
@@ -104,6 +115,7 @@ function setup(
       // Another member's conversion landed first.
       type = "stream";
       name = "theirs";
+      changed("stream");
       throw new PublishRejected("only a DM can become a channel");
     }
     stored.push(event);
@@ -124,9 +136,6 @@ function setup(
   });
   const owner = createRelaySession(null);
   dispose.push(details.dispose, owner.dispose);
-  // The dialog watches the list for the conversation changing under it.
-  let listed: ChannelSummary["channelType"] = "dm";
-  const listeners = new Set<() => void>();
   const channels = {
     ...owner.session.channels,
     get: () => ({ id, channelType: listed }) as ChannelSummary,
@@ -150,10 +159,7 @@ function setup(
     publish,
     stored,
     details: details.capability,
-    list(next: ChannelSummary["channelType"]) {
-      listed = next;
-      for (const listener of listeners) listener();
-    },
+    list: changed,
   };
 }
 
@@ -364,11 +370,19 @@ it("closes when another member converted first, leaving no button that repeats t
   const user = userEvent.setup();
   const { session, publish } = setup(true, false, { refuse: true });
   const close = vi.fn();
-  render(<ConvertDirectMessage session={session} id={id} close={close} />);
+  render(
+    <ToastProvider>
+      <ConvertDirectMessage session={session} id={id} close={close} />
+    </ToastProvider>,
+  );
   await user.type(screen.getByRole("textbox", { name: /Name/ }), "launch");
   await user.click(screen.getByRole("button", { name: "Convert to channel" }));
   await waitFor(() => expect(close).toHaveBeenCalled());
-  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("dialog", { name: "Convert to channel" }),
+  ).not.toBeInTheDocument();
+  // Told once, though the refusal and the list both say so.
+  expect(screen.getAllByText(new AlreadyConverted().message)).toHaveLength(1);
   // Refused whole: the notice went nowhere else.
   expect(publish).toHaveBeenCalledOnce();
 });

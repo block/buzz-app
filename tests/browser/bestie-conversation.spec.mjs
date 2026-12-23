@@ -447,3 +447,53 @@ test.describe("Inline", () => {
     await expect(composer).toHaveText("Answering while reading");
   });
 });
+
+test("a Bestie link naming another joined community opens its message there, from the conversation and a thread", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/bestie-conversation.html?joined");
+  const shown = () => page.evaluate(() => window.bestieFixture.target());
+  const secondary = await page.evaluate(() => window.bestieFixture.secondary);
+  const destination = {
+    kind: "conversation",
+    scope: { communityOrigin: secondary.origin },
+    channelId: secondary.channelId,
+    messageId: secondary.messageId,
+  };
+  const conversation = page.getByRole("link", {
+    name: "Secondary plan",
+    exact: true,
+  });
+  await expect(conversation).not.toHaveAttribute("aria-disabled", "true");
+  await conversation.click();
+  await expect.poll(shown).toMatchObject(destination);
+  await page.evaluate(() => window.bestieFixture.back());
+  await expect.poll(shown).toMatchObject({ kind: "page" });
+
+  await page
+    .getByRole("button", { name: "View thread: 1 reply" })
+    .first()
+    .click();
+  await page
+    .getByLabel("Thread", { exact: true })
+    .getByRole("link", { name: "Secondary reply", exact: true })
+    .click();
+  await expect.poll(shown).toMatchObject(destination);
+  await page.evaluate(() => window.bestieFixture.back());
+  await expect.poll(shown).toMatchObject({ kind: "page" });
+
+  // A community the viewer hasn't joined opens nothing.
+  const unknown = page.getByRole("link", { name: "Unknown plan", exact: true });
+  await expect(unknown).toHaveAttribute("aria-disabled", "true");
+  await unknown.click({ force: true });
+  await expect.poll(shown).toMatchObject({ kind: "page" });
+  // Bestie's own community never reads the other community's message.
+  const reads = await page.evaluate(() => window.bestieFixture.reads);
+  expect(
+    reads.filter(
+      (read) =>
+        read.includes(secondary.channelId) ||
+        read.includes(secondary.messageId),
+    ),
+  ).toEqual([]);
+});

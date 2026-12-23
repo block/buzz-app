@@ -22,6 +22,7 @@ import { EmptyState } from "../../../shared/design-system/ui/EmptyState";
 import { InlineHeader } from "../../../shared/design-system/ui/Header";
 import { Tabs } from "../../../shared/design-system/ui/Tabs";
 import { GlobalInstructions } from "./GlobalInstructions";
+import type { Proposals } from "../proposals";
 import { writeClipboardText } from "../../../shared/clipboard";
 import { ManagementRow } from "../ManagementRow";
 import { ManagementSection } from "../ManagementSection";
@@ -40,9 +41,17 @@ export function RemoteAgents({
   savedAgents = [],
   openAgent,
   signIn,
+  proposals,
+  initialView,
+  proposal,
 }: {
   client: AgentClient;
   session: BuilderlabSession;
+  proposals?: Proposals | undefined;
+  /** Open on Instructions, as a Settings link or a plugin's proposal does. */
+  initialView?: "instructions" | undefined;
+  /** The token of a proposal to review in Instructions. */
+  proposal?: string | undefined;
   /** Sign-in for `session` when the account controls beside this section are
    * another server's. */
   signIn?: ReactNode;
@@ -93,6 +102,10 @@ export function RemoteAgents({
       openAgents={openAgents}
       savedAgents={savedAgents}
       openAgent={openAgent}
+      subject={login.account?.subject}
+      proposals={proposals}
+      initialView={initialView}
+      proposal={proposal}
     />
   ) : (
     <AgentSection>
@@ -115,7 +128,15 @@ function AgentList({
   openAgents,
   savedAgents,
   openAgent,
+  subject,
+  proposals,
+  initialView,
+  proposal,
 }: {
+  subject?: string | undefined;
+  proposals?: Proposals | undefined;
+  initialView?: "instructions" | undefined;
+  proposal?: string | undefined;
   client: AgentClient;
   active(): boolean;
   onOverview?: OverviewObserver | undefined;
@@ -128,9 +149,11 @@ function AgentList({
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [retrying, setRetrying] = useState(false);
-  const [view, setView] = useState<"agents" | "instructions">("agents");
+  const [view, setView] = useState<"agents" | "instructions">(
+    initialView ?? "agents",
+  );
   // Mounted on first visit, then kept so an unsaved draft survives a tab switch.
-  const [visited, setVisited] = useState(false);
+  const [visited, setVisited] = useState(initialView === "instructions");
   const activeRef = useRef(active);
   activeRef.current = active;
   const refresh = useRef(() => {});
@@ -235,7 +258,12 @@ function AgentList({
       {visited && (
         <div hidden={view !== "instructions"}>
           <AgentSection>
-            <GlobalInstructions client={client} />
+            <GlobalInstructions
+              client={client}
+              subject={subject}
+              proposals={proposals}
+              proposal={proposal}
+            />
           </AgentSection>
         </div>
       )}

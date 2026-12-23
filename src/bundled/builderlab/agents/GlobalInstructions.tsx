@@ -4,6 +4,7 @@ import { Button } from "../../../shared/design-system/ui/Button";
 import { EmptyState } from "../../../shared/design-system/ui/EmptyState";
 import { Field } from "../../../shared/design-system/ui/Field";
 import { Textarea } from "../../../shared/design-system/ui/Textarea";
+import type { Proposals } from "../proposals";
 import {
   MAX_INSTRUCTIONS_LENGTH,
   validInstructions,
@@ -22,7 +23,29 @@ function problem(value: string) {
 }
 
 /** Account-wide instructions shared by every remote agent. */
-export function GlobalInstructions({ client }: { client: AgentClient }) {
+export function GlobalInstructions({
+  client,
+  subject,
+  proposals,
+  proposal: token,
+}: {
+  client: AgentClient;
+  /** The signed-in account, which a proposal must have been made for. */
+  subject?: string | undefined;
+  proposals?: Proposals | undefined;
+  /** A plugin's proposal to review here, by its opaque token. */
+  proposal?: string | undefined;
+}) {
+  const [proposed] = useState(() => {
+    const found = token ? proposals?.get(token) : undefined;
+    return found && found.subject === subject ? found : undefined;
+  });
+  const [otherAccount] = useState(() => {
+    const found = token ? proposals?.get(token) : undefined;
+    return !!found && found.subject !== subject;
+  });
+  const [reviewing, setReviewing] = useState(!!proposed);
+  const seeded = useRef(false);
   const [saved, setSaved] = useState<string>();
   const [draft, setDraft] = useState("");
   const [loadError, setLoadError] = useState<string>();
@@ -40,7 +63,13 @@ export function GlobalInstructions({ client }: { client: AgentClient }) {
       ({ globalInstructions }) => {
         if (load.signal.aborted) return;
         setSaved(globalInstructions);
-        if (!edited.current) setDraft(globalInstructions);
+        if (proposed && !seeded.current) {
+          // The user's own unsaved text stays in the editor; the proposal
+          // replaces it only when they choose Use proposal.
+          seeded.current = true;
+          edited.current = true;
+          setDraft(proposed.displaced ?? proposed.draft);
+        } else if (!edited.current) setDraft(globalInstructions);
       },
       (reason) => {
         if (!load.signal.aborted)
@@ -52,7 +81,18 @@ export function GlobalInstructions({ client }: { client: AgentClient }) {
       },
     );
     return () => load.abort();
-  }, [client, attempt]);
+  }, [client, attempt, proposed]);
+  useEffect(() => {
+    if (!proposals || subject === undefined) return;
+    proposals.setUnsaved(
+      subject,
+      saved !== undefined && draft !== saved ? draft : undefined,
+    );
+    return () => proposals.setUnsaved(subject, undefined);
+  }, [proposals, subject, saved, draft]);
+  useEffect(() => {
+    if (otherAccount && token) proposals?.resolve(token);
+  }, [otherAccount, token, proposals]);
   const controller = useRef<AbortController>(undefined);
   useEffect(() => () => controller.current?.abort(), []);
 
@@ -79,6 +119,14 @@ export function GlobalInstructions({ client }: { client: AgentClient }) {
     );
 
   const dirty = draft !== saved;
+  const finish = () => {
+    if (proposed) proposals?.resolve(proposed.token);
+    setReviewing(false);
+  };
+  const replaced =
+    proposed &&
+    proposed.displaced !== undefined &&
+    proposed.displaced !== proposed.draft;
   const invalid = dirty ? problem(draft) : undefined;
   const edit = (value: string) => {
     edited.current = true;
@@ -100,6 +148,7 @@ export function GlobalInstructions({ client }: { client: AgentClient }) {
       edited.current = false;
       setSaved(result.globalInstructions);
       setDraft(result.globalInstructions);
+      finish();
     } catch (reason) {
       if (!request.signal.aborted)
         setSaveError(
@@ -127,6 +176,42 @@ export function GlobalInstructions({ client }: { client: AgentClient }) {
 
   return (
     <div className="flex flex-col gap-3">
+      {otherAccount && (
+        <p role="status" className="m-0 text-body-sm text-secondary">
+          That proposal was made for a different Builderlab account, so it was
+          not applied.
+        </p>
+      )}
+      {reviewing && proposed && (
+        <div role="status" className="flex flex-col gap-2">
+          <p className="m-0 text-body-sm text-secondary">
+            {replaced && draft !== proposed.draft
+              ? `Proposed by ${proposed.by}. Your unsaved changes are still in the editor.`
+              : proposed.draft === saved
+                ? `Proposed by ${proposed.by}. It matches the saved instructions.`
+                : `Proposed by ${proposed.by}. Review the changes below, then Save or Discard.`}{" "}
+            {saved.length.toLocaleString("en-US")} →{" "}
+            {proposed.draft.length.toLocaleString("en-US")} characters.
+          </p>
+          {replaced && draft !== proposed.draft && (
+            <div className="flex items-center gap-2">
+              <Button variant="subtle" onClick={() => edit(proposed.draft)}>
+                Use proposal
+              </Button>
+              <Button variant="subtle" onClick={finish}>
+                Dismiss
+              </Button>
+            </div>
+          )}
+          {proposed.draft === saved && (
+            <div>
+              <Button variant="subtle" onClick={finish}>
+                Dismiss
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
       <Field
         label="Global instructions"
         description="Added to every remote agent’s instructions. Changes apply on each agent’s next turn."
@@ -180,6 +265,7 @@ export function GlobalInstructions({ client }: { client: AgentClient }) {
               disabled={saving}
               onClick={() => {
                 edited.current = false;
+                finish();
                 setDraft(saved);
                 setSaveError(undefined);
                 setImportError(undefined);

@@ -78,9 +78,21 @@ export async function markOwnerMessageRead(
 
   // The owner's own Mark as unread means they are coming back to it. A mark on
   // the whole thread or channel is separate, and this read keeps it.
-  const markedUnread = () =>
-    unread.snapshot({ kind: "message", channelId, messageId }).manual !==
-    "none";
+  const markedUnread = () => {
+    if (
+      unread.snapshot({ kind: "message", channelId, messageId }).manual !==
+      "none"
+    )
+      return true;
+    // Another device's mark may only be on the relay row. A reply can
+    // be marked in the channel or in a thread opened at another reply.
+    const rows = session.relayActivity?.snapshot().rows;
+    if (rows)
+      for (const row of rows.values())
+        if (row.channelId === channelId && row.unreadFrom === messageId)
+          return true;
+    return false;
+  };
   if (markedUnread()) return "kept_unread";
   try {
     await unread.markCapturedMessagesRead([messageId]);

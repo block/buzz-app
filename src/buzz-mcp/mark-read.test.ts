@@ -10,6 +10,7 @@ import type { Context } from "./client";
 import {
   memoryStorage,
   scriptedRelay,
+  threadRow,
   totals,
 } from "../features/relay/activity-relay-fixture";
 import {
@@ -45,11 +46,14 @@ afterEach(() => {
 });
 
 /** The owner's app with a real session, whose relay holds `stored`. */
-function setup(saved?: { unread: string; load: Promise<void> }) {
+function setup(
+  saved?: { unread: string; load: Promise<void> },
+  activityRelay = scriptedRelay(),
+) {
   const owner = keypair();
   const agent = keypair();
   const relay = keypair();
-  const activityRelay = scriptedRelay();
+
   let journal: ReadJournal | undefined = saved && {
     ...newReadJournal(),
     revision: 1,
@@ -369,4 +373,30 @@ it("only uses an answer from the calling branch, including its opening message",
   await expect(
     h.mark(target.id, sibling.id, { channel: "chat", wholeChannel: true }),
   ).resolves.toBe('{"status":"read"}');
+});
+
+it("keeps a reply marked unread on another device", async () => {
+  const relay = scriptedRelay();
+  const peer = keypair();
+  const root = message(peer, "news", "root", 20);
+  const target = message(peer, "news", "come back", 21, reply(root.id));
+  relay.read({
+    rows: [{ ...threadRow(root.id, "news"), unread_from: target.id }],
+    totals: totals({ thread: 1 }),
+    marker: "100.6",
+  });
+  const h = setup(undefined, relay);
+  const answer = message(h.owner, "chat", "yes", 30);
+  h.store(root, target, answer);
+  await h.session.unread.refresh();
+  await vi.waitFor(() =>
+    expect(
+      h.session.relayActivity?.snapshot().rows.get(`thread:${root.id}`)
+        ?.unreadFrom,
+    ).toBe(target.id),
+  );
+  await expect(h.mark(target.id, answer.id)).resolves.toBe(
+    '{"status":"kept_unread"}',
+  );
+  expect(h.sent()).toEqual([]);
 });

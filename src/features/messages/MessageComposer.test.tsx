@@ -19473,6 +19473,7 @@ it("sends a saved draft as draftMessage reports it", async () => {
       },
     ],
     gifs: ["![Party](https://media.example/party.gif)"],
+    privateReaders: "public" as const,
   };
   writeView("scope", "draft:channel", draft);
   const h = mount();

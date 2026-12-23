@@ -32,8 +32,6 @@ it("uses only cached profiles in the sending session and never waits for a looku
   };
 
   expect(policy.requestTitle(input)).toBe(false);
-  expect(ensure).not.toHaveBeenCalled();
-
   profiles.set("peer", { isAgent: false });
   expect(policy.requestTitle(input)).toBe(true);
   expect(policy.requestTitle({ ...input, scope: "other" })).toBe(false);

@@ -725,6 +725,25 @@ it.each([3600, 3800, 3950])(
   },
 );
 
+it("makes no room for messages it will not keep", async () => {
+  const h = await setup();
+  const held = Array.from({ length: 3900 }, (_, i) =>
+    event(peer, "room", BASE + i, mention),
+  );
+  h.accept(...held);
+  const incoming = event(peer, "room", BASE + 5000, mention);
+  h.accept(
+    incoming,
+    // Repeats, and a public channel the viewer can read but has not joined.
+    ...held.slice(0, 250),
+    ...Array.from({ length: 250 }, (_, i) =>
+      event(other, "public", BASE + 5001 + i),
+    ),
+  );
+  const shown = new Set(h.same().items.map((item) => item.messageId));
+  expect([...held, incoming].filter(({ id }) => !shown.has(id))).toEqual([]);
+});
+
 it("keeps Inbox deferral and unaffected channels intact during steady-state 4096-event eviction", async () => {
   vi.useFakeTimers();
   const h = await setup();

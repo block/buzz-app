@@ -4121,29 +4121,33 @@ export function createUnread({
   /** Adds exactly `received`, so a caller can check first that it fits. */
   function admit(received: readonly RelayEvent[], added?: Set<string>) {
     if (closed) return false;
-    // Evict before a batch that overflows, and add its newest rows last, so
-    // making room does not drop the rows it just added.
-    const batch = [...received].sort(order);
-    const fresh = batch.filter(
-      (event) => ACCEPTED_KINDS.has(event.kind) && !events.has(event.id),
-    );
-    let fits =
-      events.size + fresh.length <= EVIDENCE_EVENTS &&
-      bytes + listByteSize(fresh) <= EVIDENCE_BYTES;
-    retract(batch);
+    retract(received);
     const changed = new Set<string>();
-    const incoming = new Map(batch.map((event) => [event.id, event]));
+    const incoming = new Map(received.map((event) => [event.id, event]));
     const owners = channelOwnership((id) => incoming.get(id) ?? events.get(id));
+    // Only rows this will keep count toward making room. Evict before a batch
+    // that overflows, and add its newest rows last, so making room does not
+    // drop the rows it just added.
+    const batch = [...incoming.values()]
+      .filter((event) => {
+        if (!ACCEPTED_KINDS.has(event.kind) || events.has(event.id))
+          return false;
+        const channels = owners(event);
+        return !!channels && [...channels].every(allowed);
+      })
+      .sort(order);
+    let fits =
+      events.size + batch.length <= EVIDENCE_EVENTS &&
+      batch.reduce((total, event) => total + eventBytes(event), bytes) <=
+        EVIDENCE_BYTES;
     let evicted = false;
     let admittedEdits: RelayEvent[] | undefined;
     // Roots of this batch's replies, resolved before an eviction can drop
     // them and recorded as each reply is admitted.
     const pendingRoots = new Map<string, string>();
     for (const [index, event] of batch.entries()) {
-      if (!ACCEPTED_KINDS.has(event.kind) || events.has(event.id)) continue;
       const channels = owners(event);
-      if (!channels || [...channels].some((channel) => !allowed(channel)))
-        continue;
+      if (!channels) continue;
       const size = eventBytes(event);
       if (size > EVIDENCE_BYTES) {
         events.clear();
@@ -4172,7 +4176,7 @@ export function createUnread({
         fits = true;
         verifyHeldRoots();
         for (const pending of batch.slice(index)) {
-          if (pendingRoots.has(pending.id) || events.has(pending.id)) continue;
+          if (pendingRoots.has(pending.id)) continue;
           if (!contentKind(pending) || !threadReference(pending)) continue;
           const found = root(pending);
           if (found !== undefined && found !== pending.id)

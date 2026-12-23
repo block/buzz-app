@@ -4945,13 +4945,17 @@ it("folds first-level verified relays into gutter marks in thread gutter mode wh
     };
     h.snapshot.replies = [...h.snapshot.replies, afterClose];
     h.render(false, afterClose);
-    expect(
-      screen.getByRole("button", {
-        name: /Show message: .*Report after closing/,
-      }),
-    ).toBeVisible();
-
+    const preview = screen.getByRole("button", {
+      name: /Show message: .*Report after closing/,
+    });
+    expect(preview).toBeVisible();
+    act(() => preview.focus());
+    expect(preview).toHaveFocus();
     h.scroll(1000);
+    expect(preview).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Report after closing/ }),
+    ).toHaveFocus();
     const whileReading = {
       ...topRelay2,
       id: "5".repeat(64),

@@ -3411,9 +3411,13 @@ function ThreadMessages({
           data-positioning={positioning || undefined}
           data-trailing={trailing ? "" : undefined}
           onFocus={(event) => {
-            const focusedRow =
-              event.target.closest<HTMLElement>("[data-message-id]");
-            const id = focusedRow?.dataset.messageId;
+            // Keep the mark mounted so dismissing a focused preview can
+            // return focus to it even after a jump outside the viewport.
+            const focusedRow = event.target.closest<HTMLElement>(
+              "[data-message-id], [data-arrival-item]",
+            );
+            const id =
+              focusedRow?.dataset.messageId ?? focusedRow?.dataset.arrivalItem;
             setFocusedMessageId(id && kept.has(id) ? id : undefined);
             controller.setPortalFocus(
               focusedRow && id && !rowsRef.current?.contains(focusedRow)

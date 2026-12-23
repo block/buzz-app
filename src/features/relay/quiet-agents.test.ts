@@ -823,6 +823,8 @@ it.each([
   ["solo", "deleted"],
   ["thread", "missing"],
   ["solo", "missing"],
+  ["thread", "own"],
+  ["solo", "own"],
   ["thread", "ordinary"],
   ["solo", "ordinary"],
   ["thread", "mention"],
@@ -857,6 +859,7 @@ it.each([
       missing: "f".repeat(64),
       same: newer.id,
       older: reply.id,
+      own: "f".repeat(64),
       ordinary: reply.id,
       mention: reply.id,
       direct: reply.id,
@@ -864,6 +867,15 @@ it.each([
     const row = solo
       ? conversationRow(channelId, { kind, preview })
       : threadRow(root.id, channelId, { preview });
+    if (scenario === "own") {
+      const own = message(h.viewer, channelId, "thanks", 2001, tags);
+      preview = own.id;
+      row.preview = {
+        id: preview,
+        pubkey: own.pubkey,
+        created_at: own.created_at,
+      };
+    }
     rows.push({ ...row, unread_from: mark });
     if (solo)
       h.emit([
@@ -874,10 +886,10 @@ it.each([
         ]),
       ]);
     await h.profiles();
-    h.lists.add("example-ci", [{ channelId }]);
+    if (scenario !== "own") h.lists.add("example-ci", [{ channelId }]);
     await h.unread.ensure();
     h.emit(
-      scenario === "ordinary"
+      scenario === "ordinary" || scenario === "own"
         ? [root, reply, newer]
         : [root, newer, reply, quiet],
     );
@@ -913,10 +925,12 @@ it.each([
     const extra = !["ordinary", "mention", "direct", "same"].includes(scenario);
     const expected = extra ? [newer.id, mark] : [newer.id];
     // A later quiet preview can keep the relay unread after the mark clears.
-    const through = ["older", "missing", "quiet", "deleted"].includes(scenario)
+    const through = ["older", "missing", "quiet", "deleted", "own"].includes(
+      scenario,
+    )
       ? mark
       : newer.id;
-    const stillUnread = through !== preview;
+    const stillUnread = scenario !== "own" && through !== preview;
     relay.write(
       applied(expected.length, [
         {

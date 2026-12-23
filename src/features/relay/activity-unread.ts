@@ -508,10 +508,10 @@ class ActivityIntents {
     private readonly rows: RelayRows,
     private readonly base: UnreadCapability,
     private readonly event: EventLookup,
-    private readonly quietAgents?: ActivityUnreadOptions["quietAgents"],
+    private readonly includeReminder: (row: ActivityRow) => boolean,
   ) {}
 
-  /** A reminder can be the only reason a quiet row shows as unread.
+  /** A reminder can keep a row unread behind a quiet or self-authored preview.
    * A whole Activity read covers that exact relay anchor even if it is
    * absent locally. Capture it before the save, alongside the usual plan. */
   private prefixes(
@@ -525,7 +525,7 @@ class ActivityIntents {
       (row.kind === "thread" || row.kind === "solo") &&
       row.unreadFrom &&
       !anchors.includes(row.unreadFrom) &&
-      this.quietAgents?.suppress(row)
+      this.includeReminder(row)
     )
       anchors.push(row.unreadFrom);
     return anchors.map((messageId) => ({
@@ -1590,7 +1590,9 @@ export function createActivityUnread({
     rows,
     base,
     event,
-    display === "relay" ? quietAgents : undefined,
+    (row) =>
+      display === "relay" &&
+      (row.preview?.pubkey === viewer || !!quietAgents?.suppress(row)),
   );
   const send: Send = (sent, captured) => {
     if (sent.length) void store.send(sent, captured).catch(() => {});

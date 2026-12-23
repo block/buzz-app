@@ -148,6 +148,12 @@ if that desktop app is up and running.
   hidden. The main pane starts on the conversation unless you open a thread
   link. Closed tabs stay closed; inline sheets do not reopen. Calls and apps
   always open as tabs on the right.
+  A thread tab you rename keeps that name on this device after you close
+  it, and takes it again when the thread reopens. A tab opened from a link
+  to a reply takes its name, and can be renamed, once its thread has loaded.
+  A thread's sheet shows the same name in place of **Thread**; rename it there
+  as you would a tab: double-click its title, press **F2**, or right-click it
+  and choose **Rename thread**.
 - **Canvas**: a channel with Canvas content shows **View canvas** in its
   header. Use **Channel actions → View canvas** to start one. Choose **Editing**
   for formatting tools. In Editing, toggle **Markdown source** to edit the

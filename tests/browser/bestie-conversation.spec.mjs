@@ -369,6 +369,65 @@ test("Bestie main and thread messages open the shared forwarding dialog", async 
 test.describe("Inline", () => {
   test.use({ threadPlacement: "inline" });
 
+  test("a rename started while the thread loads keeps its focus", async ({
+    page,
+  }) => {
+    await page.goto("/tests/fixtures/bestie-conversation.html");
+    const surface = page.locator("[data-details-sheet-surface]");
+    await page.evaluate(() => window.bestieFixture.holdThreads());
+    await page
+      .getByRole("button", { name: "View thread: 1 reply" })
+      .first()
+      .click();
+    await surface.getByText("Thread", { exact: true }).dblclick();
+    const field = page.getByRole("textbox", { name: "Thread name" });
+    await field.fill("Launch");
+    await expect(page.locator("[data-revealed]")).toHaveCount(0);
+    await page.evaluate(() => window.bestieFixture.releaseThreads());
+    await expect(page.locator("[data-revealed]")).toHaveCount(1);
+    // The reply box doesn't take focus from a rename under way.
+    await expect(field).toBeFocused();
+    await page.keyboard.type(" plan");
+    await page.keyboard.press("Enter");
+    await expect(
+      surface.getByRole("heading", { name: "Launch plan", exact: true }),
+    ).toBeVisible();
+    await expect(
+      surface.getByRole("textbox", { name: "Reply to thread" }),
+    ).toHaveText("");
+    // Linked to a reply whose root is already read, the sheet can be renamed
+    // before the reply arrives; the reply's row doesn't take the field's focus.
+    await surface
+      .getByRole("button", { name: "Close", exact: true })
+      .first()
+      .click();
+    await expect(surface).toHaveCount(0);
+    await page.evaluate(() => window.bestieFixture.holdThreads());
+    await page.evaluate(() => {
+      const fixture = window.bestieFixture;
+      void fixture.open({
+        ...fixture.target(),
+        route: {
+          version: 1,
+          params: {
+            channelId: fixture.channelId,
+            inline: fixture.rootIds[0],
+            inlineMessage: fixture.replyIds[0],
+          },
+        },
+      });
+    });
+    await surface
+      .getByRole("heading", { name: "Launch plan", exact: true })
+      .dblclick();
+    await field.fill("Retro");
+    await page.evaluate(() => window.bestieFixture.releaseThreads());
+    await expect(page.locator("[data-message-id][tabindex='-1']")).toHaveCount(
+      1,
+    );
+    await expect(field).toBeFocused();
+  });
+
   test("Bestie opens threads over its composer and expands details in place", async ({
     page,
   }) => {

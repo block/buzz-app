@@ -565,17 +565,43 @@ test.describe("Inline", () => {
       .getByRole("button", { name: "Move to side panel", exact: true })
       .click();
     await expect(threadTab(page, root)).toBeVisible();
+    // The thread's name heads it in either place.
+    await threadTab(page, root).dblclick();
+    await page.getByRole("textbox", { name: "Tab name" }).fill("Launch plan");
+    await page.keyboard.press("Enter");
     await reply(side(page)).click();
     await page.keyboard.type("Draft from the tab");
     await side(page)
       .getByRole("button", { name: "Move inline", exact: true })
       .click();
     await expect(threadTab(page, root)).toHaveCount(0);
-    await expect(sheet(page)).toBeVisible();
-    await expect(reply(sheet(page))).toHaveText("Draft from the tab");
+    const named = (name) =>
+      page.locator("[data-details-sheet-surface]").filter({
+        has: page.getByRole("heading", { name, exact: true }),
+      });
+    await expect(reply(named("Launch plan"))).toHaveText("Draft from the tab");
+    // The sheet hands focus to its draft as it opens, so let that land before
+    // the title is focused for the shortcut.
+    await expect(reply(named("Launch plan"))).toBeFocused();
+    // Renamed in place, as a tab is.
+    await named("Launch plan")
+      .getByText("Launch plan", { exact: true })
+      .focus();
+    await page.keyboard.press("F2");
+    await page.getByRole("textbox", { name: "Thread name" }).fill("Retro");
+    await page.keyboard.press("Enter");
+    await expect(
+      named("Retro").getByText("Retro", { exact: true }),
+    ).toBeFocused();
     // The tab's visit retired with it: Back never shows the tab again.
     await page.goBack();
     await expect(threadTab(page, root)).toHaveCount(0);
+    // Reopened, the thread keeps the name it was given inline.
+    await clickRow(page, viewThread(page, root));
+    await named("Retro")
+      .getByRole("button", { name: "Move to side panel", exact: true })
+      .click();
+    await expect(threadTab(page, root)).toHaveText("Retro");
   });
 
   // The tab's menu offers it too, for a tab the header doesn't show.

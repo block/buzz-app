@@ -169,6 +169,36 @@ test.describe("Inline", () => {
       });
     await expect(channel).toBeVisible();
     await expect(side(page).getByRole("tab")).toHaveCount(0);
+    // A rename, even one cancelled, keeps focus from only its own opening:
+    // a later link into this thread still focuses the reply it names.
+    await thread(page).getByText("Thread", { exact: true }).dblclick();
+    await expect(
+      page.getByRole("textbox", { name: "Thread name" }),
+    ).toBeFocused();
+    await page.keyboard.press("Escape");
+    const other = app.append(
+      "primary",
+      "alpha",
+      "Other reply",
+      true,
+      false,
+      root.id,
+    );
+    const otherLink = app.append(
+      "primary",
+      "beta",
+      `See <buzz://message?channel=alpha&id=${other.id}&thread=${root.id}>`,
+    );
+    await activate(
+      page
+        .locator(`[data-channel-timeline] [data-message-id="${otherLink.id}"]`)
+        .getByRole("link", { name: /Alpha$/ }),
+    );
+    await expect(
+      thread(page).locator(`[data-message-id="${other.id}"]`),
+    ).toBeFocused();
+    await page.goBack();
+    await expect(thread(page).getByText("Linked reply")).toBeVisible();
     // Close leaves the reader where they were, on the link they followed.
     await close(thread(page)).click();
     await expect(thread(page)).toHaveCount(0);

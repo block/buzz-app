@@ -29,7 +29,10 @@ import {
 import { PanelsService } from "../../features/panels/service";
 import type { ChannelMessage } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
-import type { ConversationTab as Tab } from "./useChannelTabState";
+import {
+  type ConversationTab as Tab,
+  useThreadName,
+} from "./useChannelTabState";
 import {
   ConversationWorkspace,
   PageTabs,
@@ -152,28 +155,45 @@ vi.mock("./ConversationTab", async () => {
 // The sheet draws itself over a mounted composer; this owner decides it shows.
 vi.mock("./InlineThreadSheet", () => ({
   InlineThreadSheet: ({
+    session,
     channelId,
     rootId,
     messageId,
     close,
     onResolvedRoot,
   }: {
+    session: RelaySession;
     channelId: string;
     rootId: string;
     messageId?: string;
     close(): void;
     onResolvedRoot?: (rootId: string) => void;
-  }) => (
-    <section aria-label="Inline thread">
-      {`${rootId} in ${channelId} at ${messageId ?? rootId}`}
-      <button type="button" onClick={close}>
-        Close thread
-      </button>
-      <button type="button" onClick={() => onResolvedRoot?.("root")}>
-        Resolve root
-      </button>
-    </section>
-  ),
+  }) => {
+    const { rename, found } = useThreadName(
+      session,
+      channelId,
+      rootId,
+      messageId,
+    );
+    return (
+      <section aria-label="Inline thread">
+        {`${rootId} in ${channelId} at ${messageId ?? rootId}`}
+        {rename && <button type="button">Rename thread</button>}
+        <button type="button" onClick={close}>
+          Close thread
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            found("root");
+            onResolvedRoot?.("root");
+          }}
+        >
+          Resolve root
+        </button>
+      </section>
+    );
+  },
 }));
 beforeEach(() => {
   vi.stubGlobal(
@@ -217,6 +237,7 @@ function fixture(visits?: boolean) {
   ]);
   const available: never[] = [];
   const session = {
+    scope: "origin:viewer",
     viewer: "viewer",
     live: {
       subscribe: () => () => {},
@@ -949,10 +970,34 @@ it.each(["inline", "side"] as const)(
       // Without its root, a reply reads as the root until the thread finds
       // the real one, and stays the message the sheet opens at.
       expect(openMessage({ channelId: "beta", messageId: "reply" })).toBe(true);
+      expect(
+        screen.queryByRole("button", { name: "Rename thread" }),
+      ).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Resolve root" }));
       expect(
         screen.getByRole("region", { name: "Inline thread" }),
       ).toHaveTextContent("root in beta at reply");
+      expect(
+        screen.getByRole("button", { name: "Rename thread" }),
+      ).toBeVisible();
+      act(() => workspace.current?.closeMessage());
+      // A link that names its own root, or View replies, needs no finding:
+      // the sheet can be renamed at once.
+      expect(
+        openMessage({
+          channelId: "beta",
+          messageId: "root",
+          threadRootId: "root",
+        }),
+      ).toBe(true);
+      expect(
+        screen.getByRole("button", { name: "Rename thread" }),
+      ).toBeVisible();
+      act(() => workspace.current?.closeMessage());
+      fireEvent.click(screen.getByRole("button", { name: "View replies" }));
+      expect(
+        screen.getByRole("button", { name: "Rename thread" }),
+      ).toBeVisible();
       act(() => workspace.current?.closeMessage());
     } else {
       act(() => workspace.current?.closeMessage());

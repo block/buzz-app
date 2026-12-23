@@ -315,8 +315,10 @@ const pixels = (value: string) => Number.parseFloat(value) || 0;
 /** How much a running transform, such as an opening sheet's, scales the row.
  * WebKit advances it between reads, so rects are divided by it: the same
  * control must read the same width each time, or the fold never settles. */
-const rowScale = (row: HTMLElement) =>
-  row.getBoundingClientRect().width / row.offsetWidth || 1;
+function rowScale(row: HTMLElement) {
+  const scale = row.getBoundingClientRect().width / row.offsetWidth;
+  return scale > 0 && Number.isFinite(scale) ? scale : 1;
+}
 
 /** Drops what dividing by the scale leaves past a hundredth of a pixel. */
 const hundredths = (width: number) => Math.round(width * 100) / 100;
@@ -337,7 +339,13 @@ function slotWidth(slot: Element, scale: number) {
       }
       const rect = child.getBoundingClientRect();
       if (!rect.width || !rect.height) continue;
-      if (rect.width <= scale && rect.height <= scale) continue;
+      // Rounded, as the scale is off by a hair when the row's width is
+      // fractional.
+      if (
+        Math.round(rect.width / scale) <= 1 &&
+        Math.round(rect.height / scale) <= 1
+      )
+        continue;
       left = Math.min(left, rect.left / scale - pixels(style.marginLeft));
       right = Math.max(right, rect.right / scale + pixels(style.marginRight));
     }

@@ -1228,6 +1228,8 @@ function behindBusyChannels(flags?: unknown, heldList?: Promise<void>) {
     ...h,
     ...{ root, reply, dm, solo, byId, edited, marks, upstream: relay },
     unread: () => h.session.unread.inbox().items.filter(hasUnread),
+    /** Something shows Activity, as in the selected community. */
+    show: () => h.session.unread.subscribeInbox(() => {}),
   };
 }
 
@@ -1235,6 +1237,13 @@ it("Activity lists unread conversations whose messages the newest sample missed,
   const h = behindBusyChannels(CARRIED_FLAGS);
   const thread = { kind: "thread", channelId: CHANNEL, rootId: h.root.id };
   await h.session.unread.ensure();
+  await vi.waitFor(() =>
+    expect(h.session.relayActivity?.snapshot().status).toBe("ready"),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  // Open only for its agents or its badge, the community reads none of them.
+  expect(h.byId).toEqual([]);
+  h.show();
   await vi.waitFor(() =>
     expect(h.unread()).toMatchObject([
       { channelId: "chat", preview: "quiet result" },
@@ -1272,6 +1281,7 @@ it("Activity lists unread conversations whose messages the newest sample missed,
 it("missed messages are read once carryover finishes, and again only after a list read or repair", async () => {
   vi.useFakeTimers();
   const h = behindBusyChannels();
+  h.show();
   h.upstream.fails = true;
   await h.session.unread.ensure();
   await vi.advanceTimersByTimeAsync(5_000);
@@ -1301,6 +1311,7 @@ it("missed messages are read once carryover finishes, and again only after a lis
 it("missed messages are read one pass at a time, and only new ones until the next repair", async () => {
   vi.useFakeTimers();
   const h = behindBusyChannels(CARRIED_FLAGS);
+  const hide = h.show();
   // Your message from another device, in an unread conversation, has the list
   // read again.
   const listRead = async (at: number) => {
@@ -1343,6 +1354,15 @@ it("missed messages are read one pass at a time, and only new ones until the nex
   release();
   await vi.advanceTimersByTimeAsync(1_000);
   expect(h.byId.slice(3)).toEqual([[gone]]);
+
+  // Nothing shows Activity, as after switching community, until it does again.
+  hide();
+  await h.session.unread.refresh();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(h.byId).toHaveLength(4);
+  h.show();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(h.byId.slice(4)).toEqual([[gone]]);
 });
 
 it("edits give way to message reads, and are not read after a repair that evicts", async () => {
@@ -1351,6 +1371,7 @@ it("edits give way to message reads, and are not read after a repair that evicts
     releaseList = resolve;
   });
   const h = behindBusyChannels(CARRIED_FLAGS, list);
+  h.show();
   const found = message(h.peer, CHANNEL, "in the sample", 16);
   const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
   let releaseIds = () => {};

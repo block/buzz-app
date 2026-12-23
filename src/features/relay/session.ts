@@ -2414,9 +2414,25 @@ export function createRelaySession(
     const stopNipRsSettled = reads.subscribe(syncNipRsSettled);
     lifetime.signal.addEventListener("abort", stopNipRsSettled, { once: true });
   }
+  /** One entry per view of this session's Activity. A community open only for
+   * its agents or its badge has none. */
+  const inboxViews = new Set<object>();
+  let retainListed = () => {};
   const unreadCapability = relayActivity
     ? createActivityUnread({
-        base: unread.capability,
+        base: {
+          ...unread.capability,
+          subscribeInbox(listener) {
+            const stop = unread.capability.subscribeInbox(listener);
+            const view = {};
+            inboxViews.add(view);
+            retainListed();
+            return () => {
+              inboxViews.delete(view);
+              stop();
+            };
+          },
+        },
         store: relayActivity,
         viewer: transport?.viewer ?? "",
         event: unread.event,
@@ -2452,10 +2468,16 @@ export function createRelaySession(
     // Activity lists conversations from their messages, and a repair reads only
     // the newest across many channels. Read what the relay's other unread DM,
     // Solo and thread rows show; a thread also needs its root to open. Once per
-    // list read or repair, so other traffic asks for nothing.
+    // list read or repair, so other traffic asks for nothing, and only while
+    // something shows Activity.
     let listed = "";
-    const retainListed = () => {
-      if (!relayActivity.isCarried || !relayActivity.isRefreshed) return;
+    retainListed = () => {
+      if (
+        !inboxViews.size ||
+        !relayActivity.isCarried ||
+        !relayActivity.isRefreshed
+      )
+        return;
       const key = `${relayActivity.listReads}:${unread.repairs()}`;
       if (key === listed) return;
       listed = key;

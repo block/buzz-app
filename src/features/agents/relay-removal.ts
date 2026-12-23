@@ -119,6 +119,8 @@ export type AgentRecordEntry = Readonly<{
   runtime: string;
   /** The record this replaces, whose other settings and tags it keeps. */
   prior?: AgentRecordBody | undefined;
+  /** created_at of the newest record seen, which this one is dated after. */
+  supersedes?: number | undefined;
 }>;
 
 /** Publishes the viewer's kind 30177 record of an agent, replacing any
@@ -129,7 +131,7 @@ export type AgentRecordEntry = Readonly<{
  * every setting of the one it replaces and defaults those two. */
 export async function publishAgentRecord(
   session: Pick<RelaySession, "outbox">,
-  { pubkey, name, picture, runtime, prior }: AgentRecordEntry,
+  { pubkey, name, picture, runtime, prior, supersedes }: AgentRecordEntry,
   signal: AbortSignal,
 ): Promise<{
   prior: AgentRecordBody;
@@ -158,7 +160,12 @@ export async function publishAgentRecord(
       .map((tag) => [...tag]),
   ];
   const id = outbox.send(
-    { kind: 30177, content: JSON.stringify(content), tags },
+    {
+      kind: 30177,
+      content: JSON.stringify(content),
+      tags,
+      ...(supersedes !== undefined && { supersedes }),
+    },
     undefined,
     () => !signal.aborted,
   );

@@ -138,12 +138,14 @@ function page(filter: ReadFilter, history: readonly RelayEvent[]) {
 /** Channels with alpha's thread root beyond its head page, or, with
  * `root: false`, absent from its history. Alpha's older pages, and with
  * `holdHead` its head too, wait for `release()`. A `cached` session has only
- * alpha's saved head until `connect()`. */
+ * alpha's saved head until `connect()`; an `unreachable` relay fails every
+ * read. */
 async function channelsPage({
   root = true,
   cached = false,
   holdHead = false,
   prepared = false,
+  unreachable = false,
 } = {}) {
   const { viewer, authority, reply, newer, channels } = fixture;
   const alpha = [...(root ? [fixture.root] : []), reply, ...newer];
@@ -153,6 +155,7 @@ async function channelsPage({
     relayAuthor: authority.pubkey,
     media: () => undefined,
     query: async (filters) => {
+      if (unreachable) throw new Error("Relay unreachable");
       const window = filters.find((filter) => filter.top_level);
       if (!window)
         return [...channels, ...alpha].filter((event) =>
@@ -533,6 +536,20 @@ it("shows a cached session's rows, then seeks beside them once it connects", asy
       .some((body) => body.holding),
   ).toBe(false);
   expect(timeline("alpha")).toBe(list);
+});
+
+it("shows a message its saved head holds while the relay can't be reached", async () => {
+  const h = await channelsPage({ cached: true, unreachable: true });
+  const saved = fixture.newer.at(-1);
+  if (!saved) throw new Error("No saved message");
+  const first = h.visit(h.target("alpha", { messageId: saved.id }), "visit");
+  h.go(first);
+  await vi.waitFor(() =>
+    expect(latest("alpha")).toMatchObject({ navigation: first }),
+  );
+  expect(h.session.channels.window("alpha").freshness).toBe("cached");
+  expect(latest("alpha")?.inlineTarget).toBeUndefined();
+  expect(first.resolve).not.toHaveBeenCalled();
 });
 
 it("keeps channel settings opened from cached content through live hydration", async () => {

@@ -138,7 +138,10 @@ import { UnreadOptions } from "./UnreadBadge";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 import { OpenPinnedMessagesContext } from "../../features/messages/use-pins";
 import { LinkThreadTabContext } from "../../features/conversation/LinkLabelContext";
-import { placeExactOpening } from "../../features/conversation/exact-opening";
+import {
+  placeExactOpening,
+  placeSavedOpening,
+} from "../../features/conversation/exact-opening";
 import { confirmedChannel } from "../../features/conversation/ConfirmedChannel";
 import { ConversationHost } from "../../features/conversation/ConversationHost";
 import { ThreadLinkOffer } from "../../features/messages/thread-link-offer";
@@ -1380,11 +1383,11 @@ function ChannelWorkspace({
     request: PageNavigation;
     inTimeline: boolean;
     rootId?: string;
+    /** Revealed from the saved timeline before the relay could confirm it. */
+    saved?: true;
   }>();
   useEffect(() => {
     if (
-      cached ||
-      current?.cached ||
       !navigation ||
       !requestedMessage ||
       requestedThread === requestedMessage ||
@@ -1393,10 +1396,18 @@ function ChannelWorkspace({
       navigation.signal.aborted
     )
       return;
+    const saved = cached || current?.cached;
     let selected = false;
     const choose = () => {
       if (selected || navigation.signal.aborted) return;
       const window = queries.channels.window(currentId);
+      if (saved) {
+        const placement = placeSavedOpening(window, requestedMessage);
+        if (!placement) return;
+        selected = true;
+        setExactOpening({ request: navigation, ...placement, saved: true });
+        return;
+      }
       // A reply that names its root opens its thread at once rather than wait
       // for the channel head; the thread reads its own root and reports the
       // real one. A loaded head still places a top-level message in the
@@ -1408,11 +1419,16 @@ function ChannelWorkspace({
         return;
       selected = true;
       // Freeze the presentation for this attempt. An isolated lookup or later
-      // live event must not move an already-opened thread into the timeline.
-      setExactOpening({
-        request: navigation,
-        ...placeExactOpening(window, requestedMessage),
-      });
+      // live event must not move an already-opened thread into the timeline,
+      // nor the relay a message its saved copy already revealed.
+      setExactOpening((shown) =>
+        shown?.request === navigation && shown.saved
+          ? shown
+          : {
+              request: navigation,
+              ...placeExactOpening(window, requestedMessage),
+            },
+      );
     };
     const stop = queries.channels.subscribeWindow(currentId, choose);
     choose();
@@ -1429,10 +1445,13 @@ function ChannelWorkspace({
   ]);
   // A live connection can still be confirming its restored membership. Keep
   // the pending intent; an exact reader cannot use display-only authority.
+  // Only a message the saved timeline already shows is revealed meanwhile.
   const exact = useMemo(
     () =>
       cached || current?.cached
-        ? undefined
+        ? exactOpening?.saved && exactOpening.request === navigation
+          ? exactOpening
+          : undefined
         : navigation && requestedInChannel
           ? { request: navigation, inTimeline: true }
           : navigation &&

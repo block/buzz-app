@@ -22216,6 +22216,20 @@ it("skips rereading the agent list on a continuous reconnect, and rereads withou
   resettleProfiles(false);
   await settle();
   expect(listingReads).toBe(2);
+  // Cut again while that read is under way: one more read follows it, however
+  // many gaps it covers.
+  resettleProfiles(false);
+  resettleProfiles(false);
+  await settle();
+  expect(listingReads).toBe(2);
+  resolveReconnectRead?.([addedElsewhere]);
+  await settle();
+  expect(listingReads).toBe(3);
+  resolveReconnectRead?.([initial, addedElsewhere]);
+  await vi.waitFor(() => expect(service.find(hostedKey)?.name).toBe("Sky"));
+  resettleProfiles(true);
+  await settle();
+  expect(listingReads).toBe(3);
 });
 
 it("keeps a newer live listing that arrives while a reconnect read is in flight", async () => {

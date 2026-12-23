@@ -10316,6 +10316,7 @@ export class AgentsService extends Service implements Agents {
     let listingsStarted = false;
     let listingsOwed = false;
     let listingsEpoch = 0;
+    let listingsRead = Promise.resolve();
     const stopProfilesResumed =
       session.subscribeProfilesResumed?.((continuous) => {
         const binding = this.bound.get(origin)?.binding;
@@ -10329,7 +10330,11 @@ export class AgentsService extends Service implements Agents {
         }
         listingsOwed = true;
         const epoch = ++listingsEpoch;
-        void this.readListings(origin, binding).then((ok) => {
+        // A read under way may predate this gap, so another follows it, unless
+        // a later gap's read will cover both.
+        listingsRead = listingsRead.then(async () => {
+          if (epoch !== listingsEpoch) return;
+          const ok = await this.readListings(origin, binding);
           if (ok && epoch === listingsEpoch) listingsOwed = false;
         });
       }) ?? (() => {});

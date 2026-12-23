@@ -251,7 +251,7 @@ test.describe("owner", () => {
       await audience.click();
       await page.getByRole("option", { name: "Private", exact: true }).click();
       await expect(confirm).toHaveAccessibleDescription(
-        "Only chat members will have access. People who joined while it was View only are members and keep reading until you remove them in People.",
+        "Only chat members will have access. People who joined while it was View only are members and keep reading until you remove them in People. You won’t be able to reopen it, even if you remove its other members.",
       );
       await expect(
         confirm.getByRole("button", { name: "Cancel", exact: true }),
@@ -289,7 +289,7 @@ test.describe("owner", () => {
       await audience.click();
       await page.getByRole("option", { name: "Private", exact: true }).click();
       await expect(confirm).toHaveAccessibleDescription(
-        "Only chat members will have access. People who already joined remain members and keep their access until you remove them in People. You won’t be able to switch back to Public here.",
+        "Only chat members will have access. People who already joined remain members and keep their access until you remove them in People. You won’t be able to switch back to Public here. You won’t be able to reopen it, even if you remove its other members.",
       );
       await expect(
         confirm.getByRole("button", { name: "Change access", exact: true }),

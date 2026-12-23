@@ -212,10 +212,13 @@ it("a changed draft is checked again immediately before dispatch", async () => {
       ...f,
       confirmed: base,
       check: () => {
-        if (++calls === 3) throw new Error("Draft changed");
+        if (++calls === 4) throw new Error("Draft changed");
       },
     }),
   ).rejects.toThrow("Draft changed");
+  // The save asked, and the changed draft stopped it before dispatch.
+  expect(f.save).toHaveBeenCalledOnce();
+  expect(f.session.channelDetails.snapshot(id)).toBeUndefined();
 });
 
 it("checks destination membership without a recipient limit or grants", async () => {
@@ -256,6 +259,7 @@ it("refuses to share a private chat that has other members", async () => {
           [person, {}],
         ]),
       owner: (pubkey: string) => (pubkey === ownAgent ? viewer : undefined),
+      ensure: async () => {},
     },
     agentChoices: { snapshot: () => ({ identities: [], complete: true }) },
   });
@@ -274,3 +278,91 @@ it("refuses to share a private chat that has other members", async () => {
   ).rejects.toThrow("This chat has other members");
   expect(f.save).not.toHaveBeenCalled();
 });
+
+it("loads the roster, profiles and agents before deciding a chat can be shared", async () => {
+  const f = fixture();
+  const person = "d".repeat(64);
+  const [chat] = f.channels;
+  if (!chat) throw new Error("missing chat");
+  const profiles = new Map<string, object>();
+  let complete = false;
+  // Nothing is loaded yet: the cached roster predates the person joining.
+  f.refreshRoster.mockImplementation(async () => {
+    chat.members = [viewer, person];
+    return true;
+  });
+  const ensure = vi.fn(async (ids: readonly string[]) => {
+    for (const pubkey of ids) profiles.set(pubkey, {});
+  });
+  const refresh = vi.fn(async () => {
+    complete = true;
+  });
+  Object.assign(f.session, {
+    profiles: { snapshot: () => profiles, ensure },
+    agentChoices: { snapshot: () => ({ identities: [], complete }), refresh },
+  });
+  await expect(shareSoloChatAccess(f.session, id, f)).rejects.toThrow(
+    "This chat has other members",
+  );
+  expect(ensure).toHaveBeenCalledExactlyOnceWith([person]);
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(f.save).not.toHaveBeenCalled();
+});
+
+it("leaves the decision to the relay when that evidence cannot load", async () => {
+  const f = fixture();
+  const [chat] = f.channels;
+  if (!chat) throw new Error("missing chat");
+  chat.members = [viewer, "d".repeat(64)];
+  f.refreshRoster.mockRejectedValue(new Error("Offline"));
+  const offline = vi.fn(async () => {
+    throw new Error("Offline");
+  });
+  Object.assign(f.session, {
+    profiles: { snapshot: () => new Map(), ensure: offline },
+    agentChoices: {
+      snapshot: () => ({ identities: [], complete: false }),
+      refresh: offline,
+    },
+  });
+  expect(await shareSoloChatAccess(f.session, id, f)).toMatchObject({
+    visibility: "private",
+  });
+});
+
+it.each(["cancelled", "timed out"])(
+  "stops waiting for slow profile reads once %s",
+  async (reason) => {
+    const f = fixture();
+    const [chat] = f.channels;
+    if (!chat) throw new Error("missing chat");
+    chat.members = [viewer, "d".repeat(64)];
+    const caller = new AbortController();
+    const deadline = new AbortController();
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockReturnValue(deadline.signal);
+    try {
+      const ensure = vi.fn(() => new Promise<void>(() => {}));
+      Object.assign(f.session, {
+        profiles: { snapshot: () => new Map(), ensure },
+        agentChoices: { snapshot: () => ({ identities: [], complete: true }) },
+      });
+      const share = shareSoloChatAccess(f.session, id, {
+        ...f,
+        signal: caller.signal,
+      });
+      await vi.waitFor(() => expect(ensure).toHaveBeenCalledOnce());
+      if (reason === "cancelled") {
+        caller.abort(new Error("Closed"));
+        await expect(share).rejects.toThrow("Closed");
+      } else {
+        deadline.abort();
+        expect(await share).toMatchObject({ visibility: "private" });
+      }
+      expect(f.save).not.toHaveBeenCalled();
+    } finally {
+      timeout.mockRestore();
+    }
+  },
+);

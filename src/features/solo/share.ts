@@ -7,6 +7,7 @@ import {
 import { canAddMembers, canShareSoloChat } from "../channel-members/members";
 import type { ChannelSummary } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
+import { abortable } from "../agent-harness/session-scope";
 import { ownSolo, soloLabels } from "./labels";
 import {
   generalAccessPolicy,
@@ -76,6 +77,45 @@ export async function checkShareDestination(
     );
 }
 
+const OPENING_EVIDENCE_TIMEOUT_MS = 5_000;
+
+/** Load what `openingBlocked` reads: a pasted link can reach Share before any
+ * dialog has. Best effort and time-limited, since the relay still decides. */
+async function loadOpeningEvidence(
+  session: RelaySession,
+  id: string,
+  signal: AbortSignal,
+) {
+  const limit = AbortSignal.any([
+    signal,
+    AbortSignal.timeout(OPENING_EVIDENCE_TIMEOUT_MS),
+  ]);
+  // Profile and agent reads take no signal and retry, so stop waiting instead.
+  const settle = async (work: Promise<unknown> | undefined) => {
+    if (work) await abortable(work, limit).catch(() => {});
+    signal.throwIfAborted();
+  };
+  await settle(
+    session.channels.refreshRoster?.(id, {
+      consistency: "strong",
+      signal: limit,
+    }),
+  );
+  const others = session.channels
+    .list()
+    .channels.find((item) => item.id === id)
+    ?.members?.filter((pubkey) => pubkey !== session.viewer);
+  if (!others?.length) return;
+  await settle(
+    Promise.allSettled([
+      session.profiles.ensure(others),
+      session.agentChoices.snapshot().complete
+        ? undefined
+        : session.agentChoices.refresh(),
+    ]),
+  );
+}
+
 /** Both share entry points confirm Private and View only chats. Public stays intact.
  * Return the signed snapshot for consent; confirmed Private writes use the existing
  * details owner and retain its exact uncertain attempt for explicit checking. */
@@ -115,6 +155,8 @@ export async function shareSoloChatAccess(
     throw new Error("Chat selection changed. Try sharing again.");
   if (base.visibility === "public")
     return base.joinRole === "guest" && !confirmed ? base : undefined;
+  await loadOpeningEvidence(session, id, signal);
+  check();
   const source = session.channels
     .list()
     .channels.find((item) => item.id === id);

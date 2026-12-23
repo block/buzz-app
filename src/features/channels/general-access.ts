@@ -45,8 +45,9 @@ export function generalAccessPolicy(
   };
 }
 
-export const OPENING_BLOCKED_REASON =
-  "Has other members. Create a new channel instead.";
+export const openingBlockedReason = (subject = "channel") =>
+  `Has other members. Create a new ${subject} instead.`;
+export const OPENING_BLOCKED_REASON = openingBlockedReason();
 
 /** Whether the relay will refuse to open this private channel: it has a member
  * who is neither the viewer nor one of the viewer's own agents (NIP-OA). The

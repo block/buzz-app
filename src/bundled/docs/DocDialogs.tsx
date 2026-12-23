@@ -9,6 +9,7 @@ import {
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { MemberChange } from "../../features/channel-members/administration-protocol";
 import { ChannelMembersDialog } from "../channels/ChannelMembersDialog";
+import { useOpeningBlocked } from "../../features/channels/use-opening-blocked";
 import { useChannelIdentityNames } from "../../features/identity-names/react";
 import { useProfileGeneration } from "../../features/relay/react";
 import { formatPublicKey } from "../../shared/identity/public-key";
@@ -112,6 +113,12 @@ export function DocSharing({
   };
   const roles =
     administration.status === "ready" ? administration.authority : undefined;
+  // Either roster can miss someone just added while the other rereads or fails to.
+  // Counting someone just removed is right too: the relay still refuses to open.
+  const openingBlocked = useOpeningBlocked(session, [
+    ...Object.keys(administration.authority?.roles ?? {}),
+    ...(session.channels.get?.(channel)?.members ?? []),
+  ]);
   const change = async (change: MemberChange, signal: AbortSignal) => {
     const role = change.role;
     if (role === "owner")
@@ -167,6 +174,7 @@ export function DocSharing({
             capability={access}
             recovery={session.recovery}
             channelId={channel}
+            openingBlocked={openingBlocked}
             policy={{
               subject: "doc",
               allowPublic: false,

@@ -573,7 +573,7 @@ it.each(["guest", "member"] as const)(
     await user.click(audience);
     await user.click(await screen.findByRole("option", { name: "Private" }));
     expect(screen.getByRole("alertdialog")).toHaveAccessibleDescription(
-      `Only chat members will have access.${role === "guest" ? " People who joined while it was View only are members and keep reading until you remove them in People." : ""}`,
+      `Only chat members will have access.${role === "guest" ? " People who joined while it was View only are members and keep reading until you remove them in People." : ""} You won’t be able to reopen it, even if you remove its other members.`,
     );
     expect(t.published).toEqual([]);
     await user.click(screen.getByRole("button", { name: "Change access" }));
@@ -636,7 +636,7 @@ it.each(["guest", "member"] as const)(
       expect(
         await screen.findByRole("alertdialog"),
       ).toHaveAccessibleDescription(
-        "Only chat members will have access. People who joined while it was View only are members and keep reading until you remove them in People.",
+        "Only chat members will have access. People who joined while it was View only are members and keep reading until you remove them in People. You won’t be able to reopen it, even if you remove its other members.",
       );
       await act(async () => {
         reject(new Error("Roles unavailable"));
@@ -648,7 +648,7 @@ it.each(["guest", "member"] as const)(
       expect(
         await screen.findByRole("alertdialog"),
       ).toHaveAccessibleDescription(
-        "Only chat members will have access. People who joined while it was View only are members and keep reading until you remove them in People.",
+        "Only chat members will have access. People who joined while it was View only are members and keep reading until you remove them in People. You won’t be able to reopen it, even if you remove its other members.",
       );
       await user.keyboard("{Escape}");
       expect(t.published).toEqual([]);

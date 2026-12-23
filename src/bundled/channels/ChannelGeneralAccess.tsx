@@ -35,7 +35,7 @@ import {
   generalAccessOptions,
   generalAccessPolicy,
   generalAccessValue,
-  OPENING_BLOCKED_REASON,
+  openingBlockedReason,
 } from "../../features/channels/general-access";
 
 /** Resource wording and participation policy; relay authorization remains authoritative. */
@@ -221,6 +221,9 @@ function ChannelGeneralAccessEditor({
   const closed = access === "private" && openingBlocked;
   // The opening check can settle after the confirmation opened.
   const choiceOpensClosed = closed && choice?.visibility === "public";
+  const blockedReason = openingBlockedReason(policy?.subject);
+  const closesOneWay =
+    openingBlocked && access !== "private" && choice?.visibility === "private";
   const Icon =
     access === "public"
       ? GlobeIcon
@@ -386,7 +389,7 @@ function ChannelGeneralAccessEditor({
                         ? {
                             ...option,
                             disabled: true,
-                            description: OPENING_BLOCKED_REASON,
+                            description: blockedReason,
                           }
                         : option,
                     ),
@@ -410,7 +413,7 @@ function ChannelGeneralAccessEditor({
           <AlertDialog
             title="Change general access?"
             description={[
-              choiceOpensClosed ? OPENING_BLOCKED_REASON : "",
+              choiceOpensClosed ? blockedReason : "",
               solo && choice.visibility === "public"
                 ? SOLO_ACCESS_DISCLOSURE
                 : choice.visibility !== base.visibility
@@ -435,6 +438,9 @@ function ChannelGeneralAccessEditor({
                 : "",
               restrictPublic && access === "public"
                 ? "You won’t be able to switch back to Public here."
+                : "",
+              closesOneWay
+                ? "You won’t be able to reopen it, even if you remove its other members."
                 : "",
               // The relay keeps the flag but refuses changing it on a private channel.
               choice.visibility === "private" && autoJoin

@@ -963,6 +963,58 @@ it("refuses a staged opening the opening check closes after consent opened", asy
   );
 });
 
+it("names the plugin's resource when opening is blocked", async () => {
+  const h = harness();
+  h.load.mockResolvedValue({ ...base, visibility: "private" });
+  const user = userEvent.setup();
+  render(
+    <ChannelGeneralAccess
+      capability={h.capability}
+      channelId="alpha"
+      policy={{ ...recordPolicy, subject: "doc" }}
+      openingBlocked
+    />,
+  );
+  const control = screen.getByRole("combobox");
+  await waitFor(() => expect(control).toBeEnabled());
+  await user.click(control);
+  expect(
+    await screen.findByRole("option", { name: "View only" }),
+  ).toHaveAccessibleDescription("Has other members. Create a new doc instead.");
+});
+
+it.each([
+  [true, "Private", true],
+  [true, "View only", false],
+  [false, "Private", false],
+] as const)(
+  "warns that closing is one-way only when it could not be reopened (blocked: %s, %s)",
+  async (blocked, option, warned) => {
+    const h = harness();
+    h.load.mockResolvedValue({
+      ...base,
+      visibility: "public",
+      joinRole: "member",
+    });
+    const user = userEvent.setup();
+    render(
+      <ChannelGeneralAccess
+        capability={h.capability}
+        channelId="alpha"
+        openingBlocked={blocked}
+      />,
+    );
+    await waitFor(() => expect(screen.getByRole("combobox")).toBeEnabled());
+    await select(user, "General access", option);
+    const confirm = await screen.findByRole("alertdialog");
+    const warning =
+      "You won’t be able to reopen it, even if you remove its other members.";
+    if (warned) expect(confirm).toHaveTextContent(warning);
+    else expect(confirm).not.toHaveTextContent(warning);
+    expect(screen.getByRole("button", { name: "Change access" })).toBeEnabled();
+  },
+);
+
 it.each([
   ["Public", "member"],
   ["View only", "guest"],

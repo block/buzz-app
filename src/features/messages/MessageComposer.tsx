@@ -5071,6 +5071,12 @@ function Composer({
         return;
       }
       let references: readonly string[] = [];
+      // A quiet name is a reference, unless the message also tags them
+      // (mentions README §8).
+      const withQuiet = (
+        referenced: readonly string[],
+        addressed: readonly string[],
+      ) => draftReferences(captured, addressed, referenced);
       // Undo for the agents this send added, offered once the message is out.
       let announceAdded = (_id: string, _root: string) => {};
       let recipients = capturedRecipients.map((item) => item.pubkey);
@@ -5134,8 +5140,8 @@ function Composer({
           const addsAgents =
             dm && directMessageAddsAgents(session, channel, fixedDm);
           const bringsAgents = bring.length > 0 && (!dm || addsAgents);
-          // Who the message notifies is known before anyone joins: refuse a
-          // send over the limit while no one has been added for it.
+          // Whom the message notifies and names is known before anyone joins:
+          // refuse a send over either limit while no one has been added for it.
           if (groups.length) {
             // Switches stay as decided while the decision is read.
             setSending(true);
@@ -5151,10 +5157,9 @@ function Composer({
               ),
               attempt.signal,
             );
-            checkRecipientLimit(
-              recipients.filter((key) => !kept.includes(key)),
-              groups,
-            );
+            const addressed = recipients.filter((key) => !kept.includes(key));
+            checkRecipientLimit(addressed, groups);
+            withQuiet(kept, addressed);
           }
           if (bringsAgents) {
             setSending(true);
@@ -5200,9 +5205,7 @@ function Composer({
           recipients = recipients.filter((key) => !references.includes(key));
         }
       }
-      // A quiet name is a reference, unless the message also tags them
-      // (mentions README §8).
-      references = draftReferences(captured, recipients, references);
+      references = withQuiet(references, recipients);
       // Again once references drop out (a reference notifies no one), for
       // the paths that add no one before this.
       if (groups.length) checkRecipientLimit(recipients, groups);

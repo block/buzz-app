@@ -41,10 +41,20 @@ export function relayCommunityUnread(
 function totalsWithin(
   rows: ActivityState["rows"],
   channelIds: ReadonlyMap<string, unknown>,
+  hidden: ReadonlySet<string>,
+  limit: ActivityTotals,
 ): ActivityTotals {
   const totals = { channel: 0, dm: 0, solo: 0, thread: 0, mention: 0 };
-  for (const row of rows.values())
-    if (row.unread && channelIds.has(row.channelId)) totals[row.kind]++;
+  // Hidden DMs retain unread rows. Before visibility arrives, the relay's
+  // whole-list totals still bound how many rows of each kind can count.
+  for (const { unread, channelId, kind } of rows.values())
+    if (
+      unread &&
+      channelIds.has(channelId) &&
+      !hidden.has(channelId) &&
+      totals[kind] < limit[kind]
+    )
+      totals[kind]++;
   return totals;
 }
 
@@ -129,6 +139,11 @@ export function observeCommunityUnread(
         value: CommunityUnread | undefined;
       }
     | undefined;
+  const visibility =
+    gates && session.relayActivity?.mode === "on"
+      ? session.channelLifecycle
+      : undefined;
+  let hidden = new Set(visibility?.snapshot().hidden);
   const countRelay = (state: ActivityState) => {
     if (!gated || !state.totals) return relayCommunityUnread(state);
     if (relayCount?.state !== state || relayCount.watches !== watches)
@@ -137,7 +152,7 @@ export function observeCommunityUnread(
         watches,
         value: relayCommunityUnread({
           ...state,
-          totals: totalsWithin(state.rows, channels),
+          totals: totalsWithin(state.rows, channels, hidden, state.totals),
         }),
       };
     return relayCount.value;
@@ -288,6 +303,13 @@ export function observeCommunityUnread(
     if (membership) watches = [...channels.values()];
     if (membership || dmsChanged || gated !== wasGated || !current) changed();
   };
+  const stopVisibility = visibility?.subscribe(() => {
+    const ids = visibility.snapshot().hidden;
+    if (ids.length === hidden.size && ids.every((id) => hidden.has(id))) return;
+    hidden = new Set(ids);
+    relayCount = undefined;
+    if (gated && !current) changed();
+  });
   const stopPreferences = session.sidebarPreferences.subscribe(changed);
   const stopRoster = session.channels.subscribeList(roster, { traffic: false });
   const stopGates = gates?.subscribe(roster) ?? (() => {});
@@ -300,6 +322,7 @@ export function observeCommunityUnread(
   return () => {
     if (closed) return;
     closed = true;
+    stopVisibility?.();
     stopPreferences();
     stopRoster();
     stopGates();

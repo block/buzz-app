@@ -78,6 +78,10 @@ function fakeSession() {
     },
   };
   const session = {
+    channelLifecycle: {
+      snapshot: () => ({ hidden: [] }),
+      subscribe: signal().subscribe,
+    },
     live: {
       snapshot: () => ({ status: liveStatus, routes: [] }),
       subscribe: live.subscribe,
@@ -910,6 +914,44 @@ it("on /buzz/v1, a gate leaves out the conversations it blocks until it lifts", 
   focus = false;
   gate.emit();
   expect(published()).toEqual({ unread: true, attention: 3 });
+});
+
+it("a gate keeps hidden DMs and their threads out of relay badges", () => {
+  const fake = fakeSession();
+  fake.join("team");
+  fake.channelType("dm", "dm");
+  const visibility = signal();
+  const changes = signal();
+  let hidden: string[] = [];
+  const rows = new Map<string, ActivityRow>([
+    ["dm", { kind: "dm", channelId: "dm", unread: true } as ActivityRow],
+    ["reply", { kind: "thread", channelId: "dm", unread: true } as ActivityRow],
+  ]);
+  let state = { ...relayState(relayTotals()), rows };
+  Object.assign(fake.session, {
+    channelLifecycle: {
+      snapshot: () => ({ hidden }),
+      subscribe: visibility.subscribe,
+    },
+    relayActivity: {
+      mode: "on",
+      snapshot: () => state,
+      subscribe: changes.subscribe,
+    },
+  });
+  const published = observe(fake, (id) => id !== "team");
+  // Before visibility loads, the relay already excludes hidden rows.
+  expect.soft(published()).toEqual({ unread: false, attention: 0 });
+  // Positive totals can belong to other conversations outside this page.
+  state = { ...relayState(relayTotals({ dm: 1, thread: 1 })), rows };
+  changes.emit();
+  expect(published()).toEqual({ unread: true, attention: 2 });
+  hidden = ["dm"];
+  visibility.emit();
+  expect.soft(published()).toEqual({ unread: false, attention: 0 });
+  hidden = [];
+  visibility.emit();
+  expect(published()).toEqual({ unread: true, attention: 2 });
 });
 
 it("a session in shadow mode keeps publishing the NIP-RS badge", () => {

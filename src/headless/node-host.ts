@@ -109,16 +109,31 @@ const credential = (from: NodeJS.ProcessEnv) =>
       /_(API_KEY|TOKEN|HOST|ENDPOINT|PROFILE|ACCESS_KEY_ID)$/.test(name) &&
       from[name],
   );
-export function toolStatus(
+export async function toolStatus(
   id: string,
   from: NodeJS.ProcessEnv = process.env,
 ): Promise<"ready" | "missing" | "signed out"> {
   const [command = ""] = PROGRAMS[id] ?? [];
-  return new Promise((done) =>
-    execFile(command, ["--version"], { env: toolEnv(id, from) }, (error) =>
-      done(error ? "missing" : signedIn(id, from) ? "ready" : "signed out"),
-    ),
-  );
+  const run = (args: readonly string[]) =>
+    new Promise<{ failed: boolean; stdout: string }>((done) =>
+      execFile(command, args, { env: toolEnv(id, from) }, (error, stdout) =>
+        done({ failed: !!error, stdout }),
+      ),
+    );
+  if ((await run(["--version"])).failed) return "missing";
+  if (signedIn(id, from)) return "ready";
+  // Claude Code's own sign-in is in its folder or, on macOS, the Keychain,
+  // so only Claude can say; signed out, it exits 1 and still answers.
+  if (id === "claude") {
+    const { stdout } = await run(["auth", "status", "--json"]);
+    try {
+      if ((JSON.parse(stdout) as { loggedIn?: unknown }).loggedIn === true)
+        return "ready";
+    } catch {
+      // No answer is not a sign-in.
+    }
+  }
+  return "signed out";
 }
 
 /** The environment one tool is started with: the operator's, without Buzz

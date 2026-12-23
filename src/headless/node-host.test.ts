@@ -19,6 +19,7 @@ import {
   spawnEnv,
   startTool,
   toolEnv,
+  toolStatus,
 } from "./node-host";
 
 it("test_serve_mcp_answers_only_its_token", async () => {
@@ -212,4 +213,20 @@ it("test_goose_signs_in_with_its_config_or_a_provider_and_credential", async () 
       OPENAI_API_KEY: "k",
     }),
   ).toBe(true);
+});
+
+it("test_claude_signed_in_by_itself_is_ready", async () => {
+  // A `claude` that answers `auth status` as Claude Code does.
+  const claude = async (loggedIn: boolean) => {
+    const bin = await mkdtemp(join(tmpdir(), "claude-bin-"));
+    await writeFile(
+      join(bin, "claude"),
+      `#!/bin/sh\n[ "$1" = --version ] && exit 0\necho '{"loggedIn":${loggedIn}}'\nexit ${loggedIn ? 0 : 1}\n`,
+      { mode: 0o755 },
+    );
+    return { PATH: `${bin}:/usr/bin:/bin`, HOME: bin };
+  };
+  expect(await toolStatus("claude", await claude(true))).toBe("ready");
+  expect(await toolStatus("claude", await claude(false))).toBe("signed out");
+  expect(await toolStatus("claude", { PATH: "/nonexistent" })).toBe("missing");
 });

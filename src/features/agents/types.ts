@@ -330,15 +330,18 @@ export type AgentAvatarSource = Readonly<{
    * If it rejects or takes too long, Save refuses with its error until the
    * user picks again. Where `Agents.avatarSourceAnimation` is present, an
    * animated GIF, PNG or WebP Blob saves as an animated avatar, as an
-   * upload does; its still shows and must fit under the cap. */
+   * upload does: the cap is then the upload's animation budget, and the
+   * host makes the still. One too big to play saves as an ordinary image
+   * and meets the 380 KiB cap. */
   image(seed: string): Promise<Blob | string>;
   component: ComponentType<{
     /** The agent's name as typed so far. */
     name: string;
-    /** Which agent this picker is for, as an opaque key: it changes when
-     * the picker opens for another agent, or for another new one, and stays
-     * while one picker is open. Drop a pick and any work started under the
-     * old key. Absent on hosts without `Agents.avatarSourceAnimation`. */
+    /** Which agent this picker is for: the agent's own key when editing
+     * one, a fresh key each time the picker opens for a new one. Compare
+     * it, never parse it. It stays while one picker is open. Drop a pick
+     * and any work started under the old key. Absent on hosts without
+     * `Agents.avatarSourceAnimation`. */
     agent?: string;
     /** This picker's pick from this source, if any: the seed last given to
      * `choose`, from the moment it was given. */

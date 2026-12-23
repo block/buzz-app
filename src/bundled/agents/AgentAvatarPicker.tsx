@@ -144,7 +144,7 @@ type SourceRender = Readonly<{
 }>;
 /** What a source's pick uploads: a still, or an animation with its still,
  * as the Upload tab sends an animated image. */
-type SourceFile = File | Readonly<{ poster: File; animation: File }>;
+type SourceFile = File | AnimatedParts;
 type SourcePick = Readonly<{ picture: string; file: SourceFile }>;
 /** What a Save of a source's pick sends, frozen when the first Save took it.
  * It holds no destination: every Save uploads it to the community that Save
@@ -225,31 +225,50 @@ const dataUrl = (image: Blob) =>
 /** A source's pick as a preview every avatar surface displays and the file
  * Save uploads, or why not. No fetch: desktop CSP blocks `data:` there. */
 async function sourcePicture(image: unknown): Promise<SourcePick> {
-  // An animated Blob saves as an animation; its still is what shows and what
-  // the cap measures.
   const parts = image instanceof Blob ? await animatedParts(image) : undefined;
-  const still = parts?.poster ?? image;
+  if (parts) return animatedPick(parts);
   const picture =
-    still instanceof Blob
-      ? still.size && still.size <= maxPickBytes
-        ? await dataUrl(still)
+    image instanceof Blob
+      ? image.size && image.size <= maxPickBytes
+        ? await dataUrl(image)
         : ""
-      : typeof still === "string"
-        ? still
+      : typeof image === "string"
+        ? image
         : "";
   const [, type, base64] = sourceImage.exec(picture) ?? [];
   if (!type || !base64 || !avatarSource(picture) || !(await decodes(picture)))
     throw new Error(pickError);
   const bytes = decodeBase64(base64);
   if (bytes.length > maxPickBytes) throw new Error(pickError);
-  return { picture, file: parts ?? new File([bytes], "avatar", { type }) };
+  return { picture, file: new File([bytes], "avatar", { type }) };
 }
+// The longer side of a preview made from an animation's still. A lossless
+// PNG this size always fits the inline cap.
+const previewEdge = 256;
+/** An animation saves as the Upload tab saves one: with the still the host
+ * made from it, which no pick cap limits. The preview is that still, or a
+ * smaller copy when the still is too big to show inline. */
+async function animatedPick(parts: AnimatedParts): Promise<SourcePick> {
+  const { poster } = parts;
+  const preview =
+    poster.size <= maxPickBytes
+      ? poster
+      : await prepareAvatarStill(poster, noAbort, previewEdge);
+  const picture = await dataUrl(preview);
+  if (!avatarSource(picture) || !(await decodes(picture)))
+    throw new Error(pickError);
+  return { picture, file: parts };
+}
+type AnimatedParts = Readonly<{ poster: File; animation: File }>;
+// A render is never cancelled: preview and Save share it, a source keeps its
+// pick across tab switches, and a superseded one lands nowhere.
+const noAbort = new AbortController().signal;
+/** A Blob's animation and the still the host makes from it; none for a
+ * still, or for an animation too big to play, which saves as an ordinary
+ * image. */
 async function animatedParts(image: Blob) {
   const file = new File([image], "avatar", { type: image.type });
-  const parts = await readAnimatedAvatarImage(
-    file,
-    new AbortController().signal,
-  );
+  const parts = await readAnimatedAvatarImage(file, noAbort);
   return parts === "still-only" ? undefined : parts;
 }
 const validSeed = (seed: unknown): seed is string =>

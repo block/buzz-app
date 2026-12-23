@@ -50,10 +50,13 @@ test.describe("inline reveal", () => {
       { messageId: root.id, scope },
     );
     const sheet = page.getByRole("dialog", { name: "Thread", exact: true });
-    const target = sheet.locator(`[data-message-id="${root.id}"]`);
+    const reply = sheet.getByRole("textbox", {
+      name: "Reply to thread",
+      exact: true,
+    });
     await expect(settings).toBeHidden();
-    await expect(target).toBeVisible();
-    await expect(target).toBeFocused();
+    await expect(reply).toBeVisible();
+    await expect(reply).toBeFocused();
   });
 
   for (const choice of [

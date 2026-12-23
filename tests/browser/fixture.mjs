@@ -892,24 +892,19 @@ export const test = base.extend({
       );
     let searchTarget;
     if (openSearch) {
-      const root = sign(
-        9,
-        [["h", OPEN_CHANNEL]],
-        "Public conversation root",
-        userKey,
-        1699999000,
-      );
+      const root = histories
+        .get("primary/alpha")
+        .find((event) => event.content === "Thread root 0");
       searchTarget = sign(
         9,
         [
-          ["h", OPEN_CHANNEL],
+          ["h", "alpha"],
           ["e", root.id, "", "reply"],
         ],
         "crew-search exact public reply",
         userKey,
         1699999001,
       );
-      histories.set(`primary/${OPEN_CHANNEL}`, [root]);
       targetEvents.push(searchTarget);
     }
     let exact;
@@ -1044,10 +1039,13 @@ export const test = base.extend({
     const threadReplies = new Map(
       exact ? [[exact.root.id, exact.replies]] : [],
     );
-    if (searchTarget)
-      threadReplies.set(searchTarget.tags.find(([key]) => key === "e")[1], [
+    if (searchTarget) {
+      const rootId = searchTarget.tags.find(([key]) => key === "e")[1];
+      threadReplies.set(rootId, [
+        ...(threadReplies.get(rootId) ?? []),
         searchTarget,
       ]);
+    }
     const threadSummaries = [];
     // Viewer replies older than the unread sample: the thread view and the
     // conversation lookup return them, but channel unread evidence never does.

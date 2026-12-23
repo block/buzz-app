@@ -389,6 +389,15 @@ test.describe("one saved community", () => {
     for (let retry = 0; retry < 3; retry++) await offline.retry();
     await settle(page);
     await expect(search).toBeFocused();
+    // The relay is back: the live head arrives, and still nothing moves focus.
+    await page.unroute("**/api/relay/*/session");
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(
+      page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
+    ).toBeEditable();
+    await expect(offline.row).toBeVisible();
+    await settle(page);
+    await expect(search).toBeFocused();
   });
 
   test("a saved message a reconnect interrupts before it is placed is revealed on the next connection", async ({

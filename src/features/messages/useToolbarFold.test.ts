@@ -457,3 +457,25 @@ it("makes room for a tool brought back from the menu, keeping the menu for even 
   // With the menu there already, one is enough where one makes room.
   expect(run(unfolded, two, 210, true).hidden).toEqual(["cost"]);
 });
+
+it("keeps a step's width accurate when a returning control changed width while hidden", () => {
+  const toolbar = bar();
+  const wide = settle(unfolded, full, toolbar).state;
+  const folded = settle(wide, 200, toolbar).state;
+  expect(folded.hidden).toContain("compact");
+  expect(folded.widths.cost).toBe(80);
+  expect(folded.widths.compact).toBe(50);
+
+  // Cost shrinks while folded without changing `shows`; unfolding across
+  // `compact` must attribute the delta to `cost`, not `compact`.
+  toolbar.controls.cost = 20;
+  const reopened = settle(folded, full, toolbar).state;
+  expect(reopened.hidden).toEqual([]);
+  expect(reopened.widths.cost).toBe(20);
+  expect(reopened.widths.compact).toBe(50);
+
+  const narrowed = settle(reopened, 220, toolbar).state;
+  const fresh = settle(unfolded, 220, toolbar).state;
+  expect(narrowed.hidden).toEqual(fresh.hidden);
+  expect(narrowed.hidden).toHaveLength(9);
+});

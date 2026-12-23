@@ -4925,25 +4925,10 @@ export function createRelaySession(
                 original.id,
                 ...[...edits, ...received].map((event) => event.id),
               ]);
-              const pending = local().flatMap(
-                ({ event, signed, refused, delivery }) => {
-                  // Check before filtering refusals. A newer title edit would
-                  // supersede the signed edit that Retry sends unchanged.
-                  if (
-                    event.kind === 40003 &&
-                    delivery !== "accepted" &&
-                    delivery !== "seen" &&
-                    event.tags.some(
-                      ([name, value]) => name === "e" && value === original.id,
-                    )
-                  )
-                    throw new Error(
-                      "Finish or discard the pending edit before changing the message display.",
-                    );
-                  return !refused && (event.kind === 40003 || event.kind === 5)
-                    ? [signed ?? event]
-                    : [];
-                },
+              const pending = local().flatMap(({ event, signed, refused }) =>
+                !refused && (event.kind === 40003 || event.kind === 5)
+                  ? [signed ?? event]
+                  : [],
               );
               for (const event of pending)
                 if (

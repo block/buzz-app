@@ -3,6 +3,7 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
+import userEvent from "@testing-library/user-event";
 import { composerDOMFixture } from "./composer-testing";
 import type { ComposerInputElement } from "./composer-dom";
 import { MessageComposer } from "./MessageComposer";
@@ -463,45 +464,71 @@ it("keeps a failed edit out of a later title change", async () => {
 });
 
 it("minimizes a message and restores it from the title menu", async () => {
+  const user = userEvent.setup();
   const h = await fixture();
   const { session } = h.owner;
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Minimize" }));
+  cleanup();
+  function Surface() {
+    const { rows } = useSyncExternalStore(
+      (listener) => session.channels.subscribeWindow("room", listener),
+      () => session.channels.window("room"),
+    );
+    const row = rows[0];
+    assert.exists(row);
+    return (
+      <MessageManagement session={session} channelId="room">
+        <MessageRow
+          row={row}
+          session={session}
+          profile={{ name: "Alex" }}
+          media={() => undefined}
+          onOpenLink={() => false}
+          day={false}
+          retry={undefined}
+          onOpenThread={() => {}}
+        />
+        <MessageComposer
+          session={session}
+          scope="management-test"
+          channelId="room"
+          channelName="Room"
+        />
+      </MessageManagement>
+    );
+  }
+  render(<Surface />);
+  const open = async (name: string) => {
+    const trigger = screen.getByRole("button", {
+      name: "More message actions",
+    });
+    act(() => trigger.focus());
+    await user.keyboard("{Enter}");
+    return screen.findByRole("menuitem", { name });
+  };
+  const choose = async (name: string) => {
+    const item = await open(name);
+    act(() => item.focus());
+    await user.keyboard("{Enter}");
+  };
+  await choose("Minimize");
   await waitFor(() => expect(h.publications).toHaveLength(1));
   const claim = h.publication(0);
   expect(claim.event.tags).toContainEqual(["thread-title", "1"]);
-  fireEvent.click(screen.getByRole("button", { name: "Message actions" }));
-  expect(
-    await screen.findByRole("menuitem", { name: "Show in full" }),
-  ).toHaveAttribute("aria-disabled", "true");
+  const title = await screen.findByRole("button", {
+    name: /^Thread by .*Original message/,
+  });
+  expect(title).toBeVisible();
+  expect(screen.getByRole("textbox")).toHaveFocus();
+  expect(await open("Show in full")).toHaveAttribute("aria-disabled", "true");
+  await user.keyboard("{Escape}");
   await act(async () => {
     claim.result.resolve();
     await h.relayHas(claim.event);
   });
-  cleanup();
-  const row = session.channels.window("room").rows[0];
-  assert.exists(row);
-  render(
-    <MessageManagement session={session} channelId="room">
-      <MessageRow
-        row={row}
-        session={session}
-        profile={{ name: "Alex" }}
-        media={() => undefined}
-        onOpenLink={() => false}
-        day={false}
-        retry={undefined}
-        onOpenThread={() => {}}
-      />
-    </MessageManagement>,
-  );
-  expect(
-    screen.getByRole("button", { name: /^Thread by .*Original message/ }),
-  ).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "More message actions" }));
-  fireEvent.click(
-    await screen.findByRole("menuitem", { name: "Show in full" }),
-  );
+  await choose("Show in full");
   await waitFor(() => expect(h.publications).toHaveLength(2));
+  expect(title).not.toBeInTheDocument();
+  expect(screen.getByRole("textbox")).toHaveFocus();
   const restore = h.publication(1);
   expect(restore.event.tags).toContainEqual(["thread-title", "0"]);
   await act(async () => {

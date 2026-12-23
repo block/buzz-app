@@ -675,6 +675,30 @@ it.each([
   },
 );
 
+it("copies the original reply to the channel while a refused edit awaits retry", async () => {
+  const root = message(other, "c", "A thread", 10);
+  const reply = message(viewer, "c", "Original", 11, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const h = fixture([root, reply]);
+  await h.open();
+  const row = foldMessages("c", relay.pubkey, [root, reply], {
+    includeReplies: true,
+  }).find((item) => item.id === reply.id);
+  assert.exists(row);
+  h.session.messages.edit(reply.id, "Refused correction", reply.id);
+  await h.sign();
+  const publication = h.publications.shift();
+  assert.exists(publication);
+  publication.result.reject(new PublishRejected("blocked"));
+  await flush();
+
+  await h.session.messages.sendToChannel(row);
+  const copy = await h.sign();
+  expect(copy.content).toBe("Original");
+  expect(copy.tags).toContainEqual(["buzz:copy-of", reply.id]);
+});
+
 it("finds a reply's channel copy over HTTP while the socket retries", async () => {
   const root = message(other, "c", "A thread", 10);
   const reply = message(viewer, "c", "Draft", 11, [

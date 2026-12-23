@@ -798,6 +798,16 @@ function EditMessageItems({
     ((writable && own) || !!authorization) && session.outbox?.supports(5);
   const act = (action: () => void) =>
     afterClose ? afterClose(action) : action();
+  const toggleTitle = async () => {
+    management.report(undefined);
+    try {
+      await session.messages.setThreadTitle(row, !row.threadTitle);
+    } catch (error) {
+      management.report(
+        error instanceof Error ? error.message : "Couldn’t update the message",
+      );
+    }
+  };
   return (
     <>
       {canEdit && (
@@ -824,17 +834,13 @@ function EditMessageItems({
         <MenuItem
           // A title edit copies the body, including edits awaiting recovery.
           disabled={busy || !editable}
-          onClick={async () => {
-            management.report(undefined);
-            try {
-              await session.messages.setThreadTitle(row, !row.threadTitle);
-            } catch (error) {
-              management.report(
-                error instanceof Error
-                  ? error.message
-                  : "Couldn’t update the message",
-              );
-            }
+          onClick={(event) => {
+            if (event.detail !== 0) return toggleTitle();
+            // The row and its menu trigger can disappear on either toggle.
+            act(() => {
+              editor?.focusTarget()?.focus({ preventScroll: true });
+              void toggleTitle();
+            });
           }}
         >
           <MenuIcon>

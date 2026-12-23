@@ -476,8 +476,8 @@ export function PluginUpdates({
       setChecking((ids) => ids.filter((item) => item !== id));
     }
   };
-  // New updates reach the top bar at most once per interval; the Profile
-  // menu and Settings list every update.
+  // Each plugin's new updates reach the top bar at most once per interval; the
+  // Profile menu and Settings list every update.
   const schedule = useUpdateNoticeSchedule();
   const [admitted, setAdmitted] = useState<Admissions>(() => new Map());
   // Notices shown before this start. × in this session ends the restore.
@@ -552,19 +552,28 @@ export function PluginUpdates({
         next.set(update.id, update);
       else waiting.push(update);
     }
-    const wait = waiting.length ? updateNoticeWait() : 0;
     // A check publishes each plugin's result as it arrives. Admit them as one
-    // batch when the check ends, so the first doesn't hold back the rest.
-    if (waiting.length && !wait && !checking) {
-      for (const update of waiting) next.set(update.id, update);
-      recordUpdateNotice();
+    // batch when the check ends, so they appear together.
+    const held: number[] = [];
+    const admittedNow: string[] = [];
+    for (const update of waiting) {
+      const wait = updateNoticeWait(update.id);
+      if (wait) held.push(wait);
+      else if (!checking) {
+        next.set(update.id, update);
+        admittedNow.push(update.id);
+      }
     }
+    if (admittedNow.length) recordUpdateNotice(admittedNow);
     for (const [id, update] of next) shown[id] = targetKey(update);
     if (JSON.stringify(shown) !== JSON.stringify(saved))
       saveShownUpdateTargets(shown);
     if (!sameAdmissions(admitted, next)) setAdmitted(next);
-    if (!wait) return;
-    const timer = setTimeout(() => setDue((count) => count + 1), wait);
+    if (!held.length) return;
+    const timer = setTimeout(
+      () => setDue((count) => count + 1),
+      Math.min(...held),
+    );
     return () => clearTimeout(timer);
   }, [
     store,

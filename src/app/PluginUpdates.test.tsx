@@ -621,7 +621,7 @@ it("keeps a release waiting after a reload until the saved interval ends, and a 
     .spyOn(document, "visibilityState", "get")
     .mockReturnValue("visible");
   setUpdateNoticeInterval("1h");
-  recordUpdateNotice(Date.now() - 30 * 60_000);
+  recordUpdateNotice(["example.notes"], Date.now() - 30 * 60_000);
   const notices = () =>
     screen.queryAllByRole("button", { name: /^Update Notes\./ });
   let f = fixture();
@@ -663,6 +663,105 @@ it("keeps a release waiting after a reload until the saved interval ends, and a 
     await after(3_600_000);
     expect(f.imports.checkGit).toHaveBeenCalledTimes(2);
     expect(notices()).toHaveLength(0);
+  } finally {
+    view.unmount();
+    visibility.mockRestore();
+  }
+});
+
+/** Adds a Tasks plugin, and answers each check with that plugin's release.
+ * A plugin's installed revision, "old", means it has no update. */
+function withTasks(f: ReturnType<typeof fixture>) {
+  const tasks: PluginInfo = {
+    ...f.plugin,
+    manifest: { ...f.plugin.manifest, id: "example.tasks", name: "Tasks" },
+    updateSource: {
+      ...f.source,
+      repository: "https://example.com/tasks.git",
+    },
+  };
+  const configuration = f.state().configuration;
+  if (configuration.status !== "ready") throw new Error("Expected a catalog");
+  configuration.catalog.plugins.push(tasks);
+  const releases = { notes: "old", tasks: "old" };
+  f.imports.checkGit.mockImplementation((async (repository: string) => {
+    const [plugin, revision] =
+      repository === f.source.repository
+        ? [f.plugin, releases.notes]
+        : [tasks, releases.tasks];
+    return {
+      ...f.discovered,
+      source: repository,
+      candidates: [{ ...f.candidate, manifest: plugin.manifest, revision }],
+    };
+  }) as () => Promise<ImportPreview>);
+  return releases;
+}
+
+it("delays a plugin's new release only for that plugin's last notice", async () => {
+  vi.useFakeTimers();
+  const visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("visible");
+  setUpdateNoticeInterval("4h");
+  const f = fixture();
+  const releases = withTasks(f);
+  releases.notes = "new";
+  const notes = () =>
+    screen.queryAllByRole("button", { name: /^Update Notes\./ });
+  const tasks = () =>
+    screen.queryAllByRole("button", { name: /^Update Tasks\./ });
+  const view = f.mount();
+  try {
+    await after(0);
+    expect(notes()).toHaveLength(1);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss Notes update" }),
+    );
+
+    const later = Date.now();
+    releases.notes = "newer";
+    releases.tasks = "new";
+    await after(3_600_000);
+    expect(tasks()).toHaveLength(1);
+    expect(notes()).toHaveLength(0);
+    expect(f.installRequests.updates?.getSnapshot().candidates).toHaveLength(2);
+    // Builds with one shared wait still read the latest notice's time.
+    expect(
+      Number(localStorage.getItem("buzz-plugin-update-notice-shown.v1")),
+    ).toBeGreaterThan(later);
+  } finally {
+    view.unmount();
+    visibility.mockRestore();
+  }
+});
+
+it("keeps each plugin's own wait through a restart, and ends each when it is due", async () => {
+  vi.useFakeTimers();
+  const visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("visible");
+  setUpdateNoticeInterval("1h");
+  recordUpdateNotice(["example.tasks"], Date.now() - 45 * 60_000);
+  recordUpdateNotice(["example.notes"], Date.now() - 30 * 60_000);
+  const f = fixture();
+  const releases = withTasks(f);
+  releases.notes = "new";
+  releases.tasks = "new";
+  const view = f.mount();
+  const notices = () =>
+    screen
+      .queryAllByRole("button", { name: /^Update (Notes|Tasks|2 plugins)\b/ })
+      .map((button) => button.getAttribute("aria-label") ?? button.textContent);
+  try {
+    await after(0);
+    expect(notices()).toEqual([]);
+    await after(15 * 60_000);
+    expect(notices()).toEqual([expect.stringMatching(/^Update Tasks\./)]);
+    await after(15 * 60_000);
+    expect(
+      screen.getByRole("button", { name: "Update 2 plugins" }),
+    ).toBeInTheDocument();
   } finally {
     view.unmount();
     visibility.mockRestore();

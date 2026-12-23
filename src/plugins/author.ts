@@ -345,6 +345,8 @@ export type {
   NotificationCategoryDescriptor,
   NotificationGate,
   NotificationDockBadge,
+  NotificationSoundName,
+  NotificationSoundSelector,
 } from "../features/notifications/service";
 
 export type { VoiceRecording } from "../features/relay/voice-media";

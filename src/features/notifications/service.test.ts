@@ -1484,13 +1484,23 @@ it("selects a plugin sound deterministically, falls back on invalid choices and 
   });
   const selector = (
     select: Parameters<Notifications["soundSelector"]>[0]["select"],
+    order?: number,
   ): PluginModule => ({
     inject: ["notifications"],
     apply(ctx) {
-      ctx.notifications.soundSelector({ id: "choice", select });
+      ctx.notifications.soundSelector({
+        id: "choice",
+        select,
+        ...(order === undefined ? {} : { order }),
+      });
     },
   });
   t.installAll({
+    // A lower order asks first, whatever its key.
+    "z.first": selector(
+      (input) => (input.category === "direct" ? "boo" : undefined),
+      -1,
+    ),
     // Code-unit order puts '.' before '_'; locale collation can reverse them.
     c_choice: selector(() => "bong"),
     "c.choice": selector((input) =>
@@ -1515,8 +1525,15 @@ it("selects a plugin sound deterministically, falls back on invalid choices and 
   );
   await flush();
   expect(t.plays).toEqual(["ping", "bong"]);
+  // In-app alerts, such as a focused Solo chat completion, choose the same way.
+  expect(t.service.alertSound("direct", target)).toBe("boo");
+  expect(t.service.alertSound("agent", target)).toBe("bong");
+  t.service.updatePreferences({ sound: false });
+  expect(t.service.alertSound("agent", target)).toBeUndefined();
+  t.service.updatePreferences({ sound: true });
   t.disable();
   await flush();
+  expect(t.service.alertSound("agent", target)).toBe("doodone");
   await t.submit("default");
   await flush();
   expect(t.plays).toEqual(["ping", "bong", "doop"]);
@@ -1596,7 +1613,7 @@ it("removing a selector while the OS submission is pending restores the normal s
   expect(t.plays).toEqual(["flutter"]);
 });
 
-it("previews obey global switches and stop on account changes, plugin disposal and completion", async () => {
+it("previews obey global switches and stop on account changes, plugin disposal, completion and the next preview", async () => {
   const t = setup();
   let notifications: Notifications | undefined;
   t.install({
@@ -1637,4 +1654,27 @@ it("previews obey global switches and stop on account changes, plugin disposal a
   expect(t.previewStop).toHaveBeenCalledTimes(4);
   notifications?.previewSound("boo");
   expect(t.preview).toHaveBeenCalledTimes(4);
+  // Re-enabled at the same revision: the kept handle stays dead.
+  const stale = notifications;
+  notifications = undefined;
+  t.install({
+    inject: ["notifications"],
+    apply(ctx) {
+      notifications = ctx.notifications;
+    },
+  });
+  await vi.waitFor(() => expect(notifications).toBeDefined());
+  stale?.previewSound("boo");
+  expect(t.preview).toHaveBeenCalledTimes(4);
+  // A quick repeat replaces the preview still playing.
+  const playing = () => ({
+    stop: t.previewStop,
+    finished: new Promise<void>(() => {}),
+  });
+  t.preview.mockReturnValueOnce(playing()).mockReturnValueOnce(playing());
+  const fresh = notifications as Notifications | undefined;
+  fresh?.previewSound("ping");
+  fresh?.previewSound("bong");
+  expect(t.preview).toHaveBeenCalledTimes(6);
+  expect(t.previewStop).toHaveBeenCalledTimes(5);
 });

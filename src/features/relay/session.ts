@@ -528,6 +528,7 @@ export function createRelaySession(
   const incomingListeners = new Set<IncomingListener>();
   const liveEventListeners = new Set<LiveListener>();
   const replayListeners = new Set<LiveListener>();
+  const profilesResumedListeners = new Set<(continuous: boolean) => void>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const pendingConfirmation = new Set<string>();
   /** NIP-MA: member additions the relay stored for the channel's membership
@@ -4524,6 +4525,17 @@ export function createRelaySession(
         listeners.delete(listener);
       };
     },
+    /** Fires once per live connection when the `profiles` route (which carries
+     * kind 0, 10100 and 30177) settles. `continuous` is true only when the
+     * replay covered every stored change since the previous connection; when
+     * false, subscribers whose state depends on `profiles` should re-read. */
+    subscribeProfilesResumed(listener: (continuous: boolean) => void) {
+      if (closed) return () => {};
+      profilesResumedListeners.add(listener);
+      return () => {
+        profilesResumedListeners.delete(listener);
+      };
+    },
     typing: {
       ...typing.capability,
       async send(
@@ -6452,6 +6464,15 @@ export function createRelaySession(
           emoji.reconnect();
           statuses.reconnect();
         }
+        const covered = Boolean(continuous);
+        for (const listener of [...profilesResumedListeners]) {
+          if (closed) break;
+          try {
+            listener(covered);
+          } catch (error) {
+            console.error("Profiles resume listener failed", error);
+          }
+        }
         return;
       }
       if (!continuous) invalidateLegacyWorkspaces();
@@ -7090,6 +7111,7 @@ export function createRelaySession(
       incomingListeners.clear();
       liveEventListeners.clear();
       replayListeners.clear();
+      profilesResumedListeners.clear();
       observations.clear();
       acceptedResets.clear();
       for (const timer of timers) clearTimeout(timer);

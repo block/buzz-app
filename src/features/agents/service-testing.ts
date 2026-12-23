@@ -44,6 +44,7 @@ export function fakeRelay(origin = "https://relay.example.test") {
   const live = new Set<LiveListener>();
   /** Listeners that asked for replayed history too. */
   const replays = new Set<LiveListener>();
+  const profilesResumed = new Set<(continuous: boolean) => void>();
   const changes = new Set<() => void>();
   const rosterChanges = new Set<() => void>();
   const attended = new Set<readonly string[]>();
@@ -258,6 +259,10 @@ export function fakeRelay(origin = "https://relay.example.test") {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    subscribeProfilesResumed(listener: (continuous: boolean) => void) {
+      profilesResumed.add(listener);
+      return () => profilesResumed.delete(listener);
+    },
     publishAgentPresence: vi.fn(
       async (
         _: "online" | "offline",
@@ -343,12 +348,20 @@ export function fakeRelay(origin = "https://relay.example.test") {
       checking = next.checking ?? checking;
       for (const listener of statuses) listener();
     },
-    /** Drops and restores the socket inside the same session, as live.ts does. */
-    recover() {
+    /** Drops and restores the socket inside the same session, as live.ts does.
+     * `profilesContinuous` controls whether the resumed `profiles` route replay
+     * covered the gap (default false). */
+    recover(profilesContinuous = false) {
       for (const next of ["retrying", "connected"]) {
         status = next;
         for (const listener of statuses) listener();
       }
+      for (const listener of [...profilesResumed]) listener(profilesContinuous);
+    },
+    /** Settles the `profiles` route again on the connection already up, as a
+     * route the relay closed and live.ts retried does. */
+    resettleProfiles(continuous: boolean) {
+      for (const listener of [...profilesResumed]) listener(continuous);
     },
     /** Drops or restores the socket inside the same session. */
     socket(next: "retrying" | "connected") {

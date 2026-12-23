@@ -22041,6 +22041,207 @@ it("shows hosted agents while a slow background read holds the relay's backgroun
   }
 });
 
+it("adds and updates hosted agents from live kind 30177 records, ignoring older replays and other authors", async () => {
+  const { service, plugin, emit } = await setup();
+  plugin.agents.register(cloud().type);
+  expect(service.find(hostedKey)).toBeUndefined();
+
+  // Another author's record is ignored.
+  emit({
+    events: [
+      record(hostedKey, {
+        id: "foreign",
+        pubkey: other,
+        created_at: 200,
+        content: JSON.stringify({ name: "NotMine" }),
+        tags: [
+          ["d", hostedKey],
+          ["runtime", "example/cloud"],
+        ],
+      }),
+    ],
+  });
+  expect(service.find(hostedKey)).toBeUndefined();
+
+  // A new hosted agent created elsewhere arrives live.
+  emit({
+    events: [
+      record(hostedKey, {
+        id: "live-1",
+        created_at: 200,
+        content: JSON.stringify({ name: "Sky" }),
+        tags: [
+          ["d", hostedKey],
+          ["runtime", "example/cloud"],
+        ],
+      }),
+    ],
+  });
+  expect(service.find(hostedKey)).toMatchObject({
+    name: "Sky",
+    type: "example/cloud",
+    place: "hosted",
+  });
+
+  // A newer record updates the listing; an older replay does not overwrite it.
+  emit({
+    events: [
+      record(hostedKey, {
+        id: "live-2",
+        created_at: 300,
+        content: JSON.stringify({ name: "Sky Renamed" }),
+        tags: [
+          ["d", hostedKey],
+          ["runtime", "example/cloud"],
+        ],
+      }),
+    ],
+  });
+  expect(service.find(hostedKey)?.name).toBe("Sky Renamed");
+
+  emit({
+    events: [
+      record(hostedKey, {
+        id: "stale-replay",
+        created_at: 150,
+        content: JSON.stringify({ name: "Old Sky" }),
+        tags: [
+          ["d", hostedKey],
+          ["runtime", "example/cloud"],
+        ],
+      }),
+    ],
+    replay: true,
+  });
+  expect(service.find(hostedKey)?.name).toBe("Sky Renamed");
+});
+
+it("skips rereading the agent list on a continuous reconnect, and rereads without clearing hosted agents after a cut replay", async () => {
+  const initial = record(hostedKey, {
+    id: "init-1",
+    created_at: 100,
+    content: JSON.stringify({ name: "Sky" }),
+    tags: [
+      ["d", hostedKey],
+      ["runtime", "example/cloud"],
+    ],
+  });
+  const addedElsewhere = record(sibling, {
+    id: "added-2",
+    created_at: 200,
+    content: JSON.stringify({ name: "Far" }),
+    tags: [
+      ["d", sibling],
+      ["runtime", "example/cloud"],
+    ],
+  });
+  const { service, plugin, session, recover, resettleProfiles } = await setup({
+    listed: [initial],
+  });
+  plugin.agents.register(cloud().type);
+  await vi.waitFor(() => expect(service.find(hostedKey)?.name).toBe("Sky"));
+
+  const read = vi.mocked(session.read);
+  const previous = read.getMockImplementation() as NonNullable<
+    ReturnType<typeof read.getMockImplementation>
+  >;
+  let listingReads = 0;
+  let resolveReconnectRead: ((events: RelayEvent[]) => void) | undefined;
+  read.mockImplementation((filters, settings) => {
+    if (filters[0]?.kinds?.includes(30177)) {
+      listingReads++;
+      return new Promise<RelayEvent[]>((resolve) => {
+        resolveReconnectRead = resolve;
+      });
+    }
+    return previous(filters, settings);
+  });
+
+  // A continuous profiles replay already covered the gap: no extra listing read.
+  recover(true);
+  await settle();
+  expect(listingReads).toBe(0);
+  expect(service.find(hostedKey)?.name).toBe("Sky");
+
+  // A non-continuous reconnect re-reads listings without hiding Sky in flight.
+  recover(false);
+  await vi.waitFor(() => expect(resolveReconnectRead).toBeTypeOf("function"));
+  expect(listingReads).toBe(1);
+  expect(service.find(hostedKey)?.name).toBe("Sky");
+
+  resolveReconnectRead?.([addedElsewhere]);
+  await vi.waitFor(() => {
+    expect(service.find(sibling)).toMatchObject({
+      name: "Far",
+      place: "hosted",
+    });
+    expect(service.find(hostedKey)).toBeUndefined();
+  });
+
+  // The route settles cut again on the same connection: that gap is read too.
+  resettleProfiles(false);
+  await settle();
+  expect(listingReads).toBe(2);
+});
+
+it("keeps a newer live listing that arrives while a reconnect read is in flight", async () => {
+  const initial = record(hostedKey, {
+    id: "init-1",
+    created_at: 100,
+    content: JSON.stringify({ name: "Sky" }),
+    tags: [
+      ["d", hostedKey],
+      ["runtime", "example/cloud"],
+    ],
+  });
+  const liveRenamed = record(hostedKey, {
+    id: "live-3",
+    created_at: 300,
+    content: JSON.stringify({ name: "Sky Live" }),
+    tags: [
+      ["d", hostedKey],
+      ["runtime", "example/cloud"],
+    ],
+  });
+  const staleRead = record(hostedKey, {
+    id: "stale-2",
+    created_at: 200,
+    content: JSON.stringify({ name: "Sky Stale" }),
+    tags: [
+      ["d", hostedKey],
+      ["runtime", "example/cloud"],
+    ],
+  });
+  const { service, plugin, session, recover, emit } = await setup({
+    listed: [initial],
+  });
+  plugin.agents.register(cloud().type);
+  await vi.waitFor(() => expect(service.find(hostedKey)?.name).toBe("Sky"));
+
+  const read = vi.mocked(session.read);
+  const previous = read.getMockImplementation() as NonNullable<
+    ReturnType<typeof read.getMockImplementation>
+  >;
+  let resolveReconnectRead: ((events: RelayEvent[]) => void) | undefined;
+  read.mockImplementation((filters, settings) => {
+    if (filters[0]?.kinds?.includes(30177))
+      return new Promise<RelayEvent[]>((resolve) => {
+        resolveReconnectRead = resolve;
+      });
+    return previous(filters, settings);
+  });
+
+  recover();
+  await vi.waitFor(() => expect(resolveReconnectRead).toBeTypeOf("function"));
+  emit({ events: [liveRenamed] });
+  expect(service.find(hostedKey)?.name).toBe("Sky Live");
+
+  // Reconnect read settles with an older snapshot; newer live head wins.
+  resolveReconnectRead?.([staleRead]);
+  await settle();
+  expect(service.find(hostedKey)?.name).toBe("Sky Live");
+});
+
 it("creates a hosted agent through its provider, attesting the key it returns", async () => {
   const { service, plugin, session, authorize, native, storage } =
     await setup();

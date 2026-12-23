@@ -320,7 +320,7 @@ it.each([
     expect(membership.snapshot()).toMatchObject({
       role: "owner",
       error:
-        "Could not load members: the relay did not return the current list",
+        "Could not load members: the relay did not return the current list.",
     });
     // Retry keeps waiting for the writer to show the change.
     read.mockResolvedValueOnce([roster("owner", 1)]);
@@ -366,7 +366,7 @@ it("shows a live roster with the accepted change but holds it until the writer d
   expect(membership.snapshot()).toMatchObject({
     role: "admin",
     refreshing: false,
-    error: "Could not load members: the relay did not return the current list",
+    error: "Could not load members: the relay did not return the current list.",
   });
   // Another live roster after the read still confirms nothing.
   for (const listener of live) listener({ events: [roster("admin", 3)] });
@@ -403,7 +403,7 @@ it("holds an accepted change for the community that received it", async () => {
   await vi.waitFor(() => expect(membership.snapshot().refreshing).toBe(false));
   expect(read).toHaveBeenLastCalledWith(strong, expect.anything());
   expect(membership.snapshot().error).toBe(
-    "Could not load members: the relay did not return the current list",
+    "Could not load members: the relay did not return the current list.",
   );
   read.mockResolvedValueOnce([roster("admin", 2)]);
   await membership.refresh();
@@ -472,7 +472,7 @@ it("marks an explicit refresh that returns no newer roster as unconfirmed until 
       role: "owner",
       refreshing: false,
       error:
-        "Could not load members: the relay did not return the current list",
+        "Could not load members: the relay did not return the current list.",
     });
   }
 
@@ -516,13 +516,13 @@ it("marks an explicit refresh that returns no newer roster as unconfirmed until 
   expect(membership.snapshot()).toMatchObject({
     role: "admin",
     refreshing: false,
-    error: "Could not load members: the relay did not return the current list",
+    error: "Could not load members: the relay did not return the current list.",
   });
   for (const listener of live)
     listener({ events: [roster("owner", 5)], replay: true });
   expect(membership.snapshot()).toMatchObject({
     role: "owner",
-    error: "Could not load members: the relay did not return the current list",
+    error: "Could not load members: the relay did not return the current list.",
   });
   for (const listener of live) listener({ events: [roster("member", 6)] });
   expect(membership.snapshot().role).toBe("member");
@@ -622,7 +622,7 @@ it("confirms a change only from the writer's answer, not live history merged dur
   expect(membership.snapshot()).toMatchObject({
     role: "owner",
     refreshing: false,
-    error: "Could not load members: the relay did not return the current list",
+    error: "Could not load members: the relay did not return the current list.",
   });
   // A plain Retry stays held while the writer answers with nothing, even when
   // the pre-change roster is delivered again meanwhile.
@@ -633,7 +633,7 @@ it("confirms a change only from the writer's answer, not live history merged dur
   again.respond([]);
   await retry;
   expect(membership.snapshot().error).toBe(
-    "Could not load members: the relay did not return the current list",
+    "Could not load members: the relay did not return the current list.",
   );
   release();
   membership.dispose();

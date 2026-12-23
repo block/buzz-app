@@ -467,7 +467,7 @@ it("keeps member actions locked until an accepted Maintainer grant is confirmed"
 
 it.each([
   ["fails", "relay unavailable"],
-  ["returns no roster", "the relay did not return the current list"],
+  ["returns no roster", "the relay did not return the current list."],
 ])(
   "keeps an accepted removal when the refresh %s and retries read-only",
   async (_, reason) => {

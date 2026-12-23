@@ -4,30 +4,44 @@ import { useEffect, useSyncExternalStore } from "react";
 import { readPublicRelayInfo } from "../../features/communities/community-icon";
 
 const TTL = 5 * 60_000;
-type Snapshot = Readonly<{ supported: boolean; nextReadAt: number }>;
+type Snapshot = Readonly<{
+  supported: boolean;
+  /** The last read failed, so `supported` is the last answer the relay gave. */
+  failed: boolean;
+  nextReadAt: number;
+}>;
 const entries = new Map<
   string,
   { snapshot?: Snapshot; read?: Promise<void> }
 >();
 const listeners = new Set<() => void>();
 
-function load(community: string) {
+/** Reads the relay's support unless a recent answer stands; `reopened`
+ * retries a read that failed. */
+function load(community: string, reopened = false) {
   const entry = entries.get(community) ?? {};
   entries.set(community, entry);
+  const { snapshot } = entry;
   if (
     entry.read ||
-    (entry.snapshot && performance.now() < entry.snapshot.nextReadAt)
+    (snapshot &&
+      !(reopened && snapshot.failed) &&
+      performance.now() < snapshot.nextReadAt)
   )
     return;
   entry.read = readPublicRelayInfo(community, AbortSignal.timeout(12_000))
     .then(
-      (info) =>
-        Array.isArray(info.supported_extensions) &&
-        info.supported_extensions.includes("buzz-community-maintainers"),
-      () => false,
+      (info) => ({
+        supported:
+          Array.isArray(info.supported_extensions) &&
+          info.supported_extensions.includes("buzz-community-maintainers"),
+        failed: false,
+      }),
+      // A failed read leaves the last answer standing; none yet means hidden.
+      () => ({ supported: entry.snapshot?.supported === true, failed: true }),
     )
-    .then((supported) => {
-      entry.snapshot = { supported, nextReadAt: performance.now() + TTL };
+    .then((answer) => {
+      entry.snapshot = { ...answer, nextReadAt: performance.now() + TTL };
     })
     .finally(() => {
       delete entry.read;
@@ -40,13 +54,14 @@ const subscribe = (listener: () => void) => {
   return () => listeners.delete(listener);
 };
 
-/** True only once the relay has said it supports `buzz-community-maintainers`. */
+/** True once the relay has said it supports `buzz-community-maintainers`,
+ * until it answers without it. */
 export function useMaintainerGrants(community: string | undefined) {
   const snapshot = useSyncExternalStore(subscribe, () =>
     community ? entries.get(community)?.snapshot : undefined,
   );
   useEffect(() => {
-    if (community) load(community);
+    if (community) load(community, true);
   }, [community]);
   useEffect(() => {
     if (!community || !snapshot) return;

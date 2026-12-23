@@ -27,7 +27,7 @@ type RosterVersion = Readonly<{ created_at: number; id: string }>;
 const newestFirst = (a: RosterVersion, b: RosterVersion) =>
   b.created_at - a.created_at || a.id.localeCompare(b.id);
 const UNCONFIRMED =
-  "Could not load members: the relay did not return the current list";
+  "Could not load members: the relay did not return the current list.";
 const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
 

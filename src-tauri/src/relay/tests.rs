@@ -244,7 +244,6 @@ fn member_commands_sign_only_the_broker_shape() {
         command(9032, "", &[p, &["role", "admin"]]),
         command(9032, "", &[p, &["role", "member"]]),
         command(9034, "", &[p, &["grant", "maintainer", "true"]]),
-        command(9034, "", &[p, &["grant", "moderator", "false"]]),
         command(
             9034,
             "",
@@ -276,6 +275,7 @@ fn member_commands_sign_only_the_broker_shape() {
         command(9031, "", &[]),
         // Grants name a known grant and an explicit state.
         command(9034, "", &[p, &["grant", "owner", "true"]]),
+        command(9034, "", &[p, &["grant", "moderator", "false"]]),
         command(9034, "", &[p, &["grant", "maintainer"]]),
         command(9034, "", &[p, &["grant", "maintainer", "yes"]]),
         command(9034, "", &[p]),

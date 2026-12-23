@@ -3365,6 +3365,8 @@ test("member changes sign exact NIP-43 admin kinds and reject malformed changes 
       { kind: 9030, tags: [["p", target]] },
       { action: "grant", pubkey: target, grant: "maintainer" },
       { action: "grant", pubkey: target, grant: "owner", enabled: true },
+      // The merged relay defines only the Maintainer grant.
+      { action: "grant", pubkey: target, grant: "moderator", enabled: true },
       {
         action: "grant",
         pubkey: target,

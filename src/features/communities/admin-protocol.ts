@@ -6,7 +6,7 @@ const MAX_TTL = 30 * 24 * 60 * 60;
 const MAX_USES = 10_000;
 const ROLES = ["admin", "member"];
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-const GRANTS = ["maintainer", "moderator"];
+const GRANTS = ["maintainer"];
 const KINDS: Record<string, number> = {
   add: 9030,
   remove: 9031,

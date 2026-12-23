@@ -924,7 +924,7 @@ fn valid_member_command(event: &EventTemplate) -> bool {
     let role = |tag: &[String]| matches!(tag, [name, role] if name == "role" && (role == "admin" || role == "member"));
     let grant = |tag: &[String]| {
         matches!(tag, [name, grant, enabled] if name == "grant"
-            && matches!(grant.as_str(), "maintainer" | "moderator")
+            && grant == "maintainer"
             && matches!(enabled.as_str(), "true" | "false"))
     };
     let client_nonce = |tag: &[String]| matches!(tag, [name, value] if name == "client_nonce" && uuid::Uuid::parse_str(value).is_ok());

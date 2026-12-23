@@ -51,7 +51,7 @@ it.each<[string, Partial<MentionDraft>]>([
       forward: {
         channelId: "channel",
         messageId: "c".repeat(64),
-      } as unknown as MentionDraft["forward"],
+      } as unknown as NonNullable<MentionDraft["forward"]>,
     },
   ],
   [

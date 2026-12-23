@@ -112,9 +112,9 @@ import {
   composeBase,
   placeOf,
   replacedSections,
-  sectionUpdates,
   sectionsKey,
   startedSections,
+  type StartedSections,
   sectionsOf,
 } from "../../features/agent-harness/sections/compose";
 import {
@@ -138,8 +138,10 @@ import {
 import {
   AgentSessions,
   type Attribute,
+  claudeBaseSectionUpdates,
   localSessions,
   type PromptContext,
+  type PromptContextBase,
   type SavedSession,
   Spare,
 } from "./sessions";
@@ -327,22 +329,22 @@ const listing = (added: readonly AddedTool[]): Listing => ({
 /** Values that can change in the prompt a conversation first saved. */
 const promptContext = (
   entry: Entry,
-  handle: AgentHandle,
+  pubkey: string,
   team: string,
   memory: string | null | undefined,
   notes: string | undefined,
   base: string,
   cwd: string,
-  baseParts: Readonly<Record<string, string>>,
+  baseParts: StartedSections,
   baseUpdates: PromptContext["baseUpdates"],
+  repositories: string,
 ): PromptContext => {
   const values = Object.fromEntries(
     Object.entries({
       base: `<base>\n${base}\n</base>`,
       workspace: `<workspace>\nCurrent working directory: ${cwd}\n</workspace>`,
-      identity: entry.name
-        ? `You are ${entry.name} (pubkey ${handle.pubkey}).`
-        : null,
+      identity: entry.name ? `You are ${entry.name} (pubkey ${pubkey}).` : null,
+      repositories: repositories || null,
       instructions: entry.config.instructions ?? "",
       team,
       memory,
@@ -1776,7 +1778,7 @@ export class ClaudeRuntime {
               ? undefined
               : promptContext(
                   entry,
-                  agent,
+                  agent.pubkey,
                   team ?? "",
                   turn.memory,
                   turn.recentNotes,
@@ -1784,6 +1786,7 @@ export class ClaudeRuntime {
                   turn.cwd,
                   turn.baseParts,
                   turn.baseUpdates,
+                  this.repositories(this.reads(agent.key)?.scope),
                 ),
             text:
               trigger.type === "mention" && trigger.resumed
@@ -2102,8 +2105,18 @@ export class ClaudeRuntime {
     }
     const refused = await this.refusal(agent.key, delivery.synced?.effort);
     if (refused) return { ok: false, error: refused };
-    if (settings.scope !== "community")
-      entry.memory = await this.core(agent.key);
+    if (settings.scope !== "community") {
+      const [memory, notes] = await Promise.all([
+        this.core(agent.key),
+        recentNotesSectionResult((slug) =>
+          this.memories(agent.key, slug, AbortSignal.timeout(NOTES_WAIT_MS)),
+        ),
+      ]);
+      entry.memory = memory;
+      entry.notesRead = true;
+      // A one-off run must use its own read, never the last chat's notes.
+      entry.notes = notes ?? "";
+    }
     const done =
       settings.scope === "community"
         ? communityTurn(
@@ -2124,7 +2137,7 @@ export class ClaudeRuntime {
               ]);
               entry.memory = memory;
               entry.notesRead = true;
-              if (notes !== undefined) entry.notes = notes;
+              entry.notes = notes ?? "";
               const promptBase = await this.promptBase(
                 entry,
                 agent,
@@ -2165,7 +2178,7 @@ export class ClaudeRuntime {
                           promptContext: () =>
                             promptContext(
                               entry,
-                              agent,
+                              agent.pubkey,
                               team ?? "",
                               memory,
                               notes,
@@ -2173,6 +2186,7 @@ export class ClaudeRuntime {
                               promptBase.cwd,
                               promptBase.baseParts,
                               promptBase.baseUpdates,
+                              this.repositories(this.reads(agent.key)?.scope),
                             ),
                         }),
                     accepted: () =>
@@ -2420,11 +2434,9 @@ export class ClaudeRuntime {
     const base = composeBase(facts, choices);
     return {
       base: base.text,
-      baseParts: base.parts,
-      baseUpdates: (previous?: Readonly<Record<string, string>>) =>
-        previous === undefined
-          ? undefined
-          : sectionUpdates(startedSections(previous), facts, choices),
+      baseParts: startedSections(base.parts),
+      baseUpdates: (previous: PromptContextBase | undefined) =>
+        claudeBaseSectionUpdates(previous, facts, choices),
       cwd,
     };
   }
@@ -2834,6 +2846,15 @@ export class ClaudeRuntime {
         const cwd = folder || workspace;
         const handle = entry.handle;
         const sections = sectionsOf(handle, key);
+        const repositories = this.repositories(this.reads(agent)?.scope);
+        const facts = {
+          scope,
+          ...(home ? { ownFolder: home } : {}),
+          place: placeOf(key),
+        };
+        const base = composeBase(facts, sections);
+        const baseUpdates = (previous: PromptContextBase | undefined) =>
+          claudeBaseSectionUpdates(previous, facts, sections);
         // Read once: for the names the agent's servers can't take, and for
         // the definitions the process copies.
         // A protected launch reads none.
@@ -2882,7 +2903,7 @@ export class ClaudeRuntime {
             scope,
             cwd,
             ...(home ? { workspace: home } : {}),
-            repositories: this.repositories(this.reads(agent)?.scope),
+            repositories,
             ...(entry.name
               ? { agent: { name: entry.name, pubkey: pubkeyOf(agent) } }
               : {}),
@@ -2893,6 +2914,22 @@ export class ClaudeRuntime {
             sections,
             place: placeOf(key),
           }),
+          ...(!gate
+            ? {
+                promptContext: promptContext(
+                  entry,
+                  pubkeyOf(agent),
+                  entry.team,
+                  memory,
+                  notes,
+                  base.text,
+                  cwd,
+                  startedSections(base.parts),
+                  baseUpdates,
+                  repositories,
+                ),
+              }
+            : {}),
         };
       },
     });

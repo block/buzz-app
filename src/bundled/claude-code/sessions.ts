@@ -7,6 +7,14 @@
 // resumed or shared.
 import { steerPrompt } from "./prompt";
 import { coreMemorySection } from "../../features/agent-harness/core-memory";
+import type { Facts } from "../../features/agent-harness/sections";
+import { LAYOUT } from "../../features/agent-harness/sections";
+import type { SectionChoices } from "../../features/agent-harness/sections/choices";
+import {
+  lockedSectionsChanged,
+  sectionUpdates,
+  type StartedSections,
+} from "../../features/agent-harness/sections/compose";
 import {
   ClaudeProcess,
   type ClaudeLaunch,
@@ -59,7 +67,7 @@ export type SavedSession = Readonly<{
   /** Fingerprints of the dynamic prompt fields last supplied to this chat. */
   promptContext?: Readonly<Record<string, string>>;
   /** Base section fingerprints for constructing future section updates. */
-  promptContextBase?: Readonly<Record<string, string>>;
+  promptContextBase?: PromptContextBase;
   /** Prompt fields to resend after compaction, even if unchanged. */
   promptContextDirty?: readonly string[];
   /** created_at of the newest event this session has been shown. */
@@ -78,19 +86,47 @@ export type SessionStore = {
 };
 
 /** Current host-owned prompt fields, with compact comparison keys. */
+export type PromptContextBase =
+  | StartedSections
+  | Readonly<Record<string, string>>;
+
+/** Whether Claude can patch its saved base without replacing the whole one. */
+export const claudeBaseSectionUpdates = (
+  previous: PromptContextBase | undefined,
+  facts: Facts,
+  choices?: SectionChoices,
+) => {
+  if (
+    !previous ||
+    typeof previous !== "object" ||
+    !("layout" in previous) ||
+    !("parts" in previous) ||
+    typeof previous.layout !== "number" ||
+    !previous.parts ||
+    typeof previous.parts !== "object"
+  )
+    return undefined;
+  const started = previous as StartedSections;
+  if (
+    started.layout !== LAYOUT ||
+    lockedSectionsChanged(started, facts, choices)
+  )
+    return undefined;
+  return sectionUpdates(started, facts, choices);
+};
+
 export type PromptContext = Readonly<{
   fingerprints: Readonly<Record<string, string>>;
   values: Readonly<Record<string, string | null>>;
-  baseParts?: Readonly<Record<string, string>>;
-  baseUpdates?: (
-    previous?: Readonly<Record<string, string>>,
-  ) => string | undefined;
+  baseParts?: StartedSections;
+  baseUpdates?: (previous?: PromptContextBase) => string | undefined;
 }>;
 
 const REAPPLY_AFTER_COMPACTION = [
   "base",
   "workspace",
   "identity",
+  "repositories",
   "instructions",
   "team",
   "memory",
@@ -105,6 +141,8 @@ const promptContextUpdate = (field: string, value: string | null) => {
       return `Current workspace section replaces the prior workspace section.\n${value ?? "<workspace>\n</workspace>"}`;
     case "identity":
       return `Current identity replaces all prior identity text.\n<identity>\n${value ?? ""}\n</identity>`;
+    case "repositories":
+      return `Current repositories folder replaces the prior repositories folder.\n${value || "<community-repositories>\n</community-repositories>"}`;
     case "instructions":
       return `Current Buzz custom instructions replace all prior Buzz custom instructions. An empty section means no custom instructions apply.\n<agent-instructions>\n${value?.trim() ? value : ""}\n</agent-instructions>`;
     case "team":
@@ -129,7 +167,7 @@ export type SessionsOptions = Readonly<{
   store: SessionStore;
   /** How to start a process with the agent's current settings, for the
    * conversation `key` when given. */
-  launch(key?: string): Promise<Omit<ClaudeLaunch, "resume" | "sessionId">>;
+  launch(key?: string): Promise<SessionLaunch>;
   /** Changes when a setting that a running process fixed has changed, for the
    * conversation `key` when given. */
   fingerprint(key?: string): string;
@@ -152,6 +190,17 @@ export type SessionsOptions = Readonly<{
   /** The live process for this conversation was removed. */
   onClose?(key: string): void;
 }>;
+
+type PromptContextSnapshot = Pick<PromptContext, "fingerprints" | "baseParts">;
+type SessionLaunch = Omit<ClaudeLaunch, "resume" | "sessionId"> & {
+  /** Prompt fields actually supplied to a newly initialized Claude session. */
+  promptContext?: PromptContextSnapshot;
+};
+
+const splitLaunch = (launch: SessionLaunch) => {
+  const { promptContext, ...claude } = launch;
+  return { claude, promptContext };
+};
 
 type DeliveryOptions = Readonly<{
   steer?: string;
@@ -204,7 +253,7 @@ type Live = {
   process: ClaudeProcess;
   submitted?: boolean;
   promptContext?: Readonly<Record<string, string>>;
-  promptContextBase?: Readonly<Record<string, string>>;
+  promptContextBase?: PromptContextBase;
   promptContextDirty?: Set<string>;
   resumed?: boolean;
   fingerprint: string;
@@ -358,7 +407,7 @@ export class AgentSessions {
     const discovery: Discovery = {
       fingerprint,
       result: Promise.resolve().then(async () => {
-        const launch = await this.options.launch();
+        const { claude: launch } = splitLaunch(await this.options.launch());
         if (this.disposed || this.discovery !== discovery)
           throw new Error("Claude was stopped");
         const process = await ClaudeProcess.start(this.spawn, {
@@ -570,15 +619,12 @@ export class AgentSessions {
         return {
           field,
           text:
-            base ??
+            base ||
             promptContextUpdate(field, currentContext?.values[field] ?? null),
         };
       });
       const contextText =
-        currentContext &&
-        (live.resumed || live.promptContext || live.promptContextDirty?.size) &&
-        !live.process.busy &&
-        changed.length
+        currentContext && !live.process.busy && changed.length
           ? contextUpdates
               .map(({ text }) => text)
               .filter(Boolean)
@@ -936,7 +982,9 @@ export class AgentSessions {
     // Read before `launch` reads the settings, so it never describes newer ones.
     const fingerprint = this.options.fingerprint(key);
     const sections = this.options.sections?.(key);
-    const launch = await this.options.launch(key);
+    const { claude: launch, promptContext } = splitLaunch(
+      await this.options.launch(key),
+    );
     const spawn = this.roomy(wanted);
     const process = resume
       ? await ClaudeProcess.start(spawn, { ...launch, resume })
@@ -953,6 +1001,14 @@ export class AgentSessions {
         process,
         fingerprint,
         sections,
+        ...(!resume && promptContext
+          ? {
+              promptContext: promptContext.fingerprints,
+              ...(promptContext.baseParts
+                ? { promptContextBase: promptContext.baseParts }
+                : {}),
+            }
+          : {}),
         used: this.now(),
         resumed: !!resume,
       };
@@ -1037,7 +1093,7 @@ export class AgentSessions {
     text: string,
     activity: TurnPick & ActivityReceipt,
     promptContext?: Readonly<Record<string, string>>,
-    promptContextBase?: Readonly<Record<string, string>>,
+    promptContextBase?: PromptContextBase,
     promptContextFieldsSent: readonly string[] = [],
   ) {
     let submitted = false;
@@ -1066,7 +1122,8 @@ export class AgentSessions {
     const settled = await sent;
     if (this.live.get(key) === live) {
       try {
-        if (promptContext && !submitted && settled.ok) acceptPromptContext();
+        if (promptContext && !submitted && settled.ok && !settled.undelivered)
+          acceptPromptContext();
         await this.touch(key, live);
       } catch (error) {
         return { ok: false, error: message(error) };
@@ -1113,7 +1170,9 @@ export class AgentSessions {
       ...(promptContext ? { promptContext } : {}),
       ...(live.promptContextBase
         ? { promptContextBase: live.promptContextBase }
-        : {}),
+        : prior?.promptContextBase
+          ? { promptContextBase: prior.promptContextBase }
+          : {}),
       ...(promptContextDirty?.size
         ? { promptContextDirty: [...promptContextDirty] }
         : {}),

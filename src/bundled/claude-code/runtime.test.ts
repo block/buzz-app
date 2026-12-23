@@ -1943,6 +1943,31 @@ it("refreshes core memory after a queued community wake acquires ownership", asy
   }
 });
 
+it("sends memory reread by a wake after its new session starts", async () => {
+  const f = setup();
+  f.core
+    .mockResolvedValueOnce("OLD_WAKE_MEMORY")
+    .mockResolvedValueOnce("NEW_WAKE_MEMORY");
+  try {
+    await f.deliver({ ...pluginWake(), topLevel: true }, {
+      wakeText: async () => "wake request",
+    } as unknown as Partial<Delivery>);
+    await flush(10);
+    const process = f.claudes().find((item) => item.prompts.length);
+    expect(systemPromptOf(process)).toContain("OLD_WAKE_MEMORY");
+    expect(process?.prompts[0]).toContain(
+      "Current core memory replaces all prior core memory.",
+    );
+    expect(process?.prompts[0]).toContain("NEW_WAKE_MEMORY");
+    expect(process?.prompts[0]).not.toContain("OLD_WAKE_MEMORY");
+    expect(process?.prompts[0]).not.toContain(
+      "Current base instructions replace all prior base instructions.",
+    );
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
 it("tells a thread's session and a timer's run what each one is", async () => {
   const root = message("2", "@Claude hi", {
     tags: [
@@ -2570,6 +2595,101 @@ it("starts each session with the agent's recent notes after its core memory", as
   expect(prompt).toContain(
     `</core-memory>\n\n<recent-notes>\n<note slug="${yesterday}">\nNoted in ${yesterday}.\n</note>\n<note slug="${today}">`,
   );
+});
+
+it("reads current notes for a standalone run instead of reusing chat notes", async () => {
+  const f = setup([
+    message("1", "@Claude chat", {
+      tags: [
+        ["h", channel],
+        ["p", self],
+      ],
+    }),
+  ]);
+  let note = "CHAT_ONLY_NOTE";
+  f.memoryRead.mockImplementation(async (_pubkey, _signal, slug) => ({
+    entries: slug?.startsWith("mem/notes/")
+      ? [{ slug, body: note, eventId: "e".repeat(64), createdAt: 1 }]
+      : [],
+    partial: false,
+  }));
+  try {
+    await f.deliver({ type: "mention", event: message("1", "@Claude chat") });
+    await flush(10);
+    const chat = f.claudes().find((process) => process.prompts.length);
+    expect(systemPromptOf(chat)).toContain("CHAT_ONLY_NOTE");
+
+    note = "STANDALONE_ONLY_NOTE";
+    await f.runtime.runOnce({
+      delivery: { agent: f.agent, config: DEFAULT_CONFIG, current: () => true },
+      key: "watch",
+      signal: new AbortController().signal,
+      prompt: () => "check this watch",
+    } as unknown as Parameters<typeof f.runtime.runOnce>[0]);
+    const standalone = f
+      .claudes()
+      .find(
+        (process) =>
+          process !== chat &&
+          process.prompts.some((text) => text.includes("watch")),
+      );
+    expect(systemPromptOf(standalone)).toContain("STANDALONE_ONLY_NOTE");
+    expect(systemPromptOf(standalone)).not.toContain("CHAT_ONLY_NOTE");
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
+it("updates, reapplies, and clears the repositories section", async () => {
+  const root = message("1", "@Claude start", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const reply = (id: string) =>
+    message(id, `@Claude ${id}`, {
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "reply"],
+        ["p", self],
+      ],
+    });
+  let repositories =
+    "<community-repositories>/code/old</community-repositories>";
+  const f = setup([root, reply("2"), reply("3"), reply("4")], {
+    repositories: () => repositories,
+  });
+  const prompts = () => f.claudes().flatMap((item) => item.prompts);
+  const mention = (event: RelayEvent) => f.deliver({ type: "mention", event });
+  try {
+    await mention(root);
+    await flush(10);
+    const process = f.claudes().find((item) => item.prompts.length);
+    expect(systemPromptOf(process)).toContain("/code/old");
+
+    repositories = "<community-repositories>/code/new</community-repositories>";
+    await mention(reply("2"));
+    await flush(10);
+    expect(process?.prompts[1]).toContain(
+      "Current repositories folder replaces the prior repositories folder.",
+    );
+    expect(process?.prompts[1]).toContain("/code/new");
+
+    process?.emit({ type: "system", subtype: "compact_boundary" });
+    await mention(reply("3"));
+    await flush(10);
+    expect(prompts().at(-1)).toContain("/code/new");
+
+    repositories = "";
+    await mention(reply("4"));
+    await flush(10);
+    expect(prompts().at(-1)).toContain(
+      "<community-repositories>\n</community-repositories>",
+    );
+  } finally {
+    f.runtime.dispose();
+  }
 });
 
 it("sends an agent rename in its tagged section on the next turn", async () => {

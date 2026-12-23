@@ -16,6 +16,7 @@ import {
   VECTOR_PROFILE,
 } from "../../features/agents/gateway/vectors";
 import {
+  claudeBaseSectionUpdates,
   AgentSessions,
   IDLE_MS,
   localSessions,
@@ -24,6 +25,11 @@ import {
   Spare,
   type SessionStore,
 } from "./sessions";
+import { LAYOUT } from "../../features/agent-harness/sections";
+import {
+  composeBase,
+  startedSections,
+} from "../../features/agent-harness/sections/compose";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -67,6 +73,10 @@ function sessions(
       Parameters<typeof ClaudeProcess.start>[1]["nativeMcp"]
     >;
     mcp: { list: McpList; statuses: Record<string, unknown>[] };
+    launchContext: {
+      fingerprints: Readonly<Record<string, string>>;
+      baseParts?: { layout: number; parts: Readonly<Record<string, string>> };
+    };
   }> = {},
 ) {
   const fake = fakeSpawn(options.known, options.env);
@@ -113,6 +123,9 @@ function sessions(
         ...(options.agent ? { agent: options.agent } : {}),
         ...(options.nativeMcp ? { nativeMcp: options.nativeMcp } : {}),
         ...(options.mcp ? { mcp: options.mcp.list } : {}),
+        ...(options.launchContext
+          ? { promptContext: options.launchContext }
+          : {}),
       };
     },
     fingerprint: () => model,
@@ -872,7 +885,10 @@ it("gives an idle session new sections as its reply ends", async () => {
 it("starts over when a saved session no longer loads", async () => {
   const store = memoryStore();
   store.set("c/root", { id: "lost", seen: 4, at: 1 });
-  const { pool, claudes } = sessions({ store });
+  const { pool, claudes } = sessions({
+    store,
+    launchContext: { fingerprints: { instructions: "first" } },
+  });
   let instructions = "first";
   const context = () => ({
     values: {
@@ -904,7 +920,10 @@ it("starts over when a saved session no longer loads", async () => {
 it("compacts a quiet conversation's saved session in place", async () => {
   vi.useFakeTimers();
   const store = memoryStore();
-  const { pool, claudes } = sessions({ store });
+  const { pool, claudes } = sessions({
+    store,
+    launchContext: { fingerprints: { instructions: "first" } },
+  });
   await pool.deliver("c/root", "first", 4);
   vi.advanceTimersByTime(IDLE_MS + 1);
   await expect(pool.compact("c/root")).resolves.toEqual({ ok: true });
@@ -1826,19 +1845,190 @@ it("updates dynamic prompt fields when resuming a legacy saved session", async (
   }
 });
 
+it("records launch-time prompt fields and does not advance an undelivered turn", async () => {
+  const store = memoryStore();
+  let current = true;
+  const { pool, claudes } = sessions({
+    store,
+    launchContext: {
+      fingerprints: { instructions: "launched" },
+      baseParts: startedSections({ locked: "launched" }),
+    },
+    started: () => {
+      current = false;
+    },
+  });
+  const context = () => ({
+    values: {
+      instructions:
+        "Current Buzz custom instructions replace all prior Buzz custom instructions.\n<agent-instructions>Current rules.</agent-instructions>",
+    },
+    fingerprints: { instructions: "current" },
+  });
+  try {
+    await expect(
+      pool.deliver("c/root", "not sent", 1, {
+        current: () => current,
+        promptContext: context,
+      }),
+    ).resolves.toEqual({ ok: true, undelivered: true });
+    expect(store.get("c/root")).toMatchObject({
+      promptContext: { instructions: "launched" },
+      promptContextBase: {
+        layout: LAYOUT,
+        parts: { locked: "launched" },
+      },
+    });
+
+    current = true;
+    await pool.deliver("c/root", "next", 2, { promptContext: context });
+    expect(claudes()[0]?.prompts).toEqual([
+      expect.stringContaining("Current Buzz custom instructions replace"),
+    ]);
+    expect(claudes()[0]?.prompts[0]).toContain("Current rules.");
+    expect(store.get("c/root")?.promptContext).toEqual({
+      instructions: "current",
+    });
+  } finally {
+    await pool.shutdown();
+  }
+});
+
+it("keeps base hashes when a resumed session is opened but its turn is undelivered", async () => {
+  const store = memoryStore();
+  store.set("c/root", {
+    id: "saved",
+    seen: 1,
+    at: 1,
+    promptContext: { base: "base" },
+    promptContextBase: startedSections({ locked: "stable" }),
+  });
+  let current = true;
+  const { pool } = sessions({
+    store,
+    known: new Set(["saved"]),
+    resumed: () => {
+      current = false;
+    },
+  });
+  try {
+    await expect(
+      pool.deliver("c/root", "not sent", 2, {
+        current: () => current,
+        promptContext: () => ({
+          values: { base: "<base>\nSame\n</base>" },
+          fingerprints: { base: "base" },
+          baseParts: startedSections({ locked: "stable" }),
+        }),
+      }),
+    ).resolves.toEqual({ ok: true, undelivered: true });
+    expect(store.get("c/root")?.promptContextBase).toEqual(
+      startedSections({ locked: "stable" }),
+    );
+  } finally {
+    await pool.shutdown();
+  }
+});
+
+it("sends the full base when locked and ordinary sections change on resume", async () => {
+  const oldFacts = { scope: "thread" as const, place: "thread" as const };
+  const oldChoices = {
+    owner: { progress: { mode: "custom" as const, text: "Old progress." } },
+  };
+  const newChoices = {
+    owner: {
+      progress: { mode: "custom" as const, text: "Current progress." },
+    },
+  };
+  const oldBase = composeBase(oldFacts, oldChoices);
+  const newBase = composeBase(oldFacts, newChoices);
+  const store = memoryStore();
+  store.set("c/root", {
+    id: "saved",
+    seen: 1,
+    at: 1,
+    promptContext: { base: "old" },
+    promptContextBase: startedSections({
+      ...oldBase.parts,
+      trust: "older-trust",
+    }),
+  });
+  const { pool, claudes } = sessions({ store, known: new Set(["saved"]) });
+  try {
+    await pool.deliver("c/root", "continue", 2, {
+      promptContext: () => ({
+        values: { base: `<base>\n${newBase.text}\n</base>` },
+        fingerprints: { base: "new" },
+        baseParts: startedSections(newBase.parts),
+        baseUpdates: (previous) =>
+          claudeBaseSectionUpdates(previous, oldFacts, newChoices),
+      }),
+    });
+    expect(claudes()[0]?.prompts[0]).toContain(
+      "Current base instructions replace all prior base instructions.",
+    );
+    expect(claudes()[0]?.prompts[0]).toContain("Current progress.");
+    expect(claudes()[0]?.prompts[0]).toContain("Session Model");
+    expect(claudes()[0]?.prompts[0]).toContain("Trust");
+  } finally {
+    await pool.shutdown();
+  }
+});
+
+it("patches ordinary sections, but replaces a base with changed layout", () => {
+  const facts = { scope: "thread" as const, place: "thread" as const };
+  const oldChoices = {
+    owner: { progress: { mode: "custom" as const, text: "Old progress." } },
+  };
+  const newChoices = {
+    owner: {
+      progress: { mode: "custom" as const, text: "Current progress." },
+    },
+  };
+  const started = startedSections(composeBase(facts, oldChoices).parts);
+  const ordinaryUpdate = claudeBaseSectionUpdates(started, facts, newChoices);
+  expect(ordinaryUpdate).toContain("<base-section-updates>");
+  expect(ordinaryUpdate).toContain("Current progress.");
+  expect(ordinaryUpdate).not.toContain("Session Model");
+  const lockedChange = startedSections({
+    ...composeBase(facts, newChoices).parts,
+    trust: "older-trust",
+  });
+  expect(
+    claudeBaseSectionUpdates(lockedChange, facts, newChoices),
+  ).toBeUndefined();
+  expect(
+    claudeBaseSectionUpdates(
+      { layout: LAYOUT + 1, parts: started.parts },
+      facts,
+      newChoices,
+    ),
+  ).toBeUndefined();
+  // Earlier saves stored only parts, so they have no trusted layout either.
+  expect(
+    claudeBaseSectionUpdates(started.parts, facts, newChoices),
+  ).toBeUndefined();
+});
+
 it("reapplies a complete base prompt after manual compaction", async () => {
   const store = memoryStore();
-  const { pool, claudes } = sessions({ store });
   let base = "<base>\nInitial prompt.\n</base>";
   let section = "initial";
+  const facts = { scope: "thread" as const };
+  const choices = {};
   const context = () => ({
     values: { base },
     fingerprints: { base },
-    baseParts: { section },
-    baseUpdates: (previous?: Readonly<Record<string, string>>) =>
-      previous?.section === section
-        ? ""
-        : `<base-section-updates>\n${section}\n</base-section-updates>`,
+    baseParts: startedSections({ section }),
+    baseUpdates: (previous: Parameters<typeof claudeBaseSectionUpdates>[0]) =>
+      claudeBaseSectionUpdates(previous, facts, choices),
+  });
+  const { pool, claudes } = sessions({
+    store,
+    launchContext: {
+      fingerprints: { base: "<base>\nInitial prompt.\n</base>" },
+      baseParts: startedSections({ section: "initial" }),
+    },
   });
   try {
     await pool.deliver("c/root", "start", 1, { promptContext: context });
@@ -1854,9 +2044,9 @@ it("reapplies a complete base prompt after manual compaction", async () => {
       "Current base instructions replace all prior base instructions.",
     );
     expect(process?.prompts.at(-1)).toContain("Current prompt.");
-    expect(store.get("c/root")?.promptContextBase).toEqual({
-      section: "current",
-    });
+    expect(store.get("c/root")?.promptContextBase).toEqual(
+      startedSections({ section: "current" }),
+    );
   } finally {
     await pool.shutdown();
   }

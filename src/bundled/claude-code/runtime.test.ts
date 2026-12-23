@@ -1943,6 +1943,52 @@ it("refreshes core memory after a queued community wake acquires ownership", asy
   }
 });
 
+it("sends the instructions saved while a mention's new session starts", async () => {
+  let launching = false;
+  const root = message("1", "@Claude start", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const f = setup([root], {
+    readFile: async () => {
+      // The launch reads this file after it has read the old instructions.
+      if (launching) {
+        launching = false;
+        instruct("NEW_INSTRUCTIONS");
+      }
+      throw new Error("missing");
+    },
+  });
+  const instruct = (instructions: string) =>
+    f.runtime.sync([
+      {
+        ...f.agent,
+        key: self,
+        config: { ...DEFAULT_CONFIG, instructions },
+      } as unknown as Agent,
+    ]);
+  f.core.mockImplementationOnce(async () => {
+    launching = true;
+    return "MEMORY";
+  });
+  try {
+    instruct("OLD_INSTRUCTIONS");
+    await f.deliver(
+      { type: "mention", event: root },
+      { config: { ...DEFAULT_CONFIG, instructions: "OLD_INSTRUCTIONS" } },
+    );
+    await flush(10);
+    const process = f.claudes().find((item) => item.prompts.length);
+    expect(systemPromptOf(process)).toContain("OLD_INSTRUCTIONS");
+    expect(process?.prompts[0]).toContain("NEW_INSTRUCTIONS");
+    expect(process?.prompts[0]).not.toContain("OLD_INSTRUCTIONS");
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
 it("sends memory and instructions changed while a wake's new session starts", async () => {
   let launching = false;
   const f = setup([], {
@@ -2074,7 +2120,7 @@ it("uses only the latest core memory edit in the next turn", async () => {
   expect(first?.prompts[1]).not.toContain("Old rules.");
 });
 
-it("preserves unread core memory and recent notes until their next successful read", async () => {
+it("preserves unread core memory until its next successful read, and adds no notes mid-process", async () => {
   const events = Array.from({ length: 6 }, (_, index) =>
     message(String(index + 1), `@Claude ${index + 1}`, {
       tags: [
@@ -2132,15 +2178,13 @@ it("preserves unread core memory and recent notes until their next successful re
   expect(first?.prompts[4]).toContain(
     "<core-memory>\nNew rules.\n</core-memory>",
   );
-  expect(first?.prompts[4]).toContain("<recent-notes>");
-  expect(first?.prompts[4]).toContain("New note.");
-  expect(first?.prompts[4]).not.toContain("Old note.");
+  expect(first?.prompts[4]).not.toContain("<recent-notes>");
 
   coreValue = null;
   notesValue = "";
   await run(6);
   expect(first?.prompts[5]).toContain("<core-memory>\n</core-memory>");
-  expect(first?.prompts[5]).toContain("<recent-notes>\n</recent-notes>");
+  expect(first?.prompts[5]).not.toContain("<recent-notes>");
 });
 
 it("resends current memory after manual compaction", async () => {
@@ -5768,6 +5812,69 @@ describe("a conversation given its own folder", () => {
     expect(claudes().find((process) => process.prompts.length)).toBeDefined();
     await expect(assign(data, "/repos/worktree")).rejects.toThrow(
       "already started in the agent's workspace",
+    );
+  });
+
+  it("still takes a folder after a turn that never ran", async () => {
+    const { deliver, claudes, data, core } = setup([root, mention], {
+      resolveDirectory: folders(),
+    });
+    let current = true;
+    core.mockImplementation(async () => {
+      current = false;
+      return null;
+    });
+    await deliver(
+      { type: "mention", event: mention },
+      { current: () => current },
+    );
+    await flush(10);
+    expect(core).toHaveBeenCalled();
+    expect(claudes().some((process) => process.prompts.length)).toBe(false);
+    await expect(assign(data, "/repos/worktree")).resolves.toBe(
+      "/repos/worktree",
+    );
+  });
+
+  it("does not name the workspace when given a folder as its turn starts", async () => {
+    const { deliver, claudes, data, core } = setup([root, mention], {
+      resolveDirectory: folders(),
+    });
+    let checks = -1;
+    core.mockImplementation(async () => {
+      checks = 0;
+      return null;
+    });
+    await deliver(
+      { type: "mention", event: mention },
+      {
+        // Assigned once the turn is prepared, before its process launches.
+        current: () => {
+          if (checks >= 0 && ++checks === 2) void assign(data, "/repos/late");
+          return true;
+        },
+      },
+    );
+    await flush(10);
+    const claude = claudes().find((process) => process.prompts.length);
+    expect(claude?.options.cwd).toBe("/repos/late");
+    expect(claude?.prompts[0]).not.toContain(
+      `Current working directory: ${DEFAULT_CONFIG.workspace}\n`,
+    );
+  });
+
+  it("reports a folder that is gone as a failed start", async () => {
+    const { deliver, claudes, data, published } = setup([root, mention], {
+      resolveDirectory: folders(new Set(["/repos/worktree"])),
+    });
+    await assign(data, "/repos/worktree");
+    await expect(
+      deliver({ type: "mention", event: mention }),
+    ).resolves.not.toThrow();
+    await flush(10);
+    expect(claudes().some((process) => process.prompts.length)).toBe(false);
+    expect(JSON.stringify(published)).toContain(
+      "Claude could not start: This conversation's folder /repos/worktree no longer exists.",
     );
   });
 

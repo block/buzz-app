@@ -7,6 +7,7 @@
 // resumed or shared.
 import { steerPrompt } from "./prompt";
 import { coreMemorySection } from "../../features/agent-harness/core-memory";
+import { unframed } from "../../features/agent-harness/plugin-wake";
 import type { Facts } from "../../features/agent-harness/sections";
 import { LAYOUT } from "../../features/agent-harness/sections";
 import type { SectionChoices } from "../../features/agent-harness/sections/choices";
@@ -70,6 +71,9 @@ export type SavedSession = Readonly<{
   promptContextBase?: PromptContextBase;
   /** Prompt fields to resend after compaction, even if unchanged. */
   promptContextDirty?: readonly string[];
+  /** Resumes without Claude's saved system prompt, whose locked base sections
+   * are out of date. */
+  snapshotOff?: true;
   /** created_at of the newest event this session has been shown. */
   seen: number;
   /** Thread-local history in a shared channel session. Older saves have none. */
@@ -133,7 +137,22 @@ const REAPPLY_AFTER_COMPACTION = [
   "recentNotes",
 ];
 
+/** Whether a session on `previous` needs a new system prompt: a message can't
+ * replace a locked section. */
+const outdatedBase = (
+  context: Pick<PromptContext, "baseUpdates"> | undefined,
+  previous: PromptContextBase | undefined,
+) =>
+  !!previous &&
+  !!context?.baseUpdates &&
+  context.baseUpdates(previous) === undefined;
+
 const promptContextUpdate = (field: string, value: string | null) => {
+  const text = promptContextText(field, value);
+  // Only the base has Buzz's own section markers.
+  return field === "base" ? text : unframed(text);
+};
+const promptContextText = (field: string, value: string | null) => {
   switch (field) {
     case "base":
       return `Current base instructions replace all prior base instructions.\n${value ?? "<base>\n</base>"}`;
@@ -191,7 +210,10 @@ export type SessionsOptions = Readonly<{
   onClose?(key: string): void;
 }>;
 
-type PromptContextSnapshot = Pick<PromptContext, "fingerprints" | "baseParts">;
+type PromptContextSnapshot = Pick<
+  PromptContext,
+  "fingerprints" | "baseParts" | "baseUpdates"
+>;
 type SessionLaunch = Omit<ClaudeLaunch, "resume" | "sessionId"> & {
   /** Prompt fields actually supplied to a newly initialized Claude session. */
   promptContext?: PromptContextSnapshot;
@@ -255,6 +277,9 @@ type Live = {
   promptContext?: Readonly<Record<string, string>>;
   promptContextBase?: PromptContextBase;
   promptContextDirty?: Set<string>;
+  /** This process was given the recent notes; later changes wait. */
+  notesSent?: boolean;
+  snapshotOff?: boolean;
   resumed?: boolean;
   fingerprint: string;
   sections?: string | undefined;
@@ -607,9 +632,14 @@ export class AgentSessions {
         ? Object.entries(currentContext.fingerprints).filter(
             ([field, fingerprint]) =>
               live?.promptContextDirty?.has(field) ||
-              live?.promptContext?.[field] !== fingerprint,
+              // Agents log as they work: sending each change would add the
+              // notes to the chat again and again.
+              (live?.promptContext?.[field] !== fingerprint &&
+                !(field === "recentNotes" && live?.notesSent)),
           )
         : [];
+      if (outdatedBase(currentContext, live.promptContextBase))
+        live.snapshotOff = true;
       const contextUpdates = changed.map(([field]) => {
         const dirty = live?.promptContextDirty?.has(field);
         const base =
@@ -630,11 +660,22 @@ export class AgentSessions {
               .filter(Boolean)
               .join("\n\n")
           : "";
-      const promptContextToSave =
+      const target = live;
+      const acceptContext =
         currentContext && !live.process.busy
-          ? { ...live.promptContext, ...currentContext.fingerprints }
+          ? () => {
+              target.promptContext = {
+                ...target.promptContext,
+                ...Object.fromEntries(changed),
+              };
+              if (currentContext.baseParts)
+                target.promptContextBase = currentContext.baseParts;
+              if ("recentNotes" in currentContext.fingerprints)
+                target.notesSent = true;
+              for (const [field] of changed)
+                target.promptContextDirty?.delete(field);
+            }
           : undefined;
-      const promptContextFieldsSent = changed.map(([field]) => field);
       if (this.options.strictResume) live.submitted = true;
       const savedState = this.touch(key, live, seen, contextRoot);
       if (this.options.strictResume) {
@@ -667,9 +708,7 @@ export class AgentSessions {
           ? steer
           : [note, contextText, text].filter(Boolean).join("\n\n"),
         activity,
-        promptContextToSave,
-        currentContext?.baseParts,
-        promptContextFieldsSent,
+        acceptContext,
       );
       // Later messages may steer this turn once its prompt has been submitted.
       handed();
@@ -986,8 +1025,17 @@ export class AgentSessions {
       await this.options.launch(key),
     );
     const spawn = this.roomy(wanted);
+    const stored = resume && key ? this.options.store.get(key) : undefined;
+    const saved = stored?.id === resume ? stored : undefined;
+    const snapshotOff =
+      !!saved?.snapshotOff ||
+      outdatedBase(promptContext, saved?.promptContextBase);
     const process = resume
-      ? await ClaudeProcess.start(spawn, { ...launch, resume })
+      ? await ClaudeProcess.start(spawn, {
+          ...launch,
+          resume,
+          ...(snapshotOff ? { snapshotOff } : {}),
+        })
       : await this.fresh(launch, spawn, spawned);
     if (
       (fingerprint === this.options.fingerprint(key) &&
@@ -1009,6 +1057,7 @@ export class AgentSessions {
                 : {}),
             }
           : {}),
+        ...(snapshotOff ? { snapshotOff } : {}),
         used: this.now(),
         resumed: !!resume,
       };
@@ -1061,7 +1110,9 @@ export class AgentSessions {
   ) {
     live.process.conversation = key;
     live.process.onActivity = this.options.onChange;
-    live.process.onCompact = () => this.markPromptContextDirty(key, live);
+    live.process.onCompact = () => {
+      if (this.live.get(key) === live) this.markPromptContextDirty(key, live);
+    };
     // Not a stop: a turn that reports finished work may be about to start.
     live.process.onQuiet = () => {
       if (this.live.get(key) === live)
@@ -1092,27 +1143,16 @@ export class AgentSessions {
     live: Live,
     text: string,
     activity: TurnPick & ActivityReceipt,
-    promptContext?: Readonly<Record<string, string>>,
-    promptContextBase?: PromptContextBase,
-    promptContextFieldsSent: readonly string[] = [],
+    acceptContext?: () => void,
   ) {
-    let submitted = false;
-    const acceptPromptContext = () => {
-      if (!promptContext) return;
-      live.promptContext = promptContext;
-      if (promptContextBase) live.promptContextBase = promptContextBase;
-      for (const field of promptContextFieldsSent)
-        live.promptContextDirty?.delete(field);
-      if (!live.promptContextDirty?.size) live.promptContextDirty = new Set();
-    };
     const sent = live.process.send(text, {
       ...activity,
-      ...(promptContext
+      // Written to its input is not taken in: a process can exit in between.
+      ...(acceptContext
         ? {
-            submitted: (uuid: string) => {
-              submitted = true;
-              acceptPromptContext();
-              activity.submitted?.(uuid);
+            delivered: () => {
+              acceptContext();
+              activity.delivered?.();
             },
           }
         : {}),
@@ -1122,8 +1162,6 @@ export class AgentSessions {
     const settled = await sent;
     if (this.live.get(key) === live) {
       try {
-        if (promptContext && !submitted && settled.ok && !settled.undelivered)
-          acceptPromptContext();
         await this.touch(key, live);
       } catch (error) {
         return { ok: false, error: message(error) };
@@ -1175,6 +1213,9 @@ export class AgentSessions {
           : {}),
       ...(promptContextDirty?.size
         ? { promptContextDirty: [...promptContextDirty] }
+        : {}),
+      ...(live.snapshotOff || prior?.snapshotOff
+        ? { snapshotOff: true as const }
         : {}),
       at: live.used,
     });

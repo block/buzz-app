@@ -364,10 +364,10 @@ const promptContext = (
     ...(baseUpdates ? { baseUpdates } : {}),
   };
 };
-const EMPTY_PROMPT_CONTEXT: PromptContext = {
+const noPromptContext = (): PromptContext => ({
   fingerprints: {},
   values: {},
-};
+});
 
 /** How long a session start waits for the agent's recent notes. */
 const NOTES_WAIT_MS = 2_000;
@@ -1777,19 +1777,14 @@ export class ClaudeRuntime {
             contextRoot: turn.contextRoot,
             promptContext: entry.protected
               ? undefined
-              : promptContext(
-                  entry,
-                  agent.pubkey,
-                  team ?? "",
-                  turn.memory,
-                  turn.recentNotes,
-                  turn.base,
-                  turn.cwd,
-                  turn.baseParts,
-                  turn.baseUpdates,
-                  this.repositories(this.reads(agent.key)?.scope),
-                  entry.config.instructions,
-                ),
+              : () =>
+                  this.currentContext(
+                    entry,
+                    agent,
+                    turn.promptBase(),
+                    turn.memory,
+                    turn.recentNotes,
+                  ),
             text:
               trigger.type === "mention" && trigger.resumed
                 ? `${text}\n\n${RESUMED_PROMPT}`
@@ -1804,7 +1799,7 @@ export class ClaudeRuntime {
         }
         const preparedTurn = await prompt(false);
         let currentPromptContext =
-          preparedTurn.promptContext ?? EMPTY_PROMPT_CONTEXT;
+          preparedTurn.promptContext ?? noPromptContext;
         const { text: prepared, contextRoot } = preparedTurn;
         if (interrupted) {
           // Stopped before Claude ran it: no proof Claude can sign in.
@@ -1851,7 +1846,7 @@ export class ClaudeRuntime {
                 refresh: async (fresh = false) => {
                   const refreshed = await prompt(fresh);
                   currentPromptContext =
-                    refreshed.promptContext ?? EMPTY_PROMPT_CONTEXT;
+                    refreshed.promptContext ?? noPromptContext;
                   const text = this.review(
                     entry,
                     refreshed.text,
@@ -1867,8 +1862,7 @@ export class ClaudeRuntime {
           steer: steerPrompt(text),
           fresh: async () => {
             const refreshed = await prompt(true);
-            currentPromptContext =
-              refreshed.promptContext ?? EMPTY_PROMPT_CONTEXT;
+            currentPromptContext = refreshed.promptContext ?? noPromptContext;
             return [
               turnContext,
               this.review(entry, refreshed.text, notes, channel, noteRoot, key),
@@ -1878,7 +1872,7 @@ export class ClaudeRuntime {
           },
           ...(contextRoot ? { contextRoot } : {}),
           ...(!entry.protected
-            ? { promptContext: () => currentPromptContext }
+            ? { promptContext: () => currentPromptContext() }
             : {}),
           activityScope: topLevel ? channel : replyRoot,
           ...(step ? { step } : {}),
@@ -2178,18 +2172,12 @@ export class ClaudeRuntime {
                       ? {}
                       : {
                           promptContext: () =>
-                            promptContext(
+                            this.currentContext(
                               entry,
-                              agent.pubkey,
-                              team ?? "",
+                              agent,
+                              promptBase(),
                               memory,
                               notes,
-                              promptBase.base,
-                              promptBase.cwd,
-                              promptBase.baseParts,
-                              promptBase.baseUpdates,
-                              this.repositories(this.reads(agent.key)?.scope),
-                              entry.config.instructions,
                             ),
                         }),
                     accepted: () =>
@@ -2417,30 +2405,76 @@ export class ClaudeRuntime {
     };
   }
 
-  /** The base prompt and workspace section the next process would launch with. */
+  /** The prompt fields as the settings are when this is called. */
+  private currentContext(
+    entry: Entry,
+    agent: Pick<Agent, "key" | "pubkey">,
+    base: ReturnType<Awaited<ReturnType<ClaudeRuntime["promptBase"]>>>,
+    memory: string | null | undefined,
+    notes: string | undefined,
+  ) {
+    return promptContext(
+      entry,
+      agent.pubkey,
+      entry.team,
+      memory,
+      notes,
+      base.base,
+      base.cwd,
+      base.baseParts,
+      base.baseUpdates,
+      this.repositories(this.reads(agent.key)?.scope),
+      entry.config.instructions,
+    );
+  }
+
+  /** Gives the base prompt and folder a process would launch with, each time
+   * it is asked. It keeps no folder for the conversation: the turn may never
+   * run, and the launch reports one that is gone. */
   private async promptBase(
     entry: Entry,
     agent: Pick<Agent, "key">,
     key: string,
   ) {
-    const assigned = await this.startFolder(agent.key, key);
-    const resolve = this.host.resolveDirectory?.bind(this.host);
-    const folder = assigned && (await existingFolder(resolve, assigned));
-    const home = folder && (await resolve?.(entry.config.workspace));
-    const cwd = folder || entry.config.workspace;
-    const facts = {
-      scope: entry.config.scope,
-      ...(home ? { ownFolder: home } : {}),
-      place: placeOf(key),
+    const resolved = async (path: string) => {
+      try {
+        return (
+          (await this.host.resolveDirectory?.(path, { create: false })) ?? path
+        );
+      } catch {
+        return path;
+      }
     };
-    const choices = sectionsOf(entry.handle, key);
-    const base = composeBase(facts, choices);
-    return {
-      base: base.text,
-      baseParts: startedSections(base.parts),
-      baseUpdates: (previous: PromptContextBase | undefined) =>
-        claudeBaseSectionUpdates(previous, facts, choices),
-      cwd,
+    const assigned = () =>
+      this.reads(agent.key) ? this.folder(agent.key, key) : undefined;
+    const { workspace } = entry.config;
+    const before = assigned();
+    const [folder, home] = before
+      ? await Promise.all([resolved(before), resolved(workspace)])
+      : [];
+    return () => {
+      const now = assigned() ?? before;
+      const cwd = (now === before ? folder : now) || entry.config.workspace;
+      const facts = {
+        scope: entry.config.scope,
+        ...(now
+          ? {
+              ownFolder:
+                (entry.config.workspace === workspace ? home : undefined) ??
+                entry.config.workspace,
+            }
+          : {}),
+        place: placeOf(key),
+      };
+      const choices = sectionsOf(entry.handle, key);
+      const base = composeBase(facts, choices);
+      return {
+        base: base.text,
+        baseParts: startedSections(base.parts),
+        baseUpdates: (previous: PromptContextBase | undefined) =>
+          claudeBaseSectionUpdates(previous, facts, choices),
+        cwd,
+      };
     };
   }
 
@@ -2581,7 +2615,7 @@ export class ClaudeRuntime {
     ]
       .filter(Boolean)
       .join("\n\n");
-    const prompt = await this.promptBase(entry, agent, key);
+    const promptBase = await this.promptBase(entry, agent, key);
     return {
       key,
       event,
@@ -2604,7 +2638,7 @@ export class ClaudeRuntime {
       contextRoot,
       memory,
       recentNotes: notes,
-      ...prompt,
+      promptBase,
       total: earlier.length + 1,
       names,
       owner,

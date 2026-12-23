@@ -88,6 +88,9 @@ export type ClaudeLaunch = Readonly<{
   /** Runs the protected release, as the host verified it, without protection
    * hooks: a temporary review. A protected launch always does. */
   pinned?: boolean;
+  /** Runs on the system prompt it is given, not the one Claude saved with the
+   * session. A later resume without this returns to the saved one. */
+  snapshotOff?: boolean;
   /** Native validation for a temporary review's structured result. */
   outputSchema?: Readonly<Record<string, unknown>>;
   /** A security review's own Claude folder (absolute), in place of
@@ -415,7 +418,7 @@ export class ClaudeProcess {
           // Ordinary sessions keep their first prompt across turns and
           // resumes. Protected and review sessions retain their own rules.
           "--system-prompt-snapshot",
-          security || launch.pinned ? "off" : "on",
+          security || launch.pinned || launch.snapshotOff ? "off" : "on",
           // Recent models return empty thinking unless asked for summaries.
           "--thinking-display",
           "summarized",

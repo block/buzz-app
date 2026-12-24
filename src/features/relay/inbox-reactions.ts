@@ -83,6 +83,8 @@ export function createInboxReactions({
     const oldest = foreign.values().next().value;
     if (foreign.size > 1000 && oldest) foreign.delete(oldest);
   };
+  const tagsViewer = (event: RelayEvent) =>
+    event.tags.some(([name, value]) => name === "p" && value === viewer);
   // Every channel reaction reaches receive(), so only untagged reactions and
   // those tagging the viewer may cost a target fetch.
   const eligible = (event: RelayEvent) => {
@@ -94,8 +96,16 @@ export function createInboxReactions({
       !!target &&
       !foreign.has(target) &&
       validReactionContent(event.content) &&
-      (!recipients.length || recipients.some(([, value]) => value === viewer))
+      (!recipients.length || tagsViewer(event))
     );
+  };
+  const prunePending = () => {
+    for (const [id, event] of pending) {
+      if (!eligible(event)) {
+        pending.delete(id);
+        live.delete(id);
+      }
+    }
   };
   const allowedChannel = (channel: ChannelSummary) =>
     !channel.cached &&
@@ -174,24 +184,38 @@ export function createInboxReactions({
     signal.throwIfAborted();
     for (const event of targets)
       if (ids.includes(event.id)) rememberForeign(event);
+    prunePending();
+    const resolvedIds = new Set(
+      targets
+        .filter((event) => ids.includes(event.id))
+        .map((event) => event.id),
+    );
+    const viewerAuthored = new Map(
+      targets
+        .filter(
+          (event) =>
+            ids.includes(event.id) &&
+            messageAuthor(event, signingAuthority) === viewer &&
+            event.tags.filter(([name]) => name === "h").length === 1,
+        )
+        .map((event) => [event.id, event]),
+    );
+    const matchesChannel = (event: RelayEvent, target: RelayEvent) => {
+      const hs = event.tags.filter(([name]) => name === "h");
+      return (
+        hs.length === 0 ||
+        (hs.length === 1 &&
+          hs[0]?.[1] === target.tags.find(([name]) => name === "h")?.[1])
+      );
+    };
     // Missing, foreign and revoked targets never establish a reaction row.
-    const owned = targets.filter(
-      (event) =>
-        ids.includes(event.id) &&
-        messageAuthor(event, signingAuthority) === viewer &&
-        event.tags.filter(([name]) => name === "h").length === 1 &&
-        allowed(event.tags.find(([name]) => name === "h")?.[1] ?? ""),
+    const owned = [...viewerAuthored.values()].filter((event) =>
+      allowed(event.tags.find(([name]) => name === "h")?.[1] ?? ""),
     );
     const ownedIds = new Set(owned.map((event) => event.id));
     const relevant = reactions.filter((event) => {
       const target = owned.find((target) => target.id === targetOf(event));
-      const hs = event.tags.filter(([name]) => name === "h");
-      return (
-        !!target &&
-        (hs.length === 0 ||
-          (hs.length === 1 &&
-            hs[0]?.[1] === target.tags.find(([name]) => name === "h")?.[1]))
-      );
+      return !!target && matchesChannel(event, target);
     });
     const updates = await closure(
       [...ownedIds, ...relevant.map((event) => event.id)],
@@ -269,9 +293,14 @@ export function createInboxReactions({
     }
     items.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
     known = new Set(evidence.map((event) => event.id));
-    // Keep owned and unresolved targets through archive or access loss, so a
-    // restore recovers them beyond the 50 the history read returns.
-    retained = reactions.filter((event) => !foreign.has(targetOf(event) ?? ""));
+    const addressedIds = new Set(addressed.map((event) => event.id));
+    retained = reactions.filter((event) => {
+      const targetId = targetOf(event) ?? "";
+      const target = viewerAuthored.get(targetId);
+      if (target) return matchesChannel(event, target);
+      if (resolvedIds.has(targetId) || foreign.has(targetId)) return false;
+      return tagsViewer(event) || addressedIds.has(event.id);
+    });
     for (const reaction of reactions) pending.delete(reaction.id);
     publish({ status: "ready", items: freezeArray(items) });
     signal.throwIfAborted();
@@ -415,6 +444,7 @@ export function createInboxReactions({
       // here spares a target read for reactions to them.
       for (const event of events)
         if ([9, 40002, 40008].includes(event.kind)) rememberForeign(event);
+      prunePending();
       const ids = new Set([
         ...known,
         ...pending.keys(),

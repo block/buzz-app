@@ -38,11 +38,13 @@ function setup({ relayIndexesTargetAuthor = false } = {}) {
       : event;
   };
   let gate: Promise<void> | undefined;
+  let gateId: string | undefined;
   let fail = false;
   let overlayGate: Promise<void> | undefined;
   let overlayStarted: (() => void) | undefined;
   const query = vi.fn(async (filters: readonly ReadFilter[]) => {
-    if (filters.some((filter) => filter.ids?.includes(target.id))) await gate;
+    if (filters.some((filter) => filter.ids?.includes(gateId ?? target.id)))
+      await gate;
     if (fail && filters.some((filter) => filter["#e"]))
       throw new Error("updates offline");
     const result = filters.flatMap((filter) =>
@@ -139,7 +141,8 @@ function setup({ relayIndexesTargetAuthor = false } = {}) {
     fail(value: boolean) {
       fail = value;
     },
-    hold() {
+    hold(id = target.id) {
+      gateId = id;
       let release!: () => void;
       gate = new Promise<void>((resolve) => {
         release = resolve;
@@ -345,6 +348,81 @@ it("keeps the viewer's reactions in a channel archived during a refresh", async 
   h.archive(false);
   await h.feed.ensure();
   expect(h.feed.snapshot().items).toHaveLength(60);
+});
+
+it("does not let untagged reactions on unreadable targets crowd out the viewer's rows", async () => {
+  const h = setup();
+  const owned = h.react(h.alice, 20);
+  const laterTarget = message(h.viewer, "room", "Later readable", 12);
+  const taggedUnresolved = h.react(h.alice, 19, laterTarget.id);
+  h.events.push(owned);
+  h.live().receive([taggedUnresolved], { phase: "live", channelId: "room" });
+  await h.feed.ensure();
+  expect(
+    h.feed.snapshot().items.map((item) => item.events.map(({ id }) => id)),
+  ).toEqual([[owned.id]]);
+  for (let index = 0; index < 105; index++) {
+    const forumPost = signed(h.bob, {
+      kind: 40001,
+      content: `Forum post ${index}`,
+      created_at: 25 + index,
+      tags: [["h", "room"]],
+    });
+    h.emit([forumPost, h.untagged(h.alice, 30 + index, forumPost.id)]);
+    await h.feed.ensure();
+  }
+  await h.feed.refresh();
+  expect(
+    h.feed.snapshot().items.map((item) => item.events.map(({ id }) => id)),
+  ).toEqual([[owned.id]]);
+  h.events.push(laterTarget);
+  await h.feed.refresh();
+  expect(
+    h.feed.snapshot().items.map((item) => item.events.map(({ id }) => id)),
+  ).toEqual([[owned.id], [taggedUnresolved.id]]);
+});
+
+it("prunes concurrent foreign reactions from pending so later edits do not clear or refresh", async () => {
+  const h = setup();
+  const other = message(h.bob, "room", "Not mine", 12);
+  const owned = h.react(h.alice, 20);
+  h.events.push(other, owned);
+  await h.feed.ensure();
+  const release = h.hold(other.id);
+  h.emit([h.untagged(h.alice, 30, other.id)]);
+  await vi.waitFor(() =>
+    expect(
+      h.query.mock.calls.some(([filters]) =>
+        filters.some((filter) => filter.ids?.includes(other.id)),
+      ),
+    ).toBe(true),
+  );
+  h.emit([h.untagged(h.bob, 31, other.id)]);
+  release();
+  await h.feed.ensure();
+  expect(
+    h.feed.snapshot().items.map((item) => item.events.map(({ id }) => id)),
+  ).toEqual([[owned.id]]);
+  const reads = h.query.mock.calls.length;
+  const snapshots: number[] = [];
+  h.feed.subscribe(() => snapshots.push(h.feed.snapshot().items.length));
+  h.emit([
+    signed(h.bob, {
+      kind: 40003,
+      content: "Edited by Bob",
+      created_at: 40,
+      tags: [
+        ["h", "room"],
+        ["e", other.id],
+      ],
+    }),
+  ]);
+  await h.feed.ensure();
+  expect(snapshots).toEqual([]);
+  expect(h.query.mock.calls.length).toBe(reads);
+  expect(
+    h.feed.snapshot().items.map((item) => item.events.map(({ id }) => id)),
+  ).toEqual([[owned.id]]);
 });
 
 it.each(["live", "history"] as const)(

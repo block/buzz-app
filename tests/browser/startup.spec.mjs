@@ -490,16 +490,19 @@ test.describe("one saved community", () => {
         await search.focus();
         await page.unroute("**/api/relay/*/session");
         await page.evaluate(() => window.dispatchEvent(new Event("online")));
-        await expect(
-          page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
-        ).toBeEditable();
+        // The inline sheet draws over the composer, which it makes inert.
         if (threadPlacement === "inline") {
           await expect(sheets).toHaveCount(1);
           await expect(sheets).toBeVisible();
           await expect(tabs).toHaveCount(0);
           await settle(page);
           await expect(search).toBeFocused();
-        } else await expect(tabs).toHaveCount(1);
+        } else {
+          await expect(
+            page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
+          ).toBeEditable();
+          await expect(tabs).toHaveCount(1);
+        }
         // The link's visit is placed in place: history is as it was.
         expect(await page.evaluate(() => history.length)).toBe(entries);
       });

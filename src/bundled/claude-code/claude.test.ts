@@ -1957,4 +1957,42 @@ describe("an agent held to its granted tools", () => {
       await claude.kill();
     }
   });
+
+  const result = { type: "result", subtype: "success", is_error: false };
+  const aborted = { ...result, terminal_reason: "aborted_streaming" };
+  const idle = {
+    type: "system",
+    subtype: "session_state_changed",
+    state: "idle",
+  };
+  const why = { ok: false, error: "Tools taken away" };
+  it.each([
+    ["goes idle", [], [idle], why],
+    ["reports the turn cut off", [], [aborted, idle], why],
+    ["reports the turn cut off and exits", [], [aborted], why],
+    ["had answered, then goes idle", [result], [idle], { ok: true }],
+    ["had answered, then exits", [result], [], { ok: true }],
+    ["had answered, and was working again", [result, "more"], [idle], why],
+  ])(
+    "settles a turn whose tools were taken away when Claude %s",
+    async (_, before, after, settled) => {
+      const { spawn, processes } = fakeSpawn();
+      const claude = await ClaudeProcess.start(spawn, granted);
+      const [fake] = processes as [FakeClaude];
+      fake.hold = true;
+      fake.exitOnKill = false;
+      const turn = claude.send("hi");
+      await flush();
+      sessionState(fake, "running");
+      const turns = [turn];
+      for (const event of before)
+        if (typeof event === "string") turns.push(claude.send(event));
+        else fake.emit(event);
+      await flush();
+      void claude.revoke("Tools taken away");
+      for (const event of after) fake.emit(event);
+      fake.exit(null);
+      expect(await Promise.all(turns)).toEqual(turns.map(() => settled));
+    },
+  );
 });

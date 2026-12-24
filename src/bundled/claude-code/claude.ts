@@ -285,6 +285,10 @@ export class ClaudeProcess {
   /** Why it was stopped for good, once it may no longer use its tools. It
    * takes no more messages while it exits. */
   revoked: string | undefined;
+  /** Claude ended its work with a full answer, and has begun nothing since. */
+  private answered = false;
+  /** `revoked` came before the turn's full answer. */
+  private cut = false;
   /** A `/compact` was sent: its failure fails the turn, unlike an automatic
    * compaction's mid-turn. */
   private compacting = false;
@@ -361,14 +365,16 @@ export class ClaudeProcess {
         resolve({ subtype: "error", error: "Claude exited" });
       this.calls.clear();
       const error =
-        this.revoked ??
+        (this.cut ? this.revoked : undefined) ??
         this.lastError ??
         (this.stderr.trim().split("\n").at(-1) ||
           `Claude exited (${code ?? "signal"})`);
       this.settle(
         this.stopped && !this.lastError
           ? { ok: true, stopped: true }
-          : { ok: false, error },
+          : this.revoked && !this.cut && !this.lastError
+            ? { ok: true }
+            : { ok: false, error },
       );
       return code;
     });
@@ -1004,8 +1010,10 @@ export class ClaudeProcess {
     return this.process.kill();
   }
   /** Stops it at once, not as Interrupt does: a turn it runs fails with
-   * `reason`. */
+   * `reason`, however Claude ends it, unless its full answer was already in. */
   revoke(reason: string) {
+    // A message Claude has not taken in yet is not answered.
+    this.cut ||= !this.answered || this.receipts.size > 0;
     this.revoked = reason;
     return this.kill();
   }
@@ -1133,6 +1141,7 @@ export class ClaudeProcess {
     this.receipts.clear();
     this.activeReceipts.clear();
     this.lastError = undefined;
+    this.answered = false;
     this.stopping = false;
     this.stopped = false;
     this.compacting = false;
@@ -1294,6 +1303,7 @@ export class ClaudeProcess {
     ) {
       const receipt = this.receipts.get(message.uuid);
       if (receipt) {
+        this.answered = false;
         this.receipts.delete(message.uuid);
         receipt.delivered?.();
         const steering = this.activeReceipts.size > 0;
@@ -1308,6 +1318,7 @@ export class ClaudeProcess {
       return;
     }
     if (message.type === "assistant") {
+      if (!message.parent_tool_use_id) this.answered = false;
       // Each model call's usage, repeated on each of its content blocks. A
       // subagent's calls have their own context.
       if (!message.parent_tool_use_id) {
@@ -1354,6 +1365,8 @@ export class ClaudeProcess {
       return;
     }
     if (message.type !== "result") return;
+    this.answered =
+      !message.is_error && message.terminal_reason !== "aborted_streaming";
     // A turn that finished before the interrupt took effect is not stopped,
     // and a stopped turn of its own has no message to settle.
     if (
@@ -1382,14 +1395,11 @@ export class ClaudeProcess {
   }
   private done() {
     if (!this.pending) return this.endTurn();
-    const error = this.lastError && (this.revoked ?? this.lastError);
-    this.settle(
-      error
-        ? { ok: false, error }
-        : this.stopped
-          ? { ok: true, stopped: true }
-          : { ok: true },
-    );
+    // The owner's own Stop stays one, whatever they save after it.
+    if (this.stopped && !this.lastError)
+      return this.settle({ ok: true, stopped: true });
+    const error = this.cut ? this.revoked : this.lastError;
+    this.settle(error ? { ok: false, error } : { ok: true });
   }
   /** Answers what Claude asks its host: calls to the Buzz tools, the
    * hook after `send`, and, since permissions are bypassed, anything else only

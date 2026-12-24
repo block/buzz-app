@@ -62,6 +62,7 @@ import {
   flush,
   fsHost,
   nativeFor,
+  sessionState,
 } from "./claude-testing";
 import { tmpdir } from "node:os";
 import {
@@ -4280,6 +4281,15 @@ it.each([
     });
     await deliver({ type: "mention", event: next });
     await flush(10);
+    // Its last words, read before its exit.
+    claude.emit({
+      type: "result",
+      subtype: "error_during_execution",
+      is_error: true,
+      terminal_reason: "aborted_streaming",
+    });
+    sessionState(claude, "idle");
+    await flush(20);
     expect(prompted()).toEqual([claude]);
     claude.exit(null);
     await flush(20);
@@ -4390,12 +4400,17 @@ it("stops a one-off turn when a tool is taken away, and starts none ahead of nee
   await deliver(timer("slow", "ops"), save("shell"));
   await flush(10);
   const claude = claudes().find((process) => process.prompts.length);
-  expect(claude?.killed).toBe(false);
+  if (!claude) throw new Error("Claude did not start");
+  expect(claude.killed).toBe(false);
+  // It reports the end of its work before it exits.
+  claude.exitOnKill = false;
   save("");
+  sessionState(claude, "idle");
+  claude.exit(null);
   await expect(workingUntil.mock.calls[0]?.[0]).resolves.toMatchObject({
     ok: false,
   });
-  expect(claude?.killed).toBe(true);
+  expect(claude.killed).toBe(true);
   // A process waiting for the next conversation would have every tool.
   expect(claudes()).toEqual([claude]);
   runtime.dispose();

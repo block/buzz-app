@@ -10303,7 +10303,8 @@ export class AgentsService extends Service implements Agents {
         connection.since = now ? Math.floor(Date.now() / 1000) : undefined;
         if (!now) connection.dropped = Math.floor(Date.now() / 1000);
       }
-      if (now && !connected) {
+      const reconnected = now && !connected;
+      if (reconnected) {
         this.sync();
         this.refreshCore(heard);
         void this.moveTeams(origin, true);
@@ -10313,7 +10314,7 @@ export class AgentsService extends Service implements Agents {
       const wasProven = proven;
       proven = now && !session.live.snapshot().checking;
       if (proven && !wasProven) runnersOf(this).tick();
-      runnersOf(this).catchUp(false);
+      runnersOf(this).catchUp(false, reconnected);
       runnersOf(this).relayChanged();
     });
     // A roster the relay confirms decides the events held for it.

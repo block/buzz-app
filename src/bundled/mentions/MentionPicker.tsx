@@ -30,14 +30,22 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
+  type RefObject,
 } from "react";
 import { useTeamMentions } from "./use-team-mentions";
 import { useMentionChoices } from "./use-mention-choices";
-import type { ComposerSession } from "../../features/messages/composer-session";
+import {
+  fullSession,
+  type ComposerSession,
+} from "../../features/messages/composer-session";
+import { rosterRecovering } from "../../features/relay/live-recovery";
+import { useRecovery } from "../../features/relay/RecoveryNotice";
+import { LoadStatusIndicator } from "../../shared/LoadStatusIndicator";
 import { withHumanMentionSelection } from "../../features/messages/mention-draft";
 import { withTeams } from "./mention-ranking";
 import {
@@ -60,6 +68,41 @@ import styles from "./Mentions.module.css";
 import type { ComposerToolProps } from "../../features/conversation/contracts";
 import type { InsertTeam } from "../../features/conversation/insert-team";
 import { avatarMedia } from "../../shared/avatar-source";
+
+type PickerLoadIssue = {
+  state: "error" | "reconnecting";
+  label: string;
+  reason: string;
+  retry(): void;
+};
+
+/** Inline recovery/error indicator on the search line; returns focus to the
+ * search field if recovery clears while its Retry button holds focus. */
+function PickerLoadStatus({
+  issue,
+  focusAfter,
+}: {
+  issue: PickerLoadIssue;
+  focusAfter: RefObject<HTMLElement | null>;
+}) {
+  const button = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(
+    () => () => {
+      if (document.activeElement === button.current)
+        focusAfter.current?.focus();
+    },
+    [focusAfter],
+  );
+  return (
+    <LoadStatusIndicator
+      state={issue.state}
+      label={issue.label}
+      reason={issue.reason}
+      buttonRef={button}
+      onRetry={issue.retry}
+    />
+  );
+}
 
 /** Select identities from the shared relay roster, never from display-name matching. */
 export function MentionPicker({
@@ -89,6 +132,7 @@ export function MentionPicker({
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [error, setError] = useState<string>();
+  const [namesAttempt, setNamesAttempt] = useState(0);
   const trigger = useRef<HTMLButtonElement>(null);
   const controls = useRef<HTMLFieldSetElement>(null);
   const accepted = useRef(false);
@@ -165,10 +209,17 @@ export function MentionPicker({
   const profileGeneration = useProfileGeneration(session.profiles);
   useEffect(() => {
     void profileGeneration;
-    if (draftRoster || !open || !memberKey) return;
+    if (draftRoster || !open || !memberKey) {
+      setError(undefined);
+      return;
+    }
     let current = true;
+    setError(undefined);
     void session.profiles
-      .ensure(memberKey.split(":"), "background")
+      .ensure(
+        memberKey.split(":"),
+        namesAttempt > 0 ? "foreground" : "background",
+      )
       .catch(() => {
         if (current)
           setError(
@@ -178,7 +229,25 @@ export function MentionPicker({
     return () => {
       current = false;
     };
-  }, [session, open, memberKey, draftRoster, profileGeneration]);
+  }, [session, open, memberKey, draftRoster, profileGeneration, namesAttempt]);
+  // Keep demand active while the open picker shows a retrying agent list so
+  // session recovery retries it even in channels that don't otherwise retain it.
+  const retainFailedAgents = open && !disabled && !!agents.transient;
+  useEffect(() => {
+    if (retainFailedAgents) return session.agentChoices.retain();
+  }, [session, retainFailedAgents]);
+  const full = fullSession(session);
+  const recovery = useRecovery(session.recovery);
+  const rosterRetrying = useSyncExternalStore(
+    full?.live && open && !draftRoster && list.error
+      ? full.live.subscribe
+      : noAudienceSubscribe,
+    () =>
+      !!full?.live &&
+      !!full.recovery &&
+      rosterRecovering(full.live.snapshot().roster),
+    () => false,
+  );
   const chooseRecipient = (
     recipient: (typeof candidates)[number]["recipient"],
   ) => {
@@ -298,6 +367,111 @@ export function MentionPicker({
   // roster have their own status text.
   const agentsLoading = agents.status === "loading" || model.agentsPending;
   const agentsFailed = agents.status === "error" || !!agents.error;
+  const agentsRetrying = !!session.recovery && !!agents.transient;
+  const agentsWarning = agentsFailed && (!agentsRetrying || recovery.shown);
+  const retryAgents = () =>
+    void session.agentChoices.refresh(
+      model.includeLegacy ||
+        teams.includeLegacy ||
+        session.agentLibrary.snapshot().status === "error" ||
+        !!session.agentLibrary.snapshot().error,
+      { fresh: true },
+    );
+  const pickerIssues: PickerLoadIssue[] = [];
+  if (agentsWarning)
+    pickerIssues.push({
+      state: "error",
+      label: "Retry agent list",
+      reason: agents.error ?? "Could not load agents.",
+      retry: retryAgents,
+    });
+  else if (agentsRetrying)
+    pickerIssues.push({
+      state: "reconnecting",
+      label: "Retry agent list",
+      reason: "Reconnecting. Agents load when the connection is back.",
+      retry: retryAgents,
+    });
+  if (teams.failed)
+    pickerIssues.push({
+      state: "error",
+      label: "Retry legacy teams",
+      reason: teams.error ?? "Could not load legacy teams.",
+      retry: teams.retry,
+    });
+  else if (teams.retrying)
+    pickerIssues.push({
+      state: "reconnecting",
+      label: "Retry legacy teams",
+      reason: "Reconnecting. Legacy teams load when the connection is back.",
+      retry: teams.retry,
+    });
+  const archivesError = model.archives.status === "error";
+  const archivesRetrying =
+    !!session.recovery && archivesError && !!model.archives.transient;
+  if (archivesError && (!archivesRetrying || recovery.shown))
+    pickerIssues.push({
+      state: "error",
+      label: "Retry archive information",
+      reason: model.archives.error ?? "Archive information unavailable.",
+      retry: () => void session.archives?.refresh(),
+    });
+  else if (archivesRetrying)
+    pickerIssues.push({
+      state: "reconnecting",
+      label: "Retry archive information",
+      reason:
+        "Reconnecting. Archive information loads when the connection is back.",
+      retry: () => void session.archives?.refresh(),
+    });
+  if (!draftRoster && list.error) {
+    if (rosterRetrying && !recovery.shown)
+      pickerIssues.push({
+        state: "reconnecting",
+        label: "Retry channel membership",
+        reason:
+          "Reconnecting. Channel membership refreshes when the connection is back.",
+        retry: () => session.channels.refreshList?.(),
+      });
+    else
+      pickerIssues.push({
+        state: "error",
+        label: "Retry channel membership",
+        reason: "Could not refresh channel membership.",
+        retry: () => session.channels.refreshList?.(),
+      });
+  }
+  if (model.directory.error)
+    pickerIssues.push({
+      state: "error",
+      label: "Retry community search",
+      reason: model.directory.error,
+      retry: model.directory.retry,
+    });
+  if (error)
+    pickerIssues.push({
+      state: "error",
+      label: "Retry member names",
+      reason: error,
+      retry: () => setNamesAttempt((value) => value + 1),
+    });
+  const errorIssues = pickerIssues.filter((issue) => issue.state === "error");
+  const visibleIssues = errorIssues.length ? errorIssues : pickerIssues;
+  const loadIssue: PickerLoadIssue | undefined = visibleIssues.length
+    ? {
+        state: errorIssues.length ? "error" : "reconnecting",
+        label:
+          visibleIssues.length === 1
+            ? (visibleIssues[0]?.label ?? "Retry")
+            : errorIssues.length
+              ? "Retry failed reads"
+              : "Retry loading",
+        reason: visibleIssues.map((issue) => issue.reason).join(" "),
+        retry: () => {
+          for (const issue of pickerIssues) issue.retry();
+        },
+      }
+    : undefined;
   // No results is only known once nothing is pending and the agent read has
   // not failed: Retry may still bring rows.
   const empty =
@@ -305,6 +479,7 @@ export function MentionPicker({
     !model.pending &&
     !agentsLoading &&
     !agentsFailed &&
+    !agentsRetrying &&
     !candidates.length &&
     !teams.choices.length;
   const teamRow = (team: (typeof teams.choices)[number]) => (
@@ -463,34 +638,39 @@ export function MentionPicker({
           }
         >
           <div className={styles.mentionContent}>
-            <SearchField
-              variant="capsule"
-              inputRef={searchInput}
-              label={
-                !audience &&
-                allowsOutsideMentions(channel, draftRoster, inviteAgents)
-                  ? "Search community people and agents"
-                  : draftRoster
-                    ? "Search recipients"
-                    : "Search members and agents"
-              }
-              value={search}
-              onValueChange={setSearch}
-              disabled={disabled}
-              aria-controls={highlight.listId}
-              {...highlight.fieldProps}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") event.preventDefault();
-                // Shift+Enter and Shift+arrows stay text keys, as before.
-                const handled =
-                  !event.shiftKey &&
-                  withHumanMentionSelection(event.nativeEvent, () =>
-                    highlight.keyDown(event),
-                  );
-                // Keep these keys from the composer behind the popup.
-                if (handled || event.key === "Enter") event.stopPropagation();
-              }}
-            />
+            <div className={styles.searchRow}>
+              <SearchField
+                variant="capsule"
+                inputRef={searchInput}
+                label={
+                  !audience &&
+                  allowsOutsideMentions(channel, draftRoster, inviteAgents)
+                    ? "Search community people and agents"
+                    : draftRoster
+                      ? "Search recipients"
+                      : "Search members and agents"
+                }
+                value={search}
+                onValueChange={setSearch}
+                disabled={disabled}
+                aria-controls={highlight.listId}
+                {...highlight.fieldProps}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.preventDefault();
+                  // Shift+Enter and Shift+arrows stay text keys, as before.
+                  const handled =
+                    !event.shiftKey &&
+                    withHumanMentionSelection(event.nativeEvent, () =>
+                      highlight.keyDown(event),
+                    );
+                  // Keep these keys from the composer behind the popup.
+                  if (handled || event.key === "Enter") event.stopPropagation();
+                }}
+              />
+              {loadIssue && (
+                <PickerLoadStatus issue={loadIssue} focusAfter={searchInput} />
+              )}
+            </div>
             {!draftRoster && inviteAgents && (
               <p>
                 {parentAdmission
@@ -501,58 +681,10 @@ export function MentionPicker({
             {model.directory.loading && (
               <p role="status">Searching community…</p>
             )}
-            {model.directory.error && (
-              <>
-                <p role="status">{model.directory.error}</p>
-                <Button type="button" onClick={model.directory.retry}>
-                  Retry community search
-                </Button>
-              </>
-            )}
-            {agentsLoading && !candidates.length && (
-              <p role="status">Loading agents…</p>
-            )}
-            {agentsFailed && (
-              <Button
-                type="button"
-                onClick={() =>
-                  void session.agentChoices.refresh(
-                    model.includeLegacy || teams.includeLegacy,
-                  )
-                }
-              >
-                Retry agent list
-              </Button>
-            )}
-            {model.archives.status === "error" && (
-              <Button
-                type="button"
-                onClick={() => void session.archives?.refresh()}
-              >
-                Retry archive information
-              </Button>
-            )}
-            {teams.status && (
-              <p role="status">
-                {teams.status}{" "}
-                {teams.canRetry && (
-                  <Button onClick={teams.retry}>Retry legacy teams</Button>
-                )}
-              </p>
-            )}
-            {error && <p role="status">{error}</p>}
-            {!draftRoster && list.error && (
-              <>
-                <p role="alert">Could not refresh channel membership.</p>
-                <Button
-                  disabled={disabled}
-                  type="button"
-                  onClick={() => session.channels.refreshList?.()}
-                >
-                  Retry channel membership
-                </Button>
-              </>
-            )}
+            {agentsLoading &&
+              !agentsFailed &&
+              !agentsRetrying &&
+              !candidates.length && <p role="status">Loading agents…</p>}
             {!draftRoster && (!inviteAgents || !!channel) && !members && (
               <p role="status">Channel membership unavailable.</p>
             )}

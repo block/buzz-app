@@ -12,6 +12,22 @@
 .mentionContent > :not(.mentionChoices) {
   flex-shrink: 0;
 }
+.searchRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1h);
+  min-width: 0;
+}
+.searchRow > :first-child {
+  flex: 1 0 12rem;
+  min-width: 0;
+}
+/* Without hover the reason shows as text, which needs its own line. */
+@media (hover: none) {
+  .searchRow {
+    flex-wrap: wrap;
+  }
+}
 .mentionContent label {
   display: grid;
   gap: var(--space-1h);

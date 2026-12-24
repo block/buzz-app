@@ -4298,6 +4298,23 @@ export function createRelaySession(
           },
         ),
         recoverable(
+          agentLibrary.subscribeRecovery,
+          () =>
+            agentLibrary.retained()
+              ? loadState(agentLibrary.queries.snapshot())
+              : "settled",
+          () => {
+            if (agentLibrary.retained()) void agentLibrary.queries.refresh();
+          },
+          () => {
+            if (
+              agentLibrary.retained() &&
+              agentLibrary.queries.snapshot().status !== "idle"
+            )
+              void agentLibrary.queries.refresh({ fresh: true });
+          },
+        ),
+        recoverable(
           channelKit.capability.subscribe,
           () => loadState(channelKit.capability.snapshot()),
           () => void channelKit.capability.refresh(),

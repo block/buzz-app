@@ -1,3 +1,5 @@
+import { isTransientFailure } from "../relay/errors";
+
 /** A display-only projection of the local and owner-authored relay inventory, not proof of
  * ownership, membership, custody or running state. No prompts/configuration. */
 export type AgentLibrary = Readonly<{
@@ -13,11 +15,24 @@ export type AgentLibrary = Readonly<{
     definitionId?: string;
   }>[];
 }>;
-export type AgentLibraryReader = (signal: AbortSignal) => Promise<AgentLibrary>;
+export type AgentLibraryRead = AgentLibrary &
+  Readonly<{
+    error?: string;
+    transient?: true;
+  }>;
+export type AgentLibraryReader = (
+  signal: AbortSignal,
+) => Promise<AgentLibraryRead>;
 export type AgentLibrarySnapshot = AgentLibrary &
   Readonly<{
     status: "unavailable" | "idle" | "loading" | "ready" | "error";
     error?: string;
+    /** Set by a failure that a later retry can fix (see isTransientFailure),
+     * and kept with its error while one runs, until a read settles it. */
+    transient?: true;
+    /** A ready snapshot (including a partial read) is revalidating in the
+     * background so shown rows stay selectable while recovery sees `busy`. */
+    revalidating?: true;
   }>;
 const empty = { definitions: Object.freeze([]), identities: Object.freeze([]) };
 
@@ -55,9 +70,13 @@ export function createAgentLibrary(
     status: read ? "idle" : "unavailable",
   };
   const listeners = new Set<() => void>();
+  const demandListeners = new Set<() => void>();
   function publish(next: AgentLibrarySnapshot) {
     snapshot = Object.freeze(next);
     for (const listener of listeners) notify(listener);
+  }
+  function notifyDemand() {
+    for (const listener of demandListeners) notify(listener);
   }
   /** Joins a read in flight, unless `fresh`: then it supersedes that read,
    * which may predate a change the caller just made, and that read's waiters
@@ -68,7 +87,15 @@ export function createAgentLibrary(
     controller?.abort();
     const owned = new AbortController();
     controller = owned;
-    publish({ ...snapshot, status: "loading" });
+    if (snapshot.status === "ready") {
+      // Keep loaded/partial rows selectable while revalidating in the background.
+      publish({ ...snapshot, revalidating: true });
+    } else if (snapshot.transient) {
+      publish({ ...snapshot, status: "loading" });
+    } else {
+      const { error: _, transient: __, revalidating: ___, ...kept } = snapshot;
+      publish({ ...kept, status: "loading" });
+    }
     pending = Promise.resolve()
       .then(() => {
         if (closed || owned.signal.aborted)
@@ -76,17 +103,35 @@ export function createAgentLibrary(
         return read(owned.signal);
       })
       .then((library) => {
-        if (!closed && !owned.signal.aborted)
+        if (!closed && !owned.signal.aborted) {
+          if (controller === owned) {
+            controller = undefined;
+            pending = undefined;
+          }
           publish({ ...inheritDefinitionAvatars(library), status: "ready" });
+        }
       })
-      .catch(() => {
-        if (!closed && !owned.signal.aborted)
+      .catch((error) => {
+        if (!closed && !owned.signal.aborted) {
+          if (controller === owned) {
+            controller = undefined;
+            pending = undefined;
+          }
+          const transient = isTransientFailure(error) || undefined;
+          const {
+            error: _,
+            transient: __,
+            revalidating: ___,
+            ...kept
+          } = snapshot;
           publish({
-            ...snapshot,
+            ...kept,
             status: "error",
             error:
               "Could not read agent inventory. Check the community connection and local library, then retry; saved data is unchanged.",
+            ...(transient ? { transient } : {}),
           });
+        }
       })
       .finally(() => {
         if (controller === owned) {
@@ -112,10 +157,13 @@ export function createAgentLibrary(
       refresh,
       retain({ refresh: refreshOnRetain = true } = {}) {
         const demand = {};
+        const had = demands.size > 0;
         demands.add(demand);
         if (refreshOnRetain) void refresh();
+        if (!had) notifyDemand();
         return () => {
-          demands.delete(demand);
+          if (!demands.delete(demand)) return;
+          if (!demands.size) notifyDemand();
         };
       },
       subscribe(listener: () => void) {
@@ -126,6 +174,16 @@ export function createAgentLibrary(
         };
       },
     }),
+    retained: () => demands.size > 0,
+    subscribeRecovery(listener: () => void) {
+      if (closed) return () => {};
+      listeners.add(listener);
+      demandListeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+        demandListeners.delete(listener);
+      };
+    },
     clear,
     reconnect() {
       // Initial establishment can follow a completed activation read. A real
@@ -147,6 +205,7 @@ export function createAgentLibrary(
     dispose() {
       closed = true;
       demands.clear();
+      demandListeners.clear();
       clear();
       listeners.clear();
     },

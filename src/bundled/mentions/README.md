@@ -476,7 +476,11 @@ These rules keep a row from moving under the user's pointer or keyboard.
   holds while inviting agents waits for that list. Once it fails, the full
   choice set stays unknown for that query: only the local step of section 5
   applies, over the local choices the client has, a chooser SHOULD NOT say
-  that nothing matches, and a retry reads again. A client SHOULD start
+  that nothing matches, and a retry reads again. Transient agent-list failures
+  retry automatically through session recovery while retained, keeping already
+  listed agents selectable and showing a compact inline status indicator beside
+  the search field (spinner while retrying, warning with Retry once the notice
+  delay passes or on a permanent failure). A client SHOULD start
   loading the viewer's agents here when a composer that offers such agents
   opens, so that this wait is rare.
 - A shown row MUST NOT move while the query and the open chooser stay the same.

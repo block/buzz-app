@@ -1,5 +1,6 @@
 import type { AgentLibrary, AgentLibraryReader } from "./library";
 import { definitionSlug } from "./relay-library";
+import { isTransientFailure } from "../relay/errors";
 import { retryRead } from "../relay/read-retry";
 
 /** Preserve local names/artwork; add relay-only keys. Names never join identities. */
@@ -77,20 +78,39 @@ export function inventoryReader(
     ] as const)
       if (result.status === "rejected")
         console.warn(`${source} read failed`, result.reason);
-    if (remote.status === "rejected" && (!local || saved.status === "rejected"))
-      throw new Error("Agent inventory sources unavailable");
+    if (
+      remote.status === "rejected" &&
+      (!local || saved.status === "rejected")
+    ) {
+      const cause = isTransientFailure(remote.reason)
+        ? remote.reason
+        : saved.status === "rejected" && isTransientFailure(saved.reason)
+          ? saved.reason
+          : remote.reason;
+      throw new Error("Agent inventory sources unavailable", { cause });
+    }
     const error =
       saved.status === "rejected"
         ? "Local library unavailable; showing relay inventory. Refresh agents to include local identities."
         : remote.status === "rejected"
           ? "Relay inventory unavailable; showing local library. Refresh agents to discover other identities."
           : undefined;
+    const failed =
+      saved.status === "rejected"
+        ? saved.reason
+        : remote.status === "rejected"
+          ? remote.reason
+          : undefined;
+    const transient =
+      failed !== undefined && isTransientFailure(failed)
+        ? (true as const)
+        : undefined;
     return {
       ...combineInventory(
         saved.status === "fulfilled" ? saved.value : empty,
         remote.status === "fulfilled" ? remote.value : empty,
       ),
-      ...(error ? { error } : {}),
+      ...(error ? { error, ...(transient ? { transient } : {}) } : {}),
     };
   };
 }

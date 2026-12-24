@@ -10,6 +10,7 @@ import {
 } from "react";
 import { useTeamMentions } from "./use-team-mentions";
 import { MENTION_ROWS, useMentionChoices } from "./use-mention-choices";
+import { useRecovery } from "../../features/relay/RecoveryNotice";
 import type { ComposerCompletionProps } from "../../features/conversation/contracts";
 import type { ComposerSession } from "../../features/messages/composer-session";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
@@ -102,6 +103,7 @@ export function MentionCompletion({
     JSON.stringify(["inline", scope, channelId, threadRootId, query.start]),
   );
   const { profiles, agents, channel, list, choices } = model;
+  const recovery = useRecovery(session.recovery);
   const teams = useTeamMentions(
     session,
     channelId,
@@ -421,6 +423,9 @@ export function MentionCompletion({
         ),
         query.query,
       );
+    const agentsError =
+      (agents.status === "error" || !!agents.error) &&
+      (!session.recovery || !agents.transient || recovery.shown);
     const withdraw = publish({
       spaceId: quiet
         ? matching.find(({ recipient }) => recipient.pubkey === model.spaceId)
@@ -461,7 +466,7 @@ export function MentionCompletion({
             ? {}
             : model.archives.status === "error"
               ? { status: "Archive information unavailable. Retry to refresh." }
-              : agents.status === "error" || agents.error
+              : agentsError
                 ? { status: "Could not load agents. Retry to refresh." }
                 : admitted && membershipMissing
                   ? { status: "Channel membership unavailable." }
@@ -483,8 +488,7 @@ export function MentionCompletion({
       model.directory.error ||
       (admitted &&
         (model.archives.status === "error" ||
-          agents.status === "error" ||
-          agents.error ||
+          agentsError ||
           membershipMissing ||
           membershipError ||
           error))
@@ -495,9 +499,7 @@ export function MentionCompletion({
               // Reread the agent library only when it failed: while a reload
               // runs, shown rows that depend on it are disabled.
               void session.agentChoices.refresh(
-                (model.includeLegacy &&
-                  (agents.status === "error" || !!agents.error)) ||
-                  teams.includeLegacy,
+                (model.includeLegacy && agentsError) || teams.includeLegacy,
               );
               void session.archives?.refresh();
               retry((value) => value + 1);
@@ -535,6 +537,7 @@ export function MentionCompletion({
     fixed,
     quiet,
     toolbar,
+    recovery.shown,
   ]);
   return null;
 }

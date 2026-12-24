@@ -201,10 +201,12 @@ export function createAgentChoices({
           choices.set(row.pubkey, { ...choice, deleting: true });
       }
     const ready = legacy.status === "ready" || local?.status === "ready";
-    const errors = [
-      legacy.error,
-      local?.status === "error" ? local.error : undefined,
-    ].filter(Boolean);
+    const localFailed = local?.status === "error";
+    const errors = [legacy.error, localFailed ? local.error : undefined].filter(
+      Boolean,
+    );
+    const transient =
+      legacy.transient && !localFailed ? (true as const) : undefined;
     const templateSource =
       !local || local.status === "unavailable" ? legacy : local;
     const templates: TemplateChoices = {
@@ -246,6 +248,8 @@ export function createAgentChoices({
       ),
       archives: archive,
       ...(errors.length ? { error: errors.join(" ") } : {}),
+      ...(transient ? { transient } : {}),
+      ...(legacy.revalidating ? { revalidating: true as const } : {}),
     };
     cached = { legacy, local, archive, value };
     return value;

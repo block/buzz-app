@@ -111,11 +111,14 @@ function setup(
     gone = [],
     viewer = alice,
     ownListing,
+    ownDm = false,
   }: {
     /** Who the community session is signed in as. */
     viewer?: string;
     /** The memory of the agent connected as itself, through its own reads. */
     ownListing?: AgentReads["memoryListing"];
+    /** The channel is a DM that only the agent is in. */
+    ownDm?: boolean;
     /** Folders that no longer exist. */
     gone?: readonly string[];
     /** Agent storage, which desktop keeps apart from `storage`. */
@@ -155,17 +158,18 @@ function setup(
         return () => listeners.delete(listener);
       },
       list: () => ({
-        ...(loading ? { status: "loading" } : {}),
-        channels: loading
-          ? []
-          : [
-              {
-                id: channel,
-                name: "general",
-                channelType: solo ? "solo" : dm ? "dm" : "stream",
-                members: [],
-              },
-            ],
+        ...(loading ? { status: "loading" } : ownDm ? { status: "ready" } : {}),
+        channels:
+          loading || ownDm
+            ? []
+            : [
+                {
+                  id: channel,
+                  name: "general",
+                  channelType: solo ? "solo" : dm ? "dm" : "stream",
+                  members: [],
+                },
+              ],
       }),
     },
     relayAuthor: "relay-author",
@@ -236,8 +240,20 @@ function setup(
     storage,
     agentStore,
     (key) => {
-      const reads = ownListing && ownerReads(relay, pubkeyOf(key));
-      return reads && { ...reads, memoryListing: ownListing };
+      const reads =
+        ownListing || ownDm ? ownerReads(relay, pubkeyOf(key)) : undefined;
+      return (
+        reads && {
+          ...reads,
+          ...(ownListing ? { memoryListing: ownListing } : {}),
+          ...(ownDm
+            ? {
+                channel: async () => ({ dm: true, members: [] }),
+                channelLabel: () => ({ name: "", channelType: "dm" }),
+              }
+            : {}),
+        }
+      );
     },
   );
   const published: { content: string; tags: string[][] }[] = [];
@@ -1006,6 +1022,19 @@ describe("AcpRuntime", () => {
     expect(opened.content[0]?.text).toContain(
       "This session is one whole conversation",
     );
+  });
+
+  it("shows a DM that only the agent is in as one conversation", async () => {
+    const config = await confirmed();
+    const earlier = { ...message("1", "Ship it on Friday"), created_at: 1 };
+    const { fake, deliver, sync } = setup(
+      {},
+      { ownDm: true, read: async () => [earlier] },
+    );
+    sync(config);
+    await deliver(message("2", "@Opal when?"), config).run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+    expect(fake.harnesses[0]?.turns[0]?.text).toContain("Ship it on Friday");
   });
 
   it("runs an addressed wake in its thread, with its own prompt", async () => {

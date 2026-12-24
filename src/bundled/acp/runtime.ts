@@ -520,7 +520,7 @@ export class AcpRuntime {
     // community, or one still listing its channels, does not know yet: it
     // waits, as a workflow's mention does, rather than answer a Solo chat or
     // a DM as a thread. A community that knows it answers at once.
-    await readyAgentReads(
+    const reads = await readyAgentReads(
       this.relay(agent.key),
       agent,
       signal,
@@ -528,6 +528,7 @@ export class AcpRuntime {
       "This turn",
       () => this.reads(agent.key),
     );
+    const dm = (await reads.channel(channel))?.dm === true;
     signal.throwIfAborted();
     if (current && !current()) return ignored?.();
     // Frozen for the turn: its key, prompt, tools and posts all follow it.
@@ -540,7 +541,12 @@ export class AcpRuntime {
     );
     const topLevel = solo || wake?.topLevel === true;
     if (wake && !wakeLands(wake, topLevel)) return ignored?.();
-    const place = this.place(agent.key, event, channel, topLevel);
+    const place: Place = {
+      channel,
+      root: threadReference(event)?.rootId ?? event.id,
+      // A Me chat is one conversation, as a DM is.
+      whole: topLevel || dm,
+    };
     // A live or opening session keeps the conversation it was opened for,
     // under its own pinned scope; only otherwise does today's scope decide.
     const key =
@@ -799,26 +805,6 @@ export class AcpRuntime {
         ],
       })
       .catch((failure) => console.warn("ACP agent could not post", failure));
-  }
-
-  /** Where a message sits, from the channel list as it is now. A Me chat is
-   * one conversation, as a DM is. */
-  private place(
-    self: string,
-    event: EventData,
-    channel: string,
-    topLevel: boolean,
-  ): Place {
-    const snapshot = this.relay(self)?.snapshot();
-    const session = snapshot?.status === "ready" ? snapshot.session : undefined;
-    const summary =
-      session?.channels.list().channels.find((item) => item.id === channel) ??
-      session?.channels.get?.(channel);
-    return {
-      channel,
-      root: threadReference(event)?.rootId ?? event.id,
-      whole: topLevel || summary?.channelType === "dm",
-    };
   }
 
   /** What the event's turn in conversation `key` needs for its prompt: the

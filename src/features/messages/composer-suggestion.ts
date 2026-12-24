@@ -117,9 +117,20 @@ export function suggestionPlugin(className: string) {
       },
     },
     view(editorView) {
-      positionEmptySuggestion(editorView);
+      const reposition = () => {
+        if (!editorView.isDestroyed) positionEmptySuggestion(editorView);
+      };
+      const resized =
+        typeof ResizeObserver === "undefined"
+          ? undefined
+          : new ResizeObserver(reposition);
+      resized?.observe(editorView.dom);
+      reposition();
       return {
         update: positionEmptySuggestion,
+        destroy() {
+          resized?.disconnect();
+        },
       };
     },
   });

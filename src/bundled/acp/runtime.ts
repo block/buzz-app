@@ -86,6 +86,7 @@ import {
 } from "../../features/agent-harness/acp/agent-sessions";
 import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
 import { standalonePrompt } from "../goose/runtime";
+import { replyTags } from "../../features/agent-harness/community-tools";
 import { readConversation } from "../../features/agent-harness/conversation";
 import {
   type AgentReads,
@@ -785,10 +786,10 @@ export class AcpRuntime {
         kind: 9,
         content,
         tags: [
-          ["h", channel],
-          ...(topLevel
-            ? []
-            : [["e", threadReference(event)?.rootId ?? event.id, "", "reply"]]),
+          ...replyTags(
+            channel,
+            topLevel ? undefined : (threadReference(event)?.rootId ?? event.id),
+          ),
           ...tags,
         ],
       })

@@ -313,6 +313,8 @@ it.each([
     complete?.();
     await settle();
     expect(t.host.navigation.snapshot().entry.target).not.toEqual(usernameDm);
+    if (reason === "a community change")
+      expect(t.host.navigation.snapshot().ingress).toBeFalsy();
     if (reason === "a malformed link")
       expect(t.rejectedLinks.snapshot()).toBeDefined();
     if (reason === "a malformed link" || reason === "a consent request") {
@@ -322,6 +324,31 @@ it.each([
         canGoBack: false,
       });
     }
+  } finally {
+    t.stop();
+  }
+});
+
+it("keeps Try again for the named community when selection changes after failure or during retry", async () => {
+  const t = harness(
+    ready,
+    [usernameLink],
+    async (_link, _viewer, _signal, retry) =>
+      retry ? { open: usernameDm } : { fail: "unavailable" },
+  );
+  const nav = t.host.navigation;
+  try {
+    await vi.waitFor(() => expect(nav.snapshot().retryable).toBe(true));
+    t.become({ selected: elsewhere });
+    expect(nav.snapshot()).toMatchObject({
+      reason: "unavailable",
+      retryable: true,
+    });
+    const pending = nav.retry();
+    t.become({ selected: origin });
+    await expect(pending).resolves.toMatchObject({ status: "cancelled" });
+    await expect(nav.retry()).resolves.toMatchObject({ status: "opened" });
+    expect(nav.snapshot().entry.target).toEqual(usernameDm);
   } finally {
     t.stop();
   }

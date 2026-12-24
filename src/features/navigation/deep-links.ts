@@ -193,6 +193,15 @@ export function bindDeepLinks(
     held = undefined;
     resolving?.controller.abort();
   }
+  // A change of selection or a pending discard cancels the lookup. If the
+  // failure card stays on screen, its Retry still owns the original link.
+  function interruptLookup() {
+    if (!held?.reported) return clearHeld();
+    if (!held.resolving) return;
+    const { resolving, ...retryable } = held;
+    held = retryable;
+    resolving.controller.abort();
+  }
   let attempt = host.navigation.snapshot().attempt;
   let client = communities.snapshot();
   const isReady = (client: Client) =>
@@ -246,6 +255,7 @@ export function bindDeepLinks(
       ((incoming.viewer && incoming.viewer !== client.viewer) ||
         (!incoming.invite &&
           !incoming.authorization &&
+          !incoming.usernameMessage &&
           incoming.selected &&
           incoming.selected !== client.selected))
     ) {
@@ -341,6 +351,7 @@ export function bindDeepLinks(
       ((held.viewer && held.viewer !== client.viewer) ||
         (!held.invite &&
           !held.authorization &&
+          !held.usernameMessage &&
           held.selected &&
           held.selected !== client.selected))
     ) {
@@ -442,7 +453,7 @@ export function bindDeepLinks(
   };
   const stopClient = communities.subscribe(() => {
     const next = communities.snapshot();
-    if (held?.resolving && client.selected !== next.selected) clearHeld();
+    if (held?.resolving && client.selected !== next.selected) interruptLookup();
     if (
       (client.viewer && client.viewer !== next.viewer) ||
       (client.selected &&
@@ -461,7 +472,7 @@ export function bindDeepLinks(
   // Retire both a lookup in progress and a link still being read from the OS.
   const stopDeparture = host.onGuardedDeparture?.(() => {
     departureEpoch++;
-    if (!held?.reported || held.resolving) clearHeld();
+    interruptLookup();
   });
   const stopNavigation = host.navigation.subscribe(() => {
     const next = host.navigation.snapshot();

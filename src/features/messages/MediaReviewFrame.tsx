@@ -77,6 +77,22 @@ export function MediaReviewFrame({
         role="dialog"
         tabIndex={-1}
         aria-modal="true"
+        onPlayCapture={({ currentTarget, target }) => {
+          // A queued play can arrive after another player has paused it.
+          // Decorative videos such as animated avatars play independently.
+          const players = 'audio, video:not([aria-hidden="true"])';
+          if (
+            !(target instanceof HTMLMediaElement) ||
+            target.paused ||
+            !target.matches(players) ||
+            !currentTarget.contains(target)
+          )
+            return;
+          for (const other of currentTarget.querySelectorAll<HTMLMediaElement>(
+            players,
+          ))
+            if (other !== target && !other.paused) other.pause();
+        }}
         onKeyDown={(event) => mediaKeyDown(event, isVideo, video, navigate)}
         aria-label={label}
       >

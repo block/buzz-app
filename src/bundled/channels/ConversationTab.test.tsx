@@ -25,6 +25,7 @@ import type { ConversationTab as Tab } from "./useChannelTabState";
 // Exercise the real tab recovery owner and durable outbox without mounting the
 // independent timelines/composers. Recovery must work with no editor mounted.
 vi.mock("../../features/messages/ThreadPanel", () => ({
+  ThreadBody: () => null,
   ThreadPanel: ({
     active,
     messageId,

@@ -211,7 +211,8 @@ test("video speed options escape the thread and restore focus after selection an
     name: "Video review",
     exact: true,
   });
-  const reviewSpeed = review.getByRole("button", {
+  const stage = review.locator("[data-review-stage]");
+  const reviewSpeed = stage.getByRole("button", {
     name: "Playback speed: 2x",
   });
   await reviewSpeed.focus();
@@ -234,7 +235,7 @@ test("video speed options escape the thread and restore focus after selection an
   ).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(menu).toBeHidden();
-  const selected = review.getByRole("button", {
+  const selected = stage.getByRole("button", {
     name: "Playback speed: 1.75x",
   });
   await expect(selected).toBeFocused();

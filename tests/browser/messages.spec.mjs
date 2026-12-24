@@ -250,8 +250,7 @@ test("media review hands off the thread draft, contains focus and keeps narrow c
       dialog.getByRole("link", { name: "Download image" }),
     ).toBeInViewport();
     await dialog
-      .getByRole("link", { name: "Open image attachment" })
-      .last()
+      .getByRole("link", { name: "Open image 2 of 2", exact: true })
       .click();
     await expect(page.getByRole("dialog")).toHaveCount(1);
     await expect(
@@ -734,7 +733,7 @@ test("exact reply media keeps its selected attachment and canonical thread", asy
   try {
     const address = server.httpServer.address();
     await page.goto(
-      `http://127.0.0.1:${address.port}/tests/fixtures/messages.html`,
+      `http://127.0.0.1:${address.port}/tests/fixtures/messages.html?nextDayReplies`,
     );
     await page.evaluate(() => window.messagesFixture.activate());
     await page
@@ -748,7 +747,7 @@ test("exact reply media keeps its selected attachment and canonical thread", asy
       () => window.messagesFixture.report.exactReplyId,
     );
     const reply = comments.locator(`[data-message-id="${exactReplyId}"]`);
-    // The day divider names the reply's local day ("Today").
+    // The thread shows a divider when replies cross into a new local day.
     const commentDay = await reply.locator("time").evaluate((time) => {
       const date = new Date(time.dateTime);
       return [date.getFullYear(), date.getMonth() + 1, date.getDate()]

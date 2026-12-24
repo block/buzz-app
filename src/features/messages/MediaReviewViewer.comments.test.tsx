@@ -1161,6 +1161,58 @@ it("shares legacy fractional timecodes between timeline markers and sidebar and 
   ).toBeInTheDocument();
 });
 
+it("plays only one attachment at a time across the stage and thread", async () => {
+  const { user } = await setupReview({
+    kind: "video",
+    media: (url) => `/api/relay/media?url=${encodeURIComponent(url)}`,
+    extraRootTags: [
+      [
+        "imeta",
+        "url https://fixture.test/note.mp3",
+        "m audio/mpeg",
+        "filename note.mp3",
+      ],
+    ],
+  });
+  const drawer = await screen.findByRole("complementary", { name: "Thread" });
+  const stage = document.querySelector("[data-review-stage]");
+  assert(stage instanceof HTMLElement);
+  // jsdom has no media engine. Model native playback separately for each element.
+  const playing = new Set<HTMLMediaElement>();
+  vi.spyOn(HTMLMediaElement.prototype, "paused", "get").mockImplementation(
+    function (this: HTMLMediaElement) {
+      return !playing.has(this);
+    },
+  );
+  vi.mocked(HTMLMediaElement.prototype.play).mockImplementation(async function (
+    this: HTMLMediaElement,
+  ) {
+    playing.add(this);
+    fireEvent.play(this);
+  });
+  vi.mocked(HTMLMediaElement.prototype.pause).mockImplementation(function (
+    this: HTMLMediaElement,
+  ) {
+    if (playing.delete(this)) fireEvent.pause(this);
+  });
+  const start = async (region: HTMLElement, name = "video") => {
+    await user.click(
+      await within(region).findByRole("button", { name: `Play ${name}` }),
+    );
+    expect(
+      screen.getAllByRole("button", { name: /^Pause (video|note\.mp3)$/ }),
+    ).toHaveLength(1);
+    expect(
+      within(region).getByRole("button", { name: `Pause ${name}` }),
+    ).toBeVisible();
+  };
+  await start(stage);
+  await start(drawer);
+  await start(stage);
+  await start(drawer, "note.mp3");
+  await start(stage);
+});
+
 it("a held video review sends no quick reaction and keeps its comment in its own draft", async () => {
   const { user, sign } = await setupReview({ kind: "video", held: true });
   expect(

@@ -7,6 +7,7 @@ import {
   PanelHeaderLabel,
 } from "../../shared/design-system/ui/PanelHeader";
 import { selectProfiles } from "../relay/profile-selection";
+import type { Profile } from "../relay/contracts";
 import type { ProfileQueries } from "../relay/profile-directory";
 import {
   useContext,
@@ -58,6 +59,12 @@ import { useFinalFocusUnlessMoved } from "../../shared/design-system/ui/finalFoc
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import { ShimmerText } from "../../shared/design-system/ui/ShimmerText";
 import styles from "./ComposerModels.module.css";
+
+const noPortraits = new Map<string, Profile>();
+const emptyPortraits: ReturnType<typeof selectProfiles> = {
+  subscribe: () => () => {},
+  snapshot: () => noPortraits,
+};
 
 const NO_PUBKEYS: readonly string[] = [];
 
@@ -155,11 +162,16 @@ export function useComposerModels({
   // Off, the control reads no profiles.
   const profileKey = enabled ? pubkeys.join(":") : "";
   const selection = useMemo(
-    () => selectProfiles(profiles, profileKey.split(":")),
+    () =>
+      profileKey
+        ? selectProfiles(profiles, profileKey.split(":"))
+        : emptyPortraits,
     [profiles, profileKey],
   );
   // A mentioned agent need not be a member yet, so its profile may not be loaded.
-  const profileGeneration = useProfileGeneration(profiles);
+  const profileGeneration = useProfileGeneration(
+    profileKey ? profiles : undefined,
+  );
   useEffect(() => {
     void profileGeneration;
     if (profileKey)

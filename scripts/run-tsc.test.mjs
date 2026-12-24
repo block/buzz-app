@@ -238,9 +238,16 @@ it("reports relative error paths and removes its temp link after a failing check
     const privateTmp = join(base, "tmp");
     mkdirSync(privateTmp);
 
+    const linkedRepo = join(base, "linked-repo");
+    symlinkSync(
+      repoRoot,
+      linkedRepo,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+
     const failed = spawnSync(
       process.execPath,
-      [fileURLToPath(new URL("./run-tsc.mjs", import.meta.url)), "--noEmit"],
+      [join(linkedRepo, "scripts/run-tsc.mjs"), "--noEmit"],
       {
         cwd: nested,
         env: { ...process.env, TMPDIR: privateTmp },

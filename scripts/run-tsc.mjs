@@ -8,7 +8,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 
 function hasAncestorNodeModules(dir) {
   let current = resolve(dir);
@@ -75,10 +74,7 @@ export function runTsc(args, options = {}) {
   }
 }
 
-if (
-  process.argv[1] &&
-  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-) {
+if (import.meta.main) {
   const result = runTsc(process.argv.slice(2));
   if (result.error) console.error(result.error.message);
   process.exit(result.status ?? 1);

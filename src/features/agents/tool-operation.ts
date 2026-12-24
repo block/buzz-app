@@ -179,7 +179,7 @@ async function askOwner(
     throw new Error(
       `${tool.name} needs your owner's Yes. Call it from a conversation, where they can answer. Nothing was run.`,
     );
-  const { channel, root } = context;
+  const { channel, root, sourceRoot } = context;
   const { id } = await toolRequests.ask(
     {
       tool: tool.name,
@@ -188,6 +188,7 @@ async function askOwner(
       summary: typeof asks?.summary === "string" ? asks.summary : "",
       channel,
       ...(root ? { root } : {}),
+      ...(root && sourceRoot ? { sourceRoot } : {}),
     },
     // The card is how the owner answers. It carries only the request's id:
     // what it shows comes from what was saved, never from this message.
@@ -197,6 +198,7 @@ async function askOwner(
         content: `Needs my owner's answer: ${asks.question.trim()}`,
         tags: [
           ["h", channel],
+          ...(root && sourceRoot ? [["e", sourceRoot, "", "root"]] : []),
           ...(root ? [["e", root, "", "reply"]] : []),
           ["tool-request", id],
         ],

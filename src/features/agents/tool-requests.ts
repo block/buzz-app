@@ -68,6 +68,8 @@ export type ToolRequest = Readonly<{
   /** The conversation the agent asked from, where it hears the answer. */
   channel: string;
   root?: string;
+  /** The physical thread when `root` is an invocation subthread. */
+  sourceRoot?: string;
   askedAt: number;
   /** Whether the card was posted in that conversation. */
   posted?: true;
@@ -100,6 +102,7 @@ export const requestHash = (request: ToolRequest) =>
           request.summary,
           request.channel,
           request.root ?? null,
+          request.sourceRoot ?? null,
           request.askedAt,
         ]),
       ),
@@ -119,6 +122,7 @@ export type ToolRequestInput = Pick<
   | "summary"
   | "channel"
   | "root"
+  | "sourceRoot"
 >;
 
 /** What one agent's tool calls reach: asking, and nothing else. */
@@ -128,7 +132,13 @@ export type AgentToolRequests = Readonly<{
   ask(
     input: Pick<
       ToolRequestInput,
-      "tool" | "arguments" | "question" | "summary" | "channel" | "root"
+      | "tool"
+      | "arguments"
+      | "question"
+      | "summary"
+      | "channel"
+      | "root"
+      | "sourceRoot"
     >,
     post: (id: string) => Promise<unknown>,
   ): Promise<Readonly<{ id: string }>>;

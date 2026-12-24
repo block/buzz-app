@@ -1,7 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { appClient } from "../../buzz-mcp/app-client";
+import type { Context } from "../../buzz-mcp/client";
 import { callSessionTool } from "../../buzz-mcp/session-tools";
 import { bundledOwner } from "../../plugins/provenance";
+import { threadReference } from "../relay/thread-reference";
 import type { AgentsService } from "./service";
 import { echo, setup } from "./service-setup";
 import { bot, channel, type fakeNative, viewer } from "./service-testing";
@@ -313,11 +315,14 @@ async function asking(options: Parameters<typeof setup>[0] = {}) {
     read: vi.fn(),
     memories: async () => ({ entries: [], partial: false }),
   });
-  const call = async (args: Record<string, unknown>) =>
+  const call = async (
+    args: Record<string, unknown>,
+    context: Context = { channel },
+  ) =>
     JSON.parse(
       (await callSessionTool(
         client,
-        { channel },
+        context,
         "example_pay",
         args,
         f.service.tools(),
@@ -379,6 +384,32 @@ it("holds an agent's call for its owner, then runs exactly what was asked, once,
     topLevel: true,
   });
   expect(f.review.get(requestId)?.delivered).toBe(true);
+});
+
+it("asks, runs and answers in the subthread the agent called from", async () => {
+  const f = await asking();
+  const [root, sourceRoot] = ["1".repeat(64), "2".repeat(64)];
+  const { requestId } = await f.call(
+    { to: "ada@example.org", amount: 5 },
+    { channel, root, sourceRoot },
+  );
+  const posted = await Promise.all(
+    f.native.publish.mock.results.map(({ value }) => value),
+  );
+  const card = posted.find(({ tags }) =>
+    tags.some((tag: string[]) => tag[0] === "tool-request"),
+  );
+  // Readers of the thread find a reply by its physical root.
+  expect(card && threadReference(card)).toEqual({
+    rootId: sourceRoot,
+    parentId: root,
+  });
+
+  await f.review.approve(requestId, shown(f.review, requestId));
+  expect(f.pay.mock.calls[0]?.[1]).toEqual({ channel, root, sourceRoot });
+  // A wake names the subthread, which its session is routed by.
+  await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+  expect(f.run.mock.calls[1]?.[0].trigger).toMatchObject({ channel, root });
 });
 
 it("after the app stops mid-run, tells the agent the outcome is unknown and never runs the call again", async () => {

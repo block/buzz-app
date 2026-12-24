@@ -918,6 +918,7 @@ async function runToolRequest(
       client,
       Object.freeze({
         channel: request.channel,
+        ...(request.sourceRoot ? { sourceRoot: request.sourceRoot } : {}),
         ...(request.root ? { root: request.root } : {}),
       }),
       tool,

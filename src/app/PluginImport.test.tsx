@@ -4265,6 +4265,35 @@ it("keeps a known Update usable while background discovery is pending", async ()
   }
 });
 
+it("keeps the checked commit after a Git update review is cancelled", async () => {
+  const commit = "A".repeat(40);
+  const preview = { ...rememberedPreview, commit };
+  const imports = {
+    checkGit: vi.fn(async () => preview),
+    git: vi.fn(async () => preview),
+    discard: vi.fn(async () => {}),
+  };
+  const props = savedFolderProps(imports);
+  const plugin: PluginInfo = {
+    ...props.catalog.plugins[0],
+    updateSource: {
+      repository: "https://example.com/plugins.git",
+      reference: "main",
+      path: rememberedPreview.candidates[0]?.path ?? "",
+    },
+  };
+  props.catalog.plugins = [plugin];
+  const checks = createPluginUpdateChecks(props.plugins.imports);
+  render(<PluginImport {...props} updateChecks={checks} />);
+  await act(async () => checks.check(plugin));
+  fireEvent.click(await screen.findByRole("button", { name: "Update" }));
+  await screen.findByRole("dialog", { name: "Update Remembered" });
+  expect(imports.git).toHaveBeenCalledOnce();
+  expect(checks.snapshot()[plugin.manifest.id]?.commit).toBe(
+    commit.toLowerCase(),
+  );
+});
+
 it.each([false, true])(
   "keeps a manually discovered update local until confirmed (multiple=%s)",
   async (multiple) => {

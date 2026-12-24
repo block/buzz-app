@@ -594,7 +594,9 @@ When `updateBatchSources` includes `"git"`, an offer can also be a
 `getInstallationArtifactHash` returns for the installation). The repository and folder must match the installation; the
 reference and commit may move, for example to a new release branch. Buzz reads
 the commit, shows any access change, and rechecks the installed source and
-revision at the write. Older hosts lack `updateBatchSources`; a Git offer makes
+revision at the write. An installation that follows its reference keeps following
+it; one saved at a commit moves to the offered commit. **Select all** skips a
+row that changes the reference or publisher. Older hosts lack `updateBatchSources`; a Git offer makes
 their whole request unavailable, so keep Git updates individual there.
 
 Call the method from an explicit user action. Buzz checks the package and shows

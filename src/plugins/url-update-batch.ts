@@ -99,6 +99,8 @@ async function withPreview<T>(
           {
             commit: row.offer.commit,
             path: (row.baseline as ReviewedGitUpdate).installed.path,
+            // Verify the commit, but save it only if the install was pinned.
+            follow: !(row.baseline as ReviewedGitUpdate).installed.commit,
           },
           row.baseline as ReviewedGitUpdate,
         );
@@ -266,7 +268,10 @@ function isInstalled(
   return (
     installed.revision === candidate?.revision &&
     source.reference === row.offer.reference &&
-    source.commit?.toLowerCase() === row.offer.commit
+    (source.commit?.toLowerCase() ?? null) ===
+      ((row.baseline as ReviewedGitUpdate).installed.commit
+        ? row.offer.commit
+        : null)
   );
 }
 

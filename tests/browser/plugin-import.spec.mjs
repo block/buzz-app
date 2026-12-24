@@ -258,8 +258,9 @@ async function nativeImports(
                   ? {
                       repository: args.repository,
                       reference: args.reference,
-                      // A reviewed batch update pins the commit it checked.
-                      ...(args.reviewedUpdate && { commit: args.commit }),
+                      // As native does, save a commit only for a pinned read.
+                      ...(args.reviewedUpdate &&
+                        !args.follow && { commit: args.commit }),
                     }
                   : args?.upload
                     ? null
@@ -3258,7 +3259,8 @@ test("Installed updates every Git plugin with a newer commit in one review", asy
   expect(
     [...new Set(installs.map(({ args }) => args.reviewedUpdate?.id))].sort(),
   ).toEqual(["example.lists", "example.tasks"]);
-  for (const { args } of installs) expect(args.commit).toBe("a".repeat(40));
+  for (const { args } of installs)
+    expect(args).toMatchObject({ commit: "a".repeat(40), follow: true });
 });
 
 publisherTest(

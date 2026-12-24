@@ -79,7 +79,12 @@ const gitPlugin = (slug: string, name: string): PluginInfo => ({
   publisher: "f".repeat(64),
 });
 const tasks = gitPlugin("tasks", "Tasks");
-const lists = gitPlugin("lists", "Lists");
+// Follows its branch and is unsigned, unlike Tasks.
+const lists: PluginInfo = {
+  ...gitPlugin("lists", "Lists"),
+  updateSource: { repository, reference: "main", path: "." },
+  publisher: null,
+};
 const gitOffer = ({ manifest }: PluginInfo, path?: string) => ({
   id: manifest.id,
   repository,
@@ -126,7 +131,7 @@ function setup(
     refreshError: null,
   };
   const requests = createPluginInstallRequests();
-  let pending: ImportPreview | undefined;
+  let pending: (ImportPreview & { follow?: boolean }) | undefined;
   const url = vi.fn(
     async (url: string, sha256: string, review: ReviewedUrlUpdate) => {
       if (pending) throw new Error("An earlier preview still owns the slot");
@@ -171,6 +176,7 @@ function setup(
         source: `${repository}#${reference}`,
         commit: required(scope.commit),
         warnings: [],
+        ...(scope.follow && { follow: true }),
         candidates: [
           {
             path: required(scope.path),
@@ -204,7 +210,7 @@ function setup(
                     repository,
                     reference: required(preview.source.split("#")[1]),
                     path: candidate.path,
-                    commit: preview.commit,
+                    ...(preview.follow ? {} : { commit: preview.commit }),
                   }
                 : {
                     url: preview.source,
@@ -257,6 +263,7 @@ function setup(
     requests,
     root,
     state,
+    manager,
     readCurrentConfiguration,
     openCaller,
     url,
@@ -699,7 +706,13 @@ it("updates a Git install to the offered commit from its own repository and fold
     installed: tasks.updateSource,
     installedRevision: old,
   });
-  await user.click(dialog.getByRole("checkbox", { name: "Select all" }));
+  expect(f.git.mock.calls[0]?.[3]).toMatchObject({ follow: false });
+  // Moving to another release branch is chosen on its own, never by Select all.
+  expect(
+    dialog.getByText(/Reference: releases\/example.tasks\/two/),
+  ).toBeVisible();
+  expect(dialog.queryByRole("checkbox", { name: "Select all" })).toBeNull();
+  await user.click(dialog.getByRole("checkbox", { name: "Tasks" }));
   await user.click(dialog.getByRole("button", { name: "Update 1 plugin" }));
   const results = within(
     await screen.findByRole("dialog", { name: "Plugin update results" }),
@@ -747,11 +760,103 @@ it("offers a Git update that only changes the publisher signature", async () => 
     "true",
   );
   expect(dialog.getByText("This release is already installed.")).toBeVisible();
+  expect(
+    dialog.getByText(`Publisher: ${signedBy}. Previous publisher: Unsigned.`),
+  ).toBeVisible();
+  expect(
+    dialog.getByText(
+      "You cannot roll back to the unsigned revision after this update.",
+    ),
+  ).toBeVisible();
+  expect(dialog.queryByRole("checkbox", { name: "Select all" })).toBeNull();
+  await user.click(dialog.getByRole("checkbox", { name: "Lists" }));
+  await user.click(dialog.getByRole("button", { name: "Update 1 plugin" }));
+  const results = within(
+    await screen.findByRole("dialog", { name: "Plugin update results" }),
+  );
+  expect(results.getByText("Updated.")).toBeVisible();
+  await f.root.fiber.dispose();
+});
+
+it("keeps a Git install following its branch after a batch update", async () => {
+  const f = setup();
+  const user = userEvent.setup();
+  const { installer } = await f.openCaller();
+  f.render();
+  const request = required(installer.requestUpdateBatchWithResults);
+  await act(async () => {
+    void request([{ ...gitOffer(lists), reference: "main" }]);
+  });
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Select plugin updates" }),
+  );
+  expect(dialog.getByText(/^These plugins are unsigned\./)).toBeVisible();
   await user.click(dialog.getByRole("checkbox", { name: "Select all" }));
   await user.click(dialog.getByRole("button", { name: "Update 1 plugin" }));
   const results = within(
     await screen.findByRole("dialog", { name: "Plugin update results" }),
   );
   expect(results.getByText("Updated.")).toBeVisible();
+  for (const call of f.git.mock.calls)
+    expect(call[3]).toMatchObject({ commit: "2".repeat(40), follow: true });
+  expect(
+    f.state.configuration.status === "ready" &&
+      f.state.configuration.catalog.plugins.find(
+        (p) => p.manifest.id === lists.manifest.id,
+      )?.updateSource,
+  ).toEqual({ repository, reference: "main", path: "." });
+  await f.root.fiber.dispose();
+});
+
+it("names the branch a Git install would follow instead", async () => {
+  const f = setup();
+  const { installer } = await f.openCaller();
+  f.render();
+  const request = required(installer.requestUpdateBatchWithResults);
+  await act(async () => {
+    void request([gitOffer(lists)]);
+  });
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Select plugin updates" }),
+  );
+  expect(
+    dialog.getByText(
+      "Future updates will follow releases/example.lists/two instead of main.",
+    ),
+  ).toBeVisible();
+  expect(dialog.queryByRole("checkbox", { name: "Select all" })).toBeNull();
+  await f.root.fiber.dispose();
+});
+
+it("names the default branch when a Git install has no reference", async () => {
+  const f = setup();
+  const user = userEvent.setup();
+  const onDefault: PluginInfo = {
+    ...lists,
+    updateSource: { repository, reference: "", path: "." },
+  };
+  if (f.state.configuration.status !== "ready") throw new Error("not ready");
+  f.state.configuration.catalog.plugins =
+    f.state.configuration.catalog.plugins.map((plugin) =>
+      plugin.manifest.id === lists.manifest.id ? onDefault : plugin,
+    );
+  f.render();
+  // Installed opens the review itself, with the saved reference as it is.
+  await act(async () => {
+    void f.requests.urlUpdates.request(
+      f.manager,
+      [{ ...gitOffer(lists), reference: "" }],
+      { name: "Git repositories" },
+      () => () => {},
+    );
+  });
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Select plugin updates" }),
+  );
+  expect(dialog.getByRole("checkbox", { name: "Select all" })).toBeVisible();
+  await user.click(
+    dialog.getByRole("button", { name: "Source and access details for Lists" }),
+  );
+  expect(dialog.getByText(/the repository default branch/)).toBeVisible();
   await f.root.fiber.dispose();
 });

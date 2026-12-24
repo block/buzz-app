@@ -1195,6 +1195,19 @@ fn verified_publisher(digest: &str, signature: Option<&Event>) -> Result<Option<
 fn publisher(bytes: &[u8], signature: &Event) -> Result<String> {
     publisher_for_hash(&hash(bytes), signature)
 }
+impl Installed {
+    /// A signed plugin accepts only releases from the same publisher.
+    fn check_publisher(&self, publisher: Option<&str>) -> Result<()> {
+        let Some(signature) = &self.current_signature else {
+            return Ok(());
+        };
+        if publisher == Some(publisher_for_hash(&self.current, signature)?.as_str()) {
+            Ok(())
+        } else {
+            Err("Publisher changed or signed plugin became unsigned; remove and reinstall to change publisher".into())
+        }
+    }
+}
 fn publisher_for_hash(digest: &str, signature: &Event) -> Result<String> {
     signer_for_hash(digest, signature, RELEASE_MARKER)
 }
@@ -2193,12 +2206,7 @@ impl Manager {
         self.trust().check(release.publisher().as_deref(), &own)?;
         let old = registry.installed.get(&manifest.id);
         if let Some(old) = old {
-            if let Some(previous) = &old.current_signature {
-                let previous_publisher = publisher_for_hash(&old.current, previous)?;
-                if release.publisher().as_deref() != Some(previous_publisher.as_str()) {
-                    return Err("Publisher changed or signed plugin became unsigned; remove and reinstall to change publisher".into());
-                }
-            }
+            old.check_publisher(release.publisher().as_deref())?;
         }
         let enabled_before = old.is_some_and(|p| p.enabled);
         self.purge_before(&credentials, &manifest.id, enabled_before, &manifest)?;

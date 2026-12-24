@@ -66,6 +66,16 @@ pub struct ReviewedGitUpdate {
     pub installed: GitSource,
     pub installed_revision: String,
 }
+impl ReviewedGitUpdate {
+    /// `repository` is normalized. Callers check it before they authorize or fetch.
+    pub fn check_repository(&self, repository: &str) -> Result<()> {
+        if self.installed.repository == repository {
+            Ok(())
+        } else {
+            Err("This update comes from a different repository. Review it on its own.".into())
+        }
+    }
+}
 
 pub struct PreparedImport {
     pub preview: Preview,
@@ -200,6 +210,7 @@ impl PreparedImport {
             if self.reviewed_git_candidate(review)?.path != path {
                 return Err(GIT_UPDATE_MISMATCH.into());
             }
+            self.confirm_followed()?;
             self.install_if(
                 manager,
                 path,
@@ -306,9 +317,13 @@ impl PreparedImport {
         manager: &Manager,
         review: ReviewedGitUpdate,
     ) -> Result<Self> {
-        self.reviewed_git_candidate(&review)?
+        let candidate = self.reviewed_git_candidate(&review)?;
+        candidate
             .manifest
             .check_buzz_version(manager.buzz_version)?;
+        manager
+            .trust()
+            .check(candidate.publisher.as_deref(), crate::trust::own_publisher)?;
         let _lock = manager.lock()?;
         self.check_git_baseline(manager, &manager.read()?, &review)?;
         self.reviewed_git_update = Some(review);
@@ -318,10 +333,10 @@ impl PreparedImport {
         let Some(target) = &self.git_source else {
             return Err(GIT_UPDATE_MISMATCH.into());
         };
-        if target.repository != review.installed.repository {
-            return Err(
-                "This update comes from a different repository. Review it on its own.".into(),
-            );
+        review.check_repository(&target.repository)?;
+        // An update never starts or stops following the reference.
+        if target.commit.is_some() != review.installed.commit.is_some() {
+            return Err(GIT_UPDATE_MISMATCH.into());
         }
         let mut matches = self
             .preview
@@ -347,6 +362,7 @@ impl PreparedImport {
         {
             return Err("The installed plugin changed. Check for updates again.".into());
         }
+        old.check_publisher(self.reviewed_git_candidate(review)?.publisher.as_deref())?;
         let target = self.git_source.as_ref().ok_or(GIT_UPDATE_MISMATCH)?;
         let commit = self.preview.commit.as_deref().unwrap_or_default();
         // As for downloads, an effective automatic pin wins over a different release.
@@ -2163,6 +2179,161 @@ mod tests {
         };
         assert_eq!(source.reference, "releases/two");
         assert_eq!(source.commit, Some("b".repeat(40)));
+    }
+
+    /// A Git preview of the plugin in `root`, pinned to `commit` or following `main`.
+    fn git_preview(root: &Path, commit: char, pinned: bool) -> PreparedImport {
+        let mut prepared = prepare_folder(root).unwrap();
+        prepared.folder_root = None;
+        let commit = commit.to_string().repeat(40);
+        prepared.preview.commit = Some(commit.clone());
+        prepared.git_source = Some(GitSource {
+            repository: "https://example.com/plugins.git".into(),
+            reference: "main".into(),
+            path: ".".into(),
+            commit: pinned.then_some(commit),
+        });
+        prepared
+    }
+    fn git_review(manager: &Manager, id: &str) -> ReviewedGitUpdate {
+        let registry = manager.read().unwrap();
+        let installed = &registry.installed[id];
+        let Some(InstallSource::Git(source)) = &installed.current_source else {
+            panic!("expected a Git source");
+        };
+        ReviewedGitUpdate {
+            id: id.into(),
+            installed: source.clone(),
+            installed_revision: installed.current.clone(),
+        }
+    }
+    fn next_code(folder: &Path) {
+        fs::write(
+            folder.join("plugin.js"),
+            "export function apply() {} // next",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_reviewed_git_update_keeps_following_or_pinned_as_installed() {
+        for pinned in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let manager = Manager::open(Some(home.path().into()), "test", false).unwrap();
+            let root = tempfile::tempdir().unwrap();
+            let id = "example.git";
+            let folder = unsigned_plugin(root.path(), "", id);
+            let first = git_preview(root.path(), 'a', pinned);
+            first.install(&manager, &first.preview.token, ".").unwrap();
+            next_code(&folder);
+
+            assert_eq!(
+                git_preview(root.path(), 'b', !pinned)
+                    .review_git_update(&manager, git_review(&manager, id))
+                    .err()
+                    .unwrap(),
+                GIT_UPDATE_MISMATCH
+            );
+            let next = git_preview(root.path(), 'b', pinned)
+                .review_git_update(&manager, git_review(&manager, id))
+                .unwrap();
+            next.install(&manager, &next.preview.token, ".").unwrap();
+            assert_eq!(
+                git_review(&manager, id).installed.commit,
+                pinned.then(|| "b".repeat(40))
+            );
+        }
+    }
+
+    #[test]
+    fn a_reviewed_git_update_needs_one_candidate_in_the_installed_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(home.path().into()), "test", false).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let id = "example.git";
+        let folder = unsigned_plugin(root.path(), "", id);
+        let first = git_preview(root.path(), 'a', false);
+        first.install(&manager, &first.preview.token, ".").unwrap();
+        next_code(&folder);
+
+        let mut moved = git_preview(root.path(), 'b', false);
+        moved.preview.candidates[0].path = "elsewhere".into();
+        let mut twice = git_preview(root.path(), 'b', false);
+        let copy = git_preview(root.path(), 'b', false)
+            .preview
+            .candidates
+            .remove(0);
+        twice.preview.candidates.push(copy);
+        for prepared in [moved, twice] {
+            assert_eq!(
+                prepared
+                    .review_git_update(&manager, git_review(&manager, id))
+                    .err()
+                    .unwrap(),
+                GIT_UPDATE_MISMATCH
+            );
+        }
+    }
+
+    #[test]
+    fn a_reviewed_git_update_respects_an_automatic_managed_pin() {
+        let home = tempfile::tempdir().unwrap();
+        let mut manager = Manager::open(Some(home.path().into()), "test", false).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let id = "example.git";
+        let folder = plugin(root.path(), "", id);
+        let first = git_preview(root.path(), 'a', true);
+        first.install(&manager, &first.preview.token, ".").unwrap();
+        next_code(&folder);
+        sign(&folder);
+        let reviewed = git_preview(root.path(), 'b', true)
+            .review_git_update(&manager, git_review(&manager, id))
+            .unwrap();
+
+        let commit = "c".repeat(40);
+        let policy = home.path().join(crate::managed::FILE_NAME);
+        fs::write(
+            &policy,
+            format!(
+                r#"{{"version":2,"source":"Example","plugins":[{{"id":"{id}","repository":"https://example.com/plugins.git","reference":"main","commit":"{commit}","path":".","update":"automatic"}}]}}"#
+            ),
+        )
+        .unwrap();
+        // Only a signed policy makes an automatic pin effective.
+        manager.policy_signer = Some(crate::sign_policy(&policy, TEST_SIGNING_KEY).unwrap());
+        // The policy arrived after the review, so the write refuses too.
+        assert!(reviewed
+            .install(&manager, &reviewed.preview.token, ".")
+            .err()
+            .unwrap()
+            .contains("managed policy pins a different version"));
+        assert!(git_preview(root.path(), 'b', true)
+            .review_git_update(&manager, git_review(&manager, id))
+            .err()
+            .unwrap()
+            .contains("managed policy pins a different version"));
+        git_preview(root.path(), 'c', true)
+            .review_git_update(&manager, git_review(&manager, id))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_reviewed_git_update_refuses_a_lost_signature_at_review() {
+        let home = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(home.path().into()), "test", false).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let id = "example.git";
+        plugin(root.path(), "", id);
+        let first = git_preview(root.path(), 'a', false);
+        first.install(&manager, &first.preview.token, ".").unwrap();
+
+        let unsigned = tempfile::tempdir().unwrap();
+        next_code(&unsigned_plugin(unsigned.path(), "", id));
+        assert!(git_preview(unsigned.path(), 'b', false)
+            .review_git_update(&manager, git_review(&manager, id))
+            .err()
+            .unwrap()
+            .contains("signed plugin became unsigned"));
     }
 
     #[test]

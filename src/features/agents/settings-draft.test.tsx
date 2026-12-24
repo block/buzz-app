@@ -253,7 +253,10 @@ it("isolates drafts and submission acknowledgements by agent and type", () => {
     f.result.current.submitted({ ...DEFAULT_CONFIG, instructions: "A" }),
   );
   const saved = { ...DEFAULT_CONFIG, model: "other" };
+  const late = f.result.current;
   f.rerender({ key: "b", saved, available: true });
+  act(() => late.submitted({ ...DEFAULT_CONFIG, instructions: "A again" }));
+  act(() => late.resolve("model", true));
   expect(f.result.current.draft).toEqual(saved);
   expect(f.result.current.changed).toBe(false);
 });

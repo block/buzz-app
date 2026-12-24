@@ -1333,10 +1333,16 @@ it("keeps a standalone run listed past a full page of saved conversations", () =
       at,
       sessions: [`c${at}`],
     })),
-    ids: [{ id: "timer1", at: 0, title: "Gander · timer/nightly" }],
+    ids: [
+      { id: "timer1", at: 0, title: "Gander · timer/nightly" },
+      { id: "timer2", at: 0, title: "" },
+    ],
   });
   expect(
     screen.getByRole("button", { name: "View transcript: timer/nightly" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "View transcript: Untitled session" }),
   ).toBeInTheDocument();
 });
 

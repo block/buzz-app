@@ -1027,7 +1027,7 @@ export function createTabs({
     const conversations = runtime.readableRows(agent.key, all);
     const standalone = starting.map((row) => ({
       ...row,
-      title: titled(agent.name, row.title),
+      title: titled(agent.name, row.title) || "Untitled session",
     }));
     // The opened conversation's session: a thread's saved or live one, else
     // its channel's, read again each render so a first save is picked up.

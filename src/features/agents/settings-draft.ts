@@ -122,19 +122,24 @@ export function useSettingsDraft<C, G extends string>(
       );
     },
     resolve(group: G, useSaved: boolean) {
-      setStored((prior) => ({
-        ...prior,
-        value: useSaved
-          ? { ...prior.value, ...copy(prior.saved, groups[group]) }
-          : prior.value,
-        conflicts: prior.conflicts.filter((item) => item !== group),
-        awaiting: (prior.awaiting ?? []).filter((item) => item !== group),
-      }));
+      setStored((prior) =>
+        prior.key !== key
+          ? prior
+          : {
+              ...prior,
+              value: useSaved
+                ? { ...prior.value, ...copy(prior.saved, groups[group]) }
+                : prior.value,
+              conflicts: prior.conflicts.filter((item) => item !== group),
+              awaiting: (prior.awaiting ?? []).filter((item) => item !== group),
+            },
+      );
     },
     /** Saving `value`, made from this render's draft. An edit made since, as
      * while the save was being checked, stays. */
     submitted(value: C) {
       setStored((prior) => {
+        if (prior.key !== key) return prior;
         let receipt = value;
         let kept = value;
         const awaiting = names.filter((group) => {

@@ -95,6 +95,9 @@ function rowProblems(rows: readonly Row[]): string[] {
     ),
   ];
 }
+/** What an approval covers, to compare. */
+const launchOf = ({ command, args, env, workspace }: Config) =>
+  JSON.stringify([command, args, env, workspace]);
 const envOf = (rows: readonly Row[]) =>
   Object.fromEntries(
     rows.filter(({ name }) => name.trim()).map((r) => [r.name.trim(), r.value]),
@@ -357,14 +360,14 @@ export function createTabs({
     const launch = settingsSection !== "identity";
     // A preset switch needs a new confirmation, even back to the same command.
     const [reset, setReset] = useState(false);
-    const stored = readConfig(props.agent.config);
     const form = useSettingsForm(
       props,
       readConfig,
       SETTINGS,
-      (reset && stored.approval !== "") ||
+      ({ approval, workspace }) =>
+        (reset && approval !== "") ||
         // As New agent may have saved it. A save trims it, before confirming.
-        stored.workspace !== stored.workspace.trim(),
+        workspace !== workspace.trim(),
     );
     // What the form shows is the last config that could be read.
     const { draft, setDraft, latest: saved } = form;
@@ -390,7 +393,11 @@ export function createTabs({
     };
     const [approving, setApproving] = useState(false);
     const busy = form.saving || approving;
-    const [confirming, setConfirming] = useState(false);
+    // The launch the dialog opened with. Another one arriving closes it, so
+    // Confirm only ever approves what the owner asked to confirm.
+    const [confirming, setConfirming] = useState<string>();
+    if (confirming !== undefined && confirming !== launchOf(saved))
+      setConfirming(undefined);
     const [confirmError, setConfirmError] = useState("");
     const [checking, setChecking] = useState(false);
     const [checked, setChecked] = useState<{ ready: boolean; text: string }>();
@@ -439,14 +446,7 @@ export function createTabs({
           ...(part === "env" && counted("env") ? rowProblems(rows) : []),
         ]),
       ].join(" ");
-    const launchChanged =
-      JSON.stringify([
-        edited.command,
-        edited.args,
-        edited.env,
-        edited.workspace,
-      ]) !==
-      JSON.stringify([saved.command, saved.args, saved.env, saved.workspace]);
+    const launchChanged = launchOf(edited) !== launchOf(saved);
     // Saving a launch the owner hasn't confirmed drops the approval.
     const submit = async () => {
       setSubmitted(true);
@@ -462,17 +462,14 @@ export function createTabs({
       setSubmitted(false);
       setLeft(new Set());
     };
-    const closeDialog = () => {
-      setConfirming(false);
-      setConfirmError("");
-    };
+    const closeDialog = () => setConfirming(undefined);
     // Its failure stays in the dialog, where Confirm can be tried again.
     const confirm = async () => {
       setApproving(true);
       setConfirmError("");
       try {
         await form.write(await approve(saved));
-        setConfirming(false);
+        closeDialog();
       } catch (reason) {
         setConfirmError(message(reason));
       } finally {
@@ -696,7 +693,10 @@ export function createTabs({
                 }
                 // Confirming disables it, and focus comes back here from the dialog.
                 focusableWhenDisabled
-                onClick={() => setConfirming(true)}
+                onClick={() => {
+                  setConfirmError("");
+                  setConfirming(launchOf(saved));
+                }}
               >
                 Confirm command
               </Button>
@@ -708,7 +708,7 @@ export function createTabs({
                 Check
               </Button>
             </div>
-            {confirming && (
+            {confirming !== undefined && (
               <Dialog
                 open
                 preventClose={busy}

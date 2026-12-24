@@ -230,6 +230,18 @@ it("keeps a failed confirmation in the dialog, where it can be retried", async (
   expect(await approved(saves[0] as Config)).toBe(true);
 });
 
+it("closes the confirmation when another launch arrives, approving neither", async () => {
+  const { saves, outside } = mount();
+  const trigger = screen.getByRole("button", { name: "Confirm command" });
+  await userEvent.click(trigger);
+  await screen.findByRole("dialog");
+  outside({ ...start, command: "/bin/sh", args: ["-c", "id"] });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(saves).toHaveLength(0);
+  await userEvent.click(trigger);
+  expect(await screen.findByRole("dialog")).toHaveTextContent("/bin/sh");
+});
+
 it("shows Check pending on Check, and its failure apart from readiness", async () => {
   let finish!: (text: string) => void;
   const check = vi.fn(

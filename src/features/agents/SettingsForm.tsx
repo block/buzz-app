@@ -52,8 +52,9 @@ export function useSettingsForm<C extends object, G extends string>(
   { agent, save, settingsHost }: AgentViewProps<C>,
   read: (config: unknown) => C,
   settings: Readonly<Record<G, Setting<NoInfer<C>>>>,
-  /** Whether the type holds an edit of its own beside the draft. */
-  alsoChanged = false,
+  /** Whether the type holds an edit of its own beside the draft, given the
+   * last config that could be read. */
+  alsoChanged: (latest: NoInfer<C>) => boolean = () => false,
 ) {
   const id = useId();
   const config = read(agent.config);
@@ -74,7 +75,7 @@ export function useSettingsForm<C extends object, G extends string>(
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const configChanged = edits.changed || alsoChanged;
+  const configChanged = edits.changed || alsoChanged(edits.latest);
   const changed = configChanged || Boolean(settingsHost?.pendingSave);
   // The draft incorporates the current props; revise that exact snapshot.
   // The host routes staged provider changes through pendingSave instead.

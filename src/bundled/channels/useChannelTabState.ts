@@ -77,6 +77,8 @@ type State = {
   selected: string;
   /** Selected main-pane tab; undefined is the channel conversation. */
   mainSelected?: string | undefined;
+  /** Tabs left for another in either pane, latest first. Never saved. */
+  recent?: readonly string[] | undefined;
   /** Addressed thread visits, separate from the bounded layout snapshots. */
   routedVisits?:
     | Record<string, { channelId: string; messageId: string; rootId: string }>
@@ -104,6 +106,7 @@ type State = {
 // History belongs to the actions, which read it directly from the store.
 // Keep it out of the React snapshot so no caller can see stale visit data.
 function paneState({
+  recent: _recent,
   visit: _visit,
   visits: _visits,
   left: _left,
@@ -137,6 +140,21 @@ const remember = (state: State) => {
   for (const key of keys.slice(0, Math.max(0, keys.length - 50)))
     delete visits[key];
   return visits;
+};
+
+/** The main pane's own tab, which no selection names. */
+export const CONVERSATION_TAB = "conversation";
+/** `next`, remembering each tab whose selection it gives up. */
+const withRecent = (previous: State, next: State): State => {
+  const left = [
+    ...(next.selected !== previous.selected ? [previous.selected] : []),
+    ...(next.mainSelected !== previous.mainSelected
+      ? [previous.mainSelected ?? CONVERSATION_TAB]
+      : []),
+  ];
+  if (!left.length) return next;
+  const earlier = (previous.recent ?? []).filter((id) => !left.includes(id));
+  return { ...next, recent: [...left, ...earlier].slice(0, 50) };
 };
 
 const empty: State = {
@@ -892,7 +910,7 @@ function createTabStore(scope?: string) {
     /** Changes one page's channel workspace. */
     update(key: string, change: (previous: State) => State) {
       const previous = channels[key] ?? empty;
-      const changed = change(previous);
+      const changed = withRecent(previous, change(previous));
       if (changed === previous) return;
       const current = currentScope();
       const durable = durableScope();
@@ -1683,6 +1701,12 @@ export function useChannelTabState(
     () => snapshot()[key]?.mainSelected,
     [key, snapshot],
   );
+  /** The one of `ids` viewed last before the current selection. */
+  const lastViewed = useCallback(
+    (ids: readonly string[]) =>
+      snapshot()[key]?.recent?.find((id) => ids.includes(id)),
+    [key, snapshot],
+  );
   const getSelection = useCallback(
     () => selectionOf(snapshot()[key] ?? empty),
     [key, snapshot],
@@ -1699,6 +1723,7 @@ export function useChannelTabState(
       getSelected,
       getMainSelected,
       getSelection,
+      lastViewed,
       threadVisits,
       detailVisits,
       setEntries,
@@ -1728,6 +1753,7 @@ export function useChannelTabState(
       getSelected,
       getMainSelected,
       getSelection,
+      lastViewed,
       threadVisits,
       detailVisits,
       setEntries,

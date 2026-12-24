@@ -197,6 +197,7 @@ import {
   sibling,
   steps,
   viewer,
+  page,
 } from "./service-testing";
 import { ControlUnanswered } from "./agent-control";
 import {
@@ -19265,6 +19266,98 @@ it("saves a watch's progress at once when it goes off, and then once a minute", 
     await service.save(bot, { name: `Echo ${i}` });
   }
   expect(saves()).toBeLessThanOrEqual(1);
+});
+
+it("saves when a watch was last seen off on its own community's reconnect only", async () => {
+  vi.useFakeTimers({ now: 1_700_000_000_000 });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const storage = memoryStorage();
+  // An agent in each community, both with their watch off.
+  const { service, recover, second } = await setup({
+    storage,
+    identities: [
+      echo,
+      { ...echo, pubkey: sibling, relay: "wss://other.example.test" },
+    ],
+  });
+  for (const key of [bot, sibling])
+    await service.save(key, {
+      attentionEnabled: true,
+      attention: {
+        "watch/channel": null,
+        "watch/chat": { ...chat["watch/chat"], enabled: false },
+      },
+    });
+  // Just after a save of all.
+  await vi.advanceTimersByTimeAsync(70_000);
+  const save = vi.spyOn(storage, "set");
+  const saves = () => {
+    const keys = save.mock.calls.map(([key]) => key);
+    save.mockClear();
+    return keys.filter((key) => key.startsWith(CATCH_UP_PREFIX));
+  };
+  for (const [reconnect, key] of [
+    [second.recover, catchUpKey(sibling)],
+    [recover, catchUpKey(bot)],
+  ] as const) {
+    await vi.advanceTimersByTimeAsync(2_000);
+    saves();
+    reconnect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves()).toEqual([key]);
+  }
+});
+
+it("catches many agents up over a slow relay with no read timing out in the queue", async () => {
+  vi.useFakeTimers({ now: 1_700_000_000_000 });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const author = keypair();
+  const agents = Array.from({ length: 10 }, (_, i) =>
+    i.toString(16).padStart(64, "0"),
+  );
+  const { service, session, confirm, history, live, run } = await setup({
+    identities: agents.map((pubkey) => ({ ...echo, pubkey })),
+  });
+  confirm(channel, [viewer, author.pubkey, ...agents]);
+  for (const pubkey of agents)
+    await service.save(pubkey, {
+      attentionEnabled: true,
+      attention: { ...chat, "watch/channel": null },
+    });
+  await vi.advanceTimersByTimeAsync(60_000);
+  // A page that found something takes 16 seconds, as a large one can.
+  const { reader } = createRelayReader({
+    viewer,
+    relayAuthor: other,
+    media: () => undefined,
+    query: async (filters: readonly ReadFilter[]) => {
+      const events = page(history, filters[0] as ReadFilter);
+      await new Promise((resolve) =>
+        setTimeout(resolve, events.length ? 16_000 : 100),
+      );
+      return events;
+    },
+  });
+  const failed: unknown[] = [];
+  vi.mocked(session.readRemote).mockImplementation((filters, options) => {
+    const read = reader.read(filters, options);
+    read.catch((error) => failed.push(error));
+    return read;
+  });
+  live({ status: "retrying" });
+  history.push(eventDto(message(author, channel, "missed", nowSeconds() + 1)));
+  await vi.advanceTimersByTimeAsync(60_000);
+  run.mockClear();
+  live({ status: "connected" });
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(failed).toEqual([]);
+  expect(new Set(run.mock.calls.map(([{ agent }]) => agent.pubkey))).toEqual(
+    new Set(agents),
+  );
 });
 
 it.each(["relaunch", "cancel"])(

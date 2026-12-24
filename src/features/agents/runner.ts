@@ -67,7 +67,7 @@ import { STANDALONE_DEADLINE_MS } from "../agent-harness/standalone";
 import { EFFORT_TAG, MODEL_TAG } from "../relay/messages";
 import type { LiveBatch } from "../relay/incoming";
 import { CHANNEL_KINDS, LIVE_REPLAY_LIMIT } from "../relay/live";
-import { LARGE_READ_DEADLINE_MS } from "../relay/reader";
+import { BACKGROUND_READS, LARGE_READ_DEADLINE_MS } from "../relay/reader";
 import type { RelaySession } from "../relay/session";
 import {
   addressedTo,
@@ -325,6 +325,10 @@ const CATCH_UP_RETRY_BASE_MAX_MS = 240_000;
  * seconds that read stays behind now, for events the relay stores late. */
 const CATCH_UP_POLL_MS = 30_000;
 const CATCH_UP_POLL_LAG = 10;
+/** Catch-up reads under way at once in one session. The rest wait here, as the
+ * session's reader fails a read that waits long to be sent, and its other
+ * background reads keep a slot. */
+const CATCH_UP_READS = BACKGROUND_READS - 1;
 /** How often checkpoints that only moved up, with nothing heard or read, are
  * saved. Heard events save their agent's at once, so a restart replays at most
  * this much more of a quiet stream, and what it heard there stays deduped. */
@@ -1118,6 +1122,12 @@ export class AgentRunners {
   private readonly restartCoverage = new Map<string, Checkpoint>();
   /** By agent, its catch-up running or last run. */
   private passes = new Map<string, Pass>();
+  /** Each community's catch-up reads under way, and those waiting for one to
+   * end. */
+  private readonly readTurns = new WeakMap<
+    LiveCommunity,
+    { active: number; waiting: (() => void)[] }
+  >();
   /** By community, for its connect, when each channel's route was first seen
    * live since it last was not. A route that comes back covers only what is
    * sent after that, not what it missed while down. */
@@ -2654,8 +2664,9 @@ export class AgentRunners {
    * moves its checkpoint to now; a quit or a drop leaves the checkpoint where
    * the next catch-up starts. Any other stream, and one whose checkpoint is
    * still before the connect or before its route came back, is read again,
-   * up to a little before now. */
-  catchUp(tick: boolean, reconnected = false) {
+   * up to a little before now. `reconnected` says which agents this is a
+   * reconnect for. */
+  catchUp(tick: boolean, reconnected?: (agent: Agent) => boolean) {
     if (this.restartHeld) return;
     const now = seconds();
     const observed = new Set<LiveCommunity>();
@@ -2746,7 +2757,8 @@ export class AgentRunners {
           // within CHECKPOINT_ADVANCE_SAVE_MS, so one turned on after a
           // restart starts from at most that long before this copy last saw
           // it off, or from when Attention is shown.
-          const atOnce = reconnected || !this.quiet.has(stream.key);
+          const atOnce =
+            !this.quiet.has(stream.key) || !!(agent && reconnected?.(agent));
           this.quiet.add(stream.key);
           this.started.delete(stream.key);
           this.restartCoverage.delete(stream.key);
@@ -3677,6 +3689,26 @@ export class AgentRunners {
     );
     return saved;
   }
+  /** Runs `read` once fewer than `CATCH_UP_READS` of the community's are under
+   * way, first come first served. */
+  private async readInTurn<T>(
+    community: LiveCommunity,
+    read: () => Promise<T>,
+  ) {
+    const turns = this.readTurns.get(community) ?? { active: 0, waiting: [] };
+    this.readTurns.set(community, turns);
+    // One that ends hands its turn to the next, so `active` stays.
+    if (turns.active >= CATCH_UP_READS)
+      await new Promise<void>((resolve) => turns.waiting.push(resolve));
+    else turns.active++;
+    try {
+      return await read();
+    } finally {
+      const next = turns.waiting.shift();
+      if (next) next();
+      else turns.active--;
+    }
+  }
   /** Reads each stream's missed events through `upper`, or its own `upper`
    * when that is a function, a window at a time,
    * and delivers them oldest first, in batches, saving its checkpoint after
@@ -3706,13 +3738,16 @@ export class AgentRunners {
         ? agent && this.host.readPrivateMentions
           ? await this.host.readPrivateMentions(agent, filter, signal)
           : []
-        : await pass.community.session.readRemote([filter], {
-            signal,
-            priority: "background",
-            fresh: true,
-            deadlineMs: LARGE_READ_DEADLINE_MS,
-            // Of every channel: a public one the session does not know yet too.
-            ...(filter["#h"] ? {} : { resolveChannels: true }),
+        : await this.readInTurn(pass.community, () => {
+            signal.throwIfAborted();
+            return pass.community.session.readRemote([filter], {
+              signal,
+              priority: "background",
+              fresh: true,
+              deadlineMs: LARGE_READ_DEADLINE_MS,
+              // Of every channel: a public one the session does not know yet too.
+              ...(filter["#h"] ? {} : { resolveChannels: true }),
+            });
           });
       signal.throwIfAborted();
       // Only what the relay signed.

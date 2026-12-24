@@ -10314,7 +10314,7 @@ export class AgentsService extends Service implements Agents {
       const wasProven = proven;
       proven = now && !session.live.snapshot().checking;
       if (proven && !wasProven) runnersOf(this).tick();
-      runnersOf(this).catchUp(false, reconnected);
+      runnersOf(this).catchUp(false, reconnected ? heard : undefined);
       runnersOf(this).relayChanged();
     });
     // A roster the relay confirms decides the events held for it.

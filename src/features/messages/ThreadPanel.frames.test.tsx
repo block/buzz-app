@@ -16,10 +16,12 @@ vi.mock("./TypingIndicator", () => ({
   TypingIndicator: () => null,
   useLiveConversationAgents: () => [],
 }));
-vi.mock("./MessageRow", () => ({
-  MessageRow: ({ row }: MessageRowProps) => (
-    <article data-message-id={row.id}>{row.content}</article>
-  ),
+const paints = new Set<string>();
+vi.mock("./MessageRow", async () => ({
+  MessageRow: (await import("react")).memo(({ row }: MessageRowProps) => {
+    paints.add(row.id);
+    return <article data-message-id={row.id}>{row.content}</article>;
+  }),
 }));
 vi.mock("./MessageComposer", () => ({ MessageComposer: () => null }));
 // Rows here register no message list, so each test says what a selection key
@@ -32,6 +34,7 @@ vi.mock("./message-selection", async (importOriginal) => ({
 }));
 
 afterEach(() => {
+  paints.clear();
   selectMessage = undefined;
   cleanup();
   vi.restoreAllMocks();
@@ -320,6 +323,30 @@ async function openAtBottom(h: ReturnType<typeof harness>) {
   await h.task(() => {});
   await h.frame();
 }
+
+it("does not repaint earlier plain and timed replies when a video thread grows", async () => {
+  const h = harness();
+  h.snapshot.root = {
+    ...root,
+    attachments: [{ kind: "video", url: "https://example.org/clip.mp4" }],
+  };
+  const plain = reply(1);
+  const timed = { ...reply(2), content: "⏱ 0:12 — Here" };
+  h.snapshot.replies = [plain, timed, reply(3)];
+  await h.task(() => {});
+  await h.frame();
+  expect(paints).toContain(plain.id);
+  expect(paints).toContain(timed.id);
+  paints.clear();
+  const next = reply(4);
+  await h.task(() => {
+    h.snapshot.replies = [...h.snapshot.replies, next];
+  });
+  await h.frame();
+  expect(paints).toContain(next.id);
+  expect(paints).not.toContain(plain.id);
+  expect(paints).not.toContain(timed.id);
+});
 
 it.each([10, 100, 300])(
   "keeps a following reader at the end with at most one forced layout a frame while %i agents reply, and none for their profile and activity updates",

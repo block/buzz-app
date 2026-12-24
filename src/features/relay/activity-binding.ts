@@ -133,12 +133,13 @@ function liveObserver(
       seen.add(message.id);
       if (seen.size > SEEN_LIMIT)
         seen.delete(seen.values().next().value as string);
+      const relayed = message.own && !!relayedFromClaim(event);
       store.observe(
         message.own
           ? {
               ...message,
-              // An agent's message sent from here reads nothing for you.
-              sentHere: sentHere(message.id) && !relayedFromClaim(event),
+              relayed,
+              sentHere: !relayed && sentHere(message.id),
             }
           : {
               ...message,

@@ -584,6 +584,7 @@ it("asks, runs and answers in the subthread the agent called from", async () => 
     sourceRoot,
     topLevel: true,
     wholeChannel: true,
+    request: requestId,
   });
   // A wake names the subthread, which its session is routed by.
   await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
@@ -1420,6 +1421,32 @@ it("lets the plugin whose tool it is read a request, and no other plugin", async
   const { requestId: no } = await f.call({ ...args, amount: 6 });
   await f.review.answer(no, "denied");
   expect(mine.approvedRequest(no)).toBeUndefined();
+});
+
+it("lets a plugin read a request only while its owner is signed in", async () => {
+  const f = await asking();
+  const mine = f.plugin.agents as AgentsService;
+  const snapshot = f.communities.snapshot();
+  const signIn = (as: string) => {
+    vi.spyOn(f.communities, "snapshot").mockReturnValue({
+      ...snapshot,
+      viewer: as,
+    });
+    f.select(snapshot.selected);
+  };
+  const { requestId: done } = await f.call({ to: "ada", amount: 5 });
+  await f.review.approve(done, shown(f.review, done));
+  const { requestId: open } = await f.call({ to: "ada", amount: 6 });
+  /** What a plugin that reads on each notice has. */
+  let read: unknown[] = [];
+  mine.subscribe(() => {
+    read = [mine.approvedRequest(done)?.id, mine.pendingRequests().length];
+  });
+  signIn("9".repeat(64));
+  await vi.waitFor(() => expect(read).toEqual([undefined, 0]));
+  signIn(viewer);
+  await vi.waitFor(() => expect(read).toEqual([done, 1]));
+  expect(mine.pendingRequests()[0]?.id).toBe(open);
 });
 
 it("tells the agent No or the change asked for, and runs nothing", async () => {

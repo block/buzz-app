@@ -1954,9 +1954,9 @@ export type Agents = {
    * `context.request` exist. */
   readonly approvedRequests?: true;
   /** A request the owner answered Yes to, for a tool this plugin added; any
-   * other id gives undefined. Its `state` is "approved" only while the app
-   * runs that call, so a tool can check the `context.request` it is given,
-   * and then "done", "failed" or "unknown". */
+   * other id, or another identity signed in, gives undefined. Its `state` is
+   * "approved" only while the app runs that call, so a tool can check the
+   * `context.request` it is given, and then "done", "failed" or "unknown". */
   approvedRequest?(
     id: string,
   ): import("./tool-requests").ApprovedToolRequest | undefined;

@@ -3342,13 +3342,18 @@ export class AgentsService extends Service implements Agents {
       },
     };
   }
-  /** The caller sees requests for its own tools only. */
+  /** The caller sees requests for its own tools only, and only those of the
+   * owner who is signed in. */
   readonly approvedRequests = true as const;
   approvedRequest(id: string) {
     const plugin = this.ctx.pluginOwner?.id;
     return plugin === undefined
       ? undefined
-      : toolRequestsOf(this).approvedFor(plugin, id);
+      : toolRequestsOf(this).approvedFor(
+          plugin,
+          this.communities.snapshot().viewer,
+          id,
+        );
   }
   pendingRequests() {
     const plugin = this.ctx.pluginOwner?.id;

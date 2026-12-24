@@ -785,11 +785,20 @@ export function createToolRequests(
       }
     },
     /** What the plugin `plugin` may read of a request for its own tool that
-     * the owner approved. It counts as approved only while this program runs
-     * it, so no saved text, whoever wrote it, passes for a Yes. */
-    approvedFor(plugin: string, id: string): ApprovedToolRequest | undefined {
+     * `owner`, who is signed in, approved. It counts as approved only while
+     * this program runs it, so no saved text, whoever wrote it, passes for a
+     * Yes. */
+    approvedFor(
+      plugin: string,
+      owner: string | undefined,
+      id: string,
+    ): ApprovedToolRequest | undefined {
       const request = requests.get(id);
-      if (request?.plugin !== plugin || request.state !== "approved")
+      if (
+        request?.plugin !== plugin ||
+        request.owner !== owner ||
+        request.state !== "approved"
+      )
         return undefined;
       return Object.freeze({
         id,

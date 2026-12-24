@@ -542,7 +542,7 @@ async function usernameLinkSetup(failure?: "sign-in" | "roster") {
     new Promise<string[]>((resolve) => {
       deliver = () =>
         resolve([
-          `buzz://dm/open?username=Avery&community=${encodeURIComponent(target)}`,
+          `buzz://dm/open?username=Avery&relay=wss%3A%2F%2Fchat.example.org`,
         ]);
     }),
   ];

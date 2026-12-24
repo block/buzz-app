@@ -657,7 +657,7 @@ it("keeps a newer username link when a timed-out visit reconnects", async () => 
     expect(current.navigation.snapshot().reason).toBe("timeout");
     const entry = current.navigation.snapshot().entry;
     const links = [
-      `buzz://dm/open?username=avery&community=${encodeURIComponent(origin)}`,
+      `buzz://dm/open?username=avery&relay=${encodeURIComponent(origin)}`,
     ];
     await act(async () => {
       stop = bindDeepLinks(current.deepLinks, current.communities, {

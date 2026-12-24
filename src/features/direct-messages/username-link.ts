@@ -18,22 +18,22 @@ export function parseUsernameMessageLink(
   try {
     const url = new URL(href);
     const usernames = url.searchParams.getAll("username");
-    const communities = url.searchParams.getAll("community");
+    const relays = url.searchParams.getAll("relay");
     const username = usernames[0];
-    const community = communities[0];
+    const relay = relays[0];
     // Verified profile prefix search needs at least three characters.
     if (
       url.hash ||
       usernames.length !== 1 ||
-      communities.length !== 1 ||
+      relays.length !== 1 ||
       !username ||
       !/^[A-Za-z0-9._-]{3,64}$/.test(username) ||
-      !community
+      !relay
     )
       return null;
     return {
       username: username.toLowerCase(),
-      communityOrigin: relayOrigin(community),
+      communityOrigin: relayOrigin(relay),
     };
   } catch {
     return null;

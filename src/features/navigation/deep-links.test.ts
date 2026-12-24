@@ -258,7 +258,7 @@ const ready: Client = { status: "ready", viewer, selected: origin };
 const loading: Client = { status: "loading", selected: null };
 const authorizationLink = `buzz://mcp-authorize?${new URLSearchParams({ version: "1", client: "Test app", callback: "http://127.0.0.1:1234/buzz/authorize", state: "A".repeat(43), scope: "read post", code_challenge: "A".repeat(43), code_challenge_method: "S256" })}`;
 
-const usernameLink = `buzz://dm/open?username=Avery&community=${encodeURIComponent(elsewhere)}`;
+const usernameLink = `buzz://dm/open?username=Avery&relay=wss%3A%2F%2Felsewhere.example`;
 const usernameDm = {
   version: 1,
   kind: "conversation",
@@ -267,10 +267,12 @@ const usernameDm = {
 } as const;
 
 it.each([
-  "buzz://dm/open?username=av&community=https%3A%2F%2Frelay.example",
-  "buzz://dm/open?username=avery%40example.org&community=https%3A%2F%2Frelay.example",
-  "buzz://dm/open?username=avery&community=https%3A%2F%2Frelay.example%2Fpath",
+  "buzz://dm/open?username=av&relay=wss%3A%2F%2Frelay.example",
+  "buzz://dm/open?username=avery%40example.org&relay=wss%3A%2F%2Frelay.example",
+  "buzz://dm/open?username=avery&relay=wss%3A%2F%2Frelay.example%2Fpath",
   `${usernameLink}&username=another`,
+  `${usernameLink}&relay=wss%3A%2F%2Frelay.example`,
+  "buzz://dm/open?username=avery",
 ])("rejects malformed username links at desktop ingress: %s", async (link) => {
   const t = harness(ready, [link], async () => ({ open: usernameDm }));
   try {

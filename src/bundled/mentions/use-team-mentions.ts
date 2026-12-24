@@ -1,5 +1,5 @@
 import { AgentsContext, useAgentsSnapshot } from "../../features/agents/react";
-import { useStalledCatalog } from "../../features/channel-templates/catalog";
+import { useCatalogOutage } from "../../features/channel-templates/catalog";
 import { visibleTeams } from "../../features/agents/visible-teams";
 import { FixedDirectMessage } from "../../features/messages/mention-admission";
 import { splitPartition } from "../../features/relay/partition";
@@ -75,7 +75,7 @@ export function useTeamMentions(
   );
   const full = fullSession(session);
   const kit = full?.channelKit;
-  const stalled = useStalledCatalog(full);
+  const { stalled } = useCatalogOutage(full);
   const catalog = useSyncExternalStore(
     kit?.subscribe ?? subscribeNone,
     kit?.snapshot ?? snapshotNone,

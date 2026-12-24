@@ -3,7 +3,8 @@ import type { RelaySession } from "../relay/session";
 import { WorkspaceNameConflict } from "../relay/sidebar-edits";
 import type { Lineup } from "../channel-templates/model";
 import { useChannelTemplates } from "../channel-templates/local";
-import { loadCatalog, useStalledCatalog } from "../channel-templates/catalog";
+import { loadCatalog, useCatalogOutage } from "../channel-templates/catalog";
+import { CatalogStatus } from "../channel-templates/CatalogStatus";
 import { useTemplateAgents } from "../channel-templates/useTemplateAgents";
 import { TemplateAgentsStatus } from "../channel-templates/TemplateAgentsStatus";
 import { emptyLineup, parseLineup } from "../channel-templates/model";
@@ -60,7 +61,7 @@ export function WorkspaceSettings({
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loadingCanvas, setLoadingCanvas] = useState(false);
-  const stalled = useStalledCatalog(
+  const outage = useCatalogOutage(
     target.kind === "project" ? session : undefined,
   );
   const [error, setError] = useState("");
@@ -656,13 +657,11 @@ export function WorkspaceSettings({
       {canvasAvailable &&
         loadingCanvas &&
         !loaded &&
-        (stalled ? (
-          <p role="alert">
-            {stalled}{" "}
-            <Button size="xs" onClick={() => void session.channelKit.refresh()}>
-              Retry
-            </Button>
-          </p>
+        (outage.retrying ? (
+          <CatalogStatus
+            error={outage.stalled}
+            onRetry={() => void session.channelKit.refresh()}
+          />
         ) : (
           <p role="status">Loading settings…</p>
         ))}

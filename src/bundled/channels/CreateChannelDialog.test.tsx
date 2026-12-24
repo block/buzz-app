@@ -150,12 +150,13 @@ it("retries workspace defaults quietly, says so after a long failure, and clears
     await act(() => vi.advanceTimersByTimeAsync(25_000));
     expect(reads.mock.calls.length).toBeGreaterThan(2);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByText(/^Reconnecting\./)).toBeInTheDocument();
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent(/workspace defaults/);
     expect(alert).not.toHaveTextContent(/discovery/);
     expect(
-      within(alert).getByRole("button", { name: "Use no template" }),
+      screen.getByRole("button", { name: "Use no template" }),
     ).toBeEnabled();
     failing = false;
     await act(() => vi.advanceTimersByTimeAsync(30_000));
@@ -274,7 +275,9 @@ it("shows a failure that retrying cannot fix at once, and Retry loads it", async
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/refused/);
     refused = false;
-    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(alert).getByRole("button", { name: "Retry workspace defaults" }),
+    );
     await waitFor(() =>
       expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
     );

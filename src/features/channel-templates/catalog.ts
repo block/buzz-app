@@ -7,7 +7,7 @@ type Kit = Pick<ChannelKit, "refresh" | "snapshot" | "subscribe">;
 
 /** Reads the saved catalog for a surface that needs it. While session recovery
  * retries a failure this waits, so the surface stays in its loading state (see
- * useStalledCatalog); it throws only for a failure that retrying cannot fix.
+ * useCatalogOutage); it throws only for a failure that retrying cannot fix.
  * `wait: false` throws for any failure, for a read the person asked for. */
 export async function loadCatalog(
   kit: Kit,
@@ -32,30 +32,30 @@ export async function loadCatalog(
   return entries;
 }
 
-/** The catalog's failure once session recovery has retried it for as long as
- * it stays quiet; undefined before that and once a read settles. */
-export function useStalledCatalog(
+/** Whether session recovery is retrying a catalog failure, and the failure
+ * once it has retried for as long as it stays quiet. Both clear when a read
+ * settles. */
+export function useCatalogOutage(
   session: Pick<RelaySession, "channelKit" | "recovery"> | undefined,
 ) {
   const kit = session?.channelKit;
   const recovery = session?.recovery;
-  const read = () => {
-    const state = kit?.snapshot();
-    return state?.transient && recovery?.snapshot().shown
-      ? state.error
-      : undefined;
-  };
-  return useSyncExternalStore(
-    useCallback(
-      (listener: () => void) => {
-        const stops = [kit?.subscribe(listener), recovery?.subscribe(listener)];
-        return () => {
-          for (const stop of stops) stop?.();
-        };
-      },
-      [kit, recovery],
-    ),
-    read,
-    read,
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const stops = [kit?.subscribe(listener), recovery?.subscribe(listener)];
+      return () => {
+        for (const stop of stops) stop?.();
+      };
+    },
+    [kit, recovery],
   );
+  const retrying = () => !!kit?.snapshot().transient;
+  const stalled = () =>
+    retrying() && recovery?.snapshot().shown
+      ? kit?.snapshot().error
+      : undefined;
+  return {
+    retrying: useSyncExternalStore(subscribe, retrying, retrying),
+    stalled: useSyncExternalStore(subscribe, stalled, stalled),
+  };
 }

@@ -1278,7 +1278,9 @@ it("opening waits out a defaults outage, but a reload during one fails at once a
   h.mounted.unmount();
   h.outage(true);
   render(h.view());
-  expect(await screen.findByText("Loading settings…")).toBeVisible();
+  expect(
+    await screen.findByRole("button", { name: "Retry workspace defaults" }),
+  ).toBeVisible();
   expect(screen.queryByRole("alert")).toBeNull();
   act(() => h.outage(false));
   fireEvent.change(await instructions(), { target: { value: "My draft" } });

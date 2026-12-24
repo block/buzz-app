@@ -20,6 +20,8 @@ use tauri::{
 
 /// Until the page reports the saved choice, closing keeps Buzz running.
 static KEEP_RUNNING: AtomicBool = AtomicBool::new(true);
+/// Whether the icon has a dot, also while it is hidden.
+static UNREAD: AtomicBool = AtomicBool::new(false);
 
 const TRAY_ID: &str = "buzz-tray";
 const OPEN_ID: &str = "tray-open";
@@ -139,10 +141,11 @@ pub(crate) fn close_to_tray_set<R: Runtime>(
     if finishes_close(enabled, window.is_visible().unwrap_or(true)) {
         return window.close().map_err(|e| e.to_string());
     }
-    match window.app_handle().tray_by_id(TRAY_ID) {
-        Some(icon) => icon.set_visible(enabled).map_err(|e| e.to_string()),
-        None => Ok(()),
+    let app = window.app_handle();
+    if let Some(icon) = app.tray_by_id(TRAY_ID) {
+        icon.set_visible(enabled).map_err(|e| e.to_string())?;
     }
+    draw(app)
 }
 
 #[cfg(windows)]
@@ -226,10 +229,24 @@ pub(crate) fn hint_first_close<R: Runtime>(app: &AppHandle<R>) {
 /// Marks the icon with a dot while there is unread activity, as the Dock badge
 /// does on macOS.
 pub(crate) fn unread<R: Runtime>(app: &AppHandle<R>, unread: bool) -> Result<(), String> {
+    UNREAD.store(unread, Ordering::Relaxed);
+    draw(app)
+}
+
+/// Draws the icon as it should look now. Windows refuses to change an icon that
+/// is hidden, so that waits until the icon is back.
+fn draw<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    if !KEEP_RUNNING.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     let (Some(tray), Some(icon)) = (app.tray_by_id(TRAY_ID), app.default_window_icon()) else {
         return Ok(());
     };
-    let icon = if unread { dotted(icon) } else { icon.clone() };
+    let icon = if UNREAD.load(Ordering::Relaxed) {
+        dotted(icon)
+    } else {
+        icon.clone()
+    };
     tray.set_icon(Some(icon)).map_err(|e| e.to_string())
 }
 
@@ -292,6 +309,14 @@ mod tests {
         assert!(!installed(app.handle()));
         install(app.handle()).expect("tray icon");
         assert!(installed(app.handle()));
+
+        // Unread messages that come while the owner has the icon hidden.
+        KEEP_RUNNING.store(false, Ordering::Relaxed);
+        let tray = app.tray_by_id(TRAY_ID).expect("tray icon");
+        tray.set_visible(false).expect("hidden");
+        let marked = unread(app.handle(), true);
+        KEEP_RUNNING.store(true, Ordering::Relaxed);
+        assert_eq!(marked, Ok(()));
     }
 
     #[test]

@@ -1975,7 +1975,7 @@ export const test = base.extend({
           filter.kinds.includes(7) ? [7] : [9, 40002],
         );
         expect(filter["#p"]).toEqual([viewer]);
-        expect(filter.limit).toBe(50);
+        expect(filter.limit).toBe(filter.kinds.includes(7) ? 50 : 500);
         const candidates = [...histories.entries()]
           .filter(([key]) => key.startsWith(`${community}/`))
           .flatMap(([, events]) => events)
@@ -2957,6 +2957,7 @@ export const test = base.extend({
     let server;
     // Each watched page's errors; additional pages join through app.watchPageErrors.
     const watchedPages = [];
+    let fixtureChecksPassed = false;
     try {
       server = await preview({
         ...compiledApp.config,
@@ -3770,6 +3771,7 @@ export const test = base.extend({
             !(expectedStartupFailure && error.includes(expectedStartupFailure)),
         ),
       ).toEqual([]);
+      fixtureChecksPassed = true;
     } finally {
       for (const timer of olderPageTimers) clearTimeout(timer);
       if (iconCongestion)
@@ -3778,14 +3780,19 @@ export const test = base.extend({
       report.additionalPageErrors = watchedPages
         .slice(1)
         .flatMap((watched) => watched.errors);
-      await writeFile(
-        testInfo.outputPath("evidence.json"),
-        JSON.stringify(report, null, 2),
-      );
-      await testInfo.attach("browser-evidence", {
-        body: JSON.stringify(report, null, 2),
-        contentType: "application/json",
-      });
+      const keepEvidence =
+        !fixtureChecksPassed ||
+        testInfo.status !== testInfo.expectedStatus ||
+        report.measurements.length > 0 ||
+        process.env.BUZZ_BROWSER_EVIDENCE === "1";
+      if (keepEvidence) {
+        const evidence = JSON.stringify(report, null, 2);
+        await writeFile(testInfo.outputPath("evidence.json"), evidence);
+        await testInfo.attach("browser-evidence", {
+          body: evidence,
+          contentType: "application/json",
+        });
+      }
       await stopRoutes(context);
       await page.close();
       for (const clients of streams.values())

@@ -2964,8 +2964,7 @@ it("shows channel actions with artwork and help below details for the row that s
           onToggle={() => {}}
           {...(id === channel.id
             ? { headerCreateAction: { label: "Log call", onActivate() {} } }
-            : // Plugins built before headerCreateAction pass onNewTask.
-              { onNewTask() {} })}
+            : {})}
           headerMenuActions={
             id === channel.id
               ? [
@@ -2992,7 +2991,7 @@ it("shows channel actions with artwork and help below details for the row that s
     within(await screen.findByRole("menu"))
       .getAllByRole("menuitem")
       .map((item) => item.textContent),
-  ).toEqual(["New task", "View channel details"]);
+  ).toEqual(["View channel details"]);
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 
@@ -3145,6 +3144,69 @@ it("adds region entries to the existing workspace and channel heading menus", as
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "The action could not run.",
   );
+});
+
+it("keeps a chat's own actions out of its open menu when it stops being read-only", async () => {
+  const h = fixture();
+  const owned = "0b6c5f3e-7d2a-4e1b-9c8d-1f2e3a4b5c6d";
+  const roster = (readOnly: boolean) =>
+    h.roster(
+      h.session.channels.list().channels.map(({ readOnly: _, ...channel }) =>
+        channel.id === "owned" || channel.id === owned
+          ? {
+              ...channel,
+              id: owned,
+              members: [h.session.viewer],
+              owners: [h.session.viewer],
+              viewerRole: "owner",
+              ...(readOnly && { readOnly }),
+            }
+          : channel,
+      ),
+    );
+  roster(true);
+  h.session.channelLifecycle = {
+    ...h.session.channelLifecycle,
+    available: true,
+  };
+  await h.register({
+    component: ({ ui }) => (
+      <Row
+        ui={ui}
+        channelId={owned}
+        menuActions={[
+          {
+            id: "remind",
+            label: "remind",
+            icon: <FlagIcon />,
+            onSelect: () => {},
+          },
+        ]}
+      />
+    ),
+  });
+  mount(h, undefined, (children) => (
+    <ChannelNavigationProvider relay={h.relay}>
+      {children}
+    </ChannelNavigationProvider>
+  ));
+  const user = userEvent.setup();
+  const actions = screen.getByRole("button", { name: "Actions for Owned" });
+  await user.click(actions);
+  await screen.findByRole("menuitem", { name: "remind" });
+  const labels = () =>
+    screen.getAllByRole("menuitem").map((item) => item.textContent);
+  const opened = labels();
+  expect(opened).not.toContain("Archive chat");
+  act(() => roster(false));
+  expect(labels()).toEqual(opened);
+
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  await user.click(actions);
+  expect(
+    await screen.findByRole("menuitem", { name: "Archive chat" }),
+  ).toBeVisible();
 });
 
 it("keeps withdrawn plugin actions in place, unavailable, until their menu opens again", async () => {
@@ -3858,8 +3920,13 @@ it("renders native workspace controls for an independent source without consumin
           >
             <button type="button">Work item</button>
           </Workspace>
-          {/* Plugins built before headerCreateAction pass onNewTask. */}
-          <Workspace id="other" onNewTask={() => create("other")}>
+          <Workspace
+            id="other"
+            headerCreateAction={{
+              label: "Log call",
+              onActivate: () => create("other"),
+            }}
+          >
             <button type="button">Other item</button>
           </Workspace>
         </>
@@ -3880,11 +3947,11 @@ it("renders native workspace controls for an independent source without consumin
 
   await user.click(screen.getByRole("button", { name: "New doc in Work" }));
   expect(create).toHaveBeenCalledExactlyOnceWith("work");
-  await user.click(screen.getByRole("button", { name: "New task in Other" }));
+  await user.click(screen.getByRole("button", { name: "Log call in Other" }));
   expect(create).toHaveBeenLastCalledWith("other");
-  // Plugins built before contentLabel keep the "tasks" disclosure.
+  // Without contentLabel, the disclosure still has a name.
   expect(
-    screen.getByRole("button", { name: "Hide tasks in Other" }),
+    screen.getByRole("button", { name: "Hide content in Other" }),
   ).toBeVisible();
 
   await user.click(screen.getByRole("button", { name: "Open Work summary" }));

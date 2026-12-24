@@ -1065,7 +1065,11 @@ function Timeline({
         return next;
       });
   }, []);
-  const titlePresentation = useThreadTitlePresentation(scope, channelId);
+  const titlePresentation = useThreadTitlePresentation(
+    scope,
+    channelId,
+    conversationKind,
+  );
   const { messageRenderers, minimized, kept, separate } = useMinimization(
     chronologicalRows,
     extensions,

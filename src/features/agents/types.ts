@@ -679,8 +679,6 @@ export type AgentHandle = Readonly<{
   threadsApart?(channel: string): boolean | undefined;
   /** Whether `root` in `channel` is a saved routed-subthread anchor for this agent. */
   isRoutedSubthread?(channel: string, root: string): boolean;
-  /** @deprecated Use `isRoutedSubthread`; kept for plugins written against older hosts. */
-  isTaskThread?(channel: string, root: string): boolean;
   /** On a run's handle only: as `BuzzClient.quietOwnerMentions`. */
   quietOwnerMentions?(
     channel: string,
@@ -1309,13 +1307,16 @@ export type AgentType<Config = unknown> = {
    * that the harness later corrected is not read again. Reading never starts,
    * stops or changes a session; rejects when `signal` aborts. A type whose
    * reads can be long may call `partial` meanwhile with every snapshot it has
-   * so far, some of which the result may replace. */
+   * so far, some of which the result may replace. `waiting` says the owner
+   * is waiting for this read, so a process it starts may make room at the
+   * host's process limit (`HostProcessOptions.makeRoom`). */
   usage?(
     agent: Agent<Config>,
     options: Readonly<{
       since: number;
       signal: AbortSignal;
       partial?: (sessions: readonly SessionUsage[]) => void;
+      waiting?: boolean;
     }>,
   ): Promise<readonly SessionUsage[]>;
   /** How many days back, today included, `usage` can still read: the
@@ -1745,6 +1746,9 @@ export type AgentsSnapshot = Readonly<{
   /** Whether the selected community's config channels are up, so a new team
    * made there syncs. What `teamHere` says of a new team changes with it. */
   syncsTeams?: boolean;
+  /** Whether the viewer's agent records in the selected community have been
+   * read. Until then `agents` may lack hosted ones and ones on other devices. */
+  agentsRead?: boolean;
   error?: string;
 }>;
 export type { Carry, Team };

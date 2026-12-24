@@ -3158,13 +3158,38 @@ export class AgentsService extends Service implements Agents {
       const remove = controllersOf(this).add(registered, () =>
         status.isActive(plugin, owner.revision),
       );
-      // Asked once its revision is active.
-      const stop = status.subscribe(() => this.update());
-      return () => {
+      // Listed, and asked, once its revision is active.
+      // Another plugin's start reaches this too: a view failing to hear
+      // of it must not stop that start.
+      const stop = status.subscribe(() => {
+        try {
+          this.controllersChanged();
+          this.update();
+        } catch (error) {
+          console.warn(
+            "Agents failed to update after a plugin status change",
+            error,
+          );
+        }
+      });
+      const cleanup = () => {
         stop();
         removed.abort();
         remove();
+        this.controllersChanged();
       };
+      // A view that throws as it hears of it leaves nothing registered.
+      try {
+        this.controllersChanged();
+      } catch (error) {
+        try {
+          cleanup();
+        } catch (cleanupError) {
+          console.warn("Controller views failed to update", cleanupError);
+        }
+        throw error;
+      }
+      return cleanup;
     });
     this.controllerNames.reserve(this.ctx, id);
   }
@@ -3177,6 +3202,29 @@ export class AgentsService extends Service implements Agents {
       this.controllerOf(pubkeyOf(key)) === controller.id &&
       controllersOf(this).get(controller.id) === controller
     );
+  }
+  /** Shows the registered controllers in the snapshot, so views update. */
+  private controllersChanged() {
+    const controllers = this.controllers();
+    const shown = this.state.controllers ?? [];
+    // Unchanged, nothing is told.
+    if (
+      controllers.length === shown.length &&
+      controllers.every(
+        (row, i) =>
+          row.id === shown[i]?.id &&
+          row.title === shown[i]?.title &&
+          row.description === shown[i]?.description,
+      )
+    )
+      return;
+    const { controllers: _, ...rest } = this.state;
+    this.state = Object.freeze(
+      controllers.length
+        ? { ...rest, controllers: freezeArray(controllers) }
+        : rest,
+    );
+    this.notify();
   }
   controllers = () =>
     controllersOf(this)

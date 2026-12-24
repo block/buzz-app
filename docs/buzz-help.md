@@ -731,7 +731,8 @@ if that desktop app is up and running.
   stops what the agent is working on when you save. In a conversation a reply
   says so, and you can **Retry** with the tools left; a timer's run shows
   **Delivery uncertain** and isn't repeated. A tool you add waits for the
-  current work to finish. An older Buzz ignores the setting.
+  current work to finish. While an agent is protected, its protection decides
+  its tools instead. An older Buzz ignores the setting.
 - The servers in a harness's own config, such as `~/.codex/config.toml`,
   Claude Code's `~/.claude.json` (its own servers and those it keeps for a
   folder) and the servers of the plugins your own settings enable, or goose's

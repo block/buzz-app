@@ -2700,10 +2700,13 @@ export class ClaudeRuntime {
       referenced: new Map(),
     };
     // Each process reads files where it was started, and keeps the tool list
-    // it was given, until it is replaced.
+    // it was given, until it is replaced. One started under a protection
+    // policy has that policy's tools, whatever grant is saved.
     const tools =
-      (cwd: string): ToolServer =>
+      (cwd: string, gated: boolean): ToolServer =>
       async (conversation, message, signal, check, contextTokens) => {
+        // Read at each call, so a grant saved while it runs holds at once.
+        const granted = () => !gated && !!grantOf(entry.config);
         const toolContext = conversation
           ? entry.contexts.get(conversation)
           : undefined;
@@ -2736,7 +2739,7 @@ export class ClaudeRuntime {
             read: (path) =>
               // Its Buzz tools take no file: one would be read outside the
               // folder its file tools are held to.
-              grantOf(entry.config)
+              granted()
                 ? Promise.reject(
                     new Error(
                       "This agent's granted tools can't read files for Buzz. Send the text itself.",
@@ -2767,8 +2770,7 @@ export class ClaudeRuntime {
           context,
           message,
           this.added(),
-          // Checked at each call, so a grant saved while it runs holds at once.
-          listing(this.added(), !!grantOf(entry.config)),
+          listing(this.added(), granted()),
         );
         const call = message as {
           method?: string;
@@ -2890,7 +2892,7 @@ export class ClaudeRuntime {
         if (entry.protected && !gate)
           throw new Error("The protected agent has no live policy binding");
         gate?.assertAvailable();
-        const grant = grantOf(entry.config);
+        const grant = gate ? undefined : grantOf(entry.config);
         // A conversation given its own folder starts there, never in the
         // workspace, which stays within reach as an absolute path.
         const assigned = await this.startFolder(agent, key);
@@ -2973,7 +2975,7 @@ export class ClaudeRuntime {
           ...(!this.target && {
             onRequest: (message) => reportRequest(agent, message),
           }),
-          tools: tools(cwd),
+          tools: tools(cwd, !!gate),
           systemPrompt: systemPrompt({
             scope,
             cwd,

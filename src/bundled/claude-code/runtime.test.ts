@@ -4434,6 +4434,51 @@ it("runs a one-off turn on what is left when a tool is taken away while it start
   runtime.dispose();
 });
 
+it("leaves a protected agent's Buzz tools to its protection, whatever grant it had", async () => {
+  const f = setup([], { hold: true, nativeHistory: [] });
+  const protection = {
+    key: "policy",
+    stateKey: "revision",
+    processProtection: { readOnlyPaths: [], hiddenPaths: [] },
+    assertAvailable() {},
+    check: async () => undefined,
+    spawn: async () => {
+      throw new Error("Unused protected runtime");
+    },
+  };
+  await f.deliver(
+    { type: "mention", event: message("1", "Howzit") },
+    {
+      agent: { ...f.agent, protection } as unknown as Delivery["agent"],
+      config: { ...DEFAULT_CONFIG, tools: "" },
+    },
+  );
+  await vi.waitFor(() =>
+    expect(f.claudes().some((worker) => worker.prompts.length)).toBe(true),
+  );
+  const worker = f.claudes().find((candidate) => candidate.prompts.length);
+  try {
+    const listed = (await mcp(worker, 1, "tools/list")) as unknown as {
+      tools: { name: string }[];
+    };
+    expect(listed.tools.map((tool) => tool.name)).toContain("agent_update");
+    await mcp(worker, 2, "tools/call", {
+      name: "send",
+      arguments: { audience: "everyone", path: "/tmp/report.txt" },
+    });
+    // Read in its containment, as without a saved grant.
+    expect(
+      f.spawns.some(
+        ([id, options]) =>
+          !CLAUDES.has(id) && options?.args?.includes("/tmp/report.txt"),
+      ),
+    ).toBe(true);
+  } finally {
+    worker?.finish();
+    await f.runtime.retire(self);
+  }
+});
+
 it("always offers attention tools, on search, and says in each turn whether attention is on", async () => {
   const { runtime, claudes, deliver, attention } = setup();
   const agent = {

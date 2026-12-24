@@ -896,7 +896,9 @@ it("renders same-community HTTPS /open/ links as channel chips and leaves other 
       subscribeList: () => () => {},
     },
   } as unknown as RelaySession;
-  const body = `${origin}/open/channel/beta ${origin}/open/message?channel=beta&id=${tomb} https://other.example/open/channel/beta`;
+  // Only the community a link names tells Beta here from Beta there.
+  const elsewhere = `buzz://message?channel=beta&id=${tomb}&relay=${encodeURIComponent("https://other.example")}`;
+  const body = `${origin}/open/channel/beta ${origin}/open/message?channel=beta&id=${tomb} https://other.example/open/channel/beta ${elsewhere}`;
   const view = render(
     <PreviewText
       text={body}
@@ -918,6 +920,6 @@ it("renders same-community HTTPS /open/ links as channel chips and leaves other 
     ["message-2", "Beta"],
   ]);
   expect(view).toHaveTextContent(
-    "#Beta Beta https://other.example/open/channel/beta",
+    `#Beta Beta https://other.example/open/channel/beta ${elsewhere}`,
   );
 });

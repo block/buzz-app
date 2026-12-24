@@ -174,18 +174,28 @@ test("a link without a community opens in the one the reader is in", async ({
   expect(secondaryReads).toEqual([]);
 });
 
-test("an HTTPS link to another joined community's message opens it there", async ({
+test("a link to another joined community's message opens it there, never named as this community's channel", async ({
   page,
   app,
 }) => {
   const target = seededMessage(app, "secondary", "Linked by its address");
+  const local = seededMessage(app, "primary", "Kept in Primary");
   await open(page, app);
   const message = app.append(
     "primary",
     "alpha",
-    `See https://secondary.example/open/message?channel=alpha&id=${target.id}`,
+    `See https://secondary.example/open/message?channel=alpha&id=${target.id} or buzz://message?channel=alpha&id=${target.id}&relay=${secondary}, not buzz://message?channel=alpha&id=${local.id}`,
   );
-  await linkRow(page, message.id).getByRole("link").first().click();
+  const links = linkRow(page, message.id).getByRole("link");
+  // Both communities hold an Alpha; only the bare link names this one's.
+  await expect(links.nth(2)).toHaveAccessibleName("Alpha");
+  await expect(links.nth(1)).not.toHaveAccessibleName(/Alpha/);
+  await expect(links.nth(1)).not.toContainText("Alpha");
+  await links.first().click();
+  await expect(communitySwitcher(page, "Secondary")).toBeVisible();
+  await expect(page.getByText("Linked by its address").first()).toBeVisible();
+  await selectCommunity(page, "Primary");
+  await links.nth(1).click();
   await expect(communitySwitcher(page, "Secondary")).toBeVisible();
   await expect(page.getByText("Linked by its address").first()).toBeVisible();
 });

@@ -302,7 +302,7 @@ it("auto-saves after idle and skips unchanged content", async () => {
   expect(f.save).toHaveBeenCalledOnce();
 });
 
-it("waits for idle throughout continuous typing and composition", async () => {
+it("waits for idle throughout continuous typing, composition, and the link dialog", async () => {
   const f = await fixture();
   for (let index = 0; index < 12; index++) {
     f.change(`Plan ${index}`);
@@ -314,6 +314,13 @@ it("waits for idle throughout continuous typing and composition", async () => {
   await advance(15_000);
   expect(f.save).not.toHaveBeenCalled();
   fireEvent.compositionEnd(f.title);
+  await advance(1000);
+  expect(f.save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /^Link$/ }));
+  expect(screen.getByRole("dialog", { name: "Add link" })).toBeVisible();
+  await advance(15_000);
+  expect(f.save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await advance(1499);
   expect(f.save).not.toHaveBeenCalled();
   await advance(1);

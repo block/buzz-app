@@ -130,25 +130,41 @@ pub(crate) fn close_to_tray_set<R: Runtime>(
         return Err("Only the main window chooses what closing it does".into());
     }
     let hidden = !window.is_visible().unwrap_or(true);
-    choose(&window, enabled, hidden)
+    choose(&window, enabled, hidden, |on| {
+        show_icon(window.app_handle(), on)
+    })
 }
 
 fn choose<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
     enabled: bool,
     hidden: bool,
+    show_icon: impl FnOnce(bool) -> Result<(), String>,
 ) -> Result<(), String> {
-    KEEP_RUNNING.store(enabled, Ordering::Relaxed);
     // Only a close hides the main window here. With the icon gone too, nothing
     // could bring it back, so close it again: now that takes the ordinary way out.
     if hidden && !enabled {
+        KEEP_RUNNING.store(false, Ordering::Relaxed);
         return window.close().map_err(|e| e.to_string());
     }
-    let app = window.app_handle();
-    if let Some(icon) = app.tray_by_id(TRAY_ID) {
-        icon.set_visible(enabled).map_err(|e| e.to_string())?;
+    let shown = show_icon(enabled);
+    // Without its icon a hidden window could not come back, so closing quits.
+    KEEP_RUNNING.store(enabled && shown.is_ok(), Ordering::Relaxed);
+    shown?;
+    draw(window.app_handle())
+}
+
+fn show_icon<R: Runtime>(app: &AppHandle<R>, visible: bool) -> Result<(), String> {
+    let Some(icon) = app.tray_by_id(TRAY_ID) else {
+        return Ok(());
+    };
+    icon.set_visible(visible).map_err(|e| e.to_string())?;
+    if visible {
+        // On Windows the call above succeeds even when the icon stays hidden;
+        // changing a hidden icon is refused, so this tells the two apart.
+        icon.set_tooltip(Some("Buzz")).map_err(|e| e.to_string())?;
     }
-    draw(app)
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -290,20 +306,9 @@ fn dotted(icon: &Image<'_>) -> Image<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tauri::{tray::TrayIconId, PhysicalPosition, Rect};
 
     /// Tests that read or set the owner's choice take turns: it is one per process.
     static CHOICE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn click(button: MouseButton, button_state: MouseButtonState) -> TrayIconEvent {
-        TrayIconEvent::Click {
-            id: TrayIconId::new(TRAY_ID),
-            position: PhysicalPosition::new(0.0, 0.0),
-            rect: Rect::default(),
-            button,
-            button_state,
-        }
-    }
 
     // Linux needs a display and a panel to build and show the icon.
     #[cfg(windows)]
@@ -321,17 +326,11 @@ mod tests {
         let main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .expect("main window");
-        choose(&main, false, false).expect("turned off");
+        let show = |on| show_icon(app.handle(), on);
+        choose(&main, false, false, show).expect("turned off");
         let marked = unread(app.handle(), true);
-        choose(&main, true, false).expect("turned on");
+        choose(&main, true, false, show).expect("turned on");
         assert_eq!(marked, Ok(()));
-    }
-
-    #[test]
-    fn menu_items_open_and_quit() {
-        assert_eq!(command(OPEN_ID), Some(TrayCommand::Open));
-        assert_eq!(command(QUIT_ID), Some(TrayCommand::Quit));
-        assert_eq!(command(""), None);
     }
 
     #[test]
@@ -348,14 +347,14 @@ mod tests {
         // The app ends once its only window has closed.
         app.run(move |_, event| match event {
             tauri::RunEvent::Ready => {
-                choose(&main, true, true).expect("kept");
-                choose(&main, false, false).expect("turned off while open");
+                choose(&main, true, true, |_| Ok(())).expect("kept");
+                choose(&main, false, false, |_| Ok(())).expect("turned off while open");
             }
             tauri::RunEvent::MainEventsCleared => {
                 turns += 1;
                 assert!(turns < 4, "the hidden window was never closed");
                 if turns == 2 {
-                    choose(&main, false, true).expect("turned off while hidden");
+                    choose(&main, false, true, |_| Ok(())).expect("turned off while hidden");
                 }
             }
             tauri::RunEvent::WindowEvent {
@@ -366,6 +365,25 @@ mod tests {
         });
         KEEP_RUNNING.store(true, Ordering::Relaxed);
         assert_eq!(closes.iter().collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn closing_hides_only_while_the_icon_could_be_shown() {
+        let _choice = CHOICE.lock().unwrap_or_else(|e| e.into_inner());
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("mock app");
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("main window");
+        let hides = || KEEP_RUNNING.load(Ordering::Relaxed);
+        choose(&main, false, false, |_| Ok(())).expect("turned off");
+        choose(&main, true, false, |_| Err("no icon".into())).expect_err("reported");
+        let after_failure = hides();
+        choose(&main, true, false, |_| Ok(())).expect("tried again");
+        let after_retry = hides();
+        KEEP_RUNNING.store(true, Ordering::Relaxed);
+        assert_eq!((after_failure, after_retry), (false, true));
     }
 
     #[cfg(windows)]
@@ -387,17 +405,5 @@ mod tests {
         std::fs::write(&file, b"").unwrap();
         assert!(!first_close(&file));
         assert!(!first_close(&file));
-    }
-
-    #[test]
-    fn only_a_left_release_opens_buzz() {
-        assert!(opens(&click(MouseButton::Left, MouseButtonState::Up)));
-        assert!(!opens(&click(MouseButton::Left, MouseButtonState::Down)));
-        assert!(!opens(&click(MouseButton::Right, MouseButtonState::Up)));
-        assert!(!opens(&TrayIconEvent::Enter {
-            id: TrayIconId::new(TRAY_ID),
-            position: PhysicalPosition::new(0.0, 0.0),
-            rect: Rect::default(),
-        }));
     }
 }

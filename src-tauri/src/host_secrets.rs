@@ -335,6 +335,18 @@ impl State {
             }
         }
     }
+    /// Cancel `what`'s form if it is still being opened, and give up the one
+    /// that has a session, which the caller retires without this lock.
+    fn take_form(&mut self, what: &Retire<'_>) -> Option<Arc<Session>> {
+        let covers = |plugin: &str| !matches!(what, Retire::Plugin(id) if plugin != *id);
+        if self.opening.as_ref().is_some_and(|r| covers(&r.plugin)) {
+            self.opening = None;
+        }
+        if self.current.as_ref().is_some_and(|s| covers(&s.target.id)) {
+            return self.current.take();
+        }
+        None
+    }
 }
 
 /// One credential request, from admission until its work really returns.
@@ -481,19 +493,22 @@ impl HostSecrets {
                 return;
             };
             state.end_requests(&what);
-            if state
-                .opening
-                .as_ref()
-                .is_some_and(|r| !matches!(what, Retire::Plugin(id) if r.plugin != id))
-            {
-                state.opening = None;
-            }
-            match (&state.current, what) {
-                (Some(session), Retire::Plugin(id)) if session.target.id != id => None,
-                (Some(_), _) => state.current.take(),
-                (None, _) => None,
-            }
+            state.take_form(&what)
         };
+        self.end_form(session);
+    }
+    /// The main window was asked to close. Its form goes with it, but requests
+    /// go on: the window may only hide, and `stop` ends them if it is destroyed.
+    pub(crate) fn close_form(&self) {
+        let session = {
+            let Ok(mut state) = self.0.state() else {
+                return;
+            };
+            state.take_form(&Retire::All)
+        };
+        self.end_form(session);
+    }
+    fn end_form(&self, session: Option<Arc<Session>>) {
         if let Some(session) = session {
             session.retire(CHANGED);
             self.0.invalidate(session.invalidated());

@@ -93,27 +93,64 @@ test("hosts a Solo region in one movable sidebar card with native workspace sele
   await expect(card.locator('[aria-current="page"]').first()).toBeFocused();
 });
 
-test("scrolls to the open row when the plugin's view takes it over", async ({
-  page,
-  app,
-}) => {
-  await page.goto(
-    `${app.origin}/?solo-region-fixture&solo-region-card&tall-region`,
-  );
-  await openPage(page, "Messages");
-  const card = page.locator(
-    '[data-sidebar-section="plugin:fixture.solo-region/work"]',
-  );
-  await expect(card).toBeVisible();
-  // While the plugin loads, the host draws the region's rows itself.
-  await page.evaluate(() => window.fixtureSoloRegion.status("loading"));
-  await page.evaluate((id) => window.fixtureSoloRegion.classify(id), itemChat);
-  const row = card.locator(`[data-solo-destination-id="${itemChat}"]`);
-  await row.click();
-  await expect(card.locator('[aria-current="page"]').first()).toBeVisible();
+test.describe("when a plugin's view takes a Solo region over", () => {
+  test.use({
+    channelIds: ["alpha", itemChat, ordinaryChat],
+    channelNames: {
+      alpha: "Alpha",
+      [itemChat]: "Tracked item",
+      [ordinaryChat]: "Ordinary chat",
+    },
+  });
 
-  await page.evaluate(() => window.fixtureSoloRegion.status("ready"));
-  await expect(row).toBeInViewport();
+  for (const [where, query] of [
+    ["", ""],
+    [" under a Team row", "&team-row-channel-group&team-row-chat"],
+  ]) {
+    test(`scrolls to the open row${where}`, async ({ page, app }) => {
+      await page.goto(
+        `${app.origin}/?solo-region-fixture&solo-region-card&tall-region${query}`,
+      );
+      await openPage(page, "Messages");
+      const card = page.locator(
+        '[data-sidebar-section="plugin:fixture.solo-region/work"]',
+      );
+      await expect(card).toBeVisible();
+      // Above Channels, so the view's height pushes the Team row out of view.
+      const order = () =>
+        page
+          .locator("[data-sidebar-section]")
+          .evaluateAll((nodes) =>
+            nodes.map((node) => node.dataset.sidebarSection),
+          );
+      while (
+        query &&
+        (await order()).indexOf("plugin:fixture.solo-region/work") >
+          (await order()).indexOf("channels")
+      ) {
+        await card.locator("summary").hover();
+        await card
+          .getByRole("button", { name: "More actions for Solo" })
+          .click();
+        await page.getByRole("menuitem", { name: "Move up" }).click();
+      }
+      // While the plugin loads, the host draws the region's rows itself.
+      await page.evaluate(() => window.fixtureSoloRegion.status("loading"));
+      await page.evaluate(
+        (id) => window.fixtureSoloRegion.classify(id),
+        itemChat,
+      );
+      const row = `[data-solo-destination-id="${itemChat}"]`;
+      await card.locator(row).click();
+      await expect(card.locator('[aria-current="page"]').first()).toBeVisible();
+
+      await page.evaluate(() => window.fixtureSoloRegion.status("ready"));
+      const drawn = query
+        ? page.locator('[data-team-row-channel-group="alpha"]')
+        : card;
+      await expect(drawn.locator(row)).toBeInViewport();
+    });
+  }
 });
 
 const secondItemChat = "77777777-7777-4777-8777-777777777777";

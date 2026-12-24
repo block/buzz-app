@@ -317,12 +317,13 @@ mod tests {
         install(app.handle()).expect("tray icon");
         assert!(installed(app.handle()));
 
-        // Unread messages that come while the owner has the icon hidden.
-        KEEP_RUNNING.store(false, Ordering::Relaxed);
-        let tray = app.tray_by_id(TRAY_ID).expect("tray icon");
-        tray.set_visible(false).expect("hidden");
+        // Unread messages can come while the owner has the icon hidden.
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("main window");
+        choose(&main, false, false).expect("turned off");
         let marked = unread(app.handle(), true);
-        KEEP_RUNNING.store(true, Ordering::Relaxed);
+        choose(&main, true, false).expect("turned on");
         assert_eq!(marked, Ok(()));
     }
 

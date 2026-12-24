@@ -183,7 +183,7 @@ export function NewDocDocument({
   };
   return (
     <DocEditor
-      ref={editor}
+      editorRef={editor}
       label="New doc"
       title={title}
       value={markdown}

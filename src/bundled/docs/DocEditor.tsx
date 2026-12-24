@@ -1,7 +1,7 @@
 import {
   type ComponentProps,
   type ReactNode,
-  useCallback,
+  type RefObject,
   useEffect,
   useRef,
   useState,
@@ -44,12 +44,14 @@ export type DocEditorHandle = DocumentEditorHandle;
 
 type DocEditorProps = Omit<
   HostDocumentEditorProps,
+  | "ref"
   | "maxLength"
   | "allowOversizedDraft"
   | "label"
   | "placeholder"
   | "toolbarTarget"
 > & {
+  editorRef: RefObject<DocEditorHandle | null>;
   label: string;
   title: string;
   markdownBytes: number;
@@ -164,7 +166,7 @@ function DocSizeNotice({
 }
 
 export function DocEditor({
-  ref,
+  editorRef,
   label,
   title,
   markdownBytes,
@@ -193,15 +195,6 @@ export function DocEditor({
   );
   const body = useRef<HTMLDivElement>(null);
   const blankPress = useRef(false);
-  const editorRef = useRef<DocEditorHandle | null>(null);
-  const attachEditor = useCallback(
-    (handle: DocEditorHandle | null) => {
-      editorRef.current = handle;
-      if (typeof ref === "function") return ref(handle);
-      if (ref) ref.current = handle;
-    },
-    [ref],
-  );
   const onAutoSaveRef = useRef(onAutoSave);
   onAutoSaveRef.current = onAutoSave;
   const overSizeLimit = markdownBytes > MAX_DOC_BYTES;
@@ -346,7 +339,7 @@ export function DocEditor({
             )}
             <DocumentEditor
               {...editorProps}
-              ref={attachEditor}
+              ref={editorRef}
               maxLength={DOCUMENT_DRAFT_LENGTH}
               allowOversizedDraft
               label="Doc body"

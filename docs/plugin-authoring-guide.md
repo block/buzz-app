@@ -2163,12 +2163,11 @@ if (ctx.agents.toolRequests === true)
 - On Yes, Buzz calls `call` once with the saved arguments and wakes the agent
   with the result. An image, or a text over 256 KiB, is not in the wake and is
   not saved: Buzz holds it until it restarts, and the wake tells the agent to
-  get it with `media_get`. `client` is the agent's, but it cannot read files, and
-  `context` holds the conversation's `channel`, `root` and `sourceRoot`.
+  get it with `media_get`. `client` is the agent's, but it cannot read files,
+  and `context` holds the conversation as the call named it, without `session`.
 - `call` has no timeout, and automatic updates wait for it as they do for a
   working agent. The agent's type cannot change meanwhile either, so limit
-  your own waits. `client.signal` aborts when the
-  agent is deleted or stops running in this copy of Buzz, your plugin is
+  your own waits. `client.signal` aborts when the agent is deleted or stops running in this copy of Buzz, your plugin is
   turned off or replaced, or the owner signs out. What `call` returns still
   counts then. If it throws instead, or the app stops during it, the request
   ends as unknown: the agent is told it may or may not have happened. So does

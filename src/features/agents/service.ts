@@ -882,6 +882,8 @@ const requestContext = (request: ToolRequest) =>
     channel: request.channel,
     ...(request.sourceRoot ? { sourceRoot: request.sourceRoot } : {}),
     ...(request.root ? { root: request.root } : {}),
+    ...(request.topLevel ? { topLevel: true } : {}),
+    ...(request.wholeChannel ? { wholeChannel: true } : {}),
   });
 /** The one run that follows the owner's Yes: the saved tool of the saved
  * plugin, called as the agent with the saved arguments. It is told to stop
@@ -940,6 +942,7 @@ async function runToolRequest(
     memories: (slug, strong) =>
       source.memoryListing(ended.signal, slug, strong),
   });
+  nativeToolClient(client, { signal: ended.signal, check });
   running.addEventListener("abort", recheck);
   const unsubscribe = host.subscribe(recheck);
   try {

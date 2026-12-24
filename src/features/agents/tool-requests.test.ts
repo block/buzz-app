@@ -1,5 +1,5 @@
 import { finalizeEvent, generateSecretKey } from "nostr-tools";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { appClient } from "../../buzz-mcp/app-client";
 import type { BuzzClient, Context } from "../../buzz-mcp/client";
 import { callSessionTool } from "../../buzz-mcp/session-tools";
@@ -7,6 +7,8 @@ import { bundledOwner } from "../../plugins/provenance";
 import { threadReference } from "../relay/thread-reference";
 import type { RelayEvent } from "../relay/events";
 import type { AgentConfigStore, Subject } from "./agent-config";
+import type { MessageDeliveryRow } from "./message-delivery";
+import * as messageStorage from "./message-delivery-storage";
 import { agentRestartControls, type AgentsService } from "./service";
 import type { AgentIdentity } from "./native";
 import { echo, setup } from "./service-setup";
@@ -434,7 +436,7 @@ it("asks, runs and answers in the subthread the agent called from", async () => 
   const [root, sourceRoot] = ["1".repeat(64), "2".repeat(64)];
   const { requestId } = await f.call(
     { to: "ada@example.org", amount: 5 },
-    { channel, root, sourceRoot },
+    { channel, root, sourceRoot, topLevel: true, wholeChannel: true },
   );
   const posted = await Promise.all(
     f.native.publish.mock.results.map(({ value }) => value),
@@ -449,10 +451,54 @@ it("asks, runs and answers in the subthread the agent called from", async () => 
   });
 
   await f.review.approve(requestId, shown(f.review, requestId));
-  expect(f.pay.mock.calls[0]?.[1]).toEqual({ channel, root, sourceRoot });
+  expect(f.pay.mock.calls[0]?.[1]).toEqual({
+    channel,
+    root,
+    sourceRoot,
+    topLevel: true,
+    wholeChannel: true,
+  });
   // A wake names the subthread, which its session is routed by.
   await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
   expect(f.run.mock.calls[1]?.[0].trigger).toMatchObject({ channel, root });
+});
+
+it("lets an approved call queue a message, as an ordinary call can", async () => {
+  const rows = new Map<string, MessageDeliveryRow>();
+  const journal = vi.spyOn(messageStorage, "messageJournal").mockReturnValue({
+    hasAddress: async () => false,
+    get: async (key) => rows.get(key.join()),
+    change: async (key, update) => {
+      const next = update(rows.get(key.join()));
+      if (next) rows.set(key.join(), next);
+      return next;
+    },
+    due: async () => [],
+  });
+  vi.stubGlobal("indexedDB", {});
+  vi.stubGlobal("navigator", { locks: {} });
+  onTestFinished(() => {
+    journal.mockRestore();
+    vi.unstubAllGlobals();
+  });
+  const f = await asking({
+    extend: ({ native, session }) => {
+      Object.assign(native, { signMessage: vi.fn(), postMessage: vi.fn() });
+      Object.assign(session, { agentMessageAccess: () => "allowed" });
+    },
+  });
+  f.pay.mockImplementation(async (client: BuzzClient) => {
+    const receipt = await client.queueMessage?.({
+      operationId: "receipt-5",
+      channel,
+      text: "Paid",
+    });
+    return String(receipt?.status);
+  });
+  const { requestId } = await f.call({ to: "ada@example.org", amount: 5 });
+  await expect(
+    f.review.approve(requestId, shown(f.review, requestId)),
+  ).resolves.toMatchObject({ outcome: { status: "done", result: "queued" } });
 });
 
 it("after the app stops mid-run, tells the agent the outcome is unknown and never runs the call again", async () => {

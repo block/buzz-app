@@ -95,6 +95,9 @@ export type ToolRequest = Readonly<{
   root?: string;
   /** The physical thread when `root` is an invocation subthread. */
   sourceRoot?: string;
+  /** How that conversation is kept, as the call's `Context` said. */
+  topLevel?: boolean;
+  wholeChannel?: boolean;
   askedAt: number;
   /** Whether the card was posted in that conversation. */
   posted?: true;
@@ -128,6 +131,8 @@ export const requestHash = (request: ToolRequest) =>
           request.channel,
           request.root ?? null,
           request.sourceRoot ?? null,
+          request.topLevel ?? null,
+          request.wholeChannel ?? null,
           request.askedAt,
         ]),
       ),
@@ -148,6 +153,8 @@ export type ToolRequestInput = Pick<
   | "channel"
   | "root"
   | "sourceRoot"
+  | "topLevel"
+  | "wholeChannel"
 >;
 
 /** What one agent's tool calls reach: asking, and nothing else. */
@@ -164,6 +171,8 @@ export type AgentToolRequests = Readonly<{
       | "channel"
       | "root"
       | "sourceRoot"
+      | "topLevel"
+      | "wholeChannel"
     >,
     post: (id: string) => Promise<unknown>,
   ): Promise<Readonly<{ id: string }>>;

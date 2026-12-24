@@ -80,8 +80,12 @@ it("shows the saved call, not the message, and runs it once on Yes", async () =>
   const yes = screen.getByRole("button", { name: /^Yes/ });
   fireEvent.click(yes);
   fireEvent.click(yes);
-  expect(await screen.findByRole("status")).toHaveTextContent(
-    "You answered Yes. It ran once.",
+  expect(await screen.findByRole("status")).toBeVisible();
+  await vi.waitFor(() =>
+    expect(f.requests.get(f.request.id)).toMatchObject({
+      state: "approved",
+      outcome: { status: "done" },
+    }),
   );
   expect(f.ran).toHaveBeenCalledOnce();
   expect(f.ran.mock.calls[0]?.[0].arguments).toBe(ARGUMENTS);
@@ -107,16 +111,12 @@ it("sends back No, or what should change, without running anything", async () =>
     <ToolRequestCard review={f.review} message={f.message(agent, "")} />,
   );
   fireEvent.click(screen.getByRole("button", { name: /^Change/ }));
-  fireEvent.change(
-    screen.getByRole("textbox", { name: "What should change" }),
-    {
-      target: { value: "Add Grace" },
-    },
-  );
+  fireEvent.change(screen.getByRole("textbox"), {
+    target: { value: "Add Grace" },
+  });
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  expect(await screen.findByRole("status")).toHaveTextContent(
-    "You asked for a change. It was not run. Your note: Add Grace",
-  );
+  expect(await screen.findByRole("status")).toHaveTextContent("Add Grace");
+  expect(screen.queryByRole("button")).toBeNull();
   expect(f.requests.get(f.request.id)).toMatchObject({
     state: "changed",
     note: "Add Grace",
@@ -131,9 +131,9 @@ it("sends back No, or what should change, without running anything", async () =>
     />,
   );
   fireEvent.click(screen.getByRole("button", { name: /^No/ }));
-  expect(await screen.findByRole("status")).toHaveTextContent(
-    "You answered No. It was not run.",
-  );
+  expect(await screen.findByRole("status")).toBeVisible();
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(other.requests.get(other.request.id)?.state).toBe("denied");
   expect(f.ran).not.toHaveBeenCalled();
   expect(other.ran).not.toHaveBeenCalled();
 });

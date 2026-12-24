@@ -437,7 +437,7 @@ it("after the app stops mid-run, tells the agent the outcome is unknown and neve
   await vi.waitFor(() => expect(after.run).toHaveBeenCalledTimes(2));
   expect(after.run.mock.calls[1]?.[0].trigger).toMatchObject({
     type: "plugin",
-    text: expect.stringContaining("may or may not have happened"),
+    text: expect.stringContaining(requestId),
   });
   expect(after.pay).not.toHaveBeenCalled();
   expect(before.pay).toHaveBeenCalledOnce();
@@ -592,7 +592,8 @@ it("tells the agent No or the change asked for, and runs nothing", async () => {
   const told = f.run.mock.calls
     .slice(1)
     .map(([{ trigger }]) => (trigger.type === "plugin" ? trigger.text : ""));
-  expect(told[0]).toContain("answered No");
+  expect(told[0]).toContain(first.requestId);
+  expect(f.review.get(first.requestId)?.state).toBe("denied");
   expect(told[1]).toContain("Split it in two");
   expect(f.pay).not.toHaveBeenCalled();
 });

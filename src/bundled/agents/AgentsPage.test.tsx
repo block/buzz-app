@@ -738,15 +738,13 @@ it("opens memory Buzz links in their community and rejects a retired page's call
     pageId: "agents",
     scope: null,
   } as const;
-  let entryId = "agents";
-  const open = vi.fn(async () => ({ status: "opened" as const }));
-  const navigator = {
-    snapshot: () => ({ entry: { id: entryId, target } }),
-    open,
-  } as unknown as Navigation;
+  const controller = createNavigationController(createMemoryHistory(target));
+  const navigator = controller.navigation;
+  const agentsVisit = navigator.snapshot().entry;
+  // The Agents page as the host showed it on that visit.
   const navigation = {
-    entryId,
-    openingId: entryId,
+    entryId: agentsVisit.id,
+    openingId: agentsVisit.id,
     target,
     signal: signal.signal,
     position: () => undefined,
@@ -775,6 +773,22 @@ it("opens memory Buzz links in their community and rejects a retired page's call
       ],
     }),
   });
+  const visit = () => navigator.snapshot().entry;
+  /** Follows memory link `name` from the Agents visit, then returns to it. */
+  const follow = async (name: string) => {
+    await user.click(screen.getByRole("link", { name }));
+    const opened = visit().target;
+    act(() => navigator.back());
+    await waitFor(() => expect(visit()).toEqual(agentsVisit));
+    return opened;
+  };
+  const message = (communityOrigin: string, ids: object) => ({
+    version: 1,
+    kind: "conversation",
+    scope: { viewer, communityOrigin },
+    messageLink: true,
+    ...ids,
+  });
   try {
     view.rerender(
       <JoinedLinksContext value={joinedLinks}>
@@ -784,55 +798,47 @@ it("opens memory Buzz links in their community and rejects a retired page's call
     await user.click(screen.getByRole("gridcell", { name: /Ada/ }));
     await user.click(screen.getByRole("tab", { name: "Memory" }));
     await user.click(await screen.findByRole("button", { name: "core" }));
-    const link = screen.getByRole("link", { name: url });
-    await user.click(link);
-    expect(open).toHaveBeenCalledExactlyOnceWith({
-      version: 1,
-      kind: "conversation",
-      scope: { viewer, communityOrigin: "https://relay.example" },
-      channelId,
-      messageId,
-      messageLink: true,
-    });
-    await user.click(screen.getByRole("link", { name: "Secondary plan" }));
-    expect(open).toHaveBeenLastCalledWith({
-      version: 1,
-      kind: "conversation",
-      scope: { viewer, communityOrigin: joined },
-      channelId: joinedChannel,
-      messageId: joinedMessage,
-      messageLink: true,
-    });
-    await user.click(screen.getByRole("link", { name: "Secondary reply" }));
-    expect(open).toHaveBeenLastCalledWith({
-      version: 1,
-      kind: "conversation",
-      scope: { viewer, communityOrigin: joined },
-      channelId: joinedChannel,
-      messageId: joinedMessage,
-      threadRootId: joinedRoot,
-      messageLink: true,
-    });
-    // Only the community the link names looks up its message.
+    expect(await follow(url)).toEqual(
+      message("https://relay.example", { channelId, messageId }),
+    );
+    expect(await follow("Secondary plan")).toEqual(
+      message(joined, { channelId: joinedChannel, messageId: joinedMessage }),
+    );
+    expect(await follow("Secondary reply")).toEqual(
+      message(joined, {
+        channelId: joinedChannel,
+        messageId: joinedMessage,
+        threadRootId: joinedRoot,
+      }),
+    );
+    // This relay read the local link's channel, and nothing the other
+    // community's links name.
+    expect(JSON.stringify(reads)).toContain(channelId);
     expect(JSON.stringify(reads)).not.toMatch(
       new RegExp(`${joinedChannel}|${joinedMessage}|${joinedRoot}`),
     );
     // Another community's channel page and a web page open in the browser.
     for (const name of ["Secondary channel", "Notes"]) {
-      const page = screen.getByRole("link", { name });
-      expect(page).toHaveAttribute("target", "_blank");
-      await user.click(page);
+      const link = screen.getByRole("link", { name });
+      expect(link).toHaveAttribute("target", "_blank");
+      expect(fireEvent.click(link)).toBe(true);
+      expect(visit()).toEqual(agentsVisit);
     }
-    expect(open).toHaveBeenCalledTimes(3);
-    entryId = "another-page";
+    // Once the reader has left the Agents visit, its links open nothing.
+    const link = screen.getByRole("link", { name: url });
     await user.click(link);
-    expect(open).toHaveBeenCalledTimes(3);
-    entryId = "agents";
+    const left = visit();
+    expect(left).not.toEqual(agentsVisit);
+    await user.click(screen.getByRole("link", { name: "Secondary plan" }));
+    expect(visit()).toEqual(left);
+    act(() => navigator.back());
+    await waitFor(() => expect(visit()).toEqual(agentsVisit));
     signal.abort();
     await user.click(link);
-    expect(open).toHaveBeenCalledTimes(3);
+    expect(visit()).toEqual(agentsVisit);
   } finally {
     view.unmount();
+    controller.dispose();
     owner.dispose();
   }
 });

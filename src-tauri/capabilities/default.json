@@ -267,6 +267,7 @@
     "allow-dock-permission",
     "allow-unread-indicator-set",
     "allow-keep-awake-set",
+    "allow-close-to-tray-set",
     "allow-deep-link-take",
     "allow-deep-link-watch",
     "allow-terminal-create-owner",

@@ -9,14 +9,17 @@
 #[cfg(windows)]
 use std::{fs::OpenOptions, io::ErrorKind, path::Path};
 
-#[cfg(windows)]
-use tauri::Manager;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Runtime,
+    AppHandle, Manager, Runtime,
 };
+
+/// Until the page reports the saved choice, closing keeps Buzz running.
+static KEEP_RUNNING: AtomicBool = AtomicBool::new(true);
 
 const TRAY_ID: &str = "buzz-tray";
 const OPEN_ID: &str = "tray-open";
@@ -107,9 +110,39 @@ pub(crate) fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Whether Buzz's icon is showing, so a closed window can come back.
+/// Whether closing the window should hide it: the owner has not turned that
+/// off, and Buzz's icon is showing, so a closed window can come back.
 pub(crate) fn installed<R: Runtime>(app: &AppHandle<R>) -> bool {
-    app.tray_by_id(TRAY_ID).is_some() && shown()
+    KEEP_RUNNING.load(Ordering::Relaxed) && app.tray_by_id(TRAY_ID).is_some() && shown()
+}
+
+/// Whether turning the choice off must finish a close that only hid the
+/// window: with the icon gone too, nothing could bring the window back.
+fn finishes_close(enabled: bool, visible: bool) -> bool {
+    !enabled && !visible
+}
+
+/// The owner's choice in Settings → Notifications. Off, closing the window
+/// quits Buzz and the icon goes away. The page reports it only once it has
+/// started, so the window may have been closed, and hidden, before that.
+#[tauri::command]
+pub(crate) fn close_to_tray_set<R: Runtime>(
+    window: tauri::WebviewWindow<R>,
+    enabled: bool,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Only the main window chooses what closing it does".into());
+    }
+    KEEP_RUNNING.store(enabled, Ordering::Relaxed);
+    // Only a close hides the main window here. Closing it again now takes the
+    // ordinary way out.
+    if finishes_close(enabled, window.is_visible().unwrap_or(true)) {
+        return window.close().map_err(|e| e.to_string());
+    }
+    match window.app_handle().tray_by_id(TRAY_ID) {
+        Some(icon) => icon.set_visible(enabled).map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
 }
 
 #[cfg(windows)]
@@ -266,6 +299,14 @@ mod tests {
         assert_eq!(command(OPEN_ID), Some(TrayCommand::Open));
         assert_eq!(command(QUIT_ID), Some(TrayCommand::Quit));
         assert_eq!(command(""), None);
+    }
+
+    #[test]
+    fn only_turning_it_off_behind_a_hidden_window_finishes_the_close() {
+        assert!(finishes_close(false, false));
+        assert!(!finishes_close(false, true));
+        assert!(!finishes_close(true, false));
+        assert!(!finishes_close(true, true));
     }
 
     #[cfg(windows)]

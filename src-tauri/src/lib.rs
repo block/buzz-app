@@ -1117,6 +1117,8 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         dock_permission,
         unread_indicator_set,
         keep_awake::keep_awake_set,
+        #[cfg(any(windows, target_os = "linux"))]
+        tray::close_to_tray_set,
         terminal_create_owner,
         terminal_spawn,
         terminal_read,

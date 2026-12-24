@@ -20,6 +20,10 @@ import {
 import { HostService } from "../features/host/service";
 import { bindUnreadIndicator } from "../features/notifications/indicator-unread";
 import {
+  bindCloseToTray,
+  closeToTrayAvailable,
+} from "../features/notifications/close-to-tray";
+import {
   createCommunityUnreads,
   type UnreadGates,
 } from "../features/notifications/community-unread";
@@ -562,6 +566,7 @@ export function createServices() {
         : undefined;
     }),
   );
+  if (closeToTrayAvailable()) ctx.effect(() => bindCloseToTray());
   if (notifications.indicator.available)
     ctx.effect(() =>
       bindUnreadIndicator(

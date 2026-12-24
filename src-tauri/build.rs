@@ -361,6 +361,7 @@ fn main() {
             "dock_permission",
             "unread_indicator_set",
             "keep_awake_set",
+            "close_to_tray_set",
             "deep_link_take",
             "deep_link_watch",
             "terminal_create_owner",

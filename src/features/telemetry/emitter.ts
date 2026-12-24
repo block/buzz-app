@@ -9,20 +9,14 @@ type Entry<T> = {
   communities?: ReadonlySet<string>;
 };
 
-export type TelemetryCaptureOptions = Readonly<{
-  /** Require an explicit `communities` allowlist on the subscription. */
-  requireCommunities?: boolean;
-}>;
-
 const accepts = (
   entry: { communities?: ReadonlySet<string> },
   community?: string,
-  options?: TelemetryCaptureOptions,
 ) => {
   if (entry.communities) {
     return community !== undefined && entry.communities.has(community);
   }
-  return !options?.requireCommunities;
+  return true;
 };
 
 export function normalizeCommunities(
@@ -66,13 +60,12 @@ export function createTelemetryEmitter<
     hasListeners<K extends Extract<keyof Topics, string>>(
       topic: K,
       community?: string,
-      options?: TelemetryCaptureOptions,
     ) {
       const entries = topics.get(topic);
       if (!entries?.size) return false;
-      if (community === undefined && !options?.requireCommunities) return true;
+      if (community === undefined) return true;
       for (const entry of entries) {
-        if (accepts(entry, community, options)) return true;
+        if (accepts(entry, community)) return true;
       }
       return false;
     },
@@ -106,12 +99,11 @@ export function createTelemetryEmitter<
     capture<K extends Extract<keyof Topics, string>>(
       topic: K,
       community?: string,
-      options?: TelemetryCaptureOptions,
     ) {
       const entries = topics.get(topic);
       if (!entries?.size) return;
       const captured = [...entries].filter((entry) =>
-        accepts(entry, community, options),
+        accepts(entry, community),
       );
       if (!captured.length) return;
       return (payload: Topics[K]) => {

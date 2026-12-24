@@ -1,6 +1,6 @@
 export type TelemetrySubscriptionOptions = Readonly<{
-  /** Exact community origins. Omit for all (except topics that require explicit
-   * scoping); an empty list or non-array value observes nothing. */
+  /** Exact community origins. Omit for all; an empty list or non-array value
+   * observes nothing. */
   communities?: readonly string[];
 }>;
 

@@ -14,7 +14,6 @@ type SampleEvent = Readonly<{
 
 type TestTopics = {
   operational: SampleEvent;
-  sensitive: SampleEvent;
 };
 
 const COMMUNITY = "https://relay.example.org";
@@ -233,35 +232,6 @@ it("enforces community allowlists including prototype getters, reads once, and f
   expect(inheritedMalformed).not.toHaveBeenCalled();
   expect(empty).not.toHaveBeenCalled();
   expect(malformed).not.toHaveBeenCalled();
-});
-
-it("blocks unscoped subscriptions when capture requires explicit community scopes", () => {
-  const emitter = createTelemetryEmitter<TestTopics>();
-  const globalListener = vi.fn();
-  const scopedListener = vi.fn();
-
-  emitter.subscribe("sensitive", globalListener);
-  expect(
-    emitter.hasListeners("sensitive", COMMUNITY, { requireCommunities: true }),
-  ).toBe(false);
-  expect(
-    emitter.capture("sensitive", COMMUNITY, { requireCommunities: true }),
-  ).toBeUndefined();
-
-  emitter.subscribe("sensitive", scopedListener, { communities: [COMMUNITY] });
-  expect(
-    emitter.hasListeners("sensitive", COMMUNITY, { requireCommunities: true }),
-  ).toBe(true);
-  required(
-    emitter.capture("sensitive", COMMUNITY, { requireCommunities: true }),
-  )({
-    version: 1,
-    type: "sample",
-    community: COMMUNITY,
-    value: 7,
-  });
-  expect(globalListener).not.toHaveBeenCalled();
-  expect(scopedListener).toHaveBeenCalledOnce();
 });
 
 it("is inert without subscribers, isolates throwing listeners, and tracks topic revisions", () => {

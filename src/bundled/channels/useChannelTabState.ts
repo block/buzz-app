@@ -1691,6 +1691,10 @@ export function useChannelTabState(
     () => snapshot()[key]?.entries ?? empty.entries,
     [key, snapshot],
   );
+  const getTabs = useCallback(
+    () => snapshot()[key]?.tabs ?? empty.tabs,
+    [key, snapshot],
+  );
   // Selection reads stay synchronous and stable for navigation handoff effects.
   const getSelected = useCallback(
     () => snapshot()[key]?.selected ?? empty.selected,
@@ -1713,6 +1717,7 @@ export function useChannelTabState(
       selection: selectionOf(state),
       // Synchronous actions need the selection before React rerenders.
       getEntries,
+      getTabs,
       getSelected,
       getMainSelected,
       getSelection,
@@ -1742,6 +1747,7 @@ export function useChannelTabState(
     [
       state,
       getEntries,
+      getTabs,
       key,
       getSelected,
       getMainSelected,

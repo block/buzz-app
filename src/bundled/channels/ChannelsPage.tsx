@@ -1731,8 +1731,6 @@ function ChannelWorkspace({
     /** The side pane's visibility to restore: a kept tab shows, and a
      * launcher's side panel keeps the visibility it had before the close. */
     paneOpen: boolean;
-    /** The main pane's local tab, when the side pane's closed. */
-    main?: string | undefined;
   }>(undefined);
   /** A local tab has no routed address, so the return of the dismissal made
    * from visit `from` would restore the selection `fallback` had over it.
@@ -1743,7 +1741,6 @@ function ChannelWorkspace({
     id: string,
     pane: "main" | "side",
     paneOpen: boolean,
-    main?: string,
   ) => {
     keptTabReturn.current = {
       from,
@@ -1751,7 +1748,6 @@ function ChannelWorkspace({
       id,
       pane,
       paneOpen,
-      main,
     };
   };
   // A thread's visits are the ones whose address selected it: those this page
@@ -1791,14 +1787,6 @@ function ChannelWorkspace({
       pane === "main" ? tabState.getMainSelected() : tabState.getSelected();
     const keptTab = tabState.tabs.find((tab) => tab.id === keep);
     const keptEntry = entries.find((entry) => panelTabId(entry) === keep);
-    const mainId = pane === "side" ? tabState.getMainSelected() : undefined;
-    const main =
-      tabState.tabs.some((tab) => tab.id === mainId && tab.kind !== "thread") ||
-      entries.some(
-        (entry) => panelTabId(entry) === mainId && !historyPanel(entry),
-      )
-        ? mainId
-        : undefined;
     const current = navigator.snapshot().entry;
     const closesCurrent = dismissalOf([current], visits)(current);
     if (
@@ -1818,7 +1806,6 @@ function ChannelWorkspace({
         keep,
         pane,
         !!(keptTab || keptEntry || keep === "settings") || tabState.paneOpen,
-        main,
       );
     navigator.dismiss(visits, fallback);
     // A later close can retire more visits before the return lands, moving
@@ -2286,6 +2273,16 @@ function ChannelWorkspace({
         (kept.pane === "main"
           ? tabState.getMainSelected()
           : tabState.getSelected()) === kept.id;
+      // A side return leaves the main pane on what it shows now, unless that
+      // is a thread or detail, which the landing address selects itself.
+      const main = tabState.getMainSelected();
+      const keepsMain =
+        !tabState
+          .getTabs()
+          .some((tab) => tab.id === main && tab.kind === "thread") &&
+        !tabState
+          .getEntries()
+          .some((entry) => panelTabId(entry) === main && historyPanel(entry));
       // A panel opened before the close's return landed supersedes that
       // close, unless it has since closed or the return went elsewhere.
       const returned = pendingReturn.current;
@@ -2424,7 +2421,7 @@ function ChannelWorkspace({
           else {
             tabState.select(kept.id);
             tabState.setPaneOpen(kept.paneOpen);
-            if (kept.main) tabState.selectMain(kept.main);
+            if (keepsMain) tabState.selectMain(main);
           }
           focusKept.current = kept.id;
         }
@@ -2483,6 +2480,7 @@ function ChannelWorkspace({
     detailReply,
     detailSource,
     tabState.getEntries,
+    tabState.getTabs,
     tabState.enterVisit,
     tabState.selectThread,
     tabState.select,

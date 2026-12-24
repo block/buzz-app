@@ -9,6 +9,7 @@ import { UnreadIndicatorSettings } from "./UnreadIndicatorSettings";
 import {
   closeToTrayAvailable,
   closeToTrayPreference,
+  useCloseToTrayRefused,
 } from "../features/notifications/close-to-tray";
 import { usePermissionCheck } from "./usePermissionCheck";
 import {
@@ -99,6 +100,11 @@ export function NotificationSettings({
   closeToTray?: boolean;
 }) {
   const keepRunning = closeToTrayPreference.usePreference();
+  const keepRunningUnsaved = closeToTrayPreference.useSaveError();
+  const keepRunningRefused = useCloseToTrayRefused();
+  const keepRunningProblem = keepRunningRefused
+    ? "Buzz couldn’t apply this choice. Try again."
+    : keepRunningUnsaved;
   const state = useSyncExternalStore(
     notifications.subscribe,
     notifications.snapshot,
@@ -317,6 +323,24 @@ export function NotificationSettings({
           indicator={notifications.indicator}
           active={active}
         />
+        {active && closeToTray && keepRunningProblem && (
+          <ToastNotice
+            title={
+              keepRunningRefused
+                ? "Closing the window may not do what you chose"
+                : "Window closing choice wasn’t saved"
+            }
+            description={keepRunningProblem}
+          >
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => closeToTrayPreference.set(keepRunning)}
+            >
+              Retry window closing choice
+            </Button>
+          </ToastNotice>
+        )}
         {active && state.preferencesError && (
           <ToastNotice
             title="Notification choices weren’t saved"

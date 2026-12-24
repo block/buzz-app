@@ -118,12 +118,6 @@ pub(crate) fn installed<R: Runtime>(app: &AppHandle<R>) -> bool {
     KEEP_RUNNING.load(Ordering::Relaxed) && app.tray_by_id(TRAY_ID).is_some() && shown()
 }
 
-/// Whether turning the choice off must finish a close that only hid the
-/// window: with the icon gone too, nothing could bring the window back.
-fn finishes_close(enabled: bool, visible: bool) -> bool {
-    !enabled && !visible
-}
-
 /// The owner's choice in Settings → Notifications. Off, closing the window
 /// quits Buzz and the icon goes away. The page reports it only once it has
 /// started, so the window may have been closed, and hidden, before that.
@@ -135,10 +129,19 @@ pub(crate) fn close_to_tray_set<R: Runtime>(
     if window.label() != "main" {
         return Err("Only the main window chooses what closing it does".into());
     }
+    let hidden = !window.is_visible().unwrap_or(true);
+    choose(&window, enabled, hidden)
+}
+
+fn choose<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    enabled: bool,
+    hidden: bool,
+) -> Result<(), String> {
     KEEP_RUNNING.store(enabled, Ordering::Relaxed);
-    // Only a close hides the main window here. Closing it again now takes the
-    // ordinary way out.
-    if finishes_close(enabled, window.is_visible().unwrap_or(true)) {
+    // Only a close hides the main window here. With the icon gone too, nothing
+    // could bring it back, so close it again: now that takes the ordinary way out.
+    if hidden && !enabled {
         return window.close().map_err(|e| e.to_string());
     }
     let app = window.app_handle();
@@ -289,6 +292,9 @@ mod tests {
     use super::*;
     use tauri::{tray::TrayIconId, PhysicalPosition, Rect};
 
+    /// Tests that read or set the owner's choice take turns: it is one per process.
+    static CHOICE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn click(button: MouseButton, button_state: MouseButtonState) -> TrayIconEvent {
         TrayIconEvent::Click {
             id: TrayIconId::new(TRAY_ID),
@@ -303,6 +309,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn installed_only_after_install() {
+        let _choice = CHOICE.lock().unwrap_or_else(|e| e.into_inner());
         let app = tauri::test::mock_builder()
             .build(crate::app_context())
             .expect("mock app");
@@ -327,11 +334,37 @@ mod tests {
     }
 
     #[test]
-    fn only_turning_it_off_behind_a_hidden_window_finishes_the_close() {
-        assert!(finishes_close(false, false));
-        assert!(!finishes_close(false, true));
-        assert!(!finishes_close(true, false));
-        assert!(!finishes_close(true, true));
+    fn turning_it_off_closes_only_a_hidden_window() {
+        let _choice = CHOICE.lock().unwrap_or_else(|e| e.into_inner());
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("mock app");
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("main window");
+        let (closed, closes) = std::sync::mpsc::channel();
+        let mut turns = 0;
+        // The app ends once its only window has closed.
+        app.run(move |_, event| match event {
+            tauri::RunEvent::Ready => {
+                choose(&main, true, true).expect("kept");
+                choose(&main, false, false).expect("turned off while open");
+            }
+            tauri::RunEvent::MainEventsCleared => {
+                turns += 1;
+                assert!(turns < 4, "the hidden window was never closed");
+                if turns == 2 {
+                    choose(&main, false, true).expect("turned off while hidden");
+                }
+            }
+            tauri::RunEvent::WindowEvent {
+                event: tauri::WindowEvent::CloseRequested { .. },
+                ..
+            } => closed.send(turns).expect("recorded"),
+            _ => {}
+        });
+        KEEP_RUNNING.store(true, Ordering::Relaxed);
+        assert_eq!(closes.iter().collect::<Vec<_>>(), [2]);
     }
 
     #[cfg(windows)]

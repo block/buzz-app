@@ -5,6 +5,7 @@ import { act, fireEvent, screen } from "@testing-library/react";
 import { StrictMode } from "react";
 import { expect, it, vi } from "vitest";
 import { docKey, MAX_DOC_BYTES } from "./model";
+import { ArtifactFrameTooLarge } from "../../features/relay/artifact-event-limits";
 import type { RelaySession } from "../../features/relay/session";
 import { NewDocDocument, type NewDraft } from "./NewDocDocument";
 
@@ -152,6 +153,25 @@ it("disables retry while a failed new draft is oversized", async () => {
   expect(f.onCreated).toHaveBeenCalledOnce();
 });
 
+it("clears a community size rejection when a new draft is emptied", async () => {
+  const f = await fixture({ title: "Too big for community" });
+  f.create.mockRejectedValueOnce(new ArtifactFrameTooLarge());
+  await advance(1500);
+  await act(async () => {
+    await f.create.mock.results[0]?.value.catch(() => {});
+  });
+  expect(screen.getByRole("button", { name: "Save paused" })).toBeVisible();
+
+  fireEvent.change(f.title, { target: { value: "" } });
+  expect(screen.queryByRole("button", { name: "Save paused" })).toBeNull();
+
+  fireEvent.change(f.title, { target: { value: "Fresh draft" } });
+  await advance(1500);
+  await f.finishCreate();
+  expect(f.create).toHaveBeenCalledTimes(2);
+  expect(f.onCreated).toHaveBeenCalledOnce();
+});
+
 it("requests uncached media before a new doc has a channel", async () => {
   const relayImage = `https://docs.example.test/media/${"a".repeat(64)}.png`;
   const proxy = "https://proxy.example.test/image.png";
@@ -230,33 +250,44 @@ it("pauses on an uncertain receipt and retries the original identity and payload
   fireEvent.click(screen.getByRole("button", { name: "Doc actions" }));
   await advance(0);
   fireEvent.click(screen.getByRole("menuitem", { name: "Markdown source" }));
-  const oversized = "x".repeat(MAX_DOC_BYTES + 1);
-  fireEvent.change(screen.getByRole("textbox", { name: "Markdown" }), {
-    target: { value: oversized },
+  const source = screen.getByRole("textbox", { name: "Markdown" });
+  fireEvent.change(source, {
+    target: { value: "x".repeat(MAX_DOC_BYTES + 1) },
   });
   await advance(15_000);
   expect(f.create).toHaveBeenCalledOnce();
   expect(screen.getByRole("alert")).toHaveTextContent(
     "Doc creation was not confirmed",
   );
-  const savePaused = screen.getByRole("button", { name: "Save paused" });
-  fireEvent.click(savePaused);
-  await advance(0);
-  expect(
-    screen.getByText(
-      /Shorten this doc or split it into multiple docs, then choose Retry save\./,
-    ),
-  ).toBeVisible();
-  fireEvent.click(savePaused);
+  expect(screen.getByRole("button", { name: "Save paused" })).toBeVisible();
   const retry = screen.getByRole("button", { name: "Retry save" });
   expect(retry).toBeEnabled();
+
+  fireEvent.change(source, { target: { value: "x".repeat(MAX_DOC_BYTES) } });
+  await advance(15_000);
+  expect(f.create).toHaveBeenCalledOnce();
+  expect(screen.getByRole("status")).toHaveTextContent("Save paused");
+  const atLimit = screen.getByRole("button", { name: "At size limit" });
+  fireEvent.click(atLimit);
+  await advance(0);
+  expect(atLimit).toHaveAttribute("aria-expanded", "true");
+  expect(screen.queryByText(/autosave still works/i)).toBeNull();
+  fireEvent.click(atLimit);
+
+  const nearLimit = "x".repeat(Math.ceil(MAX_DOC_BYTES * 0.9));
+  fireEvent.change(source, { target: { value: nearLimit } });
+  await advance(15_000);
+  expect(f.create).toHaveBeenCalledOnce();
+  expect(screen.getByRole("button", { name: "Near size limit" })).toBeVisible();
+  expect(screen.queryByText(/autosave still works/i)).toBeNull();
+
   fireEvent.click(retry);
   await f.finishCreate();
   expect(f.create.mock.calls[1]?.[0]).toEqual(f.create.mock.calls[0]?.[0]);
   const doc = f.onCreated.mock.calls[0]?.[0]?.doc;
   expect(f.workspace.drafts.get(docKey(doc))).toMatchObject({
     title: "Edited after failure",
-    markdown: oversized,
+    markdown: nearLimit,
   });
   expect(f.heads.size).toBe(1);
 });

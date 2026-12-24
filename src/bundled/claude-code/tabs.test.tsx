@@ -3656,6 +3656,9 @@ it("uses target model settings for remote Claude without a local catalog or a ta
   expect(
     screen.getByText("The execution provider sets the remote workspace."),
   ).toBeVisible();
+  expect(
+    screen.getByRole("switch", { name: "Only granted tools" }),
+  ).toHaveAttribute("aria-disabled", "true");
   await userEvent
     .setup()
     .click(screen.getByRole("combobox", { name: "Model" }));

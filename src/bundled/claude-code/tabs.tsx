@@ -1817,6 +1817,7 @@ export function createTabs({
                 value={draft}
                 disabled={saving}
                 protectedAgent={!!agent.protection}
+                remote={remote}
                 onChange={setDraft}
               />
             </div>

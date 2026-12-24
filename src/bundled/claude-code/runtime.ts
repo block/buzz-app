@@ -96,7 +96,7 @@ import type { ChannelLabel } from "../../features/channels/channel-icon";
 import { threadReference } from "../../features/relay/thread-reference";
 import { turnChannel, turnOf } from "../../features/agent-harness/plugin-wake";
 import type { ClaudeModel, Settled, Spawn, ToolServer } from "./claude";
-import { grantOf, NARROWED, narrowed } from "./grant";
+import { grantOf, NARROWED, narrowed, NO_TARGET } from "./grant";
 import { type ClaudeNative, until } from "./native";
 import { appClient, readFile, relayKeyOf } from "../../buzz-mcp/app-client";
 import {
@@ -2893,6 +2893,7 @@ export class ClaudeRuntime {
           throw new Error("The protected agent has no live policy binding");
         gate?.assertAvailable();
         const grant = gate ? undefined : grantOf(entry.config);
+        if (grant && this.target) throw new Error(NO_TARGET);
         // A conversation given its own folder starts there, never in the
         // workspace, which stays within reach as an absolute path.
         const assigned = await this.startFolder(agent, key);

@@ -3,7 +3,7 @@ import {
   SettingsGroupExpand,
 } from "../../shared/design-system/ui/SettingsGroup";
 import { SwitchPreferenceRow } from "../../shared/design-system/ui/SwitchPreferenceRow";
-import { type Grant, GRANTS, grantOf, withGrant } from "./grant";
+import { type Grant, GRANTS, grantOf, NO_TARGET, withGrant } from "./grant";
 import type { Config } from "./runtime";
 
 const ROWS: Readonly<Record<Grant, readonly [string, string]>> = {
@@ -33,12 +33,16 @@ export function ToolGrant({
   value,
   disabled,
   protectedAgent,
+  remote,
   onChange,
 }: {
   value: Config;
   disabled?: boolean;
   /** Its protection policy decides its tools. */
   protectedAgent?: boolean;
+  /** It runs on an execution target, where a saved grant can only be
+   * turned off. */
+  remote?: boolean;
   onChange: (value: Config) => void;
 }) {
   const grant = protectedAgent ? undefined : grantOf(value);
@@ -49,15 +53,17 @@ export function ToolGrant({
         description={
           protectedAgent
             ? "A protected agent's tools are set by its protection."
-            : "On this computer, Claude Code starts with only Buzz's conversation tools, this agent's MCP servers and what you turn on here. It can't use anything else, and your own Claude Code settings, CLAUDE.md files, hooks, commands and MCP servers don't load."
+            : remote
+              ? NO_TARGET
+              : "On this computer, Claude Code starts with only Buzz's conversation tools, this agent's MCP servers and what you turn on here. It can't use anything else, and your own Claude Code settings, CLAUDE.md files, hooks, commands and MCP servers don't load."
         }
         checked={!!grant}
-        disabled={disabled || !!protectedAgent}
+        disabled={disabled || !!protectedAgent || (remote && !grant)}
         onCheckedChange={(on) =>
           onChange(withGrant(value, on ? [] : undefined))
         }
       />
-      <SettingsGroupExpand open={!!grant}>
+      <SettingsGroupExpand open={!!grant && !remote}>
         {GRANTS.map((name) => (
           <SwitchPreferenceRow
             key={name}

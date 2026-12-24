@@ -91,6 +91,12 @@ export function narrowed(
 export const NARROWED =
   "This agent's tools were reduced while it was working, so Buzz stopped it.";
 
+/** Why a granted agent doesn't start on an execution target: the target's
+ * provider sets Claude's environment, settings and files there, so Buzz
+ * can't tell what would load beside the grant. */
+export const NO_TARGET =
+  "Buzz can't hold an agent to granted tools on an execution target, so it doesn't start there with Only granted tools on.";
+
 /** How Claude names an MCP server in a tool's name. */
 const serverName = (name: string) => name.replace(/[^a-zA-Z0-9_-]/g, "_");
 

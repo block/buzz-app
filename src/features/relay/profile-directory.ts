@@ -636,9 +636,11 @@ export function createProfileDirectory(
             // A folded page is loaded before its publish.
             loaded.has(id) ||
             events.peek(id) ||
-            // Only while still reported unnamed, so a skip never leaves an
-            // identity neither named nor unnamed.
-            (priority === "background" && absent.has(id) && unnamed.has(id))
+            // A verified name can cover a missing kind 0. If both the name
+            // and the unnamed marker were evicted, read again.
+            (priority === "background" &&
+              absent.has(id) &&
+              (unnamed.has(id) || snapshot.has(id)))
           ))
       );
     });

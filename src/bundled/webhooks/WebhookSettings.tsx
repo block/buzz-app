@@ -553,8 +553,8 @@ function Form({
   const relay = httpsOrigin(community);
   // Discovery gives the gateway origin but does not advertise provider support.
   const buildkiteEnabled = (import.meta.env.VITE_BUZZ_BUILDKITE_RELAYS ?? "")
-    .split(",")
-    .some((origin: string) => origin.trim() === relay);
+    .split(" ")
+    .includes(relay);
   const providers = PROVIDERS.filter(
     (entry) => entry.provider !== "buildkite" || buildkiteEnabled,
   );

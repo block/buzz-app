@@ -705,8 +705,16 @@ it("registers Buildkite before saving its webhook token and a message for build 
         pipeline: { name: "Deploy" },
       }),
     });
-  expect(render({ state: "passed" })).toEqual({
-    messageData: '"Build Deploy passed"',
+  expect(
+    render({
+      state: "passed",
+      number: 42,
+      branch: "main",
+      web_url: "https://buildkite.example.org/build/42",
+    }),
+  ).toEqual({
+    messageData:
+      '"Build Deploy #42 passed on main\\nhttps://buildkite.example.org/build/42"',
   });
   expect(render({ state: "passed", blocked: true })).toEqual({
     messageData: '"Build Deploy blocked"',
@@ -1466,6 +1474,24 @@ const stale = (current: number) =>
   });
 const detailPane = async () =>
   within(await screen.findByRole("region", { name: "Integration detail" }));
+
+it("finishes Buildkite setup after reopening the webhook", async () => {
+  const { webhookGateway } = await setup({
+    creating: false,
+    registrations: [registration(CREATED, AGENT, "buildkite")],
+  });
+  const detail = await detailPane();
+  fireEvent.click(detail.getByRole("button", { name: "Reset secret" }));
+  fireEvent.change(detail.getByLabelText(/New signing secret/), {
+    target: { value: "buildkite-token" },
+  });
+  fireEvent.click(detail.getByRole("button", { name: "Save secret" }));
+  await detail.findByText("Secret saved. It can't be read back.");
+  expect(webhookGateway.putIntegrationSecret.mock.calls[0]?.[2]).toMatchObject({
+    revision: 2,
+    secret: "buildkite-token",
+  });
+});
 
 it("resets an existing signing secret and retries an unconfirmed save with the same operation", async () => {
   const { webhookGateway } = await setup({

@@ -120,7 +120,8 @@ export function revealHiddenFileDrops(): () => void {
       console.error("Could not take the dropped files", error);
     }
     // With nothing to give, a leave takes the "drop here" marks away.
-    send(files.length ? "drop" : "dragleave", target, event, files);
+    if (files.length) send("drop", target, event, files);
+    else send("dragleave", target, event, unread);
   };
   const kinds = ["dragenter", "dragover", "dragleave", "drop"] as const;
   for (const kind of kinds) window.addEventListener(kind, handle, true);

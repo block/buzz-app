@@ -88,11 +88,12 @@ it("ends the drag when there is nothing to give", async () => {
   invoke.mockResolvedValue([]);
   const drop = vi.fn();
   zone.addEventListener("drop", drop);
-  const left = new Promise((resolve) =>
+  const left = new Promise<DragEvent>((resolve) =>
     zone.addEventListener("dragleave", resolve),
   );
   engine("drop");
-  await left;
+  // Drop areas only follow a drag that has files.
+  expect((await left).dataTransfer?.types).toEqual(["Files"]);
   expect(drop).not.toHaveBeenCalled();
 });
 

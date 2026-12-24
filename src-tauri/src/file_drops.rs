@@ -50,11 +50,15 @@ impl FileDrops {
         self.lock().over = files;
     }
 
+    /// `files` says whether the drop itself lists files. A drop of something
+    /// else must not give out the ones a drag before it only carried across.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    fn drop(&self) {
+    fn drop(&self, files: bool) {
         let mut drops = self.lock();
-        let files = std::mem::take(&mut drops.over);
-        drops.dropped = Some((Instant::now(), files));
+        let over = std::mem::take(&mut drops.over);
+        if files {
+            drops.dropped = Some((Instant::now(), over));
+        }
     }
 
     /// What was just dropped, folders left out. Answers once per drop.
@@ -148,9 +152,12 @@ pub(crate) fn watch<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
             });
         });
         view.connect_drag_drop(move |_, context, _, _, _| {
-            if context.drag_get_source_widget().is_none() {
-                app.state::<FileDrops>().drop();
-            }
+            let files = context
+                .list_targets()
+                .iter()
+                .any(|target| target.name() == "text/uri-list");
+            let own = context.drag_get_source_widget().is_some();
+            app.state::<FileDrops>().drop(files && !own);
             // WebKit still handles the drop itself.
             false
         });
@@ -171,12 +178,16 @@ mod tests {
         std::fs::write(&file, "notes").unwrap();
         let drops = FileDrops::default();
 
-        // Passing over the window gives the page nothing.
-        drops.over(vec![folder.path().to_owned(), file.clone()]);
+        // Passing over the window gives the page nothing, also when something
+        // other than files is dropped next.
+        drops.over(vec![file.clone()]);
+        assert!(drops.claim().is_empty());
+        drops.drop(false);
         assert!(drops.claim().is_empty());
         assert_eq!(drops.take(0), None);
 
-        drops.drop();
+        drops.over(vec![folder.path().to_owned(), file.clone()]);
+        drops.drop(true);
         let told = drops.claim();
         assert_eq!(told.len(), 1, "the folder is left out");
         assert_eq!((told[0].name.as_str(), told[0].size), ("notes.txt", 5));

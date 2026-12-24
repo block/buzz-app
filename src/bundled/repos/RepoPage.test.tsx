@@ -4,6 +4,7 @@ import { Context } from "@deepseek-ai/cordis";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -32,6 +33,8 @@ import { ReadError } from "../../features/relay/errors";
 import type { LiveCallbacks } from "../../features/relay/live";
 import { entityTarget, type EntityRoute } from "../../features/repos/routes";
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
+import { createNavigationController } from "../../features/navigation/controller";
+import { createMemoryHistory } from "../../features/navigation/history";
 import { createJoinedLinks } from "../../features/navigation/joined-links";
 import { JoinedLinksContext } from "../../features/navigation/JoinedLinksContext";
 import type { GitSnapshot } from "../../features/repos/git";
@@ -796,46 +799,44 @@ it("routes each README's Buzz links in its own scope, and follows a changed scop
 
 it("opens a README link naming another joined community's message there", async () => {
   const joined = "https://joined.example";
-  let memberships = [
+  const joinedMemberships = [
     { id: scope.communityOrigin, name: "Community" },
     { id: joined, name: "Joined" },
   ];
+  let memberships = joinedMemberships;
   const links = createJoinedLinks({
     snapshot: () => ({ viewer: scope.viewer, memberships }),
   });
-  const opened: unknown[] = [];
-  const open = async (target: unknown) => {
-    opened.push(target);
-    return { status: "opened" } as const;
-  };
+  const { navigation, dispose } = createNavigationController(
+    createMemoryHistory(),
+  );
+  disposals.push(dispose);
   const messageId = "c".repeat(64);
   const named = (origin: string) =>
     `buzz://message?channel=plans&id=${messageId}&relay=${encodeURIComponent(origin)}`;
+  const portable = `${joined}/open/message?channel=plans&id=${messageId}`;
   render(
     <JoinedLinksContext value={links}>
       <Body
         text={[
           `[Named](${named(joined)})`,
+          `[Portable](${portable})`,
           `[Unjoined](${named("https://unjoined.example")})`,
           `[Local](buzz://message?channel=plans&id=${messageId})`,
           "[Web](https://example.org/docs)",
+          `[Channel web page](${joined}/open/channel/plans)`,
         ].join(" ")}
-        open={open}
+        open={navigation.open}
         scope={scope}
       />
     </JoinedLinksContext>,
   );
-  // A community the viewer hasn't joined, like an invalid link, isn't admitted.
-  expect(screen.getByText("Unjoined").closest("a")).toHaveAttribute("href", "");
+  expect(screen.queryByRole("link", { name: "Unjoined" })).toBeNull();
+  expect(screen.getByText("Unjoined")).toBeVisible();
   expect(screen.getByRole("link", { name: "Web" })).toHaveAttribute(
     "href",
     "https://example.org/docs",
   );
-  await userEvent.click(screen.getByRole("link", { name: "Named" }));
-  await userEvent.click(screen.getByRole("link", { name: "Local" }));
-  // Leaving that community before the click opens nothing.
-  memberships = memberships.slice(0, 1);
-  await userEvent.click(screen.getByRole("link", { name: "Named" }));
   const message = (communityOrigin: string) => ({
     version: 1,
     kind: "conversation",
@@ -844,7 +845,25 @@ it("opens a README link naming another joined community's message there", async 
     messageId,
     messageLink: true,
   });
-  expect(opened).toEqual([message(joined), message(scope.communityOrigin)]);
+  const namedLink = screen.getByRole("link", { name: "Named" });
+  const localLink = screen.getByRole("link", { name: "Local" });
+  await userEvent.click(namedLink);
+  expect(navigation.snapshot().entry.target).toEqual(message(joined));
+  await userEvent.click(localLink);
+  expect(navigation.snapshot().entry.target).toEqual(
+    message(scope.communityOrigin),
+  );
+  await userEvent.click(screen.getByRole("link", { name: "Portable" }));
+  expect(navigation.snapshot().entry.target).toEqual(message(joined));
+  await userEvent.click(localLink);
+  const localVisit = navigation.snapshot().entry;
+  expect(
+    fireEvent.click(screen.getByRole("link", { name: "Channel web page" })),
+  ).toBe(true);
+  expect(navigation.snapshot().entry).toEqual(localVisit);
+  memberships = joinedMemberships.slice(0, 1);
+  await userEvent.click(namedLink);
+  expect(navigation.snapshot().entry).toEqual(localVisit);
 });
 
 it("admits each README's Buzz links in its own scope, and follows a changed scope", () => {

@@ -669,18 +669,17 @@ const RepoCodeBlocks = createContext<
 const RepoLinks = createContext<{ open: Open; scope: NavigationScope } | null>(
   null,
 );
-/** A README link's Buzz destination: in the repository's community, or in
- * another community its viewer has joined that the link names. */
+/** Repository links keep their local routes. A message can also open in
+ * another joined community that the link names. */
 function repoLinkTarget(
   href: string,
   scope: NavigationScope,
   joinedLinks: JoinedLinks | undefined,
 ) {
-  return (
-    buzzLinkTarget(href, scope) ??
-    joinedLinks?.target(href, scope.viewer) ??
-    null
-  );
+  const local = buzzLinkTarget(href, scope);
+  if (local) return local;
+  const joined = joinedLinks?.target(href, scope.viewer);
+  return joined?.kind === "conversation" && joined.messageId ? joined : null;
 }
 const COMPONENTS: Components = {
   ...sharedComponents,

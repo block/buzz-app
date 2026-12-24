@@ -60,23 +60,22 @@ test("a frame runs its plugin's script and talks through its port", async ({
   await page.evaluate(() => window.post({ bars: 3 }));
   await expect(bar).toHaveText("Bars: 3");
 
-  // It gets no input until the plugin asks, and asking keeps the same frame.
+  // It gets no input until the plugin asks, which starts a new frame.
   const press = async () => {
     const box = await page.locator("iframe").boundingBox();
     await page.mouse.click(box.x + 20, box.y + 18);
   };
-  const focused = () => page.evaluate(() => document.activeElement.tagName);
   await press();
   await page.keyboard.press("Tab");
-  expect(await focused()).toBe("BODY");
+  await expect(page.getByLabel("Outside")).toBeFocused();
   await page.evaluate(() => window.interact(true));
-  await press();
   await expect(page.locator("output")).toHaveText(
-    /^connected\s+\{"picked":"Bars: 3"\}$/,
+    /^connected\s+disconnected\s+connected$/,
   );
-  expect(await focused()).toBe("IFRAME");
-  await page.evaluate(() => window.interact(false));
-  await expect.poll(focused).toBe("BODY");
+  await page.evaluate(() => window.post({ bars: 4 }));
+  await expect(bar).toHaveText("Bars: 4");
+  await press();
+  await expect(page.locator("output")).toContainText('{"picked":"Bars: 4"}');
 
   // Other code gets a new frame and port, and only the port carries messages.
   await page.evaluate(() => window.run("noise"));
@@ -89,6 +88,28 @@ test("a frame runs its plugin's script and talks through its port", async ({
   await page.evaluate(() => window.run("broken"));
   await expect(page.locator("output")).toContainText("failed: script");
   await expect(page.locator("iframe")).toHaveCount(0);
+});
+
+test("a frame whose input is turned off can't take the keyboard back", async ({
+  page,
+}) => {
+  await open(page);
+  await page.evaluate(() => window.interact(true));
+  await page.evaluate(() => window.run("grabbing"));
+  await expect(page.locator("output")).toHaveText(/disconnected\s+connected$/);
+  await page
+    .frameLocator('iframe[title="Example script"]')
+    .getByRole("textbox")
+    .click();
+  await page.keyboard.type("a");
+  await expect(page.locator("output")).toContainText('{"typed":"a"}');
+
+  await page.evaluate(() => window.interact(false));
+  const outside = page.getByLabel("Outside");
+  await outside.click();
+  await page.keyboard.type("only for the page", { delay: 20 });
+  await expect(outside).toHaveValue("only for the page");
+  expect(await page.locator("output").textContent()).not.toContain("only");
 });
 
 test("a frame that has ended posts nothing to the page's other listeners", async ({

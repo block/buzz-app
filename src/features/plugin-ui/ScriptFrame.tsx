@@ -50,13 +50,11 @@ export function ScriptFrame({
   useEffect(() => {
     latest.current = { title, onConnect, onFailure };
     const frame = place.current?.querySelector("iframe");
-    if (!frame) return;
-    frame.title = title;
-    // `inert` leaves the keyboard with a frame that had it, and WebKit ignores
-    // `frame.blur()` when nothing in the frame has the focus.
-    if (!interactive && document.activeElement === frame) window.focus();
+    if (frame) frame.title = title;
   });
-  // Another script is another frame: nothing of the last one stays.
+  const inert = !interactive;
+  // Another script is another frame: nothing of the last one stays. So is a
+  // change of input: a script keeps what a press allowed it, even when inert.
   useEffect(() => {
     const parent = place.current;
     if (!parent) return;
@@ -70,6 +68,7 @@ export function ScriptFrame({
     frame.setAttribute("sandbox", "allow-scripts");
     frame.referrerPolicy = "no-referrer";
     frame.title = latest.current.title;
+    frame.inert = inert;
     Object.assign(frame.style, fill, { border: "0" });
     const { port1, port2 } = new MessageChannel();
     let state: "loading" | "sent" | "started" | "closed" = "loading";
@@ -122,8 +121,8 @@ export function ScriptFrame({
       } else if (status === "failed" && state === "sent") fail("script");
     });
     return close;
-  }, [code, url]);
-  return <div ref={place} inert={!interactive} style={fill} />;
+  }, [code, url, inert]);
+  return <div ref={place} style={fill} />;
 }
 
 export const plugin = pluginProps<Props>()({

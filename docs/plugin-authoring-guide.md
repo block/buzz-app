@@ -1442,8 +1442,8 @@ control is there, but every frame ends as `unavailable`.
   so `code` should listen on `port` and not on `window`.
 - The frame gets no presses, scrolling, keys or focus unless you pass
   `interactive`. Without it, screen readers skip the frame too, so say what it
-  shows in text of your own. Changing it keeps the script running, and turning
-  it off gives the keyboard back to Buzz's page.
+  shows in text of your own. Changing it starts a new frame and closes the port,
+  so set it from the start if you can.
 - In an `interactive` frame, once a person presses something, `code` can take
   the keyboard focus at any time, and gets what they type until they move it
   back. Right after a press it can also:
@@ -1465,7 +1465,8 @@ control is there, but every frame ends as `unavailable`.
   your own message.
 - The frame shares Buzz's process. A script that never yields blocks the app,
   and the host can't stop it.
-- New `code`, or unmounting the control, ends the frame and closes the port.
+- New `code`, a change of `interactive`, or unmounting the control ends the
+  frame and closes the port.
   Keep outside it whatever should survive.
 - Moving the control within the page, as React can when a keyed list is
   re-sorted, loads the frame again, so it ends as `left`. Order such a list with

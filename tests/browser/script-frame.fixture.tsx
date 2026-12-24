@@ -65,6 +65,12 @@ const fragments = `
   port.postMessage("moved");
 `;
 const noise = `parent.postMessage("from the script", "*"); port.postMessage("ran");`;
+// Keeps asking for the keyboard, as it may after one press.
+const grabbing = `
+  const field = document.body.appendChild(document.createElement("input"));
+  field.oninput = () => port.postMessage({ typed: field.value });
+  setInterval(() => field.focus(), 5);
+`;
 // The first message ends the frame while the rest are still on their way.
 const parting = `
   parent.postMessage({ scriptFrame: "failed" }, "*");
@@ -102,6 +108,7 @@ function App() {
           onFailure={(reason) => add(`failed: ${reason}`)}
         />
       </div>
+      <input aria-label="Outside" />
       <output>{log.join("\n")}</output>
     </>
   );
@@ -113,6 +120,7 @@ const scripts = {
   fragments,
   noise,
   parting,
+  grabbing,
   broken: "throw 1",
 };
 

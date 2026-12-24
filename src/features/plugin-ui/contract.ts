@@ -811,7 +811,7 @@ export type PluginScriptFrameProps = Readonly<{
    * Lets a person press, scroll and type in the frame. Default false: it gets
    * no input or focus, and screen readers skip it. Once a person presses in the
    * frame, `code` can take the keyboard focus, replace the clipboard and open
-   * the file picker. A change keeps the frame and its script.
+   * the file picker. A change starts a new frame.
    */
   interactive?: boolean | undefined;
   /**

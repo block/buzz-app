@@ -395,6 +395,10 @@ if that desktop app is up and running.
   Some web links, such as GitHub pages and apps, open in a Buzz panel. Turn on
   **Settings → Appearance → Open links in your browser** to open them in your
   default browser instead; Buzz message links still open in Buzz.
+- **Moderation.** Community owners, admins and moderators can **Remove
+  message** or **Time out member** from a message's More menu. A timed-out
+  member can still read until the timeout ends. Moderators can't act on owners,
+  admins or other moderators, and every action is recorded with who took it.
 - **Pins.** **Pin to channel** (**Pin to DM** in a DM) in a message's More
   menu adds it to the pin list, up to 250. Open **Channel actions → View
   pinned messages** to see the Pinned tab. The header pin appears when the

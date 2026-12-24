@@ -4,6 +4,7 @@ import type {
   ClientSnapshot,
 } from "../features/communities/service";
 import type { RelayData, RelaySnapshot } from "../features/relay/service";
+import type { ChannelSummary } from "../features/relay/contracts";
 import type {
   RelayStaffBackend,
   ProbeDto,
@@ -32,7 +33,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 function setup(available = true) {
-  const roster = (role: string) => [
+  const roster = (role: string, grants: readonly string[] = []) => [
     {
       id: "e".repeat(64),
       pubkey: authority,
@@ -40,7 +41,10 @@ function setup(available = true) {
       created_at: 1,
       content: "",
       sig: "",
-      tags: [["member", viewer, role]],
+      tags: [
+        ["member", viewer, role],
+        ...grants.map((grant) => ["grant", viewer, grant]),
+      ],
     },
   ];
   const rosterGate = deferred<ReturnType<typeof roster>>();
@@ -49,6 +53,8 @@ function setup(available = true) {
   const readRemote = vi.fn(
     (_filters: unknown, _options: unknown) => rosterGate.promise,
   );
+  let channels: readonly ChannelSummary[] = [];
+  const channelListeners = new Set<() => void>();
   let connection = {
     status: "ready",
     generation: 1,
@@ -59,6 +65,13 @@ function setup(available = true) {
       read,
       readRemote,
       subscribeLive: () => () => {},
+      channels: {
+        list: () => ({ status: "ready", channels }),
+        subscribeList: (listener: () => void) => {
+          channelListeners.add(listener);
+          return () => channelListeners.delete(listener);
+        },
+      },
     },
   } as unknown as RelaySnapshot;
   let client = { status: "ready", selected: origin, viewer } as ClientSnapshot;
@@ -99,6 +112,10 @@ function setup(available = true) {
     rosterGate,
     probeGate,
     relay,
+    setChannels(next: readonly ChannelSummary[]) {
+      channels = next;
+      for (const listener of channelListeners) listener();
+    },
     switchClient(next: Partial<ClientSnapshot>) {
       client = { ...client, ...next };
       for (const f of clientListeners) f();
@@ -109,6 +126,36 @@ function setup(available = true) {
     },
   };
 }
+
+it("lets channel admins re-enable Membership as verified channel access changes", async () => {
+  const f = setup(false);
+  const release = f.access.ensure();
+  const statuses: string[] = [];
+  const unsubscribe = f.access.subscribe(() =>
+    statuses.push(f.access.status("buzz.moderation")),
+  );
+  try {
+    f.rosterGate.resolve(f.roster("member"));
+    await vi.waitFor(() =>
+      expect(f.access.status("buzz.moderation")).toBe("denied"),
+    );
+    const channel: ChannelSummary = {
+      id: "channel",
+      name: "Channel",
+      viewerRole: "admin",
+    };
+    f.setChannels([{ ...channel, cached: true }]);
+    expect(statuses.at(-1)).toBe("denied");
+    f.setChannels([channel]);
+    expect(statuses.at(-1)).toBe("allowed");
+    f.setChannels([{ ...channel, archived: true }]);
+    expect(statuses.at(-1)).toBe("denied");
+  } finally {
+    unsubscribe();
+    release();
+    f.access.dispose();
+  }
+});
 
 it("checks disabled plugins and shares one check with active navigation", async () => {
   const f = setup();
@@ -153,6 +200,13 @@ it("keeps roster failures distinct from denial and recovers on retry", async () 
   retry.resolve(f.roster("member"));
   await vi.waitFor(() =>
     expect(f.access.status("buzz.moderation")).toBe("denied"),
+  );
+  const moderator = deferred<ReturnType<typeof f.roster>>();
+  f.readRemote.mockReturnValueOnce(moderator.promise);
+  f.access.retry("buzz.moderation");
+  moderator.resolve(f.roster("member", ["moderator"]));
+  await vi.waitFor(() =>
+    expect(f.access.status("buzz.moderation")).toBe("allowed"),
   );
   release();
   f.access.dispose();

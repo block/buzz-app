@@ -433,9 +433,14 @@ it.each([5, 9005])(
     h.grant("room");
     const row = message(h.alice, "room", "repair only", 11);
     const deletedMidRead = message(h.alice, "room", "deleted mid-read", 12);
-    const deletion = (author: typeof h.alice, ids = [row.id], scoped = true) =>
+    const deletion = (
+      author: typeof h.alice,
+      ids = [row.id],
+      scoped = true,
+      as = kind,
+    ) =>
       signed(author, {
-        kind,
+        kind: as,
         content: "",
         tags: [
           ...(scoped ? [["h", "room"]] : []),
@@ -447,7 +452,8 @@ it.each([5, 9005])(
       if (!filters[0]?.kinds?.includes(9)) return [];
       if (reads++ === 0) {
         const valid = deletion(h.alice, [deletedMidRead.id], kind !== 5);
-        const invalid = deletion(h.viewer, [deletedMidRead.id], kind !== 5);
+        // Only the author may remove with kind 5.
+        const invalid = deletion(h.viewer, [deletedMidRead.id], true, 5);
         h.emit(kind === 5 ? [valid, invalid] : [invalid, valid]);
         // Joining a channel abandons this read; the next one still returns it.
         h.grant("other");
@@ -459,11 +465,12 @@ it.each([5, 9005])(
     expect(reads).toBeGreaterThan(1);
     const window = h.session.channels.window("room");
     expect(window.rows).toHaveLength(0);
-    h.emit([deletion(h.viewer)]);
+    h.emit([deletion(h.viewer, [row.id], true, 5)]);
     expect(h.snapshot().observedCount).toBe(1);
     h.emit([deletion(h.alice, [row.id, "f".repeat(64)])]);
     expect(h.snapshot().observedCount).toBe(1); // Explicit #h cannot launder an unknown target.
-    h.emit([deletion(h.alice)]);
+    // The relay accepts a 9005 only from someone allowed to remove the target.
+    h.emit([deletion(kind === 9005 ? keypair() : h.alice)]);
     expect(h.snapshot().observedCount).toBe(0);
     expect(h.session.channels.window("room")).toBe(window);
   },
@@ -664,6 +671,82 @@ it("a broadcast in a thread the viewer started outside the retained window earns
     status: "eligible",
     category: "thread",
     unread: true,
+  });
+});
+
+it("a moderator's removal of the viewer's only reply found by a lookup ends the viewer's participation", async () => {
+  const h = setup();
+  h.grant("room");
+  const root = message(h.alice, "room", "someone else's root", 10);
+  const mine = message(h.viewer, "room", "older own reply", 11, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const removal = signed(h.alice, {
+    kind: 9005,
+    content: "",
+    tags: [
+      ["h", "room"],
+      ["e", mine.id],
+    ],
+  });
+  h.query.mockImplementation(async (filters) =>
+    filters.some((filter) => filter.authors && filter["#e"]?.includes(root.id))
+      ? [mine, removal]
+      : [],
+  );
+  const broadcast = message(h.alice, "room", "broadcast reply", 12, [
+    ["e", root.id, "", "reply"],
+    ["broadcast", "1"],
+  ]);
+  h.emit([root, broadcast]);
+  expect(h.snapshot()).toMatchObject({ attentionCount: 0 });
+  const lookup = () =>
+    h.query.mock.calls.findIndex(([filters]) =>
+      filters.some(
+        (filter) => filter.authors && filter["#e"]?.includes(root.id),
+      ),
+    );
+  await vi.waitFor(() => expect(lookup()).toBeGreaterThanOrEqual(0));
+  await h.query.mock.results[lookup()]?.value;
+  await flush();
+  expect(h.session.unread.attention("room", broadcast.id)).toMatchObject({
+    status: "ineligible",
+  });
+
+  // A removal arriving after the lookup ends the participation it witnessed.
+  const later = message(h.alice, "room", "later root", 20);
+  const kept = message(h.viewer, "room", "own reply, removed later", 21, [
+    ["e", later.id, "", "reply"],
+  ]);
+  h.query.mockImplementation(async (filters) =>
+    filters.some((filter) => filter.authors && filter["#e"]?.includes(later.id))
+      ? [kept]
+      : [],
+  );
+  const reply = message(h.alice, "room", "later broadcast", 22, [
+    ["e", later.id, "", "reply"],
+    ["broadcast", "1"],
+  ]);
+  h.emit([later, reply]);
+  h.snapshot();
+  await vi.waitFor(() =>
+    expect(h.session.unread.attention("room", reply.id)).toMatchObject({
+      status: "eligible",
+    }),
+  );
+  h.emit([
+    signed(h.alice, {
+      kind: 9005,
+      content: "",
+      tags: [
+        ["h", "room"],
+        ["e", kept.id],
+      ],
+    }),
+  ]);
+  await flush();
+  expect(h.session.unread.attention("room", reply.id)).toMatchObject({
+    status: "ineligible",
   });
 });
 

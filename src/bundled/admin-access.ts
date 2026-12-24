@@ -5,8 +5,12 @@ import type { RelayData } from "../features/relay/service";
 import type { RelayStaffBackend } from "../features/relay-staff/contract";
 import {
   createCommunityMembership,
-  canManageMembership,
+  canUseModeration,
 } from "./moderation/membership";
+import {
+  mayRemoveInChannel,
+  subscribeModerationChannels,
+} from "./moderation/moderation";
 import { createStaff } from "./relay-staff/staff";
 
 export type AdminAccessState =
@@ -42,6 +46,7 @@ export function createAdminAccess(
         membership.subscribe(listener),
         staff.subscribe(listener),
         reader.subscribe(listener),
+        subscribeModerationChannels(relay, listener),
       ];
       return () => {
         for (const stop of stops) stop();
@@ -62,20 +67,13 @@ export function createAdminAccess(
       if (id === "buzz.relay-staff") return staff.availability();
       const connection = relay.snapshot();
       const state = membership.snapshot();
-      if (
-        connection.status === "error" ||
-        connection.status === "disconnected" ||
-        state.error
-      )
+      if (connection.status === "error" || connection.status === "disconnected")
         return "error";
       if (
         connection.status !== "ready" ||
-        state.status === "idle" ||
-        state.status === "loading" ||
-        state.refreshing
+        connection.viewer !== client.viewer ||
+        !connection.scope
       )
-        return "checking";
-      if (connection.viewer !== client.viewer || !connection.scope)
         return "checking";
       try {
         if (
@@ -86,8 +84,17 @@ export function createAdminAccess(
       } catch {
         return "unavailable";
       }
+      if (connection.session.channels.list().channels.some(mayRemoveInChannel))
+        return "allowed";
+      if (state.error) return "error";
+      if (
+        state.status === "idle" ||
+        state.status === "loading" ||
+        state.refreshing
+      )
+        return "checking";
       if (!state.members) return "unavailable";
-      return canManageMembership(state) ? "allowed" : "denied";
+      return canUseModeration(state) ? "allowed" : "denied";
     },
     retry(id: string) {
       if (id === "buzz.relay-staff") staff.retry();

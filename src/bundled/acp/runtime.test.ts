@@ -2119,6 +2119,27 @@ describe("AcpRuntime", () => {
     }
   });
 
+  it.each([
+    ["claude-x", [["buzz:model-unavailable", "claude-x"]]],
+    // Not its owner's pick, so it may be anything the harness said.
+    ["SENTINEL", []],
+  ])("tags a failed reply with only its own model (%s)", async (id, tags) => {
+    const config = await confirmed({ model: "claude-x" });
+    const { runtime, deliver, sync, published, workingUntil } = setup({
+      promptError: {
+        code: -32603,
+        message: `The model \`${id}\` does not exist`,
+      },
+    });
+    sync(config);
+    await deliver(message("1", "@Opal hello"), config).run;
+    await reported(runtime, workingUntil);
+    expect(published).toHaveLength(1);
+    expect(
+      published[0]?.tags.filter(([name]) => name === "buzz:model-unavailable"),
+    ).toEqual(tags);
+  });
+
   it("retires an agent once its sessions and processes have stopped", async () => {
     const config = await confirmed();
     const { fake, deliver, sync, runtime } = setup({

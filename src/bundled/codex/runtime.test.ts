@@ -3013,6 +3013,21 @@ it.each([
   },
 );
 
+it("tags a failed reply with the model its provider does not have", async () => {
+  const f = fixture([], undefined, true);
+  try {
+    await f.runPlugin(f.delivery("work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    failFirstTurn(f, "The model `gpt-x` does not exist");
+    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledOnce());
+    expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
+      tags: expect.arrayContaining([["buzz:model-unavailable", "gpt-x"]]),
+    });
+  } finally {
+    f.pluginDispose();
+  }
+});
+
 /** The provider's refusal of every request on a thread holding a voice clip. */
 const AUDIO_REFUSED = `{
   "error": {

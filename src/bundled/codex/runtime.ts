@@ -89,6 +89,7 @@ import { isRetryableRead } from "../../features/relay/read-retry";
 import { threadReference } from "../../features/relay/thread-reference";
 import type { ChannelLabel } from "../../features/channels/channel-icon";
 import { appClient, readFile } from "../../buzz-mcp/app-client";
+import { failureTags } from "../../features/agents/failure-words";
 import {
   CommunityTools,
   replyTags,
@@ -4265,6 +4266,7 @@ export class CodexRuntime {
               request.sourceRoot,
             )),
         ["p", request.agent.owner],
+        ...failureTags(content),
       ],
     });
   }

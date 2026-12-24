@@ -8,11 +8,7 @@
 // the goose runtime's.
 import { type AgentKey, pubkeyOf } from "../../features/agents/membership";
 import { takeNotesForActualTurn } from "../../features/agents/mention-context";
-import type { Context, Memories } from "../../buzz-mcp/client";
-import {
-  MemoryReads,
-  READ_TIMEOUT_MS,
-} from "../../features/agent-harness/core-memory";
+import type { Context } from "../../buzz-mcp/client";
 import { respond } from "../../buzz-mcp/rpc";
 import { appClient } from "../../buzz-mcp/app-client";
 import {
@@ -86,7 +82,10 @@ import {
 } from "../../features/agent-harness/acp/agent-sessions";
 import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
 import { standalonePrompt } from "../goose/runtime";
-import { replyTags } from "../../features/agent-harness/community-tools";
+import {
+  CommunityTools,
+  replyTags,
+} from "../../features/agent-harness/community-tools";
 import { readConversation } from "../../features/agent-harness/conversation";
 import {
   type AgentReads,
@@ -94,6 +93,7 @@ import {
   readyAgentReads,
   workflowMarked,
 } from "../../features/agents/reads";
+import { failureTags } from "../../features/agents/failure-words";
 import { workflowOf } from "../../features/agents/owner-attestation";
 import { offers } from "../../features/agent-harness/acp/options";
 import { unsupportedSynced } from "../../features/agents/agent-config";
@@ -249,7 +249,7 @@ async function mcpOf(
 
 export class AcpRuntime {
   private readonly agents = new Map<string, Entry>();
-  private readonly memoryReads = new MemoryReads();
+  private readonly community = new CommunityTools((key) => this.reads(key));
   private readonly listeners = new Set<() => void>();
   private readonly views = new Map<
     string,
@@ -676,6 +676,10 @@ export class AcpRuntime {
               (result.code === AUTH_REQUIRED
                 ? `Sign in to ${presetOf(entry.config)?.title ?? "the harness"} on this computer, then send your message again.`
                 : undefined),
+            // Only a model its owner picked: any other text stays local.
+            failureTags(result.error).filter(([, failed]) =>
+              [model, synced?.model, settings.model].includes(failed),
+            ),
           );
       })
       .catch((error) => console.warn("ACP agent turn failed", error))
@@ -759,7 +763,8 @@ export class AcpRuntime {
     topLevel: boolean,
     /** What to do about it, in words of our own: none of the harness's.
      * Signing in is asked whenever the harness says it is signed out. */
-    hint?: string,
+    hint: string | undefined,
+    tags: string[][],
   ) {
     return this.post(
       agent,
@@ -767,7 +772,7 @@ export class AcpRuntime {
       event,
       hint ? `${FAILED} ${hint}` : FAILED,
       topLevel,
-      [["p", agent.owner]],
+      [["p", agent.owner], ...tags],
     );
   }
 
@@ -955,12 +960,8 @@ export class AcpRuntime {
             }),
             // Each message it posts carries its session's context size.
             contextTokens: () => contextTokens,
-            relayAuthor: this.relay(agent)?.snapshot().session.relayAuthor,
-            signingAuthority:
-              this.relay(agent)?.snapshot().session.workflowAuthority,
+            ...this.community.options(agent),
             read: (path) => this.readFile(path, workspace),
-            memories: (slug) => this.memories(agent, slug),
-            remembered: () => this.forgetMemories(agent),
           }),
         };
       const context = place?.context ?? {};
@@ -1225,27 +1226,6 @@ export class AcpRuntime {
           })),
       }
     );
-  }
-
-  /** The agent's memory, or only entry `slug`, read back through its reads:
-   * the owner's session, or its own where it is connected as itself. */
-  private memories(agent: AgentKey, slug?: string): Promise<Memories> {
-    const pubkey = pubkeyOf(agent);
-    const reads = this.reads(agent);
-    if (!reads) return Promise.reject(new Error("Buzz is not connected"));
-    return this.memoryReads.read(
-      reads,
-      pubkey,
-      AbortSignal.timeout(READ_TIMEOUT_MS),
-      slug,
-    );
-  }
-  /** After a memory write, a read that may have started before it is not
-   * shared with later callers. */
-  private forgetMemories(agent: AgentKey) {
-    const pubkey = pubkeyOf(agent);
-    const reads = this.reads(agent);
-    if (reads) this.memoryReads.forget(reads.connection, pubkey);
   }
 }
 

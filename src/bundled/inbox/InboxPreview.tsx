@@ -4,7 +4,6 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -15,10 +14,9 @@ import type { Navigation } from "../../features/navigation/controller";
 import type { NavigationScope } from "../../features/navigation/targets";
 import type { PagePreviewProps } from "../../features/pages/service";
 import { useIdentityNames } from "../../features/identity-names/react";
-import { selectProfiles } from "../../features/relay/profile-selection";
 import {
   useChannelRoster,
-  useProfileGeneration,
+  useProfiles,
   useRelayConnection,
 } from "../../features/relay/react";
 import { communityRefusalTitle } from "../../features/federated-identity/CommunitySignIn";
@@ -206,7 +204,7 @@ function InboxPreviewCard({
         a.item.id.localeCompare(b.item.id),
     )
     .slice(0, maxRows);
-  const profileKey = withMentionedIds(
+  const profileIds = withMentionedIds(
     rows.flatMap((row) => [
       ...(row.kind === "reaction"
         ? row.item.events.map((event) => event.pubkey)
@@ -219,29 +217,11 @@ function InboxPreviewCard({
     rows.map((row) =>
       row.kind === "reaction" ? row.item.message : row.item.previewMentions,
     ),
-  )
-    .sort()
-    .join(":");
-  const profileIds = useMemo(
-    () => (profileKey ? profileKey.split(":") : []),
-    [profileKey],
   );
-  const selection = useMemo(
-    () => selectProfiles(session.profiles, profileIds),
-    [session, profileIds],
-  );
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
-  );
+  const profiles = useProfiles(session.profiles, profileIds, {
+    ensure: list.status === "ready",
+  });
   const name = useIdentityNames(session.names);
-  const profileGeneration = useProfileGeneration(session.profiles);
-  useEffect(() => {
-    void profileGeneration;
-    if (profileIds.length && list.status === "ready")
-      void session.profiles.ensure(profileIds, "background").catch(() => {});
-  }, [session, profileIds, list.status, profileGeneration]);
 
   const roster = useRosterSource(session, list.error);
   // A roster read recovery owns is retrying, not loading: Refresh stays.

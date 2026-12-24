@@ -51,9 +51,9 @@ import { activityConversation, useActivityMutes } from "./useActivityMutes";
 import {
   useChannelRoster,
   useProfileGeneration,
+  useProfiles,
   useRelayConnection,
 } from "../../features/relay/react";
-import { selectProfiles } from "../../features/relay/profile-selection";
 import { useIdentityNames } from "../../features/identity-names/react";
 import { relativeTimestamp } from "../../shared/relative-timestamp";
 import { EmptyState } from "../../shared/design-system/ui/EmptyState";
@@ -1131,15 +1131,7 @@ function InboxList({
     () => (profileKey ? profileKey.split(":") : []),
     [profileKey],
   );
-  const selection = useMemo(
-    () => selectProfiles(session.profiles, profileIds),
-    [session, profileIds],
-  );
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
-  );
+  const profiles = useProfiles(session.profiles, profileIds, { ensure: false });
   const name = useIdentityNames(session.names);
   // Memoized rows skip while their item, names and channel hold.
   const identityOf = useMemo(() => {

@@ -1,4 +1,4 @@
-import { useProfileGeneration } from "../relay/react";
+import { useProfiles } from "../relay/react";
 import { Popover } from "@base-ui/react/popover";
 import { EffortSlider } from "./composer-models/EffortSlider";
 import { avatarMedia } from "../../shared/avatar-source";
@@ -6,7 +6,6 @@ import {
   PanelHeader,
   PanelHeaderLabel,
 } from "../../shared/design-system/ui/PanelHeader";
-import { selectProfiles } from "../relay/profile-selection";
 import type { ProfileQueries } from "../relay/profile-directory";
 import {
   useContext,
@@ -16,7 +15,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type Ref,
 } from "react";
 import {
@@ -152,24 +150,9 @@ export function useComposerModels({
       }),
     [mentioned, startsThread, resettable, explicitOnly, value],
   );
-  // Off, the control reads no profiles.
-  const profileKey = enabled ? pubkeys.join(":") : "";
-  const selection = useMemo(
-    () => selectProfiles(profiles, profileKey.split(":")),
-    [profiles, profileKey],
-  );
-  // A mentioned agent need not be a member yet, so its profile may not be loaded.
-  const profileGeneration = useProfileGeneration(profiles);
-  useEffect(() => {
-    void profileGeneration;
-    if (profileKey)
-      void profiles.ensure(profileKey.split(":"), "background").catch(() => {});
-  }, [profiles, profileKey, profileGeneration]);
-  const portraits = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
-  );
+  // Off, the control reads no profiles. A mentioned agent need not be a member
+  // yet, so its profile may not be loaded.
+  const portraits = useProfiles(profiles, enabled ? pubkeys : []);
   const unavailableType =
     resettable &&
     pubkeys.some((pubkey) => {

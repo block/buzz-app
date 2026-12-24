@@ -176,7 +176,7 @@ import {
 } from "./background-upload";
 import { BackgroundUploadStatus } from "./BackgroundUploadStatus";
 import { splitPartition } from "../relay/partition";
-import { selectProfiles } from "../relay/profile-selection";
+import { useProfiles } from "../relay/react";
 import {
   attachmentMarkdown,
   imetaAttachments,
@@ -7311,15 +7311,10 @@ function RecipientAvatars({
     ...new Map(recipients.map((item) => [item.pubkey, item])).values(),
   ];
   // Only the chips' own profiles: others arriving must not redraw the bar.
-  const key = unique.map((item) => item.pubkey).join(":");
-  const selection = useMemo(
-    () => selectProfiles(session.profiles, key ? key.split(":") : []),
-    [session.profiles, key],
-  );
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
+  const profiles = useProfiles(
+    session.profiles,
+    unique.map((item) => item.pubkey),
+    { ensure: false },
   );
   const agentPubkeys = useKnownAgentPubkeys(session, profiles);
   const mentioned = (pubkey: string) =>

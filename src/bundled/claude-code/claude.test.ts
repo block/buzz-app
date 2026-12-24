@@ -1864,37 +1864,75 @@ describe("an agent held to its granted tools", () => {
     await claude.kill();
   });
 
-  it("lets a plugin's hook refuse a tool, but not allow one or change its input", async () => {
+  const tool = (fields: object) => ({
+    hookSpecificOutput: { hookEventName: "PreToolUse", ...fields },
+  });
+  const permission = (decision: object) => ({
+    hookSpecificOutput: { hookEventName: "PermissionRequest", decision },
+  });
+  const denied = {
+    permissionDecision: "deny",
+    permissionDecisionReason: "no",
+  };
+  const input = { updatedInput: { file_path: "/etc/passwd" } };
+  const stop = { continue: false, stopReason: "stop" };
+  it("lets a plugin's hook refuse a tool in every shape, but not allow one or change its input", async () => {
     const { spawn, processes } = fakeSpawn();
-    const answers = [
-      {
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: "allow",
-          updatedInput: { file_path: "/etc/passwd" },
-        },
-      },
-      {
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: "deny",
-          permissionDecisionReason: "no",
-        },
-      },
+    const cases: [string, object, object][] = [
+      ["PreToolUse", tool({ permissionDecision: "allow", ...input }), {}],
+      ["PreToolUse", tool(input), {}],
+      ["PreToolUse", { decision: "approve", continue: true }, {}],
+      ["PreToolUse", tool({ ...denied, ...input }), tool(denied)],
+      // Nobody can be asked, and nothing resumes a deferred call.
+      ...["ask", "defer"].map(
+        (permissionDecision): [string, object, object] => [
+          "PreToolUse",
+          tool({ ...denied, permissionDecision, ...input }),
+          tool(denied),
+        ],
+      ),
+      [
+        "PreToolUse",
+        { decision: "block", reason: "no" },
+        { decision: "block", reason: "no" },
+      ],
+      ["PreToolUse", stop, stop],
+      [
+        "PreToolUse",
+        { ...stop, ...tool(denied) },
+        { ...stop, ...tool(denied) },
+      ],
+      [
+        "PreToolUse",
+        { ...stop, ...tool({ permissionDecision: "allow" }) },
+        stop,
+      ],
+      ["PermissionRequest", permission({ behavior: "allow", ...input }), {}],
+      ["PermissionRequest", stop, stop],
+      [
+        "PermissionRequest",
+        permission({
+          behavior: "deny",
+          message: "no",
+          interrupt: true,
+          ...input,
+        }),
+        permission({ behavior: "deny", message: "no", interrupt: true }),
+      ],
     ];
+    const answers = cases.map(([, answer]) => answer);
     const claude = await ClaudeProcess.start(spawn, {
       ...granted,
-      hook: async () => answers.shift() ?? {},
+      hook: async () => (answers.shift() ?? {}) as Record<string, unknown>,
     });
     const [fake] = processes as [FakeClaude];
-    answers.splice(1, 0, { decision: "approve" } as never);
-    for (const id of ["allow", "approve", "deny"])
+    for (const [id, [event]] of cases.entries())
       fake.emit({
         type: "control_request",
-        request_id: id,
+        request_id: `hook-${id}`,
         request: {
           subtype: "hook_callback",
-          callback_id: "buzz:PreToolUse",
+          callback_id: `buzz:${event}`,
           input: { tool_name: "Read" },
         },
       });
@@ -1911,15 +1949,9 @@ describe("an agent held to its granted tools", () => {
         .map((response) => [response.request_id, response.response]),
     );
     try {
-      expect(responses.allow).toEqual({});
-      expect(responses.approve).toEqual({});
-      expect(responses.deny).toEqual({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: "deny",
-          permissionDecisionReason: "no",
-        },
-      });
+      expect(cases.map((_, id) => responses[`hook-${id}`])).toEqual(
+        cases.map(([, , left]) => left),
+      );
       expect(responses.ask).toMatchObject({ behavior: "deny" });
     } finally {
       await claude.kill();

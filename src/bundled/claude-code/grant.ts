@@ -158,38 +158,45 @@ const text = (value: unknown) =>
   typeof value === "string" ? value : undefined;
 
 /** A plugin hook's answer about a tool, for a granted session: its refusal,
- * rebuilt from the fields that refuse, or nothing. So no shape of answer
- * allows a tool or changes what it was called with. */
+ * rebuilt from the fields that refuse or stop, or nothing. So no shape of
+ * answer allows a tool or changes what it was called with. */
 export function refusalOnly(event: string, output: Record<string, unknown>) {
   if (event !== "PreToolUse" && event !== "PermissionRequest") return output;
   const specific = record(output.hookSpecificOutput)
     ? output.hookSpecificOutput
     : {};
-  if (specific.permissionDecision === "deny") {
-    const reason = text(specific.permissionDecisionReason);
-    return {
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "deny",
-        ...(reason !== undefined && { permissionDecisionReason: reason }),
-      },
-    };
-  }
-  if (record(specific.decision) && specific.decision.behavior === "deny") {
-    const message = text(specific.decision.message);
-    return {
-      hookSpecificOutput: {
-        hookEventName: "PermissionRequest",
-        decision: {
-          behavior: "deny",
-          ...(message !== undefined && { message }),
-        },
-      },
-    };
+  const refusal: Record<string, unknown> = {};
+  if (output.continue === false) {
+    refusal.continue = false;
+    const reason = text(output.stopReason);
+    if (reason !== undefined) refusal.stopReason = reason;
   }
   if (output.decision === "block") {
+    refusal.decision = "block";
     const reason = text(output.reason);
-    return { decision: "block", ...(reason !== undefined && { reason }) };
+    if (reason !== undefined) refusal.reason = reason;
   }
-  return {};
+  // Asking or deferring holds the call too, and here nobody can be asked.
+  if (["deny", "ask", "defer"].includes(String(specific.permissionDecision))) {
+    const reason = text(specific.permissionDecisionReason);
+    refusal.hookSpecificOutput = {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      ...(reason !== undefined && { permissionDecisionReason: reason }),
+    };
+  } else if (
+    record(specific.decision) &&
+    specific.decision.behavior === "deny"
+  ) {
+    const message = text(specific.decision.message);
+    refusal.hookSpecificOutput = {
+      hookEventName: "PermissionRequest",
+      decision: {
+        behavior: "deny",
+        ...(message !== undefined && { message }),
+        ...(specific.decision.interrupt === true && { interrupt: true }),
+      },
+    };
+  }
+  return refusal;
 }

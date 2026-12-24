@@ -337,6 +337,13 @@ it("shows the conversion line only for the proven converter's message", () => {
     name: "launch",
   });
   expect(conversionLine(rows, new Map())).toBeUndefined();
+  // A line cannot show a reply, so a replied-to one stays a message.
+  expect(
+    conversionLine(
+      rows.map((each) => ({ ...each, replyCount: 1 })),
+      proven,
+    ),
+  ).toBeUndefined();
   // A proof for another author's message is not theirs to show.
   expect(
     conversionLine(rows, new Map([[hex("a"), { by: viewer, name: "launch" }]])),

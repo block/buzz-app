@@ -26,7 +26,7 @@ import {
   createPluginInstallRequests,
   createPluginInstallerService,
 } from "../plugins/installer";
-import { createPluginManager } from "../plugins/manager";
+import { type BundledPlugin, createPluginManager } from "../plugins/manager";
 import { bundledOwner } from "../plugins/provenance";
 import { PLUGIN_REQUEST_REVIEWER } from "../plugins/review-access";
 import * as feature from "./plugin-request-feature";
@@ -67,7 +67,7 @@ async function conversationFor(ctx: Context, bundled: boolean) {
   return conversation;
 }
 
-async function setup() {
+async function setup(extra: BundledPlugin[] = []) {
   const ctx = new Context();
   ctx.provide("relay", { snapshot: () => ({ status: "idle" }) });
   const plugins = createPluginManager(ctx, {
@@ -84,6 +84,7 @@ async function setup() {
       },
     ],
     builtIn: [
+      ...extra,
       {
         manifest: {
           id: PLUGIN_REQUEST_REVIEWER,
@@ -193,7 +194,6 @@ it("keeps the request card, which holds the plugin manager, out of what other pl
       .snapshot()
       .map((entry) => entry.id);
   expect(await ids(false)).not.toContain("plugin-request");
-  // Nor through the service unwrapped from its caller's context.
   const wrapped = await conversationFor(ctx, false);
   const Body = wrapped.ui.MessageBody;
   const preview = render(
@@ -203,6 +203,7 @@ it("keeps the request card, which holds the plugin manager, out of what other pl
     within(preview.container).queryByRole("button", { name: /Review/ }),
   ).toBeNull();
   expect(preview.container).toHaveTextContent(row.content);
+  // Nor through the service unwrapped from its caller's context.
   const unwrapped = Reflect.get(
     wrapped,
     Symbol.for("cordis.original"),
@@ -218,7 +219,24 @@ stubThreadLayout();
 it.each(["conversation", "thread"] as const)(
   "shows only waiting requests in a replaced %s and returns focus as they settle",
   async (kind) => {
-    const { ctx, plugins, agent, requestId, post } = await setup();
+    // Registration ids are local to each plugin. A different renderer can
+    // have the same id and appear first in the bundled reader.
+    const { ctx, plugins, agent, requestId, post } = await setup([
+      {
+        manifest: { id: "example.other", name: "Other", apiVersion: 1 },
+        module: {
+          inject: ["conversation"],
+          apply(ctx) {
+            ctx.conversation.registerMessage({
+              id: "plugin-request",
+              title: "Other",
+              matches: () => false,
+              component: () => <p>Other renderer</p>,
+            });
+          },
+        },
+      },
+    ]);
     const other = keypair();
     const helper = plugins.requests.forAgent({
       pubkey: other.pubkey,
@@ -240,7 +258,24 @@ it.each(["conversation", "thread"] as const)(
         message(other, "chan", "Later", 12 + i),
       ),
     ]);
-    const owner = createRelaySession(null);
+    // A writable channel returns focus to its editor. A read-only
+    // thread has only the conversation itself to receive focus.
+    const owner = createRelaySession(
+      kind === "thread"
+        ? null
+        : {
+            viewer: keypair().pubkey,
+            relayAuthor: keypair().pubkey,
+            media: () => undefined,
+            query: async () => [],
+            writer: {
+              kinds: [9],
+              sign: async () => post,
+              publish: async () => {},
+            },
+          },
+      { outboxStorage: { load: () => [], save() {} } },
+    );
     const { session } = owner;
     const window = {
       ...session.channels.window("chan"),
@@ -328,7 +363,9 @@ it.each(["conversation", "thread"] as const)(
     expect(screen.queryByRole("region", { name: /Plugin request/ })).toBeNull();
     await waitFor(() =>
       expect(
-        screen.getByRole("region", { name: "Conversation in Plan" }),
+        kind === "thread"
+          ? screen.getByRole("region", { name: "Conversation in Plan" })
+          : screen.getByRole("textbox"),
       ).toHaveFocus(),
     );
   },

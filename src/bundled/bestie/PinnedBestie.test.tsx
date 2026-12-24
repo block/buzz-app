@@ -1089,7 +1089,9 @@ it("keeps the welcome, DM and draft mounted beside a thread and closes its tab w
   expect(composer).toHaveTextContent("Main draft");
   const reply = screen.getByRole("textbox", { name: "Reply to thread" });
   await user.type(reply, "Reply draft");
-  await user.click(screen.getByRole("button", { name: "Close tab pane" }));
+  await user.click(
+    screen.getByRole("button", { name: "Close all tabs in side pane" }),
+  );
   expect(composer).toHaveTextContent("Main draft");
   expect(
     screen.queryByRole("tab", { name: /Are you there\?/ }),

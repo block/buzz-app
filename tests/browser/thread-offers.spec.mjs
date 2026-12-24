@@ -460,7 +460,7 @@ test.describe("Side-pane thread placement", () => {
     app.threadSummary(fourth.id, [app.viewer], 1);
     await holdOffer(page, () => activate(viewThread(page, fourth)));
     await page
-      .getByRole("button", { name: "Close tab pane", exact: true })
+      .getByRole("button", { name: "Close all tabs in side pane", exact: true })
       .click();
     await expect(tab(/Thread root 1/)).toHaveCount(0);
     expect(await aborted(page)).toBe(true);

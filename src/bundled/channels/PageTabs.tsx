@@ -1236,8 +1236,8 @@ export function PageTabs({
                         <IconButton
                           hint="familiar"
                           size="toolbar"
-                          aria-label="Close tab pane"
-                          title="Close tab pane"
+                          aria-label="Close all tabs in side pane"
+                          title="Close all tabs in side pane"
                           onClick={secondary.closeSidePane}
                           icon={<XIcon size="1rem" aria-hidden="true" />}
                         />

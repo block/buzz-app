@@ -648,8 +648,8 @@ export function BestieConversation({
     <IconButton
       size="sm"
       variant="ghost"
-      aria-label="Close tab pane"
-      title="Close tab pane"
+      aria-label="Close all tabs in side pane"
+      title="Close all tabs in side pane"
       icon={<XIcon size="1rem" />}
       onClick={secondary.closeSidePane}
     />

@@ -158,7 +158,10 @@ for (const destination of ["reply", "off-window root"]) {
       await expect(panel).toBeHidden();
       if (hiddenBy === "closed")
         await workspace
-          .getByRole("button", { name: "Close tab pane", exact: true })
+          .getByRole("button", {
+            name: "Close all tabs in side pane",
+            exact: true,
+          })
           .click();
       // This journey tests focus, not activity expiry. A slow runner can spend
       // most of the 30 s activity window above, and the popover only opens and

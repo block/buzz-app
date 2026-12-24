@@ -1274,7 +1274,7 @@ export function useConversationTabs({
     return true;
   };
   const closePane = () => {
-    if (!currentVisit()) return;
+    if (!currentVisit() || navigationSignal?.aborted) return;
     focusSplit.current = true;
     tabState.setPaneOpen(false);
   };

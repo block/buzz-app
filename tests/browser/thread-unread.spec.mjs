@@ -245,7 +245,7 @@ test.describe("mentioned reply priority", () => {
     await page.clock.runFor(1000);
     // Close Alpha's pane and its selected thread, then leave the channel.
     await page
-      .getByRole("button", { name: "Close tab pane", exact: true })
+      .getByRole("button", { name: "Close all tabs in side pane", exact: true })
       .click();
     await page.locator("button[data-channel-id=beta]").click();
     await expect(
@@ -1143,7 +1143,10 @@ for (const { paneOpen, width } of [
     await page.clock.runFor(1000);
     if (!paneOpen)
       await page
-        .getByRole("button", { name: "Close tab pane", exact: true })
+        .getByRole("button", {
+          name: "Close all tabs in side pane",
+          exact: true,
+        })
         .click();
     await beta.click();
     await expect(

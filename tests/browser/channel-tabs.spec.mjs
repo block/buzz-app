@@ -161,13 +161,16 @@ test("content-opened tabs restore drafts without offering blank-tab creation", a
   ).toHaveCount(0);
   await expect(split).toHaveCount(0);
   await expect(
-    workspace.getByRole("button", { name: "Close tab pane", exact: true }),
+    workspace.getByRole("button", {
+      name: "Close all tabs in side pane",
+      exact: true,
+    }),
   ).toBeVisible();
   await composer.fill("Beta draft");
   // The pane's close button closes its tabs; reopening the content restores
   // the channel's draft.
   await workspace
-    .getByRole("button", { name: "Close tab pane", exact: true })
+    .getByRole("button", { name: "Close all tabs in side pane", exact: true })
     .click();
   await expect(workspace).toHaveCount(0);
   await expect(split).toHaveCount(0);
@@ -348,7 +351,7 @@ test.describe("crowded content tabs", () => {
     await expect(tabs).toHaveCount(6);
     await settlePanelMotion(page);
     const outside = workspace.getByRole("button", {
-      name: "Close tab pane",
+      name: "Close all tabs in side pane",
       exact: true,
     });
     const thumbColor = () =>

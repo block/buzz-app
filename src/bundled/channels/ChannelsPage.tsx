@@ -1731,6 +1731,8 @@ function ChannelWorkspace({
     /** The side pane's visibility to restore: a kept tab shows, and a
      * launcher's side panel keeps the visibility it had before the close. */
     paneOpen: boolean;
+    /** The main pane's local tab, when the side pane's closed. */
+    main?: string | undefined;
   }>(undefined);
   /** A local tab has no routed address, so the return of the dismissal made
    * from visit `from` would restore the selection `fallback` had over it.
@@ -1741,6 +1743,7 @@ function ChannelWorkspace({
     id: string,
     pane: "main" | "side",
     paneOpen: boolean,
+    main?: string,
   ) => {
     keptTabReturn.current = {
       from,
@@ -1748,6 +1751,7 @@ function ChannelWorkspace({
       id,
       pane,
       paneOpen,
+      main,
     };
   };
   // A thread's visits are the ones whose address selected it: those this page
@@ -1787,6 +1791,14 @@ function ChannelWorkspace({
       pane === "main" ? tabState.getMainSelected() : tabState.getSelected();
     const keptTab = tabState.tabs.find((tab) => tab.id === keep);
     const keptEntry = entries.find((entry) => panelTabId(entry) === keep);
+    const mainId = pane === "side" ? tabState.getMainSelected() : undefined;
+    const main =
+      tabState.tabs.some((tab) => tab.id === mainId && tab.kind !== "thread") ||
+      entries.some(
+        (entry) => panelTabId(entry) === mainId && !historyPanel(entry),
+      )
+        ? mainId
+        : undefined;
     const current = navigator.snapshot().entry;
     const closesCurrent = dismissalOf([current], visits)(current);
     if (
@@ -1806,6 +1818,7 @@ function ChannelWorkspace({
         keep,
         pane,
         !!(keptTab || keptEntry || keep === "settings") || tabState.paneOpen,
+        main,
       );
     navigator.dismiss(visits, fallback);
     // A later close can retire more visits before the return lands, moving
@@ -2411,6 +2424,7 @@ function ChannelWorkspace({
           else {
             tabState.select(kept.id);
             tabState.setPaneOpen(kept.paneOpen);
+            if (kept.main) tabState.selectMain(kept.main);
           }
           focusKept.current = kept.id;
         }
@@ -4350,8 +4364,8 @@ function ChannelWorkspace({
                           hint="familiar"
                           variant="subtle"
                           size="toolbar"
-                          aria-label="Close tab pane"
-                          title="Close tab pane"
+                          aria-label="Close all tabs in side pane"
+                          title="Close all tabs in side pane"
                           onClick={secondary.closeSidePane}
                           icon={<XIcon size="1rem" aria-hidden="true" />}
                         />

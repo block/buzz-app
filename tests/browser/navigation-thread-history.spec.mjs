@@ -471,7 +471,7 @@ test("dragging thread tabs reorders and crosses panes without losing the reply",
   // side header to drop onto, separating at the main workspace's right edge
   // reveals the pane without creating a blank tab.
   await side
-    .getByRole("button", { name: "Close tab pane", exact: true })
+    .getByRole("button", { name: "Close all tabs in side pane", exact: true })
     .click();
   await expect(side).toBeHidden();
   const bounds = await main.boundingBox();

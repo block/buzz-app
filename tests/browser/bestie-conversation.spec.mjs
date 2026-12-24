@@ -248,7 +248,9 @@ test("the pane's close button closes its tabs and keeps the chat", async ({
   await expect(
     page.getByRole("textbox", { name: "Profile note" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Close tab pane" }).click();
+  await page
+    .getByRole("button", { name: "Close all tabs in side pane" })
+    .click();
   await expect(page.locator("[data-panel-dock]:not([hidden])")).toHaveCount(0);
   await expect(page.locator("[data-panel-workspace] [role=tab]")).toHaveCount(
     0,
@@ -264,7 +266,9 @@ test("the pane's close button closes its tabs and keeps the chat", async ({
     .click();
   const reply = page.getByRole("textbox", { name: "Reply to thread" });
   await reply.fill("Unsent reply");
-  await page.getByRole("button", { name: "Close tab pane" }).click();
+  await page
+    .getByRole("button", { name: "Close all tabs in side pane" })
+    .click();
   await expect(reply).toHaveCount(0);
   await page
     .getByRole("button", { name: "View thread: 1 reply" })

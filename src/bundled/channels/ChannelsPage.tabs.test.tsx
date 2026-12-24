@@ -2233,6 +2233,67 @@ it("retains a pushed profile tab when navigation applies its visit and returns o
   ]);
 });
 
+it("the side pane's X keeps a main-pane app selected beside a launcher's side panel", async () => {
+  setThreadPlacementPreference("side");
+  const host = createNavigationController(createMemoryHistory());
+  const h = await page("stream", host.navigation, true);
+  const initial = h.navigation;
+  const notes = h.panels.snapshot()[0];
+  if (!initial || !notes) throw new Error("Missing fixture");
+  Object.assign(notes, { channelPlacement: "side" });
+  const present = () => {
+    const { attempt } = host.navigation.snapshot();
+    h.present({
+      ...initial,
+      entryId: attempt.entry.id,
+      target: attempt.entry.target,
+      signal: attempt.signal,
+      ...(attempt.traversal && { traversal: attempt.traversal }),
+      complete: (result) => host.complete(attempt, result),
+      resolve: (target) => host.resolve(attempt, target),
+    });
+  };
+  const {
+    messageId: _message,
+    threadRootId: _root,
+    ...conversation
+  } = initial.target as Extract<
+    PageNavigation["target"],
+    { kind: "conversation" }
+  >;
+  act(() => void host.navigation.open(conversation));
+  present();
+  const state = renderHook(() => useChannelTabState(h.session, "alpha"));
+  act(() => state.result.current.setTabs(() => []));
+  act(() => {
+    h.panels.requestOpen({
+      channelId: "alpha",
+      target: "https://app.example/",
+    });
+  });
+  const app = state.result.current.selected;
+  act(() => state.result.current.moveEntry(app, "main"));
+  act(() => state.result.current.selectMain(undefined));
+  await h.open();
+  act(() => void host.navigation.open(initial.target));
+  present();
+  await screen.findByRole("tab", { name: "Initiating thread" });
+  fireEvent.click(screen.getByRole("tab", { name: "App" }));
+
+  await h.user.click(
+    screen.getByRole("button", { name: "Close all tabs in side pane" }),
+  );
+  present();
+  expect(
+    screen.queryByRole("tab", { name: "Initiating thread" }),
+  ).not.toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "App" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(screen.getByRole("textbox", { name: "Notes draft" })).toBeVisible();
+});
+
 it("tells plugins the conversation in view, following side tabs, and opens one beside it", async () => {
   const focus = createConversationFocus();
   const h = await page(

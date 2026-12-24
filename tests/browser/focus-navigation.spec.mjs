@@ -758,7 +758,7 @@ test.extend({ companionFixture: true })(
     await expect(conversation).not.toHaveAttribute("inert");
     await openChannelDetails(page);
     const closePane = page.getByRole("button", {
-      name: "Close tab pane",
+      name: "Close all tabs in side pane",
       exact: true,
     });
     await expect(closePane).toBeVisible();

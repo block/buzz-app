@@ -452,7 +452,9 @@ test("both panes restore after a full browser restart", async ({
     .toEqual(expectedMain.slice(1));
   await close(restored.first()).click();
   await expect.poll(() => tabIds(restored)).toEqual(expectedSide.slice(1));
-  await reopened.getByRole("button", { name: "Close tab pane" }).click();
+  await reopened
+    .getByRole("button", { name: "Close all tabs in side pane" })
+    .click();
   // Closing the pane's tabs is the last change. Reopen immediately with no storage poll or wait.
   const again = await disk.open();
   await again.goto(app.origin);

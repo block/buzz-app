@@ -124,6 +124,7 @@ export const test = base.extend({
   threadUnreadNewerRows: [0, { option: true }],
   exactMessages: [false, { option: true }],
   openSearch: [false, { option: true }],
+  inlineSearchReply: [false, { option: true }],
   searchAuthor: [false, { option: true }],
   soloChannels: [[], { option: true }],
   // Ordinary channels whose composer sends, as Solo chats' do.
@@ -252,6 +253,7 @@ export const test = base.extend({
       threadUnreadNewerRows,
       exactMessages,
       openSearch,
+      inlineSearchReply,
       searchAuthor,
       soloChannels,
       sendChannels,
@@ -892,6 +894,27 @@ export const test = base.extend({
       );
     let searchTarget;
     let exact;
+    if (openSearch) {
+      const root = sign(
+        9,
+        [["h", OPEN_CHANNEL]],
+        "Public conversation root",
+        userKey,
+        1699999000,
+      );
+      searchTarget = sign(
+        9,
+        [
+          ["h", OPEN_CHANNEL],
+          ["e", root.id, "", "reply"],
+        ],
+        "crew-search exact public reply",
+        userKey,
+        1699999001,
+      );
+      histories.set(`primary/${OPEN_CHANNEL}`, [root]);
+      targetEvents.push(searchTarget);
+    }
     if (exactMessages) {
       const exactChannelId = guestChannelId ?? "alpha";
       const root = histories.get(`primary/${exactChannelId}`)[2];
@@ -1023,6 +1046,10 @@ export const test = base.extend({
     const threadReplies = new Map(
       exact ? [[exact.root.id, exact.replies]] : [],
     );
+    if (searchTarget)
+      threadReplies.set(searchTarget.tags.find(([key]) => key === "e")[1], [
+        searchTarget,
+      ]);
     const threadSummaries = [];
     // Viewer replies older than the unread sample: the thread view and the
     // conversation lookup return them, but channel unread evidence never does.
@@ -1085,20 +1112,17 @@ export const test = base.extend({
         );
       }
     }
-    if (openSearch) {
+    if (inlineSearchReply) {
       const history = histories.get("primary/alpha");
-      let root = history.find((event) => event.content === "Thread root 0");
-      if (!root) {
-        root = sign(9, [["h", "alpha"]], "Thread root 0", userKey, 1699999000);
-        history.push(root);
-      }
+      const root = history.find((event) => event.content === "Thread root 0");
+      if (!root) throw new Error("Inline Search reply requires threadUnread");
       searchTarget = sign(
         9,
         [
           ["h", "alpha"],
           ["e", root.id, "", "reply"],
         ],
-        "crew-search exact public reply",
+        "crew-search inline reply",
         userKey,
         root.created_at + 1,
       );

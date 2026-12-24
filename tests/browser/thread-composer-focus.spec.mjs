@@ -241,7 +241,7 @@ test.describe("inline reveal", () => {
   }
 
   test.describe("Search", () => {
-    test.use({ openSearch: true });
+    test.use({ openSearch: true, inlineSearchReply: true });
 
     test("a closing Search dialog does not cancel a late reply focus handoff", async ({
       page,

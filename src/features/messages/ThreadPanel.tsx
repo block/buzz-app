@@ -81,7 +81,7 @@ import {
 import { useProfileGeneration, useRowProfiles } from "../relay/react";
 import { diffPreview, rowProfileIds } from "../relay/membership";
 import { plainText } from "../markdown/plain-text";
-import { mediaTimeTargets } from "./media-timecode";
+import { mediaTimeTargets, parseMediaTimeReply } from "./media-timecode";
 import { createMediaSeek, type MediaSeek } from "./collapsed-media";
 import type { DetailsState } from "./DetailsMessage";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
@@ -2468,29 +2468,36 @@ function ThreadMessages({
     },
     [rootId, onOpenMediaReview, hasMediaComments],
   );
-  const seekFor = useMemo(() => {
-    const viewerAvailable = !localOnly && !!onOpenMediaReview;
-    const targetFor = mediaTimeTargets(
-      snapshot.target ? [...rows, snapshot.target] : rows,
-      rootId,
-    );
-    // Inline seek reaches the whole root media group. Only the viewer can
-    // select one file out of several or open a reply's video.
-    const inline =
-      snapshot.root?.attachments.filter((item) => item.kind === "video")
-        .length === 1;
-    const handlers = new Map<string, (seconds: number) => void>();
+  const targetFor = useMemo(
+    () =>
+      mediaTimeTargets(
+        snapshot.target ? [...rows, snapshot.target] : rows,
+        rootId,
+      ),
+    [rows, snapshot.target, rootId],
+  );
+  const viewerAvailable = !localOnly && !!onOpenMediaReview;
+  const inline =
+    snapshot.root?.attachments.filter((item) => item.kind === "video")
+      .length === 1;
+  // A reply can outlive its video's owner. Resolve again on click against
+  // the committed thread, without changing callbacks on every arrival.
+  const currentTarget = useRef(targetFor);
+  useLayoutEffect(() => {
+    currentTarget.current = targetFor;
+  }, [targetFor]);
+  const seekHandler = useMemo(() => {
+    const handlers = new WeakMap<ChannelMessage, (seconds: number) => void>();
     return (comment: ChannelMessage) => {
-      const target = targetFor(comment);
-      if (!target) return;
-      const { owner, attachment } = target;
-      if (!viewerAvailable && (!inline || owner.id !== rootId)) return;
-      let seek = handlers.get(attachment.url);
+      let seek = handlers.get(comment);
       if (!seek) {
         seek = (seconds: number) => {
+          const target = currentTarget.current(comment);
+          if (!target) return;
+          const { owner, attachment } = target;
           if (viewerAvailable)
             openRootMedia(owner.id, attachment, Math.max(0, seconds - 3));
-          else
+          else if (inline && owner.id === rootId)
             setMediaSeek((current) =>
               createMediaSeek(
                 scope,
@@ -2500,20 +2507,25 @@ function ThreadMessages({
               ),
             );
         };
-        handlers.set(attachment.url, seek);
+        handlers.set(comment, seek);
       }
       return seek;
     };
-  }, [
-    rows,
-    snapshot.target,
-    snapshot.root,
-    rootId,
-    localOnly,
-    scope,
-    onOpenMediaReview,
-    openRootMedia,
-  ]);
+  }, [viewerAvailable, openRootMedia, inline, rootId, scope]);
+  const seekFor = useCallback(
+    (comment: ChannelMessage) => {
+      const target = targetFor(comment);
+      if (
+        !target ||
+        comment.diff ||
+        !parseMediaTimeReply(comment.forward?.note ?? comment.content)
+      )
+        return;
+      if (!viewerAvailable && (!inline || target.owner.id !== rootId)) return;
+      return seekHandler(comment);
+    },
+    [targetFor, viewerAvailable, inline, rootId, seekHandler],
+  );
   useLayoutEffect(() => {
     incomingRelays.current.clear();
     const previous = previousReplies.current;

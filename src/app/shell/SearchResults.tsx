@@ -752,9 +752,7 @@ export function SearchResults({
     : "";
   const observingSearch =
     !!telemetryCommunity &&
-    telemetryEmitter.hasListeners("search", telemetryCommunity, {
-      requireCommunities: true,
-    });
+    telemetryEmitter.hasListeners("search", telemetryCommunity);
   const telemetryKey = observingSearch
     ? JSON.stringify([
         telemetryCommunity,

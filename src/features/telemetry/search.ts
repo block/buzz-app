@@ -43,9 +43,7 @@ export function createSearchTelemetry(
   const active = (value: Query) =>
     query === value &&
     session === value.session &&
-    emitter.hasListeners("search", value.session.community, {
-      requireCommunities: true,
-    }) &&
+    emitter.hasListeners("search", value.session.community) &&
     emitter.revision("search") === value.session.revision;
   const identity = (value: Query) => ({
     sessionId: value.session.id,
@@ -83,11 +81,7 @@ export function createSearchTelemetry(
       info: SearchQueryInfo,
       evaluatesMessages = true,
     ) {
-      if (
-        !emitter.hasListeners("search", context.community, {
-          requireCommunities: true,
-        })
-      ) {
+      if (!emitter.hasListeners("search", context.community)) {
         close("subscribers_changed");
         return;
       }
@@ -100,9 +94,7 @@ export function createSearchTelemetry(
       if (session && session.revision !== emitter.revision("search"))
         close("subscribers_changed");
       if (!session) {
-        const emit = emitter.capture("search", context.community, {
-          requireCommunities: true,
-        });
+        const emit = emitter.capture("search", context.community);
         if (!emit) return;
         // A first subscriber can attach after a read was already dispatched too.
         cohortRetired = true;
@@ -121,9 +113,7 @@ export function createSearchTelemetry(
       }
       // A listener can dispose itself (or change the cohort) during sessionStart.
       if (
-        !emitter.hasListeners("search", context.community, {
-          requireCommunities: true,
-        }) ||
+        !emitter.hasListeners("search", context.community) ||
         session.revision !== emitter.revision("search")
       )
         return;

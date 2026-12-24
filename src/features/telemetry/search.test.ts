@@ -1,6 +1,6 @@
 import { Context } from "@deepseek-ai/cordis";
 import { afterEach, assert, expect, it, vi } from "vitest";
-import { createTelemetryEmitter } from "./emitter";
+import { createTelemetryEmitter, telemetryEmitter } from "./emitter";
 import type { TelemetrySubscriptionOptions } from "./events";
 import { createSearchTelemetry } from "./search";
 import { TelemetryService } from "./service";
@@ -311,13 +311,24 @@ it.each([undefined, null, "https://relay.test", 42, {}])(
 );
 
 it("ignores unscoped search subscriptions without an explicit community allowlist", () => {
-  const emitter = createTelemetryEmitter();
+  const emitter = createTelemetryEmitter({ requireCommunities: ["search"] });
   const listener = vi.fn();
   emitter.subscribe("search", listener);
   const observer = createSearchTelemetry(emitter);
   observer.update("one", context, info);
   expect(observer.observe("one")?.request()).toBeUndefined();
   expect(listener).not.toHaveBeenCalled();
+
+  const globalListener = vi.fn();
+  const off = telemetryEmitter.subscribe("search", globalListener);
+  try {
+    const defaultObserver = createSearchTelemetry();
+    defaultObserver.update("one", context, info);
+    expect(defaultObserver.observe("one")?.request()).toBeUndefined();
+    expect(globalListener).not.toHaveBeenCalled();
+  } finally {
+    off();
+  }
 });
 
 it("does not deliver to a consumer removed by an earlier listener during the same event", () => {

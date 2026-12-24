@@ -2,6 +2,7 @@ import type {
   TelemetrySubscriptionOptions,
   TelemetryTopics,
 } from "./events.ts";
+import type {} from "./search-events.ts";
 
 type Entry<T> = {
   active: boolean;
@@ -9,14 +10,21 @@ type Entry<T> = {
   communities?: ReadonlySet<string>;
 };
 
+export type TelemetryEmitterOptions<Topics extends object = TelemetryTopics> =
+  Readonly<{
+    /** Topics that only deliver to subscribers with an explicit `communities` allowlist. */
+    requireCommunities?: readonly Extract<keyof Topics, string>[];
+  }>;
+
 const accepts = (
   entry: { communities?: ReadonlySet<string> },
   community?: string,
+  requireCommunities = false,
 ) => {
   if (entry.communities) {
     return community !== undefined && entry.communities.has(community);
   }
-  return true;
+  return !requireCommunities;
 };
 
 export function normalizeCommunities(
@@ -37,11 +45,12 @@ export function normalizeCommunities(
   );
 }
 
-export function createTelemetryEmitter<
-  Topics extends object = TelemetryTopics,
->() {
+export function createTelemetryEmitter<Topics extends object = TelemetryTopics>(
+  options?: TelemetryEmitterOptions<Topics>,
+) {
   const topics = new Map<string, Set<Entry<unknown>>>();
   const revisions = new Map<string, number>();
+  const required = new Set<string>(options?.requireCommunities);
 
   const entriesFor = (topic: string) => {
     let set = topics.get(topic);
@@ -63,9 +72,16 @@ export function createTelemetryEmitter<
     ) {
       const entries = topics.get(topic);
       if (!entries?.size) return false;
-      if (community === undefined) return true;
+      const requireCommunities = required.has(topic);
+      if (community === undefined) {
+        if (!requireCommunities) return true;
+        for (const entry of entries) {
+          if (entry.communities?.size) return true;
+        }
+        return false;
+      }
       for (const entry of entries) {
-        if (accepts(entry, community)) return true;
+        if (accepts(entry, community, requireCommunities)) return true;
       }
       return false;
     },
@@ -102,8 +118,9 @@ export function createTelemetryEmitter<
     ) {
       const entries = topics.get(topic);
       if (!entries?.size) return;
+      const requireCommunities = required.has(topic);
       const captured = [...entries].filter((entry) =>
-        accepts(entry, community),
+        accepts(entry, community, requireCommunities),
       );
       if (!captured.length) return;
       return (payload: Topics[K]) => {
@@ -134,4 +151,6 @@ export function createTelemetryEmitter<
 export type TelemetryEmitter<Topics extends object = TelemetryTopics> =
   ReturnType<typeof createTelemetryEmitter<Topics>>;
 
-export const telemetryEmitter = createTelemetryEmitter();
+export const telemetryEmitter = createTelemetryEmitter({
+  requireCommunities: ["search"],
+});

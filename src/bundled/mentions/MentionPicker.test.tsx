@@ -805,3 +805,66 @@ it("preserves agent-list recovery backoff and warning when inline MentionComplet
     owner.dispose();
   }
 });
+
+it("inline MentionCompletion Retry rereads a failed agent library even without inviteAgents", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const agentKey = "f".repeat(64);
+  let failRelay = true;
+  let reads = 0;
+  const { owner, viewer } = createPickerSession({
+    onInventory: async () => {
+      reads++;
+      if (failRelay) throw new ReadError("denied", "Denied (403)", 403);
+      return [
+        signed(viewer, {
+          kind: 30177,
+          tags: [["d", agentKey]],
+          content: JSON.stringify({ name: "Recovered Inline" }),
+        }),
+      ];
+    },
+  });
+  let published:
+    | import("../../features/conversation/contracts").CompletionResult
+    | undefined;
+  const publish = (
+    result: import("../../features/conversation/contracts").CompletionResult,
+  ) => {
+    published = result;
+    return () => {};
+  };
+  try {
+    // Load the roster and fail the library (as the naming plugin does on startup).
+    owner.session.channels.ensureList();
+    await owner.session.agentLibrary.refresh();
+    expect(reads).toBe(1);
+    expect(owner.session.agentLibrary.snapshot().status).toBe("error");
+
+    render(
+      <MentionCompletion
+        session={owner.session}
+        scope="test"
+        channelId={CHANNEL}
+        inviteAgents={false}
+        observation={{ text: "@", start: 1, end: 1, revision: 1 }}
+        query={{ start: 0, end: 1, query: "" }}
+        publish={publish}
+      />,
+    );
+    await waitFor(() => expect(published?.retry).toBeDefined());
+    expect(published?.status).toContain("Could not load agents");
+
+    failRelay = false;
+    act(() => published?.retry?.());
+    await waitFor(() => expect(reads).toBe(2));
+    await waitFor(() =>
+      expect(owner.session.agentLibrary.snapshot().status).toBe("ready"),
+    );
+    expect(
+      owner.session.agentLibrary.snapshot().identities.map((a) => a.pubkey),
+    ).toEqual([agentKey]);
+  } finally {
+    warn.mockRestore();
+    owner.dispose();
+  }
+});

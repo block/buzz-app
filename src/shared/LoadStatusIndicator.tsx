@@ -1,5 +1,4 @@
 import {
-  useCallback,
   useLayoutEffect,
   useRef,
   useState,
@@ -41,11 +40,9 @@ export type LoadStatusIndicatorProps = {
   pending?: boolean | undefined;
   /** Omit when retrying cannot fix the failure (for example, a deleted target). */
   onRetry?: (() => void) | undefined;
-  /** Keep a single inline icon on no-hover (touch) devices and reveal `reason`
-   * and Retry in a compact popover on tap. */
-  touchPopover?: boolean | undefined;
-  /** Accessible trigger name for the touch popover button (what tapping opens),
-   * such as "Agent list problem". Defaults to `label`. */
+  /** When set, keeps a single inline icon on no-hover (touch) devices and opens
+   * a compact popover with `reason` and Retry on tap, using this string as the
+   * trigger and dialog accessible name (e.g. "Agent list problem"). */
   touchLabel?: string | undefined;
   /** Element to focus if this indicator unmounts while its control holds focus. */
   focusAfter?: RefObject<HTMLElement | null> | undefined;
@@ -62,7 +59,6 @@ export function LoadStatusIndicator({
   reason,
   pending = false,
   onRetry,
-  touchPopover = false,
   touchLabel,
   focusAfter,
   buttonRef,
@@ -74,23 +70,15 @@ export function LoadStatusIndicator({
     () => false,
   );
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const button = useRef<HTMLButtonElement | null>(null);
+  const root = useRef<HTMLSpanElement | null>(null);
   const popup = useRef<HTMLDivElement | null>(null);
-  const attachButton = useCallback(
-    (element: HTMLButtonElement | null) => {
-      button.current = element;
-      if (typeof buttonRef === "function") buttonRef(element);
-      else if (buttonRef) buttonRef.current = element;
-    },
-    [buttonRef],
-  );
   useLayoutEffect(
     () => () => {
       if (!focusAfter) return;
       const active = document.activeElement;
       if (
-        active === button.current ||
-        (active instanceof Node && !!popup.current?.contains(active))
+        active instanceof Node &&
+        (!!root.current?.contains(active) || !!popup.current?.contains(active))
       )
         focusAfter.current?.focus();
     },
@@ -116,10 +104,9 @@ export function LoadStatusIndicator({
   const rootClass = className
     ? `${styles.indicator} ${className}`
     : styles.indicator;
-  const useTouchPopover = !!onRetry && touchPopover && noHover;
-  const popoverLabel = touchLabel ?? label;
+  const useTouchPopover = !!onRetry && !!touchLabel && noHover;
   return (
-    <span className={rootClass} {...(role ? { role } : {})}>
+    <span ref={root} className={rootClass} {...(role ? { role } : {})}>
       {useTouchPopover ? (
         <>
           <span className="sr-only">{reason}</span>
@@ -127,10 +114,10 @@ export function LoadStatusIndicator({
             <PopoverTrigger
               render={
                 <IconButton
-                  ref={attachButton}
+                  ref={buttonRef}
                   size="xs"
                   variant={state === "error" ? "destructive" : "ghost"}
-                  aria-label={popoverLabel}
+                  aria-label={touchLabel}
                   title={reason}
                   loading={pending}
                   icon={icon}
@@ -143,12 +130,7 @@ export function LoadStatusIndicator({
               align="end"
               sideOffset={4}
               size="compact"
-              aria-label={popoverLabel}
-              finalFocus={() =>
-                button.current?.isConnected
-                  ? true
-                  : (focusAfter?.current ?? false)
-              }
+              aria-label={touchLabel}
             >
               <div className={styles.popover}>
                 <p className="text-caption text-subtle">{reason}</p>
@@ -178,7 +160,7 @@ export function LoadStatusIndicator({
             <span className="sr-only">{reason}</span>
           ) : null}
           <IconButton
-            ref={attachButton}
+            ref={buttonRef}
             size="xs"
             variant={state === "error" ? "destructive" : "ghost"}
             aria-label={label}

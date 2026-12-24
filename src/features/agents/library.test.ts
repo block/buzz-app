@@ -452,29 +452,15 @@ it("session recovery retries transient failures only for recovery demand, one ba
     ).toEqual([relayRow.tags[0]?.[1], localRow.pubkey]);
     expect(owner.session.recovery?.snapshot().recovering).toBe(false);
 
-    // Same-turn handoff (e.g., remounting inline @ completion per keystroke)
-    // preserves recovery backoff and notice; actual release stops retries.
+    // Releasing chooser demand stops transient retries even while plain retain stays held.
     mode = "transient";
     const failing = owner.session.agentLibrary.refresh();
     while (!owner.session.recovery?.snapshot().recovering)
       await vi.advanceTimersByTimeAsync(500);
     await failing;
-    await vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS);
-    expect(owner.session.recovery?.snapshot().shown).toBe(true);
-    const attemptBeforeHandoff = owner.session.recovery?.snapshot().attempt;
-    chooserRelease();
-    const nextChooserRelease = owner.session.agentChoices.retain({
-      recovery: true,
-    });
-    await Promise.resolve();
     expect(owner.session.recovery?.snapshot().recovering).toBe(true);
-    expect(owner.session.recovery?.snapshot().shown).toBe(true);
-    expect(owner.session.recovery?.snapshot().attempt).toBe(
-      attemptBeforeHandoff,
-    );
-
     const beforeRelease = relayAttempts;
-    nextChooserRelease();
+    chooserRelease();
     await Promise.resolve();
     expect(owner.session.recovery?.snapshot().recovering).toBe(false);
     await vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS * 2);

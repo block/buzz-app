@@ -655,7 +655,6 @@ export function MentionPicker({
                   touchLabel={loadIssue.touchLabel}
                   reason={loadIssue.reason}
                   onRetry={loadIssue.retry}
-                  touchPopover
                   focusAfter={searchInput}
                 />
               )}

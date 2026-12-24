@@ -498,8 +498,12 @@ export function MentionCompletion({
               model.directory.retry();
               // Reread the agent library only when it failed: while a reload
               // runs, shown rows that depend on it are disabled.
+              const library = session.agentLibrary.snapshot();
               void session.agentChoices.refresh(
-                (model.includeLegacy && agentsError) || teams.includeLegacy,
+                (model.includeLegacy && agentsError) ||
+                  teams.includeLegacy ||
+                  (agentsError &&
+                    (library.status === "error" || !!library.error)),
                 { fresh: true },
               );
               void session.archives?.refresh();

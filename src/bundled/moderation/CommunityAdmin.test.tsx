@@ -831,7 +831,7 @@ it("clears an unsubmitted confirmation when history leaves Members", async () =>
   expect(calls.some((call) => call.route === "member")).toBe(false);
 });
 
-it("creates a fresh invite with unchanged limits after leaving the tab", async () => {
+it("creates a fresh, uncopied invite when its limit is chosen again or the tab returns", async () => {
   const user = userEvent.setup();
   let minted = 0;
   const calls = broker({
@@ -848,17 +848,31 @@ it("creates a fresh invite with unchanged limits after leaving the tab", async (
   render(<CommunityAdmin relay={data} active={() => true} />);
   await user.click(await screen.findByRole("tab", { name: "Invite" }));
   await screen.findByDisplayValue("https://primary.example/invite/1");
-  await user.click(
-    screen.getByRole("button", { name: "Choose maximum invite uses" }),
-  );
-  await user.click(
-    await screen.findByRole("menuitemradio", { name: /^1 use$/ }),
-  );
+  const chooseOneUse = async () => {
+    await user.click(
+      screen.getByRole("button", { name: "Choose maximum invite uses" }),
+    );
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: /^1 use$/ }),
+    );
+  };
+  await chooseOneUse();
   await screen.findByDisplayValue("https://primary.example/invite/2");
+  await user.click(screen.getByRole("button", { name: "Copy link" }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Copy link" })).toHaveTextContent(
+      "Copied",
+    ),
+  );
+  await chooseOneUse();
+  await screen.findByDisplayValue("https://primary.example/invite/3");
+  expect(screen.getByRole("button", { name: "Copy link" })).toHaveTextContent(
+    "Copy link",
+  );
   await user.click(screen.getByRole("tab", { name: "Members" }));
   await user.click(screen.getByRole("tab", { name: "Invite" }));
   expect(
-    await screen.findByDisplayValue("https://primary.example/invite/3"),
+    await screen.findByDisplayValue("https://primary.example/invite/4"),
   ).toBeVisible();
   expect(
     calls
@@ -1122,9 +1136,11 @@ it("withholds a finite link a relay returns for a Never request", async () => {
   await screen.findByDisplayValue("https://primary.example/invite/1");
   await chooseNever(user);
   await user.click(await screen.findByRole("button", { name: "Create link" }));
-  await screen.findByText(
-    "This relay can’t make permanent links yet. Choose an expiry instead.",
-  );
+  expect(
+    await screen.findByText(
+      "This relay can’t make permanent links yet. Choose an expiry instead.",
+    ),
+  ).toHaveRole("status");
   expect(
     screen.getByRole("textbox", { name: "Community invite link" }),
   ).toHaveValue("");

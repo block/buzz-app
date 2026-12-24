@@ -671,6 +671,8 @@ function MembershipContent({
     // The relay requires membership; the admin must confirm a permanent link.
     confirm?: boolean;
   } | null>(null);
+  // Counts choices: choosing the current settings again also makes a new link.
+  const [choice, setChoice] = useState(0);
   // Generation counter: a completion from an older request is ignored.
   const minting = useRef(0);
   // StrictMode replays effects; never mint twice for the same settings.
@@ -725,6 +727,7 @@ function MembershipContent({
       ++minting.current;
       requested.current = "";
       setLink(null);
+      setChoice((count) => count + 1);
       set(value);
     };
   }
@@ -928,8 +931,8 @@ function MembershipContent({
             <InputGroup
               trailing={
                 <InviteLinkButton
-                  // New settings make a new link, which has not been copied.
-                  key={settings}
+                  // Each choice makes a new link, which has not been copied.
+                  key={choice}
                   url={url}
                   pending={pending}
                   failed={!!current?.failed}

@@ -2,7 +2,8 @@
  * When a session's relay activity list reads `since`, per
  * `docs/buzz-v1-activity.md` "What a client does": on start, on reconnect
  * after a random 0–10 s, when the window gains focus, after joining a
- * channel, and when the relay signals that another device changed read state.
+ * channel, when hidden DMs change, and when the relay signals that another
+ * device changed read state.
  * Live messages change rows in between, and the NIP-RS carryover runs
  * as soon as it can.
  */
@@ -19,6 +20,7 @@ import {
 } from "./activity-api";
 import { OWN_SIGNALS_MAX, type ActivityStore } from "./activity-store";
 import { liveMessage } from "./activity-unread";
+import type { ChannelLifecycleCapability } from "./channel-lifecycle";
 import type { RelayEvent } from "./events";
 import type { CarryoverChannel } from "./unread";
 import type { OwnFilter, OwnSink } from "./live";
@@ -52,12 +54,21 @@ export type RelayActivityBinding = Readonly<{
   /** Locally held event by id, so live deletions targeting a known
    * non-mention do not trigger a `totals.mention` recheck. */
   event?: (id: string) => RelayEvent | undefined;
+  /** Who wrote a message, when this session holds it. */
+  author(id: string): string | undefined;
+  /** Whether you are in a channel: the relay lists no threads of others. */
+  canParticipate(channelId: string): boolean;
+  /** Whether you chose to follow a thread. */
+  followed(channelId: string, rootId: string): boolean;
   /** Confirmed mute preferences for the mute sync: continues reporting
    * confirmed changes even if a later preferences refresh fails (whereas
    * `source.muted` waits for `status === "ready"`). */
   followerMuted?: () => ReadonlySet<string> | undefined;
   subscribeRoster(listener: () => void): () => void;
   subscribeMuted(listener: () => void): () => void;
+  /** Per-viewer DM visibility, so hiding or resurfacing a DM reads `since` for
+   * fresh totals. */
+  visibility?: Pick<ChannelLifecycleCapability, "snapshot" | "subscribe">;
   /** The relay's own key, which signs the read-state signal. */
   relayAuthor?: string | undefined;
   /** A live-only REQ on the current connection; undefined without one. */
@@ -105,6 +116,9 @@ function liveObserver(
   store: ActivityStore,
   viewer: string,
   sentHere: (id: string) => boolean,
+  author: RelayActivityBinding["author"],
+  canParticipate: RelayActivityBinding["canParticipate"],
+  followed: RelayActivityBinding["followed"],
   eventLookup?: (id: string) => RelayEvent | undefined,
 ) {
   const seen = new Set<string>();
@@ -119,7 +133,17 @@ function liveObserver(
       if (seen.size > SEEN_LIMIT)
         seen.delete(seen.values().next().value as string);
       store.observe(
-        message.own ? { ...message, sentHere: sentHere(message.id) } : message,
+        message.own
+          ? { ...message, sentHere: sentHere(message.id) }
+          : {
+              ...message,
+              listsThread:
+                canParticipate(message.channelId) &&
+                ((!!message.parentId && author(message.parentId) === viewer) ||
+                  (!!message.rootId &&
+                    store.supportsFollowSync &&
+                    followed(message.channelId, message.rootId))),
+            },
       );
     }
     let targets: Set<string> | undefined;
@@ -164,6 +188,34 @@ function joinWatcher(
     members = next;
     if (added.length) gained(added);
     else if (removed) lost();
+  };
+}
+
+/** Calls `changed` when the confirmed set of hidden DMs changes. The first
+ * `ready` snapshot—and the first after an `idle` reset such as `clearCache`—
+ * sets the baseline without triggering a read, since the list's start read
+ * already excludes DMs hidden beforehand. A change before that first snapshot
+ * (or in a background community whose sidebar has not refreshed visibility)
+ * still waits for the next list refresh. */
+function hiddenWatcher(
+  visibility: Pick<ChannelLifecycleCapability, "snapshot" | "subscribe">,
+  changed: () => void,
+) {
+  const initial = visibility.snapshot();
+  let hidden: ReadonlySet<string> | undefined =
+    initial.status === "ready" ? new Set(initial.hidden) : undefined;
+  return () => {
+    const { status, hidden: ids } = visibility.snapshot();
+    if (status === "idle") hidden = undefined;
+    if (status !== "ready") return;
+    const last = hidden;
+    const next = new Set(ids);
+    hidden = next;
+    if (
+      last &&
+      (last.size !== next.size || [...next].some((id) => !last.has(id)))
+    )
+      changed();
   };
 }
 
@@ -263,9 +315,13 @@ export function bindRelayActivity({
   follows,
   sentHere,
   event,
+  author,
+  canParticipate,
+  followed,
   followerMuted,
   subscribeRoster,
   subscribeMuted,
+  visibility,
   relayAuthor,
   follow,
   random = Math.random,
@@ -281,11 +337,29 @@ export function bindRelayActivity({
   });
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let routesSettled = false;
+  /** True from `interrupted()` until `reconnect()` arms the catch-up timer. */
+  let interrupted = false;
+  /** Latest `store.lastReadStarted` predating the pending reconnect wait or any
+   * visibility change folded into it. */
+  let reconnectReadsBefore = 0;
   let mutesReady = false;
   let lastSinceSeq = store.sinceReadCompleted;
   let carryScheduled = false;
   let closed = false;
   const sync = () => void store.sync();
+  /** Reads `since` on a hidden-DM change, or folds it into an interruption or
+   * reconnect wait so reconnect keeps its random spread and avoids a second
+   * read. */
+  const onVisibilityChange = () => {
+    if (interrupted || reconnectTimer !== undefined) {
+      reconnectReadsBefore = Math.max(
+        reconnectReadsBefore,
+        store.lastReadStarted,
+      );
+      return;
+    }
+    void store.observeVisibilityChange();
+  };
   let followsDue = false;
   let focused = false;
   let catchingUp = false;
@@ -322,17 +396,19 @@ export function bindRelayActivity({
    * message replayed before then never reaches the rows. */
   const syncSoon = () => {
     const settled = routesSettled && signals?.settled() !== false;
-    const readsBefore = store.lastReadStarted;
+    reconnectReadsBefore = store.lastReadStarted;
     clearTimeout(reconnectTimer);
     reconnectTimer = setTimeout(
       () => {
+        reconnectTimer = undefined;
         let clearedRead = false;
         if (reconnectPending) {
           reconnectPending = false;
           clearedRead = store.reconnect();
         }
-        const covered = !clearedRead && store.coveringRead > readsBefore;
-        const readList = covered ? store.whenRead : store.sync;
+        const covered =
+          !clearedRead && store.coveringRead > reconnectReadsBefore;
+        const readList = covered ? store.whenRead : store.syncNow;
         if (reconnected) catchUp(readList);
         else void readList();
       },
@@ -406,6 +482,9 @@ export function bindRelayActivity({
     source.subscribeEvidence(() => {
       if (!store.isCarried) carry();
     }),
+    ...(visibility
+      ? [visibility.subscribe(hiddenWatcher(visibility, onVisibilityChange))]
+      : []),
   ];
   const onFocus = () => {
     void store.syncIfStale(FOCUS_SYNC_FLOOR_MS);
@@ -416,7 +495,15 @@ export function bindRelayActivity({
   catchUp();
   return {
     /** New live events only, never replay or history. */
-    live: liveObserver(store, source.viewer, sentHere, event),
+    live: liveObserver(
+      store,
+      source.viewer,
+      sentHere,
+      author,
+      canParticipate,
+      followed,
+      event,
+    ),
     /** `set_state` for a mute the preferences already show, with its outcome. */
     mute: (channelId: string, muted: boolean) =>
       mutes.request(channelId, muted ? "muted" : "default"),
@@ -424,12 +511,14 @@ export function bindRelayActivity({
      * renewal, which keeps them, does neither. */
     interrupted() {
       routesSettled = false;
+      interrupted = true;
       reconnectPending = false;
       clearTimeout(reconnectTimer);
       reconnectTimer = undefined;
     },
     reconnect() {
       routesSettled = true;
+      interrupted = false;
       reconnected = true;
       reconnectPending = true;
       signals?.connected();

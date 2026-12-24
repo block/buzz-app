@@ -38,6 +38,7 @@ const attempts = `
       image.src = src;
     });
     await attempt("image", () => image(address + "image"));
+    await attempt("image it holds", () => image("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"));
     await attempt("popup", () => open(address + "popup") !== null);
     await attempt("peer connection", () => "RTCPeerConnection" in globalThis);
     // A nested empty document would bring its own copy of every constructor.

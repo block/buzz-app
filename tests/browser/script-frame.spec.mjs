@@ -93,6 +93,7 @@ test("a frame's script reaches nothing but its port", async ({ page }) => {
     module: "refused",
     worker: "refused",
     image: "refused",
+    "image it holds": "allowed",
     popup: "refused",
     "peer connection": "refused",
     "nested frame's window": "refused",

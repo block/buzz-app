@@ -1425,6 +1425,8 @@ control is there, but every frame ends as `unavailable`.
 - `code` is the body of a function that gets `port`. It starts with an empty
   document, so send everything it needs: libraries inside `code`, data and theme
   colors through the port. Host styles, tokens and components don't reach it.
+- Images load only from `data:` addresses, so put their bytes in `code` or send
+  them through the port. An image with a web address doesn't load.
 - Buzz blocks the frame's network requests, storage, desktop commands, nested
   frames, popups, forms and navigation. `history.back`, `forward`, `go`, `pushState` and
   `replaceState`, and `navigation`, don't exist there, because the frame shares

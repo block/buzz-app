@@ -686,25 +686,23 @@ it("keeps the indicator compact on touch devices, reveals the reason on demand, 
     const trigger = await screen.findByRole("button", {
       name: "Agent list problem",
     });
-    const alert = trigger.closest("[role='alert']");
-    expect(alert).toBeInTheDocument();
-    // Reason is available to screen readers via sr-only without a visible inline row.
-    expect(alert?.querySelector(".sr-only")).toHaveTextContent(
-      /Could not read agent inventory/,
-    );
+    const alert = screen.getByRole("alert");
+    expect(alert).toContainElement(trigger);
+    expect(alert).toHaveTextContent(/Could not read agent inventory/);
     expect(
       screen.queryByRole("button", { name: "Retry agent list" }),
     ).toBeNull();
 
     // Tapping the icon reveals the reason and Retry action in a compact popover.
     await user.click(trigger);
+    const problemDialog = await screen.findByRole("dialog", {
+      name: "Agent list problem",
+    });
+    expect(problemDialog).toHaveTextContent(/Could not read agent inventory/);
     const retryAction = await screen.findByRole("button", {
       name: "Retry agent list",
     });
     expect(retryAction).toHaveTextContent("Retry");
-    expect(
-      retryAction.closest("[role='dialog']") ?? retryAction.parentElement,
-    ).toHaveTextContent(/Could not read agent inventory/);
 
     // Switch to transient failure, tap Retry to enter recovery, then open the
     // status popover and let automatic recovery clear it while the dialog holds focus.

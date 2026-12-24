@@ -82,6 +82,8 @@ export function appClient(
     contextTokens?: () => number | undefined;
     /** The session that made the tool call, for unaddressed Attention removals. */
     attentionSession?: string | undefined;
+    /** As `AgentHandle.quietOwnerMentions`, for a handle no run holds. */
+    quietOwnerMentions?: AgentHandle["quietOwnerMentions"];
   }>,
 ): BuzzClient {
   const check = () => {
@@ -116,7 +118,8 @@ export function appClient(
   const handoff = agent.handoff;
   const threadsApart = agent.threadsApart;
   const isRoutedSubthread = agent.isRoutedSubthread;
-  const quietOwnerMentions = agent.quietOwnerMentions;
+  const quietOwnerMentions =
+    options.quietOwnerMentions ?? agent.quietOwnerMentions;
   const plugins = agent.plugins;
   const { settings, workspaces: workspaceTools } = agent;
   const workspaceContext = options.workspaceContext;

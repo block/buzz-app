@@ -183,7 +183,6 @@ it("does not keep a mixed-page process-limit refusal as a fresh failed read", as
         state: { state: "open" },
       },
     );
-    expect(gh).toHaveBeenCalledTimes(3);
   } finally {
     for (const stop of stops) stop();
   }

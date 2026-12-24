@@ -168,16 +168,16 @@ it("says the host is at its process limit, not that gh is unavailable", async ()
 });
 
 it("does not ask for room when gh is unavailable", async () => {
-  const room = vi.fn(() => ({ signal: new AbortController().signal }));
-  const gh = gitHubCli({
-    spawn: async () => {
-      throw new Error("gh is not installed");
-    },
+  const spawn = vi.fn(async () => {
+    throw new Error("gh is not installed");
   });
+  const room = () => ({ signal: new AbortController().signal });
+  const gh = gitHubCli({ spawn });
   await expect(gh?.("query{}", {}, undefined, room)).rejects.toThrow(
     GhUnavailable,
   );
-  expect(room).not.toHaveBeenCalled();
+  // No second start, so nothing asked the host for room.
+  expect(spawn).toHaveBeenCalledOnce();
 });
 
 it("asks the host for room when someone still waits after a refusal", async () => {

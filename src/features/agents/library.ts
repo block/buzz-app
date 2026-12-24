@@ -70,6 +70,8 @@ export function createAgentLibrary(
   const recoveryDemands = new Set<object>();
   let controller: AbortController | undefined;
   let pending: Promise<void> | undefined;
+  /** True while `pending` is a single-attempt background recovery read. */
+  let pendingRecovery = false;
   /** Counts clears, so a read joined before a disconnect stays its own. */
   let generation = 0;
   let snapshot: AgentLibrarySnapshot = {
@@ -85,15 +87,16 @@ export function createAgentLibrary(
   function notifyDemand() {
     for (const listener of demandListeners) notify(listener);
   }
-  /** Joins a read in flight, unless `fresh`: then it supersedes that read,
-   * which may predate a change the caller just made, and that read's waiters
-   * wait for the new one. `recovery` marks a scheduled session-recovery tick. */
+  /** Joins a read in flight, unless `fresh`, or a non-recovery read arrives
+   * while only a single-attempt background recovery read is running; superseded
+   * waiters follow the new read. `recovery` marks a scheduled recovery tick. */
   function refresh({ fresh = false, recovery = false } = {}): Promise<void> {
     if (closed || !read) return Promise.resolve();
-    if (pending && !fresh) return pending;
+    if (pending && !fresh && (recovery || !pendingRecovery)) return pending;
     controller?.abort();
     const owned = new AbortController();
     controller = owned;
+    pendingRecovery = recovery;
     if (snapshot.status === "ready") {
       // Keep loaded/partial rows selectable while revalidating in the background.
       publish({ ...snapshot, revalidating: true });
@@ -114,6 +117,7 @@ export function createAgentLibrary(
           if (controller === owned) {
             controller = undefined;
             pending = undefined;
+            pendingRecovery = false;
           }
           publish({ ...inheritDefinitionAvatars(library), status: "ready" });
         }
@@ -123,6 +127,7 @@ export function createAgentLibrary(
           if (controller === owned) {
             controller = undefined;
             pending = undefined;
+            pendingRecovery = false;
           }
           const transient = isTransientFailure(error) || undefined;
           const {
@@ -144,6 +149,7 @@ export function createAgentLibrary(
         if (controller === owned) {
           controller = undefined;
           pending = undefined;
+          pendingRecovery = false;
         }
       })
       // A superseded read's waiters follow the read that replaced it, so a
@@ -156,6 +162,7 @@ export function createAgentLibrary(
     controller?.abort();
     controller = undefined;
     pending = undefined;
+    pendingRecovery = false;
     publish({ ...empty, status: closed || !read ? "unavailable" : "idle" });
   }
   return {
@@ -171,8 +178,13 @@ export function createAgentLibrary(
         if (recovery && !hadRecovery) notifyDemand();
         return () => {
           if (!demands.delete(demand)) return;
-          if (recoveryDemands.delete(demand) && !recoveryDemands.size)
-            notifyDemand();
+          if (recoveryDemands.delete(demand))
+            // Defer zero-demand notification to a microtask so a chooser that
+            // remounts on the same turn (such as inline @ completion per key)
+            // hands off demand without resetting recovery backoff or the notice.
+            queueMicrotask(() => {
+              if (!closed && !recoveryDemands.size) notifyDemand();
+            });
         };
       },
       subscribe(listener: () => void) {

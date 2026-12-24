@@ -24,20 +24,16 @@ import {
   AtIcon,
   CaretDownIcon,
   CheckIcon,
-  CircleNotchIcon,
   RobotIcon,
-  WarningCircleIcon,
 } from "../../shared/design-system/icons/index";
 import {
   useContext,
   useEffect,
   useId,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
-  type RefObject,
 } from "react";
 import { useTeamMentions } from "./use-team-mentions";
 import { useMentionChoices } from "./use-mention-choices";
@@ -71,114 +67,13 @@ import type { ComposerToolProps } from "../../features/conversation/contracts";
 import type { InsertTeam } from "../../features/conversation/insert-team";
 import { avatarMedia } from "../../shared/avatar-source";
 
-const noHoverQuery = "(hover: none)";
-function subscribeNoHover(listener: () => void) {
-  const media =
-    typeof window !== "undefined" ? window.matchMedia?.(noHoverQuery) : null;
-  media?.addEventListener("change", listener);
-  return () => media?.removeEventListener("change", listener);
-}
-const readNoHover = () =>
-  typeof window !== "undefined" && !!window.matchMedia?.(noHoverQuery).matches;
-
 type PickerLoadIssue = {
   state: "error" | "reconnecting";
   label: string;
+  touchLabel: string;
   reason: string;
   retry(): void;
 };
-
-/** Inline recovery/error indicator on the search line; returns focus to the
- * search field if recovery clears while its Retry control holds focus. On
- * touch devices without hover, the icon stays inline and opens a compact
- * popover with the reason and Retry action on demand. */
-function PickerLoadStatus({
-  issue,
-  focusAfter,
-}: {
-  issue: PickerLoadIssue;
-  focusAfter: RefObject<HTMLElement | null>;
-}) {
-  const noHover = useSyncExternalStore(
-    subscribeNoHover,
-    readNoHover,
-    () => false,
-  );
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const button = useRef<HTMLButtonElement>(null);
-  const popoverContent = useRef<HTMLDivElement>(null);
-  useLayoutEffect(
-    () => () => {
-      const active = document.activeElement;
-      if (active === button.current || popoverContent.current?.contains(active))
-        focusAfter.current?.focus();
-    },
-    [focusAfter],
-  );
-  if (!noHover)
-    return (
-      <LoadStatusIndicator
-        state={issue.state}
-        label={issue.label}
-        reason={issue.reason}
-        buttonRef={button}
-        onRetry={issue.retry}
-      />
-    );
-  const icon =
-    issue.state === "error" ? (
-      <WarningCircleIcon aria-hidden="true" />
-    ) : (
-      <CircleNotchIcon
-        aria-hidden="true"
-        className="motion-safe:animate-spin"
-      />
-    );
-  return (
-    <span
-      className={styles.loadStatus}
-      role={issue.state === "error" ? "alert" : "status"}
-    >
-      <span className="sr-only">{issue.reason}</span>
-      <PopoverRoot open={detailsOpen} onOpenChange={setDetailsOpen}>
-        <PopoverTrigger
-          render={
-            <IconButton
-              ref={button}
-              size="xs"
-              variant={issue.state === "error" ? "destructive" : "ghost"}
-              aria-label={issue.label}
-              title={issue.reason}
-              icon={icon}
-            />
-          }
-        />
-        <PopoverPopup
-          side="bottom"
-          align="end"
-          sideOffset={4}
-          size="compact"
-          aria-label={issue.label}
-        >
-          <div ref={popoverContent} className={styles.loadStatusPopover}>
-            <p className="text-caption text-subtle">{issue.reason}</p>
-            <Button
-              variant="subtle"
-              size="sm"
-              type="button"
-              onClick={() => {
-                setDetailsOpen(false);
-                issue.retry();
-              }}
-            >
-              Retry
-            </Button>
-          </div>
-        </PopoverPopup>
-      </PopoverRoot>
-    </span>
-  );
-}
 
 /** Select identities from the shared relay roster, never from display-name matching. */
 export function MentionPicker({
@@ -306,16 +201,6 @@ export function MentionPicker({
       current = false;
     };
   }, [session, open, memberKey, draftRoster, profileGeneration, namesAttempt]);
-  // Count only open choosers as recovery demand so session recovery retries
-  // the agent list while this picker uses it and stops once it closes.
-  const retainAgentRecovery =
-    open &&
-    !disabled &&
-    (model.includeLegacy || teams.includeLegacy || !!agents.transient);
-  useEffect(() => {
-    if (retainAgentRecovery)
-      return session.agentChoices.retain({ recovery: true });
-  }, [session, retainAgentRecovery]);
   const full = fullSession(session);
   const recovery = useRecovery(session.recovery);
   const rosterRetrying = useSyncExternalStore(
@@ -462,6 +347,7 @@ export function MentionPicker({
     pickerIssues.push({
       state: "error",
       label: "Retry agent list",
+      touchLabel: "Agent list problem",
       reason: agents.error ?? "Could not load agents.",
       retry: retryAgents,
     });
@@ -469,6 +355,7 @@ export function MentionPicker({
     pickerIssues.push({
       state: "reconnecting",
       label: "Retry agent list",
+      touchLabel: "Agent list status",
       reason: "Reconnecting. Agents load when the connection is back.",
       retry: retryAgents,
     });
@@ -476,6 +363,7 @@ export function MentionPicker({
     pickerIssues.push({
       state: "error",
       label: "Retry legacy teams",
+      touchLabel: "Legacy teams problem",
       reason: teams.error ?? "Could not load legacy teams.",
       retry: teams.retry,
     });
@@ -483,6 +371,7 @@ export function MentionPicker({
     pickerIssues.push({
       state: "reconnecting",
       label: "Retry legacy teams",
+      touchLabel: "Legacy teams status",
       reason: "Reconnecting. Legacy teams load when the connection is back.",
       retry: teams.retry,
     });
@@ -493,6 +382,7 @@ export function MentionPicker({
     pickerIssues.push({
       state: "error",
       label: "Retry archive information",
+      touchLabel: "Archive information problem",
       reason: model.archives.error ?? "Archive information unavailable.",
       retry: () => void session.archives?.refresh(),
     });
@@ -500,6 +390,7 @@ export function MentionPicker({
     pickerIssues.push({
       state: "reconnecting",
       label: "Retry archive information",
+      touchLabel: "Archive information status",
       reason:
         "Reconnecting. Archive information loads when the connection is back.",
       retry: () => void session.archives?.refresh(),
@@ -509,6 +400,7 @@ export function MentionPicker({
       pickerIssues.push({
         state: "reconnecting",
         label: "Retry channel membership",
+        touchLabel: "Channel membership status",
         reason:
           "Reconnecting. Channel membership refreshes when the connection is back.",
         retry: () => session.channels.refreshList?.(),
@@ -517,6 +409,7 @@ export function MentionPicker({
       pickerIssues.push({
         state: "error",
         label: "Retry channel membership",
+        touchLabel: "Channel membership problem",
         reason: "Could not refresh channel membership.",
         retry: () => session.channels.refreshList?.(),
       });
@@ -525,6 +418,7 @@ export function MentionPicker({
     pickerIssues.push({
       state: "error",
       label: "Retry community search",
+      touchLabel: "Community search problem",
       reason: model.directory.error,
       retry: model.directory.retry,
     });
@@ -532,6 +426,7 @@ export function MentionPicker({
     pickerIssues.push({
       state: "error",
       label: "Retry member names",
+      touchLabel: "Member names problem",
       reason: error,
       retry: () => setNamesAttempt((value) => value + 1),
     });
@@ -546,6 +441,12 @@ export function MentionPicker({
             : errorIssues.length
               ? "Retry failed reads"
               : "Retry loading",
+        touchLabel:
+          visibleIssues.length === 1
+            ? (visibleIssues[0]?.touchLabel ?? "Load status")
+            : errorIssues.length
+              ? "Load problems"
+              : "Load status",
         reason: visibleIssues.map((issue) => issue.reason).join(" "),
         retry: () => {
           for (const issue of pickerIssues) issue.retry();
@@ -748,7 +649,15 @@ export function MentionPicker({
                 }}
               />
               {loadIssue && (
-                <PickerLoadStatus issue={loadIssue} focusAfter={searchInput} />
+                <LoadStatusIndicator
+                  state={loadIssue.state}
+                  label={loadIssue.label}
+                  touchLabel={loadIssue.touchLabel}
+                  reason={loadIssue.reason}
+                  onRetry={loadIssue.retry}
+                  touchPopover
+                  focusAfter={searchInput}
+                />
               )}
             </div>
             {!draftRoster && inviteAgents && (

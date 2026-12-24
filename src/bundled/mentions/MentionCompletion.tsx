@@ -111,13 +111,6 @@ export function MentionCompletion({
     query.query,
     model,
   );
-  // Count open completion popups as recovery demand for the agent list.
-  const retainAgentRecovery =
-    model.includeLegacy || teams.includeLegacy || !!agents.transient;
-  useEffect(() => {
-    if (retainAgentRecovery)
-      return session.agentChoices.retain({ recovery: true });
-  }, [session, retainAgentRecovery]);
   const selected = useContext(SelectedMentionContext);
   const toolbar = useContext(ToolbarAgentsContext);
   const roster = useContext(DraftMentionRoster);
@@ -507,6 +500,7 @@ export function MentionCompletion({
               // runs, shown rows that depend on it are disabled.
               void session.agentChoices.refresh(
                 (model.includeLegacy && agentsError) || teams.includeLegacy,
+                { fresh: true },
               );
               void session.archives?.refresh();
               retry((value) => value + 1);

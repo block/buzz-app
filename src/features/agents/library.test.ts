@@ -379,8 +379,7 @@ it("session recovery retries transient failures only for recovery demand, one ba
     expect(relayAttempts).toBe(afterInitial + 1);
     expect(relayPriorities.at(-1)).toBe("background");
 
-    // Next recovery retry runs while keeping localRow visible and complete=false,
-    // and keeps it to one read at a time.
+    // Next recovery retry runs while keeping localRow visible and complete=false.
     const attemptsBeforeRetry = relayAttempts;
     let hold!: () => void;
     releaseRelay = () => {
@@ -395,6 +394,7 @@ it("session recovery retries transient failures only for recovery demand, one ba
       2_000;
     await vi.advanceTimersByTimeAsync(nextDelay);
     expect(relayAttempts).toBe(attemptsBeforeRetry + 1);
+    expect(relayPriorities.at(-1)).toBe("background");
     expect(owner.session.agentLibrary.snapshot().revalidating).toBe(true);
     expect(owner.session.agentChoices.snapshot()).toMatchObject({
       status: "ready",
@@ -402,14 +402,44 @@ it("session recovery retries transient failures only for recovery demand, one ba
       pending: false,
       identities: [expect.objectContaining({ pubkey: localRow.pubkey })],
     });
-    // Another refresh joins the in-flight read instead of starting a second one.
-    const joined = owner.session.agentLibrary.refresh();
+    // Another recovery tick joins the in-flight recovery read.
+    const joinedRecovery = owner.session.agentLibrary.refresh({
+      recovery: true,
+    });
     expect(relayAttempts).toBe(attemptsBeforeRetry + 1);
-    const finish = releaseRelay;
+
+    // A normal foreground refresh supersedes the single-attempt recovery read,
+    // and a subsequent recovery call joins the foreground read instead.
+    let releaseForeground!: () => void;
+    const foregroundWait = new Promise<void>((resolve) => {
+      releaseForeground = resolve;
+    });
+    const prevRelease = releaseRelay;
+    releaseRelay = () => {
+      releaseForeground();
+    };
+    const foreground = owner.session.agentLibrary.refresh();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(relayAttempts).toBe(attemptsBeforeRetry + 2);
+    expect(relayPriorities.at(-1)).toBe("foreground");
+    const joinedForeground = owner.session.agentLibrary.refresh({
+      recovery: true,
+    });
+    expect(relayAttempts).toBe(attemptsBeforeRetry + 2);
+
+    // Finish the superseded read (aborted) and the foreground replacement.
+    prevRelease();
+    const finishForeground = releaseRelay;
     releaseRelay = undefined;
-    finish();
-    await waiting;
-    await joined;
+    finishForeground();
+    await Promise.all([
+      waiting,
+      foregroundWait,
+      joinedRecovery,
+      foreground,
+      joinedForeground,
+    ]);
     const recovered = owner.session.agentChoices.snapshot();
     expect(recovered).toMatchObject({
       status: "ready",
@@ -422,15 +452,30 @@ it("session recovery retries transient failures only for recovery demand, one ba
     ).toEqual([relayRow.tags[0]?.[1], localRow.pubkey]);
     expect(owner.session.recovery?.snapshot().recovering).toBe(false);
 
-    // Releasing chooser demand stops transient retries even while plain retain stays held.
+    // Same-turn handoff (e.g., remounting inline @ completion per keystroke)
+    // preserves recovery backoff and notice; actual release stops retries.
     mode = "transient";
     const failing = owner.session.agentLibrary.refresh();
     while (!owner.session.recovery?.snapshot().recovering)
       await vi.advanceTimersByTimeAsync(500);
     await failing;
-    expect(owner.session.recovery?.snapshot().recovering).toBe(true);
-    const beforeRelease = relayAttempts;
+    await vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS);
+    expect(owner.session.recovery?.snapshot().shown).toBe(true);
+    const attemptBeforeHandoff = owner.session.recovery?.snapshot().attempt;
     chooserRelease();
+    const nextChooserRelease = owner.session.agentChoices.retain({
+      recovery: true,
+    });
+    await Promise.resolve();
+    expect(owner.session.recovery?.snapshot().recovering).toBe(true);
+    expect(owner.session.recovery?.snapshot().shown).toBe(true);
+    expect(owner.session.recovery?.snapshot().attempt).toBe(
+      attemptBeforeHandoff,
+    );
+
+    const beforeRelease = relayAttempts;
+    nextChooserRelease();
+    await Promise.resolve();
     expect(owner.session.recovery?.snapshot().recovering).toBe(false);
     await vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS * 2);
     expect(relayAttempts).toBe(beforeRelease);

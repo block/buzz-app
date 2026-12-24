@@ -17,6 +17,7 @@ import {
   roster,
   signed,
 } from "../../features/relay/testing";
+import { MentionCompletion } from "./MentionCompletion";
 import { MentionPicker } from "./MentionPicker";
 
 beforeEach(() => {
@@ -181,7 +182,9 @@ it("retries a temporary agent-list failure quietly, keeps listed agents selectab
       refresh: false,
     });
     await user.keyboard("{Escape}");
-    expect(owner.session.recovery?.snapshot().recovering).toBe(false);
+    await waitFor(() =>
+      expect(owner.session.recovery?.snapshot().recovering).toBe(false),
+    );
     // Reopening the picker resumes automatic recovery.
     await user.click(screen.getByRole("button", { name: "Mention a member" }));
     expect(owner.session.recovery?.snapshot().recovering).toBe(true);
@@ -642,7 +645,8 @@ it("shows channel membership and member name failures inline and resets name ret
   }
 });
 
-it("keeps the indicator compact on touch devices and reveals the reason on demand", async () => {
+it("keeps the indicator compact on touch devices, reveals the reason on demand, and restores search focus on recovery", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = vi.fn((query: string) => ({
@@ -655,14 +659,18 @@ it("keeps the indicator compact on touch devices and reveals the reason on deman
     removeListener: vi.fn(),
     dispatchEvent: vi.fn(),
   })) as unknown as typeof window.matchMedia;
-  let failRelay = true;
+  let mode: "denied" | "transient" | "ready" = "denied";
   const { owner } = createPickerSession({
     onInventory: async () => {
-      if (failRelay) throw new ReadError("denied", "Denied (403)", 403);
+      if (mode === "denied") throw new ReadError("denied", "Denied (403)", 403);
+      if (mode === "transient")
+        throw new ReadError("unavailable", "Relay read failed (503)", 503);
       return [];
     },
   });
-  const user = userEvent.setup();
+  const user = userEvent.setup({
+    advanceTimers: (ms) => vi.advanceTimersByTime(ms),
+  });
   try {
     render(
       <MentionPicker
@@ -676,7 +684,7 @@ it("keeps the indicator compact on touch devices and reveals the reason on deman
     );
     await user.click(screen.getByRole("button", { name: "Mention a member" }));
     const trigger = await screen.findByRole("button", {
-      name: "Retry agent list",
+      name: "Agent list problem",
     });
     const alert = trigger.closest("[role='alert']");
     expect(alert).toBeInTheDocument();
@@ -684,24 +692,115 @@ it("keeps the indicator compact on touch devices and reveals the reason on deman
     expect(alert?.querySelector(".sr-only")).toHaveTextContent(
       /Could not read agent inventory/,
     );
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Retry agent list" }),
+    ).toBeNull();
 
     // Tapping the icon reveals the reason and Retry action in a compact popover.
     await user.click(trigger);
-    const retryAction = await screen.findByRole("button", { name: "Retry" });
+    const retryAction = await screen.findByRole("button", {
+      name: "Retry agent list",
+    });
+    expect(retryAction).toHaveTextContent("Retry");
     expect(
       retryAction.closest("[role='dialog']") ?? retryAction.parentElement,
     ).toHaveTextContent(/Could not read agent inventory/);
 
-    failRelay = false;
+    // Switch to transient failure, tap Retry to enter recovery, then open the
+    // status popover and let automatic recovery clear it while the dialog holds focus.
+    mode = "transient";
     await user.click(retryAction);
+    while (!owner.session.recovery?.snapshot().recovering)
+      await act(() => vi.advanceTimersByTimeAsync(500));
+    const statusTrigger = await screen.findByRole("button", {
+      name: "Agent list status",
+    });
+    await user.click(statusTrigger);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Agent list status",
+    });
+    act(() => dialog.focus());
+    expect(dialog).toHaveFocus();
+
+    mode = "ready";
+    const nextDelay =
+      RECOVERY_DELAYS_MS[owner.session.recovery?.snapshot().attempt ?? 0] ??
+      1_000;
+    await act(() => vi.advanceTimersByTimeAsync(nextDelay));
     await waitFor(() =>
       expect(
-        screen.queryByRole("button", { name: "Retry agent list" }),
+        screen.queryByRole("button", { name: "Agent list status" }),
       ).toBeNull(),
     );
+    expect(screen.getByRole("searchbox")).toHaveFocus();
   } finally {
     window.matchMedia = originalMatchMedia;
+    warn.mockRestore();
+    owner.dispose();
+  }
+});
+
+it("preserves agent-list recovery backoff and warning when inline MentionCompletion remounts per keystroke", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  let reads = 0;
+  const { owner } = createPickerSession({
+    onInventory: async () => {
+      reads++;
+      throw new ReadError("unavailable", "Relay read failed (503)", 503);
+    },
+  });
+  let published:
+    | import("../../features/conversation/contracts").CompletionResult
+    | undefined;
+  const publish = (
+    result: import("../../features/conversation/contracts").CompletionResult,
+  ) => {
+    published = result;
+    return () => {};
+  };
+  const props = (query: string) => ({
+    session: owner.session,
+    scope: "test",
+    channelId: CHANNEL,
+    inviteAgents: true,
+    observation: {
+      text: `@${query}`,
+      start: query.length + 1,
+      end: query.length + 1,
+      revision: query.length,
+    },
+    query: { start: 0, end: query.length + 1, query },
+    publish,
+  });
+  try {
+    const view = render(<MentionCompletion key="0" {...props("")} />);
+    while (!owner.session.recovery?.snapshot().recovering)
+      await act(() => vi.advanceTimersByTimeAsync(500));
+    await act(() => vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS));
+    expect(owner.session.recovery?.snapshot().shown).toBe(true);
+    expect(published?.status).toContain("Could not load agents");
+    expect(published?.retry).toBeDefined();
+
+    // Keystroke remounts MentionCompletion with a new key: warning and backoff stay intact.
+    const attemptBefore = owner.session.recovery?.snapshot().attempt;
+    const readsBefore = reads;
+    view.rerender(<MentionCompletion key="1" {...props("L")} />);
+    await act(() => Promise.resolve());
+    expect(owner.session.recovery?.snapshot().shown).toBe(true);
+    expect(owner.session.recovery?.snapshot().attempt).toBe(attemptBefore);
+    expect(published?.status).toContain("Could not load agents");
+    expect(published?.retry).toBeDefined();
+    expect(reads).toBe(readsBefore);
+
+    // Dismissing the menu stops recovery retries.
+    view.unmount();
+    await act(() => Promise.resolve());
+    expect(owner.session.recovery?.snapshot().recovering).toBe(false);
+    const readsAfterUnmount = reads;
+    await act(() => vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS));
+    expect(reads).toBe(readsAfterUnmount);
+  } finally {
     warn.mockRestore();
     owner.dispose();
   }

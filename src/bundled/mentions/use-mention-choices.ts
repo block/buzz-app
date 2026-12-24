@@ -318,6 +318,13 @@ export function useMentionChoices(
       fixed,
     );
   const agents = useAgentChoices(session, includeLegacy);
+  // Count only open choosers as recovery demand so session recovery retries
+  // the agent list while a chooser uses it and stops once it closes.
+  const retainAgentRecovery = open && (includeLegacy || !!agents.transient);
+  useEffect(() => {
+    if (retainAgentRecovery)
+      return session.agentChoices.retain({ recovery: true });
+  }, [session, retainAgentRecovery]);
   // Until a complete read lists those, they are held, and directory people
   // with them, for a query one of them matches (README section 6). Only a read
   // in progress is loading: after a failure, local choices stay usable and

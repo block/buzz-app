@@ -121,18 +121,32 @@ function droppedFiles() {
  * to stop. */
 export function revealHiddenFileDrops(): () => void {
   if (!isTauri() || !navigator.platform.startsWith("Linux")) return () => {};
-  // A picture dragged out of the app itself lists the same types.
-  let own = false;
-  const begin = () => {
-    own = true;
+  // A picture dragged out of the app itself lists the same types. The page may
+  // still cancel such a drag after this, so its event is asked each time.
+  let begun: DragEvent | undefined;
+  const end = ({ target }: Event) => {
+    // The end `finish` tells is that of another drag.
+    if (target !== window) begun = undefined;
   };
-  const end = () => {
-    own = false;
+  const begin = (event: DragEvent) => {
+    begun = event;
+    // Taken off the page during its drag, only the source itself hears the end.
+    event.composedPath()[0]?.addEventListener("dragend", end, { once: true });
   };
+  // No drag runs while the mouse is pressed or let go on the page. The engine
+  // drops some without an end, such as one of a password.
+  const ends = [
+    "dragend",
+    "pointerdown",
+    "pointerup",
+    "mousedown",
+    "mouseup",
+  ] as const;
   // Pages see that a drag has files before they can read any.
   const unread = [new File([], "file")];
   const handle = (event: DragEvent) => {
     const { target, type } = event;
+    const own = begun && !begun.defaultPrevented;
     if (own || !target || !hidesFiles(event)) return;
     if (type === "drop" && isLink(event)) {
       finish(target, event);
@@ -187,10 +201,10 @@ export function revealHiddenFileDrops(): () => void {
   const kinds = ["dragenter", "dragover", "dragleave", "drop"] as const;
   for (const kind of kinds) window.addEventListener(kind, handle, true);
   window.addEventListener("dragstart", begin, true);
-  window.addEventListener("dragend", end, true);
+  for (const kind of ends) window.addEventListener(kind, end, true);
   return () => {
     window.removeEventListener("dragstart", begin, true);
-    window.removeEventListener("dragend", end, true);
+    for (const kind of ends) window.removeEventListener(kind, end, true);
     for (const kind of kinds) window.removeEventListener(kind, handle, true);
   };
 }

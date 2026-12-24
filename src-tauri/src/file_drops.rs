@@ -32,6 +32,9 @@ struct Drops {
     /// The files under the drag now.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     over: Vec<PathBuf>,
+    /// The drag left, which GTK also says right before a drop.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    left: bool,
     /// The files the person let go of, until the page asks for them.
     dropped: Option<(Instant, Vec<PathBuf>)>,
     /// The ones it asked for, under its number for that drop, until picked.
@@ -48,6 +51,20 @@ impl FileDrops {
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     fn over(&self, files: Vec<PathBuf>) {
         self.lock().over = files;
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn leave(&self) {
+        self.lock().left = true;
+    }
+
+    /// A drag that moves after one left is a new one, or is read again.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn moved(&self) {
+        let mut drops = self.lock();
+        if std::mem::take(&mut drops.left) {
+            drops.over.clear();
+        }
     }
 
     /// `files` says whether the drop itself may list files. A drop of something
@@ -141,6 +158,12 @@ pub(crate) fn watch<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
     let result = webview.with_webview(move |platform| {
         let view = platform.inner();
         let (seen, dropped) = (app.clone(), app.clone());
+        let (moved, left) = (app.clone(), app.clone());
+        view.connect_drag_motion(move |_, _, _, _, _| {
+            moved.state::<FileDrops>().moved();
+            false
+        });
+        view.connect_drag_leave(move |_, _, _| left.state::<FileDrops>().leave());
         view.connect_drag_data_received(move |_, context, _, _, data, _, _| {
             let uris = data.uris();
             // WebKit also asks for the drag's other formats, which hold none.
@@ -240,6 +263,28 @@ mod tests {
             drops.drop(true);
             assert_eq!(drops.claim(), Some(vec![path]));
         }
+    }
+
+    #[test]
+    fn a_drag_that_left_leaves_nothing_to_the_next() {
+        let file = PathBuf::from("/file");
+        let drops = FileDrops::default();
+        // GTK says that a drag left right before it drops.
+        drops.moved();
+        drops.over(vec![file.clone()]);
+        drops.moved();
+        drops.leave();
+        drops.drop(true);
+        assert_eq!(drops.claim(), Some(vec![file.clone()]));
+
+        // This one only passed. What the next one holds never came.
+        drops.moved();
+        drops.over(vec![file]);
+        drops.leave();
+        drops.moved();
+        drops.leave();
+        drops.drop(true);
+        assert_eq!(drops.claim(), None);
     }
 
     #[test]

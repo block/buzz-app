@@ -348,3 +348,64 @@ it("leaves dragged links and visible files alone", () => {
   zone.dispatchEvent(new Event("dragend", { bubbles: true }));
   expect(engine(zone, "dragover")).not.toBe(over.mock.lastCall?.[0]);
 });
+
+/** Whether a drag over `zone` is shown to the page as one of files. */
+const reveals = (zone: Element) => {
+  const seen = vi.fn();
+  zone.addEventListener("dragover", seen);
+  const event = engine(zone, "dragover");
+  zone.removeEventListener("dragover", seen);
+  return seen.mock.lastCall?.[0] !== event;
+};
+const start = () =>
+  new Event("dragstart", { bubbles: true, cancelable: true, composed: true });
+
+it.each(["", "stopPropagation", "stopImmediatePropagation"] as const)(
+  "takes files after the page canceled a drag of its own (%s)",
+  (stopped) => {
+    render(<p>Zone</p>);
+    const zone = screen.getByText("Zone");
+    zone.addEventListener("dragstart", (event) => {
+      event.preventDefault();
+      if (stopped) event[stopped]();
+    });
+    zone.dispatchEvent(start());
+    expect(reveals(zone)).toBe(true);
+  },
+);
+
+it("takes files after a drag whose source left the page", () => {
+  render(<p>Zone</p>);
+  const zone = screen.getByText("Zone");
+  const row = document.createElement("div");
+  const picture = document.createElement("img");
+  row.append(picture);
+  document.body.append(row);
+  picture.dispatchEvent(start());
+  row.remove();
+  expect(reveals(zone)).toBe(false);
+  picture.dispatchEvent(new Event("dragend", { bubbles: true }));
+  expect(reveals(zone)).toBe(true);
+});
+
+it.each(["pointerdown", "pointerup", "mousedown", "mouseup"])(
+  "takes files after a drag that never began, from the next %s",
+  (type) => {
+    render(<p>Zone</p>);
+    const zone = screen.getByText("Zone");
+    zone.dispatchEvent(start());
+    expect(reveals(zone)).toBe(false);
+    zone.dispatchEvent(new Event(type, { bubbles: true }));
+    expect(reveals(zone)).toBe(true);
+  },
+);
+
+it("knows the page's own drag while files dropped before it arrive", async () => {
+  render(<Pane to="alpha" attach={vi.fn()} />);
+  const header = screen.getByText("Header");
+  // A folder: the page tells its drop area that the drag ended.
+  const arrive = drop(header);
+  header.dispatchEvent(start());
+  await arrive();
+  expect(reveals(header)).toBe(false);
+});

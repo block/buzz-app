@@ -152,7 +152,11 @@ function DocSizeNotice({
               Unsaved edits will be lost if you reload or quit Buzz.
             </>
           ) : atSizeLimit ? (
-            "Autosave still works at 256 KiB. Consider splitting this into multiple docs before adding more."
+            hasSaveError ? (
+              "Consider splitting this into multiple docs before adding more."
+            ) : (
+              "Autosave still works at 256 KiB. Consider splitting this into multiple docs before adding more."
+            )
           ) : (
             <span className="block text-caption">
               Consider splitting this into multiple docs as you approach 256
@@ -310,8 +314,12 @@ export function DocEditor({
             (sizePaused
               ? "Autosave paused. Open Save paused for details."
               : markdownBytes === MAX_DOC_BYTES
-                ? "This doc is at its size limit. Autosave still works."
-                : "This doc is near its size limit. Autosave still works.")}
+                ? saveError
+                  ? "This doc is at its size limit."
+                  : "This doc is at its size limit. Autosave still works."
+                : saveError
+                  ? "This doc is near its size limit."
+                  : "This doc is near its size limit. Autosave still works.")}
         </span>
         {headerActionsTarget && sizeNotice
           ? createPortal(sizeNotice, headerActionsTarget)

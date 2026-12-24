@@ -91,6 +91,16 @@ test("a frame runs its plugin's script and talks through its port", async ({
   await expect(page.locator("iframe")).toHaveCount(0);
 });
 
+test("a frame that has ended posts nothing to the page's other listeners", async ({
+  page,
+}) => {
+  await open(page);
+  await page.evaluate(() => window.run("parting"));
+  await expect(page.locator("output")).toContainText("failed: script");
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 200)));
+  await expect(page).toHaveTitle("Script frames");
+});
+
 test("a frame's script reaches nothing but its port", async ({ page }) => {
   const reached = await open(page);
   await page.evaluate(() => window.run("attempts"));

@@ -16,16 +16,19 @@ const REPORT_TIMEOUT_MS = 1_000;
 
 const fill: CSSProperties = { display: "block", width: "100%", height: "100%" };
 
-/** Each mounted frame's window, and what its status messages do. */
-const frames = new Map<unknown, (status: unknown) => void>();
+/** Each frame's window, and what its status messages do. A closed frame stays
+ * here: messages it had already sent still arrive, and do nothing. */
+const frames = new WeakMap<object, (status: unknown) => void>();
 
 /** A frame's script can post to the app's window like any embed. It has a port
  * for that, so no other listener on the page gets to see those messages. */
 function receive(event: MessageEvent) {
   const status = event.source && frames.get(event.source);
-  if (!status) return;
+  // WebKit names no source once the frame is gone, only its opaque origin.
+  const gone = !event.source && event.origin === "null";
+  if (!status && !gone) return;
   event.stopImmediatePropagation();
-  status((event.data as { scriptFrame?: unknown } | null)?.scriptFrame);
+  status?.((event.data as { scriptFrame?: unknown } | null)?.scriptFrame);
 }
 // From startup, so it comes before any listener a plugin adds.
 if (typeof window !== "undefined")
@@ -76,7 +79,6 @@ export function ScriptFrame({
       if (state === "closed") return;
       state = "closed";
       clearTimeout(timer);
-      frames.delete(source);
       frame.remove();
       try {
         if (typeof disconnect === "function") disconnect();
@@ -107,12 +109,12 @@ export function ScriptFrame({
     });
     frame.src = url;
     parent.append(frame);
-    const source = frame.contentWindow;
+    const source = frame.contentWindow as Window;
     frames.set(source, (status) => {
       if (status === "ready" && state === "loading") {
         state = "sent";
         // The frame's origin is opaque, so no target origin can name it.
-        source?.postMessage({ code }, "*", [port2]);
+        source.postMessage({ code }, "*", [port2]);
       } else if (status === "started" && state === "sent") {
         state = "started";
         clearTimeout(timer);

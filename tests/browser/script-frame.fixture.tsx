@@ -65,6 +65,11 @@ const fragments = `
   port.postMessage("moved");
 `;
 const noise = `parent.postMessage("from the script", "*"); port.postMessage("ran");`;
+// The first message ends the frame while the rest are still on their way.
+const parting = `
+  parent.postMessage({ scriptFrame: "failed" }, "*");
+  for (let i = 0; i < 5; i++) parent.postMessage("from the script", "*");
+`;
 
 function App() {
   const [log, setLog] = useState<string[]>([]);
@@ -107,6 +112,7 @@ const scripts = {
   leaving,
   fragments,
   noise,
+  parting,
   broken: "throw 1",
 };
 

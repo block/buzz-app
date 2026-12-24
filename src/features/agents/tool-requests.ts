@@ -584,6 +584,22 @@ export function createToolRequests(
       const { delivered: _, ...rest } = request;
       await save({ ...rest, outcome: { status: "unknown" } });
     },
+    /** Removes the requests of agents that are `gone`. One whose call may
+     * still be running, here or in another window, stays with its answer, so
+     * it can't run again; it goes in a later call, once it has ended. */
+    async forget(gone: (agent: string) => boolean) {
+      await loaded;
+      if (![...requests.values()].some(({ agent }) => gone(agent))) return;
+      await read();
+      for (const request of [...requests.values()]) {
+        if (!gone(request.agent) || busy.has(request.id)) continue;
+        if (request.state === "approved" && !request.outcome) continue;
+        requests.delete(request.id);
+        await store.set(TOOL_REQUEST_PREFIX + request.id, null);
+        await store.set(ANSWER_PREFIX + request.id, null);
+      }
+      notify();
+    },
     /** Answered requests whose agent has not been told yet, oldest first. */
     undelivered: () =>
       list.filter(

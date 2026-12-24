@@ -10149,6 +10149,11 @@ export class AgentsService extends Service implements Agents {
         void this.change(key, () => null).catch((error) =>
           console.warn(`Agent ${key} settings were not removed`, error),
         );
+      void toolRequestsOf(this)
+        .forget((key) => !live.has(key) && !this.reclaiming.has(key))
+        .catch((error) =>
+          console.warn("Deleted agents' tool requests were not removed", error),
+        );
       // Nor do change requests, which would hold review slots unseen.
       this.updates = this.updates.filter((request) => live.has(request.agent));
       // A deleted agent leaves its teams; the teams stay.

@@ -527,6 +527,44 @@ it("refuses a Yes to anything but what the card showed", async () => {
   });
 });
 
+it("removes a deleted agent's requests, and never reruns the call it was in", async () => {
+  const identities = [echo];
+  const f = await asking({ identities });
+  const { requestId: waiting } = await f.call({ to: "ada", amount: 5 });
+  const { requestId: denied } = await f.call({ to: "ada", amount: 6 });
+  const { requestId: running } = await f.call({ to: "ada", amount: 7 });
+  await f.review.answer(denied, "denied");
+  let finish = (_: string) => {};
+  f.pay.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+  const read = shown(f.review, running);
+  const run = f.review.approve(running, read);
+  await vi.waitFor(() => expect(f.pay).toHaveBeenCalledOnce());
+  const saved = () =>
+    f.storage.keys().filter((key) => key.includes("tool-request"));
+
+  identities[0] = { ...echo, deleted: true };
+  await f.service.refresh();
+  await vi.waitFor(() =>
+    expect(saved().every((key) => key.endsWith(running))).toBe(true),
+  );
+  expect(f.review.get(waiting)).toBeUndefined();
+  // Another window, or this one after a restart, still finds its answer.
+  const after = createToolRequests(f.storage);
+  await after.forget(() => true);
+  const again = vi.fn(async () => "paid twice");
+  await expect(after.approve(running, read, again)).rejects.toThrow(
+    "already answered",
+  );
+  await expect(f.review.approve(running, read)).rejects.toThrow();
+  expect(again).not.toHaveBeenCalled();
+  expect(f.pay).toHaveBeenCalledOnce();
+
+  finish("paid");
+  await run;
+  await f.service.refresh();
+  await vi.waitFor(() => expect(saved()).toEqual([]));
+});
+
 it("keeps saved requests and answers out of the storage plugins get", async () => {
   const f = await asking();
   const { requestId } = await f.call({ to: "ada@example.org", amount: 5 });

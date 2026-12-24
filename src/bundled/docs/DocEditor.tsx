@@ -1,10 +1,10 @@
 import {
+  type ComponentProps,
+  type ReactNode,
+  useCallback,
   useEffect,
   useRef,
   useState,
-  type ComponentProps,
-  type ReactNode,
-  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import { DOCUMENT_DRAFT_LENGTH } from "../../features/markdown/document-profile";
@@ -42,19 +42,46 @@ const DOC_SIZE_WARNING_BYTES = Math.ceil(MAX_DOC_BYTES * 0.9);
 
 export type DocEditorHandle = DocumentEditorHandle;
 
+type DocEditorProps = Omit<
+  HostDocumentEditorProps,
+  | "maxLength"
+  | "allowOversizedDraft"
+  | "label"
+  | "placeholder"
+  | "toolbarTarget"
+> & {
+  label: string;
+  title: string;
+  markdownBytes: number;
+  canEdit?: boolean;
+  active?: boolean;
+  unavailable?: boolean;
+  dirty: boolean;
+  error?: string;
+  saveError: string;
+  autoSave: boolean;
+  onAutoSave(): void;
+  onComposingChange?: (composing: boolean) => void;
+  headerActionsTarget?: HTMLElement | null | undefined;
+  heading: ReactNode;
+  byline?: ReactNode;
+  actions: ReactNode;
+  alerts?: ReactNode;
+  showBody?: boolean;
+  imageNotice?: ComponentProps<typeof DocImageNotice> | undefined;
+};
+
 function DocSizeNotice({
   bytes,
-  overSizeLimit,
   sizePaused,
-  sizeSaveError,
-  atSizeLimit,
+  hasSaveError,
 }: {
   bytes: number;
-  overSizeLimit: boolean;
   sizePaused: boolean;
-  sizeSaveError: boolean;
-  atSizeLimit: boolean;
+  hasSaveError: boolean;
 }) {
+  const overSizeLimit = bytes > MAX_DOC_BYTES;
+  const atSizeLimit = bytes === MAX_DOC_BYTES;
   const label = sizePaused
     ? "Save paused"
     : atSizeLimit
@@ -117,7 +144,7 @@ function DocSizeNotice({
               {overSizeLimit
                 ? "This doc exceeds the 256 KiB save limit."
                 : "This save exceeds your community’s size limit."}{" "}
-              {sizeSaveError
+              {hasSaveError
                 ? "Shorten this doc or split it into multiple docs, then choose Retry save."
                 : "Shorten this doc or split it into multiple docs to resume autosave."}{" "}
               Unsaved edits will be lost if you reload or quit Buzz.
@@ -137,27 +164,18 @@ function DocSizeNotice({
 }
 
 export function DocEditor({
-  editorRef,
+  ref,
   label,
   title,
-  markdown,
   markdownBytes,
-  onMarkdownChange,
-  source,
-  onSourceChange,
-  editing,
   canEdit = true,
-  disabled = false,
   active = true,
   unavailable = false,
   dirty,
+  error,
   saveError,
   autoSave,
   onAutoSave,
-  onSave,
-  linkOpen,
-  linkVisit = false,
-  onLinkOpenChange,
   onComposingChange,
   headerActionsTarget,
   heading,
@@ -165,42 +183,9 @@ export function DocEditor({
   actions,
   alerts,
   showBody = true,
-  images,
   imageNotice,
-  children,
-}: {
-  editorRef: RefObject<DocEditorHandle | null>;
-  label: string;
-  title: string;
-  markdown: string;
-  markdownBytes: number;
-  onMarkdownChange(value: string): void;
-  source: boolean;
-  onSourceChange(source: boolean): void;
-  editing: boolean;
-  canEdit?: boolean;
-  disabled?: boolean;
-  active?: boolean;
-  unavailable?: boolean;
-  dirty: boolean;
-  saveError: string;
-  autoSave: boolean;
-  onAutoSave(): void;
-  onSave(): void;
-  linkOpen: boolean;
-  linkVisit?: boolean;
-  onLinkOpenChange(open: boolean): void;
-  onComposingChange?: (composing: boolean) => void;
-  headerActionsTarget?: HTMLElement | null | undefined;
-  heading: ReactNode;
-  byline?: ReactNode;
-  actions: ReactNode;
-  alerts?: ReactNode;
-  showBody?: boolean;
-  images: HostDocumentEditorProps["images"];
-  imageNotice?: ComponentProps<typeof DocImageNotice> | undefined;
-  children?: ReactNode;
-}) {
+  ...editorProps
+}: DocEditorProps) {
   const panelHeading = usePanelHeading();
   const [composing, setComposing] = useState(false);
   const [toolbarTarget, setToolbarTarget] = useState<HTMLDivElement | null>(
@@ -208,17 +193,25 @@ export function DocEditor({
   );
   const body = useRef<HTMLDivElement>(null);
   const blankPress = useRef(false);
+  const editorRef = useRef<DocEditorHandle | null>(null);
+  const attachEditor = useCallback(
+    (handle: DocEditorHandle | null) => {
+      editorRef.current = handle;
+      if (typeof ref === "function") return ref(handle);
+      if (ref) ref.current = handle;
+    },
+    [ref],
+  );
   const onAutoSaveRef = useRef(onAutoSave);
   onAutoSaveRef.current = onAutoSave;
   const overSizeLimit = markdownBytes > MAX_DOC_BYTES;
   const sizeSaveError = saveError === ARTIFACT_SAVE_LIMIT_ERROR;
   const sizePaused = (overSizeLimit && dirty) || sizeSaveError;
-  const atSizeLimit = markdownBytes === MAX_DOC_BYTES;
   const showSizeNotice =
     active &&
     !unavailable &&
     (sizePaused ||
-      (editing &&
+      (editorProps.editing &&
         canEdit &&
         showBody &&
         markdownBytes >= DOC_SIZE_WARNING_BYTES));
@@ -231,11 +224,17 @@ export function DocEditor({
   }, [dirty]);
 
   useEffect(() => {
-    if (!autoSave || overSizeLimit || saveError || composing || linkOpen)
+    if (
+      !autoSave ||
+      overSizeLimit ||
+      saveError ||
+      composing ||
+      editorProps.linkOpen
+    )
       return;
     // Reset the idle timer whenever the title or body changes.
     void title;
-    void markdown;
+    void editorProps.value;
     const timer = window.setTimeout(
       () => onAutoSaveRef.current(),
       AUTO_SAVE_IDLE_MS,
@@ -246,18 +245,16 @@ export function DocEditor({
     overSizeLimit,
     saveError,
     composing,
-    linkOpen,
+    editorProps.linkOpen,
     title,
-    markdown,
+    editorProps.value,
   ]);
 
   const sizeNotice = showSizeNotice && (
     <DocSizeNotice
       bytes={markdownBytes}
-      overSizeLimit={overSizeLimit}
       sizePaused={sizePaused}
-      sizeSaveError={sizeSaveError}
-      atSizeLimit={atSizeLimit}
+      hasSaveError={!!saveError}
     />
   );
 
@@ -294,9 +291,9 @@ export function DocEditor({
           blankPress.current = false;
           if (
             !startedOnBlank ||
-            !editing ||
+            !editorProps.editing ||
             !canEdit ||
-            disabled ||
+            editorProps.disabled ||
             event.button !== 0 ||
             event.metaKey ||
             event.ctrlKey ||
@@ -319,7 +316,7 @@ export function DocEditor({
           {showSizeNotice &&
             (sizePaused
               ? "Autosave paused. Open Save paused for details."
-              : atSizeLimit
+              : markdownBytes === MAX_DOC_BYTES
                 ? "This doc is at its size limit. Autosave still works."
                 : "This doc is near its size limit. Autosave still works.")}
         </span>
@@ -328,44 +325,34 @@ export function DocEditor({
           : null}
         {byline}
         <div className={styles.actions}>{actions}</div>
-        {saveError &&
-          !unavailable &&
-          !sizeSaveError &&
-          !(overSizeLimit && dirty) && (
-            <p role="alert">
-              Auto-save is paused. Your draft is kept. {saveError}
-            </p>
-          )}
+        {error && <p role="alert">{error}</p>}
+        {saveError && !unavailable && !sizeSaveError && (
+          <p role="alert">
+            Auto-save is paused. Your draft is kept. {saveError}
+          </p>
+        )}
         {alerts}
         {showBody && (
           <div
             ref={body}
-            className={source && editing ? styles.sourceBody : styles.stack}
+            className={
+              editorProps.source && editorProps.editing
+                ? styles.sourceBody
+                : styles.stack
+            }
           >
-            {imageNotice && !(source && editing) && (
+            {imageNotice && !(editorProps.source && editorProps.editing) && (
               <DocImageNotice {...imageNotice} />
             )}
             <DocumentEditor
-              ref={editorRef}
+              {...editorProps}
+              ref={attachEditor}
               maxLength={DOCUMENT_DRAFT_LENGTH}
               allowOversizedDraft
               label="Doc body"
               placeholder="Write your doc…"
-              images={images}
-              source={source}
-              onSourceChange={onSourceChange}
               toolbarTarget={toolbarTarget}
-              value={markdown}
-              editing={editing}
-              onChange={onMarkdownChange}
-              disabled={disabled}
-              linkOpen={linkOpen}
-              linkVisit={linkVisit}
-              onLinkOpenChange={onLinkOpenChange}
-              onSave={onSave}
-            >
-              {children}
-            </DocumentEditor>
+            />
           </div>
         )}
       </section>

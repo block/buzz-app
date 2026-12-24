@@ -227,15 +227,37 @@ it("pauses on an uncertain receipt and retries the original identity and payload
     "Doc creation was not confirmed",
   );
   fireEvent.change(f.title, { target: { value: "Edited after failure" } });
+  fireEvent.click(screen.getByRole("button", { name: "Doc actions" }));
+  await advance(0);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Markdown source" }));
+  const oversized = "x".repeat(MAX_DOC_BYTES + 1);
+  fireEvent.change(screen.getByRole("textbox", { name: "Markdown" }), {
+    target: { value: oversized },
+  });
   await advance(15_000);
   expect(f.create).toHaveBeenCalledOnce();
-  fireEvent.click(screen.getByRole("button", { name: "Retry save" }));
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Doc creation was not confirmed",
+  );
+  const savePaused = screen.getByRole("button", { name: "Save paused" });
+  fireEvent.click(savePaused);
+  await advance(0);
+  expect(
+    screen.getByText(
+      /Shorten this doc or split it into multiple docs, then choose Retry save\./,
+    ),
+  ).toBeVisible();
+  fireEvent.click(savePaused);
+  const retry = screen.getByRole("button", { name: "Retry save" });
+  expect(retry).toBeEnabled();
+  fireEvent.click(retry);
   await f.finishCreate();
   expect(f.create.mock.calls[1]?.[0]).toEqual(f.create.mock.calls[0]?.[0]);
   const doc = f.onCreated.mock.calls[0]?.[0]?.doc;
-  expect(f.workspace.drafts.get(docKey(doc))?.title).toBe(
-    "Edited after failure",
-  );
+  expect(f.workspace.drafts.get(docKey(doc))).toMatchObject({
+    title: "Edited after failure",
+    markdown: oversized,
+  });
   expect(f.heads.size).toBe(1);
 });
 

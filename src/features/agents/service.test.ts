@@ -11460,6 +11460,59 @@ it("creates an agent complete in one call: its config with MCP servers, and its 
   expect(native.create).not.toHaveBeenCalled();
 });
 
+it("returns a created agent with the attention that was saved, as it was given", async () => {
+  const storage = memoryStorage();
+  const { service, native } = await setup({ storage });
+  const interest = {
+    type: "interest" as const,
+    title: "Daily report",
+    instructions: "Post the report.",
+  };
+  const make = async (change: () => void) => {
+    const attention = { "interest/report": { ...interest } };
+    let resolve = () => {};
+    const promise = new Promise<void>((done) => (resolve = done));
+    const create = native.create.getMockImplementation();
+    if (!create) throw new Error("Expected a native create");
+    native.create.mockImplementationOnce(async (...args) => {
+      await promise;
+      return create(...args);
+    });
+    const made = service.create({
+      type: "example/echo",
+      name: "Echo",
+      attention,
+    });
+    // While its key is made, the caller's object and the disk can change.
+    attention["interest/report"].title = "";
+    change();
+    resolve();
+    return made;
+  };
+  const saved = await make(() => {});
+  expect(saved.attention["interest/report"]?.value).toEqual(interest);
+  expect(saved.attentionUnsaved).toBeUndefined();
+
+  // The agent exists when its settings can't be saved, and doesn't claim them.
+  const unsaved = await make(() =>
+    vi.spyOn(storage, "setItem").mockImplementation(() => {
+      throw new Error("disk full");
+    }),
+  );
+  expect(unsaved.attentionUnsaved).toBe(true);
+  expect(unsaved.attention).not.toHaveProperty("interest/report");
+  const listed = () =>
+    service.snapshot().agents.find(({ key }) => key === unsaved.key);
+  expect(Object.keys(listed()?.attention ?? {})).toEqual(
+    Object.keys(unsaved.attention),
+  );
+  vi.mocked(storage.setItem).mockRestore();
+  await service.save(unsaved.key, {
+    attention: { "interest/report": interest },
+  });
+  expect(listed()?.attention["interest/report"]?.value).toEqual(interest);
+});
+
 it("creates an agent with the config it was given, not its type's defaults, and sets its picture", async () => {
   const storage = memoryStorage();
   const { service, native } = await setup({ storage });

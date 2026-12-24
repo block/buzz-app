@@ -1182,7 +1182,7 @@ its existing replacement behavior.
 
 `ctx.agents.create(input)` makes a local agent in the selected community at
 once, with no owner review. Pass `attention` to save the agent's Interests,
-watches and timers with it in one write, so it is never left half set up:
+watches and timers with its other settings in one write:
 
 ```ts
 if (ctx.agents.createAttention !== true) return; // older hosts ignore `attention`
@@ -1213,6 +1213,10 @@ const agent = await ctx.agents.create({
   replaces the type's default attention.
 - An invalid object rejects before anything is created. So does a hosted
   type: its attention is its provider's.
+- If the new agent's settings can't be saved, `create` still returns it, with
+  its type's defaults and `agent.attentionUnsaved === true`. Save the
+  attention, and any `config` you passed, with `ctx.agents.save` instead of
+  creating another agent.
 - Keep the returned `agent.pubkey` and look it up with
   `ctx.agents.find(pubkey)` before creating again, or every launch creates
   another agent.

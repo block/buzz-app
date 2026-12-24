@@ -5,11 +5,17 @@ import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { withRevision } from "../../features/agents/session-usage";
-import type { HostProcessOptions } from "../../features/host/service";
+import {
+  onUsageReport,
+  withRevision,
+} from "../../features/agents/session-usage";
+import {
+  type HostProcessOptions,
+  PROCESS_LIMIT,
+} from "../../features/host/service";
 import manifest from "./manifest.json";
 import type { Wire } from "./rpc";
-import { readUsage, rolloutUsage } from "./usage";
+import { readUsage, reportResponse, rolloutUsage } from "./usage";
 
 const agent = "a".repeat(64);
 /** The agent in its home community, where its key is its pubkey. */
@@ -76,7 +82,7 @@ it("observes each model response once, its input less the cached part, with its 
     }),
     record(2000, 300, 250, 20),
     model(HOUR, "gpt-6-luna"),
-    // Without the cache write count, the uncached input is unknown.
+    // Without the cache write count, keep the prompt total instead of dropping input.
     line(HOUR + 5, "token_usage_record", {
       usage: { input_tokens: 50, cached_input_tokens: 40, output_tokens: 5 },
     }),
@@ -106,7 +112,7 @@ it("observes each model response once, its input less the cached part, with its 
       {
         at: hour + HOUR + 5,
         model: "gpt-6-luna",
-        tokens: { output: 5, cacheRead: 40 },
+        tokens: { prompt: 50, output: 5, cacheRead: 40 },
       },
       // The review subagent Codex spawned for the thread.
       {
@@ -122,6 +128,25 @@ it("observes each model response once, its input less the cached part, with its 
     rolloutUsage("t", file.replace(prompt, `{x\n${prompt}`), [undefined], sol)
       ?.gaps,
   ).toEqual(["A subagent’s rollout is gone", "1 rollout line unreadable"]);
+});
+
+it("reports a running response with the tokens its rollout will record", () => {
+  const reported = vi.fn();
+  const stop = onUsageReport(reported);
+  reportResponse(agent, "gpt-6.1-sol", {
+    totalTokens: 320,
+    inputTokens: 300,
+    cachedInputTokens: 250,
+    cacheWriteInputTokens: 0,
+    outputTokens: 20,
+    reasoningOutputTokens: 1,
+  });
+  stop();
+  const file = [instructions(), prompt, record(2000, 300, 250, 20)].join("\n");
+  // Codex gives no response id here: equal tokens tell it is the same one.
+  expect(JSON.stringify(reported.mock.calls[0]?.[1].tokens)).toBe(
+    JSON.stringify(rolloutUsage("t", file, [], sol)?.observations[0]?.tokens),
+  );
 });
 
 it("titles a thread by its event's content when the turn has no Request line", () => {
@@ -405,6 +430,222 @@ it("remembers settled threads across restarts in the usage cache", async () => {
   const sessions = await run(second);
   expect(second).toEqual([]);
   expect(sessions[0]?.observations).toHaveLength(1);
+});
+
+it("upgrades a settled cached thread missing prompt once, and preserves cached subagent usage when a child rollout is gone across restart", async () => {
+  const base = mkdtempSync(join(tmpdir(), "codex-usage-"));
+  home = base;
+  const promptOnlyRecord = (
+    ms: number,
+    input: number,
+    cached: number,
+    output: number,
+  ) =>
+    JSON.stringify({
+      timestamp: new Date(hour + ms).toISOString(),
+      type: "token_usage_record",
+      payload: {
+        usage: {
+          input_tokens: input,
+          cached_input_tokens: cached,
+          output_tokens: output,
+        },
+      },
+    });
+  const presentPath = join(base, "present.jsonl");
+  writeFileSync(
+    presentPath,
+    [
+      instructions(),
+      model(2, "gpt-6.1-sol"),
+      prompt,
+      promptOnlyRecord(1000, 100, 80, 10),
+    ].join("\n"),
+  );
+  const parentPath = join(base, "parent.jsonl");
+  writeFileSync(
+    parentPath,
+    [
+      instructions(),
+      model(2, "gpt-6.1-sol"),
+      prompt,
+      promptOnlyRecord(1000, 100, 80, 10),
+    ].join("\n"),
+  );
+  const outputOnlyPath = join(base, "output-only.jsonl");
+  const outputOnlyText = [
+    instructions(),
+    model(2, "gpt-6.1-sol"),
+    prompt,
+    JSON.stringify({
+      timestamp: new Date(hour + 1000).toISOString(),
+      type: "token_usage_record",
+      payload: { usage: { output_tokens: 10 } },
+    }),
+  ].join("\n");
+  writeFileSync(outputOnlyPath, outputOnlyText);
+  const updatedAt = (hour + 1000) / 1000;
+  const presentThread = {
+    id: "present",
+    name: "Buzz #dev · Sol",
+    path: presentPath,
+    updatedAt,
+  };
+  const parentThread = {
+    id: "parent",
+    name: "Buzz #dev · Sol",
+    path: parentPath,
+    updatedAt,
+  };
+  const goneChild = {
+    id: "child",
+    name: "Buzz #dev · Sol",
+    path: join(base, "gone-child.jsonl"),
+    updatedAt,
+  };
+  const outputOnlyThread = {
+    id: "output-only",
+    name: "Buzz #dev · Sol",
+    path: outputOnlyPath,
+    updatedAt,
+  };
+  const stampOf = (
+    threads: readonly { id: string; path: string; updatedAt: number }[],
+  ) =>
+    JSON.stringify(
+      threads.map(({ id, path, updatedAt: at }) => [id, path, at]),
+    );
+  const presentStamp = stampOf([presentThread]);
+  const parentStamp = stampOf([parentThread, goneChild]);
+  const outputOnlyStamp = stampOf([outputOnlyThread]);
+  const prefix = `${sol.key}/`;
+  const parentCachedSession = {
+    id: "parent",
+    revision: "legacy-parent",
+    channelId: "c",
+    root: "e".repeat(64),
+    title: "@Sol check the build",
+    startedAt: hour + 1,
+    lastAt: hour + 2000,
+    gaps: [],
+    observations: [
+      {
+        at: hour + 1000,
+        model: "gpt-6.1-sol",
+        tokens: { output: 10, cacheRead: 80 },
+      },
+      {
+        at: hour + 2000,
+        model: "gpt-6-luna",
+        tokens: { input: 10, output: 2, cacheRead: 10, cacheWrite: 0 },
+      },
+    ],
+  };
+  const outputOnlyUsage = rolloutUsage("output-only", outputOnlyText, [], sol);
+  if (!outputOnlyUsage) throw new Error("expected output-only usage");
+  const outputOnlySession = await withRevision(outputOnlyUsage);
+  const saved = new Map<string, { stamp: string; value: unknown }>([
+    [
+      `${prefix}present`,
+      {
+        stamp: presentStamp,
+        value: {
+          ...parentCachedSession,
+          id: "present",
+          revision: "legacy-present",
+          lastAt: hour + 1000,
+          observations: [parentCachedSession.observations[0]],
+        },
+      },
+    ],
+    [`${prefix}parent`, { stamp: parentStamp, value: parentCachedSession }],
+    [
+      `${prefix}output-only`,
+      { stamp: outputOnlyStamp, value: outputOnlySession },
+    ],
+  ]);
+  const usage = {
+    load: async <T>(_harness: string, keyPrefix: string) =>
+      new Map(
+        [...saved]
+          .filter(([key]) => key.startsWith(keyPrefix))
+          .map(([key, entry]) => [key, entry as { stamp: string; value: T }]),
+      ),
+    save: vi.fn(
+      (_harness: string, key: string, stamp: string, value: unknown) => {
+        saved.set(key, { stamp, value });
+      },
+    ),
+  };
+  const spawn = processes((params) => {
+    if (params.parentThreadId === "parent")
+      return { data: [goneChild], nextCursor: null };
+    if (params.parentThreadId) return { data: [], nextCursor: null };
+    const every =
+      Array.isArray(params.modelProviders) && !params.modelProviders.length;
+    return {
+      data: every ? [presentThread, parentThread, outputOnlyThread] : [],
+      nextCursor: null,
+    };
+  });
+  const run = async (reads: string[]) => {
+    vi.resetModules();
+    const fresh = await import("./usage");
+    return fresh.readUsage(
+      {
+        spawn,
+        usage,
+        readFile: async (file: string) => {
+          reads.push(basename(file));
+          return new Uint8Array(await readFile(file));
+        },
+      },
+      { ...sol, name: "Sol" },
+      hour - HOUR,
+      new AbortController().signal,
+    );
+  };
+
+  const firstReads: string[] = [];
+  const first = await run(firstReads);
+  // Present upgrades to include prompt and saves once under the same stamp.
+  expect(
+    first.find((session) => session.id === "present")?.observations,
+  ).toEqual([
+    {
+      at: hour + 1000,
+      model: "gpt-6.1-sol",
+      tokens: { prompt: 100, output: 10, cacheRead: 80 },
+    },
+  ]);
+  // Missing subagent rollout keeps both saved observations, surfaces the gap,
+  // and leaves the complete cache entry untouched.
+  const parentFirst = first.find((session) => session.id === "parent");
+  expect(parentFirst?.observations).toEqual(parentCachedSession.observations);
+  expect(parentFirst?.gaps).toEqual(["A subagent’s rollout is gone"]);
+  expect(saved.get(`${prefix}parent`)?.value).toEqual(parentCachedSession);
+  // Only `present` was saved: `parent` kept its complete cache entry and
+  // `output-only` did not rewrite an identical snapshot.
+  expect(usage.save).toHaveBeenCalledTimes(1);
+  expect(usage.save).toHaveBeenCalledWith(
+    "codex",
+    `${prefix}present`,
+    presentStamp,
+    expect.objectContaining({ id: "present" }),
+  );
+
+  // After restart, upgraded `present` is not reread, and `parent` still keeps
+  // both cached observations and surfaces the missing-subagent gap without
+  // overwriting the cache.
+  usage.save.mockClear();
+  const secondReads: string[] = [];
+  const second = await run(secondReads);
+  expect(secondReads).not.toContain("present.jsonl");
+  const parentSecond = second.find((session) => session.id === "parent");
+  expect(parentSecond?.observations).toEqual(parentCachedSession.observations);
+  expect(parentSecond?.gaps).toEqual(["A subagent’s rollout is gone"]);
+  expect(saved.get(`${prefix}parent`)?.value).toEqual(parentCachedSession);
+  expect(usage.save).not.toHaveBeenCalled();
 });
 
 it("reads a growing rollout on from where it stopped, and whole again once rewritten", async () => {
@@ -1135,4 +1376,78 @@ it("keeps a rootless community wake as the usage origin before later channel wor
   expect(later?.observations).toHaveLength(2);
   expect(later?.channelId).toBeUndefined();
   expect(later?.root).toBeUndefined();
+});
+
+/** A host at its process limit: only a start that makes room gets a Codex,
+ * one with no threads. */
+function full() {
+  let options: HostProcessOptions | undefined;
+  let exit!: (code: number) => void;
+  const exited = new Promise<number>((resolve) => {
+    exit = resolve;
+  });
+  const spawn = vi.fn(async (_: string, value?: HostProcessOptions) => {
+    if (!value?.makeRoom) throw PROCESS_LIMIT;
+    options = value;
+    return {
+      write: async (text: string) => {
+        const { id, method }: Wire = JSON.parse(text);
+        if (id == null) return;
+        const result =
+          method === "thread/list" ? { data: [], nextCursor: null } : {};
+        options?.onStdout?.(`${JSON.stringify({ id, result })}\n`);
+      },
+      end: async () => exit(0),
+      kill: async () => exit(1),
+      exited,
+    };
+  });
+  return { spawn, readFile: vi.fn() };
+}
+
+it("makes room at the process limit only while someone waits", async () => {
+  const named = { ...sol, name: "Sol" };
+  const signal = new AbortController().signal;
+  const background = full();
+  await expect(readUsage(background, named, 0, signal)).rejects.toBe(
+    PROCESS_LIMIT,
+  );
+  expect(background.spawn.mock.calls[0]?.[1]).not.toHaveProperty("makeRoom");
+
+  const waited = full();
+  await expect(readUsage(waited, named, 0, signal, true)).resolves.toEqual([]);
+});
+
+it("stops one idle chat for reads that hit the limit together", async () => {
+  // A full host, where a place comes free only when its process exits.
+  const codex = processes(() => ({ data: [], nextCursor: null }));
+  let free = 0;
+  let stopped = 0;
+  const spawn = async (id: string, options?: HostProcessOptions) => {
+    if (!free) {
+      if (!options?.makeRoom) throw PROCESS_LIMIT;
+      stopped += 1;
+      free += 1;
+    }
+    free -= 1;
+    const process = await codex(id, options);
+    void process.exited.then(() => {
+      free += 1;
+    });
+    return process;
+  };
+  const signal = new AbortController().signal;
+  const host = { spawn, readFile: vi.fn() };
+  await Promise.all(
+    Array.from({ length: 5 }, (_, index) =>
+      readUsage(
+        host,
+        { ...sol, key: `${index}`.repeat(64), name: "Sol" },
+        0,
+        signal,
+        true,
+      ),
+    ),
+  );
+  expect(stopped).toBe(1);
 });

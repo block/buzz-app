@@ -15,16 +15,19 @@ import { CATCH_UP_KEY, CATCH_UP_PREFIX } from "./catch-up";
 import { INTERRUPTED_PREFIX } from "./interrupted";
 import { AUTO_RESUME_KEY, AUTO_RESUMED_PREFIX } from "./auto-resume";
 import { CONVERSATION_SECTIONS_PREFIX } from "./conversation-sections";
+import { TURN_FAILURES_PREFIX } from "./lost-connection";
 import { PROMPT_SECTIONS_KEY } from "./prompt-sections";
 import { PROMPTS_PREFIX } from "./session-prompts";
 import { SYNCED_TEAMS_KEY } from "./team-config";
 import { TEAM_MOVES_KEY } from "./team-migration";
 import {
   localStore,
+  type AgentScanOptions,
   type AgentStateEntry,
   type AgentStore,
   ARCHIVE_UNCHECKED_KEY,
   RECORD_PREFIX,
+  SHARED_CHANNELS_PREFIX,
   STORAGE_KEY,
   type SaveOnto,
   StaleWrite,
@@ -49,7 +52,9 @@ export function isAgentKey(key: string) {
     // Whether those resume without asking, and which did.
     key === AUTO_RESUME_KEY ||
     key.startsWith(AUTO_RESUMED_PREFIX) ||
+    key.startsWith(TURN_FAILURES_PREFIX) ||
     key.startsWith(RECORD_PREFIX) ||
+    key.startsWith(SHARED_CHANNELS_PREFIX) ||
     key.startsWith(WAKES_PREFIX) ||
     key.startsWith("buzz.agent.execution.v1:") ||
     key.startsWith("buzz.agents.session-admission.v1:") ||
@@ -89,6 +94,9 @@ export const agentPageRecovered = () => recovered;
 export function agentStorage(): AgentStore {
   return loaded ?? localStore();
 }
+
+/** After recovery, existing native values win over this window's writes. */
+export const usingAgentStorageFallback = () => isTauri() && !loaded;
 
 /** A window without native storage cannot know which agents are bound. */
 export function executionStorage(fallback: AgentStore): AgentStore {
@@ -137,7 +145,7 @@ type Native = Readonly<{
    * `skip`. */
   load(key?: string, skip?: readonly string[]): Promise<Record<string, string>>;
   /** The saved keys that start with `prefix`, read without the others. */
-  scan?(prefix: string): Promise<Record<string, string>>;
+  scan?: AgentStore["scan"];
   entry?(key: string): Promise<AgentStateEntry | null>;
   set(key: string, value: string | null): Promise<void>;
   /** Saves `value` only if no file holds `key`, in one step; resolves with
@@ -159,7 +167,8 @@ type Native = Readonly<{
 
 const native: Native = {
   load: (key, skip) => invoke("app_agent_state_load", { key, skip }),
-  scan: (prefix) => invoke("app_agent_state_load", { prefix }),
+  scan: (prefix, options) =>
+    invoke("app_agent_state_load", { prefix, cache: options?.cache }),
   entry: (key) => invoke("app_agent_state_entry", { key }),
   set: async (key, value) => {
     await invoke("app_agent_state_set", { key, value });
@@ -444,14 +453,14 @@ export function fileStore(
         return entry(key);
       },
     }),
-    scan: async (prefix: string) => {
+    scan: async (prefix: string, options?: AgentScanOptions) => {
       await Promise.all(
         [...pending]
           .filter(([key]) => key.startsWith(prefix))
           .map(([, saved]) => saved),
       );
       return scan
-        ? scan(prefix)
+        ? scan(prefix, options)
         : Object.fromEntries(
             [...durable].filter(([key]) => key.startsWith(prefix)),
           );

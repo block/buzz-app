@@ -206,6 +206,7 @@ import {
   agentPageRecovered,
   agentStorage,
   executionStorage,
+  usingAgentStorageFallback,
   type AgentStore,
 } from "./state";
 import { MentionListeners } from "./mention-listeners";
@@ -242,7 +243,11 @@ import {
   prepareRemoteAgentAuthorization,
   type NipOaAuthorization,
 } from "../host/service";
-import { avatarSource } from "../../shared/avatar-source";
+import {
+  animatedAvatar,
+  animatedAvatarPicture,
+  avatarSource,
+} from "../../shared/avatar-source";
 import { publicKeyLabels } from "../../shared/identity/public-key";
 import {
   eventDto,
@@ -289,6 +294,10 @@ import { agentKey, pubkeyOf, type AgentKey } from "./membership";
 import {
   readArchiveUnchecked,
   readRecords,
+  readSharedChannels,
+  sharedChannelsKey,
+  SHARED_CHANNELS_PREFIX,
+  type SharedChannels,
   recordKey,
   sameTimerState,
   savedTimerMoved,
@@ -349,6 +358,7 @@ import {
   readSavedInterrupted,
   writeInterrupted,
 } from "./interrupted";
+import { saveTurnFailure } from "./lost-connection";
 import {
   autoResumes,
   readAutoResumed,
@@ -1024,6 +1034,7 @@ export class AgentsService extends Service implements Agents {
   /** Each membership's settings as saved, by key, and as the owner and the
    * agent see them. Its home record also keeps the agent's config. */
   private records: Record<AgentKey, AgentRecord>;
+  private readonly sharedChannels: Map<string, SharedChannels>;
   /** Each membership's last change in its queue, until it settles. */
   private readonly changes = new Map<AgentKey, Promise<void>>();
   /** How many changes other than timer progress each membership has queued. */
@@ -1060,6 +1071,12 @@ export class AgentsService extends Service implements Agents {
   /** Agents held with stopped turns on this page. Each is considered once,
    * when this copy first holds it; what still waits is the notice's to ask. */
   private readonly autoTried = new Set<AgentKey>();
+  /** Each agent's changes to the turns saved as asking
+   * (`readAutoResumed`), one after another, and those added as asking only. */
+  private readonly askingChanges = new Map<AgentKey, Promise<void>>();
+  private readonly askingAdded = new Set<string>();
+  /** Of those to consider again, the only turns to. */
+  private readonly autoOnly = new Map<AgentKey, ReadonlySet<string>>();
   /** Those waiting for the device to check and save the try, kept out of the
    * notice. */
   private readonly autoSaving = new Set<AgentKey>();
@@ -1242,6 +1259,7 @@ export class AgentsService extends Service implements Agents {
     void migrateWatchFilters(storage);
     void migrateWatchKeywords(storage);
     this.records = readRecords(storage);
+    this.sharedChannels = readSharedChannels(storage);
     void splitLegacyRecords(storage, this.records);
     void splitLegacyCheckpoints(storage);
     this.unfinished = freezeArray(readUnfinished(storage));
@@ -1502,6 +1520,17 @@ export class AgentsService extends Service implements Agents {
           this.channelOf(agent, { tags: [["h", channelId]] }) ?? {};
         return channelType === "dm" || channelType === "solo";
       },
+      conversation: (agent, channelId, root) => {
+        const type = this.types().find((kind) => kind.key === agent.type);
+        const room = isHuddleRoom(
+          this.channelOf(agent, { tags: [["h", channelId]] })?.description,
+        );
+        const source = { channelId, ...(root && !room ? { root } : {}) };
+        const place = type ? this.sessionPlace(agent, type, source) : source;
+        return "community" in place && place.community
+          ? ""
+          : `${channelId}:${place.root ?? ""}`;
+      },
       starting: (agent, channelId) =>
         this.connectionOf(agent)?.session.channelWrites.starting(channelId),
       community: (agent) => this.connectionOf(agent)?.community,
@@ -1576,10 +1605,33 @@ export class AgentsService extends Service implements Agents {
         read: () => readInterrupted(this.storage),
         write: (key, turns) => writeInterrupted(this.storage, key, turns),
         changed: () => this.update(true),
-        // A harness signed in again: its agents' turns that failed signed
-        // out are considered for resuming without asking, as at start.
-        renewed: (keys) => {
-          for (const key of keys) this.autoTried.delete(key);
+        // A harness signed in again, or the relay is back: its agents' turns
+        // that failed meanwhile are considered for resuming without asking,
+        // as at start.
+        asks: (key, id, asks) => {
+          const at = `${key}:${id}`;
+          void this.changeAsking(key, (before) => {
+            if (asks) {
+              if (!before.has(id)) this.askingAdded.add(at);
+              return [...before, id];
+            }
+            // One resumed without asking before still asks.
+            return this.askingAdded.delete(at)
+              ? [...before].filter((other) => other !== id)
+              : [...before];
+          }).catch((error) =>
+            console.warn("Whether an agent turn asks was not saved", error),
+          );
+        },
+        renewed: (offered) => {
+          for (const [key, ids] of offered) {
+            // Turns the notice already asks about keep asking.
+            if (this.autoTried.delete(key) || this.autoOnly.has(key))
+              this.autoOnly.set(
+                key,
+                new Set([...(this.autoOnly.get(key) ?? []), ...ids]),
+              );
+          }
         },
         resumed: (key) => {
           const agent = this.state.running.find((item) => item.key === key);
@@ -1592,6 +1644,10 @@ export class AgentsService extends Service implements Agents {
           this.notify();
         },
       },
+      failed: (key, failure) =>
+        void saveTurnFailure(this.storage, key, failure).catch((error) =>
+          console.warn("A failed agent turn was not recorded", error),
+        ),
       scope: (agent) => this.connectionOf(agent)?.scope,
       attentionShown: () => this.attentionShown(),
       pluginsSettled: () => this.ctx.pluginStatus.settled?.() ?? true,
@@ -2197,6 +2253,7 @@ export class AgentsService extends Service implements Agents {
           interrupted: freezeArray([]),
           resumedAutomatically: freezeArray([]),
           syncsTeams: false,
+          agentsRead: false,
         });
         this.notify();
       };
@@ -3817,6 +3874,8 @@ export class AgentsService extends Service implements Agents {
   };
   interruptedBySignIn = (agent: Agent) =>
     runnersOf(this).interruptedBySignIn(agent.key);
+  interruptedByConnection = (agent: Agent) =>
+    runnersOf(this).interruptedByConnection(agent.key);
   interruptedBySwitch = (agent: Agent) =>
     runnersOf(this).interruptedBySwitch(agent.key);
   dismissResumedAutomatically = () => {
@@ -3831,17 +3890,26 @@ export class AgentsService extends Service implements Agents {
    * chose that in Settings. Only agents this copy first holds now: one the
    * notice already asks about keeps asking when the owner turns the setting
    * on. A turn this device already resumed that way and the app stopped
-   * again asks instead, as that turn may be what stopped it; so do turns the
-   * runner finds old or from someone who can no longer direct the agent
-   * (`resumeInterrupted`'s `automatic`). */
+   * again asks instead, as that turn may be what stopped it, while the
+   * agent's other turns resume; so do turns the runner finds old or from
+   * someone who can no longer direct the agent (`resumeInterrupted`'s
+   * `automatic`). */
   private autoResume(held: readonly Agent[]) {
     const tried = held.filter((agent) => !this.autoTried.has(agent.key));
     for (const agent of tried) this.autoTried.add(agent.key);
     const runners = runnersOf(this);
+    // Of an agent whose turns the notice already asks about, only the turns
+    // offered since.
+    const only = new Map(
+      tried.map(({ key }) => [key, this.autoOnly.get(key)] as const),
+    );
+    for (const key of only.keys()) this.autoOnly.delete(key);
     // The setting is for turns Buzz closing stopped: one a change of harness
     // stopped always asks.
     const fresh = autoResumes(this.storage)
-      ? tried.filter((agent) => !runners.interruptedBySwitch(agent.key))
+      ? tried.filter(
+          ({ key }) => !runners.interruptedBySwitch(key, only.get(key)),
+        )
       : [];
     const asking = tried.filter((agent) => !fresh.includes(agent));
     if (asking.length)
@@ -3850,9 +3918,11 @@ export class AgentsService extends Service implements Agents {
         this.autoChats,
       );
     if (!fresh.length) return;
-    for (const agent of fresh) this.autoSaving.add(agent.key);
-    const turns = (agent: Agent) =>
-      Object.keys(runners.interruptedTurns(agent.key));
+    for (const { key } of fresh) if (!only.get(key)) this.autoSaving.add(key);
+    const turns = ({ key }: Agent) =>
+      Object.keys(runners.interruptedTurns(key)).filter(
+        (id) => only.get(key)?.has(id) ?? true,
+      );
     // Another copy that held an agent during the check, even if this one
     // holds it again, may have run its turns.
     const generations = new Map(
@@ -3863,35 +3933,47 @@ export class AgentsService extends Service implements Agents {
     // Another copy may have held these agents since this one started, and
     // resumed or finished their turns, or the owner may have turned the
     // setting off there: check what is saved now. An agent with a turn no
-    // longer saved, or already resumed this way, asks.
+    // longer saved asks about all of them; a turn already resumed this way
+    // asks alone.
     const check = async () => {
       const [on, saved, tried] = await Promise.all([
         readAutoResumes(this.storage),
         readSavedInterrupted(this.storage),
         Promise.all(
-          fresh.map((agent) => readAutoResumed(this.storage, agent.key)),
+          fresh.map(async ({ key }) => {
+            await this.askingChanges.get(key);
+            return readAutoResumed(this.storage, key);
+          }),
         ),
       ]);
-      if (!on) return { on, resuming: [] };
-      const resuming = fresh.filter((agent, index) => {
-        const ids = turns(agent);
-        const still = saved[agent.key] ?? {};
-        return (
-          ids.length && ids.every((id) => id in still && !tried[index]?.has(id))
-        );
-      });
+      if (!on) return { on, resuming: new Map<AgentKey, string[]>() };
+      for (const { key } of fresh) runners.adoptSaved(key, saved[key] ?? {});
+      const resuming = new Map(
+        fresh.flatMap((agent, index) => {
+          const ids = turns(agent);
+          const still = saved[agent.key] ?? {};
+          if (!ids.every((id) => id in still)) return [];
+          const next = ids.filter((id) => !tried[index]?.has(id));
+          return next.length ? [[agent.key, next] as const] : [];
+        }),
+      );
       // Saved before any turn starts, so a turn that stops the app again is
       // known next time. Earlier tries still saved as stopped keep asking.
       await Promise.all(
-        resuming.map((agent) => {
-          const still = saved[agent.key] ?? {};
-          const before = tried[fresh.indexOf(agent)] ?? new Set<string>();
-          return saveAutoResumed(this.storage, agent.key, [
-            ...new Set([
-              ...[...before].filter((id) => id in still),
-              ...turns(agent),
-            ]),
-          ]);
+        fresh.flatMap(({ key }) => {
+          const next = resuming.get(key);
+          if (!next) return [];
+          const still = saved[key] ?? {};
+          return [
+            this.changeAsking(key, (before) => {
+              const kept = [...before].filter(
+                (id) => id in still || this.askingAdded.has(`${key}:${id}`),
+              );
+              // Resumed now, they stay, also ones that asked for a while.
+              for (const id of next) this.askingAdded.delete(`${key}:${id}`);
+              return [...kept, ...next];
+            }),
+          ];
         }),
       );
       return { on, resuming };
@@ -3901,55 +3983,76 @@ export class AgentsService extends Service implements Agents {
       resuming,
     }: {
       on: boolean;
-      resuming: readonly Agent[];
+      resuming: ReadonlyMap<AgentKey, readonly string[]>;
     }) => {
       for (const agent of fresh) {
         this.autoSaving.delete(agent.key);
         // Another copy took it during the check: considered again once held.
         // One already held again asks, as that copy may have run its turns.
-        if (!runners.runs(agent.key)) this.autoTried.delete(agent.key);
+        if (!runners.runs(agent.key)) {
+          this.autoTried.delete(agent.key);
+          const ids = only.get(agent.key);
+          if (ids) this.autoOnly.set(agent.key, ids);
+        }
       }
       const still = runners.interrupted();
-      const keys = resuming
-        .map((agent) => agent.key)
-        .filter(
-          (key) =>
-            still.has(key) &&
-            runners.runs(key) &&
-            !moved(key) &&
-            // A change of harness stopped a turn during the check: it asks.
-            !runners.interruptedBySwitch(key),
-        );
+      const keys = [...resuming.keys()].filter(
+        (key) =>
+          still.has(key) &&
+          runners.runs(key) &&
+          !moved(key) &&
+          // A change of harness stopped a turn during the check: it asks.
+          !runners.interruptedBySwitch(key, only.get(key)),
+      );
       if (on && keys.length && autoResumes(this.storage)) {
         // Follow-ups in a chat these agents resume in, shared with an agent
         // that asks, wait for the owner's Send rather than for these turns.
         const chats = new Set(
-          keys.flatMap((key) =>
-            Object.values(runners.interruptedTurns(key)).filter(Boolean),
-          ),
+          keys.flatMap((key) => {
+            const channels = runners.interruptedTurns(key);
+            return (resuming.get(key) ?? []).flatMap(
+              (id) => channels[id] || [],
+            );
+          }),
         );
         runners.pauseFollowUps(
           [...still].filter((key) => !keys.includes(key) && runners.runs(key)),
           chats,
         );
         for (const chat of chats) this.autoChats.add(chat);
-        runners.resumeInterrupted(keys, true);
+        runners.resumeInterrupted(keys, resuming);
       }
-      // So do ones first held now that ask, in chats resumed earlier.
+      // So do ones first held now that ask, in chats resumed earlier, even an
+      // agent whose other turns resume.
       runners.pauseFollowUps(
         fresh
           .map((agent) => agent.key)
-          .filter(
-            (key) => still.has(key) && !keys.includes(key) && runners.runs(key),
-          ),
+          .filter((key) => still.has(key) && runners.runs(key)),
         this.autoChats,
       );
       this.update();
     };
     void check().then(done, (error) => {
       console.warn("Stopped turns were not resumed automatically", error);
-      done({ on: false, resuming: [] });
+      done({ on: false, resuming: new Map() });
     });
+  }
+  private changeAsking(
+    key: AgentKey,
+    change: (before: ReadonlySet<string>) => readonly string[],
+  ) {
+    const last = this.askingChanges.get(key) ?? Promise.resolve();
+    const next = last.then(async () => {
+      const before = await readAutoResumed(this.storage, key);
+      const after = [...new Set(change(before))];
+      if (after.length !== before.size || after.some((id) => !before.has(id)))
+        await saveAutoResumed(this.storage, key, after);
+    });
+    this.askingChanges.set(
+      key,
+      next.catch(() => {}),
+    );
+    return next;
   }
   // Shown to the owner, so only what the owner's own session knows.
   interruptedTurns = (agent: Agent) =>
@@ -5242,6 +5345,27 @@ export class AgentsService extends Service implements Agents {
       onRevision,
     );
   }
+  async setSharedChannels(key: AgentKey, value: SharedChannels) {
+    const agent = this.liveMember(key);
+    if (!agent || agent.protection || !this.liveAgent(key))
+      throw new Error("This agent's settings aren't available here");
+    this.refuseUnfinishedRemoval(key);
+    if (usingAgentStorageFallback())
+      throw new Error(
+        "Agent storage is unavailable. Restart Buzz before changing shared channel settings.",
+      );
+    const preference = sharedChannelsKey(agent);
+    const saved = Object.freeze({
+      minimizeMentions: value.minimizeMentions === true,
+      keepExpandedForOwner: value.keepExpandedForOwner === true,
+    });
+    await this.queued(agent.pubkey, async () => {
+      await this.storage.set(preference, JSON.stringify(saved));
+      this.sharedChannels.set(preference, saved);
+      this.update();
+    });
+  }
+
   async setMcp(key: AgentKey, list: McpList) {
     const agent = this.liveAgent(key);
     if (!agent) throw new Error("This agent isn't here");
@@ -5577,6 +5701,8 @@ export class AgentsService extends Service implements Agents {
       if (current?.type !== agent.type || !this.types().includes(type))
         throw new Error("The agent's harness changed. Try again.");
       const actual = this.sessionPlace(current, type, place);
+      if (action === "interrupt")
+        runnersOf(this).noteStop(key, actual.community ? undefined : actual);
       await type.sessionControls?.run(
         current,
         actual,
@@ -6983,8 +7109,8 @@ export class AgentsService extends Service implements Agents {
   }
   /** Keeps its key until each community it is in confirms it left every
    * channel and was archived, so nothing can import it back meanwhile, here
-   * or in another copy of the app. The owner signs each step, except that
-   * the agent leaves by itself a channel its owner isn't in. */
+   * or in another copy of the app. The owner signs each step, except those
+   * only the agent can: see `removeAgentFromChannels`. */
   private async removeLocal(pubkey: string) {
     const native = this.native;
     if (!native) throw new Error("Agents run only in the desktop app");
@@ -7146,6 +7272,22 @@ export class AgentsService extends Service implements Agents {
             ? {
                 issue: this.authorize,
                 attest: () => native.publishProfile(member, true),
+              }
+            : undefined,
+          // A channel only it owns goes to its owner, and to nobody else.
+          member.owner === binding.viewer
+            ? {
+                owner: member.owner,
+                publish: (id) =>
+                  native.publish(member, {
+                    kind: 9000,
+                    content: "",
+                    tags: [
+                      ["h", id],
+                      ["p", member.owner],
+                      ["role", "owner"],
+                    ],
+                  }),
               }
             : undefined,
         );
@@ -7329,6 +7471,39 @@ export class AgentsService extends Service implements Agents {
           if (!image?.data) throw new Error("Not an image an agent can show");
           const { url } = await native.upload(joined, image.data, image.type);
           await native.setPicture(joined, url);
+          // The avatar's animation comes too, with one retry for a
+          // transient failure; failing that, it shows still and says so.
+          const animated = animatedAvatar(media);
+          const copyAnimation = async (animation: string) => {
+            const motion = await native.media(source, animation);
+            if (
+              !motion.data ||
+              !["image/png", "image/gif", "image/webp"].includes(motion.type)
+            )
+              throw new Error("Not an animation an agent can show");
+            const moved = await native.upload(joined, motion.data, motion.type);
+            await native.setPicture(
+              joined,
+              animatedAvatarPicture(url, moved.url),
+            );
+          };
+          if (animated)
+            try {
+              // Only a quick failure retries; a stalled relay already took
+              // its full timeout once.
+              const started = performance.now();
+              await copyAnimation(animated.animation).catch(
+                (error: unknown) => {
+                  if (performance.now() - started > 5_000) throw error;
+                  return copyAnimation(animated.animation);
+                },
+              );
+            } catch (error) {
+              console.warn(`Agent ${name} animation was not copied`, error);
+              notes.push(
+                `${name}'s animation didn't come over, so it shows still. Upload its animated avatar again in settings.`,
+              );
+            }
         } catch (error) {
           console.warn(`Agent ${name} picture was not copied`, error);
           notes.push(
@@ -8723,6 +8898,13 @@ export class AgentsService extends Service implements Agents {
     else if (!next) {
       if (this.storage.get(recordKey(key)) !== null)
         await removeRecord(this.storage, key);
+      // The home record lasts until the last membership is removed.
+      for (const preference of this.sharedChannels.keys()) {
+        if (!preference.startsWith(`${SHARED_CHANNELS_PREFIX}${key}:`))
+          continue;
+        await this.storage.set(preference, null);
+        this.sharedChannels.delete(preference);
+      }
       await removeSessionPrompts(this.storage, key);
       await removeStandaloneSessions(this.storage, key);
       await removeAttentionWakes(this.storage, key);
@@ -9159,6 +9341,18 @@ export class AgentsService extends Service implements Agents {
       },
     };
   }
+  private sharedChannelsFor(agent: Agent | Member) {
+    return agent.protection
+      ? undefined
+      : this.sharedChannels.get(sharedChannelsKey(agent));
+  }
+  private withSharedChannels(agent: Agent): Agent {
+    const sharedChannels = this.sharedChannelsFor(agent);
+    // Keep the same config object so an open form retains its draft.
+    return agent.sharedChannels === sharedChannels
+      ? agent
+      : Object.freeze({ ...agent, sharedChannels });
+  }
   private view(identity: Member, record: AgentRecord): Agent {
     const editor = this.editorConfig(identity, record.config as object);
     const executionBinding = this.executions.read(identity.key);
@@ -9186,6 +9380,7 @@ export class AgentsService extends Service implements Agents {
       }),
       ...(attentionProblem && { attentionProblem }),
       config: editor?.config ?? record.config,
+      sharedChannels: this.sharedChannelsFor(identity),
       ...(editor && { configBase: editor.base }),
       ...(editor?.problem && { configProblem: editor.problem }),
       ...(this.archiveUnchecked(identity.key) && { archiveUnchecked: true }),
@@ -9511,6 +9706,9 @@ export class AgentsService extends Service implements Agents {
           id: binding.communityId,
           session: binding.session,
         },
+        ...(!binding && this.reloading(identity.key)
+          ? { reloading: true as const }
+          : {}),
       });
     }
     for (const key of this.gatewayKeys)
@@ -10103,6 +10301,7 @@ export class AgentsService extends Service implements Agents {
         // Catch-up reads what this connect may have missed, up to now.
         connection.epoch += now ? 1 : 0;
         connection.since = now ? Math.floor(Date.now() / 1000) : undefined;
+        if (!now) connection.dropped = Math.floor(Date.now() / 1000);
       }
       if (now && !connected) {
         this.sync();
@@ -10115,6 +10314,7 @@ export class AgentsService extends Service implements Agents {
       proven = now && !session.live.snapshot().checking;
       if (proven && !wasProven) runnersOf(this).tick();
       runnersOf(this).catchUp(false);
+      runnersOf(this).relayChanged();
     });
     // A roster the relay confirms decides the events held for it.
     const stopRosters = live.subscribeRoster(() =>
@@ -10162,6 +10362,7 @@ export class AgentsService extends Service implements Agents {
       }
       alive.push(
         prior &&
+          prior.owner === identity.owner &&
           prior.name === identity.name &&
           prior.picture === identity.picture &&
           prior.type === identity.type &&
@@ -10182,7 +10383,7 @@ export class AgentsService extends Service implements Agents {
           prior.configProblem === editor?.problem &&
           prior.archiveUnchecked === this.archiveUnchecked(identity.key) &&
           prior.deleting === identity.deleting
-          ? prior
+          ? this.withSharedChannels(prior)
           : this.view(identity, record),
       );
     }
@@ -10221,12 +10422,14 @@ export class AgentsService extends Service implements Agents {
       next.length === prior.length &&
       next.every((agent, index) => agent === prior[index]);
     const syncsTeams = !!selected && this.communityConfigs.has(selected);
+    const agentsRead = !!selected && this.listings.has(selected);
     if (
       !same(agents, this.state.agents) ||
       !same(running, this.state.running) ||
       interruptedChanged ||
       !same(interrupted, this.state.interrupted) ||
-      syncsTeams !== !!this.state.syncsTeams
+      syncsTeams !== !!this.state.syncsTeams ||
+      agentsRead !== !!this.state.agentsRead
     ) {
       this.state = Object.freeze({
         ...this.state,
@@ -10234,6 +10437,7 @@ export class AgentsService extends Service implements Agents {
         running: freezeArray(running),
         interrupted: freezeArray(interrupted),
         syncsTeams,
+        agentsRead,
       });
       this.notify();
       notified = true;
@@ -10578,8 +10782,15 @@ async function leaveCommunity(
   signal: AbortSignal,
   leave: (channelId: string) => Promise<unknown>,
   owner?: OwnerConsent,
+  promote?: Parameters<typeof removeAgentFromChannels>[4],
 ) {
-  const result = await removeAgentFromChannels(session, pubkey, signal, leave);
+  const result = await removeAgentFromChannels(
+    session,
+    pubkey,
+    signal,
+    leave,
+    promote,
+  );
   await archiveAgent(session, pubkey, signal, owner);
   return result?.unchecked ?? [];
 }

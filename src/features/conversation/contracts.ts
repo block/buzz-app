@@ -31,6 +31,10 @@ export type ComposerToolProps = Readonly<{
   /** Sessions may offer library agents; the host confirms channel admission before sending. */
   inviteAgents?: boolean | undefined;
   disabled: boolean;
+  /** Bundled plugins only: true once a narrow toolbar has folded all it can
+   * but its first tool, so a tool that stays on it draws its most compact
+   * form. Other plugins never get it. */
+  compact?: true | undefined;
   /** Read-only: who the draft mentions, in draft order. The tool re-renders when
    * this changes; the array keeps its identity while only the prose changes. */
   recipients: readonly Readonly<{ pubkey: string; name: string }>[];
@@ -46,6 +50,10 @@ export type ComposerToolProps = Readonly<{
         recipients: readonly Readonly<{ pubkey: string; name: string }>[];
         /** True while inline mentions alone decide, as when the draft opens with one, so picks edit them. */
         named: boolean;
+        /** Bundled plugins only: how many of `recipients` the host's faces
+         * leave out, for the tool to count where it opens the full list.
+         * Absent or 0 when every one shows, and for other plugins. */
+        overflow?: number | undefined;
         only(
           recipients: readonly Readonly<{ pubkey: string; name: string }>[],
         ): void;
@@ -184,7 +192,12 @@ export type ReactionToolProps = Readonly<{
 export type ComposerTool = Readonly<{
   id: string;
   title: string;
-  /** Lower values appear first; defaults to zero. Equal values sort by contribution key. */
+  /** Lower values appear first; defaults to zero. Equal values sort by
+   * contribution key. The host's own controls sit among the tools at fixed
+   * values: attach at -30, formatting at -20. At or below -100 a tool joins
+   * the recipients' group at the row's start, which never folds. A narrow
+   * toolbar folds from the end of the row, so the lowest values stay
+   * longest. */
   order?: number;
   /** `send` puts the tool just before the Send button, as a compact control,
    * instead of in the tool row. The host shows it only while composing a new
@@ -195,6 +208,52 @@ export type ComposerTool = Readonly<{
   component: ComponentType<ComposerToolProps>;
   /** Optional emoji-only chooser for the message reaction row. */
   reactionComponent?: ComponentType<ReactionToolProps>;
+  /**
+   * Bundled plugins only; registering it from another plugin throws.
+   *
+   * The tool as a row of the menu a narrow composer folds its secondary
+   * tools into. Once the tool has folded the host mounts this inside that
+   * menu instead of `component`, with the same props and `Row` to draw with;
+   * otherwise it mounts `component`. An installed plugin's tool folds into a
+   * row the host draws instead, which presses the tool's own button.
+   *
+   * The plugin owns the row's words and whether it shows: render nothing for
+   * no row. The host owns layout, focus and keyboard, and keeps rows mounted,
+   * hidden, while the menu is closed, so a row can hold state. A narrow
+   * toolbar folds one control at a time from the end of the row, so the menu
+   * holds what left, in the toolbar's order: tool-row tools by `order` among
+   * the host's own rows, then `send` tools in a section of their own. A row
+   * that throws is left out. It grants nothing beyond what the tool's props already do.
+   */
+  menuComponent?: ComponentType<
+    ComposerToolProps & {
+      /** Draws one row of the host's menu. */
+      Row: ComponentType<ComposerMenuRowProps>;
+      /** The menu's button, on the composer's toolbar: what a popup the row
+       * opens opens from and returns focus to, and the composer a shortcut
+       * the row keeps is scoped to. Null until it is drawn. */
+      anchor(): HTMLElement | null;
+      /** Keeps the toolbar folded as it is, so the menu's button stays, until
+       * the returned release is called; for a popup opened from the row. */
+      hold(): () => void;
+    }
+  >;
+}>;
+/** One row of the composer's tool menu, drawn by the host. */
+export type ComposerMenuRowProps = Readonly<{
+  /** The row's text and accessible name. */
+  label: string;
+  /** Drawn at the row's start, 16px. */
+  icon?: ReactNode | undefined;
+  /** Short text at the row's end, such as a current value. */
+  detail?: string | undefined;
+  disabled?: boolean | undefined;
+  /** Called once the menu has closed after the row is chosen; `keyboard` is
+   * true when it was chosen from the keyboard, so focus can follow. */
+  onSelect?: ((choice: { keyboard: boolean }) => void) | undefined;
+  /** Opens beside the row instead of choosing it. Rows inside are drawn
+   * with `Row` too; anything else in it is read but not focused. */
+  submenu?: ReactNode | undefined;
 }>;
 export type InlineContent = Readonly<{
   text: string;
@@ -460,6 +519,43 @@ export type ComposerAccessory = Readonly<{
   order?: number;
   component: ComponentType<ComposerAccessoryProps>;
 }>;
+/** Where the host is drawing a message. A thread supplies its loaded root
+ * for first-level replies only. This conveys no change to the signed message. */
+export type MinimizedMessageContext = Readonly<{
+  layout: "timeline" | "thread";
+  threadRoot?: ChannelMessage | undefined;
+}>;
+
+/** Optional single-line presentation of the first matching renderer.
+ * The host controls placement, grouping and inline disclosure. */
+export type MinimizedMessagePresentation = Readonly<{
+  /** Pure, synchronous. Defaults to !!message.threadTitle. A throw declines. */
+  eligible?(message: ChannelMessage, context: MinimizedMessageContext): boolean;
+  /** Plain text. Missing, blank or throwing uses the host's message title. */
+  title?(message: ChannelMessage): string;
+  /** Missing or failed badges fall back to the matching gutter mark, then the host. */
+  badge?: ComponentType<{ message: ChannelMessage; className?: string }>;
+  /** Only true consumes activation. Otherwise the host opens the card inline. */
+  open?(message: ChannelMessage): boolean;
+  /** Notify when eligibility or title may have changed. */
+  subscribe?(listener: () => void): () => void;
+}>;
+
+/** Synchronous, local presentation only. In contribution-key order, the first
+ * true keeps the message full size. Throws are logged and count as false.
+ * Cannot make a message eligible or grant access to it. */
+export type MinimizationPolicy = Readonly<{
+  id: string;
+  keepExpanded(
+    context: MinimizedMessageContext &
+      Readonly<{
+        message: ChannelMessage;
+        viewer: string | undefined;
+      }>,
+  ): boolean;
+  subscribe(listener: () => void): () => void;
+}>;
+
 /** A whole message body, not an inline Markdown segment. No data or delivery ownership. */
 export type MessageRenderer = Readonly<{
   id: string;
@@ -478,6 +574,7 @@ export type MessageRenderer = Readonly<{
    * the host leaves out the message bubble's padding and fill, as it does for
    * a diff. The bubble returns if the component fails and the text shows. */
   ownsSurface?: boolean;
+  minimized?: MinimizedMessagePresentation;
 }>;
 /** The message menu groups a message action can join. */
 export type MessageActionGroup = "primary" | "share" | "more";
@@ -596,12 +693,12 @@ export type GutterMark = Readonly<{
   matches(message: ChannelMessage): boolean;
   /** The host draws the kind badge on single marks, in hover rows and on the
    * message's thread-title line. */
-  badge: ComponentType<{ className?: string }>;
+  badge: ComponentType<{ message?: ChannelMessage; className?: string }>;
   /** Opens a matching thread from a hover-card row, a title line in the
    * expanded tray, or a Command/Control-click on a single mark. A plain click
    * or Enter on any mark expands it. Return true after opening the
-   * destination; other results open the host thread. Reply and the reply
-   * count still open the host thread. */
+   * destination. Otherwise a plain Solo title without replies opens inline,
+   * and ordinary thread titles open their thread. */
   open?(message: ChannelMessage): boolean;
 }>;
 
@@ -631,6 +728,7 @@ export type ThreadBroadcastPolicy = Readonly<{
 }>;
 
 export type ConversationExtensions = Readonly<{
+  minimizationPolicies?: ContributionReader<MinimizationPolicy>;
   gutterMarks?: ContributionReader<GutterMark>;
   attachments?: ContributionReader<AttachmentRenderer>;
   messages?: ContributionReader<MessageRenderer>;
@@ -647,11 +745,18 @@ export type ConversationExtensions = Readonly<{
   settings?: LinkPreviewSettings | undefined;
   codeBlocks?: ContributionReader<CodeBlockRenderer>;
   annotators?: ContributionReader<ComposerAnnotator>;
+  outgoingTitlePolicies?: ContributionReader<OutgoingTitlePolicy>;
   sendGates?: ContributionReader<SendGate>;
   detailsPolicies?: ContributionReader<DetailsPolicy>;
   threadBroadcastPolicies?: ContributionReader<ThreadBroadcastPolicy>;
   composerDefaults?: ContributionReader<ComposerDefault>;
 }>;
+/** An opt-in automatic recipient set, or the eligible agents tagged by the
+ * viewer's latest message in this conversation. Empty sets suppress fallback;
+ * neither form changes a saved draft or anything the viewer edited. */
+export type ComposerRecipientSet =
+  | readonly string[]
+  | Readonly<{ source: "latest-message" }>;
 /** Who a conversation's top-level composer starts addressed to, such as the
  * agent a channel is assigned to. While the composer holds nothing the viewer
  * typed, edited or attached, Buzz tags this recipient instead of the agents
@@ -667,12 +772,41 @@ export type ConversationExtensions = Readonly<{
  * answers a key that can be tagged in that conversation wins. Any other
  * answer, or a throw, passes to the next. `recipient` must answer at once
  * from local state: Buzz asks on render. Call the listener given to
- * `subscribe` whenever an answer may have changed. */
+ * `subscribe` whenever an answer may have changed.
+ *
+ * With `conversation.composerRecipientSets`, an array claims the default even
+ * when empty or all its keys are ineligible. `{ source: "latest-message" }`
+ * takes only the eligible agents tagged by the viewer's latest message here,
+ * respecting their history preference; it never searches older messages or
+ * falls back to other defaults. These forms also refresh an untouched Solo
+ * toolbar. Membership, name resolution and send checks still apply. */
 export type ComposerDefault = Readonly<{
   id: string;
-  recipient(channelId: string, session: RelaySession): string | undefined;
+  recipient(
+    channelId: string,
+    session: RelaySession,
+  ): string | ComposerRecipientSet | undefined;
   subscribe(listener: () => void): () => void;
 }>;
+/** Requests a signed thread title for a new top-level stream or forum post
+ * from the composer. Buzz calls policies synchronously in contribution-key
+ * order until an active policy returns exactly true. Use only available
+ * state. Exceptions and non-boolean results are ignored.
+ * The host retains signing, content, recipients, cancellation and send gates. */
+export type OutgoingTitlePolicy = Readonly<{
+  id: string;
+  requestTitle(
+    context: Readonly<{
+      /** Match against the relay session's scope before reading channel state. */
+      scope: string;
+      channelId: string;
+      viewer: string;
+      /** Unique notification recipients after removing references. */
+      recipients: readonly string[];
+    }>,
+  ): boolean;
+}>;
+
 /** Decides whether a message a conversation composer is about to publish
  * goes out now. The host asks gates in contribution-key order, after the
  * composer's own prompts and uploads; the first gate that answers true or
@@ -785,6 +919,9 @@ export type CompletionQuery = Readonly<{
 export type CompletionPending = Readonly<{
   name: string;
   resolve(signal: AbortSignal): Promise<CompletionResolution>;
+  /** Bundled providers only: the typed `@.name` settles as a name given
+   * without notifying them. */
+  quiet?: true | undefined;
 }>;
 /** The recipient; null for prose; or, when only longer known names kept the
  * name from selecting over the complete choice set, those names, each
@@ -932,6 +1069,8 @@ export type WorkspaceSlots = Readonly<{
   /** An embedded thread uses only local history while `replyHold` is set. */
   heldThreadReads?: true;
   composerDefault?: true;
+  /** `composerDefault` accepts a `ComposerRecipientSet`. */
+  composerRecipientSets?: true;
   /** The workspace's `ref` takes a `ConversationWorkspaceHandle`. */
   openMessage?: true;
 }>;
@@ -1041,7 +1180,9 @@ export type ConversationWorkspaceProps = {
    * confirmed `target` in the same render that clears it. The main composer
    * keeps text typed while held for this `id` only, apart from any target's
    * draft. Clearing the hold adds that text to the confirmed target's draft,
-   * after any saved text. Until then, no other `id` or conversation shows it.
+   * after any saved text. Saved recipients take precedence over automatic
+   * suggestions while held; manually inserted mentions are retained.
+   * Until then, no other `id` or conversation shows it.
    * Keep `id` the same through a hold and its release. */
   replyHold?: boolean;
   /** Who the workspace's main composer, in the thread or channel that
@@ -1051,8 +1192,10 @@ export type ConversationWorkspaceProps = {
    * edited or attached, follows a changed value, and tags it again after a
    * send that addressed no one. A saved draft keeps its own recipients.
    * Conversations the workspace opens beside it, and the same thread shown
-   * elsewhere, keep their usual seed. */
-  composerDefault?: string | undefined;
+   * elsewhere, keep their usual seed. With `workspaceSlots.composerRecipientSets`,
+   * arrays and the latest-message source also follow while untouched, including
+   * empty answers; see `ComposerRecipientSet`. New chat composers are unaffected. */
+  composerDefault?: string | ComposerRecipientSet | undefined;
 };
 /** `keep` opens a tab beside the others instead of in place of the last.
  * `markRead: false` keeps a conversation tab from marking what it shows read,

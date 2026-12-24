@@ -2,10 +2,12 @@
 // their replies. goose owns the sessions; nothing here writes them. What each
 // session said is kept while the app runs, so a later read exports only the
 // sessions goose updated since, and what settled is kept in the usage cache
-// for the next time the app starts. A read lists only the sessions with a
+// for the next time the app starts, each session as it is read, so a read that
+// stops keeps what it had. A read lists only the sessions with a
 // message since the last listing the app made while running, so it pages
 // through goose's history once per start and then about once a day, not on
 // every read.
+import { abortable } from "../../features/agent-harness/acp/agent-sessions";
 import {
   promptMessage,
   promptSections,
@@ -15,10 +17,12 @@ import type {
   UsageObservation,
 } from "../../features/agents/service";
 import {
+  reportUsage,
   type UsageCache,
   withRevision,
 } from "../../features/agents/session-usage";
-import { abortable } from "./sessions";
+import type { GooseProcess } from "./goose";
+import { NOBODY_WAITING } from "../../features/host/process-room";
 import {
   type GooseHistory,
   type GooseSessionRow,
@@ -40,6 +44,8 @@ const RELIST_MS = 30 * 60_000;
  * a session goose changed in a way the listing by last message cannot show,
  * such as one forked with old messages, counts within a day. */
 const RELIST_ALL_MS = 24 * 3_600_000;
+/** How often a read under way gives the sessions it has so far. */
+const PARTIAL_MS = 1_000;
 
 const object = (value: unknown): Json | undefined =>
   value !== null && typeof value === "object" && !Array.isArray(value)
@@ -83,8 +89,64 @@ function buzzStart(messages: readonly Message[]) {
   };
 }
 
-/** A session's model requests. goose counts a reply's cached prompt tokens in
- * its input, and prices the replies it can. */
+/** What goose recorded of a reply's use. It counts a reply's cached prompt
+ * tokens in its input, and prices the replies it can. */
+function spent(usage: Json): Pick<UsageObservation, "tokens" | "cost"> {
+  const prompt = count(usage.inputTokens);
+  const cacheRead = count(usage.cacheReadTokens);
+  const cacheWrite = count(usage.cacheWriteTokens);
+  const output = count(usage.outputTokens);
+  const cost = usage.cost;
+  return {
+    tokens: {
+      // The uncached input is known only with both cache counts; keep the
+      // prompt total when either is absent so models that do not price the
+      // missing count still price every prompt token.
+      ...(prompt !== undefined &&
+      cacheRead !== undefined &&
+      cacheWrite !== undefined
+        ? { input: Math.max(0, prompt - cacheRead - cacheWrite) }
+        : prompt !== undefined
+          ? { prompt }
+          : {}),
+      ...(output !== undefined ? { output } : {}),
+      ...(cacheRead !== undefined ? { cacheRead } : {}),
+      ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+    },
+    ...(typeof cost === "number" && Number.isFinite(cost)
+      ? { cost: { usd: cost, source: str(usage.costSource) || "goose" } }
+      : {}),
+  };
+}
+
+/** Reports the use of each reply `goose` makes for `agent` as it is made. */
+export function reportReplies(
+  goose: Pick<GooseProcess, "onNotification" | "replays">,
+  agent: string,
+) {
+  goose.onNotification((method, params) => {
+    const update = object(params.update);
+    const usage = object(update?.usage);
+    if (
+      method !== "_goose/unstable/session/update" ||
+      update?.sessionUpdate !== "message_usage" ||
+      !usage ||
+      goose.replays(str(params.sessionId))
+    )
+      return;
+    const requestId = str(update.messageId);
+    // Without one, such as a compaction's, no saved reply records it.
+    if (requestId)
+      reportUsage(agent, {
+        requestId,
+        at: Date.now(),
+        model: "goose",
+        ...spent(usage),
+      });
+  });
+}
+
+/** A session's model requests. */
 export function sessionUsage(
   id: string,
   messages: readonly Message[],
@@ -97,11 +159,6 @@ export function sessionUsage(
     const usage = object(message.metadata?.usage);
     if (message.role !== "assistant" || !usage) continue;
     const inference = object(message.metadata?.inference);
-    const prompt = count(usage.inputTokens);
-    const cacheRead = count(usage.cacheReadTokens);
-    const cacheWrite = count(usage.cacheWriteTokens);
-    const output = count(usage.outputTokens);
-    const cost = usage.cost;
     observations.push({
       ...(message.id ? { requestId: message.id } : {}),
       at: message.created * 1000,
@@ -109,20 +166,7 @@ export function sessionUsage(
         str(inference?.requestedModel) ||
         str(inference?.resolvedModel) ||
         "goose",
-      tokens: {
-        // The uncached input is known only with both cache counts.
-        ...(prompt !== undefined &&
-        cacheRead !== undefined &&
-        cacheWrite !== undefined
-          ? { input: Math.max(0, prompt - cacheRead - cacheWrite) }
-          : {}),
-        ...(output !== undefined ? { output } : {}),
-        ...(cacheRead !== undefined ? { cacheRead } : {}),
-        ...(cacheWrite !== undefined ? { cacheWrite } : {}),
-      },
-      ...(typeof cost === "number" && Number.isFinite(cost)
-        ? { cost: { usd: cost, source: str(usage.costSource) || "goose" } }
-        : {}),
+      ...spent(usage),
     });
   }
   return {
@@ -147,6 +191,8 @@ type Read = Readonly<{
   /** Kept by a community none of whose agents owns it: when goose last
    * updated it, without its usage. */
   marker?: true | undefined;
+  /** Loaded from the usage cache rather than exported in this run. */
+  cached?: true | undefined;
 }>;
 /** One workspace's sessions as the app's earlier reads left them. */
 type Workspace = {
@@ -181,9 +227,16 @@ type Workspace = {
         done: Promise<void>;
         since: number;
         readers: number;
+        /** Readers someone is waiting on; while any, its start makes room. */
+        waiting: number;
+        /** Ends a wait for room once the last of them leaves. */
+        room?: AbortController | undefined;
         stop: AbortController;
         /** The caches of the communities taking part in it, saved to. */
         targets: Set<UsageCache>;
+        /** The settled sessions it has read so far, for an agent or a
+         * community that joins it after they were saved. */
+        saved: Map<string, Read>;
       }
     | undefined;
 };
@@ -211,35 +264,69 @@ async function refresh(
   from: number,
   signal: AbortSignal,
   save: (sessionId: string, read: Read) => void,
+  room: () => { signal: AbortSignal } | undefined,
 ) {
   const startedAt = Date.now();
+  const missingPrompt = (session: SessionUsage | undefined) =>
+    session?.observations.some(
+      ({ tokens }) =>
+        tokens.input === undefined &&
+        tokens.prompt === undefined &&
+        (tokens.cacheRead === undefined || tokens.cacheWrite === undefined),
+    ) ?? false;
   const kept = (row: GooseSessionRow) => {
     const read = state.reads.get(row.sessionId);
-    return read?.settled && read.at === row.at ? read : undefined;
+    return read?.settled &&
+      read.at === row.at &&
+      !(read.cached && missingPrompt(read.session))
+      ? read
+      : undefined;
   };
-  const { rows, messages } = await history.workspace(
-    workspaces,
-    from,
-    (row) => !kept(row),
-    signal,
-  );
   let before = startedAt;
   // Into what earlier reads found: sessions outside this read's range stay
   // for a wider one, and those listed before stay as they were.
-  for (const row of rows) {
-    const messagesRead = messages.get(row.sessionId);
-    if (!messagesRead) continue;
-    const session = sessionUsage(row.sessionId, messagesRead);
+  const add = async (row: GooseSessionRow, messages: readonly Message[]) => {
+    const previous = state.reads.get(row.sessionId);
+    const staleCached =
+      !!previous?.settled &&
+      previous.at === row.at &&
+      !!previous.cached &&
+      missingPrompt(previous.session);
+    const session = sessionUsage(row.sessionId, messages);
+    if (staleCached && !session?.observations.length) {
+      state.reads.set(row.sessionId, {
+        at: previous.at,
+        settled: previous.settled,
+        owner: previous.owner,
+        session: previous.session,
+      });
+      return;
+    }
+    const next = session && (await withRevision(session));
     const read: Read = {
       at: row.at,
       settled: row.at < startedAt - SETTLE_MS,
-      owner: ownerOf(messagesRead),
-      session: session && (await withRevision(session)),
+      owner: ownerOf(messages),
+      session: next,
     };
     state.reads.set(row.sessionId, read);
-    if (read.settled) save(row.sessionId, read);
-    else before = Math.min(before, row.lastAt);
-  }
+    if (read.settled) {
+      if (
+        !staleCached ||
+        next?.revision !== previous.session?.revision ||
+        read.owner !== previous.owner
+      )
+        save(row.sessionId, read);
+    } else before = Math.min(before, row.lastAt);
+  };
+  await history.workspace(
+    workspaces,
+    from,
+    (row) => !kept(row),
+    add,
+    signal,
+    room,
+  );
   return before;
 }
 
@@ -266,7 +353,7 @@ async function restore(state: Workspace, key: string, usage: UsageCache) {
       state.reads.delete(sessionId);
       forget(state);
     } else if (!known || (known.marker && !value.marker))
-      state.reads.set(sessionId, { at, settled: true, ...value });
+      state.reads.set(sessionId, { at, settled: true, cached: true, ...value });
   }
   return markers;
 }
@@ -311,25 +398,57 @@ export async function readUsage(
   signal: AbortSignal,
   folders: readonly string[] = [],
   usage?: UsageCache,
+  partial?: (sessions: readonly SessionUsage[]) => void,
+  waiting = false,
 ): Promise<SessionUsage[]> {
   signal.throwIfAborted();
   // A member before any wait, so a read already under way keeps its sessions.
   join(workspaceOf(history, workspace), usage, agent);
-  const read = (key: string, paths: readonly string[]) =>
-    listing(history, key, paths, since, signal, agent, usage);
   // A folder that is the workspace itself is in the shared listing already.
   const own = await abortable(history.elsewhere(workspace, folders), signal);
-  const states = await Promise.all([
-    read(workspace, [workspace]),
-    ...(own.length ? [read(JSON.stringify([workspace, agent]), own)] : []),
-  ]);
-  // By id: a session the two listings both name is one.
-  const sessions = new Map<string, SessionUsage>();
-  for (const state of states)
-    for (const { owner, session } of state.reads.values())
-      if (owner === agent && session && session.lastAt >= since)
-        sessions.set(session.id, session);
-  return [...sessions.values()].sort((a, b) => b.lastAt - a.lastAt);
+  const listings: [key: string, paths: readonly string[]][] = [
+    [workspace, [workspace]],
+    ...(own.length
+      ? [[JSON.stringify([workspace, agent]), own] as [string, string[]]]
+      : []),
+  ];
+  const found = () => {
+    // By id: a session the two listings both name is one.
+    const sessions = new Map<string, SessionUsage>();
+    for (const [key] of listings)
+      for (const { owner, session } of workspaceOf(history, key).reads.values())
+        if (owner === agent && session && session.lastAt >= since)
+          sessions.set(session.id, session);
+    return [...sessions.values()].sort((a, b) => b.lastAt - a.lastAt);
+  };
+  // What the usage cache and the read so far gave, whenever it has more.
+  let shown: readonly SessionUsage[] = [];
+  const timer =
+    partial &&
+    setInterval(() => {
+      const sessions = found();
+      if (
+        sessions.length === shown.length &&
+        sessions.every((session, index) => session === shown[index])
+      )
+        return;
+      shown = sessions;
+      partial(sessions);
+    }, PARTIAL_MS);
+  // Leaves every listing once one fails, as nobody waits on the rest then.
+  const ended = new AbortController();
+  const reading = AbortSignal.any([signal, ended.signal]);
+  try {
+    await Promise.all(
+      listings.map(([key, paths]) =>
+        listing(history, key, paths, since, reading, agent, usage, waiting),
+      ),
+    );
+  } finally {
+    ended.abort();
+    clearInterval(timer);
+  }
+  return found();
 }
 
 /** The listing kept under `key`, of goose's sessions in `paths`, once the read
@@ -341,7 +460,8 @@ async function listing(
   since: number,
   signal: AbortSignal,
   agent: string,
-  usage?: UsageCache,
+  usage: UsageCache | undefined,
+  waiting: boolean,
 ): Promise<Workspace> {
   const current = workspaceOf(history, key);
   join(current, usage, agent);
@@ -414,6 +534,13 @@ async function listing(
       }
     }
   }
+  const saveTo = (target: UsageCache, sessionId: string, read: Read) =>
+    save(
+      target,
+      sessionId,
+      read,
+      !!read.owner && !!current.members.get(target)?.has(read.owner),
+    );
   let reading = current.reading;
   // One stopped because every agent waiting on it was cancelled is ending; a
   // read that starts meanwhile, as when the page opens again, starts anew, as
@@ -421,11 +548,10 @@ async function listing(
   if (!reading || reading.stop.signal.aborted || reading.since > since) {
     const stop = new AbortController();
     const targets = new Set<UsageCache>();
-    const member = (target: UsageCache, read: Read) =>
-      !!read.owner && !!current.members.get(target)?.has(read.owner);
+    const saved = new Map<string, Read>();
     const saveSettled = (sessionId: string, read: Read) => {
-      for (const target of targets)
-        save(target, sessionId, read, member(target, read));
+      saved.set(sessionId, read);
+      for (const target of targets) saveTo(target, sessionId, read);
     };
     // Lists only what is new since the last listing, when it covers the
     // period and the same folders and lists the whole period daily; else
@@ -448,10 +574,26 @@ async function listing(
     const last = current.listed;
     const started: NonNullable<Workspace["reading"]> = {
       readers: 0,
+      waiting: 0,
       since,
       stop,
       targets,
-      done: refresh(history, paths, current, from, stop.signal, saveSettled)
+      saved,
+      done: refresh(
+        history,
+        paths,
+        current,
+        from,
+        stop.signal,
+        saveSettled,
+        () => {
+          if (!started.waiting) return;
+          started.room ??= new AbortController();
+          return {
+            signal: AbortSignal.any([stop.signal, started.room.signal]),
+          };
+        },
+      )
         .then((before) => {
           // Memory lost sessions since: the listing no longer holds.
           if (current.epoch !== epoch) return;
@@ -488,10 +630,24 @@ async function listing(
     current.reading = reading = started;
   }
   const shared = reading;
-  if (usage) shared.targets.add(usage);
-  shared.readers += 1;
+  if (usage) {
+    const joined = !shared.targets.has(usage);
+    shared.targets.add(usage);
+    for (const [sessionId, read] of shared.saved)
+      if (joined || read.owner === agent) saveTo(usage, sessionId, read);
+  }
+  const count = (by: number) => {
+    shared.readers += by;
+    if (waiting) shared.waiting += by;
+    // With no reader left, `stop` ends the wait instead.
+    if (!shared.waiting && shared.readers) {
+      shared.room?.abort(NOBODY_WAITING);
+      shared.room = undefined;
+    }
+  };
+  count(1);
   const leave = () => {
-    shared.readers -= 1;
+    count(-1);
     if (!shared.readers) shared.stop.abort(signal.reason);
   };
   signal.addEventListener("abort", leave, { once: true });
@@ -500,7 +656,7 @@ async function listing(
   } finally {
     if (!signal.aborted) {
       signal.removeEventListener("abort", leave);
-      shared.readers -= 1;
+      count(-1);
     }
   }
   return current;

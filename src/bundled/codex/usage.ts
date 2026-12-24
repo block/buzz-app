@@ -15,6 +15,7 @@ import type {
 } from "../../features/agents/service";
 import {
   limited,
+  reportUsage,
   revisions,
   type UsageCache,
   withRevision,
@@ -24,6 +25,7 @@ import {
   readGrowing,
   type TranscriptTails,
 } from "../../features/agents/transcript-tail";
+import { PROCESS_LIMIT } from "../../features/host/service";
 import { READ_LIMIT } from "../../buzz-mcp/app-client";
 import type { AppServer, Spawn } from "./rpc";
 import { withServer } from "./transcript";
@@ -46,10 +48,19 @@ const PAGE_BYTES = 4 << 20;
 const SETTLE_MS = 2_000;
 
 /** A thread's usage as a read left it, and the update times it was read at. */
-type Read = Readonly<{ stamp: string; session?: SessionUsage | undefined }>;
+type Read = Readonly<{
+  stamp: string;
+  session?: SessionUsage | undefined;
+  /** Loaded from the usage cache rather than read from disk in this run. */
+  cached?: true | undefined;
+}>;
 /** Per host and agent, by thread id; a plugin that reloads starts over. */
 const cache = new WeakMap<Spawn, Map<string, Map<string, Read>>>();
 const reader = limited(READERS);
+/** Waited reads make room one at a time, each holding its turn until its server
+ * exits: the next then takes the place it freed instead of stopping another
+ * idle chat. */
+const roomTurn = limited(1);
 const HARNESS = "codex";
 
 const object = (value: unknown): Json | undefined =>
@@ -65,6 +76,52 @@ const text = (content: unknown) =>
   (Array.isArray(content) ? content : [])
     .map((part) => str(object(part)?.text))
     .join("\n");
+
+/** A response's tokens, from the names its record uses. Codex counts the
+ * cached part in the input. */
+function responseTokens(
+  usage: Json,
+  names: Readonly<
+    Record<"prompt" | "cacheRead" | "cacheWrite" | "output", string>
+  >,
+): UsageObservation["tokens"] {
+  const prompt = count(usage[names.prompt]);
+  const cacheRead = count(usage[names.cacheRead]);
+  const cacheWrite = count(usage[names.cacheWrite]);
+  const output = count(usage[names.output]);
+  return {
+    // The uncached input is known only with both cache counts; keep the
+    // prompt total when either is absent so models that do not price the
+    // missing count still price every prompt token.
+    ...(prompt !== undefined &&
+    cacheRead !== undefined &&
+    cacheWrite !== undefined
+      ? { input: Math.max(0, prompt - cacheRead - cacheWrite) }
+      : prompt !== undefined
+        ? { prompt }
+        : {}),
+    ...(output !== undefined ? { output } : {}),
+    ...(cacheRead !== undefined ? { cacheRead } : {}),
+    ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+  };
+}
+
+/** Reports `agent`'s latest response on `model`, from the `last` of
+ * `thread/tokenUsage/updated`, which has no response id. */
+export function reportResponse(agent: string, model: string, last: unknown) {
+  const usage = object(last);
+  if (usage)
+    reportUsage(agent, {
+      at: Date.now(),
+      model,
+      tokens: responseTokens(usage, {
+        prompt: "inputTokens",
+        cacheRead: "cachedInputTokens",
+        cacheWrite: "cacheWriteInputTokens",
+        output: "outputTokens",
+      }),
+    });
+}
 
 /** Where Buzz started the thread, and what was asked, from its first prompt. */
 function buzzStart(prompt: string) {
@@ -139,8 +196,7 @@ const UNREAD: Rollout = {
 };
 
 /** `from` with the lines of `file` read on, for the agent with `pubkey`.
- * Codex records each response's tokens once, its input including the cached
- * part. */
+ * Codex records each response's tokens once. */
 function readOn(from: Rollout, file: string, pubkey: string): Rollout {
   // A teammate's pubkey can appear in the team section; the agent's own
   // starts a line or immediately follows the single-part context tag.
@@ -174,26 +230,17 @@ function readOn(from: Rollout, file: string, pubkey: string): Rollout {
     }
     const usage = object(payload.usage);
     if (entry.type !== "token_usage_record" || !usage) continue;
-    const prompt = count(usage.input_tokens);
-    const cacheRead = count(usage.cached_input_tokens);
-    const cacheWrite = count(usage.cache_write_input_tokens);
-    const output = count(usage.output_tokens);
     const requestId = str(payload.response_id);
     observations.push({
       ...(requestId ? { requestId } : {}),
       at,
       model: model || "codex",
-      tokens: {
-        // The uncached input is known only with both cache counts.
-        ...(prompt !== undefined &&
-        cacheRead !== undefined &&
-        cacheWrite !== undefined
-          ? { input: Math.max(0, prompt - cacheRead - cacheWrite) }
-          : {}),
-        ...(output !== undefined ? { output } : {}),
-        ...(cacheRead !== undefined ? { cacheRead } : {}),
-        ...(cacheWrite !== undefined ? { cacheWrite } : {}),
-      },
+      tokens: responseTokens(usage, {
+        prompt: "input_tokens",
+        cacheRead: "cached_input_tokens",
+        cacheWrite: "cache_write_input_tokens",
+        output: "output_tokens",
+      }),
     });
   }
   if (
@@ -615,9 +662,13 @@ export async function readUsage(
   agent: Readonly<{ key: string; pubkey: string; name: string }>,
   since: number,
   signal: AbortSignal,
+  waiting = false,
 ): Promise<SessionUsage[]> {
   const { spawn } = host;
-  const queue = await withServer(spawn, signal, async (rpc) => {
+  // `spawn` itself keys what is kept between reads, so only the start differs.
+  const withRoom: Spawn = (id, options) =>
+    spawn(id, { ...options, makeRoom: { signal } });
+  const listed = async (rpc: AppServer) => {
     const named = await list(rpc, { searchTerm: `· ${agent.name}` }, since);
     return Promise.all(
       named
@@ -627,6 +678,10 @@ export async function readUsage(
           subagents: await spawned(rpc, thread.id),
         })),
     );
+  };
+  const queue = await withServer(spawn, signal, listed).catch((error) => {
+    if (!waiting || error !== PROCESS_LIMIT) throw error;
+    return roomTurn(() => withServer(withRoom, signal, listed));
   });
   const rollout = rolloutReader(
     host,
@@ -644,9 +699,16 @@ export async function readUsage(
         ...((await host.usage?.load<Read["session"]>(HARNESS, prefix)) ?? []),
       ].map(([key, { stamp, value }]) => [
         key.slice(prefix.length),
-        { stamp, session: value },
+        { stamp, session: value, cached: true as const },
       ]),
     );
+  const missingPrompt = (session: SessionUsage | undefined) =>
+    session?.observations.some(
+      ({ tokens }) =>
+        tokens.input === undefined &&
+        tokens.prompt === undefined &&
+        (tokens.cacheRead === undefined || tokens.cacheWrite === undefined),
+    ) ?? false;
   const reads = new Map<string, Read>();
   const startedAt = Date.now();
   const found: SessionUsage[] = [];
@@ -658,20 +720,43 @@ export async function readUsage(
         threads.map(({ id, path, updatedAt }) => [id, path, updatedAt]),
       );
       let read = earlier.get(next.thread.id);
-      if (read?.stamp !== stamp) {
+      const staleCached =
+        read?.stamp === stamp && !!read.cached && missingPrompt(read.session);
+      let refreshed = false;
+      if (read?.stamp !== stamp || staleCached) {
         const file = await rollout(next.thread);
-        if (file === undefined) continue;
-        const subagents = await Promise.all(next.subagents.map(rollout));
-        const session = await revised(
-          file,
-          agent.key,
-          [next.thread.id, ...subagents],
-          async () => {
-            const usage = threadUsage(next.thread.id, file, subagents, agent);
-            return usage && withRevision(usage);
-          },
-        );
-        read = { stamp, session };
+        if (file === undefined) {
+          if (!staleCached || !read) continue;
+          read = { stamp: read.stamp, session: read.session };
+        } else {
+          const subagents = await Promise.all(next.subagents.map(rollout));
+          const session = await revised(
+            file,
+            agent.key,
+            [next.thread.id, ...subagents],
+            async () => {
+              const usage = threadUsage(next.thread.id, file, subagents, agent);
+              return usage && withRevision(usage);
+            },
+          );
+          if (
+            staleCached &&
+            read?.session &&
+            (!session?.observations.length || session.gaps.length)
+          ) {
+            read = {
+              stamp: read.stamp,
+              session: session?.gaps.length
+                ? { ...read.session, gaps: session.gaps }
+                : read.session,
+            };
+          } else {
+            const unchanged =
+              staleCached && session?.revision === read?.session?.revision;
+            read = { stamp, session };
+            refreshed = !unchanged;
+          }
+        }
       }
       signal.throwIfAborted();
       // A thread updated within the last moments is read again next time.
@@ -680,7 +765,7 @@ export async function readUsage(
           ({ updatedAt }) => updatedAt * 1000 < startedAt - SETTLE_MS,
         )
       ) {
-        if (read !== earlier.get(next.thread.id))
+        if (refreshed)
           host.usage?.save(
             HARNESS,
             prefix + next.thread.id,

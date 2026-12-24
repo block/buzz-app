@@ -3,10 +3,13 @@ import {
   activityApiSupported,
   activityFailure,
   activityQuery,
+  activityRowWire,
   intentWire,
   parseActivityPage,
+  parseActivityRow,
   parseIntentResponse,
   parseIntentWire,
+  readStateSignalSupported,
 } from "./activity-api";
 
 const channel = "a5f83450-f4a9-41a6-8190-73d99d534a8e";
@@ -256,7 +259,11 @@ test("only version 2 at /buzz/v1 turns the API on", () => {
     activityApiSupported(info({ version: 2, base_path: "/buzz/v2" })),
   ).toBe(false);
   expect(activityApiSupported({ name: "older relay" })).toBe(false);
+  const listed = { supported_extensions: ["buzz-v1-read-state-signal"] };
+  expect(readStateSignalSupported(listed)).toBe(true);
+  expect(readStateSignalSupported({ supported_extensions: [] })).toBe(false);
   expect(activityQuery({})).toBe("/me/activity?limit=500");
+  expect(activityQuery({ limit: 1 })).toBe("/me/activity?limit=1");
   expect(activityQuery({ before: "MTc5Ng" })).toBe(
     "/me/activity?limit=500&before=MTc5Ng",
   );
@@ -281,10 +288,34 @@ test("hosts accept only exact version 2 intents, without extra fields", () => {
   };
   const muted = parseIntentWire(mute);
   expect(muted && intentWire(muted)).toEqual(mute);
+  const carryMute = {
+    type: "carry_state",
+    target: { channel_id: channel },
+    state: "muted",
+  };
+  const carriedMute = parseIntentWire(carryMute);
+  expect(carriedMute && intentWire(carriedMute)).toEqual(carryMute);
+  const thread = { channel_id: channel, root_id: root };
+  const follow = {
+    type: "set_follow",
+    target: thread,
+    follow: "unfollowed",
+    at: 1796742805,
+  };
+  const followed = parseIntentWire(follow);
+  expect(followed && intentWire(followed)).toEqual(follow);
   for (const rejected of [
+    { ...follow, target },
+    { ...follow, follow: "auto" },
+    { ...follow, at: undefined },
+    { ...follow, at: 2 ** 32 },
+    { ...follow, state: "muted" },
     { type: "mark_read", target },
     { type: "mark_through", target, message_id: "short" },
     { type: "set_state", target, state: "loud" },
+    { type: "carry_state", target, state: "loud" },
+    { type: "carry_state", target },
+    { type: "carry_state", target, state: "muted", message_id: root },
     { type: "carry_unread", target, message_id: root },
     { type: "mark_unread", target: { channel_id: channel, root_id: "x" } },
     { type: "mark_everything", target },
@@ -321,4 +352,28 @@ test("parseActivityPage and parseIntentResponse enforce per-page change bounds",
   expect(
     parseIntentResponse({ outcomes: ["applied"], rows: tooManyRows }, 1).rows,
   ).toHaveLength(1_000);
+});
+
+test("parseActivityRow and activityRowWire preserve read_through.id when present", () => {
+  const base = {
+    kind: "channel",
+    id: channel,
+    channel_id: channel,
+    at: 1796742805,
+    preview: null,
+    unread: false,
+    state: "default",
+  };
+  expect(
+    parseActivityRow({ ...base, read_through: { id: null, at: 1796742805 } })
+      ?.readThrough,
+  ).toBeUndefined();
+  const parsed = parseActivityRow({
+    ...base,
+    read_through: { id: root, at: 1796742805 },
+  });
+  expect(parsed?.readThrough).toBe(root);
+  expect(parsed && parseActivityRow(activityRowWire(parsed))?.readThrough).toBe(
+    root,
+  );
 });

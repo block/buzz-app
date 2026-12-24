@@ -43,6 +43,7 @@ import {
   InfoIcon,
 } from "../../shared/design-system/icons";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
+import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import {
   canonicalBuzzLink,
   parseBuzzLink,
@@ -68,6 +69,7 @@ import {
   panelContentTarget,
   profileContentPanel,
   panelTabId,
+  threadLoaded,
   rootOfTab,
   selectedTabId,
   tabPane,
@@ -299,6 +301,7 @@ export function useConversationTabs({
     keep?: string,
   ): void;
 }) {
+  const notify = useToastNotification();
   const currentId = current?.id;
   const viewer = queries.viewer;
   const { entries, setEntries } = tabState;
@@ -432,11 +435,19 @@ export function useConversationTabs({
               ((entry.channelContext || entry.panel.keepOpen) &&
                 (!selected || panelTabId(entry) !== panelTabId(selected))),
           );
-      const updated = retarget
-        ? retained.map((entry) => (entry === existing ? retarget : entry))
-        : selected && !existing
-          ? [...retained, selected]
-          : retained;
+      // A version address and its bare profile share a tab. Reopening
+      // from a thread must preserve its position and unrelated tabs.
+      const replace = retarget
+        ? existing
+        : append && selected && !existing
+          ? retained.find((entry) => panelTabId(entry) === panelTabId(selected))
+          : undefined;
+      const updated =
+        replace && selected
+          ? retained.map((entry) => (entry === replace ? selected : entry))
+          : selected && !existing
+            ? [...retained, selected]
+            : retained;
       entryList.current = updated;
       if (selected && historyPanel(selected))
         panelHistory.current.onVisitPanel?.(selected);
@@ -1107,7 +1118,16 @@ export function useConversationTabs({
       ...(tab.kind === "thread" && {
         attentionRequest: tab.attentionRequest,
         move: (delta: -1 | 1) => moveBy(tab, delta),
-        rename: (name: string) => tabState.renameTab(tab.id, name),
+        // Until its reader loads the thread, a link's tab may show another
+        // thread than its id names, so no tab takes a name before then.
+        ...(threadLoaded(tab) && {
+          rename: (name: string) => {
+            // An unsaved name would be gone after a restart, so the tab
+            // keeps its old one and says so.
+            if (!tabState.renameTab(tab.id, name))
+              notify("Couldn’t save the thread name on this device.", "error");
+          },
+        }),
       }),
       ...(actions.length && { actions }),
       content: (

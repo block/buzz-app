@@ -70,6 +70,10 @@ function cachedHistory(cacheKey, count, buildEvent) {
   return cached.slice(0, count);
 }
 
+/** The image of the `n`th custom emoji in an `emojiCounts` history. */
+export const emojiUrl = (n) =>
+  `https://primary.example/media/${n.toString(16).padStart(64, "0")}.png`;
+
 // The built app, React, services, verification, IndexedDB and Virtua stay real.
 // Layout journeys use synthetic broker HTTP; live journeys retain the production
 // broker/subscriber and model only the upstream relay policy with ephemeral keys.
@@ -188,6 +192,9 @@ export const test = base.extend({
   membershipBurst: [0, { option: true }],
   launchAnimation: [false, { option: true }],
   historyCounts: [{ alpha: 1, beta: 1 }, { option: true }],
+  // Opt-in perf workload: custom emoji per message, cycled through history.
+  // Each has its own image, `emojiUrl(n)`, which the test serves.
+  emojiCounts: [null, { option: true }],
   // Rows sharing each history second; above the page size, pages split seconds.
   historyRowsPerSecond: [1, { option: true }],
   // Fixed signing keys repeat event IDs, and so where pages split a second.
@@ -294,6 +301,7 @@ export const test = base.extend({
       membershipBurst,
       launchAnimation,
       historyCounts,
+      emojiCounts,
       historyRowsPerSecond,
       fixedKeys,
       channelIds,
@@ -741,10 +749,33 @@ export const test = base.extend({
           markdownMessages,
           shortMessages,
           tallMessages,
+          emojiCounts,
         ]);
         histories.set(
           `${community}/${channel}`,
           cachedHistory(cacheKey, count, (i) => {
+            if (emojiCounts?.[i % emojiCounts.length]) {
+              const cycle = emojiCounts.reduce((sum, n) => sum + n, 0);
+              const first =
+                Math.floor(i / emojiCounts.length) * cycle +
+                emojiCounts
+                  .slice(0, i % emojiCounts.length)
+                  .reduce((sum, n) => sum + n, 0);
+              const codes = Array.from(
+                { length: emojiCounts[i % emojiCounts.length] },
+                (_, n) => first + n,
+              );
+              return sign(
+                9,
+                [
+                  ["h", channel],
+                  ...codes.map((n) => ["emoji", `emoji-${n}`, emojiUrl(n)]),
+                ],
+                codes.map((n) => `:emoji-${n}:`).join(" "),
+                historyAuthorKey,
+                1700000100 + i,
+              );
+            }
             const syntax = markdownMessages ? markdown[i % 8](i) : "";
             return sign(
               9,
@@ -1935,7 +1966,7 @@ export const test = base.extend({
           filter.kinds.includes(7) ? [7] : [9, 40002],
         );
         expect(filter["#p"]).toEqual([viewer]);
-        expect(filter.limit).toBe(50);
+        expect(filter.limit).toBe(filter.kinds.includes(7) ? 50 : 500);
         const candidates = [...histories.entries()]
           .filter(([key]) => key.startsWith(`${community}/`))
           .flatMap(([, events]) => events)
@@ -2647,6 +2678,8 @@ export const test = base.extend({
         response.writeHead(200, {
           "Content-Type": mediaFile.contentType,
           "Content-Length": mediaFile.bytes.length,
+          // As the hosts' media proxies answer.
+          "Cache-Control": "private, max-age=3600",
         });
         response.end(mediaFile.bytes);
         return;
@@ -2915,6 +2948,7 @@ export const test = base.extend({
     let server;
     // Each watched page's errors; additional pages join through app.watchPageErrors.
     const watchedPages = [];
+    let fixtureChecksPassed = false;
     try {
       server = await preview({
         ...compiledApp.config,
@@ -3407,6 +3441,11 @@ export const test = base.extend({
           expect(rosterIds).toContain(id);
           servedMembers.set(id, [...pubkeys]);
         },
+        // Replies only thread reads and, with `threadUnread`, the lookup of the
+        // viewer's own replies return, as when newer messages displaced them.
+        serveThreadReplies(rootId, events) {
+          displacedReplies.set(rootId, [...events]);
+        },
         // Change only modeled relay state. The app must consume the next real
         // roster response; this does not call client purge/recovery internals.
         addChannelGuest(id, pubkey) {
@@ -3723,6 +3762,7 @@ export const test = base.extend({
             !(expectedStartupFailure && error.includes(expectedStartupFailure)),
         ),
       ).toEqual([]);
+      fixtureChecksPassed = true;
     } finally {
       for (const timer of olderPageTimers) clearTimeout(timer);
       if (iconCongestion)
@@ -3731,14 +3771,19 @@ export const test = base.extend({
       report.additionalPageErrors = watchedPages
         .slice(1)
         .flatMap((watched) => watched.errors);
-      await writeFile(
-        testInfo.outputPath("evidence.json"),
-        JSON.stringify(report, null, 2),
-      );
-      await testInfo.attach("browser-evidence", {
-        body: JSON.stringify(report, null, 2),
-        contentType: "application/json",
-      });
+      const keepEvidence =
+        !fixtureChecksPassed ||
+        testInfo.status !== testInfo.expectedStatus ||
+        report.measurements.length > 0 ||
+        process.env.BUZZ_BROWSER_EVIDENCE === "1";
+      if (keepEvidence) {
+        const evidence = JSON.stringify(report, null, 2);
+        await writeFile(testInfo.outputPath("evidence.json"), evidence);
+        await testInfo.attach("browser-evidence", {
+          body: evidence,
+          contentType: "application/json",
+        });
+      }
       await stopRoutes(context);
       await page.close();
       for (const clients of streams.values())

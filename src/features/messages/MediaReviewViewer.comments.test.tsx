@@ -325,6 +325,10 @@ async function setupReview({
     fireEvent.click(screen.getByRole("button", { name: "Show thread" }));
   return {
     owner,
+    async receive(event: RelayEvent) {
+      events.push(event);
+      await owner.session.read([{ ids: [event.id], limit: 1 }]);
+    },
     readThrough: () => journal?.state.frontiers[`thread:${root.id}`],
     branch,
     publish,
@@ -642,6 +646,75 @@ async function typeAndSend(
   );
   await user.click(screen.getByRole("button", { name: "Send message" }));
 }
+
+it.each([false, true])(
+  "keeps the addressed draft when opening media (parent deleted: %s)",
+  async (deleted) => {
+    const peer = keypair();
+    const { user, publish, root, receive } = await setupReview({
+      kind: "video",
+      fromThread: true,
+      replies: (_viewer, root) => [
+        message(peer, "one", "Specific question", 2, [
+          ["e", root.id, "", "reply"],
+        ]),
+      ],
+    });
+    const row = (
+      await screen.findByText("Specific question")
+    ).closest<HTMLElement>("[data-message-id]");
+    assert.exists(row);
+    const parentId = row.dataset.messageId;
+    assert.exists(parentId);
+    await user.hover(row);
+    await user.click(within(row).getByRole("button", { name: "Reply" }));
+    await user.type(
+      screen.getByRole("textbox", { name: "Reply to thread" }),
+      "Keep this answer",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Open video fullscreen" }),
+    );
+    const viewer = within(
+      await screen.findByRole("dialog", { name: "Video review" }),
+    );
+    const draft = await viewer.findByRole("textbox", {
+      name: "Reply to thread",
+    });
+    expect(draft).toHaveTextContent("Keep this answer");
+    if (deleted) {
+      await act(() =>
+        receive(
+          signed(peer, {
+            kind: 5,
+            content: "",
+            tags: [
+              ["e", parentId],
+              ["h", "one"],
+            ],
+          }),
+        ),
+      );
+      expect(
+        await viewer.findByText("Reply target is no longer available."),
+      ).toBeVisible();
+      expect(
+        viewer.getByRole("button", { name: "Send message" }),
+      ).toBeDisabled();
+      await user.click(draft);
+      await user.keyboard("{Enter}");
+      expect(publish).not.toHaveBeenCalled();
+      return;
+    }
+    await user.click(viewer.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(publish).toHaveBeenCalled());
+    const sent = publish.mock.calls.find(([event]) => event.kind === 9)?.[0];
+    assert.exists(sent);
+    expect(sent.content).toContain("Keep this answer");
+    expect(sent.tags).toContainEqual(["e", root.id, "", "root"]);
+    expect(sent.tags).toContainEqual(["e", parentId, "", "reply"]);
+  },
+);
 
 describe.each([false, true])(
   "media posted in a reply (dedicated branch: %s)",

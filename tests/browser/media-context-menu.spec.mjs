@@ -146,29 +146,38 @@ for (const kind of ["image", "video"]) {
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
     await expect(control).toBeFocused();
-    const feedback = viewer.getByRole("status", { name: "Media actions" });
-    await expect(feedback).toBeEmpty();
-    await expect(feedback).toHaveAttribute("aria-live", "polite");
+    const notifications = page.getByRole("region", {
+      name: "App notifications",
+    });
+    const expectNotice = async (text) => {
+      const notice = page.getByText(text, { exact: true });
+      await expect(notifications).toHaveAttribute("aria-live", "polite");
+      // The earlier copy from the preview may still be in the stack.
+      const latest = notifications.getByRole("dialog").first();
+      await expect(latest).toHaveAccessibleName(text);
+      await expect(latest).toBeVisible();
+      await expect(
+        page.locator('[aria-live="polite"]').filter({ has: notice }),
+      ).toHaveCount(1);
+    };
     await page.evaluate(() => {
       window.mediaClipboard.denyUrlCopy = true;
     });
     await page.keyboard.press("Shift+F10");
     await menu.getByRole("menuitem", { name: `Copy ${kind} URL` }).click();
     await expect(menu).toHaveCount(0);
-    await expect(feedback).toHaveText("Couldn’t copy URL. Try again.");
+    await expectNotice("Couldn’t copy URL. Try again.");
     await expect(viewer).toBeVisible();
-    const toastRoot = page.locator("#buzz-toast-root");
-    await expect(toastRoot).toHaveAttribute("aria-hidden", "true");
-    await expect(
-      toastRoot.getByText("Couldn’t copy URL. Try again.", { exact: true }),
-    ).toBeVisible();
     await page.evaluate(() => {
       window.mediaClipboard.denyUrlCopy = false;
     });
     await control.focus();
     await page.keyboard.press("Shift+F10");
     await menu.getByRole("menuitem", { name: `Copy ${kind} URL` }).click();
-    await expect(feedback).toHaveText(
+    await expect
+      .poll(() => page.evaluate(() => window.mediaClipboard.urls))
+      .toEqual([original, original]);
+    await expectNotice(
       kind === "image" ? "Image URL copied" : "Video URL copied",
     );
     await expect(menu).toHaveCount(0);
@@ -188,7 +197,7 @@ for (const kind of ["image", "video"]) {
       // toast stack. Leaving the stack lets notification expiry resume.
       await page.mouse.move(0, 0);
       await expect(
-        toastRoot.getByRole("button", { name: "Dismiss notification" }),
+        notifications.getByRole("button", { name: "Dismiss notification" }),
       ).toHaveCount(0);
       await page.setViewportSize({ width, height: 950 });
       await page.evaluate(

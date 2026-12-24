@@ -418,6 +418,9 @@ it("keeps a draft through a failed reconnect and resumes new replies", async () 
   await userEvent.type(draft, "In progress");
   offline = true;
   vi.useFakeTimers();
+  // Use the longest quiet retries so the first read has failed and the
+  // session's first recovery attempt is still pending at 7.5 seconds.
+  const jitter = vi.spyOn(Math, "random").mockReturnValue(0.99999);
   try {
     await act(async () => {
       traffic.established("one");
@@ -433,17 +436,20 @@ it("keeps a draft through a failed reconnect and resumes new replies", async () 
       ]),
     );
     offline = false;
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10000);
-    });
-    // Flush the reader’s scheduled frame before switching clocks.
-    await act(async () => {
-      vi.advanceTimersToNextFrame();
-    });
+    // Let React commit the recovered snapshot and schedule reader frames
+    // before discarding the fake clock.
+    for (
+      let elapsed = 0;
+      elapsed < 10000 && !screen.queryByText("After");
+      elapsed += 500
+    ) {
+      await act(() => vi.advanceTimersByTimeAsync(500));
+    }
+    expect(screen.getByText("After")).toBeVisible();
   } finally {
+    jitter.mockRestore();
     vi.useRealTimers();
   }
-  expect(await screen.findByText("After")).toBeVisible();
   expect(draft).toBeInTheDocument();
   expect(draft).toHaveTextContent("In progress");
   await act(async () => traffic.receive([roster(relay, "one", [], 11)]));

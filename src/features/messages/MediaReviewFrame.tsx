@@ -14,7 +14,6 @@ import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { XIcon } from "../../shared/design-system/icons";
 import { behindActiveOverlay } from "../../shared/design-system/overlayLayer";
 import { ModalNavigationContext, useModalBoundary } from "./useModalBoundary";
-import { MediaActionAnnouncements } from "./MediaActionAnnouncements";
 import {
   type readReviewOrigin,
   useReviewEntrance,
@@ -136,7 +135,7 @@ export function MediaReviewFrame({
           data-color-mode="dark"
           data-review-stage=""
         >
-          <MediaActionAnnouncements>{children}</MediaActionAnnouncements>
+          {children}
         </div>
         <ModalNavigationContext value={leave}>{sidebar}</ModalNavigationContext>
       </section>

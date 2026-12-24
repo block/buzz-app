@@ -99,18 +99,29 @@ it("auto-saves body-only docs with an untitled fallback", async () => {
   });
 });
 
-it("waits for an oversized new draft to fit before creating it", async () => {
+it("warns near the size limit and waits for an oversized new draft to fit before creating it", async () => {
   const f = await fixture({ markdown: "x".repeat(MAX_DOC_BYTES + 1) });
   expect(screen.getByRole("status")).toHaveTextContent("Save paused");
+  expect(screen.getByRole("button", { name: "Save paused" })).toBeVisible();
   await advance(1500);
   expect(f.create).not.toHaveBeenCalled();
 
   fireEvent.click(screen.getByRole("button", { name: "Doc actions" }));
   await advance(0);
   fireEvent.click(screen.getByRole("menuitem", { name: "Markdown source" }));
-  fireEvent.change(screen.getByRole("textbox", { name: "Markdown" }), {
+  const source = screen.getByRole("textbox", { name: "Markdown" });
+  fireEvent.change(source, {
+    target: { value: "x".repeat(Math.ceil(MAX_DOC_BYTES * 0.9)) },
+  });
+  expect(screen.queryByRole("button", { name: "Save paused" })).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Near size limit" }),
+  ).toHaveAttribute("aria-description", "90% used");
+
+  fireEvent.change(source, {
     target: { value: "Shortened draft" },
   });
+  expect(screen.queryByRole("button", { name: /size limit/i })).toBeNull();
   await advance(1500);
   await f.finishCreate();
   expect(f.create).toHaveBeenCalledOnce();

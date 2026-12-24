@@ -6,6 +6,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import { PaneShownScope } from "../../features/panels/pane-shown";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   PROCESS_LIMIT,
@@ -92,13 +93,20 @@ it("asks the host to make room for a diff only while Changes is visible", async 
     pull: { repository: "example-org/sample", base: "a", head: "b" },
     diff,
   };
-  const view = render(<PullFiles {...props} visible={false} />);
+  const files = (visible: boolean, shown: boolean) => (
+    <PaneShownScope shown={shown}>
+      <PullFiles {...props} visible={visible} />
+    </PaneShownScope>
+  );
+  // Changes is not selected, then selected in a panel that is off screen.
+  const view = render(files(false, true));
   expect((await screen.findByRole("alert")).textContent).toContain(
     "Buzz is running as many programs",
   );
+  await act(async () => view.rerender(files(true, false)));
   expect(asked).toBe(false);
 
-  view.rerender(<PullFiles {...props} visible />);
+  view.rerender(files(true, true));
   await vi.waitFor(() => expect(asked).toBe(true));
 });
 

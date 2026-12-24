@@ -1941,7 +1941,12 @@ function ChannelWorkspace({
           : tabState.sidePanel
             ? "side"
             : "main";
-      const fallback = closeTarget(pane, remaining, tabs);
+      // With no tab kept, the main pane's selection is the address left.
+      const fallback = closeTarget(
+        keep === undefined ? "main" : pane,
+        remaining,
+        tabs,
+      );
       if (!navigator || !fallback) return;
       const visits = threadDismissal(
         tabs,

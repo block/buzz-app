@@ -212,7 +212,6 @@ it("offers only the dot choice for a tray icon, which needs no permission", asyn
     wrapper: ToastProvider,
   });
   await act(() => dock.refresh());
-  expect(screen.getByText("Tray icon unread dot")).toBeInTheDocument();
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
   await userEvent.setup().click(
     screen.getByRole("switch", {

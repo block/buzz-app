@@ -402,6 +402,7 @@ it("saves a key on Enter in Settings, and only an absolute or ~/ workspace", asy
         provider: "anthropic",
         workspace: "~/projects/goose",
       }),
+      { base: {} },
     ),
   );
 });
@@ -446,6 +447,7 @@ it("saves a thinking level goose lists for the model, and marks one it does not"
   await waitFor(() =>
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({ effort: "high" }),
+      { base: {} },
     ),
   );
 
@@ -1177,8 +1179,8 @@ it("lists conversations by channel name, with running and standalone sessions, o
   const items = () =>
     screen.getAllByRole("listitem").map((item) => item.textContent);
   await waitFor(() => expect(items()).toHaveLength(5));
-  expect(screen.getByText("general · channel")).toBeInTheDocument();
-  expect(screen.getByText("running · channel")).toBeInTheDocument();
+  expect(screen.getByTitle("general · channel")).toBeInTheDocument();
+  expect(screen.getByTitle("running · channel")).toBeInTheDocument();
   await userEvent
     .setup()
     .click(screen.getByRole("button", { name: "View transcript: timer/t" }));
@@ -2088,11 +2090,14 @@ describe("Recommended", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
     // Its own model settings go with it, so none contradicts the candidate.
     await waitFor(() =>
-      expect(save).toHaveBeenCalledWith({
-        ...DEFAULT_CONFIG,
-        instructions: "Be brief.",
-        preset: "recommended",
-      }),
+      expect(save).toHaveBeenCalledWith(
+        {
+          ...DEFAULT_CONFIG,
+          instructions: "Be brief.",
+          preset: "recommended",
+        },
+        { base: {} },
+      ),
     );
   });
 
@@ -2289,5 +2294,6 @@ it("blocks an unsupported proposal effort and lets the owner clear it", async ()
   await user.click(submit);
   expect(save).toHaveBeenCalledWith(
     expect.objectContaining({ model: "", effort: "" }),
+    { base: {} },
   );
 });

@@ -744,11 +744,14 @@ it("shows the provider, model and thinking level in Identity, and the provider's
   expect(screen.getByRole("button", { name: "Test connection" })).toBeVisible();
   expect(screen.getByRole("textbox", { name: "Workspace" })).toBeVisible();
   await userEvent.setup().click(screen.getByRole("button", { name: "Save" }));
-  expect(save).toHaveBeenCalledWith({
-    ...DEFAULT_CONFIG,
-    model: "claude-x",
-    effort: "off",
-  });
+  expect(save).toHaveBeenCalledWith(
+    {
+      ...DEFAULT_CONFIG,
+      model: "claude-x",
+      effort: "off",
+    },
+    { base: {} },
+  );
 });
 
 it("saves a key on Enter without saving the agent's settings", async () => {
@@ -773,7 +776,7 @@ it("saves a key on Enter without saving the agent's settings", async () => {
   expect(save).not.toHaveBeenCalled();
 });
 
-it("settles a transcript request without opening it once Pi's late listing arrives", async () => {
+it("opens the requested transcript once Pi's late listing arrives", async () => {
   const runtime = fakeRuntime();
   const { ActivityTab } = createTabs({ setup: new PiSetup(fakePi()), runtime });
   const done = vi.fn();
@@ -784,15 +787,12 @@ it("settles a transcript request without opening it once Pi's late listing arriv
       initialTranscript={{ opening: 1, done }}
     />,
   );
-  expect(done).toHaveBeenCalled();
-  const here = await screen.findByRole("region", { name: "This thread" });
   expect(
-    within(here).getByRole("button", { name: /^View transcript/ }),
+    await screen.findByText("Hello from chan/root", {
+      selector: "summary span",
+    }),
   ).toBeVisible();
-  expect(runtime.transcript).not.toHaveBeenCalled();
-  expect(
-    screen.queryByText("Hello from chan/root", { selector: "summary span" }),
-  ).toBeNull();
+  expect(done).toHaveBeenCalled();
 });
 
 it("shows a channel's lock as soon as the community makes it private, without reading Pi again", async () => {
@@ -1003,5 +1003,6 @@ it("blocks an unsupported proposal effort and lets the owner clear it", async ()
   await user.click(submit);
   expect(save).toHaveBeenCalledWith(
     expect.objectContaining({ model: "", effort: "" }),
+    { base: {} },
   );
 });

@@ -2,14 +2,37 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, expect, it } from "vitest";
-import { DEFAULT_CONFIG, type Config } from "./runtime";
 import { useSettingsDraft } from "./settings-draft";
+
+type Config = Readonly<{
+  model: string;
+  effort: string;
+  instructions: string;
+  workspace: string;
+  compactAt?: string;
+  env: Readonly<Record<string, string>>;
+}>;
+const DEFAULT_CONFIG: Config = {
+  model: "",
+  effort: "",
+  instructions: "",
+  workspace: "~/.buzz",
+  env: {},
+};
+const GROUPS = {
+  model: ["model", "effort"],
+  instructions: ["instructions"],
+  workspace: ["workspace"],
+  compactAt: ["compactAt"],
+  env: ["env"],
+} as const;
 
 afterEach(cleanup);
 
 function editor() {
   return renderHook(
-    ({ key, saved, available }) => useSettingsDraft(key, saved, available),
+    ({ key, saved, available }) =>
+      useSettingsDraft(key, saved, GROUPS, available),
     {
       initialProps: { key: "a", saved: DEFAULT_CONFIG, available: true },
       wrapper: StrictMode,
@@ -287,4 +310,28 @@ it("keeps an unsaved compaction size through another setting's update", () => {
   f.rerender({ key: "a", saved, available: true });
   expect(f.result.current.draft).toEqual({ ...saved, compactAt: "150000" });
   expect(f.result.current.conflicts).toEqual([]);
+});
+
+it("compares a map by its contents", () => {
+  const f = editor();
+  act(() => f.result.current.setDraft({ ...DEFAULT_CONFIG, env: { A: "1" } }));
+  f.rerender({
+    key: "a",
+    saved: { ...DEFAULT_CONFIG, env: { A: "1" } },
+    available: true,
+  });
+  expect(f.result.current.changed).toBe(false);
+  expect(f.result.current.conflicts).toEqual([]);
+});
+
+it("keeps an edit made while a save is still being checked", () => {
+  const f = editor();
+  const submitted = { ...DEFAULT_CONFIG, instructions: "Submitted" };
+  act(() => f.result.current.setDraft(submitted));
+  const checked = f.result.current.submitted;
+  act(() => f.result.current.setDraft({ ...submitted, model: "opus" }));
+  act(() => checked(submitted));
+  f.rerender({ key: "a", saved: submitted, available: true });
+  expect(f.result.current.draft).toEqual({ ...submitted, model: "opus" });
+  expect(f.result.current.changed).toBe(true);
 });

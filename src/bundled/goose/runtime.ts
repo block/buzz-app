@@ -1,5 +1,6 @@
 import { GooseVoiceSettings } from "./voice-settings";
 import { openVoice, seatBound, VOICE_STOP_TIMEOUT_MS } from "./voice";
+import type { PRESET } from "../../features/agents/recommended";
 import { ownerInstructions } from "../../features/agent-harness/plugin-instructions";
 import {
   ProjectSource,
@@ -191,6 +192,9 @@ export type Config = Readonly<{
   /** The context size, in tokens, its sessions compact at, when below
    * goose's own; unset is goose's default. This device's only. */
   compactAt?: string;
+  /** On Recommended, whose provider, model and thinking level runs replace
+   * these. */
+  preset?: typeof PRESET;
 }>;
 export const DEFAULT_CONFIG: Config = Object.freeze({
   model: "",

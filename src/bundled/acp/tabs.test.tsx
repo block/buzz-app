@@ -544,6 +544,32 @@ it("keeps arguments typed while a save is in flight", async () => {
   expect(args).toHaveValue("acp\n--force\n--more");
 });
 
+it("asks which variables to keep once both sides changed them, without showing values", async () => {
+  const { saves, outside } = mount();
+  const value = screen.getByLabelText("Value of variable 1 (CURSOR_API_KEY)");
+  await userEvent.clear(value);
+  await userEvent.type(value, "local-secret");
+  outside({
+    ...start,
+    scope: "channel",
+    env: { CURSOR_API_KEY: "other-secret" },
+  });
+  const conflict = screen.getByRole("group", { name: "Environment conflict" });
+  expect(conflict).toHaveTextContent("Latest: CURSOR_API_KEY");
+  expect(conflict).toHaveTextContent("Yours: CURSOR_API_KEY, PATH=/opt/bin");
+  expect(conflict).not.toHaveTextContent(/secret/);
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  await userEvent.click(
+    within(conflict).getByRole("button", { name: "Keep mine" }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(saves).toHaveLength(1));
+  expect(saves[0]).toMatchObject({
+    scope: "channel",
+    env: { CURSOR_API_KEY: "local-secret", PATH: "/opt/bin" },
+  });
+});
+
 it("splits its controls between Identity and Settings, each in one", () => {
   const { SettingsTab } = createTabs({
     check: vi.fn(async () => READY),

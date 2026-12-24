@@ -375,10 +375,11 @@ export function DocumentEditor({
   }, [linkOpen, sourceMode, onSourceChange]);
   const onLinkOpenChangeRef = useRef(onLinkOpenChange);
   onLinkOpenChangeRef.current = onLinkOpenChange;
+  const leavingSource = sourceMode && !!onSourceChange;
   useEffect(() => {
-    if (!linkOpen || link || (sourceMode && onSourceChange)) return;
+    if (!linkOpen || link || leavingSource) return;
     if (!input.current?.editLink()) onLinkOpenChangeRef.current(false);
-  }, [link, linkOpen, onSourceChange, sourceMode]);
+  }, [link, linkOpen, leavingSource]);
   const editLink = (edit?: ComposerLinkEdit) => {
     const next = edit ?? input.current?.editLink();
     if (!next) return;

@@ -63,12 +63,14 @@ export function EmbeddedConversation({
 
 // Only ui.Conversation offers its dock to a plugin's ui.Composer. A host
 // channel or a thread nested between them owns its own dock.
-const EmbeddedDock = createContext<ComposerHandle | undefined>(undefined);
+const EmbeddedComposerHandle = createContext<ComposerHandle | undefined>(
+  undefined,
+);
 
 export function PluginComposerScope({ children }: { children: ReactNode }) {
   const view = useComposerScope();
-  const embedded = useContext(EmbeddedDock);
-  if (!view || view.handle === embedded) return children;
+  const embeddedHandle = useContext(EmbeddedComposerHandle);
+  if (!view || view.handle === embeddedHandle) return children;
   return (
     <ComposerScopeProvider local shown={view.shown}>
       {children}
@@ -80,10 +82,11 @@ function Interactions({
   children,
 }: Pick<EmbeddedConversationProps, "children">) {
   const { onOpenLink, canOpenLink, onOpenMediaReview } = useConversation();
+  const handle = useComposerScope()?.handle;
   return (
-    <EmbeddedDock.Provider value={useComposerScope()?.handle}>
+    <EmbeddedComposerHandle.Provider value={handle}>
       {children({ onOpenLink, canOpenLink, onOpenMediaReview })}
-    </EmbeddedDock.Provider>
+    </EmbeddedComposerHandle.Provider>
   );
 }
 

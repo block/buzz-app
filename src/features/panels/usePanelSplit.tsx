@@ -50,7 +50,14 @@ export function usePanelSplit(
   primary?: PrimarySizing,
   mainMinRem?: number,
 ) {
-  const split = useSplit(scope, name, defaultWidth, min, primary, mainMinRem);
+  const { preferred: _, ...split } = useSplit(
+    scope,
+    name,
+    defaultWidth,
+    min,
+    primary,
+    mainMinRem,
+  );
   const { ref } = split;
   useLayoutEffect(() => {
     ref.current?.toggleAttribute("data-panel-cards", true);
@@ -65,6 +72,7 @@ function useSplit(
   min = 316,
   primary?: PrimarySizing,
   mainMinRem?: number,
+  joined?: JoinedSplit,
 ) {
   const ref = useRef<HTMLDivElement>(null);
   const key = `panel-split:${name}`;
@@ -105,9 +113,12 @@ function useSplit(
   return {
     ref,
     style: undefined,
+    /** The saved width, before it is fitted to the space available. */
+    preferred,
     handle: (
       <PanelSplitHandle
-        target={ref}
+        target={joined?.target ?? ref}
+        label={joined?.label}
         preferred={preferred}
         setPreferred={setPreferred}
         defaultWidth={defaultWidth}
@@ -122,6 +133,7 @@ function useSplit(
 // Container reflow updates the grip and CSS width, not the page and its messages.
 function PanelSplitHandle({
   target: ref,
+  label = "Resize main and secondary panels",
   preferred,
   setPreferred,
   defaultWidth,
@@ -129,7 +141,8 @@ function PanelSplitHandle({
   primary,
   mainMinRem,
 }: {
-  target: RefObject<HTMLDivElement | null>;
+  target: RefObject<HTMLElement | null>;
+  label?: string | undefined;
   preferred: number | undefined;
   setPreferred(width: number | undefined): void;
   defaultWidth: number | undefined;
@@ -168,8 +181,11 @@ function PanelSplitHandle({
     };
     measureRootFontSize();
     measureSize();
-    const observer = new ResizeObserver((entries) => measureSize(entries?.[0]));
-    observer.observe(element);
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver((entries) => measureSize(entries?.[0]));
+    observer?.observe(element);
     const appearanceObserver =
       mainMinRem === undefined
         ? undefined
@@ -182,7 +198,7 @@ function PanelSplitHandle({
       attributeFilter: ["style"],
     });
     return () => {
-      observer.disconnect();
+      observer?.disconnect();
       appearanceObserver?.disconnect();
     };
   }, [ref, mainMinRem]);
@@ -213,7 +229,7 @@ function PanelSplitHandle({
   }, [ref, available, width, automatic]);
   return (
     <ResizeHandle
-      label="Resize main and secondary panels"
+      label={label}
       direction={-1}
       target={ref}
       property="--secondary-panel-width"
@@ -225,6 +241,38 @@ function PanelSplitHandle({
       className={styles.resize}
     />
   );
+}
+
+type JoinedSplit = {
+  /** The surface whose secondary region resizes. */
+  target: RefObject<HTMLElement | null>;
+  /** What the handle resizes, for assistive technology. */
+  label: string;
+};
+
+/**
+ * A split inside one surface, such as a dialog: its regions stay joined
+ * rather than floating apart as cards. The surface owns its own ref, reads
+ * `--secondary-panel-width` in its layout, and renders the handle inside the
+ * secondary region. `mainMinRem` is the least the main region keeps.
+ */
+export function useJoinedPanelSplit(
+  scope: string | undefined,
+  name: string,
+  joined: JoinedSplit,
+  min?: number,
+  mainMinRem?: number,
+) {
+  const { handle, preferred } = useSplit(
+    scope,
+    name,
+    undefined,
+    min,
+    undefined,
+    mainMinRem,
+    joined,
+  );
+  return { handle, preferred };
 }
 
 /** Attach ref to the layout container and render handle beside the secondary pane. */
@@ -242,5 +290,12 @@ export function usePluginPanelSplit(
   min?: number,
   primary?: PrimarySizing,
 ) {
-  return useSplit(scope, `plugin:${name}`, defaultWidth, min, primary);
+  const { preferred: _, ...split } = useSplit(
+    scope,
+    `plugin:${name}`,
+    defaultWidth,
+    min,
+    primary,
+  );
+  return split;
 }

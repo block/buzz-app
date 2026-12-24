@@ -2194,8 +2194,9 @@ if (ctx.agents.toolRequests === true)
   `context.request`, and `approvedRequest(id)` gives
   `{ id, tool, args, state }` for it. `state` is `"approved"` only while Buzz
   runs that call, then `"done"`, `"failed"` or, when it was cut off as above,
-  `"unknown"`. A call that was told to stop stays `"approved"` until it ends, so
-  check `client.signal` too before you act. It is `undefined` for a request the
+  `"unknown"`, which a result that is still saved later replaces. A call that
+  was told to stop stays `"approved"` until it ends, so check `client.signal`
+  too before you act. It is `undefined` for a request the
   owner did not approve. Both show only the requests of the owner who is signed
   in.
 - Before `askOwner`, Buzz checks the arguments against `inputSchema` and refuses

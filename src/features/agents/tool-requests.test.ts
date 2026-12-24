@@ -365,6 +365,24 @@ it("keeps a call's result when another program ends the call as cut off meanwhil
   expect(takes.undelivered().map(({ id }) => id)).toContain(during.id);
 });
 
+it("reads a call as approved until its result is saved, and never as cut off", async () => {
+  const storage = memoryStorage();
+  const states: unknown[] = [];
+  const requests: ReturnType<typeof createToolRequests> = createToolRequests({
+    ...storage,
+    set: async (...write) => {
+      const [request] = requests.snapshot();
+      if (request?.state === "approved")
+        states.push(requests.approvedFor("example", viewer, request.id)?.state);
+      return storage.set(...write);
+    },
+  });
+  const { id } = await requests.ask(asked, posted);
+  await requests.approve(id, shown(requests, id), async () => "paid");
+  // Saving the Yes, the result with the answer, and the request with both.
+  expect(states).toEqual(["approved", "approved", "done"]);
+});
+
 it("refuses what it cannot show whole instead of cutting it", async () => {
   const requests = createToolRequests(memoryStorage());
   await expect(
@@ -1404,6 +1422,8 @@ it("lets the plugin whose tool it is read a request, and no other plugin", async
   expect(mine.approvedRequest(id)).toBeUndefined();
   expect(other.pendingRequests()).toEqual([]);
 
+  const states = new Set<unknown>();
+  mine.subscribe(() => states.add(mine.approvedRequest(id)?.state));
   const during: unknown[] = [];
   f.pay.mockImplementation(async (_client, context) => {
     during.push(context, mine.approvedRequest(id), other.approvedRequest(id));
@@ -1416,6 +1436,8 @@ it("lets the plugin whose tool it is read a request, and no other plugin", async
     { ...read, state: "approved" },
     undefined,
   ]);
+  // Never as cut off, not even right after the Yes.
+  expect([...states]).toEqual(["approved", "done"]);
   // Only while it runs: a second look is not a second Yes.
   expect(mine.approvedRequest(id)).toEqual({ ...read, state: "done" });
   expect(mine.pendingRequests()).toEqual([]);

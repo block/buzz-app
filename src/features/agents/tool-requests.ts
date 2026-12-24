@@ -760,9 +760,12 @@ export function createToolRequests(
       busy.add(id);
       try {
         await prepare(request);
-        const approved = await save(await claim(request, "approved"));
-        let outcome: ToolRequestOutcome;
+        const claimed = await claim(request, "approved");
+        // Before the save tells of the Yes: approved and not running reads as
+        // cut off.
         running.add(id);
+        const approved = await save(claimed);
+        let outcome: ToolRequestOutcome;
         try {
           const result = await run(approved);
           outcome =
@@ -774,13 +777,13 @@ export function createToolRequests(
           }
         } catch (error) {
           outcome = failedWith(error);
-        } finally {
-          running.delete(id);
         }
         // First with the answer, which only this program writes.
         await saveOutcome(id, outcome);
+        running.delete(id);
         return await save({ ...approved, outcome });
       } finally {
+        running.delete(id);
         busy.delete(id);
       }
     },

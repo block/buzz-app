@@ -18,15 +18,20 @@ import {
   canvasDiffRows,
 } from "./CanvasDiff";
 import { CanvasHistory } from "./CanvasHistory";
+import { CanvasRevisionMenu } from "./CanvasRevisionMenu";
 
 afterEach(cleanup);
 
 it.each([
-  [false, 1],
-  [true, 0],
+  ["history", false, false, 1],
+  ["history", false, true, 0],
+  ["history", true, true, 0],
+  ["menu", false, false, 1],
+  ["menu", false, true, 0],
+  ["menu", true, true, 0],
 ] as const)(
-  "after an access purge, a read-only history (%s) rereads %i author reads",
-  async (readOnly, rereads) => {
+  "canvas %s opened readOnly=%s then readOnly=%s rereads %i author reads after an access purge",
+  async (surface, initialReadOnly, afterReadOnly, rereads) => {
     const author = keypair();
     const revision = signed(author, {
       kind: 40100,
@@ -41,28 +46,46 @@ it.each([
     const wire = scriptedTransport(keypair().pubkey, keypair().pubkey);
     const reader = createRelayReader(wire.transport);
     const directory = createProfileDirectory(reader.reader);
-    const show = (readOnly: boolean) => (
-      <CanvasHistory
-        canvas={canvas}
-        channelId="x"
-        profiles={directory.queries}
-        head={revision}
-        busy={false}
-        loaded
-        readOnly={readOnly}
-        refreshHead={async () => {}}
-        retryHead={() => {}}
-        onUseRevision={() => {}}
-      />
-    );
+    const show = (readOnly: boolean) =>
+      surface === "history" ? (
+        <CanvasHistory
+          canvas={canvas}
+          channelId="x"
+          profiles={directory.queries}
+          head={revision}
+          busy={false}
+          loaded
+          readOnly={readOnly}
+          refreshHead={async () => {}}
+          retryHead={() => {}}
+          onUseRevision={() => {}}
+        />
+      ) : (
+        <CanvasRevisionMenu
+          head={revision}
+          profiles={directory.queries}
+          disabled={false}
+          readOnly={readOnly}
+          read={() => canvas.history("x")}
+          onSelect={() => {}}
+        />
+      );
     try {
-      const view = render(show(false));
+      const view = render(show(initialReadOnly));
       await vi.waitFor(() => expect(wire.pending).toHaveLength(1));
       wire.next().respond([profile(author, { name: "Author" })]);
-      expect(await screen.findAllByText(/Author/)).not.toHaveLength(0);
+      if (surface === "history") {
+        expect(await screen.findAllByText(/Author/)).not.toHaveLength(0);
+      } else {
+        await vi.waitFor(() =>
+          expect(directory.queries.snapshot().get(author.pubkey)?.name).toBe(
+            "Author",
+          ),
+        );
+      }
 
-      // Losing the channel leaves its history mounted read-only, then purges.
-      view.rerender(show(readOnly));
+      // Losing the channel leaves its history/menu mounted read-only, then purges.
+      view.rerender(show(afterReadOnly));
       act(() => directory.clear());
       await act(flush);
       expect(wire.pending).toHaveLength(rereads);

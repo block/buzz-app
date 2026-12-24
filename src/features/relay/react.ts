@@ -259,6 +259,52 @@ export function useChannelWindow(queries: ChannelQueries, channelId: string) {
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 const noSubscribe = () => () => {};
+const emptyIds: readonly string[] = [];
+const emptyProfiles: ReadonlyMap<string, Profile> = new Map();
+const readEmptyProfiles = () => emptyProfiles;
+
+function profileIdsKey(ids: readonly string[]) {
+  if (ids.length === 0) return "";
+  if (ids.length === 1) return ids[0] || "";
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const id of ids) {
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    unique.push(id);
+  }
+  unique.sort();
+  return unique.join(":");
+}
+
+function useSelectedProfiles(
+  queries: ProfileQueries | null | undefined,
+  key: string,
+  retain: boolean,
+): ReadonlyMap<string, Profile> {
+  const selectedIds = useMemo(() => (key ? key.split(":") : emptyIds), [key]);
+  // Keep the previous map identity while the selected values are unchanged,
+  // e.g. when added ids or rows have not loaded yet.
+  const last = useRef<ReadonlyMap<string, Profile>>(emptyProfiles);
+  const selection = useMemo(
+    () =>
+      queries && selectedIds.length
+        ? selectProfiles(queries, selectedIds, {
+            previous: last.current,
+            retain,
+          })
+        : undefined,
+    [queries, selectedIds, retain],
+  );
+  const profiles = useSyncExternalStore(
+    selection?.subscribe ?? noSubscribe,
+    selection?.snapshot ?? readEmptyProfiles,
+    selection?.snapshot ?? readEmptyProfiles,
+  );
+  last.current = profiles;
+  return profiles;
+}
+
 /** The directory's purge generation. Read it in an effect that ensures the
  * profiles a view shows, so the view ensures them again after an access purge. */
 export function useProfileGeneration(queries: ProfileQueries | undefined) {
@@ -266,28 +312,54 @@ export function useProfileGeneration(queries: ProfileQueries | undefined) {
   return useSyncExternalStore(queries?.subscribe ?? noSubscribe, read, read);
 }
 
+/**
+ * Subscribe to the profiles of `ids` and background-load any missing ones,
+ * re-requesting them after an access purge. Pass `ensure: false` to observe
+ * already-loaded profiles without triggering reads, an array of ids to
+ * restrict background loading to a subset, or `reloadOnPurge: false` to load
+ * initial/changed ids without re-reading them after a cache purge.
+ */
+export function useProfiles(
+  queries: ProfileQueries | null | undefined,
+  ids: readonly string[],
+  {
+    ensure = true,
+    reloadOnPurge = true,
+    retain = true,
+  }: {
+    ensure?: boolean | readonly string[] | undefined;
+    reloadOnPurge?: boolean | undefined;
+    retain?: boolean | undefined;
+  } = {},
+): ReadonlyMap<string, Profile> {
+  const key = useMemo(() => profileIdsKey(ids), [ids]);
+  const profiles = useSelectedProfiles(queries, key, retain);
+  const ensureKey = ensure === true ? key : ensure ? profileIdsKey(ensure) : "";
+  const ensureIds = useMemo(
+    () => (ensureKey ? ensureKey.split(":") : emptyIds),
+    [ensureKey],
+  );
+  const purges = useProfileGeneration(
+    queries && ensureIds.length && reloadOnPurge ? queries : undefined,
+  );
+  const ensureGeneration = useRef(purges);
+  if (reloadOnPurge) ensureGeneration.current = purges;
+  const profileGeneration = ensureGeneration.current;
+  useEffect(() => {
+    void profileGeneration;
+    if (queries && ensureIds.length)
+      void queries.ensure(ensureIds, "background").catch(() => {});
+  }, [queries, ensureIds, profileGeneration]);
+  return profiles;
+}
+
 export function useRowProfiles(
   queries: ProfileQueries,
   rows: readonly ChannelMessage[],
 ) {
-  const ids = rowsProfileKey(rows);
   // New rows usually add authors whose profiles are still loading. Keep the map
   // identity then, so memoized rows do not all re-render for each page.
-  const last = useRef<ReadonlyMap<string, Profile>>(undefined);
-  const selection = useMemo(
-    () =>
-      selectProfiles(queries, ids ? ids.split(":") : [], {
-        previous: last.current,
-      }),
-    [queries, ids],
-  );
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
-  );
-  last.current = profiles;
-  return profiles;
+  return useSelectedProfiles(queries, rowsProfileKey(rows), true);
 }
 
 /** Subscribe to replacement as well as connection readiness; never capture a startup session once. */

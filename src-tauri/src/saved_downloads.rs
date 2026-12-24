@@ -168,14 +168,11 @@ fn prune(records: &mut Records, now: u64) {
 
 /// Replaces the ledger whole, so a crash leaves the old or the new one.
 fn persist(dir: &Path, records: &Records) -> io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let temporary = dir.join(format!("{FILE}.tmp"));
     let stored = Stored {
         version: VERSION,
         records,
     };
-    std::fs::write(&temporary, serde_json::to_vec(&stored)?)?;
-    std::fs::rename(temporary, dir.join(FILE))
+    buzz_atomic_write::atomic_write(&dir.join(FILE), &serde_json::to_vec(&stored)?)
 }
 
 /// Tells every webview to ask again which attachments have a saved copy. The
@@ -545,6 +542,11 @@ mod tests {
                 Some(path.clone())
             );
         }
-        assert!(!ledger.path().join(format!("{FILE}.tmp")).exists());
+        let mut entries: Vec<_> = std::fs::read_dir(ledger.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        entries.sort();
+        assert_eq!(entries, vec![FILE]);
     }
 }

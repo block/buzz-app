@@ -790,8 +790,10 @@ export type PluginRelativeTimeProps = Readonly<{
 /**
  * Runs `code` in a frame of its own instead of in Buzz's page. The frame starts
  * empty and fills the space around it. Buzz blocks its access to the page,
- * desktop commands, network, storage, nested frames, popups, forms, navigation
- * and session history. `port` is its way to the plugin. Once a person
+ * desktop commands, network, storage, nested frames, popups, forms and
+ * navigation. It can't move through session history, but a `#fragment` link or
+ * `location.hash` can add entries to it, and each is one more press of Back.
+ * `port` is its way to the plugin. Once a person
  * presses something in the frame, it can take the keyboard focus, and right
  * after a press it can replace the clipboard; `inert` on an element around the
  * control prevents both. It still shares Buzz's process, so a script that never

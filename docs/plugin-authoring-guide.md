@@ -1430,7 +1430,10 @@ control is there, but every frame ends as `unavailable`.
 - Buzz blocks the frame's network requests, storage, desktop commands, nested
   frames, popups, forms and navigation. `history.back`, `forward`, `go`, `pushState` and
   `replaceState`, and `navigation`, don't exist there, because the frame shares
-  the history of Buzz's page. Nor do `document.open`, `write` and `writeln`,
+  the history of Buzz's page. A `#fragment` link or `location.hash` can still
+  add entries to that history, with no limit on how many. Each is one more
+  press of Back, and can remove the frame as one that left its page, so scroll
+  with `scrollIntoView` instead. Nor do `document.open`, `write` and `writeln`,
   and a right-click on what `code` draws opens no menu.
 - Treat every message on the port as a stranger's input: accept known types,
   look IDs up in your own current data, and never act on an address or command

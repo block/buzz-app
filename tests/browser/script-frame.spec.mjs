@@ -120,6 +120,50 @@ test("a frame that can still move the app's history doesn't start", async ({
   await open(page, "failed: unavailable");
 });
 
+test("a view closes after its frame added entries to Back", async ({
+  page,
+}) => {
+  await open(page);
+  const target = (pageId) => ({
+    version: 1,
+    kind: "page",
+    pluginId: "example",
+    pageId,
+  });
+  const showing = () =>
+    page.evaluate(() => window.visits.snapshot().current.target.pageId);
+  await page.evaluate((next) => window.visits.push(next), target("start"));
+  for (const pane of ["first", "second"]) {
+    await page.evaluate((next) => window.visits.push(next), target(pane));
+    const entries = await page.evaluate(() => history.length);
+    await page.evaluate(() => window.run("chart"));
+    await page.evaluate(() => window.run("fragments"));
+    await expect
+      .poll(() => page.evaluate(() => history.length))
+      .toBeGreaterThan(entries);
+    expect(await showing()).toBe(pane);
+    await page.evaluate((next) => {
+      const { current } = window.visits.snapshot();
+      window.visits.dismiss([current.id], next);
+    }, target("start"));
+    await expect.poll(showing).toBe("start");
+  }
+  // Back passes the entries the frames left without showing a closed view.
+  const shown = await page.evaluate(async () => {
+    const { visits } = window;
+    const seen = [];
+    while (visits.snapshot().canGoBack && seen.length < 20) {
+      visits.back();
+      await new Promise((done) => setTimeout(done, 100));
+      seen.push(visits.snapshot().current.target.pageId ?? "home");
+    }
+    return seen;
+  });
+  expect(shown.at(-1)).toBe("home");
+  expect(shown).not.toContain("first");
+  expect(shown).not.toContain("second");
+});
+
 test("a frame that leaves its page is removed", async ({ page }) => {
   await open(page);
   await page.evaluate(() => window.run("leaving"));

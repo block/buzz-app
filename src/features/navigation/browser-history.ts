@@ -11,6 +11,8 @@ import { parseOpenTarget, targetKey, type OpenTarget } from "./targets";
 
 const KEY = "buzzNavigationV1";
 const PREFIX = "#buzz=";
+/** How long a return may take. Browsers answer one within a few milliseconds. */
+const RETURN_LIMIT_MS = 500;
 type Stamp = {
   chain: string;
   index: number;
@@ -82,7 +84,12 @@ export function createBrowserHistory(host: Window): NavigationHistory {
   current = { ...current, invalidAddress: addressed === null };
   host.history.replaceState({ ...host.history.state, [KEY]: current }, "");
   let stamp: Stamp = current;
-  let returning: string | undefined;
+  // The visit a close or return is heading to, and the one it leaves.
+  let returning: { id: string; index: number; from: string } | undefined;
+  let returnLimit: ReturnType<typeof setTimeout> | undefined;
+  // The visit whose native entry the browser is on. It differs from the stamp
+  // while a traversal is still skipping past dismissed visits.
+  let place = stamp.index;
   // Every retained visit whose target this document knows. A reload restores
   // them from the saved window, so a dismissal still matches each one.
   const known = new Map<number, NavigationEntry>();
@@ -264,6 +271,8 @@ export function createBrowserHistory(host: Window): NavigationHistory {
     snapshot = snapshotOf();
     controller?.();
   }
+  const address = (target: OpenTarget) =>
+    `${host.location.pathname}${host.location.search}${PREFIX}${encodeURIComponent(targetKey(target))}`;
   function write(target: OpenTarget, replace: boolean, resolve = false) {
     if (disposed) return;
     const entry = resolve
@@ -283,13 +292,13 @@ export function createBrowserHistory(host: Window): NavigationHistory {
         ? stamp.previous && { previous: stamp.previous }
         : { previous: stamp.entry }),
     };
-    const url = `${host.location.pathname}${host.location.search}${PREFIX}${encodeURIComponent(targetKey(entry.target))}`;
     host.history[replace ? "replaceState" : "pushState"](
       { ...host.history.state, [KEY]: next },
       "",
-      url,
+      address(entry.target),
     );
     stamp = next;
+    place = stamp.index;
     known.set(stamp.index, entry);
     copied.delete(stamp.index);
     dismissed.delete(stamp.index);
@@ -307,11 +316,67 @@ export function createBrowserHistory(host: Window): NavigationHistory {
     publish();
   }
   let skipping: number | undefined;
+  function endReturn() {
+    returning = undefined;
+    clearTimeout(returnLimit);
+  }
+  function limitReturn() {
+    clearTimeout(returnLimit);
+    returnLimit = setTimeout(settleReturn, RETURN_LIMIT_MS);
+  }
+  function startReturn(id: string, index: number) {
+    returning = { id, index, from: stamp.entry.id };
+    limitReturn();
+    host.history.go(index - stamp.index);
+  }
+  // A frame's own navigations add entries that this page shares. A traversal
+  // that only undoes those reports nothing here, so finish the return in the
+  // entry it reached. The visit keeps its ID: if the traversal was only late,
+  // it arrives at the same visit.
+  function settleReturn() {
+    const pending = returning;
+    endReturn();
+    if (disposed || pending?.from !== stamp.entry.id) return;
+    skipping = undefined;
+    const index = dismissed.has(pending.index)
+      ? adjacent(pending.index, pending.index < stamp.index ? -1 : 1)
+      : pending.index;
+    const entry = known.get(index);
+    if (!entry || index === stamp.index) return;
+    const previous = known.get(place - 1);
+    stamp = {
+      chain: stamp.chain,
+      index: place,
+      entry,
+      ...(previous && { previous }),
+    };
+    write(entry.target, true, true);
+  }
   const pop = (event: Event) => {
     if (disposed) return;
     let next = decode(host.history.state?.[KEY]);
     const addressed = urlTarget();
-    if (!next) {
+    // WebKit keeps a copy of the page's entry for each entry a frame added, so
+    // one can still name a visit that has since been replaced at its place.
+    const kept =
+      next?.chain === stamp.chain && !copied.has(next.index)
+        ? known.get(next.index)
+        : undefined;
+    const stale =
+      !!next &&
+      !!kept &&
+      kept.id !== next.entry.id &&
+      (!addressed ||
+        targetKey(addressed) === targetKey(next.entry.target) ||
+        targetKey(addressed) === targetKey(kept.target));
+    if (next && kept && stale) {
+      next = { ...next, entry: kept };
+      host.history.replaceState(
+        { ...host.history.state, [KEY]: next },
+        "",
+        address(kept.target),
+      );
+    } else if (!next) {
       // A hash edit already appended a native entry. Adopt it in this chain,
       // replacing only its stamp; never push again or fabricate a Home visit.
       next = {
@@ -337,6 +402,7 @@ export function createBrowserHistory(host: Window): NavigationHistory {
       dismissed.delete(next.index);
       saveDismissed();
     }
+    place = next.index;
     if (next.chain === stamp.chain && next.index < floor) {
       const destination = dismissed.has(floor) ? adjacent(floor, 1) : floor;
       const index = destination === -1 ? stamp.index : destination;
@@ -348,6 +414,21 @@ export function createBrowserHistory(host: Window): NavigationHistory {
     }
     if (next.index === skipping) skipping = undefined;
     if (
+      returning &&
+      next.chain === stamp.chain &&
+      next.entry.id !== returning.id &&
+      known.has(returning.index) &&
+      !dismissed.has(next.index) &&
+      (stale || (next.index - stamp.index) * (returning.index - next.index) > 0)
+    ) {
+      // A frame's entries used up part of the distance; go the rest of it.
+      if (event.type === "popstate") {
+        limitReturn();
+        host.history.go(returning.index - next.index);
+      }
+      return;
+    }
+    if (
       next.entry.id === stamp.entry.id &&
       next.chain === stamp.chain &&
       next.index === stamp.index &&
@@ -355,7 +436,7 @@ export function createBrowserHistory(host: Window): NavigationHistory {
     ) {
       // A bounce completes on popstate even if replacement kept this stamp.
       // A late hashchange must not unlock or skip a newly started dismissal.
-      if (event.type === "popstate") returning = undefined;
+      if (event.type === "popstate") endReturn();
       return;
     }
     if (next.chain === stamp.chain && dismissed.has(next.index)) {
@@ -365,10 +446,17 @@ export function createBrowserHistory(host: Window): NavigationHistory {
       // Browsers can emit both popstate and hashchange before go completes.
       if (skipping !== destination) {
         skipping = destination;
+        if (returning) limitReturn();
         host.history.go(destination - next.index);
       }
       return;
     }
+    // A late return can arrive at the visit already shown in its place.
+    if (
+      next.entry.id === stamp.entry.id &&
+      targetKey(next.entry.target) === targetKey(stamp.entry.target)
+    )
+      next = { ...next, entry: stamp.entry };
     next = { ...next, invalidAddress: addressed === null };
     const newChain = next.chain !== stamp.chain;
     if (newChain) {
@@ -386,7 +474,7 @@ export function createBrowserHistory(host: Window): NavigationHistory {
     }
     host.history.replaceState({ ...host.history.state, [KEY]: next }, "");
     stamp = next;
-    returning = undefined;
+    endReturn();
     if (newChain) {
       known.clear();
       copied.clear();
@@ -440,9 +528,9 @@ export function createBrowserHistory(host: Window): NavigationHistory {
         if (entry && targetKey(entry.target) === targetKey(fallback)) {
           // Retirement can keep changing while this native return is pending.
           // Its pop handler will skip any newly retired destination in turn.
-          if (returning) return;
-          returning = entry.id;
-          host.history.go(previous - stamp.index);
+          if (returning)
+            returning = { id: entry.id, index: previous, from: stamp.entry.id };
+          else startReturn(entry.id, previous);
           return;
         }
         // A cold/deep-linked thread has no channel visit beneath it. Replace
@@ -482,17 +570,24 @@ export function createBrowserHistory(host: Window): NavigationHistory {
       if (!disposed && next !== -1) host.history.go(next - stamp.index);
     },
     returnTo(entryId) {
-      if (returning) return returning === entryId;
-      const visit = [...known].find(([, entry]) => entry.id === entryId);
-      if (disposed || !visit || dismissed.has(visit[0])) return false;
-      const delta = visit[0] - stamp.index;
-      if (delta === 0) return stamp.entry.id === entryId;
-      returning = entryId;
-      host.history.go(delta);
+      if (returning) {
+        if (returning.id !== entryId) return false;
+        returning.from = stamp.entry.id;
+        return true;
+      }
+      if (disposed) return false;
+      // A settled return leaves its visit at two entries; take the nearest.
+      const [index] = [...known]
+        .filter(([at, entry]) => entry.id === entryId && !dismissed.has(at))
+        .map(([at]) => at)
+        .sort((a, b) => Math.abs(a - stamp.index) - Math.abs(b - stamp.index));
+      if (index === undefined) return false;
+      if (index !== stamp.index) startReturn(entryId, index);
       return true;
     },
     dispose() {
       disposed = true;
+      endReturn();
       controller = undefined;
       host.removeEventListener("popstate", pop);
       host.removeEventListener("hashchange", pop);

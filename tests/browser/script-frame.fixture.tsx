@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
+import { createBrowserHistory } from "../../src/features/navigation/browser-history";
 import { ScriptFrame } from "../../src/features/plugin-ui/ScriptFrame";
 
 // Two unrelated plugins' frames: one draws a chart, one works out a sum.
@@ -59,6 +60,10 @@ const attempts = `
 `;
 
 const leaving = `port.onmessage = ({ data }) => { location.href = data; };`;
+const fragments = `
+  for (const name of ["#a", "#b", "#c"]) location.hash = name;
+  port.postMessage("moved");
+`;
 const noise = `parent.postMessage("from the script", "*"); port.postMessage("ran");`;
 
 function App() {
@@ -90,9 +95,17 @@ function App() {
     </>
   );
 }
-const scripts = { chart, attempts, leaving, noise, broken: "throw 1" };
+const scripts = {
+  chart,
+  attempts,
+  leaving,
+  fragments,
+  noise,
+  broken: "throw 1",
+};
 
 window.addEventListener("message", (event) => {
   if (event.data === "from the script") document.title = "Overheard";
 });
+Object.assign(window, { visits: createBrowserHistory(window) });
 createRoot(document.getElementById("root") as HTMLElement).render(<App />);

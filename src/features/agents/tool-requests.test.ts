@@ -446,6 +446,34 @@ it("gives an agent, and a plugin, no way to answer a request", async () => {
   ).toBe("paid 1");
 });
 
+it("shows and answers a request only while its owner is signed in", async () => {
+  const f = await asking();
+  const { requestId } = await f.call({ to: "ada@example.org", amount: 5 });
+  const read = shown(f.review, requestId);
+  const snapshot = f.communities.snapshot();
+  const signIn = (as: string) => {
+    vi.spyOn(f.communities, "snapshot").mockReturnValue({
+      ...snapshot,
+      viewer: as,
+    });
+    f.select(snapshot.selected);
+  };
+  /** What a card that renders on each notice shows. */
+  let card = f.review.get(requestId);
+  f.review.subscribe(() => {
+    card = f.review.get(requestId);
+  });
+  signIn("9".repeat(64));
+  expect(card).toBeUndefined();
+  await expect(f.review.approve(requestId, read)).rejects.toThrow(
+    "Only the agent's owner",
+  );
+  await expect(f.review.answer(requestId, "denied")).rejects.toThrow();
+  expect(f.pay).not.toHaveBeenCalled();
+  signIn(viewer);
+  expect(card).toMatchObject({ id: requestId, state: "pending" });
+});
+
 it("refuses a Yes to anything but what the card showed", async () => {
   const storage = memoryStorage();
   const requests = createToolRequests(storage);
@@ -505,11 +533,15 @@ it("does not run a request whose tool is gone or belongs to another plugin", asy
   const { requestId } = await f.call({ to: "ada@example.org", amount: 5 });
   const request = f.review.get(requestId);
   if (!request) throw new Error("Expected a request");
+  /** Whether Yes is off on a card that renders on each notice. */
+  let off = !!f.review.blocked(request);
+  f.review.subscribe(() => {
+    off = !!f.review.blocked(request);
+  });
+  expect(off).toBe(false);
   active = false;
   f.settleStartup();
-  await vi.waitFor(() =>
-    expect(f.review.blocked(request)).toContain("is not on"),
-  );
+  expect(off).toBe(true);
   await expect(
     f.review.approve(requestId, shown(f.review, requestId)),
   ).rejects.toThrow("is not on");
@@ -517,6 +549,13 @@ it("does not run a request whose tool is gone or belongs to another plugin", asy
   // Still open: turning the plugin back on lets the owner answer.
   expect(f.review.get(requestId)?.state).toBe("pending");
   active = true;
+  f.settleStartup();
+  await vi.waitFor(() => expect(off).toBe(false));
+  // So does the agent coming back.
+  f.connect(false);
+  expect(off).toBe(true);
+  f.connect(true);
+  await vi.waitFor(() => expect(off).toBe(false));
 });
 let active = true;
 

@@ -47,6 +47,10 @@ export function ToolRequestCard({
 }) {
   const id = message.toolRequest?.id ?? "";
   const held = useSyncExternalStore(review.subscribe, () => review.get(id));
+  // Changes apart from the request, as when its agent finishes starting.
+  const blocked = useSyncExternalStore(review.subscribe, () =>
+    held?.state === "pending" ? review.blocked(held) : undefined,
+  );
   const [working, setWorking] = useState(false);
   const [changing, setChanging] = useState(false);
   const [note, setNote] = useState("");
@@ -93,7 +97,6 @@ export function ToolRequestCard({
   };
   const open = request.state === "pending";
   const expired = toolRequestExpired(request, Date.now());
-  const blocked = open && !expired ? review.blocked(request) : undefined;
   return (
     <section
       aria-label={`Tool request: ${request.question}`}

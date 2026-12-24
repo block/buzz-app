@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { memoryStorage } from "../features/agents/test-fakes";
 import {
@@ -41,7 +47,6 @@ async function saved() {
   const ran = vi.fn(async (_: ToolRequest) => "sent");
   const review: ToolRequestReview = {
     get: requests.get,
-    snapshot: requests.snapshot,
     subscribe: requests.subscribe,
     refresh: requests.refresh,
     blocked: () => undefined,
@@ -133,20 +138,31 @@ it("sends back No, or what should change, without running anything", async () =>
   expect(other.ran).not.toHaveBeenCalled();
 });
 
-it("says why Yes cannot run now, and keeps No", async () => {
+it("says why Yes cannot run now, keeps No, and offers Yes once it can", async () => {
   const f = await saved();
+  let reason: string | undefined = "example_send is off";
+  let changed = () => {};
   render(
     <ToolRequestCard
       review={{
         ...f.review,
-        blocked: () => "The plugin that adds example_send is not on",
+        blocked: () => reason,
+        subscribe: (listener) => {
+          changed = listener;
+          return () => {};
+        },
       }}
       message={f.message(agent, "")}
     />,
   );
   expect(screen.getByRole("button", { name: /^Yes/ })).toBeDisabled();
-  expect(
-    screen.getByText("The plugin that adds example_send is not on."),
-  ).toBeVisible();
+  expect(screen.getByText(/example_send is off/)).toBeVisible();
   expect(screen.getByRole("button", { name: /^No/ })).toBeEnabled();
+  // The request itself stays the same.
+  act(() => {
+    reason = undefined;
+    changed();
+  });
+  expect(screen.getByRole("button", { name: /^Yes/ })).toBeEnabled();
+  expect(screen.queryByText(/example_send is off/)).toBeNull();
 });

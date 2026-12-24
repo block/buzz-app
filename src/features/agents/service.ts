@@ -3076,15 +3076,33 @@ export class AgentsService extends Service implements Agents {
     if (!owner || !isBundledOwner(owner) || owner.id !== TOOL_REQUEST_REVIEWER)
       throw new Error("Only the owner's review answers a tool request");
     const store = toolRequestsOf(this);
+    const owned = (request: ToolRequest) =>
+      request.owner === this.communities.snapshot().viewer;
     const mine = (id: string) => {
       const request = store.get(id);
-      if (request && request.owner !== this.communities.snapshot().viewer)
+      if (request && !owned(request))
         throw new Error("Only the agent's owner answers this request");
     };
     return {
-      get: store.get,
-      snapshot: store.snapshot,
-      subscribe: store.subscribe,
+      /** The request, while its owner is the one signed in: another identity
+       * on this device must not read its arguments. */
+      get: (id: string) => {
+        const request = store.get(id);
+        return request && owned(request) ? request : undefined;
+      },
+      /** Tells when `get` or `blocked` may answer differently: a request, who
+       * is signed in, the tools plugins add, or the agents running here. */
+      subscribe: (listener: () => void) => {
+        const stops = [
+          store,
+          this.communities,
+          this.addedTools,
+          { subscribe: this.subscribe },
+        ].map((source) => source.subscribe(listener));
+        return () => {
+          for (const stop of stops) stop();
+        };
+      },
       refresh: store.refresh,
       /** Why Yes cannot run the request now; undefined when it can. */
       blocked: (request: ToolRequest) => toolRequestBlocked(this, request),

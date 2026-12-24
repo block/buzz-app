@@ -8266,7 +8266,12 @@ export class AgentsService extends Service implements Agents {
       if (this.bound.get(origin)?.binding !== binding) return false;
       const edits = this.edits.get(origin);
       const merged = new Map<string, Listing>();
-      for (const row of listingsOf(events, viewer)) merged.set(row.pubkey, row);
+      for (const row of listingsOf(events, viewer)) {
+        // The read can be older than what is already listed.
+        const listed = this.rowOf(origin, row.pubkey);
+        const older = listed && !supersedesListing(listed, row);
+        merged.set(row.pubkey, older ? listed : row);
+      }
       for (const [pubkey, edit] of edits ?? []) {
         if (edit === null) merged.delete(pubkey);
         else if (supersedesListing(merged.get(pubkey), edit))
@@ -8295,7 +8300,8 @@ export class AgentsService extends Service implements Agents {
   /** Merges live viewer-authored kind 30177 agent records into the community's
    * listings so agents created or renamed on another device or web console
    * appear without restarting the app. Older replays never overwrite a newer
-   * head, and an agent whose Delete/Remove is in flight here is not relisted. */
+   * head, and an agent on this device whose Delete or Remove is in flight is
+   * not relisted. */
   private observeListings(
     origin: string,
     binding: Binding,

@@ -13,7 +13,7 @@ import { agentRestartControls, type AgentsService } from "./service";
 import type { AgentIdentity } from "./native";
 import { echo, setup } from "./service-setup";
 import { bot, channel, type fakeNative, viewer } from "./service-testing";
-import { memoryStorage } from "./test-fakes";
+import { memoryStorage, sharedFiles } from "./test-fakes";
 import {
   createToolRequests,
   requestHash,
@@ -240,6 +240,56 @@ it("keeps an open request across a restart, and never reruns one that was cut of
     later.approve(cut.id, shown(later, cut.id), again),
   ).rejects.toThrow();
   expect(again).toHaveBeenCalledOnce();
+});
+
+it("keeps a call's result when another program ends the call as cut off meanwhile", async () => {
+  const { disk, open } = sharedFiles();
+  const runs = createToolRequests(open());
+  const start = async (args: string) => {
+    const { id } = await runs.ask({ ...asked, arguments: args }, posted);
+    let finish = (_: string) => {};
+    const run = vi.fn(
+      () => new Promise<string>((resolve) => (finish = resolve)),
+    );
+    const done = runs.approve(id, shown(runs, id), run);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    const end = () => {
+      finish("paid");
+      return done;
+    };
+    return { id, end };
+  };
+  const [before, during] = [await start("1"), await start("2")];
+  // The other program takes the agent. One call ends just before its write.
+  const files = open();
+  let last = () => Promise.resolve<unknown>(undefined);
+  const takes = createToolRequests({
+    ...files,
+    set: async (...write) => {
+      await last();
+      return files.set(...write);
+    },
+  });
+  await takes.ready;
+  last = before.end;
+  await takes.cutOff(before.id);
+  const paid = { outcome: { status: "done", result: "paid" } };
+  expect(takes.get(before.id)).toMatchObject(paid);
+  expect(JSON.parse(disk.get(TOOL_REQUEST_PREFIX + before.id) ?? "")).toEqual(
+    runs.get(before.id),
+  );
+  // The other ends between that write's check and its save, and its agent
+  // was told that it was cut off.
+  last = async () => {};
+  await takes.cutOff(during.id);
+  await takes.delivered(during.id);
+  const cutOff = disk.get(TOOL_REQUEST_PREFIX + during.id) ?? "";
+  expect(cutOff).toContain('"unknown"');
+  await during.end();
+  disk.set(TOOL_REQUEST_PREFIX + during.id, cutOff);
+  await takes.refresh();
+  expect(takes.get(during.id)).toMatchObject(paid);
+  expect(takes.undelivered().map(({ id }) => id)).toContain(during.id);
 });
 
 it("refuses what it cannot show whole instead of cutting it", async () => {

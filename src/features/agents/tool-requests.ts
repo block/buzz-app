@@ -188,6 +188,9 @@ type Answer = Readonly<{
   at: number;
   /** The claim's own id, which tells its writer that it won. */
   claim: string;
+  /** How the approved call ended. Only the program that ran it writes this,
+   * so no other can replace it. */
+  outcome?: ToolRequestOutcome;
 }>;
 
 /** Agent storage without the saved requests and answers, as plugins get it:
@@ -325,9 +328,17 @@ const answerOf = (value: string | undefined): Answer | undefined => {
     return undefined;
   }
 };
+/** Whether `request` ended in another way than `than`. */
+const endedElse = (request: ToolRequest, than: ToolRequest) =>
+  request.outcome?.status !== than.outcome?.status;
 /** `request` as its claimed answer says it is. The answer is saved before
  * the request, so it wins where the two differ. */
 function answered(request: ToolRequest, answer: Answer | undefined) {
+  if (answer?.outcome && answer.outcome.status !== request.outcome?.status) {
+    // An agent told that the call was cut off is told how it did end.
+    const { delivered: _, ...rest } = request;
+    request = Object.freeze({ ...rest, outcome: answer.outcome });
+  }
   if (!answer || request.state === answer.answer) return request;
   const { note: _, ...rest } = request;
   return Object.freeze({
@@ -362,17 +373,41 @@ export function createToolRequests(
   };
   /** Saves a change of a request already saved. This program's copy changes
    * at once; the save follows. An answer's own key already holds what matters,
-   * so a failed save here loses no answer. */
+   * so a failed save here loses no answer. What another program saved
+   * meanwhile stays when it is further along: an answer, or how a call ended
+   * where this one knows of no end. */
   async function save(request: ToolRequest) {
     const next = Object.freeze(request);
     requests.set(next.id, next);
     notify();
+    let kept: ToolRequest | undefined;
     await store
-      .set(TOOL_REQUEST_PREFIX + next.id, JSON.stringify(next))
-      .catch((error: unknown) =>
-        console.warn("A tool request could not be saved", error),
-      );
-    return next;
+      .set(
+        TOOL_REQUEST_PREFIX + next.id,
+        JSON.stringify(next),
+        (saved, value) => {
+          const held = parsed(saved ?? undefined);
+          const ended = ({ outcome }: ToolRequest) =>
+            !!outcome && outcome.status !== "unknown";
+          if (
+            !held ||
+            !(
+              (ended(held) && !ended(next)) ||
+              (held.state !== "pending" && next.state === "pending")
+            )
+          )
+            return value;
+          kept = held;
+          return false;
+        },
+      )
+      .catch((error: unknown) => {
+        if (!kept) console.warn("A tool request could not be saved", error);
+      });
+    if (!kept) return next;
+    requests.set(next.id, kept);
+    notify();
+    return kept;
   }
   /** Reads what is saved, by this program or another that runs this
    * machine's agents. A request this program is answering keeps its copy,
@@ -394,7 +429,7 @@ export function createToolRequests(
         continue;
       requests.set(
         request.id,
-        held?.delivered && !request.delivered
+        held?.delivered && !request.delivered && !endedElse(request, held)
           ? Object.freeze({ ...request, delivered: true as const })
           : request,
       );
@@ -622,6 +657,16 @@ export function createToolRequests(
             error: error instanceof Error ? error.message : String(error),
           };
         }
+        // First with the answer, which only this program writes: another may
+        // have taken the agent and be ending this request as cut off.
+        await store
+          .set(ANSWER_PREFIX + id, "", (saved) => {
+            const answer = answerOf(saved ?? undefined);
+            return !!answer && JSON.stringify({ ...answer, outcome });
+          })
+          .catch((error: unknown) =>
+            console.warn("A tool's result could not be saved", error),
+          );
         return await save({ ...approved, outcome });
       } finally {
         busy.delete(id);
@@ -637,8 +682,8 @@ export function createToolRequests(
           !busy.has(request.id),
       ),
     /** Ends an interrupted request as unknown. For the program that runs
-     * the request's agent: only one does, and a run needs it, so no run of
-     * this request is still under way anywhere. */
+     * the request's agent. One that just lost the agent may still be ending
+     * its call: what that call returned then wins, whichever saves last. */
     async cutOff(id: string) {
       if (busy.has(id)) return;
       // Another window may have saved the outcome since this one last read.

@@ -77,3 +77,53 @@ it("reads no further once stopped", async () => {
   });
   expect(refused.readWhole).not.toHaveBeenCalled();
 });
+
+it("hands cold reads over coldLimit to readLarge and resumes incrementally up to limit", async () => {
+  let content = bytes;
+  const readPage = vi.fn(async (start: number, end: number) => {
+    const read = content.subarray(start, end);
+    const lines = start + read.lastIndexOf(10) + 1;
+    return {
+      bytes: read,
+      size: content.length,
+      prefixSha256: createHash("sha256")
+        .update(content.subarray(0, lines))
+        .digest("hex"),
+    };
+  });
+  const readLarge = vi.fn(async () => ({
+    result: content.length,
+    tail: {
+      end: content.length,
+      hash: createHash("sha256").update(content).digest("hex"),
+      state: content.length,
+    },
+  }));
+  const large = {
+    readPage,
+    readWhole: vi.fn(async () => {
+      throw new Error("file is larger than 50 MB");
+    }),
+    readLarge,
+    limit: 16 << 20,
+    coldLimit: 4 << 20,
+    unread: () => 0,
+    readOn: (length: number, text: string) => length + text.length,
+  };
+  const tails: TranscriptTails<number> = new Map();
+  // Cold read over coldLimit stops at page 0 and delegates to readLarge.
+  expect(await readGrowing(tails, "a", large)).toBe(bytes.length);
+  expect(readPage.mock.calls.map(([start]) => start)).toEqual([0]);
+  expect(readLarge).toHaveBeenCalledOnce();
+
+  // Later append uses the anchored checkpoint incrementally up to limit.
+  const extra = new TextEncoder().encode(line);
+  content = new Uint8Array(bytes.length + extra.length);
+  content.set(bytes);
+  content.set(extra, bytes.length);
+  readPage.mockClear();
+  readLarge.mockClear();
+  expect(await readGrowing(tails, "a", large)).toBe(content.length);
+  expect(readPage.mock.calls.map(([start]) => start)).toEqual([bytes.length]);
+  expect(readLarge).not.toHaveBeenCalled();
+});

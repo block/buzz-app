@@ -13,7 +13,7 @@ import { createElement, StrictMode, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PluginRuntime } from "../../plugins/runtime";
 import { ConversationService } from "./service";
-import type { RelaySession } from "../relay/session";
+import { createRelaySession, type RelaySession } from "../relay/session";
 import type { ChannelMessage } from "../relay/contracts";
 
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
@@ -510,19 +510,20 @@ it("opens a preview link naming another joined community there, looking nothing 
   const links = createJoinedLinks({
     snapshot: () => ({ viewer, memberships }),
   });
-  const refer = vi.fn();
-  const session = {
-    viewer,
-    media: () => undefined,
+  // The source community's relay, which records what it is asked to read.
+  const reads: string[] = [];
+  const source = createRelaySession({
     scope: `https://example.org:${viewer}`,
-    channels: {
-      list: () => ({ status: "ready", channels: [] }),
-      subscribeList: () => () => {},
-      describe: () => ({ state: "withheld" }),
-      revoked: () => false,
-      refer,
+    viewer,
+    relayAuthor: "b".repeat(64),
+    media: () => undefined,
+    query: async (filters) => {
+      reads.push(JSON.stringify(filters));
+      return [];
     },
-  } as unknown as RelaySession;
+  });
+  dispose.push(async () => source.dispose());
+  const session = source.session;
   const messageId = "c".repeat(64);
   const named = (origin: string) =>
     `buzz://message?channel=plans&id=${messageId}&relay=${encodeURIComponent(origin)}`;
@@ -582,8 +583,12 @@ it("opens a preview link naming another joined community there, looking nothing 
     messageId,
     messageLink: true,
   });
-  // This community's session never looked the channel up.
-  expect(refer).not.toHaveBeenCalled();
+  // This community's relay is never asked about that channel or message.
+  expect(
+    reads.filter(
+      (read) => read.includes('"plans"') || read.includes(messageId),
+    ),
+  ).toEqual([]);
 });
 
 function pluginVideo(scope: string) {

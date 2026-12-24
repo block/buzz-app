@@ -158,7 +158,10 @@ import { SyncedTeams } from "./team-config";
 import { TEAM_MOVES_KEY, TeamMoves } from "./team-migration";
 import { NoTeamChannel, type TeamSent } from "./team-ops";
 import { importedTeamId } from "./config-channels";
-import { TIMER_DEADLINE_MS } from "../agent-harness/standalone";
+import {
+  STANDALONE_DEADLINE_MS,
+  TIMER_DEADLINE_MS,
+} from "../agent-harness/standalone";
 import { NoticesService, type ShownNotice } from "../notices/service";
 import {
   readRecords,
@@ -12296,47 +12299,65 @@ it("runs a type's wakes as standalone turns, one at a time per Interest, and dro
   expect(run).not.toHaveBeenCalled();
 });
 
-it("aborts a timer's standalone turn at the timer deadline, counted from when it starts", async () => {
-  vi.useFakeTimers({ now: 1_000_000 });
-  const reasons: unknown[] = [];
-  let started: number | undefined;
-  const { service } = await setup({
-    // A harness still waiting for readiness when the deadline passes.
-    runOnce: (turn) =>
-      new Promise((resolve) => {
-        started = Date.now();
-        turn.signal.addEventListener("abort", () => {
-          reasons.push(turn.signal.reason);
-          resolve({ ok: false, error: String(turn.signal.reason) });
-        });
-      }),
-  });
-  await service.create({ type: "example/echo", name: "Echo" });
-  await service.save(bot, { attentionEnabled: true });
-  await service.save(bot, {
-    attention: {
-      "watch/held": {
-        type: "timer",
-        interest_id: "default",
-        prompt: "one",
-        enabled: true,
-        interval_secs: 60,
-        armed_at: 1_000,
-        max_occurrences: 1,
-        expires_at: null,
+it.each([
+  ["timer", TIMER_DEADLINE_MS],
+  ["watch", STANDALONE_DEADLINE_MS],
+] as const)(
+  "aborts a %s's standalone turn at its own deadline, counted from when it starts",
+  async (kind, deadline) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const reasons: unknown[] = [];
+    let started: number | undefined;
+    const { service, emit } = await setup({
+      // A harness still waiting for readiness when the deadline passes.
+      runOnce: (turn) =>
+        new Promise((resolve) => {
+          started = Date.now();
+          turn.signal.addEventListener("abort", () => {
+            reasons.push(turn.signal.reason);
+            resolve({ ok: false, error: String(turn.signal.reason) });
+          });
+        }),
+    });
+    await service.create({ type: "example/echo", name: "Echo" });
+    await service.save(bot, { attentionEnabled: true });
+    await service.save(bot, {
+      attention: {
+        "watch/held":
+          kind === "timer"
+            ? {
+                type: "timer",
+                interest_id: "default",
+                prompt: "one",
+                enabled: true,
+                interval_secs: 60,
+                armed_at: 1_000,
+                max_occurrences: 1,
+                expires_at: null,
+              }
+            : {
+                type: "event",
+                interest_id: "default",
+                enabled: true,
+                since: 1,
+                channels: [channel],
+                kinds: [9],
+              },
       },
-    },
-  });
-  await vi.advanceTimersByTimeAsync(60_000);
-  if (started === undefined) throw new Error("Expected the turn to start");
-  await vi.advanceTimersByTimeAsync(
-    started + TIMER_DEADLINE_MS - 1_000 - Date.now(),
-  );
-  expect(reasons).toEqual([]);
-  await vi.advanceTimersByTimeAsync(1_000);
-  expect(reasons).toHaveLength(1);
-  expect(String(reasons[0])).toContain("deadline");
-});
+    });
+    if (kind === "watch")
+      emit({
+        events: [event("seen", { pubkey: viewer, tags: [["h", channel]] })],
+      });
+    await vi.advanceTimersByTimeAsync(60_000);
+    if (started === undefined) throw new Error("Expected the turn to start");
+    await vi.advanceTimersByTimeAsync(started + deadline - 1_000 - Date.now());
+    expect(reasons).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reasons).toHaveLength(1);
+    expect(String(reasons[0])).toContain("deadline");
+  },
+);
 
 it("keeps at most one occurrence of a timer waiting, and never runs one removed meanwhile", async () => {
   vi.useFakeTimers({ now: 1_000_000 });

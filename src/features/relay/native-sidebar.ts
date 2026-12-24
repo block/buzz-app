@@ -53,51 +53,20 @@ export type SidebarCryptoHost = Readonly<{
     signal: AbortSignal,
   ): Promise<RelayEvent>;
 }>;
-const pendingMutations = new Map<string, Promise<unknown>>();
-function waitForTurn(
-  previous: Promise<unknown>,
-  signal: AbortSignal,
-): Promise<void> {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise<void>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener("abort", onAbort, { once: true });
-    void previous.finally(() => {
-      signal.removeEventListener("abort", onAbort);
-      if (!signal.aborted) resolve();
-    });
-  });
-}
-/** Serialize whole-record read-modify-write saves across tabs/windows (via Web Locks)
- * or within the process when Web Locks are unavailable. */
-async function serializeSidebarMutation<T>(
+/** Serialize whole-record read-modify-write saves across same-origin tabs/windows. */
+function serializeSidebarMutation<T>(
   key: string,
   signal: AbortSignal,
   run: () => Promise<T>,
 ): Promise<T> {
   cancelled(signal);
   const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
-  if (locks) {
-    return locks.request(key, { signal }, () => {
-      cancelled(signal);
-      return run();
-    });
-  }
-  const previous = pendingMutations.get(key) ?? Promise.resolve();
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const tail = previous.catch(() => {}).then(() => gate);
-  pendingMutations.set(key, tail);
-  try {
-    await waitForTurn(previous, signal);
-    cancelled(signal);
-    return await run();
-  } finally {
-    release();
-    if (pendingMutations.get(key) === tail) pendingMutations.delete(key);
-  }
+  return locks
+    ? locks.request(key, { signal }, () => {
+        cancelled(signal);
+        return run();
+      })
+    : run();
 }
 const empty = (coordinate: Coordinate): Record<string, unknown> =>
   coordinate === "main-agent"
@@ -133,10 +102,10 @@ export function sidebarHost(
 ) {
   const viewer = transport.viewer;
   const writer = transport.writer;
-  const lockKey = `buzz-sidebar-preferences:${viewer}:${transport.scope ?? transport.relayHttpUrl ?? ""}`;
-  // Same-origin tabs/windows serialize via Web Locks (or the per-process queue).
-  // A separate device can still race this whole-record read/replace; readback
-  // verifies the requested intent only.
+  const lockScope = `buzz-sidebar-preferences:${viewer}:${transport.scope ?? transport.relayHttpUrl ?? ""}`;
+  // Same-origin tabs/windows serialize per coordinate via Web Locks.
+  // A separate device (or non-Web-Locks context) can still race this whole-record
+  // read/replace; readback verifies the requested intent only.
   async function decodeRaw(events: readonly RelayEvent[], signal: AbortSignal) {
     cancelled(signal);
     const raw = await crypto.decode(events, signal);
@@ -264,54 +233,60 @@ export function sidebarHost(
     conflict: string,
     legacy?: SidebarGroups,
   ): Promise<T> {
-    return serializeSidebarMutation(lockKey, signal, async () => {
-      const current = await head(coordinate, signal);
-      const fallback =
-        coordinate === WORKSPACE_SORT_COORDINATE
-          ? "channel-sort"
-          : coordinate === WORKSPACE_FILTER_COORDINATE
-            ? "channel-filter"
-            : undefined;
-      const base =
-        fallback && !current.createdAt ? await head(fallback, signal) : current;
-      const withLegacy = (head: Head) => {
-        if (coordinate !== WORKSPACE_COORDINATE) return head.payload;
-        if (head.createdAt)
-          return importWorkspaceFallback(head.payload, legacy);
-        if (!legacy)
-          throw new Error("Saved workspaces are unavailable. Try again.");
-        return workspaceBaseRecord(legacy);
-      };
-      const payload = withLegacy(base);
-      const draft = prepare(payload, base.createdAt);
-      const unchanged =
-        same(payload, draft.next) && (current.createdAt > 0 || !draft.record);
-      if (unchanged) return draft.result;
-      // Reject unsupported/over-budget writes at the existing projection boundary.
-      if (coordinate === "main-agent") mainAgent(draft.next);
-      else project(coordinate, draft.next);
-      const next =
-        coordinate === WORKSPACE_COORDINATE
-          ? workspacePayloadForSigning(draft.next, legacy, payload)
-          : draft.next;
-      if (new TextEncoder().encode(JSON.stringify(next)).length > 128 * 1024)
-        throw new Error("Sidebar plaintext budget exceeded");
-      const event = eventDto(
-        await crypto.sign(
-          coordinate,
-          next,
-          Math.max(Math.floor(Date.now() / 1000), base.createdAt + 1),
-          signal,
-        ),
-      );
-      cancelled(signal);
-      if (!writer) throw new Error("Relay writer is unavailable");
-      await writer.publish(event, signal);
-      const confirmed = await head(coordinate, signal);
-      const value = withLegacy(confirmed);
-      if (!confirms(value)) throw new Error(conflict);
-      return prepare(value, confirmed.createdAt).result;
-    });
+    return serializeSidebarMutation(
+      `${lockScope}:${coordinate}`,
+      signal,
+      async () => {
+        const current = await head(coordinate, signal);
+        const fallback =
+          coordinate === WORKSPACE_SORT_COORDINATE
+            ? "channel-sort"
+            : coordinate === WORKSPACE_FILTER_COORDINATE
+              ? "channel-filter"
+              : undefined;
+        const base =
+          fallback && !current.createdAt
+            ? await head(fallback, signal)
+            : current;
+        const withLegacy = (head: Head) => {
+          if (coordinate !== WORKSPACE_COORDINATE) return head.payload;
+          if (head.createdAt)
+            return importWorkspaceFallback(head.payload, legacy);
+          if (!legacy)
+            throw new Error("Saved workspaces are unavailable. Try again.");
+          return workspaceBaseRecord(legacy);
+        };
+        const payload = withLegacy(base);
+        const draft = prepare(payload, base.createdAt);
+        const unchanged =
+          same(payload, draft.next) && (current.createdAt > 0 || !draft.record);
+        if (unchanged) return draft.result;
+        // Reject unsupported/over-budget writes at the existing projection boundary.
+        if (coordinate === "main-agent") mainAgent(draft.next);
+        else project(coordinate, draft.next);
+        const next =
+          coordinate === WORKSPACE_COORDINATE
+            ? workspacePayloadForSigning(draft.next, legacy, payload)
+            : draft.next;
+        if (new TextEncoder().encode(JSON.stringify(next)).length > 128 * 1024)
+          throw new Error("Sidebar plaintext budget exceeded");
+        const event = eventDto(
+          await crypto.sign(
+            coordinate,
+            next,
+            Math.max(Math.floor(Date.now() / 1000), base.createdAt + 1),
+            signal,
+          ),
+        );
+        cancelled(signal);
+        if (!writer) throw new Error("Relay writer is unavailable");
+        await writer.publish(event, signal);
+        const confirmed = await head(coordinate, signal);
+        const value = withLegacy(confirmed);
+        if (!confirms(value)) throw new Error(conflict);
+        return prepare(value, confirmed.createdAt).result;
+      },
+    );
   }
   return {
     decodeSidebarPreferences: decode,

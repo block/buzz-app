@@ -727,16 +727,26 @@ export function projectSidebarPreferences(
       )
     )
       throw new Error("Invalid sidebar filter mode");
+    for (const field of [
+      "activeWindowSeconds",
+      "unreadsWindowSeconds",
+    ] as const) {
+      if (data[field] === undefined) continue;
+      const entries = Object.entries(object(data[field]));
+      if (
+        entries.length > (workspaceRecord ? 205 : 104) ||
+        entries.some(([key, value]) => {
+          text(key, 264);
+          return !validActiveWindow(value);
+        })
+      )
+        throw new Error("Invalid sidebar activity window");
+    }
     const windows = Object.entries(
       object(
         data.activeWindowSeconds === undefined ? {} : data.activeWindowSeconds,
       ),
     );
-    if (
-      windows.length > (workspaceRecord ? 205 : 104) ||
-      windows.some(([, value]) => !validActiveWindow(value))
-    )
-      throw new Error("Invalid sidebar activity window");
     result.activeWindowSeconds = Object.fromEntries(
       windows
         .map(([key, value]) => [text(key, 264), value as number] as const)

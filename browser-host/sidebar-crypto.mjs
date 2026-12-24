@@ -2,10 +2,9 @@ import { finalizeEvent, getPublicKey, nip44 } from "nostr-tools";
 import { eventDto } from "../src/features/relay/events.ts";
 import {
   isSidebarCoordinate,
-  validActiveWindow,
-  validWorkspaceSectionOrder,
+  projectSidebarPreferences,
 } from "../src/features/relay/sidebar-preferences.ts";
-import { isSidebarSortMode } from "../src/features/relay/sidebar-sort.ts";
+import { projectSidebarRecord } from "../src/features/relay/sidebar-registers.ts";
 
 export const SIDEBAR_REQUEST_BYTES = 960 * 1024; // Five bounded encrypted coordinates.
 export const SIDEBAR_PLAINTEXT_BYTES = 128 * 1024;
@@ -27,127 +26,9 @@ const WORKSPACE_KEYS = new Set([
   "legacyImportClosed",
 ]);
 const HEX64 = /^[0-9a-f]{64}$/;
-const HEX16 = /^[0-9a-f]{16}$/;
-const TEMPLATE_ID = /^[A-Za-z0-9_-]{1,128}$/;
-const BASE64_NO_PAD = /^[A-Za-z0-9+/]*$/;
 
 const plainObject = (value) =>
   !!value && typeof value === "object" && !Array.isArray(value);
-const text = (value, max) =>
-  typeof value === "string" && value.trim().length > 0 && value.length <= max;
-
-function validCompactWorkspaceId(row) {
-  if (typeof row !== "string") return false;
-  if (row.startsWith("~~")) return row.length - 2 < 256;
-  if (row.startsWith("~")) {
-    const packed = row.slice(1);
-    if (packed.length !== 43 || !BASE64_NO_PAD.test(packed)) return false;
-    const bytes = Buffer.from(packed, "base64");
-    return (
-      bytes.length === 32 &&
-      bytes.toString("base64").replace(/=+$/, "") === packed
-    );
-  }
-  return row !== "__proto__" && text(row, 256) && !HEX64.test(row);
-}
-
-function validPluginSortMode(value) {
-  return (
-    typeof value === "string" &&
-    value.startsWith("plugin:") &&
-    isSidebarSortMode(value)
-  );
-}
-
-function validRegister(value, validValue) {
-  return (
-    Array.isArray(value) &&
-    value.length === 3 &&
-    Number.isSafeInteger(value[0]) &&
-    value[0] >= 0 &&
-    typeof value[1] === "string" &&
-    HEX16.test(value[1]) &&
-    validValue(value[2])
-  );
-}
-
-function validMetaMap(value, maxKey, validEntry) {
-  if (value === undefined) return true;
-  if (!plainObject(value)) return false;
-  return Object.entries(value).every(
-    ([key, entry]) =>
-      key !== "__proto__" && text(key, maxKey) && validEntry(entry),
-  );
-}
-
-function validateSidebarMeta(coordinate, value, pluginSort) {
-  const invalid = () => new Error("Invalid sidebar metadata");
-  if (!plainObject(value)) throw invalid();
-  const allowed =
-    coordinate === "channel-sections" ? ["v", "s", "a"] : ["v", "g"];
-  if (value.v !== 1 || Object.keys(value).some((key) => !allowed.includes(key)))
-    throw invalid();
-  const valid =
-    coordinate === "channel-sort" || coordinate === "channel-filter"
-      ? validMetaMap(value.g, 264, (entry) =>
-          validRegister(entry, (v) =>
-            pluginSort
-              ? validPluginSortMode(v)
-              : v === null ||
-                (coordinate === "channel-filter"
-                  ? v === "unreads" || v === "active"
-                  : v === "alpha" || v === "recent"),
-          ),
-        )
-      : validMetaMap(value.a, 256, (entry) =>
-          validRegister(entry, (v) => v === null || text(v, 256)),
-        ) &&
-        validMetaMap(value.s, 256, (fields) => {
-          if (!plainObject(fields)) return false;
-          return Object.entries(fields).every(([field, entry]) =>
-            validRegister(entry, (v) => {
-              if (field === "name") return text(v, 256);
-              if (field === "icon") return v === null || text(v, 128);
-              if (field === "live") return typeof v === "boolean";
-              if (field === "order") return Number.isSafeInteger(v);
-              return false;
-            }),
-          );
-        });
-  if (!valid) throw invalid();
-}
-
-function projectSidebarMeta(coordinate, meta) {
-  if (coordinate === "channel-sort" || coordinate === "channel-filter") {
-    const groups = {};
-    for (const [key, reg] of Object.entries(meta.g ?? {})) {
-      if (reg[2] !== null) groups[key] = reg[2];
-    }
-    return { groups };
-  }
-  const sections = Object.entries(meta.s ?? {})
-    .filter(
-      ([, node]) =>
-        node.live?.[2] === true && typeof node.name?.[2] === "string",
-    )
-    .map(([id, node]) => ({
-      id,
-      name: node.name[2],
-      order: typeof node.order?.[2] === "number" ? node.order[2] : 0,
-      ...(typeof node.icon?.[2] === "string" ? { icon: node.icon[2] } : {}),
-    }))
-    .sort(
-      (a, b) => a.order - b.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
-    )
-    .map((section, order) => ({ ...section, order }));
-  const liveIds = new Set(sections.map((section) => section.id));
-  const assignments = {};
-  for (const [key, reg] of Object.entries(meta.a ?? {})) {
-    if (typeof reg[2] === "string" && liveIds.has(reg[2]))
-      assignments[key] = reg[2];
-  }
-  return { sections, assignments };
-}
 
 function deepEqual(a, b) {
   if (Object.is(a, b)) return true;
@@ -170,193 +51,15 @@ function deepEqual(a, b) {
 }
 
 /** Reject renderer-supplied arbitrary ciphertext/plaintext at the purpose-bound signer.
- * Mirrors `validate_sidebar_payload` in `src-tauri/src/identity.rs`. */
+ * Delegates schema rules to the shared sidebar projections, mirroring `validate_sidebar_payload`
+ * in `src-tauri/src/identity.rs`. */
 export function validateSidebarPayload(coordinate, value) {
   const invalid = () => new Error("Invalid sidebar payload");
   if (!isSidebarCoordinate(coordinate))
     throw new Error("Invalid sidebar coordinate");
   if (!plainObject(value) || value.version !== 1) throw invalid();
 
-  const workspaceChoices =
-    coordinate === "channel-workspace-sort" ||
-    coordinate === "channel-workspace-filter";
-  const choiceLimit = workspaceChoices ? 205 : 104;
-  const canonical =
-    coordinate === "channel-workspace-sort"
-      ? "channel-sort"
-      : coordinate === "channel-workspace-filter"
-        ? "channel-filter"
-        : coordinate;
-
-  if (canonical === "channel-sections" || canonical === "channel-workspaces") {
-    const workspaces = canonical === "channel-workspaces";
-    const sectionLimit = workspaces ? 200 : 100;
-    const assignmentLimit = workspaces ? 2000 : 1000;
-    if (!Array.isArray(value.sections) || value.sections.length > sectionLimit)
-      throw invalid();
-
-    if (workspaces) {
-      if (Object.keys(value).some((key) => !WORKSPACE_KEYS.has(key)))
-        throw invalid();
-      if (!validWorkspaceSectionOrder(value.sectionOrder)) throw invalid();
-      for (const key of ["removedSections", "unfiled"]) {
-        if (Object.hasOwn(value, key)) {
-          const list = value[key];
-          if (!Array.isArray(list)) throw invalid();
-          const unique = new Set();
-          for (const id of list) {
-            if (!text(id, 256) || id === "__proto__" || unique.has(id))
-              throw invalid();
-            unique.add(id);
-          }
-        }
-      }
-      if (Object.hasOwn(value, "legacyImportClosed")) {
-        if (
-          value.legacyImportClosed !== true ||
-          ["removedSections", "unfiled", "packedUnfiled", "unifiedOnly"].some(
-            (key) => Object.hasOwn(value, key),
-          )
-        )
-          throw invalid();
-      }
-      if (Object.hasOwn(value, "packedUnfiled")) {
-        if (
-          !Object.hasOwn(value, "filings") ||
-          Object.hasOwn(value, "unfiled") ||
-          !Array.isArray(value.packedUnfiled)
-        )
-          throw invalid();
-        const unique = new Set();
-        for (const id of value.packedUnfiled) {
-          if (!validCompactWorkspaceId(id) || unique.has(id)) throw invalid();
-          unique.add(id);
-        }
-      }
-      if (Object.hasOwn(value, "legacyTemplates")) {
-        if (!plainObject(value.legacyTemplates)) throw invalid();
-        const entries = Object.entries(value.legacyTemplates);
-        if (
-          entries.length > sectionLimit ||
-          entries.some(
-            ([id, template]) =>
-              !text(id, 256) ||
-              typeof template !== "string" ||
-              !TEMPLATE_ID.test(template),
-          )
-        )
-          throw invalid();
-      }
-    }
-
-    const ids = new Set();
-    for (const section of value.sections) {
-      if (
-        !plainObject(section) ||
-        !text(section.id, 256) ||
-        ids.has(section.id) ||
-        !text(section.name, 256) ||
-        typeof section.order !== "number" ||
-        !Number.isFinite(section.order) ||
-        (Object.hasOwn(section, "icon") && !text(section.icon, 128))
-      )
-        throw invalid();
-      ids.add(section.id);
-    }
-
-    let assignmentCount;
-    if (workspaces && Object.hasOwn(value, "filings")) {
-      if (Object.hasOwn(value, "assignments") || !plainObject(value.filings))
-        throw invalid();
-      const conversations = new Set();
-      for (const [workspace, rows] of Object.entries(value.filings)) {
-        if (!Array.isArray(rows) || !rows.length || !ids.has(workspace))
-          throw invalid();
-        for (const row of rows) {
-          if (
-            !validCompactWorkspaceId(row) ||
-            conversations.has(row) ||
-            conversations.size >= assignmentLimit
-          )
-            throw invalid();
-          conversations.add(row);
-        }
-      }
-      assignmentCount = conversations.size;
-    } else {
-      if (!plainObject(value.assignments)) throw invalid();
-      const entries = Object.entries(value.assignments);
-      if (
-        entries.length > assignmentLimit ||
-        entries.some(([id, section]) => !text(id, 256) || !text(section, 256))
-      )
-        throw invalid();
-      assignmentCount = entries.length;
-    }
-
-    if (workspaces && Object.hasOwn(value, "unifiedOnly")) {
-      const count = value.sections.length + assignmentCount;
-      const bits = value.unifiedOnly;
-      if (typeof bits !== "string" || !BASE64_NO_PAD.test(bits))
-        throw invalid();
-      const bytes = Buffer.from(bits, "base64");
-      if (
-        bytes.toString("base64").replace(/=+$/, "") !== bits ||
-        bytes.length !== Math.ceil(count / 8) ||
-        (count % 8 !== 0 &&
-          bytes.length > 0 &&
-          bytes[bytes.length - 1] >> (count % 8) !== 0)
-      )
-        throw invalid();
-    }
-  } else if (canonical === "channel-stars" || canonical === "channel-mutes") {
-    if (!plainObject(value.channels)) throw invalid();
-    const entries = Object.entries(value.channels);
-    if (entries.length > 500) throw invalid();
-    const field = canonical === "channel-stars" ? "starred" : "muted";
-    for (const [id, entry] of entries) {
-      if (
-        !text(id, 256) ||
-        !plainObject(entry) ||
-        typeof entry[field] !== "boolean" ||
-        typeof entry.updatedAt !== "number" ||
-        !Number.isFinite(entry.updatedAt) ||
-        entry.updatedAt < 0
-      )
-        throw invalid();
-    }
-  } else if (canonical === "channel-sort" || canonical === "channel-filter") {
-    if (!plainObject(value.groups)) throw invalid();
-    if (canonical === "channel-filter") {
-      for (const field of ["activeWindowSeconds", "unreadsWindowSeconds"]) {
-        if (!Object.hasOwn(value, field)) continue;
-        if (!plainObject(value[field])) throw invalid();
-        const entries = Object.entries(value[field]);
-        if (
-          entries.length > choiceLimit ||
-          entries.some(
-            ([group, seconds]) =>
-              !text(group, 264) || !validActiveWindow(seconds),
-          )
-        )
-          throw invalid();
-      }
-    }
-    const entries = Object.entries(value.groups);
-    if (
-      entries.length > choiceLimit ||
-      entries.some(
-        ([group, mode]) =>
-          group.length > 264 ||
-          typeof mode !== "string" ||
-          (canonical === "channel-filter" &&
-            mode !== "all" &&
-            mode !== "unreads" &&
-            mode !== "active"),
-      )
-    )
-      throw invalid();
-  } else if (canonical === "main-agent") {
+  if (coordinate === "main-agent") {
     if (
       Object.keys(value).length !== 2 ||
       !Object.hasOwn(value, "agent") ||
@@ -364,9 +67,25 @@ export function validateSidebarPayload(coordinate, value) {
         !(typeof value.agent === "string" && HEX64.test(value.agent)))
     )
       throw invalid();
-  } else {
-    throw invalid();
+    return;
   }
+
+  const workspace =
+    coordinate === "channel-workspaces" ||
+    coordinate === "channel-workspace-sort" ||
+    coordinate === "channel-workspace-filter";
+  const canonical =
+    coordinate === "channel-workspace-sort"
+      ? "channel-sort"
+      : coordinate === "channel-workspace-filter"
+        ? "channel-filter"
+        : coordinate;
+
+  if (
+    canonical === "channel-workspaces" &&
+    Object.keys(value).some((key) => !WORKSPACE_KEYS.has(key))
+  )
+    throw invalid();
 
   if (
     Object.hasOwn(value, "meta") &&
@@ -374,22 +93,62 @@ export function validateSidebarPayload(coordinate, value) {
       canonical === "channel-sort" ||
       canonical === "channel-filter")
   ) {
-    validateSidebarMeta(canonical, value.meta, false);
-    const projected = projectSidebarMeta(canonical, value.meta);
-    for (const [key, expected] of Object.entries(projected)) {
-      if (!deepEqual(value[key], expected))
+    const projected = projectSidebarRecord(canonical, value, true);
+    const keys =
+      canonical === "channel-sections"
+        ? ["sections", "assignments"]
+        : ["groups"];
+    for (const key of keys) {
+      if (!deepEqual(value[key], projected[key]))
         throw new Error("Sidebar projection disagrees with metadata");
     }
   }
 
-  if (canonical === "channel-sort" && Object.hasOwn(value, "pluginSort")) {
+  if (canonical === "channel-sections" || canonical === "channel-workspaces") {
+    projectSidebarPreferences(
+      value,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      workspace,
+    );
+  } else if (canonical === "channel-stars") {
+    projectSidebarPreferences(undefined, value);
+  } else if (canonical === "channel-mutes") {
+    projectSidebarPreferences(undefined, undefined, value);
+  } else if (canonical === "channel-sort") {
+    // Shared projection ignores unrecognized modes for forward-compatibility;
+    // the signer still requires string values and bounded group keys.
     if (
-      !plainObject(value.pluginSort) ||
-      !plainObject(value.pluginSort.g) ||
-      Object.keys(value.pluginSort.g).length > choiceLimit
+      !plainObject(value.groups) ||
+      Object.entries(value.groups).some(
+        ([group, mode]) => group.length > 264 || typeof mode !== "string",
+      )
     )
       throw invalid();
-    validateSidebarMeta(canonical, value.pluginSort, true);
+    projectSidebarPreferences(
+      undefined,
+      undefined,
+      undefined,
+      value,
+      undefined,
+      undefined,
+      workspace,
+    );
+  } else if (canonical === "channel-filter") {
+    projectSidebarPreferences(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      value,
+      workspace,
+    );
+  } else {
+    throw invalid();
   }
 }
 

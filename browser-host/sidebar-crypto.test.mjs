@@ -14,7 +14,6 @@ import {
 } from "./sidebar-crypto.mjs";
 
 const secret = generateSecretKey();
-const viewer = getPublicKey(secret);
 const other = generateSecretKey();
 
 function rawEvent(coordinate, payload, key = secret, tags) {
@@ -85,6 +84,7 @@ it("roundtrips sign, admit and decode for every sidebar coordinate including mai
         version: 1,
         groups: { channels: "active" },
         activeWindowSeconds: { channels: 7 * 86400 },
+        unreadsWindowSeconds: { channels: 86400 },
         meta: {
           v: 1,
           g: { channels: [100, "1234567890abcdef", "active"] },
@@ -164,11 +164,43 @@ it("rejects arbitrary payloads, mismatched metadata projections, invalid compact
       },
     ],
     [
+      "channel-sort",
+      {
+        version: 1,
+        groups: { channels: 123 },
+      },
+    ],
+    [
+      "channel-sections",
+      {
+        version: 1,
+        sections: [],
+        assignments: {},
+        meta: {
+          v: 1,
+          s: {
+            old: {
+              live: [100, "1234567890abcdef", false],
+              name: [100, "1234567890abcdef", ""],
+            },
+          },
+        },
+      },
+    ],
+    [
       "channel-filter",
       {
         version: 1,
         groups: { channels: "active" },
         activeWindowSeconds: { channels: 3600 }, // Not a whole day.
+      },
+    ],
+    [
+      "channel-filter",
+      {
+        version: 1,
+        groups: { channels: "unreads" },
+        unreadsWindowSeconds: { channels: 3600 }, // Not a whole day.
       },
     ],
     ["main-agent", { version: 1, agent: "not-hex" }],
@@ -228,6 +260,4 @@ it("admitSidebar rejects wrong tags, foreign authors, tampered signatures and ov
       secret,
     ),
   ).toThrow("Sidebar plaintext budget exceeded");
-  // Verify viewer is unused warning-free by asserting pubkey on signed event.
-  expect(signed.pubkey).toBe(viewer);
 });

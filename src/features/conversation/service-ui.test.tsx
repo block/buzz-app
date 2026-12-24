@@ -16,6 +16,7 @@ import { AgentsContext } from "../agents/react";
 import type { Agents } from "../agents/service";
 import {
   agent,
+  human,
   other,
   root,
   secondRoot,
@@ -635,7 +636,9 @@ it("limits the raised bubble and keyboard Stop to the selected agent and convers
     <Bubble channelId="channel" threadRootId={root} agentPubkey={agent} />,
   );
   expect(view.container).toBeEmptyDOMElement();
-  f.update([], { local: [...elsewhere, work] });
+  f.update([entry(human)], { local: [...elsewhere, work] });
+  const status = screen.getByRole("status");
+  await waitFor(() => expect(status).toHaveTextContent(/^Agent is working$/));
   await user.tab();
   await user.tab();
   expect(screen.getByRole("button", { name: "Stop Agent" })).toHaveFocus();
@@ -648,6 +651,9 @@ it("limits the raised bubble and keyboard Stop to the selected agent and convers
   expect(
     screen.getByRole("button", { name: /Agent stopping/ }),
   ).toHaveTextContent("Stopping…");
+  expect(status).toHaveTextContent(/^Agent is stopping$/);
+  f.update([], { local: elsewhere });
+  expect(view.container).toBeEmptyDOMElement();
   view.rerender(<Bubble channelId="channel" agentPubkey={agent} />);
   expect(view.container).toBeEmptyDOMElement();
   const channelWork = {

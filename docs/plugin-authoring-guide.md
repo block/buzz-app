@@ -1493,7 +1493,8 @@ return TypingIndicator ? (
 ) : null;
 ```
 
-Omit `threadRootId` for the channel conversation alone. The host uses the
+Omit `threadRootId` for the channel conversation alone. A top-level post that
+starts a thread uses that post’s ID as `threadRootId`. The host uses the
 current session and renders nothing without matching activity. Place the
 raised bubble directly, outside other buttons. Buzz owns its label, Activity
 panel and Stop controls, including which work the viewer can interrupt.

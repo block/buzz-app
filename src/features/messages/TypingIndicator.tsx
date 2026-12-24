@@ -929,7 +929,14 @@ export const TypingIndicator = memo(function TypingIndicator({
   );
   if (raisedAgent)
     return chooser ? (
-      <MessageBubble own={false}>{chooser}</MessageBubble>
+      <MessageBubble own={false}>
+        {chooser}
+        <RaisedActivityStatus
+          text={
+            inline?.stopping ? `${name(raisedAgent)} is stopping` : workingText
+          }
+        />
+      </MessageBubble>
     ) : null;
   return (
     <>
@@ -1212,5 +1219,23 @@ function AgentChooser({
         </section>
       </PopoverPopup>
     </PopoverRoot>
+  );
+}
+
+// The bubble renders nothing while idle, so the live region mounts with it.
+// Fill it on the second frame so screen readers can register the empty region
+// during the intervening paint.
+function RaisedActivityStatus({ text }: { text: string }) {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setReady(true));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  return (
+    <span className="sr-only" role="status" aria-label="Conversation activity">
+      {ready ? text : null}
+    </span>
   );
 }

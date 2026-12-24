@@ -2273,16 +2273,8 @@ function ChannelWorkspace({
         (kept.pane === "main"
           ? tabState.getMainSelected()
           : tabState.getSelected()) === kept.id;
-      // A side return leaves the main pane on what it shows now, unless that
-      // is a thread or detail, which the landing address selects itself.
+      // A side return leaves the main pane on what it shows now.
       const main = tabState.getMainSelected();
-      const keepsMain =
-        !tabState
-          .getTabs()
-          .some((tab) => tab.id === main && tab.kind === "thread") &&
-        !tabState
-          .getEntries()
-          .some((entry) => panelTabId(entry) === main && historyPanel(entry));
       // A panel opened before the close's return landed supersedes that
       // close, unless it has since closed or the return went elsewhere.
       const returned = pendingReturn.current;
@@ -2421,7 +2413,7 @@ function ChannelWorkspace({
           else {
             tabState.select(kept.id);
             tabState.setPaneOpen(kept.paneOpen);
-            if (keepsMain) tabState.selectMain(main);
+            tabState.selectMain(main);
           }
           focusKept.current = kept.id;
         }
@@ -2480,7 +2472,6 @@ function ChannelWorkspace({
     detailReply,
     detailSource,
     tabState.getEntries,
-    tabState.getTabs,
     tabState.enterVisit,
     tabState.selectThread,
     tabState.select,

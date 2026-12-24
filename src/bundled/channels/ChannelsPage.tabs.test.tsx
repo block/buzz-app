@@ -2233,7 +2233,7 @@ it("retains a pushed profile tab when navigation applies its visit and returns o
   ]);
 });
 
-it.each(["App", "Alpha"])(
+it.each(["App", "Alpha", "Thread · Alpha"])(
   "the side pane's X beside a launcher's side panel keeps %s, picked last in the main pane",
   async (latest) => {
     setThreadPlacementPreference("side");
@@ -2275,6 +2275,16 @@ it.each(["App", "Alpha"])(
     });
     const app = state.result.current.selected;
     act(() => state.result.current.moveEntry(app, "main"));
+    const other = "f".repeat(64);
+    act(() =>
+      state.result.current.openThreadTab(
+        "alpha",
+        other,
+        other,
+        undefined,
+        "main",
+      ),
+    );
     act(() => state.result.current.selectMain(undefined));
     await h.open();
     act(() => void host.navigation.open(initial.target));

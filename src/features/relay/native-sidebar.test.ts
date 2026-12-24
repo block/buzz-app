@@ -1193,3 +1193,108 @@ it("creates an empty Team section and confirms retry without touching placements
   expect(records.get("channel-workspaces")).toBe(head);
   expect(records.has("channel-stars")).toBe(false);
 });
+
+it("serializes mutations through Web Locks when available and keeps aborting waiters from overtaking active writes", async () => {
+  const { sidebarHost } = await import("./native-sidebar");
+  const order: string[] = [];
+  let releaseFirst!: () => void;
+  let markFirstStarted!: () => void;
+  const firstStarted = new Promise<void>((resolve) => {
+    markFirstStarted = resolve;
+  });
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let firstRead = true;
+  const heads = new Map<string, ReturnType<typeof finalizeEvent>>();
+  const host = sidebarHost(
+    {
+      viewer: viewer.pubkey,
+      scope: "https://lock-test.example",
+      async query(filters, readSignal) {
+        readSignal?.throwIfAborted();
+        const coordinate = filters[0]?.["#d"]?.[0] ?? "";
+        order.push(`read:${coordinate}`);
+        if (firstRead) {
+          firstRead = false;
+          markFirstStarted();
+          await firstGate;
+        }
+        const head = heads.get(coordinate);
+        return head ? [head] : [];
+      },
+      writer: {
+        sign: async () => {
+          throw new Error("Unexpected sign");
+        },
+        async publish(event) {
+          const coordinate = event.tags.find(([tag]) => tag === "d")?.[1] ?? "";
+          order.push(`publish:${coordinate}`);
+          heads.set(coordinate, event);
+          return "";
+        },
+      },
+    },
+    {
+      async decode(events) {
+        return Object.fromEntries(
+          events.map((event) => [
+            event.tags.find(([tag]) => tag === "d")?.[1] ?? "",
+            JSON.parse(nip44.v2.decrypt(event.content, key)),
+          ]),
+        );
+      },
+      async sign(coordinate, payload, createdAt) {
+        return signedRecord(coordinate, payload, createdAt);
+      },
+    },
+  );
+
+  // Fallback queue: aborting B while A is running must not let C run concurrently with A.
+  const first = host.writeSidebarStar(
+    { channelId: "alpha", starred: true },
+    signal,
+  );
+  await firstStarted;
+  const cancelSecond = new AbortController();
+  const second = host.writeSidebarMute(
+    { channelId: "beta", muted: true },
+    cancelSecond.signal,
+  );
+  const third = host.writeSidebarSort("channels", "recent", [], signal);
+  cancelSecond.abort(new DOMException("Cancelled", "AbortError"));
+  await expect(second).rejects.toThrow("Cancelled");
+  expect(order).toEqual(["read:channel-stars"]);
+  releaseFirst();
+  expect(await first).toEqual(["alpha"]);
+  expect(await third).toEqual({ channels: "recent" });
+  expect(order).toEqual([
+    "read:channel-stars",
+    "publish:channel-stars",
+    "read:channel-stars",
+    "read:channel-workspace-sort",
+    "read:channel-sort",
+    "publish:channel-workspace-sort",
+    "read:channel-workspace-sort",
+  ]);
+
+  // Web Locks path: requests the scoped lock with the caller's AbortSignal.
+  const request = vi.fn(
+    async (
+      _name: string,
+      _options: { signal?: AbortSignal },
+      callback: () => Promise<unknown>,
+    ) => callback(),
+  );
+  vi.stubGlobal("navigator", { locks: { request } });
+  try {
+    await host.writeSidebarStar({ channelId: "gamma", starred: true }, signal);
+    expect(request).toHaveBeenCalledWith(
+      `buzz-sidebar-preferences:${viewer.pubkey}:https://lock-test.example`,
+      { signal },
+      expect.any(Function),
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

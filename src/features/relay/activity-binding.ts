@@ -54,6 +54,9 @@ export type RelayActivityBinding = Readonly<{
   /** Locally held event by id, so live deletions targeting a known
    * non-mention do not trigger a `totals.mention` recheck. */
   event?: (id: string) => RelayEvent | undefined;
+  /** Whether a live event is a quiet-agent post in a quiet conversation
+   * (excluding counted mentions of the viewer). */
+  isQuietAgent?: (event: RelayEvent) => boolean;
   /** Who wrote a message, when this session holds it. */
   author(id: string): string | undefined;
   /** Whether you are in a channel: the relay lists no threads of others. */
@@ -120,6 +123,7 @@ function liveObserver(
   canParticipate: RelayActivityBinding["canParticipate"],
   followed: RelayActivityBinding["followed"],
   eventLookup?: (id: string) => RelayEvent | undefined,
+  isQuietAgent?: (event: RelayEvent) => boolean,
 ) {
   const seen = new Set<string>();
   return (
@@ -137,6 +141,7 @@ function liveObserver(
           ? { ...message, sentHere: sentHere(message.id) }
           : {
               ...message,
+              ...(isQuietAgent?.(event) ? { quietAgent: true } : {}),
               listsThread:
                 canParticipate(message.channelId) &&
                 ((!!message.parentId && author(message.parentId) === viewer) ||
@@ -315,6 +320,7 @@ export function bindRelayActivity({
   follows,
   sentHere,
   event,
+  isQuietAgent,
   author,
   canParticipate,
   followed,
@@ -503,6 +509,7 @@ export function bindRelayActivity({
       canParticipate,
       followed,
       event,
+      isQuietAgent,
     ),
     /** `set_state` for a mute the preferences already show, with its outcome. */
     mute: (channelId: string, muted: boolean) =>

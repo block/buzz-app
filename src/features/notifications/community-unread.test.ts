@@ -1170,3 +1170,139 @@ it("on /buzz/v1, a tag is placed when its message arrives, DM tags only when hid
   changes.emit();
   expect(published()).toEqual({ unread: true, attention: 4 });
 });
+
+it("relay community totals exclude quiet agent-only rows, skip archived rows, and honor quiet vs count mentions", () => {
+  const fake = fakeSession();
+  const changes = signal();
+  const policyChanges = signal();
+  let revision = 0;
+  const events = new Map<
+    string,
+    {
+      id: string;
+      pubkey: string;
+      kind: number;
+      tags: string[][];
+      quiet?: boolean;
+    }
+  >();
+  const rules = new Map<string, { mentions: "quiet" | "count" }>([
+    ["q-ch", { mentions: "quiet" }],
+    ["q-solo", { mentions: "quiet" }],
+    ["q-archived", { mentions: "quiet" }],
+    ["c-solo", { mentions: "count" }],
+  ]);
+
+  const makeRow = (
+    kind: ActivityRow["kind"],
+    channelId: string,
+    extra: Partial<ActivityRow> = {},
+  ): ActivityRow => ({
+    kind,
+    id: extra.rootId ?? channelId,
+    channelId,
+    at: 1796742805,
+    preview: null,
+    unread: true,
+    muted: false,
+    ...extra,
+  });
+
+  // Active quiet channel + quiet solo + archived quiet channel (not in `channels`,
+  // already excluded from relay totals) + normal unread channel.
+  let state: ActivityState = {
+    ...relayState(relayTotals({ channel: 2, solo: 1 })),
+    rows: new Map([
+      ["channel:q-ch", makeRow("channel", "q-ch", { unreadFromPerson: false })],
+      ["solo:q-solo", makeRow("solo", "q-solo", { unreadFromPerson: false })],
+      [
+        "channel:q-archived",
+        makeRow("channel", "q-archived", { unreadFromPerson: false }),
+      ],
+      ["channel:live", makeRow("channel", "live", { unreadFromPerson: true })],
+    ]),
+  };
+
+  Object.assign(fake.session, {
+    quietAgents: {
+      match: (channelId: string) => rules.get(channelId),
+      names: (channelId: string) => rules.has(channelId),
+      subscribe: policyChanges.subscribe,
+    },
+    quietAgentEvent: (event: { quiet?: boolean }) => Boolean(event.quiet),
+    subscribeQuietAgentPolicy: policyChanges.subscribe,
+    relayActivity: {
+      mode: "on",
+      snapshot: () => state,
+      subscribe: changes.subscribe,
+      event: (id: string) => events.get(id),
+      messageScope: (id: string) => {
+        const e = events.get(id);
+        const h = e?.tags.find(([k]) => k === "h")?.[1];
+        return h ? { channelId: h } : undefined;
+      },
+      eventsRevision: () => revision,
+      subscribeQuietAgents: () => () => {},
+    },
+  });
+
+  fake.join("q-ch", "live");
+  fake.channelType("q-solo", "solo");
+  // q-archived is NOT joined/eligible, so subtracting it would hide `live`.
+  const published = observe(fake);
+  expect(published()).toEqual({ unread: true, attention: 0 });
+
+  // Quiet channel mention (`mentionsOfMe: "quiet"`) drops when its event is loaded.
+  events.set("m-quiet", {
+    id: "m-quiet",
+    pubkey: "a".repeat(64),
+    kind: 9,
+    tags: [["h", "q-ch"]],
+    quiet: true,
+  });
+  state = {
+    ...relayState(relayTotals({ channel: 1, mention: 1 })),
+    rows: new Map([
+      ["channel:q-ch", makeRow("channel", "q-ch", { unreadFromPerson: false })],
+    ]),
+    mentions: ["m-quiet"],
+  };
+  revision++;
+  changes.emit();
+  expect(published()).toEqual({ unread: false, attention: 0 });
+
+  // Counted solo mention (`mentionsOfMe: "count"`) keeps its solo row unquieted
+  // so `attention` stays 1 (never deducted by both `mentionsBeside` and quiet).
+  fake.channelType("c-solo", "solo");
+  events.set("m-count", {
+    id: "m-count",
+    pubkey: "a".repeat(64),
+    kind: 9,
+    tags: [["h", "c-solo"]],
+    quiet: false,
+  });
+  state = {
+    ...relayState(relayTotals({ solo: 1, mention: 1 })),
+    rows: new Map([
+      ["solo:c-solo", makeRow("solo", "c-solo", { unreadFromPerson: false })],
+    ]),
+    mentions: ["m-count"],
+  };
+  revision++;
+  changes.emit();
+  expect(published()).toEqual({ unread: true, attention: 1 });
+
+  // Removing the quiet rule immediately updates the community badge.
+  state = {
+    ...relayState(relayTotals({ channel: 1 })),
+    rows: new Map([
+      ["channel:q-ch", makeRow("channel", "q-ch", { unreadFromPerson: false })],
+    ]),
+    mentions: [],
+  };
+  changes.emit();
+  expect(published()).toEqual({ unread: false, attention: 0 });
+  rules.delete("q-ch");
+  policyChanges.emit();
+  expect(published()).toEqual({ unread: true, attention: 0 });
+});

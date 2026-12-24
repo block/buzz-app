@@ -30,6 +30,7 @@ import { agentAudience } from "./audience";
 import type { RelayEvent } from "./events";
 import type { InboxItem, InboxSnapshot } from "./inbox";
 import { compareMessages, eventMs } from "./message-order";
+import type { QuietAgentView } from "./quiet-agents";
 import type { ReadMutationResult } from "./read-state";
 import type { ReadTarget } from "./read-state-model";
 import { threadReference } from "./thread-reference";
@@ -72,6 +73,86 @@ const isBroadcast = (event: RelayEvent) => {
     event.tags.some(([name, value]) => name === "broadcast" && value === "1")
   );
 };
+/** Maximum unread mention ids the relay returns in one `unread_mentions`
+ * payload (`MAX_UNREAD_MENTIONS` on the relay). At this length, additional
+ * unread mentions may exist beyond the list. */
+export const MAX_UNREAD_MENTIONS = 500;
+
+/** Resolved unread-mention context for `"count"` quiet-agent rules.
+ * `undefined` means every mention cannot be placed safely (missing `mentions`,
+ * truncated at `MAX_UNREAD_MENTIONS`, fewer ids than `totals.mention`, or any
+ * mention id lacks a local event), so `"count"` conversations fail safe and
+ * stay bold. */
+export type PlacedMentionIndex = Readonly<{
+  conversations: ReadonlySet<string>;
+  threads: ReadonlySet<string>;
+}>;
+
+/** Builds a `PlacedMentionIndex` when every unread mention in `state` is
+ * locally placed; returns `undefined` when `totals.mention > 0` and any
+ * mention cannot be placed. */
+export function indexPlacedMentions(
+  state: Pick<ActivityState, "totals" | "mentions">,
+  event: EventLookup,
+): PlacedMentionIndex | undefined {
+  const conversations = new Set<string>();
+  const threads = new Set<string>();
+  const mentionTotal = state.totals?.mention ?? 0;
+  if (mentionTotal === 0) return { conversations, threads };
+  const ids = state.mentions;
+  if (!ids || ids.length >= MAX_UNREAD_MENTIONS || ids.length < mentionTotal)
+    return undefined;
+  for (const id of ids) {
+    const found = event(id);
+    const scope = messageScope(found);
+    if (!found || !scope) return undefined;
+    if (scope.rootId) {
+      threads.add(scope.rootId);
+      if (isBroadcast(found)) conversations.add(scope.channelId);
+    } else {
+      conversations.add(scope.channelId);
+    }
+  }
+  return { conversations, threads };
+}
+
+/** Whether a relay activity row should stay quiet (plain in sidebar, excluded
+ * from community totals) for quiet-agent plugins. Fails safe to `false` (bold)
+ * whenever the relay has not proven `unreadFromPerson === false`, when the row
+ * is muted, a DM, or marked unread from a message, or when a `"count"`
+ * conversation has (or may have) an unread mention. */
+export function isRelayRowQuieted(
+  row: ActivityRow,
+  quietAgents: Pick<QuietAgentView, "match"> | undefined,
+  placedMentions:
+    | PlacedMentionIndex
+    | (() => PlacedMentionIndex | undefined)
+    | undefined,
+  localAttention = 0,
+): boolean {
+  if (
+    !row.unread ||
+    row.muted ||
+    row.kind === "dm" ||
+    row.unreadFromPerson !== false ||
+    row.unreadFrom
+  )
+    return false;
+  const match = quietAgents?.match(
+    row.channelId,
+    row.kind === "thread" ? row.rootId : undefined,
+  );
+  if (!match) return false;
+  if (match.mentions !== "count") return true;
+  if (localAttention > 0) return false;
+  const placed =
+    typeof placedMentions === "function" ? placedMentions() : placedMentions;
+  if (!placed) return false;
+  return row.kind === "thread"
+    ? !placed.threads.has(row.id)
+    : !placed.conversations.has(row.channelId);
+}
+
 /** The relay's rule, so a live message changes a row only when the relay's
  * own list would. */
 const isContent = (event: RelayEvent) =>
@@ -172,8 +253,9 @@ function unmarkableRelayChannel(
 function channelSnapshot(
   base: UnreadSnapshot,
   row: ActivityRow,
+  quieted = false,
 ): UnreadSnapshot {
-  const counted = relayCounts(base, row);
+  const counted = relayCounts(base, row, quieted);
   // A message marked unread on this device stays unread here, whatever the
   // relay row says: the mark is device-only and sent nowhere.
   const marks = base.marked ?? { count: 0, attention: 0 };
@@ -205,8 +287,9 @@ function channelSnapshot(
 function threadSnapshot(
   base: UnreadSnapshot,
   row: ActivityRow,
+  quieted = false,
 ): UnreadSnapshot {
-  const counted = relayCounts(base, row);
+  const counted = relayCounts(base, row, quieted);
   const marks = base.marked ?? { count: 0, attention: 0 };
   const observed = Math.max(counted.observed, marks.count);
   const attention = Math.max(counted.attention, marks.attention);
@@ -259,9 +342,11 @@ function messageSnapshot(base: UnreadSnapshot): UnreadSnapshot {
 
 /** The counts a relay row leaves a channel: local attention only while the
  * row is unread or muted, and at least one unread message whenever it counts. */
-function relayCounts(base: UnreadSnapshot, row: ActivityRow) {
-  const attention = row.unread || row.muted ? (base.attentionCount ?? 0) : 0;
-  const counts = row.unread || attention > 0;
+function relayCounts(base: UnreadSnapshot, row: ActivityRow, quieted = false) {
+  const effectiveUnread = row.unread && !quieted;
+  const attention =
+    effectiveUnread || row.muted ? (base.attentionCount ?? 0) : 0;
+  const counts = effectiveUnread || attention > 0;
   const observed = counts ? Math.max(1, base.observedCount ?? 0, attention) : 0;
   return { observed, attention };
 }
@@ -427,6 +512,7 @@ export type ActivityUnreadOptions = Readonly<{
   projection?: MessageProjectionLookup;
   quietAgents?: {
     suppress(row: ActivityRow): boolean;
+    match?: QuietAgentView["match"];
     onChange(listener: () => void): void;
   };
   /** `"relay"` (default) shows relay row state in the UI; `"local"` keeps
@@ -997,22 +1083,55 @@ function rowViews(
 ) {
   const isMarked = (channelId: string, messageId: string) =>
     !!base.attention(channelId, messageId).marked;
-  const channelView = memo((snapshot: UnreadSnapshot, row: ActivityRow) =>
-    channelSnapshot(snapshot, row),
+  const channelView = memo(
+    (snapshot: UnreadSnapshot, row: ActivityRow, quieted: boolean) =>
+      channelSnapshot(snapshot, row, quieted),
   );
-  const threadView = memo((snapshot: UnreadSnapshot, row: ActivityRow) =>
-    threadSnapshot(snapshot, row),
+  const threadView = memo(
+    (snapshot: UnreadSnapshot, row: ActivityRow, quieted: boolean) =>
+      threadSnapshot(snapshot, row, quieted),
   );
   const messageView = memo((snapshot: UnreadSnapshot) =>
     messageSnapshot(snapshot),
   );
-  // A retained preview can change classification without changing either
-  // the locally counted items or the relay rows.
+  // A retained preview or quiet-agent policy change can change row
+  // classification without changing either local counts or relay rows.
   const listeners = new Set<() => void>();
+  const rowListeners = new Set<() => void>();
   let quietRevision = 0;
+  let stopPlacedWatch: (() => void) | undefined;
+  const quietMatcher = quietAgents?.match
+    ? { match: quietAgents.match }
+    : undefined;
+  const placedFor = (state: ActivityState): PlacedMentionIndex | undefined => {
+    const placed = indexPlacedMentions(state, event);
+    if (!placed && (state.totals?.mention ?? 0) > 0 && quietMatcher) {
+      stopPlacedWatch ??= base.subscribeInbox(() => {
+        if (!rowListeners.size) {
+          stopPlacedWatch?.();
+          stopPlacedWatch = undefined;
+          return;
+        }
+        const current = store.snapshot();
+        if (
+          (current.totals?.mention ?? 0) === 0 ||
+          indexPlacedMentions(current, event)
+        ) {
+          stopPlacedWatch?.();
+          stopPlacedWatch = undefined;
+          for (const listener of [...rowListeners]) listener();
+        }
+      });
+    } else if (stopPlacedWatch) {
+      stopPlacedWatch();
+      stopPlacedWatch = undefined;
+    }
+    return placed;
+  };
   quietAgents?.onChange(() => {
     quietRevision++;
     for (const listener of [...listeners]) listener();
+    for (const listener of [...rowListeners]) listener();
   });
   const quiet = (row: ActivityRow) =>
     !row.unreadFrom && !!quietAgents?.suppress(row);
@@ -1056,13 +1175,34 @@ function rowViews(
       if (!rows.loaded()) return snapshot;
       if (target.kind === "channel") {
         const row = rows.row(target);
-        return row ? channelView(target.channelId, snapshot, row) : snapshot;
+        if (!row) return snapshot;
+        const quieted =
+          !!quietMatcher &&
+          isRelayRowQuieted(
+            row,
+            quietMatcher,
+            () => placedFor(store.snapshot()),
+            snapshot.attentionCount ?? 0,
+          );
+        return channelView(target.channelId, snapshot, row, quieted);
       }
       if (target.kind === "thread") {
         const row = rows.row(target);
-        return row
-          ? threadView(`${target.channelId}/${target.rootId}`, snapshot, row)
-          : snapshot;
+        if (!row) return snapshot;
+        const quieted =
+          !!quietMatcher &&
+          isRelayRowQuieted(
+            row,
+            quietMatcher,
+            () => placedFor(store.snapshot()),
+            snapshot.attentionCount ?? 0,
+          );
+        return threadView(
+          `${target.channelId}/${target.rootId}`,
+          snapshot,
+          row,
+          quieted,
+        );
       }
       const found = event(target.messageId);
       const replyRoot = found && threadReference(found)?.rootId;
@@ -1075,8 +1215,19 @@ function rowViews(
         ? messageView(`${target.channelId}/${target.messageId}`, snapshot)
         : snapshot;
     },
-    subscribe: (target: ReadTarget, listener: () => void) =>
-      both(base.subscribe(target, listener), listener),
+    subscribe: (target: ReadTarget, listener: () => void) => {
+      const notify = () => listener();
+      rowListeners.add(notify);
+      const stop = both(base.subscribe(target, listener), listener);
+      return () => {
+        rowListeners.delete(notify);
+        if (!rowListeners.size) {
+          stopPlacedWatch?.();
+          stopPlacedWatch = undefined;
+        }
+        stop();
+      };
+    },
     inbox() {
       const inbox = base.inbox();
       return rows.loaded()

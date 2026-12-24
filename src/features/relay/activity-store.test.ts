@@ -3848,3 +3848,173 @@ test("a live message arriving during an in-flight read merges onto a newly liste
   expect(nullRows.get(`dm:${DM3}`)?.unread).toBe(false);
   expect(nullStore.snapshot().totals).toEqual(totals({ channel: 1, dm: 1 }));
 });
+
+test("live quiet-agent messages keep unreadFromPerson false with a confirmation check, and person messages set it true", async () => {
+  vi.useFakeTimers();
+  const relay = scriptedRelay();
+  const LEGACY = "22222222-2222-4222-8222-222222222222";
+  relay.read({
+    rows: [
+      conversationRow(CHANNEL, {
+        unread: false,
+        unreadFromPerson: false,
+        preview: hex("1"),
+      }),
+      conversationRow(LEGACY, { unread: false, preview: hex("2") }),
+    ],
+    totals: totals(),
+    marker: "100.1",
+  });
+  const store = createTestStore({
+    host: relay.host,
+    storage: memoryStorage(),
+    carried: true,
+    nipRsSettled: true,
+    random: () => 0.5,
+  });
+  await store.sync();
+
+  // 1. Live quiet-agent message on a read row keeps unreadFromPerson=false
+  //    (no flash) and schedules a confirmation `since` check so a missed
+  //    socket human message is caught by the relay.
+  relay.read({
+    rows: [
+      conversationRow(CHANNEL, {
+        unread: true,
+        unreadFromPerson: true,
+        preview: hex("3"),
+      }),
+    ],
+    totals: totals({ channel: 1 }),
+    marker: "100.2",
+  });
+  store.observe({
+    channelId: CHANNEL,
+    id: hex("3"),
+    pubkey: OTHER,
+    createdAt: 1796742810,
+    broadcast: false,
+    agents: false,
+    own: false,
+    quietAgent: true,
+  });
+  expect(store.snapshot().rows.get(`channel:${CHANNEL}`)).toMatchObject({
+    unread: true,
+    unreadFromPerson: false,
+  });
+
+  // A second quiet-agent message on an already-unread row does not add another check.
+  store.observe({
+    channelId: CHANNEL,
+    id: hex("4"),
+    pubkey: OTHER,
+    createdAt: 1796742811,
+    broadcast: false,
+    agents: false,
+    own: false,
+    quietAgent: true,
+  });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(relay.reads().map((r) => r.path)).toEqual([
+    "/me/activity?limit=500",
+    "/me/activity?since=100.1",
+  ]);
+  // Relay's authoritative `unread_from_person: true` wins over the optimistic false.
+  expect(
+    store.snapshot().rows.get(`channel:${CHANNEL}`)?.unreadFromPerson,
+  ).toBe(true);
+
+  // 2. A pre-cutover row without `unreadFromPerson` never fabricates `false`.
+  store.observe({
+    channelId: LEGACY,
+    id: hex("5"),
+    pubkey: OTHER,
+    createdAt: 1796742812,
+    broadcast: false,
+    agents: false,
+    own: false,
+    quietAgent: true,
+  });
+  const legacyRow = store.snapshot().rows.get(`channel:${LEGACY}`);
+  expect(legacyRow?.unread).toBe(true);
+  expect(legacyRow?.unreadFromPerson).toBeUndefined();
+
+  // 3. Optimistic `mark_through` clears unreadFromPerson, `mark_unread` sets it true.
+  relay.write({ outcomes: ["applied"], rows: [] });
+  relay.read({ rows: [], totals: null, marker: "100.3" });
+  store.send([
+    {
+      type: "mark_through",
+      target: { channelId: CHANNEL },
+      messageId: hex("3"),
+    },
+  ]);
+  expect(store.snapshot().rows.get(`channel:${CHANNEL}`)).toMatchObject({
+    unread: false,
+    unreadFromPerson: false,
+  });
+  relay.write({ outcomes: ["applied"], rows: [] });
+  store.send([
+    {
+      type: "mark_unread",
+      target: { channelId: CHANNEL },
+    },
+  ]);
+  expect(store.snapshot().rows.get(`channel:${CHANNEL}`)).toMatchObject({
+    unread: true,
+    unreadFromPerson: true,
+  });
+
+  // 4. During an in-flight read, Person -> Agent keeps sticky `fromPerson = true`.
+  relay.read({
+    rows: [
+      conversationRow(CHANNEL, {
+        unread: false,
+        unreadFromPerson: false,
+        preview: hex("3"),
+      }),
+    ],
+    totals: totals(),
+    marker: "100.4",
+  });
+  const realRequest = relay.host.request;
+  let releaseRead: (() => void) | undefined;
+  let hold = true;
+  relay.host.request = async (path, body, signal) => {
+    if (body === undefined && hold) {
+      hold = false;
+      await new Promise<void>((resolve) => {
+        releaseRead = resolve;
+      });
+    }
+    return realRequest(path, body, signal);
+  };
+  const reading = store.sync();
+  await vi.waitFor(() => expect(releaseRead).toBeDefined());
+  store.observe({
+    channelId: CHANNEL,
+    id: hex("6"),
+    pubkey: OTHER,
+    createdAt: 1796742820,
+    broadcast: false,
+    agents: false,
+    own: false,
+    quietAgent: false,
+  });
+  store.observe({
+    channelId: CHANNEL,
+    id: hex("7"),
+    pubkey: OTHER,
+    createdAt: 1796742821,
+    broadcast: false,
+    agents: false,
+    own: false,
+    quietAgent: true,
+  });
+  releaseRead?.();
+  await reading;
+  expect(store.snapshot().rows.get(`channel:${CHANNEL}`)).toMatchObject({
+    unread: true,
+    unreadFromPerson: true,
+  });
+});

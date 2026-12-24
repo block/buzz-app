@@ -82,6 +82,10 @@ export type ActivityRow = Readonly<{
   at: number;
   preview: Readonly<{ id: string; pubkey: string; createdAt: number }> | null;
   unread: boolean;
+  /** Whether an unread row has an unread message from a person (or was
+   * manually marked unread, or the relay cannot prove otherwise). Absent
+   * while the relay's `BUZZ_V1_HUMAN_UNREAD_SINCE` cutover is unset. */
+  unreadFromPerson?: boolean | undefined;
   muted: boolean;
   /** The message the relay lists the row as marked unread from. */
   unreadFrom?: string | undefined;
@@ -214,6 +218,9 @@ export function parseActivityRow(raw: unknown): ActivityRow | undefined {
     at: raw.at,
     preview,
     ...status,
+    ...(typeof raw.unread_from_person === "boolean"
+      ? { unreadFromPerson: raw.unread_from_person }
+      : {}),
     ...(matches(raw.unread_from, HEX) ? { unreadFrom: raw.unread_from } : {}),
     ...(record(raw.read_through) && matches(raw.read_through.id, HEX)
       ? { readThrough: raw.read_through.id }
@@ -245,6 +252,9 @@ export function activityRowWire(row: ActivityRow) {
       created_at: row.preview.createdAt,
     },
     unread: row.unread,
+    ...(row.unreadFromPerson !== undefined
+      ? { unread_from_person: row.unreadFromPerson }
+      : {}),
     state: row.muted ? "muted" : "default",
     ...(row.unreadFrom ? { unread_from: row.unreadFrom } : {}),
     ...(row.readThrough || row.readAt !== undefined

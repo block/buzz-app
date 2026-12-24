@@ -2548,6 +2548,7 @@ export function createRelaySession(
                 (named || unread.hasAgentQuiet(channelId, rootId))
               );
             },
+            match: quietAgents.match,
             onChange(listener) {
               stopActivityQuiet.push(
                 unread.subscribeQuietAgents(listener),
@@ -4649,10 +4650,20 @@ export function createRelaySession(
             },
             snapshot: relayActivity.snapshot,
             subscribe: relayActivity.subscribe,
+            /** A message this session holds, by id; undefined otherwise. */
+            event: (id: string) => unread.event(id),
             /** Where a message this session holds is; undefined otherwise. */
             messageScope: (id: string) => messageScope(unread.event(id)),
-            /** Changes whenever `messageScope` may answer differently. */
+            /** Changes whenever `messageScope` or `event` may answer differently. */
             eventsRevision: unread.eventsRevision,
+            /** Notifies when quiet-agent classification changes for loaded
+             * messages (profile or policy updates). */
+            subscribeQuietAgents(listener: () => void) {
+              const stop = unread.subscribeQuietAgents(() => listener());
+              return () => {
+                stop();
+              };
+            },
             /** Muted conversations while the relay decides (`on` mode,
              * carried, read this session); undefined otherwise, when sidebar
              * preferences decide. */
@@ -6128,6 +6139,7 @@ export function createRelaySession(
       sentHere: (id) => localEvidence().has(id),
       event: (id) =>
         recent.peek(id)?.event ?? retainedEvent(id) ?? unread.event(id),
+      isQuietAgent: quietAgentEvent,
       author: (id) => findEvidence(id)?.pubkey,
       canParticipate: (id) => channels.canParticipate(id),
       followed: (channelId, rootId) =>

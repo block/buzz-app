@@ -251,6 +251,9 @@ export type LiveActivityMessage = Readonly<{
   mentionsViewer?: boolean;
   /** Someone else's reply to a message of yours, or in a thread you follow. */
   listsThread?: boolean;
+  /** Whether the message is a quiet-agent post in a quiet conversation
+   * (excluding counted mentions of the viewer), as classified locally. */
+  quietAgent?: boolean;
 }>;
 
 export type CapturedRowPreview = Readonly<{
@@ -285,17 +288,24 @@ type HeldIntent = {
 
 /** The row an intent leaves until the relay answers. */
 function optimistic(intent: ReadIntent, row: ActivityRow): ActivityRow {
+  const fromPerson = (value: boolean) =>
+    row.unreadFromPerson !== undefined ? { unreadFromPerson: value } : {};
   switch (intent.type) {
     case "mark_through": {
       const { unreadFrom: _, ...rest } = row;
-      return { ...rest, unread: false, readThrough: intent.messageId };
+      return {
+        ...rest,
+        unread: false,
+        ...fromPerson(false),
+        readThrough: intent.messageId,
+      };
     }
     case "mark_unread":
       // A muted row is never unread; the flag shows once it is unmuted.
-      return { ...row, unread: !row.muted };
+      return { ...row, unread: !row.muted, ...fromPerson(!row.muted) };
     case "set_state":
       return intent.state === "muted"
-        ? { ...row, muted: true, unread: false }
+        ? { ...row, muted: true, unread: false, ...fromPerson(false) }
         : { ...row, muted: false };
     default:
       return row;
@@ -522,7 +532,21 @@ class ActivityList {
     const unread = message.own
       ? row.unread && (!message.sentHere || !!row.unreadFrom)
       : row.unread || !row.muted;
-    const next = { ...row, at, preview: { id, pubkey, createdAt }, unread };
+    const unreadFromPerson =
+      row.unreadFromPerson === undefined
+        ? undefined
+        : !unread
+          ? false
+          : message.own
+            ? row.unreadFromPerson
+            : !message.quietAgent || (row.unread && row.unreadFromPerson);
+    const next = {
+      ...row,
+      at,
+      preview: { id, pubkey, createdAt },
+      unread,
+      ...(unreadFromPerson !== undefined ? { unreadFromPerson } : {}),
+    };
     if (!unread && (row.unread || readHere.has(row))) readHere.add(next);
     this.put(next, true);
     return next;
@@ -570,7 +594,7 @@ type LiveRowUpdate = {
    * from elsewhere arrived. */
   definite?:
     | Readonly<{ state: "read" }>
-    | Readonly<{ state: "unread"; messageId: string }>
+    | Readonly<{ state: "unread"; messageId: string; fromPerson: boolean }>
     /** A mark on the row while it showed that message, applied after it. */
     | Readonly<{
         state: "marked";
@@ -1234,19 +1258,36 @@ export class ActivityStore {
     )
       return pageRow;
     let unread = pageRow.unread;
-    if (marked) unread = marked.unread;
-    else if (definite?.state === "read") {
-      if (!pageRow.unreadFrom) unread = false;
-    } else if (definite?.state === "unread" && pageId !== definite.messageId)
+    let unreadFromPerson = pageRow.unreadFromPerson;
+    if (marked) {
+      unread = marked.unread;
+      unreadFromPerson = marked.unreadFromPerson;
+    } else if (definite?.state === "read") {
+      if (!pageRow.unreadFrom) {
+        unread = false;
+        if (unreadFromPerson !== undefined) unreadFromPerson = false;
+      }
+    } else if (definite?.state === "unread" && pageId !== definite.messageId) {
       unread = true;
+      if (unreadFromPerson !== undefined) {
+        unreadFromPerson =
+          !pageRow.muted && (pageRow.unreadFromPerson || definite.fromPerson);
+        if (!pageRow.unread && !pageRow.muted && !unreadFromPerson)
+          this.recheckDuringRead = true;
+      }
+    }
     const { unreadFrom, readThrough, readAt, readPreview } = marked ?? pageRow;
+    const effectiveUnread = unread && !pageRow.muted;
     const merged = {
       ...pageRow,
       unreadFrom,
       readThrough,
       readAt,
       readPreview,
-      unread: unread && !pageRow.muted,
+      unread: effectiveUnread,
+      ...(unreadFromPerson !== undefined
+        ? { unreadFromPerson: effectiveUnread && unreadFromPerson }
+        : {}),
     };
     if (!preview) return merged;
     const { id, pubkey, createdAt, at } = preview;
@@ -2307,12 +2348,33 @@ export class ActivityStore {
           update.preview = preview;
         }
         if (!message.own) {
-          update.definite = { state: "unread", messageId: message.id };
+          const prevFromPerson =
+            update.definite?.state === "unread" && update.definite.fromPerson;
+          update.definite = {
+            state: "unread",
+            messageId: message.id,
+            fromPerson: prevFromPerson || !message.quietAgent,
+          };
         } else if (message.sentHere) {
           update.definite = { state: "read" };
         }
       }
     }
+    // Confirm a live quiet-agent transition from read -> unread with the relay,
+    // so a person's message missed on the socket never stays hidden until focus.
+    const checkQuietAgent =
+      !message.own &&
+      !message.agents &&
+      !!message.quietAgent &&
+      this.list.targets(message).some((key) => {
+        const row = this.list.rows.get(key);
+        return (
+          !!row &&
+          !row.unread &&
+          !row.muted &&
+          row.unreadFromPerson !== undefined
+        );
+      });
     // Check before a local send reads the row. An outstanding read can
     // still install a mention count from before this post.
     const checkOwn =
@@ -2330,6 +2392,7 @@ export class ActivityStore {
     const missingThread =
       message.listsThread && !this.list.rows.has(`thread:${message.rootId}`);
     if (checkOwn || missingThread || mentions) this.scheduleCheck();
+    else if (checkQuietAgent) this.scheduleCheck(DELETION_CHECK_JITTER_MS);
   }
 
   /** An archive removes the channel for all live subscribers at once. */

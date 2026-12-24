@@ -1176,7 +1176,9 @@ it("a side panel's launcher reads unpressed while the closed pane hides it, and 
 
 it("Close other tabs on a main-pane tab keeps a launcher's side panel open beside it", () => {
   setThreadPlacementPreference("main");
-  onTestFinished(() => setThreadPlacementPreference("side"));
+  onTestFinished(() => {
+    setThreadPlacementPreference("side");
+  });
   const h = launcherHarness(true, "side");
   h.toggle("alpha");
   act(() => {

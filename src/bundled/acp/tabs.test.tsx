@@ -28,6 +28,7 @@ function fakeRuntime(over: Partial<TabsRuntime> = {}): TabsRuntime {
   return {
     subscribe: () => () => {},
     conversations: () => [],
+    readableRows: (_, rows) => [...rows],
     replays: () => undefined,
     transcript: async () => undefined,
     ...over,
@@ -345,6 +346,31 @@ it("lists conversations and says when the harness can't replay them", async () =
     screen.getByText("This harness can't replay its transcripts."),
   ).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Transcript" })).toBeNull();
+});
+
+it("leaves out conversations the owner can't read", () => {
+  const rows: Conversation[] = ["c1", "c2"].map((id) => ({
+    key: id,
+    channelId: id,
+    at: 1,
+    replayable: true,
+  }));
+  const { HistoryTab } = createTabs({
+    check: vi.fn(),
+    cache: modelCache(localStorage),
+    runtime: fakeRuntime({
+      conversations: () => rows,
+      readableRows: (_, all) => all.filter((row) => row.channelId === "c1"),
+    }),
+  });
+  render(
+    <HistoryTab
+      agent={{ key: "p1", pubkey: "p1", config: start } as Agent<Config>}
+      save={async () => {}}
+    />,
+  );
+  expect(screen.getByText(/c1 · channel/)).toBeInTheDocument();
+  expect(screen.queryByText(/c2 · channel/)).toBeNull();
 });
 
 it("reads an open transcript again when its session's work ends", async () => {

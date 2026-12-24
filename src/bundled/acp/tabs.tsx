@@ -170,6 +170,11 @@ export type Conversation = Readonly<{
 export type TabsRuntime = Readonly<{
   subscribe(listener: () => void): () => void;
   conversations(agent: string): readonly Conversation[];
+  /** Those among `rows` the owner may see. */
+  readableRows(
+    agent: string,
+    rows: readonly Conversation[],
+  ): readonly Conversation[];
   /** Whether the agent's harness can replay its sessions; undefined until
    * known. */
   replays(agent: string): boolean | undefined;
@@ -734,9 +739,10 @@ export function createTabs({
     openConversation,
   }: AgentViewProps<Config>) {
     useClockFormat();
-    const rows = useSyncExternalStore(runtime.subscribe, () =>
+    const all = useSyncExternalStore(runtime.subscribe, () =>
       runtime.conversations(agent.key),
     );
+    const rows = runtime.readableRows(agent.key, all);
     const replays = useSyncExternalStore(runtime.subscribe, () =>
       runtime.replays(agent.key),
     );

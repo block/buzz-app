@@ -1905,6 +1905,7 @@ describe("AcpRuntime", () => {
     );
     const [row] = runtime.conversations(self);
     expect(row?.replayable).toBe(true);
+    expect(runtime.readableRows(self, row ? [row] : [])).toEqual([row]);
     const before = fake.harnesses.length;
     await runtime.transcript(
       self,
@@ -2190,6 +2191,33 @@ describe("AcpRuntime", () => {
     await retiring;
     expect(await joined).toBe(true);
     expect(runtime.sessions(self)).toEqual([]);
+  });
+
+  it("shows a conversation only while the owner can read its channel", async () => {
+    const { runtime, storage, sync, listed } = setup(
+      {
+        capabilities: { mcpCapabilities: { http: true }, loadSession: true },
+        replay: [
+          {
+            sessionUpdate: "user_message_chunk",
+            content: { type: "text", text: "Ship it on Friday" },
+          },
+        ],
+      },
+      { listing: true },
+    );
+    sync(await confirmed());
+    localSessions(storage, self).set(channel, { at: 1, id: "old" });
+    const read = () =>
+      runtime.transcript(self, channel, new AbortController().signal);
+    const rows = runtime.conversations(self);
+    expect(rows).toHaveLength(1);
+    expect(runtime.readableRows(self, rows)).toEqual([]);
+    expect((await read())?.turns).toEqual([]);
+    listed();
+    // The same cached list, checked again.
+    expect(runtime.readableRows(self, rows)).toEqual(rows);
+    expect(JSON.stringify(await read())).toContain("Ship it on Friday");
   });
 
   it("names a replayed request's author as the community knows them", async () => {

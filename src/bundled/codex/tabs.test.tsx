@@ -3697,24 +3697,37 @@ it("saves an agent's Voice and restores it without changing another agent", asyn
   ).toHaveTextContent("Cove");
 });
 
-it("doesn't save a Voice chosen before the configuration became unreadable", async () => {
-  const f = fixture();
-  const save = vi.fn(async () => {});
-  const user = userEvent.setup();
-  const props = f.props({ ...defaults, instructions: "Keep me" }, save);
-  const view = render(<f.tabs.SettingsTab {...props} />);
-  await user.click(screen.getByRole("button", { name: "Huddle voice" }));
-  await user.click(await screen.findByRole("radio", { name: "Maple" }));
-  view.rerender(
-    <f.tabs.SettingsTab
-      {...props}
-      agent={{ ...props.agent, config: defaults, configProblem: "Unreadable" }}
-    />,
-  );
-  await user.click(screen.getByRole("button", { name: "Close" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("can't be read");
-  expect(save).not.toHaveBeenCalled();
-});
+it.each([
+  ["Maple", {}],
+  ["Codex default", { voice: "cove" }],
+])(
+  "doesn't save %s as the Voice once the configuration became unreadable",
+  async (choice, voice) => {
+    const f = fixture();
+    const save = vi.fn(async () => {});
+    const user = userEvent.setup();
+    const props = f.props(
+      { ...defaults, ...voice, instructions: "Keep me" },
+      save,
+    );
+    const view = render(<f.tabs.SettingsTab {...props} />);
+    await user.click(screen.getByRole("button", { name: "Huddle voice" }));
+    await user.click(await screen.findByRole("radio", { name: choice }));
+    view.rerender(
+      <f.tabs.SettingsTab
+        {...props}
+        agent={{
+          ...props.agent,
+          config: defaults,
+          configProblem: "Unreadable",
+        }}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("can't be read");
+    expect(save).not.toHaveBeenCalled();
+  },
+);
 
 it("only offers voices with recordings even when Codex lists more voices", async () => {
   const f = fixture({

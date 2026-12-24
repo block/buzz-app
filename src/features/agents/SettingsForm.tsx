@@ -1,22 +1,29 @@
 // What every agent type's Settings tab shares: unsaved edits that survive
 // changes made elsewhere, the choice when both sides changed one setting, and
 // saving. Types bring their own fields and checks.
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Accordion } from "../../shared/design-system/ui/Accordion";
 import { Button } from "../../shared/design-system/ui/Button";
 import type { SessionScope } from "../agent-harness/session-scope";
 import { AgentSaveButton } from "./AgentSaveButton";
 import { offRecommended, onRecommended } from "./recommended";
 import type { AgentViewProps } from "./service";
-import { type SettingKeys, useSettingsDraft } from "./settings-draft";
+import { type SettingGroup, useSettingsDraft } from "./settings-draft";
 
 /** Fields changed as one, and how their conflict reads. Without `describe`,
  * the first field is long text, shown on request. */
-export type Setting<C> = Readonly<{
-  label: string;
-  keys: readonly (keyof C)[];
-  describe?(config: C): ReactNode;
-}>;
+export type Setting<C> = SettingGroup<C> &
+  Readonly<{
+    label: string;
+    describe?(config: C): ReactNode;
+  }>;
 
 type Common = Readonly<{
   instructions: string;
@@ -62,30 +69,40 @@ export function useSettingsForm<C extends object, G extends string>(
   // synced model would otherwise turn back on.
   const saved = onRecommended(config) ? config : offRecommended(config);
   const unavailable = !!agent.configProblem && !settingsHost?.pendingSave;
-  const edits = useSettingsDraft(
-    `${agent.key}:${agent.type}`,
-    saved,
-    Object.fromEntries(
-      Object.entries<Setting<C>>(settings).map(([group, { keys }]) => [
-        group,
-        keys,
-      ]),
-    ) as SettingKeys<C, G>,
-    !unavailable,
-  );
+  const key = `${agent.key}:${agent.type}`;
+  const edits = useSettingsDraft(key, saved, settings, !unavailable);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const configChanged = edits.changed || alsoChanged(edits.latest);
   const changed = configChanged || Boolean(settingsHost?.pendingSave);
-  // The draft incorporates the current props; revise that exact snapshot.
-  // The host routes staged provider changes through pendingSave instead.
-  const write = async (next: C) => {
-    // A dialog opened before the config became unreadable can still save, and
-    // would replace what can't be read with blanks.
-    if (unavailable)
+  // What a save revises, as last rendered: nothing once the config can't be
+  // read or the tab is gone.
+  const revised = unavailable ? "" : JSON.stringify([key, saved]);
+  const current = useRef("");
+  useLayoutEffect(() => {
+    current.current = revised;
+    return () => {
+      current.current = "";
+    };
+  }, [revised]);
+  /** Saves what `prepare` makes, unless it throws or the config it was made
+   * from is no longer the current one, as when a dialog outlived it. */
+  const write = async (
+    prepare: () => C | Promise<C>,
+    onSaving?: (next: C) => void,
+  ) => {
+    const next = await prepare();
+    if (!current.current)
       throw new Error(
         "This agent's configuration can't be read. Try again when it's available.",
       );
+    if (current.current !== revised)
+      throw new Error(
+        "This agent's settings changed elsewhere before this was saved. Check them and try again.",
+      );
+    onSaving?.(next);
+    // The draft incorporates the current props; revise that exact snapshot.
+    // The host routes staged provider changes through pendingSave instead.
     await save(next, { base: agent.configBase ?? {} });
   };
   /** Holds the form while `work` saves, and shows why it failed. Resolves to
@@ -107,7 +124,6 @@ export function useSettingsForm<C extends object, G extends string>(
     ...edits,
     id,
     settings,
-    saved,
     /** Edited here, apart from a type change the host has staged. */
     configChanged,
     changed,
@@ -120,11 +136,7 @@ export function useSettingsForm<C extends object, G extends string>(
     submit: async (prepare: () => C | Promise<C>) => {
       if (saving || edits.conflicts.length || !changed || unavailable)
         return false;
-      return run(async () => {
-        const next = await prepare();
-        edits.submitted(next);
-        await write(next);
-      });
+      return run(() => write(prepare, edits.submitted));
     },
   };
 }

@@ -1,10 +1,15 @@
 import { useState } from "react";
 
-/** The fields that change together, by the name of the setting they make up.
- * A field in no group isn't edited in the form: it follows the saved config. */
-export type SettingKeys<C, G extends string> = Readonly<
-  Record<G, readonly (keyof C)[]>
->;
+/** The fields that change together as one setting. */
+export type SettingGroup<C> = Readonly<{
+  keys: readonly (keyof C)[];
+  /** Those of them a save publishes ahead of the rest, which stay on this
+   * device: the config then shows them alone for a while. */
+  first?: readonly (keyof C)[];
+}>;
+/** Every setting, by name. A field in none isn't edited in the form: it
+ * follows the saved config. */
+type SettingGroups<C, G extends string> = Readonly<Record<G, SettingGroup<C>>>;
 
 type Draft<C, G> = {
   key: string;
@@ -19,10 +24,6 @@ type Draft<C, G> = {
 // may be a list or a map.
 const same = <C>(a: C, b: C, keys: readonly (keyof C)[]) =>
   keys.every((key) => JSON.stringify(a[key]) === JSON.stringify(b[key]));
-/** Whether each field is as in `a` or `b`: a save of `b` over `a` that has so
- * far arrived in part, as when a group's fields are stored in two places. */
-const between = <C>(value: C, a: C, b: C, keys: readonly (keyof C)[]) =>
-  keys.every((key) => same(value, a, [key]) || same(value, b, [key]));
 const copy = <C>(from: C, keys: readonly (keyof C)[]) =>
   Object.fromEntries(keys.map((key) => [key, from[key]])) as Partial<C>;
 
@@ -41,19 +42,22 @@ const editedSinceSubmission = <C, G extends string>(
 function reconcile<C, G extends string>(
   prior: Draft<C, G>,
   saved: C,
-  groups: SettingKeys<C, G>,
+  groups: SettingGroups<C, G>,
 ): Draft<C, G> {
   let value = saved;
   const conflicts: G[] = [];
   const awaiting = [...(prior.awaiting ?? [])];
   for (const group of Object.keys(groups) as G[]) {
-    const keys = groups[group];
+    const { keys, first } = groups[group];
     // Publication may arrive before or after the save promise, including a
     // partial save. Acknowledging submitted values must preserve later edits.
     const submitted = awaiting.includes(group) ? prior.submitted : undefined;
     const acknowledged = submitted && same(saved, submitted, keys);
     const base = acknowledged ? submitted : prior.saved;
-    const arriving = submitted && between(saved, prior.saved, submitted, keys);
+    const arriving =
+      submitted &&
+      first &&
+      same(saved, { ...prior.saved, ...copy(submitted, first) }, keys);
     if (acknowledged) awaiting.splice(awaiting.indexOf(group), 1);
     if (
       same(prior.value, base, keys) &&
@@ -78,7 +82,7 @@ function reconcile<C, G extends string>(
 export function useSettingsDraft<C, G extends string>(
   key: string,
   saved: C,
-  groups: SettingKeys<C, G>,
+  groups: SettingGroups<C, G>,
   available = true,
 ) {
   const names = Object.keys(groups) as G[];
@@ -104,8 +108,8 @@ export function useSettingsDraft<C, G extends string>(
     latest: state.saved,
     changed: names.some(
       (group) =>
-        !same(state.value, state.saved, groups[group]) ||
-        editedSinceSubmission(state, group, groups[group]),
+        !same(state.value, state.saved, groups[group].keys) ||
+        editedSinceSubmission(state, group, groups[group].keys),
     ),
     conflicts: state.conflicts,
     setDraft(value: C) {
@@ -116,7 +120,7 @@ export function useSettingsDraft<C, G extends string>(
               ...prior,
               value,
               conflicts: prior.conflicts.filter(
-                (group) => !same(value, prior.saved, groups[group]),
+                (group) => !same(value, prior.saved, groups[group].keys),
               ),
             },
       );
@@ -128,7 +132,7 @@ export function useSettingsDraft<C, G extends string>(
           : {
               ...prior,
               value: useSaved
-                ? { ...prior.value, ...copy(prior.saved, groups[group]) }
+                ? { ...prior.value, ...copy(prior.saved, groups[group].keys) }
                 : prior.value,
               conflicts: prior.conflicts.filter((item) => item !== group),
               awaiting: (prior.awaiting ?? []).filter((item) => item !== group),
@@ -143,7 +147,7 @@ export function useSettingsDraft<C, G extends string>(
         let receipt = value;
         let kept = value;
         const awaiting = names.filter((group) => {
-          const keys = groups[group];
+          const { keys } = groups[group];
           if (!same(prior.value, state.value, keys))
             kept = { ...kept, ...copy(prior.value, keys) };
           if (!same(value, prior.saved, keys)) return true;

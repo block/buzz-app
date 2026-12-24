@@ -56,13 +56,17 @@ function mount(
   const saves: Config[] = [];
   let failures = failing;
   // Saves made elsewhere, such as in another open panel.
-  let outside: (next: Config) => void = () => undefined;
+  let outside: (next: Config, configProblem?: string) => void = () => undefined;
   function Host() {
     const [config, setConfig] = useState(initial);
-    outside = setConfig;
+    const [configProblem, setProblem] = useState<string>();
+    outside = (next, problem) => {
+      setConfig(next);
+      setProblem(problem);
+    };
     return (
       <SettingsTab
-        agent={{ config } as Agent<Config>}
+        agent={{ config, configProblem } as Agent<Config>}
         save={async (next) => {
           await gate;
           if (failures-- > 0) throw new Error("disk full");
@@ -73,7 +77,12 @@ function mount(
     );
   }
   render(<Host />);
-  return { saves, check, outside: (next: Config) => act(() => outside(next)) };
+  return {
+    saves,
+    check,
+    outside: (...next: Parameters<typeof outside>) =>
+      act(() => outside(...next)),
+  };
 }
 
 it("confirms the exact launch without showing env values other than PATH", async () => {
@@ -241,6 +250,38 @@ it("closes the confirmation when another launch arrives, approving neither", asy
   await userEvent.click(trigger);
   expect(await screen.findByRole("dialog")).toHaveTextContent("/bin/sh");
 });
+
+it.each([
+  ["another launch arrives", { ...start, workspace: "~/new" }, undefined],
+  ["the configuration becomes unreadable", DEFAULT_CONFIG, "Unreadable"],
+])(
+  "saves no confirmation once %s while it is worked out",
+  async (_, next, problem) => {
+    const { saves, outside } = mount();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Confirm command" }),
+    );
+    const confirm = await screen.findByRole("button", { name: "Confirm" });
+    const digest = await crypto.subtle.digest("SHA-256", new Uint8Array());
+    let release = () => {};
+    const slow = vi
+      .spyOn(crypto.subtle, "digest")
+      .mockReturnValue(
+        new Promise((resolve) => (release = () => resolve(digest))),
+      );
+    try {
+      await userEvent.click(confirm);
+      outside(next, problem);
+      await act(async () => {
+        release();
+        await new Promise((resolve) => setTimeout(resolve));
+      });
+      expect(saves).toHaveLength(0);
+    } finally {
+      slow.mockRestore();
+    }
+  },
+);
 
 it("shows Check pending on Check, and its failure apart from readiness", async () => {
   let finish!: (text: string) => void;

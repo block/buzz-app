@@ -110,6 +110,7 @@ const SETTINGS = {
   command: {
     label: "Command",
     keys: ["preset", "command", "args"],
+    first: ["preset"],
     describe: (config) =>
       `${preset(config.preset)?.title ?? "Custom command"} · ${[
         config.command || "None",
@@ -468,7 +469,7 @@ export function createTabs({
       setApproving(true);
       setConfirmError("");
       try {
-        await form.write(await approve(saved));
+        await form.write(() => approve(saved));
         closeDialog();
       } catch (reason) {
         setConfirmError(message(reason));

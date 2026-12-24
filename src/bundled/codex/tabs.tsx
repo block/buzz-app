@@ -1527,7 +1527,7 @@ export function createTabs(
   function SettingsTab(props: AgentViewProps<Config>) {
     const { agent, settingsHost, settingsSection } = props;
     const form = useSettingsForm(props, readConfig, SETTINGS);
-    const { draft, setDraft, saved, saving } = form;
+    const { draft, setDraft, latest, saving } = form;
     const {
       data,
       error: catalogError,
@@ -1796,9 +1796,9 @@ export function createTabs(
                 if (settingsHost?.pendingSave)
                   setDraft(readConfig({ ...draft, voice }));
                 // Saved alone; the other edits stay in the form.
-                else if (voice !== (saved.voice ?? ""))
+                else if (voice !== (latest.voice ?? ""))
                   void form.run(() =>
-                    form.write(readConfig({ ...saved, voice })),
+                    form.write(() => readConfig({ ...latest, voice })),
                   );
               }}
               onShown={() => {

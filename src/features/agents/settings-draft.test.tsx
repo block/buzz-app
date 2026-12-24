@@ -10,6 +10,8 @@ type Config = Readonly<{
   instructions: string;
   workspace: string;
   compactAt?: string;
+  preset: string;
+  command: string;
   env: Readonly<Record<string, string>>;
 }>;
 const DEFAULT_CONFIG: Config = {
@@ -17,14 +19,17 @@ const DEFAULT_CONFIG: Config = {
   effort: "",
   instructions: "",
   workspace: "~/.buzz",
+  preset: "cursor",
+  command: "cursor-agent",
   env: {},
 };
 const GROUPS = {
-  model: ["model", "effort"],
-  instructions: ["instructions"],
-  workspace: ["workspace"],
-  compactAt: ["compactAt"],
-  env: ["env"],
+  model: { keys: ["model", "effort"] },
+  instructions: { keys: ["instructions"] },
+  workspace: { keys: ["workspace"] },
+  compactAt: { keys: ["compactAt"] },
+  env: { keys: ["env"] },
+  command: { keys: ["preset", "command"], first: ["preset"] },
 } as const;
 
 afterEach(cleanup);
@@ -114,27 +119,25 @@ it("treats model and thinking as one choice and accepts convergence", () => {
   expect(f.result.current.changed).toBe(false);
 });
 
-it("takes one setting saved in parts for its own save, not a change elsewhere", () => {
+it("takes a setting's first field arriving alone for its own save", () => {
   const f = editor();
-  const submitted = { ...DEFAULT_CONFIG, model: "opus", effort: "low" };
-  const partial = { ...DEFAULT_CONFIG, model: "opus" };
+  const submitted = { ...DEFAULT_CONFIG, preset: "opencode", command: "open" };
+  const partial = { ...DEFAULT_CONFIG, preset: "opencode" };
   act(() => f.result.current.submitted(submitted));
-  act(() => f.result.current.setDraft({ ...submitted, effort: "high" }));
+  act(() => f.result.current.setDraft({ ...submitted, command: "open -v" }));
   f.rerender({ key: "a", saved: partial, available: true });
   expect(f.result.current.conflicts).toEqual([]);
   f.rerender({ key: "a", saved: submitted, available: true });
   expect(f.result.current.conflicts).toEqual([]);
-  expect(f.result.current.draft.effort).toBe("high");
+  expect(f.result.current.draft.command).toBe("open -v");
   expect(f.result.current.changed).toBe(true);
 });
 
-it("still reports a change elsewhere that arrives between a save's parts", () => {
+it("reports a change elsewhere to part of a setting whose save failed", () => {
   const f = editor();
-  const submitted = { ...DEFAULT_CONFIG, model: "opus", effort: "low" };
+  const submitted = { ...DEFAULT_CONFIG, model: "a", effort: "high" };
   act(() => f.result.current.submitted(submitted));
-  const partial = { ...DEFAULT_CONFIG, model: "opus" };
-  f.rerender({ key: "a", saved: partial, available: true });
-  const theirs = { ...partial, model: "sonnet" };
+  const theirs = { ...DEFAULT_CONFIG, model: "a" };
   f.rerender({ key: "a", saved: theirs, available: true });
   expect(f.result.current.conflicts).toEqual(["model"]);
 });
@@ -255,10 +258,20 @@ it("isolates drafts and submission acknowledgements by agent and type", () => {
   const saved = { ...DEFAULT_CONFIG, model: "other" };
   const late = f.result.current;
   f.rerender({ key: "b", saved, available: true });
-  act(() => late.submitted({ ...DEFAULT_CONFIG, instructions: "A again" }));
-  act(() => late.resolve("model", true));
   expect(f.result.current.draft).toEqual(saved);
   expect(f.result.current.changed).toBe(false);
+  // What is still under way for the first leaves the second's conflict alone.
+  const mine = { ...saved, model: "mine" };
+  act(() => f.result.current.setDraft(mine));
+  f.rerender({
+    key: "b",
+    saved: { ...saved, model: "theirs" },
+    available: true,
+  });
+  act(() => late.submitted({ ...DEFAULT_CONFIG, instructions: "A again" }));
+  act(() => late.resolve("model", true));
+  expect(f.result.current.draft).toEqual(mine);
+  expect(f.result.current.conflicts).toEqual(["model"]);
 });
 
 it.each([true, false])(

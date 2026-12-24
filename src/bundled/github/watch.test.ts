@@ -209,8 +209,10 @@ describe("step", () => {
     const first = step(base, at(T), T);
     expect(first.wake).toBeUndefined();
     expect(first.watch.reported).toBeUndefined();
-    // Looking again later at the same read is not another read.
+    // Looking again later at the same read is not another read, however
+    // late, as after the computer slept.
     expect(step(first.watch, at(T), T + DONE_MS).wake).toBeUndefined();
+    expect(step(first.watch, at(T), T + 2 * LONG_DONE_MS).wake).toBeUndefined();
     expect(
       step(first.watch, at(T + DONE_MS - 1), T + DONE_MS).wake,
     ).toBeUndefined();

@@ -199,7 +199,7 @@ export function step(
   const settled =
     doneSince !== undefined &&
     (readAt - doneSince >= DONE_MS ||
-      now - (snapshot.doneAt ?? now) >= LONG_DONE_MS);
+      readAt - (snapshot.doneAt ?? readAt) >= LONG_DONE_MS);
   const known = { ...snapshot, merge, settled };
   const merging = progress(known);
   // A watch saved before it followed the way to merging already told what

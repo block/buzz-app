@@ -844,6 +844,7 @@ type ToolRequestHost = Readonly<{
   ready(key: AgentKey): Agent | undefined;
   handle(key: AgentKey): ReturnType<AgentRunners["handle"]>;
   reads(key: AgentKey): ReturnType<AgentsService["readsOf"]>;
+  hold(plugin: string): ReturnType<AgentRunners["holdCall"]>;
   wake(request: ToolRequest): void;
 }>;
 const toolRequestHosts = new WeakMap<object, ToolRequestHost>();
@@ -1051,7 +1052,8 @@ export class AgentsService extends Service implements Agents {
     this.executions.register(this.ctx, provider);
   }
   /** The plugins running agent work: their agent types have work in a lane
-   * or a turn working, or their execution providers have open sessions.
+   * or a turn working, their tools run a call the owner approved, or their
+   * execution providers have open sessions.
    * Replacing such a plugin stops that work. */
   readonly workingPlugins = () => [
     ...new Set([
@@ -1374,6 +1376,7 @@ export class AgentsService extends Service implements Agents {
       ready: (key) => this.ready(key),
       handle: (key) => runnersOf(this).handle(key),
       reads: (key) => this.readsOf(key),
+      hold: (plugin) => runnersOf(this).holdCall(plugin),
       wake: (request) =>
         runnersOf(this).wakeIn(
           request.agent as AgentKey,
@@ -3109,17 +3112,29 @@ export class AgentsService extends Service implements Agents {
       blocked: (request: ToolRequest) => toolRequestBlocked(this, request),
       /** `shown` is the `requestHash` of exactly what the owner read. */
       approve: async (id: string, shown: string) => {
-        const done = await store.approve(
-          id,
-          shown,
-          (request) => runToolRequest(this, request),
-          (request) => {
-            const blocked = toolRequestBlocked(this, request);
-            if (blocked) throw new Error(blocked);
-          },
-        );
-        settleToolRequests(this);
-        return done;
+        let release: ReturnType<AgentRunners["holdCall"]>;
+        try {
+          const done = await store.approve(
+            id,
+            shown,
+            (request) => runToolRequest(this, request),
+            (request) => {
+              const blocked = toolRequestBlocked(this, request);
+              if (blocked) throw new Error(blocked);
+              // Held from the claim until the outcome is saved and the agent's
+              // wake is queued, which counts as work itself.
+              release = toolRequestHostOf(this).hold(request.plugin);
+              if (!release)
+                throw new Error(
+                  "Buzz is installing an update. Nothing was run. Answer again after it",
+                );
+            },
+          );
+          settleToolRequests(this);
+          return done;
+        } finally {
+          release?.();
+        }
       },
       answer: async (id: string, state: "denied" | "changed", note = "") => {
         mine(id);
@@ -4103,7 +4118,8 @@ export class AgentsService extends Service implements Agents {
     };
   };
   /** Whether any local agent has a turn working now, of any kind: mentions,
-   * watches, timers and plugin wakes. Quitting or restarting stops it. */
+   * watches, timers and plugin wakes; or a call its owner approved. Quitting
+   * or restarting stops it. */
   isWorking = () => runnersOf(this).isWorking();
   /** Reserves an idle restart and saves the relay replay boundary before Quit.
    * Call the returned release if the restart is canceled or fails. */

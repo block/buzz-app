@@ -1236,6 +1236,7 @@ export class AgentRunners {
   private startHolds = 0;
   private restartHeld = false;
   private pendingWakeClaims = 0;
+  private readonly calls = new Set<Readonly<{ plugin: string }>>();
   private readonly workingListeners = new Set<() => void>();
   constructor(private readonly host: RunnerHost) {
     this.startupRecovery = host.startupRecovery;
@@ -1243,7 +1244,8 @@ export class AgentRunners {
     this.turns = this.left = this.stopped = host.interrupted.read();
   }
 
-  /** Whether any agent has a job in a lane or a turn still working. */
+  /** Whether any agent has a job in a lane, a turn still working or a call
+   * its owner approved. */
   isWorking() {
     return this.workingNow;
   }
@@ -1251,6 +1253,7 @@ export class AgentRunners {
   hasPendingWork() {
     return (
       this.pendingWakeClaims > 0 ||
+      this.calls.size > 0 ||
       [...this.runners.values()].some(
         (runner) =>
           hasWork(runner) ||
@@ -1268,6 +1271,19 @@ export class AgentRunners {
     this.pendingWakeClaims++;
     return () => {
       this.pendingWakeClaims--;
+    };
+  }
+  /** Counts a call of `plugin`'s tool that the owner approved, which runs
+   * outside any turn, as work until the returned release. Undefined while
+   * starts are held. */
+  holdCall(plugin: string) {
+    if (this.startHolds > 0) return;
+    const call = { plugin };
+    this.calls.add(call);
+    this.noteWorking();
+    return () => {
+      this.calls.delete(call);
+      this.noteWorking();
     };
   }
   /** Pauses starts during an install while new work can still queue. */
@@ -1321,9 +1337,10 @@ export class AgentRunners {
     }
     return release;
   }
-  /** The plugins whose agent types have a job in a lane or a turn working. */
+  /** The plugins whose agent types have a job in a lane or a turn working,
+   * or whose tools run an approved call. */
   workingPlugins() {
-    const plugins = new Set<string>();
+    const plugins = new Set([...this.calls].map(({ plugin }) => plugin));
     for (const runner of this.runners.values())
       if (runner.type && hasWork(runner)) plugins.add(runner.type.pluginId);
     return plugins;
@@ -1337,7 +1354,8 @@ export class AgentRunners {
     return () => void this.workingListeners.delete(listener);
   }
   private noteWorking() {
-    const working = [...this.runners.values()].some(hasWork);
+    const working =
+      this.calls.size > 0 || [...this.runners.values()].some(hasWork);
     if (working === this.workingNow) return;
     this.workingNow = working;
     for (const listener of this.workingListeners) listener();

@@ -4,7 +4,7 @@ import type { Context } from "../../buzz-mcp/client";
 import { callSessionTool } from "../../buzz-mcp/session-tools";
 import { bundledOwner } from "../../plugins/provenance";
 import { threadReference } from "../relay/thread-reference";
-import type { AgentsService } from "./service";
+import { agentRestartControls, type AgentsService } from "./service";
 import { echo, setup } from "./service-setup";
 import { bot, channel, type fakeNative, viewer } from "./service-testing";
 import { memoryStorage } from "./test-fakes";
@@ -441,6 +441,49 @@ it("after the app stops mid-run, tells the agent the outcome is unknown and neve
   });
   expect(after.pay).not.toHaveBeenCalled();
   expect(before.pay).toHaveBeenCalledOnce();
+});
+
+it("keeps the app and the plugin in use until an approved call's outcome is saved", async () => {
+  const f = await asking();
+  const restart = agentRestartControls(f.service);
+  const { requestId } = await f.call({ to: "ada@example.org", amount: 5 });
+  await vi.waitFor(() => expect(restart.hasPendingWork()).toBe(false));
+  const read = shown(f.review, requestId);
+
+  // Once a restart is reserved, a Yes runs nothing and can be given again.
+  const release = await restart.holdForRestart();
+  await expect(f.review.approve(requestId, read)).rejects.toThrow("update");
+  expect(f.review.get(requestId)?.state).toBe("pending");
+  await release?.();
+
+  let finish = (_: string) => {};
+  f.pay.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+  let saveOutcome = () => {};
+  const { set } = f.storage;
+  const saving = vi.spyOn(f.storage, "set");
+  saving.mockImplementation(async (key, value) => {
+    if (value?.includes('"outcome"'))
+      await new Promise<void>((resolve) => (saveOutcome = resolve));
+    return set(key, value);
+  });
+  const run = f.review.approve(requestId, read);
+  await vi.waitFor(() => expect(f.pay).toHaveBeenCalledOnce());
+  const inUse = async () => {
+    expect(f.service.isWorking()).toBe(true);
+    expect(f.service.workingPlugins()).toContain("example");
+    expect(await restart.holdForRestart()).toBeNull();
+  };
+  await inUse();
+  finish("paid");
+  await vi.waitFor(() =>
+    expect(f.review.get(requestId)?.outcome).toBeDefined(),
+  );
+  await inUse();
+  saving.mockRestore();
+  saveOutcome();
+  await run;
+  await vi.waitFor(() => expect(restart.hasPendingWork()).toBe(false));
+  expect(f.service.isWorking()).toBe(false);
 });
 
 it("gives an agent, and a plugin, no way to answer a request", async () => {

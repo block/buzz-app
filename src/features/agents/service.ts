@@ -967,20 +967,22 @@ async function checkedToolRequest(
   request: ToolRequest,
   running: AbortSignal,
 ): Promise<string | undefined> {
+  const protection = () =>
+    toolRequestHostOf(service).protection(request.agent as AgentKey);
+  const before = protection();
   /** Why the agent may not read `content`; undefined when it may. */
   const refusal = async (content: unknown) => {
     try {
-      // Bound now: it may have changed while the tool ran.
-      await toolRequestHostOf(service)
-        .protection(request.agent as AgentKey)
-        ?.check(
-          {
-            kind: "tool-result",
-            session: JSON.stringify(requestContext(request)),
-            content,
-          },
-          running,
-        );
+      // As it is now, since it may have changed while the tool ran; as it was
+      // for an agent that is no longer listed.
+      await (protection() ?? before)?.check(
+        {
+          kind: "tool-result",
+          session: JSON.stringify(requestContext(request)),
+          content,
+        },
+        running,
+      );
       return undefined;
     } catch (error) {
       return error instanceof Error ? error.message : String(error);

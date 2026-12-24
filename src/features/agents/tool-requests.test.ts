@@ -607,16 +607,26 @@ it.each(["result", "error"])(
       },
     });
     const ids: string[] = [];
-    for (const amount of [5, 6, 7])
+    for (const amount of [5, 6, 7, 8])
       ids.push((await f.call({ to: "ada", amount })).requestId);
     const protectedAgent = {
       ...echo,
       protection: { provider: "example", policy: {} },
       protectionRevision: 1,
     };
-    identities[0] = protectedAgent;
-    await f.service.refresh();
-    const [first = "", second = "", last = ""] = ids;
+    const [first = "", second = "", last = "", early = ""] = ids;
+    const hides = async (id: string) => {
+      const { outcome } = await f.review.approve(id, shown(f.review, id));
+      expect(outcome?.status).toBe("done");
+      expect(JSON.stringify(outcome)).not.toContain("4242");
+    };
+    // One whose protection was turned on while its call ran.
+    f.pay.mockImplementationOnce(async () => {
+      identities[0] = protectedAgent;
+      await f.service.refresh();
+      return "paid with card 4242";
+    });
+    await hides(early);
     await vi.waitFor(() => {
       const request = f.review.get(first);
       expect(request && f.review.blocked(request)).toBeUndefined();
@@ -624,7 +634,8 @@ it.each(["result", "error"])(
     f.pay.mockImplementation(async (_client, _context, { amount }) => {
       const text = amount === 6 ? "paid in cash" : "paid with card 4242";
       if (amount === 7) {
-        identities[0] = { ...protectedAgent, deleted: true };
+        if (kind === "error") identities.length = 0;
+        else identities[0] = { ...protectedAgent, deleted: true };
         await f.service.refresh();
         return text;
       }
@@ -644,17 +655,15 @@ it.each(["result", "error"])(
         kind === "error" ? "failed" : "done",
       );
     expect(JSON.stringify(f.review.get(first))).not.toContain("4242");
-    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(4));
     const told = f.run.mock.calls
-      .slice(1)
+      .slice(2)
       .map(([{ trigger }]) => JSON.stringify(trigger));
     expect(told.join()).not.toContain("4242");
     expect(told[0]).toContain("denied by its protection policy");
     expect(told[1]).toContain("paid in cash");
-    // An agent deleted while its call ran keeps its protection.
-    const { outcome } = await f.review.approve(last, shown(f.review, last));
-    expect(outcome?.status).toBe("done");
-    expect(JSON.stringify(outcome)).not.toContain("4242");
+    // An agent deleted, or no longer listed, while its call ran keeps it.
+    await hides(last);
   },
 );
 

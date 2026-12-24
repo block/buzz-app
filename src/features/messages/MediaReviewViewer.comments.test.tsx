@@ -566,7 +566,7 @@ it("navigates every mixed attachment even after a video fails", async () => {
   await screen.findByText("4 / 5");
 });
 
-it("keeps timed reactions on the exact video while moving through a gallery", async () => {
+it("switches videos from a timed comment with three seconds of context and reacts on that clip", async () => {
   const firstUrl = "https://fixture.test/video.mp4";
   const secondUrl = "https://fixture.test/second.mp4";
   const { root, sign, user } = await setupReview({
@@ -600,9 +600,11 @@ it("keeps timed reactions on the exact video while moving through a gallery", as
   expect(within(dialog).getByRole("button", { name: "0:11" })).toBeVisible();
   expect(within(dialog).getByRole("button", { name: "0:21" })).toBeVisible();
 
-  await user.click(screen.getByRole("button", { name: "Next media" }));
+  await user.click(within(dialog).getByRole("button", { name: "0:21" }));
   const secondVideo = dialog.querySelector("video");
   assert.exists(secondVideo);
+  fireEvent.loadedMetadata(secondVideo);
+  expect(secondVideo.currentTime).toBe(18);
   Object.defineProperty(secondVideo, "duration", {
     configurable: true,
     value: 60,

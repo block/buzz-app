@@ -217,7 +217,18 @@ export function createHuddleVoices(
     const invited = available
       ? candidates.filter((agent) => channel.members?.includes(agent.pubkey))
       : [];
-    const running = remote ? invited.slice(0, 1) : invited;
+    let running = invited;
+    if (remote) {
+      const invitedByKey = new Map(
+        invited.map((agent) => [agent.pubkey, agent]),
+      );
+      const key =
+        remote.find(
+          (key) => invitedByKey.has(key) && seats.get(key)?.call === call.id,
+        ) ?? remote.find((key) => invitedByKey.has(key));
+      const agent = key && invitedByKey.get(key);
+      running = agent ? [agent] : [];
+    }
     for (const [key, seat] of seats) {
       const agent = running.find((agent) => agent.pubkey === key);
       if (

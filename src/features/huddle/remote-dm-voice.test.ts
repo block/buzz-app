@@ -3,6 +3,7 @@ import type { Agent, Agents } from "../agents/service";
 import type { RelayData, RelaySnapshot } from "../relay/service";
 import type { ChannelSummary } from "../relay/contracts";
 import type { EventData, ReadFilter } from "../relay/events";
+import { matchesEvent } from "../relay/projection";
 import { remoteVoiceCalls, withRemoteVoiceCalls } from "./remote-dm-voice";
 import { createHuddleVoices } from "./voice";
 import type { Huddles, HuddleSnapshot } from "./service";
@@ -21,7 +22,7 @@ afterEach(async () => {
 function fixture(channelType: "dm" | "solo" = "dm") {
   const channels = new Set<() => void>(),
     choiceListeners = new Set<() => void>(),
-    views = new Set<() => void>(),
+    views = new Set<(event: EventData) => void>(),
     connections = new Set<() => void>(),
     local = new Set<() => void>();
   const subscribe = (set: Set<() => void>) => (fn: () => void) => {
@@ -53,7 +54,7 @@ function fixture(channelType: "dm" | "solo" = "dm") {
       ["p", member],
     ],
   });
-  let events = [event(48100, owner, now - 2)];
+  let recent = [event(48100, owner, now - 2)];
   const others: ChannelSummary[] = [];
   const chat = {
     id: parent,
@@ -96,29 +97,27 @@ function fixture(channelType: "dm" | "solo" = "dm") {
     ],
     reserveVoice: () => () => {},
   } as unknown as Agents;
-  const observe = vi.fn((filters: readonly ReadFilter[]) => {
-    let listener: (() => void) | undefined;
+  function observe(filters: readonly ReadFilter[]) {
+    const matches = (event: EventData) =>
+      filters.some((filter) => matchesEvent(event, filter));
+    let events = recent.filter(matches);
+    const listeners = new Set<() => void>();
+    const receive = (event: EventData) => {
+      if (!matches(event)) return;
+      events = [...events, event];
+      for (const listener of listeners) listener();
+    };
+    views.add(receive);
     return {
-      snapshot: () => ({
-        events: events.filter((event) =>
-          filters.some((filter) =>
-            event.tags.some(
-              ([tag, id]) => tag === "h" && id && filter["#h"]?.includes(id),
-            ),
-          ),
-        ),
-        status: "ready",
-      }),
-      subscribe(fn: () => void) {
-        listener = fn;
-        return subscribe(views)(fn);
-      },
+      snapshot: () => ({ events, status: "ready" }),
+      subscribe: subscribe(listeners),
       refresh: async () => {},
       dispose() {
-        if (listener) views.delete(listener);
+        views.delete(receive);
+        listeners.clear();
       },
     };
-  });
+  }
   let connection = {
     status: "ready",
     scope: "scope",
@@ -189,11 +188,14 @@ function fixture(channelType: "dm" | "solo" = "dm") {
     report,
     resolve: connection.session.channels.resolve as ReturnType<typeof vi.fn>,
     list: connection.session.channels.list as ReturnType<typeof vi.fn>,
-    observe,
     others,
     chat,
     backing,
     agent,
+    running,
+    evictRecent() {
+      recent = [];
+    },
     emit(
       kind: number,
       author = authority,
@@ -202,11 +204,9 @@ function fixture(channelType: "dm" | "solo" = "dm") {
       admission = "phone",
       generation = "1",
     ) {
-      events = [
-        ...events,
-        event(kind, author, at, member, admission, generation),
-      ];
-      for (const f of views) f();
+      const next = event(kind, author, at, member, admission, generation);
+      recent = [...recent, next];
+      for (const receive of views) receive(next);
     },
     notify() {
       for (const f of [...channels]) f();
@@ -283,12 +283,30 @@ it("seats the Solo agent again when the desktop leaves and the phone stays", asy
   expect(f.bridge.open).toHaveBeenCalledTimes(2);
 });
 
-it("opens only one remote Solo seat when two eligible agents are invited", async () => {
+it("keeps the invited Solo agent seated when another eligible agent joins", async () => {
   const f = fixture("solo");
-  f.backing.members.push(otherPeer);
   f.emit(48101);
   await vi.waitFor(() => expect(f.voice).toHaveBeenCalledOnce());
+  f.backing.members.push(otherPeer);
+  f.notify();
+  f.audio(owner);
+  expect(f.input).toHaveBeenCalledExactlyOnceWith([0]);
   expect(f.bridge.open).toHaveBeenCalledOnce();
+  f.emit(48102);
+  await vi.waitFor(() => expect(f.close).toHaveBeenCalledOnce());
+
+  // The runtime inventory can arrive in either order on a new call.
+  f.running.reverse();
+  f.emit(48101, authority, f.now + 1, owner, "new-phone");
+  await vi.waitFor(() =>
+    expect(f.bridge.open).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.objectContaining({ channelId: parent }),
+      room,
+      expect.any(Function),
+      otherPeer,
+    ),
+  );
 });
 
 it.each([
@@ -394,29 +412,21 @@ it("checks each channel once per change instead of searching the list again", as
   expect(f.list.mock.calls.length).toBeLessThan(10);
 });
 
-it("catches up a large Solo roster in bounded requests without using the DM history budget", () => {
-  const f = fixture();
-  for (let index = 1; index <= 2050; index++) {
-    f.others.push({
-      id: `10000000-0000-4000-8000-${index.toString(16).padStart(12, "0")}`,
-      name: "Solo",
-      channelType: "solo",
-      ...(index === 1 ? { archived: true as const } : {}),
-      members: [owner, peer],
-    });
-  }
+it("keeps a live Solo seat when the parent list changes after call evidence ages out of the shared cache", async () => {
+  const f = fixture("solo");
+  f.emit(48101);
+  await vi.waitFor(() => expect(f.voice).toHaveBeenCalledOnce());
+  f.evictRecent();
+  f.others.push({
+    id: "00000000-0000-4000-8000-000000000003",
+    name: "New Solo",
+    channelType: "solo",
+    members: [owner, peer],
+  });
   f.notify();
-  const filters = f.observe.mock.calls.flatMap(([request]) => request);
-  expect(filters[0]?.["#h"]).toEqual([parent]);
-  const soloFilters = filters.slice(1);
-  expect(soloFilters.length).toBeGreaterThan(1);
-  for (const filter of soloFilters) {
-    expect(filter["#h"]?.length).toBeLessThanOrEqual(2048);
-    expect(
-      new TextEncoder().encode(JSON.stringify([filter])).byteLength,
-    ).toBeLessThan(64 * 1024);
-  }
-  expect(soloFilters.flatMap((filter) => filter["#h"])).toEqual(
-    f.others.slice(1).map((channel) => channel.id),
-  );
+  f.audio(owner);
+  expect(f.input).toHaveBeenCalledExactlyOnceWith([0]);
+  expect(f.bridge.open).toHaveBeenCalledOnce();
+  f.emit(48102);
+  await vi.waitFor(() => expect(f.close).toHaveBeenCalledOnce());
 });

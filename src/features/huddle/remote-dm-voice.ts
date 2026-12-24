@@ -9,9 +9,6 @@ import type { HuddleSnapshot, Huddles } from "./service";
 import type { VoiceCallSnapshot } from "./voice";
 
 const idle: HuddleSnapshot = { phase: "idle", muted: false, participants: [] };
-// 1,024 UUIDs fit the reader's 64 KiB budget and the relay's 2,048 #h limit.
-const PARENTS_PER_VIEW = 1024;
-type EventView = ReturnType<RelaySession["observe"]>;
 
 /** A peer may have several devices. A leave retires its admission, not its key.
  * Only current-generation relay evidence can request a native seat. */
@@ -88,7 +85,7 @@ function ownerAdmissions(
  * The native connection independently verifies membership and owner presence. */
 export function remoteVoiceCalls(relay: RelayData, agents: Agents) {
   let connection: RelaySnapshot | undefined;
-  const views = new Map<string, EventView>();
+  let view: ReturnType<RelaySession["observe"]> | undefined;
   let parents: ReturnType<typeof remoteVoiceParents> = [];
   let stopChannels: (() => void) | undefined;
   let stopChoices: (() => void) | undefined;
@@ -120,21 +117,20 @@ export function remoteVoiceCalls(relay: RelayData, agents: Agents) {
     const { scope, viewer, origin } = current;
     const now = Date.now() / 1000;
     let deadline: number | undefined;
+    const parentIds = new Set(parents.map(({ parent }) => parent.id));
     const eventsByParent = new Map<string, EventData[]>();
-    for (const view of views.values()) {
-      for (const event of view.snapshot().events) {
+    for (const event of view?.snapshot().events ?? []) {
+      for (const [tag, id] of event.tags) {
+        if (tag !== "h" || !id || !parentIds.has(id)) continue;
         if (
           event.kind === 48100 &&
           event.created_at > now &&
           event.created_at <= now + 30
         )
           deadline = Math.min(deadline ?? Infinity, event.created_at);
-        for (const [tag, id] of event.tags) {
-          if (tag !== "h" || !id) continue;
-          const events = eventsByParent.get(id);
-          if (events) events.push(event);
-          else eventsByParent.set(id, [event]);
-        }
+        const events = eventsByParent.get(id);
+        if (events) events.push(event);
+        else eventsByParent.set(id, [event]);
       }
     }
     const calls = parents
@@ -199,45 +195,25 @@ export function remoteVoiceCalls(relay: RelayData, agents: Agents) {
     const current = connection;
     if (!current || disposed) return;
     parents = remoteVoiceParents(current, agents);
-    const batches = new Map<string, string[]>();
-    // A Solo backlog must not consume the DM catch-up limit.
-    for (const type of ["dm", "solo"]) {
-      const ids = parents
-        .filter(({ parent }) => parent.channelType === type)
-        .map(({ parent }) => parent.id)
-        .sort();
-      for (let offset = 0; offset < ids.length; offset += PARENTS_PER_VIEW) {
-        const batch = ids.slice(offset, offset + PARENTS_PER_VIEW);
-        batches.set(batch.join(":"), batch);
-      }
-    }
-    for (const [key, view] of views) {
-      if (batches.has(key)) continue;
-      view.dispose();
-      views.delete(key);
-    }
-    const since = Math.floor(Date.now() / 1000) - 3600;
-    const added: EventView[] = [];
-    for (const [key, ids] of batches) {
-      if (views.has(key)) continue;
-      const view = current.session.observe([
-        { kinds: [48100, 48101, 48102, 48103], "#h": ids, since, limit: 500 },
+    if (!view && parents.length && current.viewer) {
+      // Keep call evidence across list changes. All joins establish the
+      // generation, and the owner's admissions get their own catch-up budget.
+      const since = Math.floor(Date.now() / 1000) - 3600;
+      view = current.session.observe([
+        { kinds: [48100, 48101, 48102, 48103], since, limit: 500 },
+        { kinds: [48101, 48102], "#p": [current.viewer], since, limit: 500 },
       ]);
-      views.set(key, view);
       view.subscribe(refresh);
-      added.push(view);
+      void view.refresh();
     }
     refresh();
-    for (const view of added) void view.refresh();
-  }
-  function retireViews() {
-    for (const view of views.values()) view.dispose();
-    views.clear();
   }
   function connect() {
     const next = relay.snapshot();
     if (
       connection?.session === next.session &&
+      connection.scope === next.scope &&
+      connection.viewer === next.viewer &&
       connection.status === next.status &&
       connection.cached === next.cached
     ) {
@@ -247,10 +223,13 @@ export function remoteVoiceCalls(relay: RelayData, agents: Agents) {
     }
     stopChannels?.();
     stopChoices?.();
-    retireViews();
+    view?.dispose();
+    view = undefined;
     connection = next;
     publish(idle);
-    stopChannels = next.session.channels.subscribeList(watch);
+    stopChannels = next.session.channels.subscribeList(watch, {
+      traffic: false,
+    });
     stopChoices = next.session.agentChoices.subscribe(watch);
     next.session.agentChoices.ensure(false, true);
     watch();
@@ -273,7 +252,7 @@ export function remoteVoiceCalls(relay: RelayData, agents: Agents) {
       stopAgents();
       stopChannels?.();
       stopChoices?.();
-      retireViews();
+      view?.dispose();
       publish(idle);
       listeners.clear();
     },

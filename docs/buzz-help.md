@@ -841,9 +841,9 @@ if that desktop app is up and running.
 
 ## Huddles
 
-The headphone button in a conversation header starts or joins a Huddle.
-Codex agents have voice, and Goose agents can too. Your running agent joins
-when it's a member of the huddle: starting a huddle in its
+Huddles need the desktop app. The headphone button in a channel or DM header
+starts or joins one. Codex agents have voice, and Goose agents can too. Your
+running agent joins when it's a member of the huddle: starting a huddle in its
 DM adds it, and otherwise you add it from the huddle's members. Transcripts post
 in the huddle's room. An agent answers a typed mention in the huddle's chat in
 that message's thread: select the reply count under the message to read it in
@@ -853,8 +853,8 @@ you, and audio sent just before someone leaves can be credited to whoever takes
 their place.
 
 When you join a Solo chat Huddle from your phone, an invited Codex agent can
-keep talking after you leave the call on your Mac. Keep Buzz and the agent
-running on the Mac. The agent must belong to both the Solo chat and the Huddle.
+keep talking after you leave the call on your computer. Keep the desktop app
+and the agent running. The agent must belong to both the Solo chat and the Huddle.
 
 On macOS 14 or later, pressing the stem of AirPods or Beats mutes and unmutes
 the huddle like the mute button, and both play the system's mute sounds. The

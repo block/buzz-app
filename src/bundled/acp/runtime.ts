@@ -26,7 +26,6 @@ import {
 } from "../../features/agent-harness/acp/agent-sessions";
 import { readTranscript } from "../../features/agent-harness/acp/transcript";
 import {
-  ownerCanvas,
   readProject,
   worksElsewhere,
 } from "../../features/agent-harness/project";
@@ -87,7 +86,7 @@ import {
 } from "../../features/agent-harness/acp/agent-sessions";
 import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
 import { standalonePrompt } from "../goose/runtime";
-import { readAuthorNames } from "../../features/agent-harness/author-names";
+import { readConversation } from "../../features/agent-harness/conversation";
 import {
   type AgentReads,
   ownerReads,
@@ -119,8 +118,6 @@ import { presetOf } from "./presets";
 import { localOwed, localSessions } from "./sessions";
 import type { Conversation } from "./tabs";
 
-const CONVERSATION_READ_TIMEOUT_MS = 4_000;
-const CHAT = [9, 40002];
 /** No extension picks a model: the launch's args or env do. */
 const HARNESS_CHOICE = Object.freeze({ provider: "", model: "" });
 const LABEL = "ACP agent";
@@ -832,117 +829,60 @@ export class AcpRuntime {
     resumed = false,
     pinned?: Snap,
   ) {
-    const snapshot = this.relay(self)?.snapshot();
-    const session = snapshot?.status === "ready" ? snapshot.session : undefined;
-    const summary =
-      session?.channels.list().channels.find((item) => item.id === channelId) ??
-      session?.channels.get?.(channelId);
-    const dm = summary?.channelType === "dm";
+    const reads = this.reads(self);
+    const summary = await reads?.channel(channelId);
+    const dm = summary?.dm === true;
     const thread = threadReference(event);
     const rootId = thread?.rootId ?? event.id;
     // The conversation it was admitted to, not the scope as it is now.
     const scope: Scope = key === channelId ? "channel" : "thread";
     const fresh = from.at === FRESH.at;
-    // Read alongside the conversation: only a Solo chat's Canvas is handed over.
-    const owner = this.agents.get(self)?.handle?.owner;
-    const reading = solo
-      ? readProject(
-          session && owner
-            ? () =>
-                ownerCanvas(
-                  session.canvas,
-                  owner,
-                  channelId,
-                  session.channelWrites.startingCanvas(channelId),
-                )
-            : undefined,
-          // Its serving session's choices: the ones its prompt has.
-          worksElsewhere(pinned?.folder, pinned?.sections),
-        )
-      : Promise.resolve(undefined);
-    let earlier: readonly EventData[] = [];
-    // A resumed turn reads its request's thread, replies past it included.
-    const inThread = (thread || (resumed && !dm)) && !topLevel;
-    const window = inThread || dm || topLevel;
     const inRoot = (item: EventData) =>
       item.id === rootId ||
       item.tags.some(([name, value]) => name === "e" && value === rootId);
-    if (session && (window || owed.length))
-      try {
-        const events = await session.read(
-          [
-            ...(!window
-              ? []
-              : inThread
-                ? [
-                    { ids: [rootId], limit: 1 },
-                    {
-                      kinds: CHAT,
-                      "#h": [channelId],
-                      "#e": [rootId],
-                      limit: 200,
-                    },
-                  ]
-                : [
-                    {
-                      kinds: CHAT,
-                      "#h": [channelId],
-                      limit: CONTEXT_LIMIT + 1,
-                    },
-                  ]),
-            // Owed messages by id, however far back the window has moved.
-            ...(owed.length
-              ? [{ ids: [...owed], "#h": [channelId], limit: owed.length }]
-              : []),
-          ],
-          { signal: AbortSignal.timeout(CONVERSATION_READ_TIMEOUT_MS) },
-        );
-        const seen = new Set<string>();
-        earlier = events
-          .filter(
+    const owner = this.agents.get(self)?.handle?.owner;
+    // Read alongside the conversation: only a Solo chat's Canvas is handed over.
+    const [conversation, project] = await Promise.all([
+      readConversation(reads, {
+        label: "ACP agent",
+        event,
+        channelId,
+        channel: summary,
+        topLevel,
+        resumed,
+        owed,
+        // A session already has its own replies; a new one is shown them too. A
+        // resumed turn's thread may sit below the mark another thread moved, so
+        // it is shown all of it but what the session saw by id.
+        unseen: (earlier) => {
+          const candidates = earlier.filter(
             (item) =>
-              !seen.has(item.id) &&
-              seen.add(item.id) &&
-              CHAT.includes(item.kind) &&
-              item.tags.some(
-                ([name, value]) => name === "h" && value === channelId,
-              ) &&
               // Owed messages follow the conversation's scope, not the trigger's.
-              (owed.includes(item.id)
-                ? scope !== "thread" || inRoot(item)
-                : !inThread || inRoot(item)) &&
-              item.id !== event.id &&
-              (resumed || item.created_at <= event.created_at),
+              (scope !== "thread" || inRoot(item)) &&
+              (resumed ||
+                item.created_at >= from.at ||
+                owed.includes(item.id)) &&
+              !from.ids.includes(item.id) &&
+              (fresh || resumed || item.pubkey !== pubkeyOf(self)),
+          );
+          // Owed messages come first; the newest others fill what is left.
+          const others = candidates.filter((item) => !owed.includes(item.id));
+          const room = CONTEXT_LIMIT - (candidates.length - others.length);
+          const recent = new Set(room > 0 ? others.slice(-room) : []);
+          return candidates.filter(
+            (item) => owed.includes(item.id) || recent.has(item),
+          );
+        },
+      }),
+      solo
+        ? readProject(
+            reads,
+            owner,
+            channelId,
+            // Its serving session's choices: the ones its prompt has.
+            worksElsewhere(pinned?.folder, pinned?.sections),
           )
-          .sort((a, b) => a.created_at - b.created_at);
-      } catch (error) {
-        console.warn("ACP agent could not read the conversation", error);
-      }
-    // A session already has its own replies; a new one is shown them too. A
-    // resumed turn's thread may sit below the mark another thread moved, so
-    // it is shown all of it but what the session saw by id.
-    const candidates = earlier.filter(
-      (item) =>
-        (resumed || item.created_at >= from.at || owed.includes(item.id)) &&
-        !from.ids.includes(item.id) &&
-        (fresh || resumed || item.pubkey !== pubkeyOf(self)),
-    );
-    // Owed messages come first; the newest others fill what is left.
-    const others = candidates.filter((item) => !owed.includes(item.id));
-    const room = CONTEXT_LIMIT - (candidates.length - others.length);
-    const recent = new Set(room > 0 ? others.slice(-room) : []);
-    const unseen = candidates.filter(
-      (item) => owed.includes(item.id) || recent.has(item),
-    );
-    const reads = this.reads(self);
-    const signingAuthority = reads?.workflowAuthority();
-    const [names, project] = await Promise.all([
-      readAuthorNames(
-        reads,
-        [event, ...unseen.slice(-CONTEXT_LIMIT)],
-        signingAuthority,
-      ),
-      reading.then((read) => read?.section),
+        : undefined,
     ]);
     return {
       key,
@@ -955,12 +895,9 @@ export class AcpRuntime {
         dm,
       },
       ...(thread ? { thread } : {}),
-      context: unseen,
-      total: earlier.length + 1,
-      names,
+      ...conversation,
       owner,
-      ...(signingAuthority ? { signingAuthority } : {}),
-      ...(project ? { project } : {}),
+      ...(project?.section ? { project: project.section } : {}),
     };
   }
 

@@ -329,6 +329,20 @@ async function reported(
   });
 }
 
+/** A relay read that answers only what its filters ask for. */
+const honouring =
+  (seen: RelayEvent[]) =>
+  async (filters: { ids?: string[]; "#e"?: string[] }[]) =>
+    seen.filter((event) =>
+      filters.some((f) =>
+        f.ids
+          ? f.ids.includes(event.id)
+          : f["#e"]
+            ? event.tags.some((t) => t[0] === "e" && t[1] === f["#e"]?.[0])
+            : true,
+      ),
+    );
+
 describe("AcpRuntime", () => {
   it("runs an owner's mention in the confirmed harness, with Buzz tools over HTTP MCP", async () => {
     const config = await confirmed();
@@ -1050,7 +1064,7 @@ describe("AcpRuntime", () => {
     );
     const { fake, sync, deliver } = setup(
       { hold: true },
-      { read: async () => [a, aLater, b, bDone, bFix] },
+      { read: honouring([a, aLater, b, bDone, bFix]) },
     );
     sync(config);
     const resume = (event: RelayEvent) =>
@@ -1624,20 +1638,6 @@ describe("AcpRuntime", () => {
       ...event,
       tags: [...event.tags, ["e", root.repeat(64).slice(0, 64), "", "reply"]],
     });
-    /** A relay that honours id, thread and channel filters over `seen`. */
-    const honouring =
-      (seen: RelayEvent[]) =>
-      async (filters: { ids?: string[]; "#e"?: string[] }[]) =>
-        seen.filter((event) =>
-          filters.some((f) =>
-            f.ids
-              ? f.ids.includes(event.id)
-              : f["#e"]
-                ? event.tags.some((t) => t[0] === "e" && t[1] === f["#e"]?.[0])
-                : true,
-          ),
-        );
-
     it("keeps a thread-scoped session to its own thread's messages", async () => {
       const config = await confirmed({ scope: "thread" });
       const b = under("1", at(message("3", "@Opal late b"), 90));

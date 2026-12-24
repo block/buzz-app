@@ -72,7 +72,8 @@ export function PluginRequestCard({
   const request = [waiting, decided].find(
     (item) => item?.requester.pubkey === message.authorId,
   );
-  if (workspaceFocus && (!request || (!waiting && !reviewing))) return null;
+  const activeRequest = request && (waiting || reviewing);
+  if (workspaceFocus && !activeRequest) return null;
   if (!request)
     return (
       <section aria-label="Plugin request" className={styles.card}>
@@ -85,9 +86,11 @@ export function PluginRequestCard({
       </section>
     );
   const name = request.pluginName;
-  const rememberFocus = (event: React.FocusEvent<HTMLButtonElement>) => {
-    trigger.current = event.currentTarget;
-  };
+  const rememberFocus = workspaceFocus
+    ? (event: React.FocusEvent<HTMLButtonElement>) => {
+        trigger.current = event.currentTarget;
+      }
+    : undefined;
   return (
     <>
       <section
@@ -108,7 +111,7 @@ export function PluginRequestCard({
             <>
               <Button
                 size="sm"
-                onFocus={workspaceFocus ? rememberFocus : undefined}
+                onFocus={rememberFocus}
                 variant="subtle"
                 aria-label={`Decline ${name}`}
                 onClick={() => {
@@ -120,7 +123,7 @@ export function PluginRequestCard({
               </Button>
               <Button
                 size="sm"
-                onFocus={workspaceFocus ? rememberFocus : undefined}
+                onFocus={rememberFocus}
                 variant="prominent"
                 disabled={busy || configuration.status !== "ready"}
                 aria-label={`Review ${name}`}

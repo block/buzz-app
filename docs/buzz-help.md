@@ -1061,6 +1061,8 @@ timer wake-up with `wake_cancel`. The list lives in memory and is gone when the
 app quits.
 A timer with no conversation to respond in has 25 minutes for each run; a
 watch with none has 5. Buzz stops a run that takes longer.
+With **One session per community**, messages to the agent wait until such a run
+ends.
 **Settings → Plugins → Attention** turns it off for all your local agents;
 mentions still work.
 A remote agent's Attention runs on its host. When the host shows it to you, the

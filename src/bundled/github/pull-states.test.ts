@@ -1493,31 +1493,42 @@ it("reads the text of feedback it does not hold, newest first, and keeps it whil
 });
 
 it("offers room for feedback text only to a reader of that text", async () => {
-  const roomChecks: boolean[] = [];
-  const gh = mockGh(
-    async (
-      _query: string,
-      variables: Variables,
-      _signal?: AbortSignal,
-      room?: () => { signal: AbortSignal } | undefined,
-    ) => {
-      roomChecks.push(!!room?.());
-      if ("ids" in variables) {
-        return text(variables.ids as string[]);
-      }
-      return { viewer: { login: "baxen" }, r0: full(), r1: full() };
-    },
-  );
-  const states = createPullStates(gh);
+  const starts: (HostProcessOptions | undefined)[] = [];
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    starts.push(options);
+    if (!options?.makeRoom) throw PROCESS_LIMIT;
+    let exit!: (code: number | null) => void;
+    return {
+      write: async () => {},
+      end: async () => {
+        options.onStdout?.(
+          JSON.stringify({
+            data: { viewer: { login: "baxen" }, r0: full(), r1: full() },
+          }),
+        );
+        exit(0);
+      },
+      kill: vi.fn(async () => exit(null)),
+      exited: new Promise<number | null>((resolve) => {
+        exit = resolve;
+      }),
+    };
+  });
+  const states = createPullStates(gitHubCli({ spawn }));
   states.watch(pull, () => {}, "feedback");
   const signal = new AbortController();
-  const read = states.read(second, {
+  await states.read(second, {
     maxAge: 0,
     level: "details",
     signal: signal.signal,
   });
-  await read;
-  expect(roomChecks).toEqual([true, false]);
+  // The listing made room for the panel. The text of the other pull
+  // request's feedback was tried once and never asked for room.
+  expect(starts.map((options) => !!options?.makeRoom)).toEqual([
+    false,
+    true,
+    false,
+  ]);
   signal.abort();
 });
 
@@ -2238,114 +2249,86 @@ it("keeps a pull request's diff until its head or size changes, sharing a read i
   expect(readDiff).toHaveBeenCalledTimes(4);
 });
 
-it("offers room only while a visible diff reader is waiting, and keeps shared reads for other readers", async () => {
-  const reads: {
-    signal: AbortSignal | undefined;
-    room: (() => { signal: AbortSignal } | undefined) | undefined;
-    resolve: (diff: string) => void;
-  }[] = [];
-  const readDiff = vi.fn(
-    (
-      _: unknown,
-      signal?: AbortSignal,
-      room?: () => { signal: AbortSignal } | undefined,
-    ) =>
-      new Promise<string>((resolve) => reads.push({ signal, room, resolve })),
-  );
-  const states = createPullStates(
-    ghFor(() => ({ r0: full() })),
-    readDiff,
-  );
-  const head = { repository: "block/buzz-app", base: "main", head: "abc123" };
+/** A host at its process limit. A start given room waits until `grant`, and
+ * gives up when its room request ends. */
+function fullHost() {
+  const rooms: AbortSignal[] = [];
+  const grants: ((diff: string) => void)[] = [];
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    const room = options?.makeRoom?.signal;
+    if (!room) throw PROCESS_LIMIT;
+    rooms.push(room);
+    const diff = await new Promise<string>((resolve, reject) => {
+      grants.push(resolve);
+      room.addEventListener("abort", () => reject(room.reason));
+    });
+    let exit!: (code: number | null) => void;
+    return {
+      write: async () => {},
+      end: async () => {
+        options?.onStdout?.(diff);
+        exit(0);
+      },
+      kill: vi.fn(async () => exit(null)),
+      exited: new Promise<number | null>((resolve) => {
+        exit = resolve;
+      }),
+    };
+  });
+  return { spawn, rooms, grants };
+}
 
-  const background = states.diff(pull, head);
-  expect(reads[0]?.room?.()).toBeUndefined();
+const diffHead = {
+  repository: "block/buzz-app",
+  base: "main",
+  head: "abc123",
+};
+
+it("keeps a shared diff's room request while one of its readers waits", async () => {
+  const host = fullHost();
+  const states = createPullStates(undefined, gitHubDiff(host));
   const first = new AbortController();
   const second = new AbortController();
-  const firstRead = states.diff(pull, head, first.signal);
-  const secondRead = states.diff(pull, head, second.signal);
-  expect(firstRead).toBe(background);
-  expect(secondRead).toBe(background);
-  const room = reads[0]?.room?.();
-  expect(room?.signal).toBeInstanceOf(AbortSignal);
-
-  first.abort(new Error("first reader hid Changes"));
-  expect(room?.signal.aborted).toBe(false);
-  expect(reads[0]?.signal?.aborted).toBe(false);
-  second.abort(new Error("last reader closed Changes"));
-  expect(room?.signal.aborted).toBe(true);
-  expect(reads[0]?.signal?.aborted).toBe(false);
-
-  reads[0]?.resolve("diff");
-  await expect(Promise.all([firstRead, secondRead])).resolves.toEqual([
-    "diff",
-    "diff",
+  const reads = Promise.all([
+    states.diff(pull, diffHead, first.signal),
+    states.diff(pull, diffHead, second.signal),
   ]);
+  await vi.waitFor(() => expect(host.rooms).toHaveLength(1));
+  first.abort(new Error("first reader hid Changes"));
+  expect(host.rooms[0]?.aborted).toBe(false);
+  host.grants[0]?.("diff");
+  await expect(reads).resolves.toEqual(["diff", "diff"]);
 });
 
 it("keeps a completed diff when its last room waiter leaves", async () => {
-  const reads: {
-    signal: AbortSignal | undefined;
-    room: (() => { signal: AbortSignal } | undefined) | undefined;
-    resolve: (diff: string) => void;
-  }[] = [];
-  const readDiff = vi.fn(
-    (
-      _: unknown,
-      signal?: AbortSignal,
-      room?: () => { signal: AbortSignal } | undefined,
-    ) =>
-      new Promise<string>((resolve) => reads.push({ signal, room, resolve })),
-  );
-  const states = createPullStates(
-    ghFor(() => ({ r0: full() })),
-    readDiff,
-  );
-  const head = { repository: "block/buzz-app", base: "main", head: "abc123" };
+  const host = fullHost();
+  const states = createPullStates(undefined, gitHubDiff(host));
   const visible = new AbortController();
-  const first = states.diff(pull, head, visible.signal);
-  expect(reads[0]?.room?.()).toBeDefined();
-  reads[0]?.resolve("kept diff");
+  const first = states.diff(pull, diffHead, visible.signal);
+  await vi.waitFor(() => expect(host.grants).toHaveLength(1));
+  host.grants[0]?.("kept diff");
   await expect(first).resolves.toBe("kept diff");
   visible.abort(new Error("panel closed after loading"));
-  await expect(states.diff(pull, head)).resolves.toBe("kept diff");
-  expect(readDiff).toHaveBeenCalledOnce();
+  await expect(states.diff(pull, diffHead)).resolves.toBe("kept diff");
 });
 
 it("restarts a shared diff after its last room waiter leaves", async () => {
-  const reads: {
-    signal: AbortSignal | undefined;
-    room: (() => { signal: AbortSignal } | undefined) | undefined;
-    resolve: (diff: string) => void;
-  }[] = [];
-  const readDiff = vi.fn(
-    (
-      _: unknown,
-      signal?: AbortSignal,
-      room?: () => { signal: AbortSignal } | undefined,
-    ) =>
-      new Promise<string>((resolve) => reads.push({ signal, room, resolve })),
-  );
-  const states = createPullStates(
-    ghFor(() => ({ r0: full() })),
-    readDiff,
-  );
-  const head = { repository: "block/buzz-app", base: "main", head: "abc123" };
+  const host = fullHost();
+  const states = createPullStates(undefined, gitHubDiff(host));
   const hidden = new AbortController();
-  const oldRead = states.diff(pull, head, hidden.signal);
-  const oldRoom = reads[0]?.room?.();
+  const oldRead = expect(
+    states.diff(pull, diffHead, hidden.signal),
+  ).rejects.toBeInstanceOf(GhProcessLimit);
+  await vi.waitFor(() => expect(host.rooms).toHaveLength(1));
   hidden.abort(new Error("hidden"));
-  expect(oldRoom?.signal.aborted).toBe(true);
-  expect(reads[0]?.signal?.aborted).toBe(false);
+  expect(host.rooms[0]?.aborted).toBe(true);
+  await oldRead;
 
   const visible = new AbortController();
-  const newRead = states.diff(pull, head, visible.signal);
-  expect(readDiff).toHaveBeenCalledTimes(2);
-  expect(reads[1]?.room?.()?.signal).toBeInstanceOf(AbortSignal);
-  reads[1]?.resolve("new diff");
-  reads[0]?.resolve("old diff");
+  const newRead = states.diff(pull, diffHead, visible.signal);
+  await vi.waitFor(() => expect(host.grants).toHaveLength(2));
+  host.grants[1]?.("new diff");
   await expect(newRead).resolves.toBe("new diff");
-  await expect(oldRead).resolves.toBe("old diff");
 });
 
 it("does not let a replaced read's late failure drop the read that replaced it", async () => {

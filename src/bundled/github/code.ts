@@ -225,7 +225,7 @@ async function readCode(
   signal: AbortSignal,
   waiting: () => boolean,
   makeRoom: MakeRoom,
-  checkPublicLimit: () => void,
+  readPublic: typeof readBlobPublic,
 ): Promise<Code> {
   if (gh) {
     // Whether anyone was waiting, and so room was tried, at the refusal.
@@ -239,8 +239,7 @@ async function readCode(
     } catch (error) {
       if (error instanceof GhProcessLimit) {
         try {
-          checkPublicLimit();
-          return await readBlobPublic(link, signal);
+          return await readPublic(link, signal);
         } catch {
           if (!asked && waiting())
             return readBlobSignedIn(gh, link, signal, makeRoom);
@@ -250,8 +249,7 @@ async function readCode(
       if (!(error instanceof GhUnavailable)) throw readable(error);
     }
   }
-  checkPublicLimit();
-  return readBlobPublic(link, signal);
+  return readPublic(link, signal);
 }
 
 /** How many files the reader keeps, so scrolling past a link again does
@@ -289,10 +287,17 @@ export function createCodeReader(gh: GitHubCli | undefined): CodeReader {
       signal,
       () => entry.waiting || [...entry.signals].some((item) => !item.aborted),
       makeRoom(entry, signal),
-      () => {
-        if (limited && Date.now() < limited.resetAt) throw limited;
-      },
+      readPublic,
     );
+  const readPublic: typeof readBlobPublic = async (link, signal) => {
+    if (limited && Date.now() < limited.resetAt) throw limited;
+    try {
+      return await readBlobPublic(link, signal);
+    } catch (failure) {
+      if (failure instanceof GitHubRateLimited) limited = failure;
+      throw failure;
+    }
+  };
   const watch = (entry: Entry, signal: AbortSignal) => {
     entry.signals.add(signal);
     const left = () => {
@@ -353,7 +358,6 @@ export function createCodeReader(gh: GitHubCli | undefined): CodeReader {
             if (held.get(id) === entry) held.delete(id);
             return;
           }
-          if (failure instanceof GitHubRateLimited) limited = failure;
           entry.until = Math.max(
             // A missing public file cost a request per split, so it waits
             // as long as a found one.

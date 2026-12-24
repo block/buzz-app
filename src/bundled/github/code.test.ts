@@ -9,6 +9,7 @@ import {
   createCodeReader,
   MAX_BYTES,
   parseCodeLink,
+  type CodeLink,
 } from "./code";
 import { GhProcessLimit, GhUnavailable, gitHubCli, type GitHubCli } from "./gh";
 
@@ -599,4 +600,24 @@ it("asks for room once for a waited private file at the limit", async () => {
   expect(
     spawn.mock.calls.filter(([, options]) => options?.makeRoom),
   ).toHaveLength(1);
+});
+
+it("remembers a public rate limit met while gh is at its process limit", async () => {
+  const spawn = vi.fn(async () => {
+    throw PROCESS_LIMIT;
+  });
+  const fetch = vi.fn(
+    async () =>
+      new Response(null, {
+        status: 403,
+        headers: { "x-ratelimit-remaining": "0" },
+      }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  const reader = createCodeReader(gitHubCli({ spawn }));
+  const read = (path: string) =>
+    reader.read(parseCodeLink(`${base}/blob/main/${path}`) as CodeLink);
+  await expect(read("a.ts")).rejects.toBeInstanceOf(GhProcessLimit);
+  await expect(read("b.ts")).rejects.toBeInstanceOf(GhProcessLimit);
+  expect(fetch).toHaveBeenCalledOnce();
 });

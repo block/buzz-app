@@ -164,6 +164,98 @@ test("a user scroll before a delayed entry renders keeps that position for its d
   expect(errors).toEqual([]);
 });
 
+const revealRow45 = async (page) => {
+  await open(page);
+  await page.evaluate(() =>
+    window.sidebar.update({
+      mounted: true,
+      at: "row:45",
+      rows: window.sidebar.rows(50),
+    }),
+  );
+  const sidebar = page.getByRole("navigation", {
+    name: "Sidebar",
+    exact: true,
+  });
+  await expect(sidebar.locator('[data-row="45"]')).toBeInViewport({
+    ratio: 1,
+  });
+  await settle(page);
+  return sidebar;
+};
+const publishPluginRows = (page, ids) =>
+  page.evaluate((ids) => window.sidebar.publishPluginRows(ids), ids);
+
+test("a plugin that takes the list over has its current row revealed", async ({
+  page,
+}) => {
+  const { errors } = watchPageErrors(page);
+  const sidebar = await revealRow45(page);
+  // The host's rows leave first, which clamps the list back to the top.
+  await rows(page, 0);
+  await expect
+    .poll(() => sidebar.evaluate((element) => element.scrollTop))
+    .toBe(0);
+  await settle(page);
+  await publishPluginRows(
+    page,
+    Array.from({ length: 60 }, (_, id) => id),
+  );
+  await expect(sidebar.locator('[data-plugin-row="45"]')).toBeInViewport({
+    ratio: 1,
+  });
+  expect(errors).toEqual([]);
+});
+
+for (const [action, act] of [
+  [
+    "scrolls",
+    async (page, sidebar) => {
+      const from = await sidebar.evaluate((element) => element.scrollTop);
+      await sidebar.hover();
+      await page.mouse.wheel(0, -200);
+      // WebKit applies a wheel scroll over several frames.
+      await expect
+        .poll(() => sidebar.evaluate((element) => element.scrollTop))
+        .toBe(from - 200);
+    },
+  ],
+  // As the unread edge cues do, from outside the list.
+  [
+    "is scrolled from outside",
+    (_, sidebar) =>
+      sidebar.evaluate((element) => {
+        element.scrollTop -= 200;
+      }),
+  ],
+  ["is clicked", (_, sidebar) => sidebar.click({ position: { x: 5, y: 5 } })],
+]) {
+  test(`a sidebar that ${action} stays put when its current row is replaced`, async ({
+    page,
+  }) => {
+    const { errors } = watchPageErrors(page);
+    const sidebar = await revealRow45(page);
+    await act(page, sidebar);
+    await settle(page);
+    const position = await sidebar.evaluate((element) => element.scrollTop);
+    await page.evaluate(() =>
+      window.sidebar.update({
+        rows: window.sidebar.rows(50).filter((id) => id !== 45),
+      }),
+    );
+    await publishPluginRows(page, [60, 61, 62, 63, 64, 65, 45]);
+    await expect(sidebar.locator('[data-plugin-row="45"]')).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await settle(page);
+    expect(await sidebar.evaluate((element) => element.scrollTop)).toBe(
+      position,
+    );
+    expect(errors).toEqual([]);
+  });
+}
+
 test("late contributed rows retry the sidebar reveal without moving the owner", async ({
   page,
 }) => {

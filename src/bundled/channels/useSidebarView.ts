@@ -181,8 +181,10 @@ function scroll(viewport: HTMLElement, top: number) {
 
 /**
  * `location` keys the main pane's destination. A new destination reveals its
- * sidebar entry once, when that entry first renders, unless the user scrolls
- * first. Remounting at the saved destination keeps the saved position.
+ * sidebar entry when that entry first renders, unless the user scrolls first.
+ * Until the user uses the sidebar, an entry that replaces the revealed one (a
+ * plugin taking over the list) is revealed too. Remounting at the saved
+ * destination keeps the saved position.
  */
 export function useSidebarView(
   scope: string,
@@ -225,10 +227,15 @@ export function useSidebarView(
     | {
         location: string;
         explicit?: true;
+        replaced?: true;
         sectionKey?: string | undefined;
       }
     | undefined
   >(undefined);
+  // The revealed entry, while a replacement for it may still be revealed.
+  const shown = useRef<{ target: Element; location: string } | undefined>(
+    undefined,
+  );
   // Until the first reveal or scroll, the saved destination keeps the
   // restored position.
   const restored = useRef(view.location);
@@ -246,6 +253,14 @@ export function useSidebarView(
       const own = moved.current === viewport.scrollTop;
       moved.current = undefined;
       if (own) return;
+      // Removing the revealed entry can shorten the list and clamp its offset.
+      if (
+        shown.current &&
+        !shown.current.target.isConnected &&
+        viewport.scrollTop >= viewport.scrollHeight - viewport.clientHeight - 1
+      )
+        return;
+      shown.current = undefined;
       pending.current = false;
       // The user's position now belongs to the destination they navigated
       // to, so returning there keeps it instead of revealing again.
@@ -312,7 +327,8 @@ export function useSidebarView(
     if (
       !viewport ||
       pending.current ||
-      reveal.current ||
+      // A replacement that is slow to render must not stop position holding.
+      (reveal.current && !reveal.current.replaced) ||
       viewport.querySelector("[data-sidebar-page]")
     )
       return;
@@ -320,6 +336,15 @@ export function useSidebarView(
   }, []);
   useLayoutEffect(() => {
     attempt.current = () => {
+      const last = shown.current;
+      if (
+        last &&
+        !last.target.isConnected &&
+        !reveal.current &&
+        !committed.current.preserve &&
+        committed.current.location === last.location
+      )
+        reveal.current = { location: last.location, replaced: true };
       if (!ready || !reveal.current || !list.current) return;
       const destination = revealCurrent(
         list.current,
@@ -338,6 +363,7 @@ export function useSidebarView(
       intent.current = { ...intent.current, location };
       reveal.current = undefined;
       restored.current = undefined;
+      shown.current = { target, location };
       if (explicit) focusWithKeyboard(target);
     };
     attempt.current();
@@ -351,6 +377,37 @@ export function useSidebarView(
     observer.observe(viewport);
     return () => observer.disconnect();
   }, []);
+  // Anything the user does in the sidebar, such as collapsing a section or
+  // dragging a row, ends the following of the revealed entry.
+  useLayoutEffect(() => {
+    const viewport = list.current;
+    if (!viewport) return;
+    const release = () => {
+      shown.current = undefined;
+      if (reveal.current?.replaced) reveal.current = undefined;
+    };
+    const inputs = [
+      "pointerdown",
+      "keydown",
+      "click",
+      "wheel",
+      "touchstart",
+    ] as const;
+    const options = { capture: true, passive: true };
+    for (const input of inputs)
+      viewport.addEventListener(input, release, options);
+    // A plugin's rows can change without rerendering the list's owner.
+    const observer = new MutationObserver(() => {
+      if (shown.current && !shown.current.target.isConnected) attempt.current();
+    });
+    observer.observe(viewport, { childList: true, subtree: true });
+    return () => {
+      for (const input of inputs)
+        viewport.removeEventListener(input, release, options);
+      observer.disconnect();
+    };
+  }, []);
+
   useLayoutEffect(() => {
     const save = () => {
       if (!pending.current && list.current)

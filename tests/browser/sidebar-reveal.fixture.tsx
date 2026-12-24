@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { useSidebarView } from "../../src/bundled/channels/useSidebarView";
 import { ChannelSidebarRow } from "../../src/bundled/channels/ChannelSidebarRow";
@@ -70,12 +70,34 @@ const navigator = {
   subscribe: () => () => {},
   snapshot: () => ({ entry: { target: contributionTarget } }),
 } as unknown as Navigation;
+// A plugin's own list of the host's rows. It draws on its own, without the
+// sidebar rerendering or retrying its reveal.
+let pluginRows: readonly number[] = [];
+const pluginListeners = new Set<() => void>();
+const subscribePluginRows = (listener: () => void) => {
+  pluginListeners.add(listener);
+  return () => pluginListeners.delete(listener);
+};
+function PluginList({ at }: { at: string }) {
+  const ids = useSyncExternalStore(subscribePluginRows, () => pluginRows);
+  return ids.map((id) => (
+    <div
+      key={id}
+      data-plugin-row={id}
+      aria-current={at === `row:${id}` ? "page" : undefined}
+      style={{ height: 40 }}
+    >
+      Plugin row {id}
+    </div>
+  ));
+}
 declare global {
   interface Window {
     sidebar: {
       update(next: Partial<State>): void;
       rows: typeof rows;
       publishContributionRows(next: readonly SidebarSectionRow[]): void;
+      publishPluginRows(next: readonly number[]): void;
     };
   }
 }
@@ -104,6 +126,7 @@ function Sidebar({ at, rows, anchored, animated }: Omit<State, "mounted">) {
       ) : (
         entries
       )}
+      <PluginList at={at} />
       <ChannelSidebarDnd
         writable={false}
         onMove={() => {}}
@@ -167,6 +190,10 @@ function Harness() {
     publishContributionRows: (next) => {
       contributionRows = next;
       for (const listener of contributionListeners) listener();
+    },
+    publishPluginRows: (next) => {
+      pluginRows = next;
+      for (const listener of pluginListeners) listener();
     },
   };
   if (state.relocated !== undefined)

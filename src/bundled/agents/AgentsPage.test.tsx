@@ -692,6 +692,7 @@ it("opens memory Buzz links in their community and rejects a retired page's call
   const joined = "https://secondary.example";
   // As `send` and `search` cite a message in another community.
   const portable = `${joined}/open/message?channel=${joinedChannel}&id=${joinedMessage}`;
+  const joinedRoot = "c".repeat(64);
   const reads: unknown[] = [];
   // The relay names the linked channel, so its link isn't withheld.
   const relayKey = keypair();
@@ -719,7 +720,7 @@ it("opens memory Buzz links in their community and rejects a retired page's call
       entries: [
         {
           slug: "core",
-          body: `${url}\n\n[Secondary plan](${portable})\n\n[Notes](https://example.com/notes)`,
+          body: `${url}\n\n[Secondary plan](${portable})\n\n[Secondary reply](${portable}&thread=${joinedRoot})\n\n[Secondary channel](${joined}/open/channel/${joinedChannel})\n\n[Notes](https://example.com/notes)`,
           eventId: "b".repeat(64),
           createdAt: 1,
         },
@@ -802,23 +803,34 @@ it("opens memory Buzz links in their community and rejects a retired page's call
       messageId: joinedMessage,
       messageLink: true,
     });
+    await user.click(screen.getByRole("link", { name: "Secondary reply" }));
+    expect(open).toHaveBeenLastCalledWith({
+      version: 1,
+      kind: "conversation",
+      scope: { viewer, communityOrigin: joined },
+      channelId: joinedChannel,
+      messageId: joinedMessage,
+      threadRootId: joinedRoot,
+      messageLink: true,
+    });
     // Only the community the link names looks up its message.
     expect(JSON.stringify(reads)).not.toMatch(
-      new RegExp(`${joinedChannel}|${joinedMessage}`),
+      new RegExp(`${joinedChannel}|${joinedMessage}|${joinedRoot}`),
     );
-    // A web page still opens in the browser.
-    expect(screen.getByRole("link", { name: "Notes" })).toHaveAttribute(
-      "target",
-      "_blank",
-    );
-    expect(open).toHaveBeenCalledTimes(2);
+    // Another community's channel page and a web page open in the browser.
+    for (const name of ["Secondary channel", "Notes"]) {
+      const page = screen.getByRole("link", { name });
+      expect(page).toHaveAttribute("target", "_blank");
+      await user.click(page);
+    }
+    expect(open).toHaveBeenCalledTimes(3);
     entryId = "another-page";
     await user.click(link);
-    expect(open).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenCalledTimes(3);
     entryId = "agents";
     signal.abort();
     await user.click(link);
-    expect(open).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenCalledTimes(3);
   } finally {
     view.unmount();
     owner.dispose();

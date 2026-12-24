@@ -53,6 +53,7 @@ import type { ConversationExtensions } from "../conversation/contracts";
 import { labelText } from "../messages/label-text";
 import { parseBuzzLink } from "../navigation/buzz-links";
 import { JoinedLinksContext } from "../navigation/JoinedLinksContext";
+import { joinedMessageTarget } from "../navigation/joined-links";
 import { splitPartition } from "../relay/partition";
 import { remarkMemoryLinks } from "./memory-markdown";
 import { fitsDocumentRenderBudget } from "../markdown/document-profile";
@@ -109,11 +110,12 @@ const MARKDOWN: Components = {
       ? splitPartition(links.session.scope)?.communityOrigin
       : undefined;
     const viewer = links?.session.viewer;
-    // An HTTPS link to another joined community's message opens there too.
+    // An HTTPS link to another joined community's message opens there too;
+    // that community's other pages stay in the browser.
     const inApp =
       !!href &&
       (!!parseBuzzLink(href, communityOrigin) ||
-        (!!viewer && !!joinedLinks?.target(href, viewer)));
+        (!!viewer && !!joinedMessageTarget(joinedLinks, href, viewer)));
     if (!href || !inApp)
       return href ? (
         <a href={href} target="_blank" rel="noreferrer">

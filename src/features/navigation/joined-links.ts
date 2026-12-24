@@ -56,6 +56,17 @@ export function createJoinedLinks(communities: {
   };
 }
 
+/** A link's message in the joined community it names, or null. Hosts that
+ * leave another community's pages to the browser admit only these. */
+export function joinedMessageTarget(
+  links: JoinedLinks | undefined,
+  href: string,
+  viewer: string,
+): OpenTarget | null {
+  const target = links?.target(href, viewer);
+  return target?.kind === "conversation" && target.messageId ? target : null;
+}
+
 /** Opens a link from a host that places its own community's links with
  * `here`. A link naming another joined community opens there instead. */
 export function openJoinedLink(

@@ -16,7 +16,10 @@ import type {
 } from "../../features/navigation/controller";
 import type { NavigationScope } from "../../features/navigation/targets";
 import { JoinedLinksContext } from "../../features/navigation/JoinedLinksContext";
-import type { JoinedLinks } from "../../features/navigation/joined-links";
+import {
+  joinedMessageTarget,
+  type JoinedLinks,
+} from "../../features/navigation/joined-links";
 import {
   buzzLinkTarget,
   buzzOpenUrl,
@@ -676,10 +679,10 @@ function repoLinkTarget(
   scope: NavigationScope,
   joinedLinks: JoinedLinks | undefined,
 ) {
-  const local = buzzLinkTarget(href, scope);
-  if (local) return local;
-  const joined = joinedLinks?.target(href, scope.viewer);
-  return joined?.kind === "conversation" && joined.messageId ? joined : null;
+  return (
+    buzzLinkTarget(href, scope) ??
+    joinedMessageTarget(joinedLinks, href, scope.viewer)
+  );
 }
 const COMPONENTS: Components = {
   ...sharedComponents,

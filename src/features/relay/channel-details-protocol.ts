@@ -238,10 +238,10 @@ export function detailsTemplate(
   };
 }
 
-/** What the converter did, before the channel's name. One wording for the
- * notice's own text and the line newer builds show in its place. */
+/** What the converter did. One wording for the notice's own text and the line
+ * newer builds show in its place; the header already names the channel. */
 export const CONVERSION_TEXT =
-  "changed this conversation to a private channel: ";
+  "changed this conversation to a private channel.";
 /** What converting changes for the people already here. The same sentence
  * closes the notice, the line shown in its place, and the dialog's warning. */
 export const CONVERSION_WARNING =
@@ -261,7 +261,7 @@ export function conversionNoticeTemplate(
   return {
     kind: 9,
     created_at: Math.floor(Date.now() / 1000),
-    content: `I ${CONVERSION_TEXT}${name}. ${CONVERSION_WARNING}`,
+    content: `I ${CONVERSION_TEXT} ${CONVERSION_WARNING}`,
     tags: [
       ["h", lifecycleChannelId(id)],
       ["conversion", name],

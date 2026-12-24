@@ -26,7 +26,6 @@ import { PublishRejected } from "../relay/outbox";
 import { createRelaySession } from "../relay/session";
 import {
   conversionClaims,
-  conversionDescription,
   conversionLine,
   withConversionLine,
 } from "../messages/membership-rows";
@@ -222,8 +221,6 @@ it("converts a group DM in place with one write that carries the converter's not
       ["conversion", "launch"],
     ],
   });
-  // Older builds show its text, so it has to name the channel.
-  expect(notice.content).toContain("launch");
   expect(command.tags).toEqual([
     ["h", id],
     ["name", "launch"],
@@ -326,7 +323,13 @@ it("proves nothing from a conversion that carries someone else's message", async
 
 it("shows the conversion line only for the proven converter's message", () => {
   const row = (rowId: string, authorId: string) =>
-    ({ id: rowId, authorId, conversion: {} }) as ChannelMessage;
+    ({
+      id: rowId,
+      authorId,
+      conversion: {},
+      replyCount: 0,
+      reactions: [],
+    }) as unknown as ChannelMessage;
   const rows = [row(hex("a"), others[0] ?? ""), row(hex("b"), viewer)];
   const proven = new Map([[hex("b"), { by: viewer, name: "launch" }]]);
   expect(conversionLine(rows, proven)).toEqual({
@@ -356,10 +359,8 @@ it("names the channel from the stored conversion, never from the message's own t
   expect(line).toEqual({ id: event.id, name: "launch" });
   const [marked] = withConversionLine([row], line);
   assert.exists(marked);
-  // The line names the channel the conversion signed.
-  const shown = conversionDescription(marked, new Map(), viewer).text;
-  expect(shown).toContain("launch");
-  expect(shown).not.toContain("wrong-name");
+  // The line is marked by the name the conversion signed.
+  expect(marked.conversion).toEqual({ name: "launch" });
   // Unproven, it stays the ordinary message it is.
   expect(withConversionLine([row], undefined)).toEqual([row]);
   expect(isNoteRow(row)).toBe(false);
@@ -532,7 +533,13 @@ it("asks again for an unproven conversion line when the relay can answer", async
     },
   } as unknown as Parameters<typeof useConversionLine>[0];
   const rows = [
-    { id: hex("c"), authorId: viewer, conversion: {} } as ChannelMessage,
+    {
+      id: hex("c"),
+      authorId: viewer,
+      conversion: {},
+      replyCount: 0,
+      reactions: [],
+    } as unknown as ChannelMessage,
   ];
   const { result } = renderHook(() => useConversionLine(session, id, rows));
   // The failed read proves nothing, and is not remembered as an answer.
@@ -573,7 +580,13 @@ it("shows the conversion line when the relay answers after a read that was cut s
     typeof useConversionLine
   >[0];
   const rows = [
-    { id: notice.id, authorId: viewer, conversion: {} } as ChannelMessage,
+    {
+      id: notice.id,
+      authorId: viewer,
+      conversion: {},
+      replyCount: 0,
+      reactions: [],
+    } as unknown as ChannelMessage,
   ];
   const { result } = renderHook(() => useConversionLine(session, id, rows));
   await act(async () => {

@@ -258,9 +258,7 @@ export function conversionDescription(
           ? "You"
           : (resolveName?.(author, fallback) ?? fallback),
     },
-    {
-      text: ` ${CONVERSION_TEXT}${row.conversion?.name ?? ""}. ${CONVERSION_WARNING}`,
-    },
+    { text: ` ${CONVERSION_TEXT} ${CONVERSION_WARNING}` },
   ];
   return {
     targets: [author],
@@ -287,14 +285,18 @@ export function conversionClaims(rows: readonly ChannelMessage[]) {
 /** The earliest loaded message a stored conversion proves: the one message
  * the converter signed into it. Any other message carrying the tag stays an
  * ordinary message. The name is the one the conversion signed, never the
- * message's own. */
+ * message's own. A line cannot show a reply or a reaction, which phones and
+ * older builds can add, so while it has one it stays the message it is. */
 export function conversionLine(
   rows: readonly ChannelMessage[],
   proven: ReadonlyMap<string, Readonly<{ by: string; name: string }>>,
 ) {
   for (const row of proven.size ? rows : []) {
     const proof = row.conversion && proven.get(row.id);
-    if (proof?.by === row.authorId) return { id: row.id, name: proof.name };
+    if (proof?.by !== row.authorId) continue;
+    return row.replyCount > 0 || row.reactions.length > 0
+      ? undefined
+      : { id: row.id, name: proof.name };
   }
   return undefined;
 }

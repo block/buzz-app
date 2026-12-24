@@ -115,7 +115,8 @@ it("draws the converter's message as the channel's conversion line once the stor
   ]);
   completeHeads(wire, relay, [notice]);
   await flush();
-  render(
+  // The page hands the timeline the channel's latest messages.
+  const view = () => (
     <StrictMode>
       <ToastProvider>
         <ChannelTimeline
@@ -126,8 +127,9 @@ it("draws the converter's message as the channel's conversion line once the stor
           onOpenLink={() => false}
         />
       </ToastProvider>
-    </StrictMode>,
+    </StrictMode>
   );
+  const { rerender } = render(view());
   // Unproven, it is the ordinary message its author sent.
   expect(await screen.findByText(notice.content)).toBeInTheDocument();
   // The relay's stored conversion carries this message.
@@ -141,5 +143,37 @@ it("draws the converter's message as the channel's conversion line once the stor
     // The line speaks of its author, no longer in the author's own words.
     expect(screen.queryByText(notice.content)).toBeNull();
   });
-  expect(screen.getByText(/launch/)).toBeInTheDocument();
+  const line = () => document.querySelector("[data-conversion-row]");
+  expect(line()).toBeInTheDocument();
+  // A phone or an older build can react to it. A line cannot show that, so
+  // it is the ordinary message again while it has a reaction.
+  const reaction = signed(viewer, {
+    kind: 7,
+    content: "+",
+    created_at: 101,
+    tags: [
+      ["h", id],
+      ["e", notice.id],
+    ],
+  });
+  live?.receive([reaction]);
+  await flush();
+  rerender(view());
+  expect(await screen.findByText(notice.content)).toBeInTheDocument();
+  expect(line()).toBeNull();
+  live?.receive([
+    signed(viewer, {
+      kind: 5,
+      content: "",
+      created_at: 102,
+      tags: [
+        ["h", id],
+        ["e", reaction.id],
+      ],
+    }),
+  ]);
+  await flush();
+  rerender(view());
+  await waitFor(() => expect(line()).toBeInTheDocument());
+  expect(screen.queryByText(notice.content)).toBeNull();
 });

@@ -182,8 +182,9 @@ function scroll(viewport: HTMLElement, top: number) {
 /**
  * `location` keys the main pane's destination. A new destination reveals its
  * sidebar entry when that entry first renders, unless the user scrolls first.
- * If a plugin's list (`data-plugin-list`) then takes over the host's revealed
- * entry, its entry is revealed once, unless the user used the sidebar first.
+ * If a plugin's list (`data-plugin-list`) then takes over the host's entry that
+ * was revealed first, its entry is revealed once. Using the sidebar first, or a
+ * later destination, ends that.
  * Remounting at the saved destination keeps the saved position.
  */
 export function useSidebarView(
@@ -232,6 +233,8 @@ export function useSidebarView(
       }
     | undefined
   >(undefined);
+  // Only startup is followed: the first reveal, with the sidebar untouched.
+  const followable = useRef(true);
   // The host's own revealed entry and the list's last offset, until a plugin's
   // list takes the entry over or the user uses the sidebar.
   const shown = useRef<
@@ -254,11 +257,14 @@ export function useSidebarView(
       const own = moved.current === viewport.scrollTop;
       moved.current = undefined;
       const last = shown.current;
+      // An event that moved nothing, such as after position holding.
+      const still = last?.top === viewport.scrollTop;
       const end = viewport.scrollHeight - viewport.clientHeight;
       // A list that gets shorter pulls its offset back to the new end itself.
       const clamped = last && end < last.top && viewport.scrollTop >= end - 1;
       if (last) last.top = viewport.scrollTop;
-      if (own || clamped) return;
+      if (own || clamped || still) return;
+      followable.current = false;
       shown.current = undefined;
       pending.current = false;
       // The user's position now belongs to the destination they navigated
@@ -290,6 +296,9 @@ export function useSidebarView(
   // only if the user scrolls there.
   useLayoutEffect(() => {
     latestLocation.current = location;
+    // Startup restored this destination's position, so no reveal is followed.
+    if (location !== undefined && location === restored.current)
+      followable.current = false;
     reveal.current =
       preserve || location === undefined || location === restored.current
         ? undefined
@@ -367,9 +376,11 @@ export function useSidebarView(
       intent.current = { ...intent.current, location };
       reveal.current = undefined;
       restored.current = undefined;
-      shown.current = plugin
-        ? undefined
-        : { target, location, top: list.current.scrollTop };
+      const follow = !plugin && (replaced || followable.current);
+      followable.current = false;
+      shown.current = follow
+        ? { target, location, top: list.current.scrollTop }
+        : undefined;
       if (explicit) focusWithKeyboard(target);
     };
     attempt.current();
@@ -389,6 +400,7 @@ export function useSidebarView(
     const viewport = list.current;
     if (!viewport) return;
     const release = () => {
+      followable.current = false;
       shown.current = undefined;
       if (reveal.current?.replaced) reveal.current = undefined;
     };

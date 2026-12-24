@@ -46,6 +46,7 @@ import { useKnownAgentPubkeys } from "../agents/use-known";
 import { MessageComposer } from "./MessageComposer";
 import { ImageReviewStage } from "./ImageReviewStage";
 import { MessageRow } from "./MessageRow";
+import type { MediaBranch } from "./ThreadPanel";
 import { ReplyBranch } from "./ReplyBranch";
 import { ReplySummary } from "./ReplySummary";
 import { replyTree } from "./reply-tree";
@@ -54,7 +55,7 @@ import {
   useActivityHistorySnapshot,
   useStableRowActivity,
 } from "./activity-presentation";
-import { parseMediaTimeReply } from "./media-timecode";
+import { mediaTimeTargets, parseMediaTimeReply } from "./media-timecode";
 import { VideoReviewReactions } from "./VideoReviewReactions";
 import styles from "./Messages.module.css";
 import { MediaReviewFrame } from "./MediaReviewFrame";
@@ -71,6 +72,7 @@ type MediaReviewViewerProps = {
   channelId: string;
   channelName: string;
   messageId: string;
+  branch?: MediaBranch | undefined;
   initialTime: number;
   hasComments?: boolean;
   restoreFocus?: RefObject<HTMLElement | null>;
@@ -79,7 +81,7 @@ type MediaReviewViewerProps = {
 };
 
 export function MediaReviewViewer(props: MediaReviewViewerProps) {
-  const { session, channelId, messageId } = props;
+  const { session, channelId, messageId, branch } = props;
   const [{ origin, readingAnchor }] = useState(() => {
     const opener =
       props.restoreFocus?.current ??
@@ -100,15 +102,26 @@ export function MediaReviewViewer(props: MediaReviewViewerProps) {
   const [threadError, setThreadError] = useState<string>();
   useEffect(() => {
     try {
-      const owned = session.thread(channelId, messageId, { exact: true });
+      const owned = session.thread(
+        channelId,
+        branch?.subthreadId ?? messageId,
+        {
+          exact: true,
+          ...(branch && { subthread: true }),
+        },
+      );
       setThreadError(undefined);
       setView(owned);
-      void owned.refresh();
+      void owned.refresh(
+        branch
+          ? { messageId, sourceThreadId: branch.sourceThreadId }
+          : undefined,
+      );
       return () => owned.dispose();
     } catch (error) {
       setThreadError(String(error));
     }
-  }, [session, channelId, messageId]);
+  }, [session, channelId, messageId, branch]);
   const activeProps = {
     ...props,
     origin,
@@ -252,6 +265,7 @@ function ResolvedReview({
     <ReviewShell
       {...props}
       rootId={snapshot.root.id}
+      sourceRootId={props.branch ? snapshot.root.threadRootId : undefined}
       editMessages={threadRows}
       replies={replies}
       limited={snapshot.limited}
@@ -275,6 +289,7 @@ function ReviewShell({
   close,
   onOpenLink,
   rootId,
+  sourceRootId,
   replies = [],
   editMessages = [],
   limited = false,
@@ -289,6 +304,7 @@ function ReviewShell({
 }: ActiveReviewProps & {
   galleryAttachments?: readonly Attachment[] | undefined;
   rootId?: string;
+  sourceRootId?: string | undefined;
   editMessages?: readonly ChannelMessage[];
   replies?: ReturnType<ThreadView["snapshot"]>["replies"];
   limited?: boolean;
@@ -326,15 +342,8 @@ function ReviewShell({
     attachmentUrl: string;
     request: number;
   }>();
-  const [revealedBranch, setRevealedBranch] = useState<{
-    id?: string | undefined;
-    request: number;
-  }>();
-  const revealBranch = (id?: string) =>
-    setRevealedBranch((current) => ({
-      id,
-      request: (current?.request ?? 0) + 1,
-    }));
+  const [sent, setSent] = useState(0);
+  const onSend = () => setSent((count) => count + 1);
   const profiles = useRowProfiles(session.profiles, replies);
   const [currentTime, setCurrentTime] = useState(initialTime);
   const [includeTime, setIncludeTime] = useState(true);
@@ -355,22 +364,14 @@ function ReviewShell({
   const attachmentOwner = editMessages.find((row) =>
     row.attachments.some((item) => item.url === attachment.url),
   );
-  const videoCount = mediaAttachments.filter(
-    (item) => item.kind === "video",
-  ).length;
-  const ownerId = attachmentOwner?.id;
-  // Stable across playback ticks, so the comment list below can skip them.
+  const targetFor = useMemo(
+    () => mediaTimeTargets(editMessages, rootId),
+    [editMessages, rootId],
+  );
   const timecodeApplies = useCallback(
-    (row: ChannelMessage) => {
-      if (row.mediaTargetUrl) return row.mediaTargetUrl === attachment.url;
-      if (videoCount === 1) return true;
-      // Older timed replies were always rooted at the thread, so their exact
-      // gallery target cannot be recovered. Preserve their previous broad
-      // visibility instead of hiding them from reply-owned videos.
-      if (row.replyParentId === rootId) return true;
-      return row.replyParentId === ownerId;
-    },
-    [attachment.url, videoCount, rootId, ownerId],
+    (row: ChannelMessage) =>
+      targetFor(row, attachment.url)?.attachment.url === attachment.url,
+    [targetFor, attachment.url],
   );
   const markers = timecodesSeekable
     ? replies.flatMap((row) => {
@@ -554,7 +555,7 @@ function ReviewShell({
                       : undefined
                   }
                   selectedComment={activeSelectedComment}
-                  revealedBranch={revealedBranch}
+                  sent={sent}
                   readingAnchor={readingAnchor}
                   replies={replies}
                   loadedRows={editMessages}
@@ -594,20 +595,12 @@ function ReviewShell({
                     channelName={channelName}
                     threadRootId={rootId}
                     editMessages={editMessages}
-                    onSend={() =>
-                      revealBranch(
-                        attachment.kind === "video" &&
-                          includeTime &&
-                          attachmentOwner &&
-                          attachmentOwner.id !== rootId
-                          ? attachmentOwner.id
-                          : undefined,
-                      )
-                    }
+                    sourceRootId={sourceRootId}
+                    replyParentId={sourceRootId ? rootId : undefined}
+                    onSend={onSend}
                     {...(attachment.kind === "video" && includeTime
                       ? {
                           mediaTimeSeconds: currentTime,
-                          replyParentId: attachmentOwner?.id ?? rootId,
                           mediaTargetUrl: attachment.url,
                         }
                       : {})}
@@ -679,18 +672,12 @@ function ReviewShell({
               session={session}
               scope={scope}
               channelId={channelId}
-              rootId={rootId}
-              replyParentId={attachmentOwner?.id ?? rootId}
+              rootId={sourceRootId ?? rootId}
+              replyParentId={rootId}
               mediaTargetUrl={attachment.url}
               videoRef={video}
               extensions={extensions}
-              onSend={() =>
-                revealBranch(
-                  attachmentOwner && attachmentOwner.id !== rootId
-                    ? attachmentOwner.id
-                    : undefined,
-                )
-              }
+              onSend={onSend}
             />
           )}
         </VideoPlayer>
@@ -719,7 +706,7 @@ const ReviewComments = memo(function ReviewComments({
   replies,
   loadedRows,
   selectedComment,
-  revealedBranch,
+  sent,
   readingAnchor,
   limited,
   session,
@@ -735,7 +722,7 @@ const ReviewComments = memo(function ReviewComments({
   replies: ReturnType<ThreadView["snapshot"]>["replies"];
   loadedRows: readonly ChannelMessage[];
   selectedComment?: { id: string; request: number } | undefined;
-  revealedBranch?: { id?: string | undefined; request: number } | undefined;
+  sent: number;
   readingAnchor: string | undefined;
   limited: boolean;
   session: RelaySession;
@@ -776,13 +763,13 @@ const ReviewComments = memo(function ReviewComments({
     stopped: boolean;
   }>({ anchor: undefined, parent: undefined, placed: false, stopped: false });
   // Auto-expand each trigger's ancestors as they arrive (owning attachment,
-  // reading anchor, timeline marker, or newly sent nested reply) without
+  // reading anchor, or timeline marker) without
   // fighting a manual collapse.
   const revealed = useRef({
     owner: { key: undefined as string | undefined, ids: new Set<string>() },
     anchor: { key: undefined as string | undefined, ids: new Set<string>() },
     selection: { key: undefined as number | undefined, ids: new Set<string>() },
-    sent: { key: undefined as number | undefined, ids: new Set<string>() },
+    sent,
   });
   useLayoutEffect(() => {
     const state = revealed.current;
@@ -794,7 +781,8 @@ const ReviewComments = memo(function ReviewComments({
     ) {
       selectionScroll.current.teardown?.();
     }
-    if (revealedBranch && state.sent.key !== revealedBranch.request) {
+    if (state.sent !== sent) {
+      state.sent = sent;
       if (selectionScroll.current.request === selectedComment?.request)
         selectionScroll.current.stopped = true;
       selectionScroll.current.teardown?.();
@@ -840,16 +828,6 @@ const ReviewComments = memo(function ReviewComments({
       selectedComment?.request,
       selectedComment ? tree.ancestors(selectedComment.id) : [],
     );
-    reveal(
-      state.sent,
-      revealedBranch?.request,
-      revealedBranch?.id
-        ? (() => {
-            const ancestors = tree.ancestors(revealedBranch.id);
-            return ancestors.length ? ancestors : [revealedBranch.id];
-          })()
-        : [],
-    );
     if (!next.length) return;
     setExpanded((current) =>
       next.every((id) => current.has(id))
@@ -861,7 +839,7 @@ const ReviewComments = memo(function ReviewComments({
     readingAnchor,
     anchorLoaded,
     selectedComment,
-    revealedBranch,
+    sent,
     tree,
   ]);
   const selectedLoaded =

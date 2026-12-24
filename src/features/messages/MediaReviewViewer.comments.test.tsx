@@ -17,8 +17,17 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
+import { useMediaReview } from "../conversation/Conversation";
 import type { EventTemplate } from "nostr-tools";
-import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  assert,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { LiveCallbacks } from "../relay/live";
 import type { ReadFilter, RelayEvent } from "../relay/events";
 import { createRelaySession } from "../relay/session";
@@ -65,6 +74,7 @@ type ReviewFixtureOptions = {
   extraRootTags?: readonly string[][];
   fromThread?: boolean | "inline";
   attachmentInReply?: boolean;
+  inBranch?: boolean;
   openThreadTab?: () => boolean;
   media?: (url: string) => string | undefined;
   /** Opens inside a page workspace that holds replies. */
@@ -84,6 +94,7 @@ async function setupReview({
   extraRootTags = [],
   fromThread = false,
   attachmentInReply = false,
+  inBranch = false,
   openThreadTab,
   media = (url) => url,
   held = false,
@@ -111,20 +122,25 @@ async function setupReview({
       : [["imeta", `url ${attachment.url}`, `m ${mime(kind)}`]]),
     ...extraRootTags,
   ]);
+  const branch = inBranch
+    ? message(viewer, "one", "Review topic", 2, [["e", root.id, "", "reply"]])
+    : undefined;
   const attachmentOwner = attachmentInReply
-    ? message(viewer, "one", "Video attached inside a reply", 2, [
-        ["e", root.id, "", "reply"],
+    ? message(viewer, "one", "Video attached inside a reply", 3, [
+        ...(branch ? [["e", root.id, "", "root"]] : []),
+        ["e", branch?.id ?? root.id, "", "reply"],
         ["imeta", `url ${attachment.url}`, `m ${mime(kind)}`],
       ])
     : root;
   const replies = [
+    ...(branch ? [branch] : []),
     ...(attachmentInReply ? [attachmentOwner] : []),
     ...buildReplies(viewer, root),
   ];
   const sign = vi.fn(async (template: EventTemplate) =>
     signed(viewer, template),
   );
-  const publish = vi.fn(async () => {});
+  const publish = vi.fn(async (_event: RelayEvent) => {});
   const source = message(viewer, "private-source", "Private forward source", 1);
   const events = [
     ...(forwardSource ? [source] : []),
@@ -190,21 +206,25 @@ async function setupReview({
   const user = userEvent.setup();
   const openReview = vi.fn();
   function Harness() {
-    const [selectedTime, setSelectedTime] = useState(72);
-    const [selectedId, setSelectedId] = useState(
-      fromThread ? undefined : attachmentOwner.id,
-    );
-    return selectedId ? (
+    const media = useMediaReview();
+    const [direct, setDirect] = useState(!fromThread);
+    const review =
+      media.review ??
+      (direct
+        ? {
+            attachment,
+            messageId: attachmentOwner.id,
+            initialTime: 72,
+            close: () => setDirect(false),
+          }
+        : undefined);
+    return review ? (
       <MediaReviewViewer
-        attachment={attachment}
+        {...review}
         session={owner.session}
         scope={`review-${kind}`}
         channelId="one"
         channelName="One"
-        messageId={selectedId}
-        initialTime={selectedTime}
-        hasComments={!!fromThread}
-        close={() => setSelectedId(undefined)}
         onOpenLink={() => false}
       />
     ) : (
@@ -213,16 +233,17 @@ async function setupReview({
         scope={`review-${kind}`}
         channelId="one"
         channelName="One"
-        messageId={root.id}
+        messageId={branch?.id ?? root.id}
+        subthreadId={branch?.id}
+        sourceThreadId={branch ? root.id : undefined}
         close={() => {}}
         onOpenLink={() => false}
         {...(fromThread === "inline"
           ? {}
           : {
-              onOpenMediaReview: (id, item, seconds, hasComments) => {
-                openReview(id, item, seconds, hasComments);
-                setSelectedTime(seconds);
-                setSelectedId(id);
+              onOpenMediaReview: (...args) => {
+                openReview(...args.slice(0, 4));
+                media.open(...args);
               },
             })}
       />
@@ -253,6 +274,8 @@ async function setupReview({
     fireEvent.click(screen.getByRole("button", { name: "Show comments" }));
   return {
     owner,
+    branch,
+    publish,
     root,
     sign,
     user,
@@ -568,41 +591,76 @@ async function typeAndSend(
   await user.click(screen.getByRole("button", { name: "Send message" }));
 }
 
-it("publishes checked video review comments as time-prefixed kind 9 replies to the root", async () => {
-  const { root, sign, user } = await setupReview({ kind: "video" });
-  await screen.findByRole("dialog", { name: "Video review" });
-  expect(
-    await screen.findByRole("checkbox", { name: "Comment at current frame" }),
-  ).toBeChecked();
-
-  await typeAndSend(user, "adjust the cut");
-
-  const event = await signedTemplate(sign);
-  expect(event.kind).toBe(9);
-  expect(event.content).toBe("⏱ 1:12 — adjust the cut");
-  expect(event.tags).toEqual(
-    expect.arrayContaining([
-      ["h", "one"],
-      ["e", root.id, "", "reply"],
-      ["buzz:media", "https://fixture.test/video.mp4"],
-    ]),
-  );
-});
-
-it("publishes unchecked video review comments without a time prefix", async () => {
-  const { root, sign, user } = await setupReview({ kind: "video" });
-  await user.click(
-    await screen.findByRole("checkbox", { name: "Comment at current frame" }),
-  );
-
-  await typeAndSend(user, "plain comment");
-
-  const event = await signedTemplate(sign);
-  expect(event.content).toBe("plain comment");
-  expect(event.tags).toEqual(
-    expect.arrayContaining([["e", root.id, "", "reply"]]),
-  );
-});
+describe.each([false, true])(
+  "media posted in a reply (dedicated branch: %s)",
+  (inBranch) => {
+    it.each(["timed", "plain", "image", "emoji"])(
+      "sends a %s reply to the open conversation",
+      async (mode) => {
+        const { root, branch, publish, user, attachment } = await setupReview({
+          kind: mode === "image" ? "image" : "video",
+          attachmentInReply: true,
+          inBranch,
+          fromThread: true,
+        });
+        await user.click(
+          await screen.findByRole(mode === "image" ? "link" : "button", {
+            name:
+              mode === "image"
+                ? "Open image attachment"
+                : "Open video fullscreen",
+          }),
+        );
+        const dialog = await screen.findByRole("dialog", {
+          name: mode === "image" ? "Image viewer" : "Video review",
+        });
+        if (mode === "image") {
+          await within(dialog).findByRole("textbox", {
+            name: "Reply to thread",
+          });
+          expect(
+            screen.queryByLabelText("Comment at current frame"),
+          ).toBeNull();
+        } else {
+          const check = await screen.findByRole("checkbox", {
+            name: "Comment at current frame",
+          });
+          expect(check).toBeChecked();
+          if (mode === "plain") await user.click(check);
+        }
+        if (mode === "emoji") {
+          const video = document.querySelector("video");
+          assert.exists(video);
+          video.currentTime = 72;
+          await user.click(
+            screen.getByRole("button", { name: "React 👍 at current frame" }),
+          );
+        } else await typeAndSend(user, "adjust the cut");
+        await waitFor(() => expect(publish).toHaveBeenCalled());
+        const event = publish.mock.calls.find(([row]) => row.kind === 9)?.[0];
+        assert.exists(event);
+        expect(event.tags).toContainEqual(["h", "one"]);
+        const timed = mode === "timed" || mode === "emoji";
+        expect(event.kind).toBe(9);
+        expect(event.content).toBe(
+          (timed ? (mode === "emoji" ? "⏱ 1:12 — " : "⏱ 0:00 — ") : "") +
+            (mode === "emoji" ? "👍" : "adjust the cut"),
+        );
+        expect(event.tags.filter(([tag]) => tag === "e")).toEqual(
+          branch
+            ? [
+                ["e", root.id, "", "root"],
+                ["e", branch.id, "", "reply"],
+              ]
+            : [["e", root.id, "", "reply"]],
+        );
+        expect(event.tags.filter(([tag]) => tag === "buzz:media")).toEqual(
+          timed ? [["buzz:media", attachment.url]] : [],
+        );
+      },
+    );
+  },
+);
 
 it.each(["pointer", "keyboard"] as const)(
   "pauses video only when %s focus enters the comment composer",
@@ -640,22 +698,6 @@ it.each(["pointer", "keyboard"] as const)(
     expect(play).not.toHaveBeenCalled();
   },
 );
-
-it("publishes image review comments as plain replies without a frame checkbox", async () => {
-  const { root, sign, user } = await setupReview({ kind: "image" });
-  await screen.findByRole("dialog", { name: "Image viewer" });
-  expect(
-    screen.queryByLabelText("Comment at current frame"),
-  ).not.toBeInTheDocument();
-
-  await typeAndSend(user, "image note");
-
-  const event = await signedTemplate(sign);
-  expect(event.content).toBe("image note");
-  expect(event.tags).toEqual(
-    expect.arrayContaining([["e", root.id, "", "reply"]]),
-  );
-});
 
 it("seeks the review video from a timecode reply when the thread has one video", async () => {
   const { user } = await setupReview({
@@ -778,6 +820,48 @@ it("keeps thread timestamps noninteractive when a reply video conflicts with a r
   expect(screen.queryByRole("button", { name: "00:42.5" })).toBeNull();
   expect(openReview).not.toHaveBeenCalled();
 });
+
+it("opens the tagged reply video even when the root has another video", async () => {
+  const { user, openReview, attachmentOwner, attachment } = await setupReview({
+    kind: "video",
+    fromThread: true,
+    attachmentInReply: true,
+    extraRootTags: [
+      ["imeta", "url https://fixture.test/other.mp4", "m video/mp4"],
+    ],
+    replies: (viewer, root) => [
+      message(viewer, "one", "⏱ 0:12 — Second clip", 4, [
+        ["e", root.id, "", "reply"],
+        ["buzz:media", "https://fixture.test/video.mp4"],
+      ]),
+    ],
+  });
+  await user.click(await screen.findByRole("button", { name: "0:12" }));
+  expect(openReview).toHaveBeenCalledExactlyOnceWith(
+    attachmentOwner.id,
+    expect.objectContaining(attachment),
+    9,
+    true,
+  );
+});
+
+it.each(["https://fixture.test/gone.mp4", "invalid"])(
+  "does not redirect %s to the only remaining video",
+  async (url) => {
+    await setupReview({
+      kind: "video",
+      fromThread: true,
+      replies: (viewer, root) => [
+        message(viewer, "one", "⏱ 0:12 — Removed clip", 3, [
+          ["e", root.id, "", "reply"],
+          ["buzz:media", url],
+        ]),
+      ],
+    });
+    expect(await screen.findByText("Removed clip")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "0:12" })).toBeNull();
+  },
+);
 
 it("keeps root-parented legacy timecodes visible across a reply-video gallery", async () => {
   const { user } = await setupReview({
@@ -913,16 +997,7 @@ it.each([
     expect(dialog.querySelector("video")?.currentTime).toBe(42.5);
     await typeAndSend(user, "Same conversation");
     const event = await signedTemplate(sign);
-    if (entry.attachmentInReply) {
-      expect(event.tags).toEqual(
-        expect.arrayContaining([
-          ["e", root.id, "", "root"],
-          ["e", attachmentOwner.id, "", "reply"],
-        ]),
-      );
-    } else {
-      expect(event.tags).toContainEqual(["e", root.id, "", "reply"]);
-    }
+    expect(event.tags).toContainEqual(["e", root.id, "", "reply"]);
   },
 );
 
@@ -1361,14 +1436,14 @@ it("auto-expands the owning branch for media posted in a nested reply while leav
   expect(within(comments).queryByText("Video inside branch A")).toBeNull();
 });
 
-it("expands a collapsed branch when clicking a video timeline marker or sending a nested timed comment", async () => {
+it("reveals a nested marker and stops following it after sending", async () => {
   const peer = keypair();
   const scrollIntoView = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
   const resizeCallbacks: {
     cb: ResizeObserverCallback;
     target?: Element | undefined;
   }[] = [];
-  const { user, attachmentOwner } = await setupReview({
+  const { user } = await setupReview({
     kind: "video",
     attachmentInReply: true,
     replies: (_viewer, root) => {
@@ -1458,22 +1533,6 @@ it("expands a collapsed branch when clicking a video timeline marker or sending 
   await user.click(nestedMarkerButton);
   expect(await within(comments).findByText("Nested timestamp")).toBeVisible();
 
-  // Manually collapse the owner branch, then verify both a quick reaction and a
-  // timed composer send reopen the collapsed branch.
-  const ownerBranch = comments
-    .querySelector(`[data-review-comment="${attachmentOwner.id}"]`)
-    ?.closest('[data-depth="0"]');
-  assert.exists(ownerBranch);
-  await user.click(
-    within(ownerBranch as HTMLElement).getByRole("button", {
-      name: "Collapse 1 reply",
-    }),
-  );
-  expect(within(comments).queryByText("Initial note")).toBeNull();
-  // Re-select the marker so its scroll observer is active, then quick-react
-  // without touching the comments section: the observer must stop immediately
-  // instead of pulling the list back to the old marker when the owner expands.
-  await user.click(nestedMarkerButton);
   const activeBeforeReact = [...resizeCallbacks]
     .reverse()
     .find((entry) => entry.target === comments.firstElementChild);
@@ -1483,14 +1542,6 @@ it("expands a collapsed branch when clicking a video timeline marker or sending 
   );
   expect(await within(comments).findByText("👍")).toBeVisible();
   expect(activeBeforeReact.target).toBeUndefined();
-  await user.click(
-    within(ownerBranch as HTMLElement).getByRole("button", {
-      name: "Collapse 2 replies",
-    }),
-  );
-  expect(within(comments).queryByText("👍")).toBeNull();
-  await typeAndSend(user, "Frame follow-up");
-  expect(await within(comments).findByText("Frame follow-up")).toBeVisible();
 });
 
 it("clears marker selection and stops scroll-keeping when switching attachments in a mixed gallery", async () => {

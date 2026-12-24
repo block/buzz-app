@@ -32,6 +32,7 @@ export type PullSnapshot = Readonly<{
   settled: boolean;
   /** When the newest of the head's finished checks finished, in ms. */
   doneAt?: number | undefined;
+  listed?: number | undefined;
   /** When this was read, in ms. */
   readAt?: number | undefined;
   /** Whether the failed checks are all that finished there, so the rest may
@@ -188,12 +189,13 @@ export function step(
     snapshot.merge === "UNKNOWN" ? (watch.merge ?? "UNKNOWN") : snapshot.merge;
   const readAt = snapshot.readAt ?? now;
   const doneAs = snapshot.settled
-    ? `${snapshot.head}:${snapshot.doneAt ?? ""}`
+    ? `${snapshot.head}:${snapshot.doneAt ?? ""}:${snapshot.listed ?? ""}`
     : undefined;
   const doneSince = !doneAs
     ? undefined
     : doneAs === watch.doneAs
-      ? (watch.doneSince ?? readAt)
+      ? // Never later than this read, should the clock be set back.
+        Math.min(watch.doneSince ?? readAt, readAt)
       : readAt;
   // Everything below takes CI as done only once it has stayed so.
   const settled =
@@ -623,6 +625,7 @@ export function snapshotOf(
     head,
     ...ciOf(state, feedback.checks, isManual),
     doneAt: state.doneAt,
+    listed: state.listed,
     ids: seen
       ? feedback.ids.filter((id) => known.has(id) || read.has(id))
       : feedback.ids,

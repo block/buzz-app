@@ -131,6 +131,8 @@ export type PullState = Readonly<{
   running?: boolean | undefined;
   /** When the newest of the head's finished checks finished, in ms. */
   doneAt?: number | undefined;
+  /** How many checks the head lists. */
+  listed?: number | undefined;
   /** The names of the head's checks that failed, in an older run too, as
    * `checks` counts them. */
   failed?: readonly string[] | undefined;
@@ -488,6 +490,7 @@ function checksIn(rollup: StatusRollup) {
   );
   return {
     ...(finished.length > 0 && { doneAt: Math.max(...finished) }),
+    listed: checks.length,
     settled: checks.length > 0 && !running && isComplete(rollup) && !waits,
     running: running || waits,
     failed: named(checks.filter((check) => check.failed)),
@@ -912,6 +915,7 @@ const same = (a: PullState | "failed" | undefined, b: PullState | "failed") =>
     a.settled === b.settled &&
     a.running === b.running &&
     a.doneAt === b.doneAt &&
+    a.listed === b.listed &&
     sameList(a.failed, b.failed) &&
     JSON.stringify(a.feedback) === JSON.stringify(b.feedback) &&
     JSON.stringify(a.details) === JSON.stringify(b.details));

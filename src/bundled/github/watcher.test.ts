@@ -120,9 +120,11 @@ function respond(
                       status: conclusion ? "COMPLETED" : "IN_PROGRESS",
                       conclusion,
                       // Long ago, so done ones are done.
-                      completedAt: conclusion
-                        ? (at ?? "2000-01-01T00:00:00Z")
-                        : null,
+                      ...(query.includes("completedAt") && {
+                        completedAt: conclusion
+                          ? (at ?? "2000-01-01T00:00:00Z")
+                          : null,
+                      }),
                     })),
                   },
                 },
@@ -905,6 +907,17 @@ describe("github_watch_pr", () => {
       app.dispose();
     },
   );
+
+  it("waits again for a check listed late that had finished earlier", async () => {
+    const { app, dco } = await pushed();
+    const late = { ...done("unit"), at: "2000-01-01T00:00:00Z" };
+    app.gh(answer({ head: "2222222222", checks: [dco, late] }));
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(app.woke).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(app.texts()).toEqual([expect.stringMatching(/^CI passed/)]);
+    app.dispose();
+  });
 
   it("tells CI passed once checks have stayed done, though the app restarts meanwhile", async () => {
     const { app, dco } = await pushed();

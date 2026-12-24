@@ -222,6 +222,14 @@ describe("step", () => {
     expect(
       step(first.watch, at(T + DONE_MS, T + 10), T + DONE_MS).wake,
     ).toBeUndefined();
+    // So does another check listed, or another head, finishing no later.
+    for (const changed of [{ listed: 9 }, { head: "2222222222bbbb" }]) {
+      const next = { ...at(T + DONE_MS), ...changed };
+      expect(step(first.watch, next, T + DONE_MS).wake).toBeUndefined();
+    }
+    // A clock set back during the wait starts it again from the new time.
+    const back = step(first.watch, at(0), 0);
+    expect(step(back.watch, at(DONE_MS), DONE_MS).wake).toBeDefined();
     // A rerun that finished between reads leaves it ready, not ready anew.
     expect(step(told.watch, at(3 * T, 3 * T), 3 * T).watch.ready).toBe(true);
     // A clock behind GitHub's holds nothing for longer.
@@ -526,7 +534,11 @@ describe("step", () => {
     expect(news(step(base, behind, T).wake)).toBe(
       `${url} is approved and green, but must catch up with its base before it can merge.`,
     );
-    // Not before then, nor in the merge queue, which catches it up.
+    // Not before then, with checks only just done, nor in the merge queue,
+    // which catches it up.
+    expect(
+      step(base, { ...behind, doneAt: T, readAt: T }, T).wake,
+    ).toBeUndefined();
     expect(
       step(base, { ...behind, decision: "REVIEW_REQUIRED" }, T).wake,
     ).toBeUndefined();

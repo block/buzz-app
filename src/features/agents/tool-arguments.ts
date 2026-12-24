@@ -119,15 +119,16 @@ export function argumentProblem(
           }
         break;
       case "anyOf": {
-        const problems = Array.isArray(rule)
-          ? rule.map((option) =>
-              // `true` adds no rule, and declares no field either.
-              argumentProblem(option === true ? {} : option, value, at, [
-                ...around,
-                schema,
-              ]),
-            )
-          : ["it has no options"];
+        const problems =
+          Array.isArray(rule) && rule.length
+            ? rule.map((option) =>
+                // `true` adds no rule, and declares no field either.
+                argumentProblem(option === true ? {} : option, value, at, [
+                  ...around,
+                  schema,
+                ]),
+              )
+            : [`${name} can't be checked: its schema's anyOf has no options`];
         if (problems.every(Boolean)) return problems[0];
         break;
       }

@@ -19,7 +19,18 @@ it("checks each option of a schema against the fields declared around it", () =>
     properties: { to: { type: "string" } },
     anyOf: [{ required: ["to"], additionalProperties: false }],
   };
+  const label = { label: { type: "string" } };
+  const listed = {
+    properties: { lines: { type: "array", items: { properties: label } } },
+    anyOf: [{ properties: { lines: { items: { required: ["label"] } } } }],
+  };
+  const optional = {
+    properties: { to: { type: "string" } },
+    anyOf: [{ properties: { line: { properties: label } } }],
+  };
   for (const [schema, args] of [
+    [listed, { lines: [{ label: "a" }] }],
+    [optional, { to: "ada", line: { label: "a" } }],
     [reminder, { note: "Save this" }],
     [reminder, { message_url: "buzz://message", label: "to-do" }],
     [nested, { to: "ada", line: { label: "a" } }],
@@ -36,6 +47,10 @@ it("checks each option of a schema against the fields declared around it", () =>
     // Declared by an option the call doesn't match.
     [nested, { line: { label: "a" }, amount: "5" }, '"amount" is not one of'],
     [closed, { to: "ada" }, '"to" is not one of'],
+    [listed, { lines: [{}] }, "lines[0].label is missing"],
+    [listed, { lines: [{ label: "a", to: 1 }] }, '"lines[0].to" is not one of'],
+    [optional, { line: { label: "a", to: "x" } }, '"line.to" is not one of'],
+    [{ ...optional, anyOf: [] }, { to: "ada", extra: 1 }, "no options"],
   ] as const)
     expect(argumentProblem(schema, args)).toContain(why);
 });

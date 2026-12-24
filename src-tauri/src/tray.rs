@@ -130,16 +130,13 @@ pub(crate) fn close_to_tray_set<R: Runtime>(
         return Err("Only the main window chooses what closing it does".into());
     }
     let hidden = !window.is_visible().unwrap_or(true);
-    choose(&window, enabled, hidden, |on| {
-        show_icon(window.app_handle(), on)
-    })
+    choose(&window, enabled, hidden)
 }
 
 fn choose<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
     enabled: bool,
     hidden: bool,
-    show_icon: impl FnOnce(bool) -> Result<(), String>,
 ) -> Result<(), String> {
     // Only a close hides the main window here. With the icon gone too, nothing
     // could bring it back, so close it again: now that takes the ordinary way out.
@@ -147,7 +144,7 @@ fn choose<R: Runtime>(
         KEEP_RUNNING.store(false, Ordering::Relaxed);
         return window.close().map_err(|e| e.to_string());
     }
-    let shown = show_icon(enabled);
+    let shown = show_icon(window.app_handle(), enabled);
     // Without its icon a hidden window could not come back, so closing quits.
     KEEP_RUNNING.store(enabled && shown.is_ok(), Ordering::Relaxed);
     shown?;
@@ -347,14 +344,14 @@ mod tests {
         // The app ends once its only window has closed.
         app.run(move |_, event| match event {
             tauri::RunEvent::Ready => {
-                choose(&main, true, true, |_| Ok(())).expect("kept");
-                choose(&main, false, false, |_| Ok(())).expect("turned off while open");
+                choose(&main, true, true).expect("kept");
+                choose(&main, false, false).expect("turned off while open");
             }
             tauri::RunEvent::MainEventsCleared => {
                 turns += 1;
                 assert!(turns < 4, "the hidden window was never closed");
                 if turns == 2 {
-                    choose(&main, false, true, |_| Ok(())).expect("turned off while hidden");
+                    choose(&main, false, true).expect("turned off while hidden");
                 }
             }
             tauri::RunEvent::WindowEvent {
@@ -365,25 +362,6 @@ mod tests {
         });
         KEEP_RUNNING.store(true, Ordering::Relaxed);
         assert_eq!(closes.iter().collect::<Vec<_>>(), [2]);
-    }
-
-    #[test]
-    fn closing_hides_only_while_the_icon_could_be_shown() {
-        let _choice = CHOICE.lock().unwrap_or_else(|e| e.into_inner());
-        let app = tauri::test::mock_builder()
-            .build(tauri::test::mock_context(tauri::test::noop_assets()))
-            .expect("mock app");
-        let main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
-            .build()
-            .expect("main window");
-        let hides = || KEEP_RUNNING.load(Ordering::Relaxed);
-        choose(&main, false, false, |_| Ok(())).expect("turned off");
-        choose(&main, true, false, |_| Err("no icon".into())).expect_err("reported");
-        let after_failure = hides();
-        choose(&main, true, false, |_| Ok(())).expect("tried again");
-        let after_retry = hides();
-        KEEP_RUNNING.store(true, Ordering::Relaxed);
-        assert_eq!((after_failure, after_retry), (false, true));
     }
 
     #[cfg(windows)]

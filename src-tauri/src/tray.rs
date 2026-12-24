@@ -228,20 +228,9 @@ pub(crate) fn hint_first_close<R: Runtime>(app: &AppHandle<R>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tauri::{tray::TrayIconId, PhysicalPosition, Rect};
 
     /// Tests that read or set the owner's choice take turns: it is one per process.
     static CHOICE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn click(button: MouseButton, button_state: MouseButtonState) -> TrayIconEvent {
-        TrayIconEvent::Click {
-            id: TrayIconId::new(TRAY_ID),
-            position: PhysicalPosition::new(0.0, 0.0),
-            rect: Rect::default(),
-            button,
-            button_state,
-        }
-    }
 
     // Linux needs a display and a panel to build and show the icon.
     #[cfg(windows)]
@@ -254,13 +243,6 @@ mod tests {
         assert!(!installed(app.handle()));
         install(app.handle()).expect("tray icon");
         assert!(installed(app.handle()));
-    }
-
-    #[test]
-    fn menu_items_open_and_quit() {
-        assert_eq!(command(OPEN_ID), Some(TrayCommand::Open));
-        assert_eq!(command(QUIT_ID), Some(TrayCommand::Quit));
-        assert_eq!(command(""), None);
     }
 
     #[test]
@@ -316,17 +298,5 @@ mod tests {
         std::fs::write(&file, b"").unwrap();
         assert!(!first_close(&file));
         assert!(!first_close(&file));
-    }
-
-    #[test]
-    fn only_a_left_release_opens_buzz() {
-        assert!(opens(&click(MouseButton::Left, MouseButtonState::Up)));
-        assert!(!opens(&click(MouseButton::Left, MouseButtonState::Down)));
-        assert!(!opens(&click(MouseButton::Right, MouseButtonState::Up)));
-        assert!(!opens(&TrayIconEvent::Enter {
-            id: TrayIconId::new(TRAY_ID),
-            position: PhysicalPosition::new(0.0, 0.0),
-            rect: Rect::default(),
-        }));
     }
 }

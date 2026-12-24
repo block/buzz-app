@@ -361,13 +361,6 @@ function ReviewShell({
   }>();
   const revealMessage = (id: string) =>
     setThreadTarget((prior) => ({ id, request: (prior?.request ?? 0) + 1 }));
-  const revealOwner = (url: string) => {
-    const owner = editMessages.find((row) =>
-      row.attachments.some((item) => item.url === url),
-    );
-    if (owner) revealMessage(owner.id);
-  };
-
   const profiles = useRowProfiles(session.profiles, replies);
   const [currentTime, setCurrentTime] = useState(initialTime);
   const [includeTime, setIncludeTime] = useState(true);
@@ -423,6 +416,15 @@ function ReviewShell({
       ? (mediaAttachments.find((item) => item.url === selectedImageUrl) ??
         attachment)
       : attachment;
+  const revealOwner = (url: string) => {
+    const ownerOf = (mediaUrl: string) =>
+      editMessages.find((row) =>
+        row.attachments.some((item) => item.url === mediaUrl),
+      );
+    const owner = ownerOf(url);
+    if (owner && owner.id !== ownerOf(displayedAttachment.url)?.id)
+      revealMessage(owner.id);
+  };
   const mediaTitle =
     displayedAttachment.name?.trim() ||
     (displayedAttachment.kind === "video" ? "Video" : "Image");

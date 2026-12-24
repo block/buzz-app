@@ -1896,6 +1896,50 @@ it("reveals a nested marker again after collapse and shows the new reply", async
   expect(await within(comments).findByText("Follow-up")).toBeVisible();
 });
 
+it.each(["image", "media"])(
+  "keeps the thread in place on Next %s within the same post",
+  async (gallery) => {
+    const peer = keypair();
+    const nextUrl = "https://fixture.test/second.png";
+    const { user } = await setupReview({
+      kind: "image",
+      extraRootTags: [
+        ["imeta", `url ${nextUrl}`, "m image/png"],
+        ...(gallery === "media"
+          ? [["imeta", "url https://fixture.test/clip.mp4", "m video/mp4"]]
+          : []),
+      ],
+      replies: (_, root) => [
+        message(peer, "one", "Photo feedback", 2, [
+          ["e", root.id, "", "reply"],
+        ]),
+      ],
+    });
+    const history = within(await screen.findByLabelText("Thread messages"));
+    await history.findByText("Photo feedback");
+    const post = history
+      .getByText("image root")
+      .closest<HTMLElement>("[data-message-id]");
+    assert.exists(post);
+    const scroll = vi.spyOn(post, "scrollIntoView");
+    vi.useFakeTimers({
+      toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+    });
+    try {
+      await user.click(screen.getByRole("button", { name: `Next ${gallery}` }));
+      expect(
+        screen.getByRole("img", { name: "Attachment preview" }),
+      ).toHaveAttribute("src", nextUrl);
+      // The reader prepares the row on one frame and scrolls on the next.
+      await act(() => vi.advanceTimersToNextFrame());
+      await act(() => vi.advanceTimersToNextFrame());
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(scroll).not.toHaveBeenCalled();
+  },
+);
+
 it("reveals an image again after its branch is collapsed and keeps the addressed draft", async () => {
   const peer = keypair();
   const { user, publish } = await setupReview({

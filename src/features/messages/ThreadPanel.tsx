@@ -82,6 +82,7 @@ import {
 import { useProfileGeneration, useRowProfiles } from "../relay/react";
 import { diffPreview, rowProfileIds } from "../relay/membership";
 import { plainText } from "../markdown/plain-text";
+import { mediaTimeTargets, parseMediaTimeReply } from "./media-timecode";
 import { createMediaSeek, type MediaSeek } from "./collapsed-media";
 import type { DetailsState } from "./DetailsMessage";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
@@ -138,6 +139,11 @@ import {
   useRowMountPins,
   useThreadVirtualizer,
 } from "./thread-virtualizer/use-thread-virtualizer";
+
+export type MediaBranch = {
+  subthreadId: string;
+  sourceThreadId: string | undefined;
+};
 
 export type ThreadPanelProps = {
   intro?: ReactNode;
@@ -223,6 +229,7 @@ export type ThreadPanelProps = {
     seconds: number,
     hasComments?: boolean,
     attachments?: ChannelMessage["attachments"],
+    branch?: MediaBranch,
   ): void;
   canOpenLink?: ((target: string) => boolean) | undefined;
 };
@@ -861,6 +868,12 @@ type ThreadBodyProps = Omit<
   | "onRetryNavigation"
 > & {
   view: ThreadView;
+  Composer?: typeof MessageComposer;
+  /** A host can reveal a row already verified in this view without retargeting the reader. */
+  revealLoaded?: boolean;
+  /** A restored reading position is not a new arrival. */
+  revealMark?: boolean;
+  playback?: { url: string; seek(seconds: number): void } | undefined;
   /** Only the panel that claimed the workspace draft may offer it here. */
   mainComposer?: boolean;
   /** Keep the reader hidden and unread until the incoming route lands. */
@@ -872,6 +885,10 @@ type ThreadBodyProps = Omit<
 /** Shared reader and composer. The host owns the view's lifetime, navigation,
  * header and dismissal. Changing the surrounding frame must not reopen it. */
 export function ThreadBody({
+  Composer = MessageComposer,
+  revealLoaded,
+  revealMark = true,
+  playback,
   localOnly,
   intro,
   body,
@@ -2262,17 +2279,20 @@ export function ThreadBody({
         navigation?.target.kind === "conversation" &&
         navigation.target.panel === "members"
       ),
-    mark: !(
-      navigation?.target.kind === "conversation" &&
-      navigation.target.panel === "members"
-    ),
+    mark:
+      revealMark &&
+      !(
+        navigation?.target.kind === "conversation" &&
+        navigation.target.panel === "members"
+      ),
     settled: revealSettled,
     messageId,
     signal: active ? revealSignal : undefined,
     ready:
       !offeringLink &&
       snapshot.targetStatus === "ready" &&
-      snapshot.target?.id === messageId,
+      (snapshot.target?.id === messageId ||
+        (!!revealLoaded && rows.some((row) => row.id === messageId))),
     complete: completeTarget,
     prepare: prepareTarget,
     // A notch between preparing and placing must not glide off the target.
@@ -2442,48 +2462,70 @@ export function ThreadBody({
         seconds,
         hasMediaComments,
         attachments,
+        ...(subthreadId ? [{ subthreadId, sourceThreadId }] : []),
       );
     },
-    [rootId, onOpenMediaReview, hasMediaComments],
+    [rootId, onOpenMediaReview, hasMediaComments, subthreadId, sourceThreadId],
   );
-  // Without a selected viewer, bare timecodes need one unambiguous video.
-  const videoUrls = new Set(
-    [snapshot.root, snapshot.target, ...snapshot.replies].flatMap(
-      (row) =>
-        row?.attachments
-          .filter((item) => item.kind === "video")
-          .map((item) => item.url) ?? [],
-    ),
+  const targetFor = useMemo(
+    () =>
+      mediaTimeTargets(
+        snapshot.target ? [...rows, snapshot.target] : rows,
+        rootId,
+      ),
+    [rows, snapshot.target, rootId],
   );
-  const videoOwner =
-    videoUrls.size === 1
-      ? [snapshot.root, snapshot.target, ...snapshot.replies].find((row) =>
-          row?.attachments.some((item) => item.kind === "video"),
-        )
-      : undefined;
-  const videoAttachment = videoOwner?.attachments.find(
-    (item) => item.kind === "video",
-  );
-  const canSeekVideo =
-    !!videoAttachment && (videoOwner?.id === rootId || !!onOpenMediaReview);
-  const handleMediaTime = useCallback(
-    (seconds: number) => {
-      if (!videoOwner || !videoAttachment) return;
-      if (onOpenMediaReview) {
-        // Open the connected video at the comment, including root attachments.
-        openRootMedia(videoOwner.id, videoAttachment, Math.max(0, seconds - 3));
-        return;
+  const viewerAvailable = !localOnly && !!onOpenMediaReview;
+  const inline =
+    snapshot.root?.attachments.filter((item) => item.kind === "video")
+      .length === 1;
+  // A reply can outlive its video's owner. Resolve again on click against
+  // the committed thread, without changing callbacks on every arrival.
+  const currentTarget = useRef(targetFor);
+  useLayoutEffect(() => {
+    currentTarget.current = targetFor;
+  }, [targetFor]);
+  const seekHandler = useMemo(() => {
+    const handlers = new WeakMap<ChannelMessage, (seconds: number) => void>();
+    return (comment: ChannelMessage) => {
+      let seek = handlers.get(comment);
+      if (!seek) {
+        seek = (seconds: number) => {
+          const target = currentTarget.current(comment);
+          if (!target) return;
+          const { owner, attachment } = target;
+          if (viewerAvailable)
+            openRootMedia(owner.id, attachment, Math.max(0, seconds - 3));
+          else if (inline && owner.id === rootId)
+            setMediaSeek((current) =>
+              createMediaSeek(
+                scope,
+                owner,
+                seconds,
+                (current?.request ?? 0) + 1,
+              ),
+            );
+        };
+        handlers.set(comment, seek);
       }
-      setMediaSeek((current) =>
-        createMediaSeek(
-          scope,
-          videoOwner,
-          seconds,
-          (current?.request ?? 0) + 1,
-        ),
-      );
+      return seek;
+    };
+  }, [viewerAvailable, openRootMedia, inline, rootId, scope]);
+  const seekFor = useCallback(
+    (comment: ChannelMessage) => {
+      const target = targetFor(comment, playback?.url);
+      if (
+        !target ||
+        comment.diff ||
+        !parseMediaTimeReply(comment.forward?.note ?? comment.content)
+      )
+        return;
+      if (playback && target.attachment.url === playback.url)
+        return playback.seek;
+      if (!viewerAvailable && (!inline || target.owner.id !== rootId)) return;
+      return seekHandler(comment);
     },
-    [scope, videoOwner, videoAttachment, onOpenMediaReview, openRootMedia],
+    [targetFor, playback, viewerAvailable, inline, rootId, seekHandler],
   );
   useLayoutEffect(() => {
     incomingRelays.current.clear();
@@ -2890,6 +2932,7 @@ export function ThreadBody({
       ) => {
         const recordedActivity = presentation.byRow.get(entry.id);
         const requestId = presentation.replyRequests.get(entry.id);
+        const onMediaTime = seekFor(entry);
         return (
           <MessageRow
             localOnly={localOnly}
@@ -2944,7 +2987,7 @@ export function ThreadBody({
             detailsState={detailsState}
             latest={!inside && entry.id === lastMessage?.id}
             conversationKind={conversationKind}
-            {...(canSeekVideo ? { onMediaTime: handleMediaTime } : {})}
+            {...(onMediaTime ? { onMediaTime } : {})}
             {...(!localOnly && onOpenMediaReview && rootId
               ? { onOpenMediaReview: openRootMedia }
               : {})}
@@ -3161,8 +3204,7 @@ export function ThreadBody({
       detailsState,
       lastMessage?.id,
       conversationKind,
-      canSeekVideo,
-      handleMediaTime,
+      seekFor,
       onOpenMediaReview,
       rootId,
       openRootMedia,
@@ -3856,7 +3898,7 @@ export function ThreadBody({
       )}
       {composerRoot && (
         <DraftBoundary>
-          <MessageComposer
+          <Composer
             evidenceOwner={hostComposerProvenance}
             onFocusedRemoval={focusArchivedHistory}
             key={`${scope}:${channelId}:${composerRoot.id}`}

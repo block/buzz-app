@@ -261,7 +261,11 @@ test("a video beside photos plays in its masonry tile, and the photos open the g
       viewer.getByRole("heading", { name: "clip.mp4", exact: true }),
     ).toBeVisible();
     await expect
-      .poll(() => viewer.locator("video").evaluate((video) => video.readyState))
+      .poll(() =>
+        viewer
+          .locator("video[data-review-media]")
+          .evaluate((video) => video.readyState),
+      )
       .toBeGreaterThanOrEqual(2);
     await viewer
       .getByRole("button", { name: "Close fullscreen viewer", exact: true })

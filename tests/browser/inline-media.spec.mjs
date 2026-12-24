@@ -57,7 +57,7 @@ test("media opens fullscreen under inline, as under tabs, without a history step
   await expect(viewer).toBeVisible();
   await expect(page.locator("[data-details-sheet-surface]")).toHaveCount(0);
   const comments = viewer.getByRole("complementary", {
-    name: "Media comments",
+    name: "Thread",
   });
   await expect(
     comments.getByText("Media comment", { exact: true }),

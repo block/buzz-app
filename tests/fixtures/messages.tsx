@@ -129,13 +129,16 @@ function channelOf(event: RelayEvent) {
 }
 const count = forwarded ? 1 : strictWindows ? 303 : 9;
 const markdownIndex = strictWindows ? 59 : count - 1;
+const replyOffset = new URLSearchParams(location.search).has("nextDayReplies")
+  ? 86400
+  : 0;
 const replies = roots.flatMap((root) =>
   Array.from({ length: count }, (_, i) =>
     i === 0 && root === roots[0]
       ? signed(viewer, {
           kind: 9,
           content: "Reply with image",
-          created_at: 10,
+          created_at: replyOffset + 10,
           tags: [
             ["h", channelOne],
             ["e", root.id, "", "reply"],
@@ -172,7 +175,7 @@ const message = "${"wide-content-".repeat(35)}";
 
 [Safe link](https://example.com/path) [Unhandled link](https://example.com/unhandled)`
             : `${root.content} reply ${i}`,
-          10 + i,
+          replyOffset + 10 + i,
           [
             ["e", root.id, "", "reply"],
             ...(i === markdownIndex && root === roots[0]
@@ -213,7 +216,7 @@ const exactChild = new URLSearchParams(location.search).has("exactChild")
 const exactReaction = signed(viewer, {
   kind: 7,
   content: "👍",
-  created_at: 71,
+  created_at: replyOffset + 71,
   tags: [
     ["h", channelOne],
     ["e", exactReply.id],
@@ -227,7 +230,7 @@ const agentReply = signed(agent, {
 
 \`agent-code\``,
   }),
-  created_at: 70,
+  created_at: replyOffset + 70,
   tags: [
     ["h", channelOne],
     ["e", roots[0].id, "", "reply"],

@@ -26,17 +26,17 @@ for (const kind of ["image", "video"]) {
     await expect(header.locator(".panel-header-title svg")).toHaveCount(0);
     await expect(header).toHaveCSS("border-bottom-width", "1px");
     await expect(header).toHaveCSS("border-bottom-style", "solid");
-    await expect(
-      dialog.getByRole("heading", { name: "Comments" }),
-    ).toBeVisible();
+    await expect(dialog.getByRole("heading", { name: "Thread" })).toBeVisible();
     if (kind === "video") {
-      const video = dialog.locator("video");
+      const video = dialog.locator("[data-review-stage] video");
       await expect
         .poll(() => video.evaluate((el) => el.readyState))
         .toBeGreaterThanOrEqual(2);
       await video.evaluate((el) => el.pause());
       await expect(
-        dialog.getByRole("button", { name: "Play video", exact: true }),
+        dialog
+          .locator("[data-review-stage]")
+          .getByRole("button", { name: "Play video", exact: true }),
       ).toBeVisible();
       // Portrait artwork must fill its avatar, independently of the video's fit.
       const portrait = dialog
@@ -46,7 +46,7 @@ for (const kind of ["image", "video"]) {
       await expect(portrait).toHaveCSS("object-fit", "cover");
     }
     const comments = dialog.getByRole("complementary", {
-      name: "Media comments",
+      name: "Thread",
     });
     const composer = comments.getByRole("textbox", { name: "Reply to thread" });
     await composer.fill("Keep this draft through theme changes");
@@ -64,18 +64,18 @@ for (const kind of ["image", "video"]) {
         await expect(heading).toHaveCSS("color", foreground);
         await expect(comments).toHaveCSS("background-color", surface);
         await expect(
-          comments.getByRole("heading", { name: "Comments" }),
+          comments.getByRole("heading", { name: "Thread" }),
         ).toHaveCSS("color", foreground);
         await expect(composer).toHaveCSS("color", foreground);
         await expect(
-          dialog.getByRole("button", { name: "Hide comments" }),
+          dialog.getByRole("button", { name: "Hide thread" }),
         ).toHaveCSS("color", foreground);
         await expect(dialog.locator("[data-review-stage]")).toHaveCSS(
           "background-color",
           "rgb(0, 0, 0)",
         );
         await expect(
-          dialog.getByRole("button", {
+          dialog.locator("[data-review-stage]").getByRole("button", {
             name: kind === "image" ? /^Image zoom:/ : "Play video",
             exact: true,
           }),
@@ -84,9 +84,7 @@ for (const kind of ["image", "video"]) {
           await composerNode.evaluate(
             (node) =>
               node ===
-              document.querySelector(
-                '[aria-label="Media comments"] [role="textbox"]',
-              ),
+              document.querySelector('[aria-label="Thread"] [role="textbox"]'),
           ),
         ).toBe(true);
         await expect(composer).toHaveText(
@@ -111,10 +109,12 @@ for (const kind of ["image", "video"]) {
         const optionBox = await frameOption.boundingBox();
         expect(typingBox.y).toBeGreaterThan(optionBox.y + optionBox.height);
       }
-      const control = dialog.getByRole("button", {
-        name: kind === "image" ? /^Image zoom:/ : "Play video",
-        exact: true,
-      });
+      const control = dialog
+        .locator("[data-review-stage]")
+        .getByRole("button", {
+          name: kind === "image" ? /^Image zoom:/ : "Play video",
+          exact: true,
+        });
       if (kind === "image") {
         await control.focus();
         await page.keyboard.press("Tab");
@@ -170,13 +170,13 @@ test("unavailable media keeps its explanation readable and recovery visible", as
   await expect(
     message.getByRole("button", { name: "Retry", exact: true }),
   ).toBeVisible();
-  await expect(dialog.getByRole("heading", { name: "Comments" })).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Thread" })).toBeVisible();
 });
 
 for (const [working, query, row] of [
   ["conversation indicator", "agent-working", ""],
   // The step follows the viewer's own comment, inside its own comment row.
-  ["recorded step", "agent-working&agent-update", "[data-review-comment] "],
+  ["recorded step", "agent-working&agent-update", "li[data-owner] "],
 ])
   test(`media comments show a single ${working} for a working agent`, async ({
     page,
@@ -184,7 +184,7 @@ for (const [working, query, row] of [
     await page.goto(`/tests/fixtures/media-review.html?photo&${query}`);
     const drawer = page
       .getByRole("dialog", { name: "Image viewer", exact: true })
-      .getByRole("complementary", { name: "Media comments" });
+      .getByRole("complementary", { name: "Thread" });
     const indicator = drawer.locator(`${row}[data-agent-response-preview]`);
     await expect(indicator).toBeVisible();
     // A recorded step replaces the conversation indicator: one pill, not two.
@@ -201,8 +201,8 @@ test("media comments stack a working agent's recorded step under its own comment
   );
   const drawer = page
     .getByRole("dialog", { name: "Image viewer", exact: true })
-    .getByRole("complementary", { name: "Media comments" });
-  const rows = drawer.locator("[data-review-comment]");
+    .getByRole("complementary", { name: "Thread" });
+  const rows = drawer.locator("li[data-owner]");
   await expect(rows).toHaveCount(4);
   // The agent's comment, then its working step: one group, named once.
   const own = rows.nth(2);
@@ -214,12 +214,11 @@ test("media comments stack a working agent's recorded step under its own comment
   await expect(own.locator("[data-message-avatar] img")).toBeVisible();
   await expect(step.getByText("Alex", { exact: true })).toHaveCount(0);
   await expect(
-    pill.getByRole("button", { name: /Alex: Rechecking/ }),
+    pill.getByRole("button", { name: /Alex: still working — Rechecking/ }),
   ).toBeVisible();
 });
 
-// Earlier steps are history lines here, so a working step under one is not
-// part of a drawn group: it names its agent and shows its avatar itself.
+// The thread groups consecutive steps under one history disclosure.
 for (const [order, query] of [
   ["an earlier step of its run", "steps"],
   ["its own comment and an earlier step", "own-steps"],
@@ -234,25 +233,39 @@ for (const [order, query] of [
     );
     const drawer = page
       .getByRole("dialog", { name: "Image viewer", exact: true })
-      .getByRole("complementary", { name: "Media comments" });
-    const rows = drawer.locator("[data-review-comment]");
+      .getByRole("complementary", { name: "Thread" });
+    const rows = drawer.locator("li[data-owner]");
     const step = rows.last();
     const pill = step.locator("[data-agent-response-preview]");
     await expect(pill).toBeVisible();
     await expect(drawer.locator("[data-agent-response-preview]")).toHaveCount(
       1,
     );
-    const history = rows.nth(-2);
-    await expect(history).toContainText("Opening the clip");
-    await expect(step.getByText("Alex", { exact: true })).toBeVisible();
-    await expect(pill.locator("[data-avatar-shape] img")).toBeVisible();
-    if (query === "own-steps")
-      await expect(
-        rows.nth(-3).locator("[data-message-avatar] img"),
-      ).toBeVisible();
+    const summary = pill.getByRole("button", {
+      name: /Show activity history:.*Alex: still working — Rechecking/,
+    });
+    await expect(summary).toBeVisible();
+    const author = query === "own-steps" ? rows.nth(-2) : pill;
+    await expect(author.locator("[data-avatar-shape] img")).toBeVisible();
+    if (query === "own-steps") {
+      await expect(author.getByText("Alex", { exact: true })).toBeVisible();
+      await expect(author.locator("[data-message-avatar] img")).toBeVisible();
+    }
+    await summary.click();
+    await expect(
+      step.getByRole("button", {
+        name:
+          query === "agents"
+            ? /^Sam: Opening the clip/
+            : /^Alex: Opening the clip/,
+      }),
+    ).toBeVisible();
+    await expect(
+      step.getByRole("button", { name: /^Alex: Rechecking the second cut/ }),
+    ).toBeVisible();
   });
 
-// Browser-only: where focus goes when its element is removed, and where the
+// Browser-only: where focus stays when the activity changes, and where the
 // next Tab starts from, are the engine's sequential focus navigation.
 test("media comments keep keyboard focus on a recorded step when its agent's work ends", async ({
   page,
@@ -264,8 +277,8 @@ test("media comments keep keyboard focus on a recorded step when its agent's wor
     name: "Image viewer",
     exact: true,
   });
-  const drawer = dialog.getByRole("complementary", { name: "Media comments" });
-  const step = drawer.locator("[data-review-comment]").last();
+  const drawer = dialog.getByRole("complementary", { name: "Thread" });
+  const step = drawer.locator("li[data-owner]").last();
   const disclosure = step.getByRole("button", {
     name: /Rechecking the second cut/,
   });
@@ -275,8 +288,9 @@ test("media comments keep keyboard focus on a recorded step when its agent's wor
   await page.evaluate(() =>
     window.dispatchEvent(new Event("fixture-agent-done")),
   );
-  // The step is now a history line: the same row, a replacement disclosure.
-  await expect(drawer.locator("[data-agent-response-preview]")).toHaveCount(0);
+  await expect(disclosure).toHaveAccessibleName(
+    "Show activity history: Alex: Rechecking the second cut",
+  );
   await expect(step).toContainText("Rechecking the second cut");
   await expect(disclosure).toBeFocused();
   // Tab moves on from the row to the composer below it, not to the viewer's
@@ -285,12 +299,8 @@ test("media comments keep keyboard focus on a recorded step when its agent's wor
   await expect
     .poll(() =>
       page.evaluate(() => {
-        const comments = document.querySelector(
-          '[aria-label="Media comments"]',
-        );
-        const row = [...comments.querySelectorAll("[data-review-comment]")].at(
-          -1,
-        );
+        const comments = document.querySelector('[aria-label="Thread"]');
+        const row = [...comments.querySelectorAll("li[data-owner]")].at(-1);
         const active = document.activeElement;
         return {
           inComments: comments.contains(active),
@@ -305,8 +315,7 @@ test("media comments keep keyboard focus on a recorded step when its agent's wor
     .toEqual({ inComments: true, afterRow: true, inRow: false });
 });
 
-// Browser-only, as above: the focused link is removed with the row's old
-// container, by either route that makes a working step a history line.
+// Focus inside expanded history must survive both kinds of live updates.
 for (const [route, event] of [
   ["its agent's work ends", "fixture-agent-done"],
   ["a newer step arrives", "fixture-agent-step"],
@@ -317,26 +326,32 @@ for (const [route, event] of [
     );
     const drawer = page
       .getByRole("dialog", { name: "Image viewer", exact: true })
-      .getByRole("complementary", { name: "Media comments" });
-    const step = drawer
-      .locator("[data-review-comment]")
-      .filter({ hasText: "Rechecking the second cut" });
+      .getByRole("complementary", { name: "Thread" });
+    const step = drawer.locator("[data-activity-group-id]");
     const link = step.getByRole("link", { name: "https://example.org/cut" });
-    await expect(step.locator("[data-agent-response-preview]")).toBeVisible();
-    await step.getByRole("button", { name: /Rechecking/ }).click();
+    await step
+      .getByRole("button", {
+        name: /Show activity history:.*still working.*Rechecking/,
+      })
+      .click();
+    await step.getByRole("button", { name: /^Alex: Rechecking/ }).click();
     await expect(link).toBeVisible();
     return {
       drawer,
       link,
-      // The step is then a history line: the same row, replacement details.
       async change() {
         await page.evaluate(
           (event) => window.dispatchEvent(new Event(event)),
           event,
         );
-        await expect(step.locator("[data-agent-response-preview]")).toHaveCount(
-          0,
-        );
+        await expect(
+          step.getByRole("button", {
+            name:
+              event === "fixture-agent-done"
+                ? /^Collapse activity history: Alex: Rechecking/
+                : /^Alex: Writing it up/,
+          }),
+        ).toBeVisible();
         await expect(link).toBeVisible();
       },
     };
@@ -376,14 +391,21 @@ test("media comments open and close a finished step's details", async ({
   );
   const drawer = page
     .getByRole("dialog", { name: "Image viewer", exact: true })
-    .getByRole("complementary", { name: "Media comments" });
-  const rows = drawer.locator("[data-review-comment]");
+    .getByRole("complementary", { name: "Thread" });
+  const rows = drawer.locator("li[data-owner]");
   await expect(rows).toHaveCount(4);
   const step = rows.nth(2);
+  await step
+    .getByRole("button", { name: /Show activity history:.*Rechecking/ })
+    .click();
   const disclosure = step.getByRole("button", {
-    name: /Rechecking the second cut/,
+    name: /^Alex: Rechecking the second cut/,
   });
-  const entry = step.locator("[data-message-id]").first();
+  const entry = step.locator("[data-message-id]").filter({
+    has: page.getByRole("button", {
+      name: /^Alex: Rechecking the second cut/,
+    }),
+  });
   await disclosure.click();
   await expect(disclosure).toHaveAttribute("aria-expanded", "true");
   await expect(
@@ -474,10 +496,12 @@ test("media popovers support hover and keyboard without stealing playback focus"
     });
   });
   await page.goto("/tests/fixtures/media-review.html?review");
-  const review = page.getByRole("dialog", {
-    name: "Video review",
-    exact: true,
-  });
+  const review = page
+    .getByRole("dialog", {
+      name: "Video review",
+      exact: true,
+    })
+    .locator("[data-review-stage]");
   const trigger = review.getByRole("button", {
     name: "Video volume",
     exact: true,
@@ -486,9 +510,7 @@ test("media popovers support hover and keyboard without stealing playback focus"
     review.getByRole("slider", { name: "Video timeline" }),
   ).toBeEnabled();
   // Enter the video before its controls: autoplay can hide chrome during startup.
-  await review
-    .locator("[data-review-stage]")
-    .hover({ position: { x: 8, y: 8 } });
+  await review.hover({ position: { x: 8, y: 8 } });
   await expect(trigger.locator("..")).toHaveCSS("opacity", "1");
   await trigger.hover();
   const volumePopup = page.getByRole("dialog", {
@@ -572,10 +594,12 @@ test("timeline hover marks the click position without seeking until clicked", as
   page,
 }) => {
   await page.goto("/tests/fixtures/media-review.html?review");
-  const review = page.getByRole("dialog", {
-    name: "Video review",
-    exact: true,
-  });
+  const review = page
+    .getByRole("dialog", {
+      name: "Video review",
+      exact: true,
+    })
+    .locator("[data-review-stage]");
   const video = review.locator("video");
   await expect
     .poll(() => video.evaluate((el) => el.readyState))
@@ -615,10 +639,12 @@ test.describe("touch volume controls", () => {
   }) => {
     await page.setViewportSize({ width: 320, height: 320 });
     await page.goto("/tests/fixtures/media-review.html?review");
-    const review = page.getByRole("dialog", {
-      name: "Video review",
-      exact: true,
-    });
+    const review = page
+      .getByRole("dialog", {
+        name: "Video review",
+        exact: true,
+      })
+      .locator("[data-review-stage]");
     const video = review.locator("video");
     await expect(
       review.getByRole("slider", { name: "Video timeline" }),

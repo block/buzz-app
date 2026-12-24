@@ -57,7 +57,7 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
-async function fixture(archived = false) {
+async function fixture(archived = false, solo = true) {
   // jsdom has no layout observer; these assertions concern event ownership, not geometry.
   vi.stubGlobal(
     "ResizeObserver",
@@ -94,7 +94,7 @@ async function fixture(archived = false) {
       ["name", "Work"],
       ["t", "stream"],
       ["private"],
-      ["t", SOLO_LABEL],
+      ...(solo ? [["t", SOLO_LABEL]] : []),
       ...(archived ? [["archived", "true"]] : []),
     ],
   });
@@ -289,7 +289,8 @@ it.each([false, true])(
 it.each([false, true])(
   "the portaled media comments own drops, including when their composer is absent (unavailable=%s)",
   async (unavailable) => {
-    const h = await fixture();
+    // Solo threads are read-only. Exercise uploads in a writable thread.
+    const h = await fixture(false, false);
     const other = vi.fn();
     const session = unavailable
       ? {
@@ -317,7 +318,7 @@ it.each([false, true])(
       </StrictMode>,
     );
     const pane = await screen.findByRole("complementary", {
-      name: "Media comments",
+      name: "Thread",
     });
     expect(view.container.contains(pane)).toBe(false); // Actual document.body portal.
     const target = unavailable

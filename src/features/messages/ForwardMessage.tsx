@@ -55,6 +55,7 @@ import type { OutgoingEvent } from "../relay/outbox";
 import { buzzOpenUrl } from "../navigation/buzz-links";
 import { splitPartition } from "../relay/partition";
 import type { RelaySession } from "../relay/session";
+import { ModalNavigationContext } from "./useModalBoundary";
 import styles from "./ForwardMessage.module.css";
 import { MessageComposer } from "./MessageComposer";
 import { composerMarkdown } from "./composer-markdown";
@@ -74,11 +75,19 @@ type Source = Extract<OpenTarget, { kind: "conversation" }> & {
   forward: string;
 };
 const ForwardMessageContext = createContext<
-  ((row: ChannelMessage) => void) | undefined
+  ((row: ChannelMessage, leave?: () => void) => void) | undefined
 >(undefined);
 /** Set by the provider that renders the dialog and owns pending forwards. */
 const ForwardOwnerContext = createContext(false);
-export const useForwardMessage = () => useContext(ForwardMessageContext);
+export function useForwardMessage() {
+  const forward = useContext(ForwardMessageContext);
+  const leave = useContext(ModalNavigationContext);
+  return useMemo(
+    () =>
+      forward && leave ? (row: ChannelMessage) => forward(row, leave) : forward,
+    [forward, leave],
+  );
+}
 const noSubscribe = () => () => {};
 const emptyOperations: readonly OutgoingEvent[] = [];
 const noOperations = () => emptyOperations;
@@ -241,10 +250,12 @@ export function ForwardMessageProvider({
     setSource(requested);
   const trigger = useRef<HTMLElement | null>(null);
   const [blocked, setBlocked] = useState(false);
+  const [leaveSource, setLeaveSource] = useState<() => void>();
   const open = useCallback(
-    (channelId: string, id: string) => {
+    (channelId: string, id: string, leave?: () => void) => {
       const scopeParts = splitPartition(scope);
       if (!navigation || !scopeParts) return;
+      setLeaveSource(() => leave);
       const entry = navigation.snapshot?.()?.entry;
       const current = entry?.target;
       trigger.current =
@@ -278,7 +289,7 @@ export function ForwardMessageProvider({
     [navigation, ownsDialog, scope],
   );
   const forward = useCallback(
-    (row: ChannelMessage) => {
+    (row: ChannelMessage, leave?: () => void) => {
       if (!active || !session.directMessages?.available) return;
       const target = { channelId: row.channelId, forward: row.id };
       if (
@@ -290,11 +301,12 @@ export function ForwardMessageProvider({
         setBlocked(true);
         return;
       }
-      open(row.channelId, row.id);
+      open(row.channelId, row.id, leave);
     },
     [active, open, pending, session, source],
   );
   const close = (source: Source) => {
+    setLeaveSource(undefined);
     if (
       local &&
       local.source.forward === source.forward &&
@@ -344,6 +356,7 @@ export function ForwardMessageProvider({
               active
             }
             close={() => close(source)}
+            leaveSource={leaveSource}
             finalFocus={trigger}
             lock={(value) => {
               locked.current = value;
@@ -384,6 +397,7 @@ function ForwardMessageDialog({
   open,
   close,
   finalFocus,
+  leaveSource,
   lock,
 }: {
   session: RelaySession;
@@ -394,6 +408,7 @@ function ForwardMessageDialog({
   recovered: PendingForward | undefined;
   open: boolean;
   close(): void;
+  leaveSource: (() => void) | undefined;
   finalFocus: React.RefObject<HTMLElement | null>;
   lock(value: boolean): void;
 }) {
@@ -460,6 +475,7 @@ function ForwardMessageDialog({
     text: string;
     error: boolean;
     navigation?: { label: string; open(): void };
+    reachableOverModal?: boolean;
   }>();
   const fields = useRef<HTMLDivElement>(null);
   const operation = useRef<AbortController | undefined>(undefined);
@@ -735,11 +751,13 @@ function ForwardMessageDialog({
       // You stay where you forwarded from; the notice opens what you sent.
       setNotice({
         text: `Message forwarded to ${to}`,
+        reachableOverModal: !!leaveSource,
         error: false,
         navigation: {
           label: `Open ${to}`,
           open: () => {
             setNotice(undefined);
+            leaveSource?.();
             void navigation.open({
               version: 1,
               kind: "conversation",
@@ -991,6 +1009,7 @@ function ForwardMessageDialog({
           tone={notice.error ? "error" : "success"}
           timeout={notice.error ? 0 : 4000}
           onDismiss={() => setNotice(undefined)}
+          reachableOverModal={!!notice.reachableOverModal}
           navigation={notice.navigation}
         />
       )}

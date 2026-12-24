@@ -12,7 +12,8 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactElement, ReactNode } from "react";
+import { useRef, useState, type ReactElement, type ReactNode } from "react";
+import { MediaReviewFrame } from "./MediaReviewFrame";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { composerDOMFixture } from "./composer-testing";
 import { writeView } from "../../shared/view-state";
@@ -493,6 +494,53 @@ it("forwards a snapshot and note through the chosen person's DM and retires the 
     screen.queryByRole("dialog", { name: "Forward message" }),
   ).not.toBeInTheDocument();
   expect(messages.send).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the viewer open after forwarding until Open takes the reader to the destination", async () => {
+  function Viewer() {
+    const [open, setOpen] = useState(true);
+    const frame = useRef<HTMLElement>(null);
+    const video = useRef<HTMLVideoElement>(null);
+    const navigated = useRef(false);
+    return open ? (
+      <MediaReviewFrame
+        title="Photo"
+        label="Image viewer"
+        frame={frame}
+        video={video}
+        origin={undefined}
+        navigated={navigated}
+        isVideo={false}
+        close={() => setOpen(false)}
+        sidebar={<Trigger />}
+      >
+        {null}
+      </MediaReviewFrame>
+    ) : null;
+  }
+  const user = userEvent.setup();
+  const { navigation } = setup({ content: <Viewer /> });
+  await choose(user);
+  await user.click(
+    screen.getByRole("button", { name: "Forward to Avery Chen" }),
+  );
+  const link = await screen.findByRole("button", { name: "Open Avery Chen" });
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "Forward message" }),
+    ).toBeNull(),
+  );
+  expect(screen.getByRole("dialog", { name: "Image viewer" })).toBeVisible();
+  fireEvent.keyDown(document.body, { key: "F6", code: "F6" });
+  await user.tab();
+  expect(link).toHaveFocus();
+  await user.keyboard("{Enter}");
+  await waitFor(() =>
+    expect(navigation.snapshot().entry.target).toMatchObject({
+      channelId: destination,
+    }),
+  );
+  expect(screen.queryByRole("dialog", { name: "Image viewer" })).toBeNull();
 });
 
 it("opens the forwarded message in the DM from the success notice, with the source behind it", async () => {

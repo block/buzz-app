@@ -47,14 +47,12 @@ function useCode(reader: CodeReader, link: CodeLink, waiting = false) {
   const [code, setCode] = useState<Code | Error>();
   useEffect(() => {
     // A read for an earlier link, or after unmount, shows nothing.
-    let live = true;
-    reader.read(link, { waiting }).then(
-      (read) => live && setCode(read),
-      (failure) => live && setCode(readable(failure)),
+    const controller = new AbortController();
+    reader.read(link, { waiting, signal: controller.signal }).then(
+      (read) => !controller.signal.aborted && setCode(read),
+      (failure) => !controller.signal.aborted && setCode(readable(failure)),
     );
-    return () => {
-      live = false;
-    };
+    return () => controller.abort();
   }, [reader, link, waiting]);
   return code;
 }

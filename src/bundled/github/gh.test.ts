@@ -180,7 +180,7 @@ it("does not ask for room when gh is unavailable", async () => {
   expect(room).not.toHaveBeenCalled();
 });
 
-it("asks the host for room only where someone waits on the read", async () => {
+it("asks the host for room when someone still waits after a refusal", async () => {
   const starts: (HostProcessOptions | undefined)[] = [];
   const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
     starts.push(options);
@@ -258,6 +258,51 @@ it("rechecks the wait after queued room becomes available", async () => {
   await expect(second).rejects.toThrow(GhProcessLimit);
   expect(secondRoomChecks).toBe(2);
   expect(starts).toHaveLength(3);
+});
+
+it("releases cancelled and timed-out queued room retries without starting gh", async () => {
+  const releases: (() => void)[] = [];
+  const starts: (HostProcessOptions | undefined)[] = [];
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    starts.push(options);
+    if (!options?.makeRoom) throw PROCESS_LIMIT;
+    let exit!: (code: number | null) => void;
+    return {
+      write: async () => {},
+      end: async () => options.onStdout?.('{"data":{"ok":true}}'),
+      kill: vi.fn(async () => exit(null)),
+      exited: new Promise<number | null>((resolve) => {
+        exit = resolve;
+        releases.push(() => resolve(0));
+      }),
+    };
+  });
+  const gh = gitHubCli({ spawn });
+  const first = gh?.("query{}", {}, undefined, () => ({
+    signal: new AbortController().signal,
+  }));
+  await vi.waitFor(() => expect(starts).toHaveLength(2));
+
+  const cancelled = new AbortController();
+  const timedOut = new AbortController();
+  const cancelReason = new Error("caller cancelled");
+  const second = gh?.("query{}", {}, cancelled.signal, () => ({
+    signal: cancelled.signal,
+  }));
+  const third = gh?.("query{}", {}, timedOut.signal, () => ({
+    signal: timedOut.signal,
+  }));
+  await vi.waitFor(() => expect(starts).toHaveLength(4));
+  cancelled.abort(cancelReason);
+  timedOut.abort(new DOMException("deadline", "TimeoutError"));
+
+  await expect(second).rejects.toBe(cancelReason);
+  await expect(third).rejects.toBeInstanceOf(GhProcessLimit);
+  expect(starts).toHaveLength(4);
+
+  releases[0]?.();
+  await expect(first).resolves.toEqual({ ok: true });
+  expect(starts).toHaveLength(4);
 });
 
 function diffSpawn(stdout: readonly string[], code: number, stderr = "") {

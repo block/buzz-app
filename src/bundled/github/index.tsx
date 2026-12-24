@@ -626,7 +626,7 @@ function ObjectPanel({
   );
   // The store keeps the diff, so a panel opened again shows it at once.
   const readDiff = useCallback<GitHubDiff>(
-    (pull) => states.diff(reference.url, pull),
+    (pull, signal) => states.diff(reference.url, pull, signal),
     [states, reference.url],
   );
   const files =

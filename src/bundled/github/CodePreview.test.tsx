@@ -37,10 +37,15 @@ const text = Array.from({ length: 30 }, (_, i) => `const v${i + 1} = ${i + 1};`)
 
 function reader(code: Code | Error = { ref: "main", path: "src/a.ts", text }) {
   return {
-    read: vi.fn(async (_link: CodeLink, _options?: { waiting?: boolean }) => {
-      if (code instanceof Error) throw code;
-      return code;
-    }),
+    read: vi.fn(
+      async (
+        _link: CodeLink,
+        _options?: { waiting?: boolean; signal?: AbortSignal },
+      ) => {
+        if (code instanceof Error) throw code;
+        return code;
+      },
+    ),
   } satisfies CodeReader;
 }
 /** The line numbers a code view draws, once it has drawn. */
@@ -178,6 +183,17 @@ it("only lets the code panel ask the host to make room", async () => {
   );
   expect(await drawnLines(panel.container)).toHaveLength(30);
   expect(code.read.mock.calls[1]?.[1]?.waiting).toBe(true);
+  const signal = code.read.mock.calls[1]?.[1]?.signal;
+  expect(signal).toBeInstanceOf(AbortSignal);
+  expect(signal?.aborted).toBe(false);
+  const nextUrl = `${base}/blob/main/src/b.ts#L1-L3`;
+  panel.rerender(<CodePanel target={nextUrl} close={() => {}} reader={code} />);
+  expect(signal?.aborted).toBe(true);
+  const nextSignal = code.read.mock.calls[2]?.[1]?.signal;
+  expect(nextSignal).toBeInstanceOf(AbortSignal);
+  expect(nextSignal?.aborted).toBe(false);
+  panel.unmount();
+  expect(nextSignal?.aborted).toBe(true);
 });
 
 it("says when the lines are gone, or why a file can't be read, and drops unpreviewable files from the rail", async () => {

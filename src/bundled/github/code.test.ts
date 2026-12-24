@@ -19,7 +19,30 @@ afterEach(() => {
 
 const base = "https://github.com/example-org/sample";
 
-it("makes room for a waited file read instead of falling back to the public API", async () => {
+const successfulProcess = (options?: HostProcessOptions) => {
+  let exit!: (code: number | null) => void;
+  return {
+    write: async () => {},
+    end: async () => {
+      options?.onStdout?.(
+        JSON.stringify({
+          data: {
+            repository: {
+              f0: { byteSize: 3, isBinary: false, text: "ok\n" },
+            },
+          },
+        }),
+      );
+      exit(0);
+    },
+    kill: vi.fn(async () => exit(null)),
+    exited: new Promise<number | null>((resolve) => {
+      exit = resolve;
+    }),
+  };
+};
+
+it("makes room for a waited file read before public fallback", async () => {
   const starts: (HostProcessOptions | undefined)[] = [];
   const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
     starts.push(options);
@@ -62,7 +85,69 @@ it("makes room for a waited file read instead of falling back to the public API"
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it("does not cache a process-limit refusal from a background code read", async () => {
+it("uses a public file when a waited read cannot make room", async () => {
+  const spawn = vi.fn(async () => {
+    throw PROCESS_LIMIT;
+  });
+  const fetch = vi.fn(async () => new Response("public file\n"));
+  vi.stubGlobal("fetch", fetch);
+  const reader = createCodeReader(gitHubCli({ spawn }));
+  const link = parseCodeLink(`${base}/blob/main/src/a.ts`);
+  if (!link) throw new Error("unparsed");
+
+  await expect(reader.read(link, { waiting: true })).resolves.toEqual({
+    ref: "main",
+    path: "src/a.ts",
+    text: "public file\n",
+  });
+  expect(spawn).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+it("upgrades an in-flight code card read when a panel joins", async () => {
+  const starts: (HostProcessOptions | undefined)[] = [];
+  let firstStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    firstStarted = resolve;
+  });
+  let refuseFirst!: () => void;
+  const firstStart = new Promise<never>((_resolve, reject) => {
+    refuseFirst = () => reject(PROCESS_LIMIT);
+  });
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    starts.push(options);
+    if (starts.length === 1) firstStarted();
+    if (starts.length === 1) await firstStart;
+    if (!options?.makeRoom) throw PROCESS_LIMIT;
+    return successfulProcess(options);
+  });
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const link = parseCodeLink(`${base}/blob/main/src/a.ts#L1`);
+  if (!link) throw new Error("unparsed");
+  const reader = createCodeReader(gitHubCli({ spawn }));
+
+  const cardRead = reader.read(link);
+  await started;
+  expect(spawn).toHaveBeenCalledTimes(1);
+  const panelController = new AbortController();
+  const panelRead = reader.read(link, {
+    waiting: true,
+    signal: panelController.signal,
+  });
+  refuseFirst();
+
+  const [card, panel] = await Promise.all([cardRead, panelRead]);
+  expect(card).toEqual({ ref: "main", path: "src/a.ts", text: "ok\n" });
+  expect(panel).toEqual(card);
+  expect(starts).toHaveLength(2);
+  expect(starts[0]?.makeRoom).toBeUndefined();
+  expect(starts[1]?.makeRoom?.signal).toBeInstanceOf(AbortSignal);
+  expect(fetch).not.toHaveBeenCalled();
+  panelController.abort();
+});
+
+it("does not ask for room or cache a refusal from an unjoined code card read", async () => {
   const starts: (HostProcessOptions | undefined)[] = [];
   const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
     starts.push(options);
@@ -88,7 +173,7 @@ it("does not cache a process-limit refusal from a background code read", async (
       }),
     };
   });
-  const fetch = vi.fn();
+  const fetch = vi.fn(async () => new Response(null, { status: 404 }));
   vi.stubGlobal("fetch", fetch);
   const link = parseCodeLink(`${base}/blob/main/src/a.ts#L1`);
   if (!link) throw new Error("unparsed");
@@ -103,7 +188,174 @@ it("does not cache a process-limit refusal from a background code read", async (
   expect(starts[0]?.makeRoom).toBeUndefined();
   expect(starts[1]?.makeRoom).toBeUndefined();
   expect(starts[2]?.makeRoom?.signal).toBeInstanceOf(AbortSignal);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("keeps asking for room when a code card joins a waited file read", async () => {
+  const starts: (HostProcessOptions | undefined)[] = [];
+  let firstStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    firstStarted = resolve;
+  });
+  let refuseFirst!: () => void;
+  const firstStart = new Promise<never>((_resolve, reject) => {
+    refuseFirst = () => reject(PROCESS_LIMIT);
+  });
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    starts.push(options);
+    if (starts.length === 1) firstStarted();
+    if (starts.length === 1) await firstStart;
+    if (!options?.makeRoom) throw PROCESS_LIMIT;
+    return successfulProcess(options);
+  });
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const link = parseCodeLink(`${base}/blob/main/src/a.ts#L1`);
+  if (!link) throw new Error("unparsed");
+  const reader = createCodeReader(gitHubCli({ spawn }));
+
+  const panelController = new AbortController();
+  const panelRead = reader.read(link, {
+    waiting: true,
+    signal: panelController.signal,
+  });
+  await started;
+  expect(spawn).toHaveBeenCalledTimes(1);
+  const cardRead = reader.read(link);
+  refuseFirst();
+
+  const [panel, card] = await Promise.all([panelRead, cardRead]);
+  expect(panel).toEqual({ ref: "main", path: "src/a.ts", text: "ok\n" });
+  expect(card).toEqual(panel);
+  expect(starts).toHaveLength(2);
+  expect(starts[0]?.makeRoom).toBeUndefined();
+  expect(starts[1]?.makeRoom?.signal).toBeInstanceOf(AbortSignal);
   expect(fetch).not.toHaveBeenCalled();
+  panelController.abort();
+});
+
+it("loads a public code card at the process limit and retries a private one", async () => {
+  const spawn = vi.fn(async () => {
+    throw PROCESS_LIMIT;
+  });
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(new Response("public file\n"))
+    .mockResolvedValue(new Response(null, { status: 404 }));
+  vi.stubGlobal("fetch", fetch);
+  const reader = createCodeReader(gitHubCli({ spawn }));
+  const publicLink = parseCodeLink(`${base}/blob/main/public.ts`);
+  const privateLink = parseCodeLink(`${base}/blob/main/private.ts`);
+  if (!publicLink || !privateLink) throw new Error("unparsed");
+
+  await expect(reader.read(publicLink)).resolves.toEqual({
+    ref: "main",
+    path: "public.ts",
+    text: "public file\n",
+  });
+  await expect(reader.read(privateLink)).rejects.toBeInstanceOf(GhProcessLimit);
+  await expect(reader.read(privateLink)).rejects.toBeInstanceOf(GhProcessLimit);
+  expect(spawn).toHaveBeenCalledTimes(3);
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it("stops asking for room when the only code panel closes", async () => {
+  let roomSignal: AbortSignal | undefined;
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    if (!options?.makeRoom) throw PROCESS_LIMIT;
+    roomSignal = options.makeRoom.signal;
+    return new Promise<never>((_resolve, reject) => {
+      roomSignal?.addEventListener("abort", () => reject(roomSignal?.reason), {
+        once: true,
+      });
+    });
+  });
+  const fetch = vi.fn(async () => new Response(null, { status: 404 }));
+  vi.stubGlobal("fetch", fetch);
+  const reader = createCodeReader(gitHubCli({ spawn }));
+  const link = parseCodeLink(`${base}/blob/main/private.ts`);
+  if (!link) throw new Error("unparsed");
+  const panel = new AbortController();
+  const read = reader.read(link, { waiting: true, signal: panel.signal });
+  await vi.waitFor(() => expect(roomSignal).toBeInstanceOf(AbortSignal));
+  panel.abort(new Error("panel closed"));
+  await expect(read).rejects.toBeInstanceOf(GhProcessLimit);
+  expect(roomSignal?.aborted).toBe(true);
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+it("keeps a code read asking for room while another panel still waits", async () => {
+  let roomSignal: AbortSignal | undefined;
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    if (!options?.makeRoom) throw PROCESS_LIMIT;
+    roomSignal = options.makeRoom.signal;
+    return new Promise<never>((_resolve, reject) => {
+      roomSignal?.addEventListener("abort", () => reject(roomSignal?.reason), {
+        once: true,
+      });
+    });
+  });
+  const fetch = vi.fn(async () => new Response(null, { status: 404 }));
+  vi.stubGlobal("fetch", fetch);
+  const reader = createCodeReader(gitHubCli({ spawn }));
+  const link = parseCodeLink(`${base}/blob/main/private.ts`);
+  if (!link) throw new Error("unparsed");
+  const first = new AbortController();
+  const second = new AbortController();
+  const firstRead = reader.read(link, { waiting: true, signal: first.signal });
+  await vi.waitFor(() => expect(roomSignal).toBeInstanceOf(AbortSignal));
+  const secondRead = reader.read(link, {
+    waiting: true,
+    signal: second.signal,
+  });
+
+  first.abort(new Error("first panel closed"));
+  expect(roomSignal?.aborted).toBe(false);
+  second.abort(new Error("last panel closed"));
+  expect(roomSignal?.aborted).toBe(true);
+  await expect(Promise.all([firstRead, secondRead])).rejects.toBeInstanceOf(
+    GhProcessLimit,
+  );
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+it("upgrades a failed public fallback when a panel joins the same code read", async () => {
+  const starts: (HostProcessOptions | undefined)[] = [];
+  let resolveFetch!: (response: Response) => void;
+  let fetchStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    fetchStarted = resolve;
+  });
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    starts.push(options);
+    if (!options?.makeRoom) throw PROCESS_LIMIT;
+    return successfulProcess(options);
+  });
+  const fetch = vi.fn(
+    () =>
+      new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+        fetchStarted();
+      }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  const reader = createCodeReader(gitHubCli({ spawn }));
+  const link = parseCodeLink(`${base}/blob/main/private.ts`);
+  if (!link) throw new Error("unparsed");
+  const cardRead = reader.read(link);
+  await started;
+  const panel = new AbortController();
+  const panelRead = reader.read(link, { waiting: true, signal: panel.signal });
+  resolveFetch(new Response(null, { status: 502 }));
+
+  const [card, visible] = await Promise.all([cardRead, panelRead]);
+  expect(card).toEqual(visible);
+  expect(card.text).toBe("ok\n");
+  expect(starts).toHaveLength(3);
+  expect(starts[0]?.makeRoom).toBeUndefined();
+  expect(starts[1]?.makeRoom).toBeUndefined();
+  expect(starts[2]?.makeRoom?.signal).toBeInstanceOf(AbortSignal);
+  panel.abort();
 });
 
 it("parses file, line and range links", () => {

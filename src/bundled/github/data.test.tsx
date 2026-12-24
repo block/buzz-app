@@ -58,6 +58,30 @@ it("makes room for a panel read and keeps it signed in at the process limit", as
   expect(starts[1]?.makeRoom?.signal).toBe(signal);
   expect(fetch).not.toHaveBeenCalled();
 });
+
+it("uses public issue details when a panel cannot make room", async () => {
+  const spawn = vi.fn(async () => {
+    throw PROCESS_LIMIT;
+  });
+  const fetch = vi.fn(async () =>
+    Response.json({
+      title: "Public issue",
+      state: "open",
+      user: { login: "author" },
+    }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  const signal = new AbortController().signal;
+  await expect(
+    loadGitHubObject(issue, signal, gitHubCli({ spawn })),
+  ).resolves.toMatchObject({
+    details: { title: "Public issue" },
+    signedIn: false,
+  });
+  expect(spawn).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
 it("loads PR details and preserves merged state, branches, and change counts", async () => {
   const fetch = vi.fn().mockResolvedValue(
     new Response(

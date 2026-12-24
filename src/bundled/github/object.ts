@@ -5,6 +5,7 @@
 import { isRetryableRead, retryRead } from "../../features/relay/read-retry";
 import { loadGitHubDetails, type GitHubDetails } from "./data";
 import {
+  GhProcessLimit,
   GhUnavailable,
   GitHubError,
   type GitHubCli,
@@ -47,6 +48,16 @@ async function readGitHubObject(
         signedIn: true,
       };
     } catch (error) {
+      if (error instanceof GhProcessLimit) {
+        try {
+          return {
+            details: await loadGitHubDetails(reference, signal),
+            signedIn: false,
+          };
+        } catch {
+          throw error;
+        }
+      }
       if (!(error instanceof GhUnavailable)) throw readable(error);
     }
   return {

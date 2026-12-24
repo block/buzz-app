@@ -71,6 +71,88 @@ it("shows Kotlin syntax from a GitHub PR diff without losing its patch rows", as
   );
 });
 
+it("keeps a loaded diff when Changes is hidden and shown again", async () => {
+  const patch = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1 +1 @@
+-const a = 1;
++const a = 2;
+`;
+  const diff = vi.fn(async () => patch);
+  const props = {
+    url: "https://github.com/example-org/sample/pull/1",
+    pull: { repository: "example-org/sample", base: "a", head: "b" },
+    diff,
+  };
+  const view = render(<PullFiles {...props} visible />);
+  expect(await screen.findByRole("region", { name: "a.ts" })).toBeTruthy();
+  view.rerender(<PullFiles {...props} visible={false} />);
+  view.rerender(<PullFiles {...props} visible />);
+  expect(diff).toHaveBeenCalledOnce();
+  expect(screen.getByRole("region", { name: "a.ts" })).toBeTruthy();
+});
+
+it("reads a new diff when the head changes after a loaded read", async () => {
+  const patch = (value: number) => `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1 +1 @@
+-const a = 1;
++const a = ${value};
+`;
+  const diff = vi.fn(async ({ head }: { head: string }) =>
+    patch(head === "first" ? 2 : 3),
+  );
+  const props = {
+    url: "https://github.com/example-org/sample/pull/1",
+    pull: { repository: "example-org/sample", base: "main", head: "first" },
+    diff,
+  };
+  const show = (head: string) => (
+    <div>
+      <PullFiles key={head} {...props} pull={{ ...props.pull, head }} visible />
+    </div>
+  );
+  const { container, rerender } = render(show("first"));
+  const diffText = () =>
+    container.querySelector("diffs-container")?.shadowRoot?.textContent ?? "";
+  await vi.waitFor(() => expect(diffText()).toContain("const a = 2;"));
+
+  rerender(show("second"));
+
+  await vi.waitFor(() => expect(diffText()).toContain("const a = 3;"));
+  expect(diff).toHaveBeenCalledTimes(2);
+});
+
+it("tries again when a failed diff is shown again", async () => {
+  const patch = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1 +1 @@
+-const a = 1;
++const a = 2;
+`;
+  let fail = true;
+  const diff = vi.fn(async () => {
+    if (fail) throw new Error("temporary failure");
+    return patch;
+  });
+  const props = {
+    url: "https://github.com/example-org/sample/pull/1",
+    pull: { repository: "example-org/sample", base: "a", head: "b" },
+    diff,
+  };
+  const view = render(<PullFiles {...props} visible />);
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("temporary failure");
+  view.rerender(<PullFiles {...props} visible={false} />);
+  fail = false;
+  view.rerender(<PullFiles {...props} visible />);
+  expect(await screen.findByRole("region", { name: "a.ts" })).toBeTruthy();
+  expect(diff).toHaveBeenCalledTimes(2);
+});
+
 it("keeps scroll position across hidden tab toggles", async () => {
   const patch = `diff --git a/a.ts b/a.ts
 --- a/a.ts

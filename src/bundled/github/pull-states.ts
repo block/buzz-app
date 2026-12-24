@@ -273,9 +273,13 @@ export type PullStates = Readonly<{
    * base or size as last read changes, nobody has watched or asked for it in
    * a while, or other diffs were asked for since. Readers asking while it is
    * read share the read; one that failed is read again. A kept diff is
-   * dropped when any read of its pull request fails, so none is shown past a
-   * failed read. Throws where diffs cannot be read. */
-  diff(url: string, pull: Parameters<GitHubDiff>[0]): Promise<string>;
+   * dropped when a read of its pull request fails for a reason other than
+   * the host process limit. Throws where diffs cannot be read. */
+  diff(
+    url: string,
+    pull: Parameters<GitHubDiff>[0],
+    signal?: AbortSignal,
+  ): Promise<string>;
   /** How many times the diff kept for `url` was dropped because a read of it
    * failed; its watchers are told. Whoever shows that diff reads it again
    * when this changes, so it is not left on screen. */
@@ -678,12 +682,7 @@ async function readStates(
       reason instanceof Error ? reason : new Error(String(reason)),
     );
   });
-  const room = roomFor(urls);
-  try {
-    await readText(gh, urls, states, asks, signal, room.makeRoom);
-  } finally {
-    room.close();
-  }
+  await readText(gh, urls, states, asks, signal, roomFor);
   return states;
 }
 
@@ -777,7 +776,7 @@ async function readText(
   states: (PullState | Error)[],
   asks: (url: string) => Asked,
   signal: AbortSignal,
-  room: MakeRoom,
+  roomFor: RoomFor,
 ) {
   const wanted: string[] = [];
   for (const [i, url] of urls.entries()) {
@@ -796,17 +795,27 @@ async function readText(
   }
   const asking = wanted.slice(0, FEEDBACK_READ);
   if (!asking.length) return;
+  const textIds = new Set(asking);
+  const textUrls = urls.filter((url, i) => {
+    const state = states[i];
+    if (!state || state instanceof Error || !state.feedback) return false;
+    const { wantsText } = asks(url);
+    return state.feedback.ids.some((id) => textIds.has(id) && wantsText(id));
+  });
+  const room = roomFor(textUrls);
   let found: Feedback[];
   try {
     const answer = await gh<{ nodes?: unknown }>(
       TEXT,
       { ids: asking.map((id) => id.slice(id.indexOf("/") + 1)) },
       signal,
-      room,
+      room.makeRoom,
     );
     found = parseFeedback(answer.nodes);
   } catch {
     return;
+  } finally {
+    room.close();
   }
   const text = new Map(found.map((item) => [item.id, item]));
   for (const [i, state] of states.entries()) {
@@ -963,15 +972,32 @@ export function createPullStates(
   /** The diffs kept, by pull request, the longest unasked first; each with
    * what it was read for, when it was last asked for, and how to stop its
    * read when it is read again. */
-  const diffs = new Map<
-    string,
-    {
-      key: string;
-      diff: Promise<string>;
-      at: number;
-      controller: AbortController;
-    }
-  >();
+  type DiffEntry = {
+    key: string;
+    diff: Promise<string>;
+    at: number;
+    controller: AbortController;
+    waiting: Set<AbortSignal>;
+    room?: AbortController;
+    roomEnded: boolean;
+    settled: boolean;
+  };
+  const diffs = new Map<string, DiffEntry>();
+  const hasDiffWaiter = (entry: { waiting: Set<AbortSignal> }) =>
+    [...entry.waiting].some((signal) => !signal.aborted);
+  const watchDiff = (entry: DiffEntry, signal: AbortSignal | undefined) => {
+    if (!signal || signal.aborted || entry.waiting.has(signal)) return;
+    entry.waiting.add(signal);
+    const leave = () => {
+      entry.waiting.delete(signal);
+      if (entry.room && !entry.settled && !hasDiffWaiter(entry)) {
+        entry.roomEnded = true;
+        entry.room.abort();
+      }
+    };
+    signal.addEventListener("abort", leave, { once: true });
+    if (signal.aborted) leave();
+  };
   /** Whether the diff kept for `url` is past keeping: nobody has watched,
    * polled or asked for it in a while. */
   const diffExpired = (url: string, at: number, now: number) =>
@@ -1349,7 +1375,9 @@ export function createPullStates(
           : typeof prior === "object"
             ? prior
             : "failed";
-        if (!error || state === "failed") readAt.set(url, now);
+        if (error instanceof GhProcessLimit && state === "failed")
+          readAt.delete(url);
+        else if (!error || state === "failed") readAt.set(url, now);
         polledAt.set(url, now);
         notBefore.delete(url);
         if (plannedAll(url)) needed.delete(url);
@@ -1371,8 +1399,10 @@ export function createPullStates(
         }
         if (error?.message !== failed) failing.push(url);
         const at = readAt.get(url) ?? now;
-        for (const { resolve } of asked.get(url)?.waiting ?? [])
-          resolve({ state, readAt: at, error });
+        for (const waiter of asked.get(url)?.waiting ?? [])
+          if (error instanceof GhProcessLimit && state === "failed")
+            waiter.reject(error);
+          else waiter.resolve({ state, readAt: at, error });
         asked.delete(url);
         // An unchanged state keeps its object, so whoever shows it is left be.
         if (same(states.get(url), state)) continue;
@@ -1629,7 +1659,7 @@ export function createPullStates(
         if (waiter.active) schedule();
       });
     },
-    diff(raw, pull) {
+    diff(raw, pull, signal) {
       const url = keyOf(raw);
       if (!url || !readDiff)
         return Promise.reject(new GhUnavailable("Reading diffs needs gh"));
@@ -1644,36 +1674,61 @@ export function createPullStates(
       ]);
       const kept = diffs.get(url);
       diffs.delete(url);
+      const roomEnded =
+        kept?.key === key && kept.roomEnded && !kept.controller.signal.aborted;
       if (kept?.key === key && !diffExpired(url, kept.at, now)) {
-        kept.at = now;
-        diffs.set(url, kept);
-        return kept.diff;
+        if (!roomEnded) {
+          kept.at = now;
+          watchDiff(kept, signal);
+          diffs.set(url, kept);
+          return kept.diff;
+        }
       }
-      // Read again: the read it replaces is no longer wanted.
-      kept?.controller.abort();
+      // Stop a stale read. A room waiter leaving only ends its room request;
+      // the shared read continues for anyone already using it.
+      if (!roomEnded) kept?.controller.abort();
       // Shared, so no one reader's leaving cancels it: a panel closed while
       // it reads ignores the answer, and the next one opened takes it.
       const controller = new AbortController();
-      const diff = readDiff(pull, controller.signal, () => ({
-        signal: controller.signal,
-      })).catch((error: unknown) => {
-        // A read since replaced or dropped says nothing; one pushed out of
-        // what is kept still does.
-        if (controller.signal.aborted) throw error;
-        if (diffs.get(url)?.diff === diff) diffs.delete(url);
-        // Nor the rest, while gh cannot read them. Its own reader already
-        // shows why.
-        if (error instanceof GhUnavailable)
-          dropDiffs([...diffs.keys()].filter((other) => other !== url));
-        throw error;
-      });
-      diffs.set(url, { key, diff, at: now, controller });
+      const entry: DiffEntry = {
+        key,
+        diff: Promise.resolve(""),
+        at: now,
+        controller,
+        waiting: new Set<AbortSignal>(),
+        roomEnded: false,
+        settled: false,
+      };
+      watchDiff(entry, signal);
+      entry.diff = readDiff(pull, controller.signal, () => {
+        if (!hasDiffWaiter(entry) || controller.signal.aborted)
+          return undefined;
+        entry.room ??= new AbortController();
+        return {
+          signal: AbortSignal.any([controller.signal, entry.room.signal]),
+        };
+      })
+        .catch((error: unknown) => {
+          // A read since replaced or dropped says nothing; one pushed out of
+          // what is kept still does.
+          if (controller.signal.aborted) throw error;
+          if (diffs.get(url) === entry) diffs.delete(url);
+          // Nor the rest, while gh cannot read them. Its own reader already
+          // shows why.
+          if (error instanceof GhUnavailable)
+            dropDiffs([...diffs.keys()].filter((other) => other !== url));
+          throw error;
+        })
+        .finally(() => {
+          entry.settled = true;
+        });
+      diffs.set(url, entry);
       for (const old of diffs.keys()) {
         if (diffs.size <= KEPT_DIFFS) break;
         diffs.delete(old);
       }
       sweepLater();
-      return diff;
+      return entry.diff;
     },
     diffDrops(raw) {
       const url = keyOf(raw);

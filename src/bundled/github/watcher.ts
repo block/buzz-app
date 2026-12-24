@@ -381,10 +381,15 @@ export function watchPulls(
                 emit(text);
               } catch {}
             };
-            if (watch.failures === FAILURE_WARNING)
+            if (watch.failures === FAILURE_WARNING) {
+              const reason =
+                read?.error instanceof GhProcessLimit
+                  ? "Buzz was running too many programs."
+                  : "Check that gh is signed in and can see it.";
               tell(
-                `${pull.url} could not be read with gh, or you could not be woken, for ${FAILURE_WARNING} minutes. The watch keeps trying for a day before it ends; check that gh is signed in and can see it.`,
+                `${pull.url} could not be read with gh, or you could not be woken, for ${FAILURE_WARNING} minutes. The watch keeps trying for a day before it ends. ${reason}`,
               );
+            }
             if ((watch.failures ?? 0) >= FAILURE_LIMIT) {
               tell(
                 `Stopped watching ${pull.url}: it could not be read with gh, or you could not be woken, for a day. Call github_watch_pr again to retry.`,

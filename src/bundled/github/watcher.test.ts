@@ -16,7 +16,7 @@ import {
   type Host,
   type HostProcessOptions,
 } from "../../features/host/service";
-import { gitHubCli, GitHubError, type GitHubCli } from "./gh";
+import { GhProcessLimit, gitHubCli, GitHubError, type GitHubCli } from "./gh";
 import { createManualChecks } from "./manual-checks";
 import { createPullStates } from "./pull-states";
 import { gitHubPulls } from "./service";
@@ -1014,6 +1014,18 @@ describe("github_watch_pr", () => {
     expect(app.texts()).toHaveLength(2);
     expect(app.texts()[1]).toContain(`Stopped watching ${url}`);
     expect([...app.completed]).toHaveLength(1);
+    app.dispose();
+  });
+
+  it("names the process limit in its hour warning", async () => {
+    const app = setup();
+    await app.call({ url });
+    app.github.mockRejectedValue(new GhProcessLimit());
+    await vi.advanceTimersByTimeAsync(61 * POLL_MS);
+    expect(app.texts()).toEqual([
+      expect.stringContaining("Buzz was running too many programs."),
+    ]);
+    expect(app.texts()[0]).not.toMatch(/check that gh is signed in/i);
     app.dispose();
   });
 

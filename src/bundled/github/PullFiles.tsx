@@ -308,7 +308,11 @@ export function PullFiles({
   useEffect(() => {
     if (loaded.current || (!visible && readFailed.current)) return;
     const controller = new AbortController();
-    diff({ repository, base, head, merged }, controller.signal).then(
+    // Hidden, it reads ahead without waiting, so it never makes room.
+    diff(
+      { repository, base, head, merged },
+      visible ? controller.signal : undefined,
+    ).then(
       (content) => {
         if (!controller.signal.aborted) {
           loaded.current = true;

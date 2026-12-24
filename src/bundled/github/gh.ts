@@ -5,6 +5,7 @@
 // reads GitHub's answer back. A process rather than a host command because
 // `gh` exits non-zero on a GraphQL error, and the answer it still prints is
 // the only place the reason is.
+import { limited } from "../../features/agents/session-usage";
 import {
   PROCESS_LIMIT,
   type Host,
@@ -46,16 +47,8 @@ export type MakeRoom = () => HostProcessOptions["makeRoom"];
 
 const DEADLINE_MS = 20_000;
 
-type RoomRetry = {
-  work: () => Promise<unknown>;
-  signal?: AbortSignal;
-  roomSignal: AbortSignal;
-  resolve: (value: unknown) => void;
-  reject: (reason: unknown) => void;
-  cancel: () => void;
-};
-const roomRetries: RoomRetry[] = [];
-let retrying = false;
+// Room is asked for one gh at a time.
+const roomTurn = limited(1);
 const timedOut = (reason: unknown) =>
   typeof reason === "object" &&
   reason !== null &&
@@ -65,54 +58,21 @@ const abortReason = (signal?: AbortSignal) => {
   if (!signal?.aborted) return undefined;
   return timedOut(signal.reason) ? new GhProcessLimit() : signal.reason;
 };
-const nextRoomRetry = () => {
-  if (retrying) return;
-  const next = roomRetries.shift();
-  if (!next) return;
-  retrying = true;
-  next.signal?.removeEventListener("abort", next.cancel);
-  next.roomSignal.removeEventListener("abort", next.cancel);
-  const cancelled = abortReason(next.signal);
-  if (cancelled !== undefined || next.roomSignal.aborted) {
-    next.reject(cancelled ?? new GhProcessLimit());
-    retrying = false;
-    nextRoomRetry();
-    return;
-  }
-  void next
-    .work()
-    .then(next.resolve, next.reject)
-    .finally(() => {
-      retrying = false;
-      nextRoomRetry();
-    });
-};
+/** Runs `work` in its turn. Until then, either signal releases the caller. */
 const roomRetry = <T>(
   work: () => Promise<T>,
   signal: AbortSignal | undefined,
   roomSignal: AbortSignal,
 ) =>
   new Promise<T>((resolve, reject) => {
-    const item: RoomRetry = {
-      work,
-      ...(signal === undefined ? {} : { signal }),
-      roomSignal,
-      resolve: (value) => resolve(value as T),
-      reject,
-      cancel: () => {
-        const index = roomRetries.indexOf(item);
-        if (index < 0) return;
-        roomRetries.splice(index, 1);
-        signal?.removeEventListener("abort", item.cancel);
-        roomSignal.removeEventListener("abort", item.cancel);
-        reject(abortReason(signal) ?? new GhProcessLimit());
-        nextRoomRetry();
-      },
-    };
-    signal?.addEventListener("abort", item.cancel, { once: true });
-    roomSignal.addEventListener("abort", item.cancel, { once: true });
-    roomRetries.push(item);
-    nextRoomRetry();
+    const waits = signal ? AbortSignal.any([signal, roomSignal]) : roomSignal;
+    const gaveUp = () => reject(abortReason(signal) ?? new GhProcessLimit());
+    if (waits.aborted) return gaveUp();
+    waits.addEventListener("abort", gaveUp, { once: true });
+    void roomTurn(async () => {
+      waits.removeEventListener("abort", gaveUp);
+      if (!waits.aborted) resolve(await work());
+    }).catch(reject);
   });
 
 type Spawn = NonNullable<Host["spawn"]>;
@@ -137,8 +97,7 @@ async function runGh(
     room?: MakeRoom;
   },
 ): Promise<Output> {
-  const initiallyAborted = abortReason(signal);
-  if (initiallyAborted !== undefined) throw initiallyAborted;
+  signal?.throwIfAborted();
   let stdout = "";
   let stderr = "";
   const overflow = new AbortController();
@@ -162,32 +121,24 @@ async function runGh(
       );
     }
   };
-  const finish = async (
-    process: Awaited<ReturnType<Spawn>>,
-    retrySignal?: AbortSignal,
-  ) => {
+  const finish = async (process: Awaited<ReturnType<Spawn>>) => {
     const limit = AbortSignal.timeout(DEADLINE_MS);
     const stop = () => void process.kill();
-    const signals = [signal, retrySignal, limit, overflow.signal].filter(
+    const signals = [signal, limit, overflow.signal].filter(
       (item): item is AbortSignal => !!item,
     );
     const abort = AbortSignal.any(signals);
-    const throwIfAborted = () => {
-      if (!abort.aborted) return;
-      const reason = abort.reason;
-      throw timedOut(reason) ? new GhProcessLimit() : reason;
-    };
     abort.addEventListener("abort", stop, { once: true });
     try {
       // The caller may have given up while gh was starting.
       if (abort.aborted) {
         stop();
         await process.exited;
-        throwIfAborted();
+        abort.throwIfAborted();
       }
       await process.end(input);
       const code = await process.exited;
-      throwIfAborted();
+      abort.throwIfAborted();
       return { stdout, stderr, code };
     } finally {
       abort.removeEventListener("abort", stop);
@@ -197,11 +148,15 @@ async function runGh(
   try {
     process = await start();
   } catch (error) {
+    // A deadline means the limit only for a gh that was refused.
+    if (error !== PROCESS_LIMIT) {
+      signal?.throwIfAborted();
+      throw error;
+    }
     const aborted = abortReason(signal);
     if (aborted !== undefined) throw aborted;
     // Only an explicit wait can ask an idle process to stand down. Serialize
     // those retries for the whole gh process, then check the wait again.
-    if (error !== PROCESS_LIMIT) throw error;
     const waiting = room?.();
     if (!waiting || waiting.signal.aborted) throw new GhProcessLimit();
     return roomRetry(
@@ -218,7 +173,7 @@ async function runGh(
           if (error === PROCESS_LIMIT) throw new GhProcessLimit();
           throw error;
         }
-        return finish(retry, joined.signal);
+        return finish(retry);
       },
       signal,
       waiting.signal,

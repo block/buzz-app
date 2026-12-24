@@ -178,9 +178,11 @@ it("does not keep a mixed-page process-limit refusal as a fresh failed read", as
     expect(states.get(last)).toMatchObject({ state: "open" });
 
     refused = false;
-    await expect(states.read(first, { maxAge: 0 })).resolves.toMatchObject({
-      state: { state: "open" },
-    });
+    await expect(states.read(first, { maxAge: 60_000 })).resolves.toMatchObject(
+      {
+        state: { state: "open" },
+      },
+    );
     expect(gh).toHaveBeenCalledTimes(3);
   } finally {
     for (const stop of stops) stop();

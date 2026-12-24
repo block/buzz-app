@@ -580,3 +580,23 @@ it("reads public files from the API without gh, and keeps what it read", async (
   await expect(limited.read(link)).rejects.toThrow("limit was reached");
   expect(fetch).toHaveBeenCalledTimes(calls);
 });
+
+it("asks for room once for a waited private file at the limit", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(null, { status: 404 })),
+  );
+  const spawn = vi.fn(
+    async (_id: string, _options?: HostProcessOptions): Promise<never> => {
+      throw PROCESS_LIMIT;
+    },
+  );
+  const link = parseCodeLink(`${base}/blob/main/private.ts`);
+  if (!link) throw new Error("unparsed");
+  await expect(
+    createCodeReader(gitHubCli({ spawn })).read(link, { waiting: true }),
+  ).rejects.toThrow(GhProcessLimit);
+  expect(
+    spawn.mock.calls.filter(([, options]) => options?.makeRoom),
+  ).toHaveLength(1);
+});

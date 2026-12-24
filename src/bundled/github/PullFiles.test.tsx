@@ -71,6 +71,37 @@ it("shows Kotlin syntax from a GitHub PR diff without losing its patch rows", as
   );
 });
 
+it("waits on a diff read only while Changes is visible", () => {
+  const signals: (AbortSignal | undefined)[] = [];
+  const diff = vi.fn((_pull: unknown, signal?: AbortSignal) => {
+    signals.push(signal);
+    return new Promise<string>(() => {});
+  });
+  const show = (head: string, visible: boolean) => (
+    <PullFiles
+      url="https://github.com/example-org/sample/pull/1"
+      pull={{ repository: "example-org/sample", base: "a", head }}
+      diff={diff}
+      visible={visible}
+    />
+  );
+  const view = render(show("b", false));
+  expect(signals).toEqual([undefined]);
+
+  view.rerender(show("b", true));
+  expect(signals[1]?.aborted).toBe(false);
+
+  view.rerender(show("b", false));
+  expect(signals[1]?.aborted).toBe(true);
+  expect(signals[2]).toBeUndefined();
+  view.rerender(show("new", false));
+  expect(signals[3]).toBeUndefined();
+
+  view.rerender(show("new", true));
+  expect(signals[4]?.aborted).toBe(false);
+  expect(diff).toHaveBeenCalledTimes(5);
+});
+
 it("keeps a loaded diff when Changes is hidden and shown again", async () => {
   const patch = `diff --git a/a.ts b/a.ts
 --- a/a.ts

@@ -228,15 +228,22 @@ async function readCode(
   checkPublicLimit: () => void,
 ): Promise<Code> {
   if (gh) {
+    // Whether anyone was waiting, and so room was tried, at the refusal.
+    let asked: boolean | undefined;
     try {
-      return await readBlobSignedIn(gh, link, signal, makeRoom);
+      return await readBlobSignedIn(gh, link, signal, () => {
+        const room = makeRoom();
+        asked ??= !!room;
+        return room;
+      });
     } catch (error) {
       if (error instanceof GhProcessLimit) {
         try {
           checkPublicLimit();
           return await readBlobPublic(link, signal);
         } catch {
-          if (waiting()) return readBlobSignedIn(gh, link, signal, makeRoom);
+          if (!asked && waiting())
+            return readBlobSignedIn(gh, link, signal, makeRoom);
           throw error;
         }
       }

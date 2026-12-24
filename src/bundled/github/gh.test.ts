@@ -403,3 +403,96 @@ it("gives GitHub's reason a diff was refused, and stops gh past the size the pan
   ).rejects.toThrow(OutputTooLarge);
   expect(kill).toHaveBeenCalled();
 });
+
+/** A process that ends only when `exit` is called, or it is killed. */
+function held(options?: HostProcessOptions) {
+  let exit!: (code: number | null) => void;
+  const exited = new Promise<number | null>((resolve) => {
+    exit = resolve;
+  });
+  const end = vi.fn(async () => {
+    options?.onStdout?.('{"data":{"ok":true}}');
+  });
+  const kill = vi.fn(async () => exit(null));
+  return { write: async () => {}, end, kill, exited, exit };
+}
+
+it("says a slow gh timed out, not that the host is at its limit", async () => {
+  const deadline = new AbortController();
+  const timeout = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockReturnValue(deadline.signal);
+  try {
+    let running: ReturnType<typeof held> | undefined;
+    const gh = gitHubCli({
+      spawn: async (_id, options) => {
+        running = held(options);
+        return running;
+      },
+    });
+    const answer = gh?.("query{}", {});
+    await vi.waitFor(() => expect(running?.end).toHaveBeenCalled());
+    deadline.abort(new DOMException("deadline", "TimeoutError"));
+    await expect(answer).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(running?.kill).toHaveBeenCalled();
+  } finally {
+    timeout.mockRestore();
+  }
+});
+
+it("keeps a caller's deadline as a timeout unless gh was refused", async () => {
+  const late = new DOMException("deadline", "TimeoutError");
+  const spawn = vi.fn(async (): Promise<never> => {
+    throw new Error("No such file");
+  });
+  const gh = gitHubCli({ spawn });
+  await expect(gh?.("query{}", {}, AbortSignal.abort(late))).rejects.toBe(late);
+  expect(spawn).not.toHaveBeenCalled();
+  const caller = new AbortController();
+  const answer = gh?.("query{}", {}, caller.signal);
+  caller.abort(late);
+  await expect(answer).rejects.toBe(late);
+});
+
+it("lets a gh that got room finish after its last waiter leaves", async () => {
+  let running: ReturnType<typeof held> | undefined;
+  const gh = gitHubCli({
+    spawn: async (_id, options) => {
+      if (!options?.makeRoom) throw PROCESS_LIMIT;
+      running = held(options);
+      return running;
+    },
+  });
+  const waiter = new AbortController();
+  const answer = gh?.("query{}", {}, undefined, () => ({
+    signal: waiter.signal,
+  }));
+  await vi.waitFor(() => expect(running?.end).toHaveBeenCalled());
+  waiter.abort();
+  running?.exit(0);
+  await expect(answer).resolves.toEqual({ ok: true });
+  expect(running?.kill).not.toHaveBeenCalled();
+});
+
+it("starts nothing for a queued caller who left while others still wait", async () => {
+  let running: ReturnType<typeof held> | undefined;
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    if (!options?.makeRoom) throw PROCESS_LIMIT;
+    running = held(options);
+    return running;
+  });
+  const gh = gitHubCli({ spawn });
+  const room = () => ({ signal: new AbortController().signal });
+  const first = gh?.("query{}", {}, undefined, room);
+  await vi.waitFor(() => expect(running?.end).toHaveBeenCalled());
+  const caller = new AbortController();
+  const second = gh?.("query{}", {}, caller.signal, room);
+  await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(3));
+  // Let the refusal reach the queue before leaving it.
+  await new Promise((resolve) => setTimeout(resolve));
+  caller.abort();
+  await expect(second).rejects.toMatchObject({ name: "AbortError" });
+  running?.exit(0);
+  await expect(first).resolves.toEqual({ ok: true });
+  expect(spawn).toHaveBeenCalledTimes(3);
+});

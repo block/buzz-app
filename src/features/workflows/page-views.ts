@@ -95,6 +95,8 @@ export type WorkflowPageView = Readonly<{
 export type RegisteredWorkflowPageView = Contribution<WorkflowPageView>;
 
 export type WorkflowPageViews = Readonly<{
+  /** Set when Buzz honors `WorkflowPageView.preferred`. Older hosts ignore it. */
+  preferredViews?: true;
   /** Adds a view while the plugin runs. Throws on an invalid view or a
    * repeated `id`. Returns a function that removes it sooner. */
   register(view: WorkflowPageView): () => void;
@@ -123,6 +125,7 @@ export class WorkflowPageViewsService
   extends Service
   implements WorkflowPageViews
 {
+  readonly preferredViews = true as const;
   private readonly views;
 
   constructor(ctx: Context) {

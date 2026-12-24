@@ -9,6 +9,7 @@ it("refuses an invalid view or a repeated id, and drops a view with its plugin",
     subscribe: () => () => {},
   });
   const views = new WorkflowPageViewsService(root);
+  expect(views.preferredViews).toBe(true);
   const fiber = root
     .extend({ pluginOwner: { id: "example.calendar", revision: "one" } })
     .plugin((ctx: Context) => {

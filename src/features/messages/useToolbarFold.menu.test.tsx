@@ -396,24 +396,27 @@ it.each(["disable", "replace"])(
   },
 );
 
-it("follows the opener only when the dialog itself returned to More", async () => {
-  for (const move of [false, true]) {
-    const { draft, more, done } = await preview({ move });
-    fireEvent.click(done);
-    if (move) {
-      // The plugin already focused the draft. Tabbing back to More is a new visit.
-      await waitFor(() => expect(document.activeElement).toBe(draft));
-      await userEvent.tab();
+it.each([false, true])(
+  "follows the opener only when the dialog itself returned to More (alert: %s)",
+  async (alert) => {
+    for (const move of [false, true]) {
+      const { draft, more, done } = await preview({ alert, move });
+      fireEvent.click(done);
+      if (move) {
+        // The plugin already focused the draft. Tabbing back to More is a new visit.
+        await waitFor(() => expect(document.activeElement).toBe(draft));
+        await userEvent.tab();
+      }
+      await waitFor(() => expect(document.activeElement).toBe(more));
+      resizeTo(240);
+      const target = move
+        ? draft
+        : screen.getByRole("button", { name: "Preview" });
+      await waitFor(() => expect(document.activeElement).toBe(target));
+      cleanup();
     }
-    await waitFor(() => expect(document.activeElement).toBe(more));
-    resizeTo(240);
-    const target = move
-      ? draft
-      : screen.getByRole("button", { name: "Preview" });
-    await waitFor(() => expect(document.activeElement).toBe(target));
-    cleanup();
-  }
-});
+  },
+);
 
 it("forgets the press if focus moved on before the dialog opened", async () => {
   const { draft, done } = await preview({ late: true });

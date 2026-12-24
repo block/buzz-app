@@ -25,7 +25,7 @@ export function CanvasRevisionMenu({
   profiles,
   media,
   disabled,
-  readOnly = false,
+  readOnly,
   read,
   onSelect,
 }: {
@@ -33,7 +33,7 @@ export function CanvasRevisionMenu({
   profiles: ProfileQueries;
   media?: Parameters<typeof avatarMedia>[1] | undefined;
   disabled: boolean;
-  readOnly?: boolean;
+  readOnly: boolean;
   read(): Promise<CanvasHistoryPage>;
   onSelect(
     request: Promise<CanvasHistoryPage> | undefined,

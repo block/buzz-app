@@ -82,7 +82,9 @@ export function useWorkingAgents(
     : observed;
   // Only these agents' profiles: another profile arriving leaves the row alone.
   const names = new Map(
-    useProfiles(session.profiles, agents, { ensure: false }),
+    useProfiles(agents.length ? session.profiles : undefined, agents, {
+      ensure: false,
+    }),
   );
   for (const agent of library?.identities ?? [])
     if (agents.includes(agent.pubkey) && !names.get(agent.pubkey)?.name)

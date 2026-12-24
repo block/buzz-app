@@ -166,6 +166,19 @@ it("ensures selected profiles, ignores fresh arrays with the same ids, and re-en
   rerender({ ids: ["a", "b", "c", "d"], ensure: false });
   act(() => source.purge());
   expect(source.ensure).toHaveBeenCalledTimes(4);
+
+  // A malformed id containing ":" stays intact and is never split into separate ids.
+  act(() => {
+    source.set("a", "Alice");
+    source.set("b", "Bob");
+  });
+  source.retained.length = 0;
+  rerender({ ids: ["a:b"] });
+  expect(result.current.size).toBe(0);
+  expect(source.ensure).toHaveBeenCalledTimes(5);
+  expect(source.ensure).toHaveBeenLastCalledWith(["a:b"], "background");
+  expect(source.retained).toContainEqual(["a:b"]);
+  expect(source.retained).not.toContainEqual(["a", "b"]);
 });
 
 it("supports subset ensuring, retain: false, and registers no listeners when idle", () => {

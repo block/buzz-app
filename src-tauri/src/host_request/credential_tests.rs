@@ -457,7 +457,7 @@ async fn retirement_before_the_handoff_sends_nothing() {
     let retirements: Vec<(&str, Retirement)> = vec![
         ("main page reloaded", Box::new(|f| f.secrets.page_load())),
         (
-            "main window closed",
+            "everything retired",
             Box::new(|f| f.secrets.retire(Retire::All)),
         ),
         (
@@ -509,6 +509,26 @@ async fn retirement_before_the_handoff_sends_nothing() {
     let running = start(&f, "main", input(url, "GET", "api"), None);
     server.next().await.reply.send(json("{}")).unwrap();
     assert!(running.await.unwrap().is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_outlives_a_closed_window_until_buzz_stops() {
+    let mut server = server().await;
+    let f = plugin(&server.origin);
+    let url = format!("{}/v1/items", server.origin);
+    // The window closes, which may only hide it, while the server works.
+    let running = start(&f, "main", input(url.clone(), "POST", "api"), None);
+    let held = server.next().await;
+    f.secrets.close_form();
+    held.reply.send(json("{}")).unwrap();
+    assert_eq!(running.await.unwrap().unwrap().status, 200);
+    // Destroying the window stops Buzz's credential work, requests included.
+    let running = start(&f, "main", input(url, "POST", "api"), None);
+    let held = server.next().await;
+    f.secrets.stop();
+    let error = running.await.unwrap().unwrap_err();
+    assert!(error.ends_with("outcome unknown"), "{error}");
+    drop(held);
 }
 
 #[tokio::test(flavor = "multi_thread")]

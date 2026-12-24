@@ -7,7 +7,7 @@
 // message since the last listing the app made while running, so it pages
 // through goose's history once per start and then about once a day, not on
 // every read.
-import { abortable } from "../../features/agent-harness/acp/agent-sessions";
+import { abortable } from "../../shared/abortable";
 import {
   promptMessage,
   promptSections,

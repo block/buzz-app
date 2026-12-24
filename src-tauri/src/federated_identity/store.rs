@@ -702,7 +702,7 @@ pub(crate) fn remove_all(root: PathBuf) -> Result<(), String> {
             && entry
                 .file_name()
                 .to_str()
-                .is_some_and(|name| name.starts_with(buzz_atomic_write::TEMP_PREFIX));
+                .is_some_and(|name| name.starts_with(buzz_fs::TEMP_PREFIX));
         // Builderlab customers' servers, listed so each launch adds them
         // (`Customers`): with their sessions and grants gone, so is the list.
         // So are the times sign-ins ended (`endings`), with or without a

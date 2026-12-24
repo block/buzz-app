@@ -155,7 +155,7 @@ impl LockedRecord {
         if bytes.len() as u64 > LIMIT {
             return Err(FAILED.into());
         }
-        buzz_atomic_write::atomic_write(&self.path, bytes).map_err(|_| FAILED.into())
+        buzz_fs::atomic_write(&self.path, bytes).map_err(|_| FAILED.into())
     }
 }
 

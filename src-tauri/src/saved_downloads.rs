@@ -172,7 +172,7 @@ fn persist(dir: &Path, records: &Records) -> io::Result<()> {
         version: VERSION,
         records,
     };
-    buzz_atomic_write::atomic_write(&dir.join(FILE), &serde_json::to_vec(&stored)?)
+    buzz_fs::atomic_write(&dir.join(FILE), &serde_json::to_vec(&stored)?)
 }
 
 /// Tells every webview to ask again which attachments have a saved copy. The

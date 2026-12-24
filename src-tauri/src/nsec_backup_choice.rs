@@ -219,7 +219,7 @@ pub(crate) async fn set(
         automatic,
     };
     let bytes = serde_json::to_vec(&record).map_err(|_| FAILED)?;
-    buzz_atomic_write::atomic_write(path, &bytes).map_err(|_| FAILED)?;
+    buzz_fs::atomic_write(path, &bytes).map_err(|_| FAILED)?;
     Ok(BackupChoice {
         available: true,
         pubkey: pubkey.into(),

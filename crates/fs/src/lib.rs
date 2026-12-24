@@ -1,4 +1,4 @@
-//! Crash-safe atomic file replacement shared across Buzz workspace crates.
+//! Shared file helpers across Buzz workspace crates.
 
 use std::fs;
 #[cfg(unix)]

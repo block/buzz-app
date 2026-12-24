@@ -2852,7 +2852,7 @@ fn effective_grants(mut grants: HostGrants) -> HostGrants {
     grants
 }
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
-    buzz_atomic_write::atomic_write(path, bytes).map_err(err)
+    buzz_fs::atomic_write(path, bytes).map_err(err)
 }
 
 #[cfg(test)]

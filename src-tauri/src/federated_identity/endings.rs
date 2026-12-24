@@ -218,7 +218,7 @@ fn save(path: &Path, ending: Ending) -> std::io::Result<Vec<Ending>> {
     entries.push(serde_json::to_value(ending).map_err(std::io::Error::other)?);
     keep_newest(&mut entries);
     let bytes = serde_json::to_vec(&entries).map_err(std::io::Error::other)?;
-    buzz_atomic_write::atomic_write(path, &bytes)?;
+    buzz_fs::atomic_write(path, &bytes)?;
     Ok(known(&entries))
 }
 

@@ -727,7 +727,7 @@ pub(crate) fn switch(
         }
         outdated.push((name, entry.path()));
     }
-    buzz_atomic_write::atomic_write(&root.join("current"), version.as_bytes())
+    buzz_fs::atomic_write(&root.join("current"), version.as_bytes())
         .map_err(|_| "Could not switch versions")?;
     let (mut pruned, mut skipped) = (Vec::new(), Vec::new());
     for (name, folder) in outdated {

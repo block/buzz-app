@@ -19,7 +19,7 @@ pub(crate) fn write(home: &Path, instance: &str, url: &str) -> std::io::Result<(
         .create(dir)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     let body = serde_json::json!({ "instance": instance, "url": url }).to_string();
-    buzz_atomic_write::atomic_write(&file, body.as_bytes())
+    buzz_fs::atomic_write(&file, body.as_bytes())
 }
 
 pub(crate) fn remove(home: &Path, instance: &str) {

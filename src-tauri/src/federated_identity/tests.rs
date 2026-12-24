@@ -2269,7 +2269,7 @@ async fn each_sign_out_is_remembered_across_a_restart_until_erased() {
     // Interrupted writes from both current (`atomic_write`) and older builds
     // must be wiped alongside the saved list.
     let (_, leftover_temp) = tempfile::Builder::new()
-        .prefix(buzz_atomic_write::TEMP_PREFIX)
+        .prefix(buzz_fs::TEMP_PREFIX)
         .tempfile_in(dir.path())
         .unwrap()
         .keep()

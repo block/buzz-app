@@ -859,7 +859,7 @@ impl AppAgents {
             self.write(&agents, format)?;
             #[cfg(test)]
             tests::before_rename()?;
-            buzz_atomic_write::atomic_write(&path, &bytes)
+            buzz_fs::atomic_write(&path, &bytes)
                 .map_err(|_| "Could not save protection defaults".into())
         })
     }
@@ -1436,8 +1436,7 @@ fn save_rows<T: Serialize + ?Sized>(path: &Path, rows: &T) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(rows).map_err(|_| "Could not encode agent identities")?;
     #[cfg(test)]
     tests::before_rename()?;
-    buzz_atomic_write::atomic_write(path, &bytes)
-        .map_err(|_| "Could not save agent identities".into())
+    buzz_fs::atomic_write(path, &bytes).map_err(|_| "Could not save agent identities".into())
 }
 
 fn valid_name(name: &str) -> Result<String> {

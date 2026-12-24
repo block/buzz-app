@@ -333,7 +333,7 @@ jobs:
             echo native=true >> "$GITHUB_OUTPUT"
           elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && [ "$(git rev-parse HEAD^1)" != "$BEFORE" ]; then
             echo native=true >> "$GITHUB_OUTPUT"
-          elif git diff --name-only HEAD^1 HEAD | grep -qE '^(src-tauri|crates/atomic-write|crates/plugin-manager|crates/agent-controller|crates/credential-store|src/bundled/mesh-compute/compute|src/bundled/claude-code)/|^(\.cargo/config\.toml|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml)$'; then
+          elif git diff --name-only HEAD^1 HEAD | grep -qE '^(src-tauri|crates/fs|crates/plugin-manager|crates/agent-controller|crates/credential-store|src/bundled/mesh-compute/compute|src/bundled/claude-code)/|^(\.cargo/config\.toml|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml)$'; then
             echo native=true >> "$GITHUB_OUTPUT"
           else
             echo native=false >> "$GITHUB_OUTPUT"
@@ -377,11 +377,11 @@ jobs:
         if: inputs.ffmpeg_acceptance
         run: cargo test -p Buzz --lib --locked ffmpeg_install::tests::host_installation -- --ignored --nocapture
       - name: Native lint including Windows backend
-        run: cargo clippy -p Buzz -p buzz-atomic-write -p buzzodz-plugins -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --all-targets -- -D warnings
+        run: cargo clippy -p Buzz -p buzz-fs -p buzzodz-plugins -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --all-targets -- -D warnings
       # None of these six crates define doctests; nextest avoids compiling a
       # separate non-test Buzz rlib for zero doctests and runs test binaries in parallel.
       - name: All native package tests
-        run: cargo nextest run -p Buzz -p buzz-atomic-write -p buzzodz-plugins -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --no-fail-fast
+        run: cargo nextest run -p Buzz -p buzz-fs -p buzzodz-plugins -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --no-fail-fast
 
   measurements:
     if: github.event_name != 'workflow_dispatch'

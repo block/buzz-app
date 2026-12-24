@@ -506,7 +506,7 @@ impl Custodian {
             left: left.to_vec(),
         })
         .map_err(|e| Error::Io(e.to_string()))?;
-        buzz_atomic_write::atomic_write(&self.left_file(), &bytes).map_err(io)
+        buzz_fs::atomic_write(&self.left_file(), &bytes).map_err(io)
     }
 
     /// Held while the record is read, acted on and replaced, so a copy never
@@ -933,7 +933,7 @@ impl Profile {
 
     fn write(&self, file: &Incarnations) -> Result<()> {
         let bytes = serde_json::to_vec(file).map_err(|e| Error::Io(e.to_string()))?;
-        buzz_atomic_write::atomic_write(&self.file, &bytes).map_err(io)
+        buzz_fs::atomic_write(&self.file, &bytes).map_err(io)
     }
 
     /// The tags and incarnation a row of `plugin`'s `slot` carries now.

@@ -11,9 +11,9 @@ dependencies = [
  "bech32",
  "block2 0.6.2",
  "buzz-agent-controller",
- "buzz-atomic-write",
  "buzz-audio-client",
  "buzz-credential-store",
+ "buzz-fs",
  "buzz-mesh-compute",
  "buzz-nsec-backup",
  "buzz-pairing",
@@ -1075,8 +1075,8 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "bech32",
- "buzz-atomic-write",
  "buzz-credential-store",
+ "buzz-fs",
  "getrandom 0.4.4",
  "hex",
  "hmac 0.13.0",
@@ -1092,13 +1092,6 @@ dependencies = [
  "tempfile",
  "url",
  "zeroize",
-]
-
-[[package]]
-name = "buzz-atomic-write"
-version = "0.1.0"
-dependencies = [
- "tempfile",
 ]
 
 [[package]]
@@ -1139,6 +1132,13 @@ dependencies = [
  "nix 0.32.0",
  "security-framework",
  "zeroize",
+]
+
+[[package]]
+name = "buzz-fs"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]
@@ -1234,8 +1234,8 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "bech32",
- "buzz-atomic-write",
  "buzz-credential-store",
+ "buzz-fs",
  "cap-fs-ext",
  "cap-std",
  "crc32fast",

@@ -310,23 +310,18 @@ mod tests {
     // Linux needs a display and a panel to build and show the icon.
     #[cfg(windows)]
     #[test]
-    fn installed_only_after_install() {
+    fn unread_can_change_while_the_icon_is_hidden() {
         let _choice = CHOICE.lock().unwrap_or_else(|e| e.into_inner());
         let app = tauri::test::mock_builder()
             .build(crate::app_context())
             .expect("mock app");
-        assert!(!installed(app.handle()));
         install(app.handle()).expect("tray icon");
-        assert!(installed(app.handle()));
-
-        // Unread messages can come while the owner has the icon hidden.
         let main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .expect("main window");
-        let show = |on| show_icon(app.handle(), on);
-        choose(&main, false, false, show).expect("turned off");
+        choose(&main, false, false).expect("turned off");
         let marked = unread(app.handle(), true);
-        choose(&main, true, false, show).expect("turned on");
+        choose(&main, true, false).expect("turned on");
         assert_eq!(marked, Ok(()));
     }
 

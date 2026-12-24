@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { defineConfig, loadEnv, type PluginOption } from "vite";
 import react from "@vitejs/plugin-react";
+import { linguiPlugin } from "./tests/lingui-plugin.mjs";
 import { diffHighlighterAliases } from "./scripts/diff-highlighter-aliases.mjs";
 import { worktreePort } from "./scripts/worktree-port.mjs";
 import { captureBuildIdentity } from "./scripts/build-identity.mjs";
@@ -226,7 +227,11 @@ export default defineConfig(async ({ command, mode }) => {
     ),
     process.env.BUZZ_DEFAULT_COMMUNITY_URL ?? "",
   );
-  const plugins: PluginOption[] = [react(), secretEntryPolicy()];
+  const plugins: PluginOption[] = [
+    react(),
+    linguiPlugin(),
+    secretEntryPolicy(),
+  ];
   if (command === "serve")
     plugins.push(
       (await import("./scripts/developer-settings.ts")).developerSettingsPlugin(

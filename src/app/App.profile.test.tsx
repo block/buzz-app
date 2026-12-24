@@ -27,6 +27,7 @@ import { composerDOMFixture } from "../features/messages/composer-testing";
 import * as communityApi from "../features/communities/api";
 import { communityDestination } from "../features/communities/destination";
 import { readView, writeView } from "../shared/view-state";
+import { localization } from "../features/localization/service";
 import { sidebarFixtureState } from "./sidebar-plugin.fixture";
 
 /** Any variant of the App-owned "page couldn't open" card. */
@@ -748,6 +749,30 @@ it("opens Plugins and profile settings from the account menu", async () => {
       name: "Profile",
     }),
   ).toBeVisible();
+});
+
+it("names the Settings dialog in the app language", async () => {
+  const user = await setup();
+  await user.click(screen.getByRole("button", { name: "Your profile" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Settings" }));
+  await screen.findByRole("dialog", { name: "Settings" });
+  try {
+    act(() => {
+      localization.setLocale("ru-RU");
+    });
+    // The dialog's accessible name is its chrome title, now translated.
+    const dialog = await screen.findByRole("dialog", { name: "Настройки" });
+    const heading = within(dialog).getByRole("heading", { name: "Настройки" });
+    expect(heading).toBeVisible();
+    // The translated region declares the language; the heading text inherits it.
+    expect(heading.querySelector("[lang]")).toHaveAttribute("lang", "ru-RU");
+    // The translated settings navigation still renders inside the dialog.
+    expect(within(dialog).getByRole("button", { name: "Язык" })).toBeVisible();
+  } finally {
+    act(() => {
+      localization.setLocale("en-US");
+    });
+  }
 });
 
 // Whole-app journeys through several Settings sections run slower in CI.

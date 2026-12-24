@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
 import { pluginCategory } from "../plugin-categories";
 import { GearIcon, SquaresFourIcon } from "../../shared/design-system/icons";
 import { useEffect, useSyncExternalStore } from "react";
@@ -14,20 +16,20 @@ import { Button } from "../../shared/design-system/ui/Button";
 const entries = [
   {
     id: "mode",
-    label: "Color mode",
-    section: "Appearance",
+    label: msg`Color mode`,
+    section: msg`Appearance`,
     keywords: "theme light dark system",
   },
   {
     id: "sound",
-    label: "Sound",
-    section: "Notifications",
+    label: msg`Sound`,
+    section: msg`Notifications`,
     keywords: "audio mute alerts",
   },
   {
     id: "viewing",
-    label: "Notify while viewing",
-    section: "Notifications",
+    label: msg`Notify while viewing`,
+    section: msg`Notifications`,
     keywords: "direct messages conversation alerts",
   },
 ] as const;
@@ -101,6 +103,7 @@ export function useSearchSettings({
   appearance?: AppServices["appearance"] | undefined;
   notifications?: AppServices["notifications"] | undefined;
 }): SearchGroup[] {
+  const { i18n } = useLingui();
   const pluginState = useSyncExternalStore(
     plugins?.subscribe ?? noSubscribe,
     plugins?.snapshot ?? noSnapshot,
@@ -131,6 +134,7 @@ export function useSearchSettings({
     ? settingsSections(
         cards,
         client?.memberships.find(({ id }) => id === client.selected),
+        i18n,
       ).groups.flatMap((group) =>
         group.sections.flatMap((section) => {
           const match = matchSection(section.label, needle);
@@ -158,9 +162,11 @@ export function useSearchSettings({
     : [];
   const controls = entries.flatMap((entry) => {
     if (!(entry.id === "mode" ? appearance : notifications)) return [];
+    const label = i18n._(entry.label);
+    const section = i18n._(entry.section);
     const rank = Math.min(
-      matchRank(entry.label, needle) ?? Infinity,
-      wordRank(entry.section, needle) ?? Infinity,
+      matchRank(label, needle) ?? Infinity,
+      wordRank(section, needle) ?? Infinity,
       (wordRank(entry.keywords + " settings", needle) ?? Infinity) + 1,
     );
     if (!Number.isFinite(rank)) return [];
@@ -169,8 +175,8 @@ export function useSearchSettings({
       {
         ...controlDestination(
           key,
-          entry.label,
-          entry.section,
+          label,
+          section,
           entry.id === "mode" && appearance ? (
             <ColorMode appearance={appearance} />
           ) : notifications && entry.id !== "mode" ? (
@@ -223,9 +229,9 @@ export function useSearchSettings({
     plugins && pluginState?.configuration.status === "ready"
       ? pluginState.configuration.catalog.plugins
           .flatMap((plugin) => {
-            const category = pluginCategory(
-              plugin.manifest.discovery?.category,
-            ).label;
+            const category = i18n._(
+              pluginCategory(plugin.manifest.discovery?.category).label,
+            );
             const rank = Math.min(
               matchRank(plugin.manifest.name, needle) ?? Infinity,
               (wordRank(category, needle) ?? Infinity) + 1,
@@ -265,7 +271,7 @@ export function useSearchSettings({
                       subtitle={category}
                       trailing={
                         <span className="text-body-sm text-subtle">
-                          Required
+                          {i18n._(msg`Required`)}
                         </span>
                       }
                     />
@@ -275,7 +281,7 @@ export function useSearchSettings({
                       icon={<SquaresFourIcon size={21} />}
                       label={plugin.manifest.name}
                       description={category}
-                      aria-label={`Enable ${plugin.manifest.name}`}
+                      aria-label={i18n._(msg`Enable ${plugin.manifest.name}`)}
                       checked={plugin.enabled}
                       readOnly={blocked}
                       aria-disabled={blocked}
@@ -310,13 +316,13 @@ export function useSearchSettings({
   // generic: "plugins" leads with Manage plugins, not the Plugins switches.
   return [
     {
-      label: "Settings",
+      label: i18n._(msg`Settings`),
       tone: "page",
       rank: settings[0]?.rank ?? Infinity,
       destinations: settings,
     },
     {
-      label: "Plugins",
+      label: i18n._(msg`Plugins`),
       tone: "plugin",
       rank: pluginRows[0]?.rank ?? Infinity,
       destinations: pluginRows,
@@ -330,7 +336,7 @@ export function useSearchSettings({
           {pluginState?.configuration.status === "ready" &&
             pluginState.configuration.externalPluginsPaused && (
               <p className="text-body-sm text-subtle">
-                External plugins are paused in safe mode.
+                {i18n._(msg`External plugins are paused in safe mode.`)}
               </p>
             )}
         </>
@@ -340,26 +346,27 @@ export function useSearchSettings({
 }
 
 function ColorMode({ appearance }: { appearance: AppServices["appearance"] }) {
+  const { t } = useLingui();
   const state = useSyncExternalStore(appearance.subscribe, appearance.snapshot);
   return (
     <>
       <PreferenceRow
         variant="search"
         icon={<GearIcon size={21} />}
-        title="Color mode"
-        subtitle="Appearance"
+        title={t`Color mode`}
+        subtitle={t`Appearance`}
         trailing={
           <Select
-            label="Color mode"
+            label={t`Color mode`}
             variant="compact"
             value={state.preference}
             groups={[
               {
                 label: "",
                 options: [
-                  { value: "system", label: "System" },
-                  { value: "light", label: "Light" },
-                  { value: "dark", label: "Dark" },
+                  { value: "system", label: t`System` },
+                  { value: "light", label: t`Light` },
+                  { value: "dark", label: t`Dark` },
                 ],
               },
             ]}
@@ -377,7 +384,7 @@ function ColorMode({ appearance }: { appearance: AppServices["appearance"] }) {
             size="sm"
             onClick={() => appearance.setMode(state.preference)}
           >
-            Retry saving
+            {t`Retry saving`}
           </Button>
         </p>
       )}
@@ -392,6 +399,8 @@ function NotificationPreference({
   notifications: AppServices["notifications"];
   entry: (typeof entries)[1] | (typeof entries)[2];
 }) {
+  const { t } = useLingui();
+  const label = t(entry.label);
   const state = useSyncExternalStore(
     notifications.subscribe,
     notifications.snapshot,
@@ -404,16 +413,16 @@ function NotificationPreference({
       <PreferenceRow
         variant="search"
         icon={<GearIcon size={21} />}
-        title={entry.label}
+        title={label}
         subtitle={
           state.developmentPaused
-            ? entry.section + " · Paused in this development build"
-            : entry.section
+            ? `${t(entry.section)} · Paused in this development build`
+            : t(entry.section)
         }
         trailing={(labelProps) => (
           <Switch
             {...labelProps}
-            aria-label={entry.label}
+            aria-label={label}
             checked={state.preferences[key]}
             disabled={state.developmentPaused || !state.preferences.enabled}
             onCheckedChange={(value) =>
@@ -426,7 +435,7 @@ function NotificationPreference({
         <p role="alert" className="text-body-sm text-subtle">
           {state.preferencesError}{" "}
           <Button size="sm" onClick={() => notifications.updatePreferences({})}>
-            Retry saving
+            {t`Retry saving`}
           </Button>
         </p>
       )}

@@ -65,6 +65,17 @@ lost, or a terminal session is open, and never stops an agent. Work that
 queues during the install delays the restart until it finishes. See
 [releases](releases.md#automatic-installs).
 
+## Language
+
+Settings → **Language** picks the app UI language. Without a saved choice,
+Buzz uses the first supported language in the system preference order, then
+English. The choice is stored on this device, applies immediately, and later
+launches start in it.
+
+Host interface copy is translated. Plugin-contributed labels, relay data, and
+content people write — messages, channel and community names — keep their
+original language; some parts of Buzz are not translated yet.
+
 ## What Buzz is
 
 Buzz is an open-source workspace for collaborating with humans and agents. People

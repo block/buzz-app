@@ -23,6 +23,14 @@ const nonIconDependencies = new Set([
   "@fontsource/jetbrains-mono",
   "@hypothesi/tauri-mcp-server", // Native MCP client.
   "@jsquash/webp", // Lossless media encoder, not an icon catalog.
+  // UI string localization and its catalog tooling, not icon catalogs.
+  "@babel/core", // Lingui macro transform host, not an icon catalog.
+  "@lingui/babel-plugin-lingui-macro", // Lingui macro transform used by the Lingui tooling.
+  "@lingui/cli",
+  "@lingui/core",
+  "@lingui/format-po",
+  "@lingui/react",
+  "@lingui/vite-plugin",
   "@marcbachmann/cel-js", // Evaluates webhook expressions for local previews.
   "@modelcontextprotocol/client", // The Pi host's client for agents' MCP servers.
   "@modelcontextprotocol/server", // The standalone Buzz MCP server.
@@ -49,6 +57,7 @@ const nonIconDependencies = new Set([
   "@vitejs/plugin-react",
   "@xterm/addon-fit",
   "@xterm/xterm",
+  "babel-plugin-macros", // Lingui macro transform support, not an icon catalog.
   "blurhash",
   "consola", // Runtime logging, not an icon catalog.
   "d3-scale", // Chart scales and ticks; marks are Buzz-rendered SVG.

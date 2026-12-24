@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useId, type FormEventHandler, type ReactNode } from "react";
 import { ArrowUpIcon } from "../icons/index";
 import { IconButton } from "./IconButton";
@@ -28,8 +29,8 @@ export function Composer({
   value,
   onValueChange,
   onSubmit,
-  label = "Message",
-  placeholder = "Send a message",
+  label,
+  placeholder,
   tools,
   trailingTool,
   context,
@@ -39,6 +40,9 @@ export function Composer({
   sending = false,
   rows = 1,
 }: ComposerProps) {
+  const { t } = useLingui();
+  const resolvedLabel = label ?? t`Message`;
+  const resolvedPlaceholder = placeholder ?? t`Send a message`;
   const inputId = useId();
   const unavailable = disabled || sending;
   const sendDisabled = unavailable || !value.trim();
@@ -47,7 +51,7 @@ export function Composer({
     <form
       className="buzz-composer"
       data-composer-surface=""
-      aria-label={label}
+      aria-label={resolvedLabel}
       aria-busy={sending || undefined}
       data-disabled={disabled || undefined}
       data-error={error ? "" : undefined}
@@ -60,14 +64,14 @@ export function Composer({
       }}
     >
       <label className="sr-only" htmlFor={inputId}>
-        {label}
+        {resolvedLabel}
       </label>
       <textarea
         id={inputId}
         className="buzz-composer-input"
         rows={rows}
         value={value}
-        placeholder={placeholder}
+        placeholder={resolvedPlaceholder}
         disabled={unavailable}
         onChange={(event) => onValueChange(event.target.value)}
       />
@@ -79,8 +83,8 @@ export function Composer({
           hint="familiar"
           type="submit"
           size="toolbar"
-          aria-label={sending ? "Sending message" : "Send message"}
-          title={sending ? undefined : "Send message"}
+          aria-label={sending ? t`Sending message` : t`Send message`}
+          title={sending ? undefined : t`Send message`}
           disabled={sendDisabled}
           loading={sending}
           icon={<ArrowUpIcon size={20} aria-hidden="true" />}

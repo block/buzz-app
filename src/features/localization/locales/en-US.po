@@ -1,0 +1,236 @@
+msgid ""
+msgstr ""
+"POT-Creation-Date: 2026-11-13 12:26+0300\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"X-Generator: @lingui/cli\n"
+"Language: en-US\n"
+
+#: src/shared/design-system/ui/Tabs.tsx
+msgid "Actions for {label} tab"
+msgstr "Actions for {label} tab"
+
+#: src/app/settings-sections.ts
+msgid "Agent setup"
+msgstr "Agent setup"
+
+#: src/app/LanguageSettings.tsx
+msgid "App language"
+msgstr "App language"
+
+#: src/shared/design-system/ui/Toast.tsx
+msgid "App notifications"
+msgstr "App notifications"
+
+#: src/app/settings-sections.ts
+#: src/app/shell/SearchSettings.tsx
+msgid "Appearance"
+msgstr "Appearance"
+
+#: src/app/settings-sections.ts
+msgid "Buzz"
+msgstr "Buzz"
+
+#: src/app/settings-sections.ts
+msgid "Channel templates"
+msgstr "Channel templates"
+
+#: src/shared/design-system/ui/SearchField.tsx
+msgid "Clear {clearLabel}"
+msgstr "Clear {clearLabel}"
+
+#: src/shared/design-system/ui/Tabs.tsx
+msgid "Close {tabName} tab"
+msgstr "Close {tabName} tab"
+
+#: src/shared/design-system/ui/Tabs.tsx
+msgid "Close all tabs"
+msgstr "Close all tabs"
+
+#: src/shared/design-system/ui/Tabs.tsx
+msgid "Close other tabs"
+msgstr "Close other tabs"
+
+#: src/shared/design-system/ui/Tabs.tsx
+msgid "Close tab"
+msgstr "Close tab"
+
+#: src/app/shell/SearchSettings.tsx
+msgid "Color mode"
+msgstr "Color mode"
+
+#: src/app/settings-sections.ts
+msgid "Community"
+msgstr "Community"
+
+#: src/app/settings-sections.ts
+msgid "Community admin"
+msgstr "Community admin"
+
+#: src/app/shell/SearchSettings.tsx
+msgid "Dark"
+msgstr "Dark"
+
+#: src/app/settings-sections.ts
+msgid "Decisions API"
+msgstr "Decisions API"
+
+#: src/app/settings-sections.ts
+msgid "Developer"
+msgstr "Developer"
+
+#: src/shared/design-system/ui/Toast.tsx
+msgid "Dismiss notification"
+msgstr "Dismiss notification"
+
+#. placeholder {0}: plugin.manifest.name
+#: src/app/shell/SearchSettings.tsx
+msgid "Enable {0}"
+msgstr "Enable {0}"
+
+#: src/app/shell/SearchSettings.tsx
+msgid "External plugins are paused in safe mode."
+msgstr "External plugins are paused in safe mode."
+
+#: src/app/settings-sections.ts
+msgid "Identity"
+msgstr "Identity"
+
+#: src/app/LanguageSettings.tsx
+#: src/app/settings-sections.ts
+msgid "Language"
+msgstr "Language"
+
+#: src/app/LanguageSettings.tsx
+msgid "Language wasn’t saved"
+msgstr "Language wasn’t saved"
+
+#: src/app/settings-sections.ts
+msgid "Leave or remove"
+msgstr "Leave or remove"
+
+#: src/app/shell/SearchSettings.tsx
+msgid "Light"
+msgstr "Light"
+
+#: src/app/settings-sections.ts
+msgid "Local settings"
+msgstr "Local settings"
+
+#: src/app/settings-sections.ts
+msgid "Manage plugins"
+msgstr "Manage plugins"
+
+#: src/shared/design-system/ui/Composer.tsx
+msgid "Message"
+msgstr "Message"
+
+#: src/app/settings-sections.ts
+msgid "Mobile app"
+msgstr "Mobile app"
+
+#: src/app/settings-sections.ts
+#: src/app/shell/SearchSettings.tsx
+msgid "Notifications"
+msgstr "Notifications"
+
+#: src/app/shell/SearchSettings.tsx
+msgid "Notify while viewing"
+msgstr "Notify while viewing"
+
+#: src/app/settings-sections.ts
+msgid "Pair mobile"
+msgstr "Pair mobile"
+
+#: src/app/settings-sections.ts
+msgid "Personal space"
+msgstr "Personal space"
+
+#: src/app/settings-sections.ts
+#: src/app/shell/SearchSettings.tsx
+msgid "Plugins"
+msgstr "Plugins"
+
+#: src/app/settings-sections.ts
+msgid "Profile"
+msgstr "Profile"
+
+#: src/shared/design-system/ui/Tabs.tsx
+msgid "Rename tab"
+msgstr "Rename tab"
+
+#: src/app/shell/SearchSettings.tsx
+msgid "Required"
+msgstr "Required"
+
+#: src/app/shell/SearchSettings.tsx
+msgid "Retry saving"
+msgstr "Retry saving"
+
+#: src/app/LanguageSettings.tsx
+msgid "Retry saving language"
+msgstr "Retry saving language"
+
+#: src/shared/design-system/ui/Combobox.tsx
+#: src/shared/design-system/ui/SearchField.tsx
+msgid "Search"
+msgstr "Search"
+
+#: src/app/settings-sections.ts
+msgid "Security"
+msgstr "Security"
+
+#: src/shared/design-system/ui/Composer.tsx
+msgid "Send a message"
+msgstr "Send a message"
+
+#: src/shared/design-system/ui/Composer.tsx
+msgid "Send message"
+msgstr "Send message"
+
+#: src/shared/design-system/ui/Composer.tsx
+msgid "Sending message"
+msgstr "Sending message"
+
+#: src/app/App.tsx
+#: src/app/Settings.tsx
+#: src/app/shell/SearchSettings.tsx
+msgid "Settings"
+msgstr "Settings"
+
+#: src/app/Settings.tsx
+msgid "Settings sections"
+msgstr "Settings sections"
+
+#: src/app/settings-sections.ts
+msgid "Shortcuts"
+msgstr "Shortcuts"
+
+#: src/app/settings-sections.ts
+msgid "Software updates"
+msgstr "Software updates"
+
+#: src/app/LanguageSettings.tsx
+msgid "Some parts of Buzz are not translated yet."
+msgstr "Some parts of Buzz are not translated yet."
+
+#: src/app/shell/SearchSettings.tsx
+msgid "Sound"
+msgstr "Sound"
+
+#: src/app/settings-sections.ts
+msgid "Speech to text"
+msgstr "Speech to text"
+
+#: src/app/shell/SearchSettings.tsx
+msgid "System"
+msgstr "System"
+
+#: src/shared/design-system/ui/Tabs.tsx
+msgid "Tab name"
+msgstr "Tab name"
+
+#: src/app/LanguageSettings.tsx
+msgid "This language is active, but could not be saved on this device. Try again."
+msgstr "This language is active, but could not be saved on this device. Try again."

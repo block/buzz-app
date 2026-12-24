@@ -259,6 +259,8 @@ function isInstalled(
       row.baseline as ReviewedGitUpdate;
     return (
       installed.revision === installedRevision &&
+      // A signature-only update keeps the revision and may keep the source.
+      samePluginRelease(installed, row.installed) &&
       source.repository === old.repository &&
       source.reference === old.reference &&
       source.path === old.path &&
@@ -266,7 +268,7 @@ function isInstalled(
     );
   }
   return (
-    installed.revision === candidate?.revision &&
+    samePluginRelease(installed, candidate) &&
     source.reference === row.offer.reference &&
     (source.commit?.toLowerCase() ?? null) ===
       ((row.baseline as ReviewedGitUpdate).installed.commit

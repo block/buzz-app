@@ -205,6 +205,7 @@ function setup(
               ...p,
               manifest: candidate.manifest,
               revision: candidate.revision,
+              publisher: candidate.publisher ?? null,
               updateSource: preview.commit
                 ? {
                     repository,
@@ -777,6 +778,56 @@ it("offers a Git update that only changes the publisher signature", async () => 
   expect(results.getByText("Updated.")).toBeVisible();
   await f.root.fiber.dispose();
 });
+
+it.each([false, true])(
+  "reports a failed signature-only Git update from the readback (signed=%s)",
+  async (signed) => {
+    const signedBy = "a".repeat(64);
+    const f = setup(undefined, ({ revision }) => ({
+      revision,
+      publisher: signedBy,
+    }));
+    const user = userEvent.setup();
+    const { installer } = await f.openCaller();
+    f.render();
+    const request = required(installer.requestUpdateBatchWithResults);
+    await act(async () => {
+      void request([{ ...gitOffer(lists), reference: "main" }]);
+    });
+    // The revision and followed source stay the same; only the publisher can tell.
+    const configuration = f.state.configuration;
+    if (configuration.status !== "ready")
+      throw new Error("Missing fixture catalog");
+    if (signed)
+      f.readCurrentConfiguration.mockResolvedValueOnce({
+        ...configuration,
+        catalog: {
+          ...configuration.catalog,
+          plugins: configuration.catalog.plugins.map((p) =>
+            p === lists ? { ...p, publisher: signedBy } : p,
+          ),
+        },
+      });
+    f.installImport.mockImplementationOnce(async () => {
+      f.state.error = "Buzz lost the answer.";
+      return false;
+    });
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Select plugin updates" }),
+    );
+    await user.click(dialog.getByRole("checkbox", { name: "Lists" }));
+    await user.click(dialog.getByRole("button", { name: "Update 1 plugin" }));
+    const results = within(
+      await screen.findByRole("dialog", { name: "Plugin update results" }),
+    );
+    expect(
+      results.getByText(
+        `${signed ? "Update not confirmed" : "Not updated"}. Buzz lost the answer.`,
+      ),
+    ).toBeVisible();
+    await f.root.fiber.dispose();
+  },
+);
 
 it("keeps a Git install following its branch after a batch update", async () => {
   const f = setup();

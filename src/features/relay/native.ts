@@ -107,7 +107,7 @@ import {
   type ReadTransport,
   type Signer,
 } from "./transport";
-import { nativeSidebar } from "./native-sidebar";
+import { sidebarHost } from "./native-sidebar";
 import { liveReplayLag } from "./live";
 import { scheduledSendLimits as readScheduledSendLimits } from "./scheduled-sends-protocol";
 import { readApiFailure, type CommunityRefusal } from "./http-admission";
@@ -1079,7 +1079,18 @@ export async function connectNativeTransport(
       });
       return { repository, token };
     },
-    ...nativeSidebar(transport),
+    ...sidebarHost(transport, {
+      decode: (events) =>
+        invoke<Record<string, unknown>>("relay_decode_sidebar", { events }),
+      sign: async (coordinate, payload, createdAt) =>
+        eventDto(
+          await invoke<unknown>("relay_sign_sidebar", {
+            coordinate,
+            payload,
+            createdAt,
+          }),
+        ),
+    }),
     ...(scheduledSendLimits
       ? {
           scheduledSends: {

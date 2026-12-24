@@ -1,7 +1,7 @@
 import { openCanvasSource } from "./canvas-controls.mjs";
 import { checkDurationConsumer } from "./duration-layout.mjs";
 import { test, expect } from "./fixture.mjs";
-import { openPage } from "./navigation.mjs";
+import { openPage, waitForSidebarSave } from "./navigation.mjs";
 import { openChannelDetails } from "./channel-details.mjs";
 
 const channelId = "11111111-1111-4111-8111-111111111111";
@@ -397,7 +397,7 @@ test.describe("sidebar actions in the header", () => {
     await create.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(trigger).toBeFocused();
     move = await openMove();
-    const saved = page.waitForResponse("**/sidebar-star");
+    const saved = waitForSidebarSave(page, "channel-stars");
     await move
       .getByRole("menuitemradio", { name: "Favorites", exact: true })
       .click();
@@ -410,7 +410,7 @@ test.describe("sidebar actions in the header", () => {
     ).toBeVisible();
     await expect(trigger).toBeFocused();
     await trigger.click();
-    const muted = page.waitForResponse("**/sidebar-mute");
+    const muted = waitForSidebarSave(page, "channel-mutes");
     await menu.getByRole("menuitem", { name: "Mute", exact: true }).click();
     await muted;
     await expect(trigger).toBeFocused();

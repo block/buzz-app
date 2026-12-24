@@ -1414,15 +1414,14 @@ function Timeline({
   const edgeError = recovering ? undefined : window.error;
   // Keep pagination space through EOF so removing its control cannot change
   // Virtua's start margin in the same measurement cycle as a prepend.
-  const [reserveHistorySpace, setReserveHistorySpace] = useState(false);
+  // An error alone also needs space, but doesn't make a short feed paged.
+  const [historySpace, setHistorySpace] = useState<"error" | "paged">();
   if (
-    !reserveHistorySpace &&
-    (window.hasMore ||
-      window.loadingOlder ||
-      window.historyLimited ||
-      window.error)
+    historySpace !== "paged" &&
+    (window.hasMore || window.loadingOlder || window.historyLimited)
   )
-    setReserveHistorySpace(true);
+    setHistorySpace("paged");
+  else if (!historySpace && window.error) setHistorySpace("error");
   const handle = useRef<VirtualizerHandle>(null);
   const [size, setSize] = useState({ width: 0, height: 0, edgeHeight: 0 });
   const width = size.width;
@@ -1676,7 +1675,7 @@ function Timeline({
   // range and measure to zero. A prepend shifts the old sizes down by
   // the page length. Leave measured rows to ordinary virtualization.
   const cache =
-    reserveHistorySpace && foldedActivity.size
+    historySpace === "paged" && foldedActivity.size
       ? handle.current?.cache
       : undefined;
   const sizes = cache?.[0];
@@ -3392,7 +3391,7 @@ function Timeline({
       <div
         ref={edge}
         className={styles.edge}
-        data-history-space={reserveHistorySpace || undefined}
+        data-history-space={historySpace}
         data-intro={!!shownIntro || undefined}
       >
         {shownIntro}

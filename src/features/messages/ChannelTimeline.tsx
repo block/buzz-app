@@ -1416,11 +1416,9 @@ function Timeline({
   // Virtua's start margin in the same measurement cycle as a prepend.
   // An error alone also needs space, but doesn't make a short feed paged.
   const [historySpace, setHistorySpace] = useState<"error" | "paged">();
-  if (
-    historySpace !== "paged" &&
-    (window.hasMore || window.loadingOlder || window.historyLimited)
-  )
-    setHistorySpace("paged");
+  const needsPagingSpace =
+    window.hasMore || window.loadingOlder || window.historyLimited;
+  if (needsPagingSpace && historySpace !== "paged") setHistorySpace("paged");
   else if (!historySpace && window.error) setHistorySpace("error");
   const handle = useRef<VirtualizerHandle>(null);
   const [size, setSize] = useState({ width: 0, height: 0, edgeHeight: 0 });
@@ -1674,17 +1672,18 @@ function Timeline({
   // estimates hide the gutter mark until successive batches come into
   // range and measure to zero. A prepend shifts the old sizes down by
   // the page length. Leave measured rows to ordinary virtualization.
-  const cache =
+  const sizes =
     historySpace === "paged" && foldedActivity.size
-      ? handle.current?.cache
+      ? handle.current?.cache?.[0]
       : undefined;
-  const sizes = cache?.[0];
   const added = rows.length - (sizes?.length ?? 0);
+  const needsFoldMeasurement = (id: string, index: number) =>
+    sizes &&
+    index < MAX_PAGE &&
+    foldedActivity.has(id) &&
+    (sizes[index - added] ?? -1) < 0;
   const keptIndices = (nothingKept ? [] : rows).flatMap((row, index) =>
-    (sizes &&
-      index < MAX_PAGE &&
-      foldedActivity.has(row.id) &&
-      (sizes[index - added] ?? -1) < 0) ||
+    needsFoldMeasurement(row.id, index) ||
     row.id === savedNoticeOwner ||
     row.id === focusedNoticeOwner ||
     row.id === focusedMessageId ||

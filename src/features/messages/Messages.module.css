@@ -76,6 +76,11 @@
   scrollbar-gutter: stable;
   scrollbar-width: thin;
 }
+/* A page of folded messages can shrink below the viewport as it measures.
+   Keep the latest row at the end even when there is no room to scroll. */
+.feed:has(> .edge[data-history-space]) {
+  align-content: safe end;
+}
 /* The details sheet adds room after the last row without resizing history. */
 .feed::after {
   content: "";

@@ -224,6 +224,8 @@ export function useMessageKeyActions(session: RelaySession) {
       canTogglePin(row: ChannelMessage) {
         const channel = joined(row);
         return (
+          // A huddle card has no message menu, and the relay refuses its pin.
+          !row.huddle &&
           !!channel &&
           !channel.readOnly &&
           !channel.archived &&

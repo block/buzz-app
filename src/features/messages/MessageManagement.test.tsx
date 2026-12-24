@@ -53,6 +53,7 @@ import {
 import { selectMessage } from "./message-selection";
 import { useMessageSelection } from "./use-message-selection";
 import { usePinnedMessages } from "./use-pins";
+import type { ChannelMessage } from "../relay/contracts";
 import { acceptPublish } from "../relay/transport";
 import {
   keypair,
@@ -1888,7 +1889,10 @@ it("pins and unpins from the keyboard only where the menu would", async () => {
       () => {},
     ),
   );
-  const setup = async (options: Parameters<typeof fixture>[9]) => {
+  const setup = async (
+    options: Parameters<typeof fixture>[9],
+    shown = (row: ChannelMessage) => row,
+  ) => {
     const h = await fixture(
       false,
       undefined,
@@ -1902,8 +1906,9 @@ it("pins and unpins from the keyboard only where the menu would", async () => {
       options,
     );
     cleanup();
-    const row = h.owner.session.channels.window("room").rows[0];
-    assert.exists(row);
+    const first = h.owner.session.channels.window("room").rows[0];
+    assert.exists(first);
+    const row = shown(first);
     const List = () => {
       const list = useRef<HTMLElement>(null);
       useMessageSelection(list, [row], h.owner.session, "room");
@@ -1969,6 +1974,14 @@ it("pins and unpins from the keyboard only where the menu would", async () => {
   );
   expect(press("p", chord)).toBe(false);
   expect(solo.publications).toHaveLength(0);
+
+  // A huddle card can be selected but has no message menu to pin from.
+  const huddle = await setup({ pins: () => [] }, (row) => ({
+    ...row,
+    huddle: { room: "call", state: "started" },
+  }));
+  expect(press("p", chord)).toBe(false);
+  expect(huddle.publications).toHaveLength(0);
 });
 
 async function heldUnreadAction(action: "read" | "unread") {

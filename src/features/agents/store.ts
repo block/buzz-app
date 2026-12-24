@@ -239,9 +239,6 @@ export type AgentRecord = Readonly<{
   /** Where its attention is stored: absent for this record, "relay" for its
    * attention channel, whose set `attention` and `skipped` then mirror. */
   attentionStorage?: "relay";
-  /** Set when each of its timers starts a new session every time it fires.
-   * A choice for this device, which runs them. */
-  newTimerSessions?: true;
 }>;
 type Stored = { version: 1; agents: Record<string, AgentRecord> };
 
@@ -252,6 +249,12 @@ export const STORAGE_KEY = "buzz.agents.v1";
 export const RECORD_PREFIX = "buzz.agent.v1:";
 export const WAKES_PREFIX = "buzz.attention-wakes.v1:";
 export const recordKey = (key: AgentKey) => `${RECORD_PREFIX}${key}`;
+/** Whether each of a membership's timers starts a new session every time it
+ * fires. Not in its record, which a build that doesn't know the setting
+ * rewrites without it. */
+export const NEW_TIMER_SESSIONS_PREFIX = "buzz.agent.new-timer-sessions.v1:";
+export const newTimerSessionsKey = (key: AgentKey) =>
+  `${NEW_TIMER_SESSIONS_PREFIX}${key}`;
 export const attentionActivityPrefix = (agent: AgentKey) =>
   `${WAKES_PREFIX}${agent}:activity:`;
 export const attentionActivityKey = (
@@ -524,7 +527,6 @@ function readRecord(
     ...(record.attentionStorage === "relay"
       ? { attentionStorage: "relay" as const }
       : {}),
-    ...(record.newTimerSessions === true ? { newTimerSessions: true } : {}),
   };
 }
 

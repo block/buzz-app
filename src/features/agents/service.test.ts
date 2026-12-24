@@ -8664,6 +8664,38 @@ describe("an agent in several communities", () => {
     },
   );
 
+  it("keeps new timer sessions when an older build saves the agent, until it leaves or is deleted", async () => {
+    const storage = memoryStorage();
+    const first = await joined({ storage });
+    await first.service.save(bot, { newTimerSessions: true });
+    await first.service.save(away, { newTimerSessions: true });
+    const identities = [...(await first.native.list())];
+    await first.ctx.fiber.dispose();
+    // A build that doesn't know the setting saves each record whole.
+    for (const key of [bot, away])
+      await storage.set(
+        recordKey(key),
+        recordText({ pubkey: key, config: { reply: "Older" }, attention: {} }),
+      );
+    const { service, select } = await setup({ storage, identities });
+    const on = () =>
+      service
+        .snapshot()
+        .running.filter((agent) => agent.newTimerSessions)
+        .map((agent) => agent.key)
+        .sort();
+    await vi.waitFor(() => expect(on()).toEqual([bot, away].sort()));
+    await service.leave(away);
+    select("https://other.example.test");
+    await service.join(bot);
+    expect(service.memberships(bot)).toHaveLength(2);
+    expect(on()).toEqual([bot]);
+    await service.remove(bot);
+    expect(
+      storage.keys().filter((key) => key.includes("new-timer-sessions")),
+    ).toEqual([]);
+  });
+
   it.each(["leave and rejoin", "save settings"] as const)(
     "keeps prior Attention history hidden when Stable uses the membership to %s",
     async (operation) => {

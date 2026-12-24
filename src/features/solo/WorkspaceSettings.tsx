@@ -3,6 +3,7 @@ import type { RelaySession } from "../relay/session";
 import { WorkspaceNameConflict } from "../relay/sidebar-edits";
 import type { Lineup } from "../channel-templates/model";
 import { useChannelTemplates } from "../channel-templates/local";
+import { loadCatalog, useStalledCatalog } from "../channel-templates/catalog";
 import { useTemplateAgents } from "../channel-templates/useTemplateAgents";
 import { TemplateAgentsStatus } from "../channel-templates/TemplateAgentsStatus";
 import { emptyLineup, parseLineup } from "../channel-templates/model";
@@ -59,6 +60,9 @@ export function WorkspaceSettings({
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loadingCanvas, setLoadingCanvas] = useState(false);
+  const stalled = useStalledCatalog(
+    target.kind === "project" ? session : undefined,
+  );
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [canvasError, setCanvasError] = useState(false);
@@ -143,11 +147,12 @@ export function WorkspaceSettings({
         revision: string | undefined,
         defaults = emptyLineup();
       if (target.kind === "project") {
-        await session.channelKit.refresh();
+        // An explicit reload fails at once: the open form stays editable, and
+        // a late reload would replace what was typed while it waited.
+        const entries = await loadCatalog(session.channelKit, {
+          wait: !replace,
+        });
         if (!active()) return;
-        const kit = session.channelKit.snapshot();
-        if (kit.status !== "ready")
-          throw new Error(kit.error ?? "Workspace defaults are unavailable.");
         await session.sidebarPreferences.refresh();
         if (!active()) return;
         const groups = session.sidebarPreferences.snapshot().data;
@@ -159,13 +164,13 @@ export function WorkspaceSettings({
         const id = await projectTemplateId(target.id);
         if (!active()) return;
         // Tombstones still own the revision even though they supply no defaults.
-        const entry = kit.entries.find(
+        const entry = entries.find(
           (entry) =>
             entry.record.value.type === "template" &&
             entry.record.value.id === id,
         );
         const template = projectDefault(
-          kit.entries,
+          entries,
           id,
           groups?.legacyTemplates?.[target.id],
         );
@@ -648,9 +653,19 @@ export function WorkspaceSettings({
       )}
       {status && <p role="status">{status}</p>}
       {error && <p role="alert">{error}</p>}
-      {canvasAvailable && loadingCanvas && !loaded && (
-        <p role="status">Loading settings…</p>
-      )}
+      {canvasAvailable &&
+        loadingCanvas &&
+        !loaded &&
+        (stalled ? (
+          <p role="alert">
+            {stalled}{" "}
+            <Button size="xs" onClick={() => void session.channelKit.refresh()}>
+              Retry
+            </Button>
+          </p>
+        ) : (
+          <p role="status">Loading settings…</p>
+        ))}
     </ChatSettingsDialog>
   );
 }

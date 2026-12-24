@@ -7,6 +7,10 @@ import {
   type ChannelTemplate,
 } from "../../features/channel-templates/local";
 import {
+  loadCatalog,
+  useStalledCatalog,
+} from "../../features/channel-templates/catalog";
+import {
   channelDefaults,
   projectDefault,
   projectTemplateId,
@@ -125,6 +129,9 @@ function OpenCreateChannelDialog({
   const [loadingDefaults, setLoadingDefaults] = useState(loadDefaults);
   const [defaultsError, setDefaultsError] = useState("");
   const [defaultsAttempt, setDefaultsAttempt] = useState(0);
+  const stalledDefaults = useStalledCatalog(session);
+  const defaultsNotice =
+    defaultsError || (loadingDefaults ? stalledDefaults : undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Retry reloads the same workspace.
   useEffect(() => {
     if (!loadDefaults) return;
@@ -132,12 +139,9 @@ function OpenCreateChannelDialog({
     setLoadingDefaults(true);
     setDefaultsError("");
     void (async () => {
-      await session.channelKit.refresh();
-      const kit = session.channelKit.snapshot();
-      if (kit.status !== "ready")
-        throw new Error(kit.error ?? "Workspace defaults could not load.");
+      const entries = await loadCatalog(session.channelKit, { loaded: true });
       const preferred = projectDefault(
-        kit.entries,
+        entries,
         await projectTemplateId(initialGroup),
         session.sidebarPreferences.snapshot().data?.legacyTemplates?.[
           initialGroup
@@ -146,7 +150,7 @@ function OpenCreateChannelDialog({
       );
       if (!active || !preferred) return;
       setWorkspaceTemplate({
-        ...channelDefaults(preferred, kit.entries),
+        ...channelDefaults(preferred, entries),
         name: "Workspace defaults",
         teams: [],
       });
@@ -549,9 +553,9 @@ function OpenCreateChannelDialog({
               }}
             />
           )}
-          {defaultsError && chosenTemplate === undefined && (
+          {defaultsNotice && chosenTemplate === undefined && (
             <p role="alert">
-              {defaultsError}{" "}
+              {defaultsNotice}{" "}
               <Button
                 size="xs"
                 onClick={() => setDefaultsAttempt(defaultsAttempt + 1)}
@@ -570,7 +574,9 @@ function OpenCreateChannelDialog({
                 variant="field"
                 value={templateId}
                 description={
-                  loadingDefaults && chosenTemplate === undefined
+                  loadingDefaults &&
+                  !defaultsNotice &&
+                  chosenTemplate === undefined
                     ? "Loading workspace defaults…"
                     : checkingAgents
                       ? "Checking which of its agents are in this community…"

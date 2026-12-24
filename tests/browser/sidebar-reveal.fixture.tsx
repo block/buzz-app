@@ -80,16 +80,21 @@ const subscribePluginRows = (listener: () => void) => {
 };
 function PluginList({ at }: { at: string }) {
   const ids = useSyncExternalStore(subscribePluginRows, () => pluginRows);
-  return ids.map((id) => (
-    <div
-      key={id}
-      data-plugin-row={id}
-      aria-current={at === `row:${id}` ? "page" : undefined}
-      style={{ height: 40 }}
-    >
-      Plugin row {id}
+  return (
+    <div data-plugin-list="">
+      {ids.map((id) => (
+        <div
+          key={id}
+          data-plugin-row={id}
+          data-variant="row"
+          aria-current={at === `row:${id}` ? "page" : undefined}
+          style={{ height: 40 }}
+        >
+          Plugin row {id}
+        </div>
+      ))}
     </div>
-  ));
+  );
 }
 declare global {
   interface Window {

@@ -263,6 +263,49 @@ for (const [action, act] of [
   });
 }
 
+test("an open row that only moves within one list leaves the sidebar put", async ({
+  page,
+}) => {
+  const { errors } = watchPageErrors(page);
+  await open(page);
+  // The sidebar's own scroll anchoring, so an insert above scrolls no-one else.
+  await update(page, { mounted: true, anchored: true });
+  await update(page, { at: "row:45" });
+  const sidebar = page.getByRole("navigation", { name: "Subscribed channels" });
+  await expect(sidebar.locator('[data-row="45"]')).toBeInViewport({
+    ratio: 1,
+  });
+  await settle(page);
+  const all = Array.from({ length: 50 }, (_, id) => id);
+  const others = all.filter((id) => id !== 45);
+  const moved = [45, ...others];
+  // The row beside the open one holds its place on screen while the open row
+  // moves to the top of the same list.
+  const staysPut = async (list, move) => {
+    const neighbour = sidebar.locator(`[data-${list}="44"]`);
+    const top = async () => Math.round((await neighbour.boundingBox()).y);
+    const before = await top();
+    await move(others);
+    await settle(page);
+    await move(moved);
+    await settle(page);
+    await expect(sidebar.locator(`[data-${list}="45"]`)).not.toBeInViewport();
+    expect(await top()).toBe(before);
+  };
+  await staysPut("row", (ids) => update(page, { rows: ids }));
+  // The plugin's list can still take the row over, once.
+  await update(page, { rows: all });
+  await settle(page);
+  await rows(page, 0);
+  await publishPluginRows(page, all);
+  await expect(sidebar.locator('[data-plugin-row="45"]')).toBeInViewport({
+    ratio: 1,
+  });
+  await settle(page);
+  await staysPut("plugin-row", (ids) => publishPluginRows(page, ids));
+  expect(errors).toEqual([]);
+});
+
 test("late contributed rows retry the sidebar reveal without moving the owner", async ({
   page,
 }) => {

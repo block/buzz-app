@@ -182,9 +182,9 @@ function scroll(viewport: HTMLElement, top: number) {
 /**
  * `location` keys the main pane's destination. A new destination reveals its
  * sidebar entry when that entry first renders, unless the user scrolls first.
- * Until the user uses the sidebar, an entry that replaces the revealed one (a
- * plugin taking over the list) is revealed too. Remounting at the saved
- * destination keeps the saved position.
+ * If a plugin's list (`data-plugin-list`) then takes over the host's revealed
+ * entry, its entry is revealed once, unless the user used the sidebar first.
+ * Remounting at the saved destination keeps the saved position.
  */
 export function useSidebarView(
   scope: string,
@@ -232,8 +232,8 @@ export function useSidebarView(
       }
     | undefined
   >(undefined);
-  // The revealed entry and the list's last offset, while a replacement for the
-  // entry may still be revealed.
+  // The host's own revealed entry and the list's last offset, until a plugin's
+  // list takes the entry over or the user uses the sidebar.
   const shown = useRef<
     { target: Element; location: string; top: number } | undefined
   >(undefined);
@@ -351,18 +351,25 @@ export function useSidebarView(
       );
       if (!destination) return;
       const { target, top, viewport } = destination;
-      const { explicit, location } = reveal.current;
-      if (viewport === list.current) {
-        moved.current = scroll(viewport, top) ?? moved.current;
-      } else {
-        scroll(viewport, top);
+      const { explicit, location, replaced } = reveal.current;
+      const plugin = !!target.closest("[data-plugin-list]");
+      // An entry that only moved within the host's own lists leaves the sidebar
+      // where it is.
+      if (!replaced || plugin) {
+        if (viewport === list.current) {
+          moved.current = scroll(viewport, top) ?? moved.current;
+        } else {
+          scroll(viewport, top);
+        }
+        // An already visible destination still establishes the new viewport.
+        captureScrollAnchor.current?.();
       }
-      // An already visible destination still establishes the new viewport.
-      captureScrollAnchor.current?.();
       intent.current = { ...intent.current, location };
       reveal.current = undefined;
       restored.current = undefined;
-      shown.current = { target, location, top: list.current.scrollTop };
+      shown.current = plugin
+        ? undefined
+        : { target, location, top: list.current.scrollTop };
       if (explicit) focusWithKeyboard(target);
     };
     attempt.current();

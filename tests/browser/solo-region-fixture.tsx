@@ -149,6 +149,7 @@ export const soloRegionFixture: BundledPlugin = {
       const channelMenuAction = new URL(location.href).searchParams.has(
         "channel-menu-action",
       );
+      const tallRegion = new URL(location.href).searchParams.has("tall-region");
       const independentWorkspaces = new URL(location.href).searchParams.has(
         "independent-workspaces",
       );
@@ -477,6 +478,9 @@ export const soloRegionFixture: BundledPlugin = {
           return (
             <>
               {stateFixture && <SavedState state={state} />}
+
+              {/* Puts the view's rows well below where the host drew them. */}
+              {tallRegion && <div style={{ height: 900 }} />}
               {(hitTargets || independentWorkspaces) && (
                 <Workspaces
                   ui={ui}

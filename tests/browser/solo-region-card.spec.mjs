@@ -93,6 +93,29 @@ test("hosts a Solo region in one movable sidebar card with native workspace sele
   await expect(card.locator('[aria-current="page"]').first()).toBeFocused();
 });
 
+test("scrolls to the open row when the plugin's view takes it over", async ({
+  page,
+  app,
+}) => {
+  await page.goto(
+    `${app.origin}/?solo-region-fixture&solo-region-card&tall-region`,
+  );
+  await openPage(page, "Messages");
+  const card = page.locator(
+    '[data-sidebar-section="plugin:fixture.solo-region/work"]',
+  );
+  await expect(card).toBeVisible();
+  // While the plugin loads, the host draws the region's rows itself.
+  await page.evaluate(() => window.fixtureSoloRegion.status("loading"));
+  await page.evaluate((id) => window.fixtureSoloRegion.classify(id), itemChat);
+  const row = card.locator(`[data-solo-destination-id="${itemChat}"]`);
+  await row.click();
+  await expect(card.locator('[aria-current="page"]').first()).toBeVisible();
+
+  await page.evaluate(() => window.fixtureSoloRegion.status("ready"));
+  await expect(row).toBeInViewport();
+});
+
 const secondItemChat = "77777777-7777-4777-8777-777777777777";
 
 test.describe("conversation stepping across plugin and host rows", () => {

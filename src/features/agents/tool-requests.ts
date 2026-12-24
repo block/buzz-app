@@ -20,6 +20,9 @@ import type { AgentStore } from "./store";
 export const TOOL_REQUEST_REVIEWER = "buzz.tool-requests";
 export const TOOL_REQUEST_PREFIX = "buzz.agents.tool-requests.v1:";
 const ANSWER_PREFIX = "buzz.agents.tool-request-answers.v1:";
+/** Whether agent storage keeps a request, or an answer to one, under `key`. */
+export const isToolRequestKey = (key: string) =>
+  key.startsWith(TOOL_REQUEST_PREFIX) || key.startsWith(ANSWER_PREFIX);
 
 /** The longest question, summary and arguments an owner is asked to read. A
  * longer one is refused, never shortened: the owner sees all of what a Yes
@@ -144,8 +147,7 @@ type Answer = Readonly<{
 /** Agent storage without the saved requests and answers, as plugins get it:
  * whoever could write them there could change what a Yes runs, or answer. */
 export function withoutToolRequests(store: AgentStore): AgentStore {
-  const kept = (key: string) =>
-    !key.startsWith(TOOL_REQUEST_PREFIX) && !key.startsWith(ANSWER_PREFIX);
+  const kept = (key: string) => !isToolRequestKey(key);
   const check = (key: string) => {
     if (!kept(key)) throw new Error("Tool requests are not in this storage");
   };

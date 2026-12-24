@@ -12,6 +12,7 @@ import {
   useRef,
   useSyncExternalStore,
 } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import { DotsThreeIcon } from "../../shared/design-system/icons";
 import {
   type ContractCheck,
@@ -144,6 +145,7 @@ import {
   plugin as messageListRow,
 } from "../messages/MessageListRow";
 import type { RelayData } from "../relay/service";
+import { isApplePlatform } from "../shortcuts/format";
 import {
   UserStatusDisplay,
   plugin as userStatus,
@@ -175,6 +177,7 @@ import type {
   PluginPreviewCardProps,
   PluginRadioGroupProps,
   PluginRelativeTimeProps,
+  PluginScriptFrameProps,
   PluginSearchFieldProps,
   PluginSelectProps,
   PluginSettingsGroupExpandProps,
@@ -189,6 +192,7 @@ import type {
   PluginUserStatusProps,
   PluginValueChipProps,
 } from "./contract";
+import { ScriptFrame, plugin as scriptFrame } from "./ScriptFrame";
 
 const tabbable =
   'input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
@@ -525,6 +529,11 @@ export function createPluginUi(
 ): PluginUi {
   const views = named({
     ...controls,
+    // Only macOS can serve the frame's page (`src-tauri/src/script_frame.rs`).
+    ...(isTauri() &&
+      isApplePlatform(navigator.platform) && {
+        ScriptFrame: adapt<PluginScriptFrameProps>()(ScriptFrame, scriptFrame),
+      }),
     UserStatus: function PluginUserStatus(props: PluginUserStatusProps) {
       const source = relay();
       const session = useSyncExternalStore(

@@ -51,6 +51,7 @@ import { PanelHeader } from "../../shared/design-system/ui/PanelHeader";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { LoadStatusIndicator } from "../../shared/LoadStatusIndicator";
 import {
+  Fragment,
   type FocusEvent,
   type ReactNode,
   useCallback,
@@ -674,6 +675,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
       {opening ? (
         <ThreadBody
           {...props}
+          mainComposer
           key={opening.revision}
           view={opening.view}
           messageId={opening.messageId}
@@ -809,6 +811,7 @@ function OwnedThreadPanel({
     </div>
   ) : view ? (
     <ThreadBody
+      mainComposer
       intro={intro}
       body={body}
       trailing={trailing}
@@ -869,6 +872,8 @@ type ThreadBodyProps = Omit<
   /** A host can reveal a row already verified in this view without retargeting the reader. */
   revealLoaded?: boolean;
   playback?: { url: string; seek(seconds: number): void } | undefined;
+  /** Only the panel that claimed the workspace draft may offer it here. */
+  mainComposer?: boolean;
   /** Keep the reader hidden and unread until the incoming route lands. */
   routePending?: boolean | undefined;
   /** A failed same-thread link leaves the current reader usable. */
@@ -922,7 +927,9 @@ export function ThreadBody({
   selectionFailure,
   onResolvedRoot,
   routePending,
+  mainComposer = false,
 }: ThreadBodyProps) {
+  const DraftBoundary = mainComposer ? MainComposer : Fragment;
   const channelAccess = useListedChannel(
     session.channels,
     channelId,
@@ -3885,7 +3892,7 @@ export function ThreadBody({
         />
       )}
       {composerRoot && (
-        <MainComposer>
+        <DraftBoundary>
           <Composer
             evidenceOwner={hostComposerProvenance}
             onFocusedRemoval={focusArchivedHistory}
@@ -3985,7 +3992,7 @@ export function ThreadBody({
               setSent(id);
             }}
           />
-        </MainComposer>
+        </DraftBoundary>
       )}
       {arrivalAnnouncement}
     </MessageEditScope>

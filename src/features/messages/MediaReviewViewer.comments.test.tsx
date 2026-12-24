@@ -51,7 +51,7 @@ import {
 import { MediaReviewViewer } from "./MediaReviewViewer";
 import { mediaGroupKey, setMediaCollapsed } from "./collapsed-media";
 import { ThreadPanel } from "./ThreadPanel";
-import { HeldReplies, ReplyHold } from "./reply-hold";
+import { ClaimMainDraft, HeldReplies, ReplyHold } from "./reply-hold";
 import { LinkThreadTabContext } from "../conversation/LinkLabelContext";
 
 const owners: ReturnType<typeof createRelaySession>[] = [];
@@ -311,7 +311,9 @@ async function setupReview({
           channelId="one"
         >
           <HeldReplies>
-            <Harness key={key} />
+            <ClaimMainDraft>
+              <Harness key={key} />
+            </ClaimMainDraft>
           </HeldReplies>
         </ReplyHold>
       ) : (

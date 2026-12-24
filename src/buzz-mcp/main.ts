@@ -7,7 +7,11 @@ import { fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { nodeClient, relayAuthorityLookup } from "./node";
 import { content, errorText } from "./rpc";
-import { BUZZ_HELP_PROMPT, SOLO_CHAT_HINT } from "./prompt";
+import {
+  BUZZ_HELP_PROMPT,
+  PUBLIC_CITATION_HINT,
+  SOLO_CHAT_HINT,
+} from "./prompt";
 import {
   callSoloWorkerTool,
   isSoloWorkerTool,
@@ -39,7 +43,7 @@ serveStdio(() => {
     { name: "buzz", version: "1" },
     {
       capabilities: { tools: {} },
-      instructions: `${BUZZ_HELP_PROMPT} Solo chats: ${SOLO_CHAT_HINT}.`,
+      instructions: `${BUZZ_HELP_PROMPT} Solo chats: ${SOLO_CHAT_HINT}. ${PUBLIC_CITATION_HINT}.`,
     },
   );
   const tools: readonly (

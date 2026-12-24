@@ -68,7 +68,7 @@ it("opens a message link that names its community only in that joined community"
       ...client,
       memberships: client.memberships.slice(0, 1),
     }),
-  ).toEqual({ fail: "invalid-target" });
+  ).toEqual({ fail: "invalid-target", unjoined: other.communityOrigin });
   expect(
     parseBuzzLink(
       `${named}&relay=${encodeURIComponent(other.communityOrigin)}`,

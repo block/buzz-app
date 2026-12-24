@@ -9,11 +9,21 @@ export function RejectedLinkNotice({ links }: { links: RejectedLinks }) {
     links.snapshot,
     links.snapshot,
   );
-  return id === undefined ? null : (
+  if (id === undefined) return null;
+  const unjoined = links.unjoined();
+  return (
     <ToastNotice
       key={id}
-      title="This link doesn’t work"
-      description="It may be incomplete or out of date. Ask whoever shared it for a new link."
+      {...(unjoined
+        ? {
+            title: "You haven’t joined this community",
+            description: `This link opens in ${new URL(unjoined).host}. Ask whoever shared it for an invite.`,
+          }
+        : {
+            title: "This link doesn’t work",
+            description:
+              "It may be incomplete or out of date. Ask whoever shared it for a new link.",
+          })}
       tone="warning"
       timeout={8000}
       onDismiss={() => links.clear(id)}

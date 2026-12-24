@@ -26,7 +26,11 @@ import { isSignInLink, requestSignIn } from "../identity/sign-in-requests";
 
 export type DeepLinkStep =
   | Readonly<{ open: OpenTarget }>
-  | Readonly<{ fail: OpenFailure }>;
+  | Readonly<{
+      fail: OpenFailure;
+      /** The community a valid link names, which the viewer hasn't joined. */
+      unjoined?: string;
+    }>;
 /** What the shell exposes: drain held URLs, and learn when more are held. */
 export type DeepLinkShell = Readonly<{
   take(): Promise<readonly string[]>;
@@ -36,8 +40,9 @@ export type DeepLinkHost = Readonly<{
   navigation: Pick<Navigation, "open" | "snapshot" | "subscribe">;
   /** Host-only: record an ingress that produced no destination. */
   fail(reason: OpenFailure, retry?: () => Promise<OpenResult>): void;
-  /** Explain a link that names no Buzz destination. */
-  rejected(): void;
+  /** Explain a link that names no Buzz destination, or one in `unjoined`, a
+   * community the viewer hasn't joined. */
+  rejected(unjoined?: string): void;
   /** A newer link names a destination, so an earlier rejection's notice is stale. */
   accepted(): void;
   /** Whether Inbox can open, as the router will decide once startup settles. */
@@ -104,7 +109,10 @@ export function deepLinkStep(
             communityOrigin: communityDestination(client.selected).url,
           }
         : undefined;
-    if (!scope) return { fail: named ? "invalid-target" : "unavailable" };
+    if (!scope)
+      return named
+        ? { fail: "invalid-target", unjoined: named }
+        : { fail: "unavailable" };
     if (link.format === "removed")
       return {
         open: {
@@ -184,7 +192,11 @@ export function bindDeepLinks(
   // is on. One that launched the app opens Inbox, or, with Inbox turned off,
   // explains itself over the start page. Until the client and Inbox both settle
   // it waits like any held link, and newer navigation cancels it.
-  const reject = (client: Client, launch: boolean): Promise<OpenResult> => {
+  const reject = (
+    client: Client,
+    launch: boolean,
+    unjoined?: string,
+  ): Promise<OpenResult> => {
     const scope =
       client.status === "ready" && client.viewer && client.selected
         ? {
@@ -196,7 +208,7 @@ export function bindDeepLinks(
     if ((launch && !scope) || inbox === "loading")
       return Promise.resolve({ status: "failed", reason: "invalid-target" });
     held = undefined;
-    host.rejected();
+    host.rejected(unjoined);
     if (scope && inbox === "on")
       return host.navigation.open({
         version: 1,
@@ -268,7 +280,7 @@ export function bindDeepLinks(
         client.status === "ready" &&
         !!client.viewer &&
         !client.selected;
-      return reject(client, incoming.launch && !refused);
+      return reject(client, incoming.launch && !refused, step.unjoined);
     }
     // Only an unbound link fails here; it stays held for Retry.
     incoming.reported = true;
@@ -450,6 +462,7 @@ export function createDeepLinkShell(): DeepLinkShell | undefined {
 /** The latest rejected OS link, for one notice at a time: a repeat replaces it. */
 export function createRejectedLinks() {
   let current: number | undefined;
+  let community: string | undefined;
   let next = 0;
   const listeners = new Set<() => void>();
   const emit = () => {
@@ -463,8 +476,11 @@ export function createRejectedLinks() {
         listeners.delete(listener);
       };
     },
-    reject() {
+    /** The community the showing notice's link names, if it was valid. */
+    unjoined: () => community,
+    reject(unjoined?: string) {
       current = ++next;
+      community = unjoined;
       emit();
     },
     /** Without an id, clears whichever notice is showing. */

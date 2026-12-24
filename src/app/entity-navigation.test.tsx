@@ -470,7 +470,12 @@ it("refuses a launch link naming an unjoined community in Personal space with th
   await waitFor(() => expect(current.plugins.startup()).not.toBe("loading"));
   const before = current.navigation.snapshot();
   release();
-  await screen.findByRole("dialog", { name: "This link doesn’t work" });
+  const notice = await screen.findByRole("dialog", {
+    name: "You haven’t joined this community",
+  });
+  expect(notice).toHaveTextContent(
+    "This link opens in unjoined.example. Ask whoever shared it for an invite.",
+  );
   // Personal space stays on screen: no visit, failure or Retry for the link.
   expect(current.navigation.snapshot()).toMatchObject({
     status: "opened",

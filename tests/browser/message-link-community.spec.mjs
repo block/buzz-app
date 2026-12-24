@@ -144,7 +144,12 @@ test("a desktop link that names a community the reader hasn't joined opens nothi
     (url) => window.deliverLink(url),
     `buzz://message?channel=alpha&id=${target.id}&relay=${encodeURIComponent("https://elsewhere.example")}`,
   );
-  await expect(page.getByText("This link doesn’t work")).toBeVisible();
+  const notice = page.getByRole("dialog", {
+    name: "You haven’t joined this community",
+  });
+  await expect(notice).toContainText(
+    "This link opens in elsewhere.example. Ask whoever shared it for an invite.",
+  );
   await expect(communitySwitcher(page, "Primary")).toBeVisible();
   expect(reads).toEqual([]);
   expect(secondaryReads).toEqual([]);

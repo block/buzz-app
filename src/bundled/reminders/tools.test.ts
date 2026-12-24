@@ -197,7 +197,11 @@ it("gives a message already in Saved the due time and label instead of a second 
 });
 
 it("saves only from a private chat with just the owner, and only messages the owner can read", async () => {
-  const { list, save } = setup();
+  const reads: unknown[] = [];
+  const { list, save } = setup(async () => {
+    reads.push("read");
+    return [message];
+  });
   for (const channel of ["shared", "open", "stale", "unknown"])
     await expect(save({ note: "Send the update" }, channel)).rejects.toThrow(
       /private chat with only you and your owner/,
@@ -209,6 +213,15 @@ it("saves only from a private chat with just the owner, and only messages the ow
   await expect(save({ note: "Later", due_at: 99 })).rejects.toThrow(/future/);
   await expect(save({ note: "x", label: "urgent" })).rejects.toThrow(/label/);
   await expect(save({ note: "  " })).rejects.toThrow(/note or a Buzz message/);
+  // A link naming another community is that community's to read.
+  for (const url of [
+    `${link()}&relay=${encodeURIComponent("https://other.example")}`,
+    `https://other.example/open/message?channel=c&id=${message.id}`,
+  ])
+    await expect(save({ message_url: url })).rejects.toThrow(
+      "That link is to https://other.example; this relay, https://community.example, can't read it.",
+    );
+  expect(reads).toEqual([]);
   expect(list.snapshot().reminders).toEqual([]);
 });
 

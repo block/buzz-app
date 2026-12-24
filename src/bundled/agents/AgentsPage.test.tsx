@@ -67,6 +67,8 @@ import {
   type Navigation,
 } from "../../features/navigation/controller";
 import { createMemoryHistory } from "../../features/navigation/history";
+import { createJoinedLinks } from "../../features/navigation/joined-links";
+import { JoinedLinksContext } from "../../features/navigation/JoinedLinksContext";
 import type { PageNavigation } from "../../features/navigation/service";
 import type { OpenTarget } from "../../features/navigation/targets";
 import { PlugIcon, RobotIcon } from "../../shared/design-system/icons";
@@ -683,8 +685,14 @@ it("opens memory Buzz links in their community and rejects a retired page's call
   const user = userEvent.setup();
   const viewer = "f".repeat(64),
     channelId = "11111111-1111-4111-8111-111111111111",
-    messageId = "e".repeat(64);
+    messageId = "e".repeat(64),
+    joinedChannel = "22222222-2222-4222-8222-222222222222",
+    joinedMessage = "d".repeat(64);
   const url = `buzz://message?channel=${channelId}&id=${messageId}`;
+  const joined = "https://secondary.example";
+  // As `send` and `search` cite a message in another community.
+  const portable = `${joined}/open/message?channel=${joinedChannel}&id=${joinedMessage}`;
+  const reads: unknown[] = [];
   // The relay names the linked channel, so its link isn't withheld.
   const relayKey = keypair();
   const metadata = signed(relayKey, {
@@ -695,19 +703,26 @@ it("opens memory Buzz links in their community and rejects a retired page's call
   const owner = createRelaySession({
     viewer,
     relayAuthor: relayKey.pubkey,
-    query: async (filters) =>
-      filters.some(
+    query: async (filters) => {
+      reads.push(filters);
+      return filters.some(
         (filter) =>
           filter.kinds?.includes(39000) && filter["#d"]?.includes(channelId),
       )
         ? [metadata]
-        : [],
+        : [];
+    },
     media: () => undefined,
   });
   const memories = createAgentMemories(
     async () => ({
       entries: [
-        { slug: "core", body: url, eventId: "b".repeat(64), createdAt: 1 },
+        {
+          slug: "core",
+          body: `${url}\n\n[Secondary plan](${portable})\n\n[Notes](https://example.com/notes)`,
+          eventId: "b".repeat(64),
+          createdAt: 1,
+        },
       ],
       partial: false,
     }),
@@ -750,8 +765,21 @@ it("opens memory Buzz links in their community and rejects a retired page's call
     snapshot: () => connection,
     subscribe: () => () => {},
   } as unknown as RelayData;
+  const joinedLinks = createJoinedLinks({
+    snapshot: () => ({
+      viewer,
+      memberships: [
+        { id: "https://relay.example", name: "Relay" },
+        { id: joined, name: "Secondary" },
+      ],
+    }),
+  });
   try {
-    view.rerender(<AgentsPage agents={view.agents} relay={relay} {...page} />);
+    view.rerender(
+      <JoinedLinksContext value={joinedLinks}>
+        <AgentsPage agents={view.agents} relay={relay} {...page} />
+      </JoinedLinksContext>,
+    );
     await user.click(screen.getByRole("gridcell", { name: /Ada/ }));
     await user.click(screen.getByRole("tab", { name: "Memory" }));
     await user.click(await screen.findByRole("button", { name: "core" }));
@@ -765,13 +793,32 @@ it("opens memory Buzz links in their community and rejects a retired page's call
       messageId,
       messageLink: true,
     });
+    await user.click(screen.getByRole("link", { name: "Secondary plan" }));
+    expect(open).toHaveBeenLastCalledWith({
+      version: 1,
+      kind: "conversation",
+      scope: { viewer, communityOrigin: joined },
+      channelId: joinedChannel,
+      messageId: joinedMessage,
+      messageLink: true,
+    });
+    // Only the community the link names looks up its message.
+    expect(JSON.stringify(reads)).not.toMatch(
+      new RegExp(`${joinedChannel}|${joinedMessage}`),
+    );
+    // A web page still opens in the browser.
+    expect(screen.getByRole("link", { name: "Notes" })).toHaveAttribute(
+      "target",
+      "_blank",
+    );
+    expect(open).toHaveBeenCalledTimes(2);
     entryId = "another-page";
     await user.click(link);
-    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledTimes(2);
     entryId = "agents";
     signal.abort();
     await user.click(link);
-    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledTimes(2);
   } finally {
     view.unmount();
     owner.dispose();

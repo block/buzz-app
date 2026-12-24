@@ -880,7 +880,12 @@ export function PluginImport({
       setSuperseded(
         next?.candidates.length === 1 &&
           !!next.candidates[0] &&
-          observe?.(next.candidates[0], null, next.candidates[0]) === false,
+          observe?.(
+            next.candidates[0],
+            null,
+            next.candidates[0],
+            next.commit?.toLowerCase(),
+          ) === false,
       );
       lastQueuedUpdateFailure.current = undefined;
       setError(null);
@@ -1589,6 +1594,7 @@ export function PluginImport({
                         candidate,
                         null,
                         candidate,
+                        preview.commit?.toLowerCase(),
                       );
                     setReviewExisting(
                       new Map(

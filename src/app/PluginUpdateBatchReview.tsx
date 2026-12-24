@@ -10,6 +10,7 @@ import {
   pluginAccessIncreases,
   useAgentEnvReview,
 } from "./PluginAccessReview";
+import { importRollbackWarning } from "./PluginImport";
 import type { EnvNamesState } from "../bundled/agents/agent-env";
 
 type Batch = PluginInstallRequests["urlUpdates"];
@@ -39,8 +40,12 @@ function Access({
       ) : (
         <p className="mt-0 mb-4 text-body-sm break-all">
           Repository: <code>{row.offer.repository}</code> at{" "}
-          <code>{row.offer.reference}</code>, commit{" "}
-          <code>{row.offer.commit.slice(0, 12)}</code>.{" "}
+          {row.offer.reference ? (
+            <code>{row.offer.reference}</code>
+          ) : (
+            "the repository default branch"
+          )}
+          , commit <code>{row.offer.commit.slice(0, 12)}</code>.{" "}
           {row.candidate.publisher
             ? `Signed by ${row.candidate.publisher}.`
             : "The plugin has no publisher signature."}
@@ -74,13 +79,41 @@ function downloadHost(row: ReadyRow) {
   return from.origin === to.origin ? undefined : `${from.host} → ${to.host}`;
 }
 
+/** What a Git row changes beyond its code, in the words of the single review. */
+function gitChanges(row: ReadyRow) {
+  if (!("repository" in row.offer) || !("repository" in row.baseline.installed))
+    return [];
+  const changes: string[] = [];
+  const from = row.baseline.installed.reference;
+  const to = row.offer.reference;
+  if (from !== to)
+    changes.push(
+      row.baseline.installed.commit
+        ? `Reference: ${to || "the repository default"}. Previous reference: ${from || "the repository default"}.`
+        : `Future updates will follow ${to || "the repository default"} instead of ${from || "the repository default"}.`,
+    );
+  const publisher = row.candidate.publisher ?? null;
+  const previous = row.installed.publisher ?? null;
+  if (publisher !== previous) {
+    changes.push(
+      `Publisher: ${publisher ?? "Unsigned"}. Previous publisher: ${previous ?? "Unsigned"}.`,
+    );
+    const warning = importRollbackWarning(row.candidate, row.installed);
+    if (warning) changes.push(warning);
+  }
+  return changes;
+}
+
 function unsignedNotice(rows: Review["rows"]) {
   const ready = rows.filter((row): row is ReadyRow => "candidate" in row);
-  const downloads = ready.filter((row) => "url" in row.offer).length;
-  if (downloads === 0) return "Only update plugins you trust.";
-  return downloads === ready.length
-    ? "These packages are unsigned. Only update plugins you trust."
-    : "Some packages are unsigned. Only update plugins you trust.";
+  const unsigned = ready.filter(
+    (row) => "url" in row.offer || !row.candidate.publisher,
+  ).length;
+  if (unsigned === 0) return "Only update plugins you trust.";
+  const noun = ready.every((row) => "url" in row.offer)
+    ? "packages"
+    : "plugins";
+  return `${unsigned === ready.length ? "These" : "Some"} ${noun} are unsigned. Only update plugins you trust.`;
 }
 
 export function PluginUpdateBatchReview({
@@ -132,11 +165,13 @@ export function PluginUpdateBatchReview({
       row.installed.manifest,
     );
     const originChanged = downloadHost(row) !== undefined;
+    const changes = gitChanges(row);
     return {
       row,
-      routine: !newAccess && !originChanged,
+      routine: !newAccess && !originChanged && changes.length === 0,
       newAccess,
       originChanged,
+      changes,
     };
   });
   const routine = choices
@@ -226,7 +261,7 @@ export function PluginUpdateBatchReview({
           {routine.length > 0 && (
             <Checkbox
               label="Select all"
-              description="Only updates with no new declared access and no change of download origin."
+              description="Only updates with no new declared access and no change of download origin, branch, or publisher."
               checked={selectedRoutine === routine.length}
               indeterminate={
                 selectedRoutine > 0 && selectedRoutine !== routine.length
@@ -240,7 +275,7 @@ export function PluginUpdateBatchReview({
             />
           )}
           <ul className="m-0 mt-4 flex list-none flex-col gap-4 p-0">
-            {choices.map(({ row, newAccess, originChanged }) => {
+            {choices.map(({ row, newAccess, originChanged, changes }) => {
               const id = row.offer.id;
               if (!("candidate" in row))
                 return (
@@ -263,6 +298,11 @@ export function PluginUpdateBatchReview({
                         {newAccess && " · New or changed declared access"}
                         {originChanged &&
                           ` · Download origin: ${downloadHost(row)}`}
+                        {changes?.map((change) => (
+                          <span key={change} className="block break-all">
+                            {change}
+                          </span>
+                        ))}
                       </>
                     }
                     checked={selected.includes(id)}

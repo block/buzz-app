@@ -167,7 +167,7 @@ export type PluginImports = {
     reference: string,
     authorization?: string,
     scope?: GitScope,
-    /** With a pinned `scope.commit`: refused unless it updates this installation. */
+    /** With `scope.commit`: refused unless it updates this installation. */
     reviewedUpdate?: ReviewedGitUpdate,
   ): Promise<ImportPreview | null>;
   /** Downloads one plugin artifact; refused unless it hashes to `sha256`. */

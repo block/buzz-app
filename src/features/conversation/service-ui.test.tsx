@@ -17,6 +17,8 @@ import type { RelaySession } from "../relay/session";
 import type { ChannelMessage } from "../relay/contracts";
 
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
+import { createJoinedLinks } from "../navigation/joined-links";
+import { JoinedLinksContext } from "../navigation/JoinedLinksContext";
 
 stubAvatarBrowserApis();
 
@@ -484,6 +486,82 @@ it("opens only locally readable preview links through the caller or session navi
   expect(fireEvent.click(channel)).toBe(false);
   expect(open).toHaveBeenCalledTimes(1);
   expect(onOpenLink).toHaveBeenCalledTimes(2);
+});
+
+it("opens a preview link naming another joined community there, looking nothing up here", async () => {
+  const { MessageBody, open } = previewService();
+  const viewer = "a".repeat(64);
+  const joinedOrigin = "https://joined.example";
+  let memberships = [
+    { id: "https://example.org", name: "Example" },
+    { id: joinedOrigin, name: "Joined" },
+  ];
+  const links = createJoinedLinks({
+    snapshot: () => ({ viewer, memberships }),
+  });
+  const describe = vi.fn(() => ({ state: "found" as const }));
+  const refer = vi.fn();
+  const session = {
+    viewer,
+    media: () => undefined,
+    scope: `https://example.org:${viewer}`,
+    channels: {
+      list: () => ({ status: "ready", channels: [] }),
+      subscribeList: () => () => {},
+      describe,
+      revoked: () => false,
+      refer,
+    },
+  } as unknown as RelaySession;
+  const messageId = "c".repeat(64);
+  const named = (label: string, origin: string) =>
+    `[${label}](buzz://message?channel=plans&id=${messageId}&relay=${encodeURIComponent(origin)})`;
+  let claims = true;
+  const onOpenLink = vi.fn(() => claims);
+  render(
+    <JoinedLinksContext value={links}>
+      <MessageBody
+        preview
+        session={session}
+        row={message(
+          "named",
+          `${named("joined", joinedOrigin)} ${named("unjoined", "https://unjoined.example")}`,
+        )}
+        media={() => undefined}
+        onOpenLink={onOpenLink}
+      />
+    </JoinedLinksContext>,
+  );
+  const link = screen.getByRole("link", { name: "joined" });
+  // A community the viewer hasn't joined offers no link.
+  expect(screen.queryByRole("link", { name: "unjoined" })).toBeNull();
+  expect(screen.getByText("unjoined")).toBeVisible();
+  const user = userEvent.setup();
+  await user.hover(link);
+  // The caller has first refusal.
+  await user.click(link);
+  expect(onOpenLink).toHaveBeenLastCalledWith(
+    expect.stringContaining("relay="),
+  );
+  expect(open).not.toHaveBeenCalled();
+  // Otherwise the host opens the exact message in the community it names.
+  claims = false;
+  await user.click(link);
+  expect(open).toHaveBeenCalledExactlyOnceWith({
+    version: 1,
+    kind: "conversation",
+    scope: { viewer, communityOrigin: joinedOrigin },
+    channelId: "plans",
+    messageId,
+    messageLink: true,
+  });
+  // Leaving that community before the click opens nothing.
+  memberships = memberships.slice(0, 1);
+  await user.click(link);
+  expect(open).toHaveBeenCalledOnce();
+  // This community's session never looked the channel up.
+  expect(describe).not.toHaveBeenCalledWith("plans");
+  expect(refer).not.toHaveBeenCalled();
 });
 
 function pluginVideo(scope: string) {

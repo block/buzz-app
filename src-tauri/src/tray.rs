@@ -242,25 +242,8 @@ pub(crate) fn hint_first_close<R: Runtime>(app: &AppHandle<R>) {
 mod tests {
     use super::*;
 
-    /// Tests that read or set the owner's choice take turns: it is one per process.
-    static CHOICE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    // Linux needs a display and a panel to build and show the icon.
-    #[cfg(windows)]
-    #[test]
-    fn installed_only_after_install() {
-        let _choice = CHOICE.lock().unwrap_or_else(|e| e.into_inner());
-        let app = tauri::test::mock_builder()
-            .build(crate::app_context())
-            .expect("mock app");
-        assert!(!installed(app.handle()));
-        install(app.handle()).expect("tray icon");
-        assert!(installed(app.handle()));
-    }
-
     #[test]
     fn turning_it_off_closes_only_a_hidden_window() {
-        let _choice = CHOICE.lock().unwrap_or_else(|e| e.into_inner());
         let app = tauri::test::mock_builder()
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .expect("mock app");

@@ -1440,8 +1440,8 @@ export class AgentsService extends Service implements Agents {
     toolRequestStores.set(this, createToolRequests(store));
     toolRequestHosts.set(this, {
       viewer: () => this.communities.snapshot().viewer,
-      tool: (name) =>
-        this.addedTools.snapshot().find((entry) => entry.name === name),
+      // From `tools`, which also gives each its message queue.
+      tool: (name) => this.tools().find((entry) => entry.name === name),
       has: (tool) => this.addedTools.snapshot().includes(tool),
       ready: (key) => this.ready(key),
       handle: (key) => runnersOf(this).handle(key),

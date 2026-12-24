@@ -531,7 +531,13 @@ it("lets an approved call queue a message, as an ordinary call can", async () =>
     journal.mockRestore();
     vi.unstubAllGlobals();
   });
+  const storage = memoryStorage();
+  const before = await asking({ storage, identities: [echo] });
+  const { requestId } = await before.call({ to: "ada@example.org", amount: 5 });
+  // Also as the first thing after a restart, when no agent has used a tool.
   const f = await asking({
+    storage,
+    identities: [echo],
     extend: ({ native, session }) => {
       Object.assign(native, { signMessage: vi.fn(), postMessage: vi.fn() });
       Object.assign(session, { agentMessageAccess: () => "allowed" });
@@ -545,7 +551,6 @@ it("lets an approved call queue a message, as an ordinary call can", async () =>
     });
     return String(receipt?.status);
   });
-  const { requestId } = await f.call({ to: "ada@example.org", amount: 5 });
   await expect(
     f.review.approve(requestId, shown(f.review, requestId)),
   ).resolves.toMatchObject({ outcome: { status: "done", result: "queued" } });

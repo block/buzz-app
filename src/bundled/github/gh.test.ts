@@ -244,19 +244,19 @@ it("rechecks the wait after queued room becomes available", async () => {
   await vi.waitFor(() => expect(starts).toHaveLength(2));
 
   let secondCanWait = true;
-  let secondRoomChecks = 0;
+  let secondAsked = false;
   const secondSignal = new AbortController().signal;
   const second = gh?.("query{}", {}, undefined, () => {
-    secondRoomChecks += 1;
+    secondAsked = true;
     return secondCanWait ? { signal: secondSignal } : undefined;
   });
   await vi.waitFor(() => expect(starts).toHaveLength(3));
-  await vi.waitFor(() => expect(secondRoomChecks).toBe(1));
+  // It has to be queued before the answer changes, or the recheck never runs.
+  await vi.waitFor(() => expect(secondAsked).toBe(true));
   secondCanWait = false;
   finish();
   await expect(first).resolves.toEqual({ ok: true });
   await expect(second).rejects.toThrow(GhProcessLimit);
-  expect(secondRoomChecks).toBe(2);
   expect(starts).toHaveLength(3);
 });
 

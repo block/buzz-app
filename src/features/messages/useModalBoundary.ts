@@ -14,6 +14,7 @@ export function useModalBoundary(
   initialFocus: RefObject<HTMLElement | null>,
   close: () => void,
   restoreFocus?: RefObject<HTMLElement | null>,
+  navigated?: RefObject<boolean>,
 ) {
   const closeRef = useRef(close);
   const openerRef = useRef<HTMLElement | undefined>(undefined);
@@ -100,6 +101,8 @@ export function useModalBoundary(
         else state.element.setAttribute("aria-hidden", state.ariaHidden);
       }
       const target = restoreFocus?.current ?? opener;
+      // A replacement destination owns focus after successful navigation.
+      if (navigated?.current) return;
       let handoffFocus: Element | null = null;
       const mayRestore = () =>
         available(target) &&
@@ -118,5 +121,5 @@ export function useModalBoundary(
         });
       }
     };
-  }, [backdrop, initialFocus, restoreFocus]);
+  }, [backdrop, initialFocus, restoreFocus, navigated]);
 }

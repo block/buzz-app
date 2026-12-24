@@ -220,78 +220,8 @@ it("renders comment mentions as names even though comment links stay inert", asy
     expect(mention.tagName).toBe("SPAN");
   }
   expect(
-    screen.getByLabelText("Media comments", { selector: "section" }),
+    screen.getByRole("complementary", { name: "Thread" }),
   ).not.toHaveTextContent("nostr:");
-});
-
-it("opens comments at the reply the reader was viewing behind the review", async () => {
-  const viewer = keypair();
-  const attachment = {
-    url: "https://fixture.test/image.png",
-    kind: "image" as const,
-  };
-  const root = message(viewer, "one", "Image", 1, [
-    ["imeta", `url ${attachment.url}`, "m image/png"],
-  ]);
-  const replies = [2, 3, 4].map((at) =>
-    message(viewer, "one", `Reply ${at}`, at, [["e", root.id, "", "reply"]]),
-  );
-  const reading = replies[1]?.id;
-  // The thread behind the review is scrolled past the root to the second reply.
-  const thread = document.createElement("div");
-  thread.dataset.messageScroller = "";
-  thread.innerHTML = `<div data-message-id="${root.id}"></div><div data-message-id="${reading}"></div>`;
-  document.body.append(thread);
-  const opener = document.createElement("button");
-  thread.append(opener);
-  const box = (top: number, bottom = top + 50) =>
-    ({
-      top,
-      bottom,
-      left: 0,
-      right: 0,
-      width: 0,
-      height: bottom - top,
-    }) as DOMRect;
-  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
-    function (this: Element) {
-      if (this === thread) return box(100);
-      const id = (this as HTMLElement).dataset?.messageId;
-      if (id) return box(id === root.id ? 0 : 90, id === root.id ? 90 : 150);
-      if ((this as HTMLElement).dataset?.reviewComment === reading)
-        return box(240);
-      return box(0, 0);
-    },
-  );
-  const scrollTop = vi.spyOn(Element.prototype, "scrollTop", "set");
-  const owner = reviewSession(viewer, [root, ...replies]);
-  try {
-    render(
-      <MediaReviewViewer
-        attachment={attachment}
-        session={owner.session}
-        scope="anchor-test"
-        channelId="one"
-        channelName="One"
-        messageId={root.id}
-        initialTime={0}
-        restoreFocus={{ current: opener }}
-        onOpenLink={() => false}
-        close={() => {}}
-      />,
-    );
-    await screen.findByText("Reply 4");
-    const comments = screen.getByLabelText("Media comments", {
-      selector: "section",
-    });
-    const writes = scrollTop.mock.calls.filter(
-      (_, index) => scrollTop.mock.contexts[index] === comments,
-    );
-    expect(writes).toEqual([[240]]);
-  } finally {
-    vi.restoreAllMocks();
-    thread.remove();
-  }
 });
 
 it("expands the branch holding the reading anchor when opened over a nested reply", async () => {
@@ -316,26 +246,10 @@ it("expands the branch holding the reading anchor when opened over a nested repl
   document.body.append(thread);
   const opener = document.createElement("button");
   thread.append(opener);
-  const box = (top: number, bottom = top + 50) =>
-    ({
-      top,
-      bottom,
-      left: 0,
-      right: 0,
-      width: 0,
-      height: bottom - top,
-    }) as DOMRect;
-  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
-    function (this: Element) {
-      if (this === thread) return box(100);
-      if ((this as HTMLElement).dataset?.messageId === nested.id)
-        return box(110, 160);
-      if ((this as HTMLElement).dataset?.reviewComment === nested.id)
-        return box(310);
-      return box(0, 0);
-    },
-  );
-  const scrollTop = vi.spyOn(Element.prototype, "scrollTop", "set");
+  vi.spyOn(
+    thread.children[0] as Element,
+    "getBoundingClientRect",
+  ).mockReturnValue(new DOMRect(0, 0, 100, 50));
   const owner = reviewSession(viewer, [root, parent, nested]);
   try {
     render(
@@ -353,13 +267,6 @@ it("expands the branch holding the reading anchor when opened over a nested repl
       />,
     );
     expect(await screen.findByText("Nested anchor")).toBeVisible();
-    const comments = screen.getByLabelText("Media comments", {
-      selector: "section",
-    });
-    const writes = scrollTop.mock.calls.filter(
-      (_, index) => scrollTop.mock.contexts[index] === comments,
-    );
-    expect(writes).toEqual([[310]]);
   } finally {
     vi.restoreAllMocks();
     thread.remove();

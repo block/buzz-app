@@ -3,6 +3,8 @@ import { splitPartition } from "../relay/partition";
 import { forwardBody, forwardTag } from "../relay/forwarded-message";
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
+import { stubAvatarBrowserApis } from "../agents/avatar-testing";
+stubAvatarBrowserApis();
 import { composerDOMFixture } from "./composer-testing";
 
 composerDOMFixture();
@@ -30,6 +32,12 @@ import {
 } from "vitest";
 import type { LiveCallbacks } from "../relay/live";
 import type { ReadFilter, RelayEvent } from "../relay/events";
+import { readJournal, type ReadJournal } from "../relay/read-state-storage";
+import {
+  decodeReadState,
+  signReadState,
+  // @ts-expect-error Test the production Node codec with disposable identities.
+} from "../../../browser-host/read-state.mjs";
 import { createRelaySession } from "../relay/session";
 import { channelTyping } from "../relay/use-channel-typing";
 import {
@@ -64,6 +72,8 @@ afterEach(() => {
 type MediaKind = "image" | "video";
 type ReviewFixtureOptions = {
   kind: MediaKind;
+  trackReads?: boolean;
+  solo?: boolean;
   forwardSource?: boolean;
   typingAgent?: ReturnType<typeof keypair>;
   openComments?: boolean;
@@ -76,6 +86,7 @@ type ReviewFixtureOptions = {
   attachmentInReply?: boolean;
   inBranch?: boolean;
   openThreadTab?: () => boolean;
+  openLink?: (url: string) => boolean;
   media?: (url: string) => string | undefined;
   /** Opens inside a page workspace that holds replies. */
   held?: boolean;
@@ -87,6 +98,8 @@ function mime(kind: MediaKind) {
 
 async function setupReview({
   kind,
+  trackReads = false,
+  solo = false,
   forwardSource = false,
   typingAgent,
   openComments = true,
@@ -96,6 +109,7 @@ async function setupReview({
   attachmentInReply = false,
   inBranch = false,
   openThreadTab,
+  openLink,
   media = (url) => url,
   held = false,
 }: ReviewFixtureOptions) {
@@ -157,6 +171,7 @@ async function setupReview({
         ]
       : []),
   ];
+  let journal: ReadJournal | undefined;
   const owner = createRelaySession(
     {
       viewer: viewer.pubkey,
@@ -164,6 +179,13 @@ async function setupReview({
       scope: "https://relay.example",
       media,
       writer: { sign, publish },
+      ...(trackReads && {
+        readState: {
+          decode: async (events) => decodeReadState(events, viewer.secret),
+          sign: async (intent) => signReadState(intent, viewer.secret),
+          publish: async () => {},
+        },
+      }),
       async query(filters) {
         const window = threadWindowQuery(
           { relay, scope: "https://relay.example", viewer: viewer.pubkey },
@@ -176,8 +198,22 @@ async function setupReview({
             return events.filter((event) => event.kind === 0);
           if (filter.kinds?.includes(39002) || filter.kinds?.includes(39000))
             return [
-              roster(relay, "one", [viewer.pubkey]),
-              metadata(relay, "one", "One"),
+              roster(relay, "one", [
+                viewer.pubkey,
+                ...(typingAgent ? [typingAgent.pubkey] : []),
+              ]),
+              metadata(
+                relay,
+                "one",
+                "One",
+                undefined,
+                solo
+                  ? [
+                      ["t", "stream"],
+                      ["t", "buzz.solo"],
+                    ]
+                  : [],
+              ),
               ...(forwardSource
                 ? [
                     roster(relay, "private-source", [viewer.pubkey]),
@@ -190,19 +226,34 @@ async function setupReview({
                     ),
                   ]
                 : []),
-            ];
+            ].filter((event) => filter.kinds?.includes(event.kind));
           if (filter.ids)
             return events.filter((event) => filter.ids?.includes(event.id));
           return [];
         });
       },
     },
-    { outboxStorage: { load: () => [], save: () => {} } },
+    {
+      outboxStorage: { load: () => [], save: () => {} },
+      ...(trackReads && {
+        readStateFloor: () => 0,
+        readStateStorage: {
+          capture: async () => structuredClone(journal),
+          async update(change) {
+            journal = readJournal(change(journal), viewer.pubkey);
+            return journal;
+          },
+          close() {},
+        },
+        readPublisherLock: async (_signal, work) => work(),
+      }),
+    },
   );
   owners.push(owner);
   await owner.session.read([
     { kinds: [39002, 39000], "#d": ["one"], limit: 10 },
   ]);
+  if (trackReads) await owner.session.unread.ensure();
   const user = userEvent.setup();
   const openReview = vi.fn();
   function Harness() {
@@ -225,7 +276,7 @@ async function setupReview({
         scope={`review-${kind}`}
         channelId="one"
         channelName="One"
-        onOpenLink={() => false}
+        onOpenLink={openLink ?? (() => false)}
       />
     ) : (
       <ThreadPanel
@@ -271,9 +322,10 @@ async function setupReview({
   const view = render(tree(0));
   const reopenThread = () => view.rerender(tree(1));
   if (openComments && !fromThread)
-    fireEvent.click(screen.getByRole("button", { name: "Show comments" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show thread" }));
   return {
     owner,
+    readThrough: () => journal?.state.frontiers[`thread:${root.id}`],
     branch,
     publish,
     root,
@@ -542,7 +594,7 @@ it("keeps timed reactions on the exact video while moving through a gallery", as
     within(dialog).queryByRole("button", { name: /^Seek to 0:21,/ }),
   ).toBeNull();
   expect(within(dialog).getByRole("button", { name: "0:11" })).toBeVisible();
-  expect(within(dialog).queryByRole("button", { name: "0:21" })).toBeNull();
+  expect(within(dialog).getByRole("button", { name: "0:21" })).toBeVisible();
 
   await user.click(screen.getByRole("button", { name: "Next media" }));
   const secondVideo = dialog.querySelector("video");
@@ -559,7 +611,7 @@ it("keeps timed reactions on the exact video while moving through a gallery", as
   expect(
     within(dialog).getByRole("button", { name: /^Seek to 0:21,/ }),
   ).toBeVisible();
-  expect(within(dialog).queryByRole("button", { name: "0:11" })).toBeNull();
+  expect(within(dialog).getByRole("button", { name: "0:11" })).toBeVisible();
   expect(within(dialog).getByRole("button", { name: "0:21" })).toBeVisible();
   secondVideo.currentTime = 21;
   await user.click(
@@ -1063,16 +1115,14 @@ it.each(["image", "video"] as const)(
       ).not.toBeNull(),
     );
     expect(dialog).toHaveAttribute("data-comments-hidden");
-    expect(
-      screen.queryByRole("complementary", { name: "Media comments" }),
-    ).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Show comments" }));
+    expect(screen.queryByRole("complementary", { name: "Thread" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Show thread" }));
     const composer = await screen.findByRole("textbox", {
       name: "Reply to thread",
     });
     await user.type(composer, "Keep this draft");
-    await user.click(screen.getByRole("button", { name: "Hide comments" }));
-    await user.click(screen.getByRole("button", { name: "Show comments" }));
+    await user.click(screen.getByRole("button", { name: "Hide thread" }));
+    await user.click(screen.getByRole("button", { name: "Show thread" }));
     expect(screen.getByRole("textbox", { name: "Reply to thread" })).toBe(
       composer,
     );
@@ -1080,48 +1130,169 @@ it.each(["image", "video"] as const)(
   },
 );
 
-it("keeps comment message links inert beneath a host tab opener", async () => {
-  const openThreadTab = vi.fn(() => true);
-  const target = `buzz://message?channel=one&id=${"a".repeat(64)}`;
-  await setupReview({
-    kind: "image",
+it.each(["click", "menu"])(
+  "hands a thread link to the host by %s and closes the viewer on success",
+  async (route) => {
+    const openLink = vi.fn(() => true);
+    const openThreadTab = vi.fn(() => true);
+    const target = `buzz://message?channel=one&id=${"a".repeat(64)}`;
+    await setupReview({
+      kind: "image",
+      openComments: false,
+      openLink,
+      openThreadTab,
+      replies: (viewer, root) => [
+        message(viewer, "one", `See <${target}>`, 2, [
+          ["e", root.id, "", "reply"],
+        ]),
+      ],
+    });
+    const comments = await screen.findByRole("complementary", {
+      name: "Thread",
+    });
+    const link = (await within(comments).findAllByRole("link")).find(
+      (item) => item.getAttribute("href") === target,
+    );
+    assert.exists(link);
+    if (route === "menu") {
+      fireEvent.contextMenu(link);
+      await userEvent.click(
+        await screen.findByRole("menuitem", { name: "Open link" }),
+      );
+      expect(openThreadTab).toHaveBeenCalledWith(
+        "one",
+        "a".repeat(64),
+        "a".repeat(64),
+      );
+      expect(openLink).not.toHaveBeenCalled();
+    } else {
+      await userEvent.click(link);
+      expect(openLink).toHaveBeenCalled();
+    }
+    expect(screen.queryByRole("dialog")).toBeNull();
+  },
+);
+
+it("shows only media while moving between files in a Solo chat", async () => {
+  const { user } = await setupReview({
+    kind: "video",
+    solo: true,
     openComments: false,
-    openThreadTab,
+    extraRootTags: [
+      ["imeta", "url https://fixture.test/next.png", "m image/png"],
+    ],
     replies: (viewer, root) => [
-      message(viewer, "one", `See <${target}>`, 2, [
-        ["e", root.id, "", "reply"],
-      ]),
+      message(viewer, "one", "Older reply", 2, [["e", root.id, "", "reply"]]),
     ],
   });
-  const comments = await screen.findByRole("region", {
-    name: "Media comments",
+  const dialog = await screen.findByRole("dialog", { name: "Video review" });
+  const next = await within(dialog).findByRole("button", {
+    name: "Next media",
   });
-  const link = await within(comments).findByRole("link");
-  expect(link).toHaveAttribute("href", target);
-  const event = new MouseEvent("contextmenu", {
-    bubbles: true,
-    cancelable: true,
-  });
-  fireEvent(link, event);
-  expect(event.defaultPrevented).toBe(false);
-  expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-  expect(openThreadTab).not.toHaveBeenCalled();
+  expect(dialog.querySelector("video")).toBeInTheDocument();
+  expect(
+    within(dialog).queryByRole("button", { name: /React .* at current frame/ }),
+  ).toBeNull();
+  function expectMediaOnly() {
+    expect(
+      within(dialog).queryByRole("complementary", { hidden: true }),
+    ).toBeNull();
+    expect(
+      within(dialog).queryByRole("button", { name: /^(Show|Hide) thread$/ }),
+    ).toBeNull();
+    expect(within(dialog).queryByRole("separator")).toBeNull();
+  }
+  expectMediaOnly();
+  await user.click(next);
+  expectMediaOnly();
+  expect(screen.getByRole("dialog", { name: "Image viewer" })).toBeVisible();
 });
 
-it("opens image comments by default when the thread contains replies", async () => {
-  await setupReview({
+it("shows the original message and remembers the last agent on open and after send", async () => {
+  const agent = keypair();
+  const { owner, user, publish } = await setupReview({
     kind: "image",
     openComments: false,
+    typingAgent: agent,
     replies: (viewer, root) => [
-      message(viewer, "one", "Photo feedback", 2, [
+      message(viewer, "one", "Earlier request", 2, [
         ["e", root.id, "", "reply"],
+        ["p", agent.pubkey],
       ]),
     ],
   });
-  expect(await screen.findByText("Photo feedback")).toBeVisible();
-  expect(
-    screen.getByRole("button", { name: "Hide comments" }),
-  ).toBeInTheDocument();
+  await owner.session.profiles.ensure([agent.pubkey], "background");
+  const thread = await screen.findByRole("complementary", { name: "Thread" });
+  expect(await within(thread).findByText("image root")).toBeVisible();
+  const tag = { name: `Remove mention Comment agent ${agent.pubkey}` };
+  expect(await within(thread).findByRole("button", tag)).toBeVisible();
+  await typeAndSend(user, "Next request");
+  await waitFor(() =>
+    expect(
+      publish.mock.calls.some(
+        ([event]) =>
+          event.kind === 9 &&
+          event.tags.some(([key, id]) => key === "p" && id === agent.pubkey),
+      ),
+    ).toBe(true),
+  );
+  expect(await within(thread).findByText(/Next request/)).toBeVisible();
+  expect(await within(thread).findByRole("button", tag)).toBeVisible();
+});
+
+it("opens the thread with the image but reads only after a visible reply dwells in focus", async () => {
+  const peer = keypair();
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const { readThrough } = await setupReview({
+    kind: "image",
+    trackReads: true,
+    openComments: false,
+    replies: (_viewer, root) => [
+      message(peer, "one", "Photo feedback", 2, [["e", root.id, "", "reply"]]),
+    ],
+  });
+  const reply = (
+    await screen.findByText("Photo feedback")
+  ).closest<HTMLElement>("[data-message-id]");
+  assert.exists(reply);
+  const history = screen.getByLabelText("Thread messages");
+  // jsdom has no layout. Move the last reply into the viewport just before hiding.
+  const visible = new DOMRect(0, 0, 500, 500);
+  vi.spyOn(history, "getClientRects").mockReturnValue([
+    visible,
+  ] as unknown as DOMRectList);
+  vi.spyOn(history, "getBoundingClientRect").mockReturnValue(visible);
+  const bounds = vi
+    .spyOn(reply, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 600, 500, 40));
+  vi.useFakeTimers({
+    toFake: [
+      "setTimeout",
+      "clearTimeout",
+      "requestAnimationFrame",
+      "cancelAnimationFrame",
+    ],
+  });
+  const dwell = () => act(() => vi.advanceTimersByTimeAsync(500));
+  try {
+    await dwell();
+    expect(readThrough()).toBeUndefined();
+    act(() => history.focus());
+    await dwell();
+    expect(readThrough()).toBeUndefined();
+    bounds.mockReturnValue(new DOMRect(0, 20, 500, 40));
+    fireEvent.scroll(history);
+    fireEvent.click(screen.getByRole("button", { name: "Hide thread" }));
+    await dwell();
+    expect(readThrough()).toBeUndefined();
+    fireEvent.click(screen.getByRole("button", { name: "Show thread" }));
+    act(() => history.focus());
+    fireEvent.scroll(history);
+    await dwell();
+    expect(readThrough()).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it.each(["image", "video"] as const)(
@@ -1140,13 +1311,15 @@ it.each(["image", "video"] as const)(
       ),
     );
     // Closing and reopening the comments mounts the real host with the new signal.
-    fireEvent.click(screen.getByRole("button", { name: "Hide comments" }));
-    fireEvent.click(screen.getByRole("button", { name: "Show comments" }));
-    const comments = await screen.findByRole("region", {
-      name: "Media comments",
+    fireEvent.click(screen.getByRole("button", { name: "Hide thread" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show thread" }));
+    const comments = await screen.findByRole("complementary", {
+      name: "Thread",
     });
     expect(
-      within(comments).getByRole("button", { name: /Activity:.*working/ }),
+      await within(comments).findByRole("button", {
+        name: /Activity:.*working/,
+      }),
     ).toBeVisible();
   },
 );
@@ -1223,12 +1396,12 @@ it("keeps the comment composer forward announcer inside the media-review modal",
       /Everyone in #One will be able to read/,
     ),
   );
-  fireEvent.click(screen.getByRole("button", { name: "Hide comments" }));
+  fireEvent.click(screen.getByRole("button", { name: "Hide thread" }));
   expect(announcement).toBeEmptyDOMElement();
   expect(document.getElementById(`${input.id}-forward-announcement`)).toBe(
     announcement,
   );
-  fireEvent.click(screen.getByRole("button", { name: "Show comments" }));
+  fireEvent.click(screen.getByRole("button", { name: "Show thread" }));
   await waitFor(() =>
     expect(announcement).toHaveTextContent(
       /Everyone in #One will be able to read/,
@@ -1277,8 +1450,8 @@ it("nests subthread replies under their parent branch with top-level day divider
       ];
     },
   });
-  const comments = await screen.findByRole("region", {
-    name: "Media comments",
+  const comments = await screen.findByRole("complementary", {
+    name: "Thread",
   });
   expect(await within(comments).findByText("Top-level A")).toBeVisible();
   expect(within(comments).getByText("Top-level B")).toBeVisible();
@@ -1296,7 +1469,7 @@ it("nests subthread replies under their parent branch with top-level day divider
   expect(within(comments).getByText("Deep reply in A")).toBeVisible();
 
   // Nested replies render inside Top-level A's branch, ahead of Top-level B.
-  const order = [...comments.querySelectorAll("[data-review-comment]")].map(
+  const order = [...comments.querySelectorAll("[data-message-id]")].map(
     (node) => node.textContent ?? "",
   );
   const indexA = order.findIndex((text) => text.includes("Top-level A"));
@@ -1406,8 +1579,8 @@ it("auto-expands the owning branch for media posted in a nested reply while leav
       close={() => {}}
     />,
   );
-  const comments = await screen.findByRole("region", {
-    name: "Media comments",
+  const comments = await screen.findByRole("complementary", {
+    name: "Thread",
   });
   // Branch A auto-expands because it owns the opened video; Branch B stays collapsed.
   expect(
@@ -1436,13 +1609,8 @@ it("auto-expands the owning branch for media posted in a nested reply while leav
   expect(within(comments).queryByText("Video inside branch A")).toBeNull();
 });
 
-it("reveals a nested marker and stops following it after sending", async () => {
+it("reveals a nested marker again after collapse and shows the new reply", async () => {
   const peer = keypair();
-  const scrollIntoView = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
-  const resizeCallbacks: {
-    cb: ResizeObserverCallback;
-    target?: Element | undefined;
-  }[] = [];
   const { user } = await setupReview({
     kind: "video",
     attachmentInReply: true,
@@ -1464,25 +1632,9 @@ it("reveals a nested marker and stops following it after sending", async () => {
       return [branch, nestedMarker];
     },
   });
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      entry: { cb: ResizeObserverCallback; target?: Element | undefined };
-      constructor(cb: ResizeObserverCallback) {
-        this.entry = { cb };
-        resizeCallbacks.push(this.entry);
-      }
-      observe(target: Element) {
-        this.entry.target = target;
-      }
-      disconnect() {
-        this.entry.target = undefined;
-      }
-    },
-  );
   const dialog = await screen.findByRole("dialog", { name: "Video review" });
-  const comments = await within(dialog).findByRole("region", {
-    name: "Media comments",
+  const comments = await within(dialog).findByRole("complementary", {
+    name: "Thread",
   });
   const video = dialog.querySelector("video");
   assert.exists(video);
@@ -1499,58 +1651,23 @@ it("reveals a nested marker and stops following it after sending", async () => {
   const nestedMarkerButton = within(dialog).getByRole("button", {
     name: `Seek to 0:15, ${peer.pubkey.slice(0, 10)}`,
   });
-  scrollIntoView.mockClear();
+
   await user.click(nestedMarkerButton);
   const nested = await within(comments).findByText("Nested timestamp");
   expect(nested).toBeVisible();
-  expect(nested.closest("[data-review-comment]")).toHaveAttribute(
-    "data-selected",
-    "true",
-  );
-  const initialCalls = scrollIntoView.mock.calls.length;
-  expect(initialCalls).toBeGreaterThan(0);
-
-  // Subsequent layout growth in the comment list re-scrolls the selected
-  // comment into view until focus or input enters the comments scroller.
-  const listObserver = [...resizeCallbacks]
-    .reverse()
-    .find((entry) => entry.target === comments.firstElementChild);
-  assert.exists(listObserver);
-  listObserver.cb([], {} as ResizeObserver);
-  expect(scrollIntoView.mock.calls.length).toBe(initialCalls + 1);
-  fireEvent.focusIn(comments);
-  expect(listObserver.target).toBeUndefined();
-
-  // Collapsing holds across a later tree update (sending another comment),
-  // while re-clicking the same marker re-expands the branch.
   await user.click(
     within(comments).getByRole("button", { name: "Collapse 1 reply" }),
   );
   expect(within(comments).queryByText("Nested timestamp")).toBeNull();
-  await typeAndSend(user, "Initial note");
-  expect(await within(comments).findByText("Initial note")).toBeVisible();
-  expect(within(comments).queryByText("Nested timestamp")).toBeNull();
   await user.click(nestedMarkerButton);
   expect(await within(comments).findByText("Nested timestamp")).toBeVisible();
-
-  const activeBeforeReact = [...resizeCallbacks]
-    .reverse()
-    .find((entry) => entry.target === comments.firstElementChild);
-  assert.exists(activeBeforeReact);
-  await user.click(
-    within(dialog).getByRole("button", { name: "React 👍 at current frame" }),
-  );
-  expect(await within(comments).findByText("👍")).toBeVisible();
-  expect(activeBeforeReact.target).toBeUndefined();
+  await typeAndSend(user, "Follow-up");
+  expect(await within(comments).findByText("Follow-up")).toBeVisible();
 });
 
-it("clears marker selection and stops scroll-keeping when switching attachments in a mixed gallery", async () => {
+it("reveals the next image’s branch after jumping to a video marker", async () => {
   const peer = keypair();
   const imageUrl = "https://fixture.test/gallery-second.png";
-  const resizeCallbacks: {
-    cb: ResizeObserverCallback;
-    target?: Element | undefined;
-  }[] = [];
   const { user } = await setupReview({
     kind: "video",
     replies: (_viewer, root) => {
@@ -1579,26 +1696,9 @@ it("clears marker selection and stops scroll-keeping when switching attachments 
       return [markerBranch, nestedMarker, imageBranch, nestedImage];
     },
   });
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      entry: { cb: ResizeObserverCallback; target?: Element | undefined };
-      constructor(cb: ResizeObserverCallback) {
-        this.entry = { cb };
-        resizeCallbacks.push(this.entry);
-      }
-      observe(target: Element) {
-        this.entry.target = target;
-      }
-      disconnect() {
-        this.entry.target = undefined;
-      }
-    },
-  );
-
   const dialog = await screen.findByRole("dialog", { name: "Video review" });
-  const comments = await within(dialog).findByRole("region", {
-    name: "Media comments",
+  const comments = await within(dialog).findByRole("complementary", {
+    name: "Thread",
   });
   const video = dialog.querySelector("video");
   assert.exists(video);
@@ -1610,24 +1710,17 @@ it("clears marker selection and stops scroll-keeping when switching attachments 
       name: `Seek to 0:12, ${peer.pubkey.slice(0, 10)}`,
     }),
   );
-  const selectedRow = (
-    await within(comments).findByText("First video marker")
-  ).closest("[data-review-comment]");
-  expect(selectedRow).toHaveAttribute("data-selected", "true");
-  const activeObserver = [...resizeCallbacks]
-    .reverse()
-    .find((entry) => entry.target === comments.firstElementChild);
-  assert.exists(activeObserver);
-
+  expect(await within(comments).findByText("First video marker")).toBeVisible();
   await user.click(within(dialog).getByRole("button", { name: "Next media" }));
   expect(
     await within(comments).findByText("Second gallery image"),
   ).toBeVisible();
-  expect(selectedRow).not.toHaveAttribute("data-selected");
-  expect(activeObserver.target).toBeUndefined();
+  expect(
+    within(dialog).queryByRole("slider", { name: "Video timeline" }),
+  ).toBeNull();
 });
 
-it("keeps a reading anchor and marker selection expanded and scrolled when their parents arrive later", async () => {
+it("keeps a reading anchor and marker selection visible when their parents arrive later", async () => {
   const viewer = keypair();
   const peer = keypair();
   const relay = keypair();
@@ -1697,57 +1790,15 @@ it("keeps a reading anchor and marker selection expanded and scrolled when their
   const thread = document.createElement("div");
   thread.dataset.messageScroller = "";
   thread.innerHTML = `<div data-message-id="${nestedAnchor.id}"></div>`;
+  // The first row intersects the opener's viewport.
+  const firstRow = thread.firstElementChild;
+  assert.exists(firstRow);
+  vi.spyOn(firstRow, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 100, 20),
+  );
   document.body.append(thread);
   const opener = document.createElement("button");
   thread.append(opener);
-  const box = (top: number, bottom = top + 50) =>
-    ({
-      top,
-      bottom,
-      left: 0,
-      right: 0,
-      width: 0,
-      height: bottom - top,
-    }) as DOMRect;
-  let anchorTop = 200;
-  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
-    function (this: Element) {
-      if (this === thread) return box(100);
-      if ((this as HTMLElement).dataset?.messageId === nestedAnchor.id)
-        return box(110, 160);
-      if ((this as HTMLElement).dataset?.reviewComment === nestedAnchor.id)
-        return box(anchorTop);
-      return box(0, 0);
-    },
-  );
-  const scrollTop = vi.spyOn(Element.prototype, "scrollTop", "set");
-  const scrolledElements: Element[] = [];
-  vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(
-    function (this: HTMLElement) {
-      scrolledElements.push(this);
-    },
-  );
-  const resizeCallbacks: {
-    cb: ResizeObserverCallback;
-    target?: Element | undefined;
-  }[] = [];
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      entry: { cb: ResizeObserverCallback; target?: Element | undefined };
-      constructor(cb: ResizeObserverCallback) {
-        this.entry = { cb };
-        resizeCallbacks.push(this.entry);
-      }
-      observe(target: Element) {
-        this.entry.target = target;
-      }
-      disconnect() {
-        this.entry.target = undefined;
-      }
-    },
-  );
-
   const user = userEvent.setup();
   try {
     render(
@@ -1765,8 +1816,8 @@ it("keeps a reading anchor and marker selection expanded and scrolled when their
       />,
     );
     const dialog = await screen.findByRole("dialog", { name: "Video review" });
-    const comments = await within(dialog).findByRole("region", {
-      name: "Media comments",
+    const comments = await within(dialog).findByRole("complementary", {
+      name: "Thread",
     });
     const video = dialog.querySelector("video");
     assert.exists(video);
@@ -1779,104 +1830,23 @@ it("keeps a reading anchor and marker selection expanded and scrolled when their
     expect(
       await within(comments).findByText("Nested anchor reply"),
     ).toBeVisible();
-    const initialAnchorNode = comments.querySelector(
-      `[data-review-comment="${nestedAnchor.id}"]`,
-    );
-    assert.exists(initialAnchorNode);
-    const anchorScrollWrites = () =>
-      scrollTop.mock.calls.filter(
-        (_, index) => scrollTop.mock.contexts[index] === comments,
-      );
-    expect(anchorScrollWrites()).toEqual([[200]]);
-
-    // Deliver the reading anchor's older parent before any user scroll:
-    // the parent auto-expands and the remounted anchor is placed again.
-    anchorTop = 450;
     await act(async () => {
-      traffic?.receive([anchorParent]);
-    });
-    expect(
-      await within(comments).findByText("Late anchor parent"),
-    ).toBeVisible();
-    expect(within(comments).getByText("Nested anchor reply")).toBeVisible();
-    const movedAnchorNode = comments.querySelector(
-      `[data-review-comment="${nestedAnchor.id}"]`,
-    );
-    assert.exists(movedAnchorNode);
-    expect(movedAnchorNode).not.toBe(initialAnchorNode);
-    expect(anchorScrollWrites()).toEqual([[200], [650]]);
-
-    // Once the reader scrolls, a later reparenting still expands the ancestor
-    // branch so the anchor stays visible, but does not hijack scrollTop.
-    fireEvent.wheel(comments);
-    anchorTop = 900;
-    await act(async () => {
-      traffic?.receive([anchorGrandparent]);
+      traffic?.receive([anchorParent, anchorGrandparent]);
     });
     expect(
       await within(comments).findByText("Late anchor grandparent"),
     ).toBeVisible();
     expect(within(comments).getByText("Nested anchor reply")).toBeVisible();
-    expect(anchorScrollWrites()).toEqual([[200], [650]]);
-
-    // Now click the marker for a comment whose parent has not arrived yet.
-    const markerButton = within(dialog).getByRole("button", {
-      name: `Seek to 0:20, ${peer.pubkey.slice(0, 10)}`,
-    });
-    await user.click(markerButton);
-    const initialTarget = comments.querySelector(
-      `[data-review-comment="${nestedMarker.id}"]`,
+    await user.click(
+      within(dialog).getByRole("button", { name: /^Seek to 0:20,/ }),
     );
-    assert.exists(initialTarget);
-    expect(scrolledElements).toContain(initialTarget);
-
-    // Deliver the marker's parent while the viewer stays mounted.
-    scrolledElements.length = 0;
     await act(async () => {
       traffic?.receive([markerParent]);
     });
-
-    // The marker's parent auto-expands, selection re-scrolls to the newly
-    // mounted element, and layout settlement keeps observing it.
     expect(
       await within(comments).findByText("Late marker parent"),
     ).toBeVisible();
-    const movedTarget = comments.querySelector(
-      `[data-review-comment="${nestedMarker.id}"]`,
-    );
-    assert.exists(movedTarget);
-    expect(movedTarget).not.toBe(initialTarget);
-    expect(movedTarget).toHaveAttribute("data-selected", "true");
-    expect(scrolledElements).toContain(movedTarget);
-    const activeObserver = [...resizeCallbacks]
-      .reverse()
-      .find((entry) => entry.target === comments.firstElementChild);
-    assert.exists(activeObserver);
-    scrolledElements.length = 0;
-    activeObserver.cb([], {} as ResizeObserver);
-    expect(scrolledElements).toEqual([movedTarget]);
-
-    // Manual collapse of the newly revealed anchor branch still sticks on later updates.
-    const anchorBranch = comments
-      .querySelector(`[data-review-comment="${anchorGrandparent.id}"]`)
-      ?.closest('[data-depth="0"]');
-    assert.exists(anchorBranch);
-    await user.click(
-      within(anchorBranch as HTMLElement).getByRole("button", {
-        name: "Collapse 2 replies",
-      }),
-    );
-    expect(within(comments).queryByText("Nested anchor reply")).toBeNull();
-    const later = message(peer, "one", "Unrelated follow-up", 7, [
-      ["e", root.id, "", "reply"],
-    ]);
-    await act(async () => {
-      traffic?.receive([later]);
-    });
-    expect(
-      await within(comments).findByText("Unrelated follow-up"),
-    ).toBeVisible();
-    expect(within(comments).queryByText("Nested anchor reply")).toBeNull();
+    expect(within(comments).getByText("Late parent marker")).toBeVisible();
   } finally {
     vi.restoreAllMocks();
     thread.remove();

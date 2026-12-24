@@ -220,7 +220,7 @@ test("media review hands off the thread draft, contains focus and keeps narrow c
     await page.goto(
       `http://127.0.0.1:${address.port}/tests/fixtures/messages.html`,
     );
-    const thread = page.getByRole("complementary", {
+    const thread = page.locator("#root").getByRole("complementary", {
       name: "Thread",
       exact: true,
     });
@@ -255,7 +255,7 @@ test("media review hands off the thread draft, contains focus and keeps narrow c
       .click();
     await expect(page.getByRole("dialog")).toHaveCount(1);
     await expect(
-      dialog.getByRole("region", { name: "Media comments" }),
+      dialog.getByRole("complementary", { name: "Thread" }),
     ).toBeVisible();
     const activeDraft = dialog.getByRole("textbox", {
       name: "Reply to thread",
@@ -742,7 +742,7 @@ test("exact reply media keeps its selected attachment and canonical thread", asy
       .click();
     const dialog = page.getByRole("dialog", { name: "Image viewer" });
     await expect(dialog).toBeVisible();
-    const comments = dialog.getByRole("region", { name: "Media comments" });
+    const comments = dialog.getByRole("complementary", { name: "Thread" });
     await expect(comments).toContainText("Reply with image");
     const exactReplyId = await page.evaluate(
       () => window.messagesFixture.report.exactReplyId,

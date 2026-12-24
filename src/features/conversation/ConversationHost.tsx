@@ -182,7 +182,10 @@ export function ConversationHost({
           ? {
               ...overlay.media,
               restoreFocus: trigger,
-              close: () => setOverlay(undefined),
+              close: () =>
+                setOverlay((current) =>
+                  current === overlay ? undefined : current,
+                ),
             }
           : undefined,
       )}

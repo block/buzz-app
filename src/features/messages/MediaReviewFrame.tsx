@@ -24,6 +24,7 @@ import styles from "./Messages.module.css";
  * Media is a viewer: opening and closing it never adds a step to history. */
 export function MediaReviewFrame({
   title,
+  navigated,
   label,
   isVideo,
   video,
@@ -48,7 +49,7 @@ export function MediaReviewFrame({
     canReturnToOrigin,
     returnOrigin,
   );
-  useModalBoundary(backdrop, frame, close, restoreFocus);
+  useModalBoundary(backdrop, frame, close, restoreFocus, navigated);
   return createPortal(
     // biome-ignore lint/a11y/noStaticElementInteractions: backdrop dismissal complements the close button and Escape shortcut.
     <div
@@ -118,6 +119,7 @@ export function MediaReviewFrame({
 
 type MediaReviewFrameProps = {
   title: string;
+  navigated?: RefObject<boolean>;
   label: string;
   isVideo: boolean;
   video: RefObject<HTMLVideoElement | null>;
@@ -159,7 +161,7 @@ function mediaKeyDown(
     !(target instanceof Element) ||
     !event.currentTarget.contains(target) ||
     target.closest(
-      'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"], [role="menu"], [role="listbox"], [aria-label="Media comments"], [aria-label="Playback speed"]',
+      'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"], [role="menu"], [role="listbox"], [data-reading-surface], [aria-label="Playback speed"]',
     )
   )
     return;

@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
+import { stubAvatarBrowserApis } from "../agents/avatar-testing";
+stubAvatarBrowserApis();
 import {
   act,
   cleanup,
@@ -26,6 +28,12 @@ const videoAttachment = {
   url: "https://fixture.test/video.mp4",
   kind: "video" as const,
 };
+
+function stage() {
+  const el = document.querySelector<HTMLElement>("[data-review-stage]");
+  if (!el) throw new Error("Missing media stage");
+  return within(el);
+}
 
 function setupReview(initialTime = 7, writable = false) {
   const viewer = keypair();
@@ -71,7 +79,7 @@ function setupReview(initialTime = 7, writable = false) {
       close={close}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "Show comments" }));
+  fireEvent.click(screen.getByRole("button", { name: "Show thread" }));
   return { root, close };
 }
 
@@ -93,7 +101,7 @@ it("opens shared video review at the requested frame and tracks playback time", 
   // The composer, and its frame option, show once the thread has loaded.
   expect(
     await within(
-      screen.getByRole("complementary", { name: "Media comments" }),
+      screen.getByRole("complementary", { name: "Thread" }),
     ).findByText("01:05"),
   ).toBeInTheDocument();
   expect(
@@ -115,7 +123,7 @@ it("shows unavailable treatment when shared video review playback errors", async
     "role",
     "status",
   );
-  expect(document.querySelector("video")).toBeNull();
+  expect(document.querySelector("[data-review-stage] video")).toBeNull();
 });
 
 it("keeps the same video and playback position when hiding and showing comments", async () => {
@@ -129,13 +137,13 @@ it("keeps the same video and playback position when hiding and showing comments"
   expect(video.currentTime).toBe(45);
   expect(seek).toHaveAttribute("aria-valuetext", "00:45 / 02:00");
   const comments = screen.getByRole("complementary", {
-    name: "Media comments",
+    name: "Thread",
   });
   const timeOption = await screen.findByRole("checkbox", {
     name: "Comment at current frame",
   });
   fireEvent.click(timeOption);
-  fireEvent.click(screen.getByRole("button", { name: "Hide comments" }), {
+  fireEvent.click(screen.getByRole("button", { name: "Hide thread" }), {
     detail: 1,
   });
   expect(screen.getByRole("dialog", { name: "Video review" })).toHaveAttribute(
@@ -143,12 +151,10 @@ it("keeps the same video and playback position when hiding and showing comments"
   );
   expect(comments).toHaveAttribute("inert");
   expect(comments).toContainElement(timeOption);
-  expect(
-    screen.queryByRole("complementary", { name: "Media comments" }),
-  ).toBeNull();
+  expect(screen.queryByRole("complementary", { name: "Thread" })).toBeNull();
   expect(document.querySelector("video")).toBe(video);
   expect(video.currentTime).toBe(45);
-  fireEvent.click(screen.getByRole("button", { name: "Show comments" }));
+  fireEvent.click(screen.getByRole("button", { name: "Show thread" }));
   expect(
     screen.getByRole("dialog", { name: "Video review" }),
   ).not.toHaveAttribute("data-comments-motion");
@@ -157,9 +163,7 @@ it("keeps the same video and playback position when hiding and showing comments"
     screen.getByRole("checkbox", { name: "Comment at current frame" }),
   ).toBe(timeOption);
   expect(timeOption).not.toBeChecked();
-  expect(
-    screen.getByRole("complementary", { name: "Media comments" }),
-  ).toBeVisible();
+  expect(screen.getByRole("complementary", { name: "Thread" })).toBeVisible();
   expect(document.querySelector("video")).toBe(video);
   expect(video.currentTime).toBe(45);
 });
@@ -174,10 +178,10 @@ it("controls playback, speed and sound without native controls", async () => {
     fireEvent.play(video);
     return Promise.resolve();
   });
-  fireEvent.click(screen.getByRole("button", { name: "Play video" }));
+  fireEvent.click(stage().getByRole("button", { name: "Play video" }));
   expect(play).toHaveBeenCalledOnce();
-  expect(screen.getByRole("button", { name: "Pause video" })).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "Playback speed: 1x" }));
+  expect(stage().getByRole("button", { name: "Pause video" })).toBeVisible();
+  fireEvent.click(stage().getByRole("button", { name: "Playback speed: 1x" }));
   fireEvent.click(screen.getByRole("menuitemradio", { name: "1.5x" }));
   expect(video.playbackRate).toBe(1.5);
   fireEvent.click(screen.getByRole("button", { name: "Video volume" }));
@@ -211,12 +215,12 @@ it("keeps play available after a rejected playback request", async () => {
   const video = document.querySelector("video");
   if (!video) throw new Error("Missing video element");
   vi.spyOn(video, "play").mockRejectedValue(new Error("NotAllowedError"));
-  fireEvent.click(screen.getByRole("button", { name: "Play video" }));
+  fireEvent.click(stage().getByRole("button", { name: "Play video" }));
   expect(await screen.findByText(/Press play to try again/)).toHaveAttribute(
     "role",
     "status",
   );
-  expect(screen.getByRole("button", { name: "Play video" })).toBeVisible();
+  expect(stage().getByRole("button", { name: "Play video" })).toBeVisible();
 });
 
 it("closes the speed menu with Escape without closing review", async () => {
@@ -304,14 +308,14 @@ it("keeps the focus loop out of the collapsing comments panel", async () => {
   vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([
     new DOMRect(0, 0, 100, 20),
   ] as unknown as DOMRectList);
-  fireEvent.click(screen.getByRole("button", { name: "Hide comments" }), {
+  fireEvent.click(screen.getByRole("button", { name: "Hide thread" }), {
     detail: 1,
   });
-  const toggle = screen.getByRole("button", { name: "Show comments" });
+  const toggle = screen.getByRole("button", { name: "Show thread" });
   toggle.focus();
   fireEvent.keyDown(toggle, { key: "Tab", shiftKey: true });
   expect(
-    screen.getByRole("button", { name: "Playback speed: 1x" }),
+    stage().getByRole("button", { name: "Playback speed: 1x" }),
   ).toHaveFocus();
 });
 
@@ -379,7 +383,7 @@ it("leaves editing, native sliders, speed menus, and modified arrow keys alone",
     ).toBe(true);
     expect(video.currentTime).toBe(25);
   }
-  fireEvent.click(screen.getByRole("button", { name: "Playback speed: 1x" }));
+  fireEvent.click(stage().getByRole("button", { name: "Playback speed: 1x" }));
   const speedMenu = screen.getByRole("menu", { name: /^Playback speed:/ });
   expect(
     fireEvent.keyDown(
@@ -415,7 +419,7 @@ it("focuses the viewer on open and toggles playback once per Space press without
   expect(fireEvent.keyDown(dialog, { key: " " })).toBe(false);
   expect(play).toHaveBeenCalledOnce();
   expect(
-    screen.getByRole("button", { name: "Pause video" }),
+    stage().getByRole("button", { name: "Pause video" }),
   ).toBeInTheDocument();
   expect(fireEvent.keyDown(dialog, { key: " ", repeat: true })).toBe(false);
   expect(pause).not.toHaveBeenCalled();
@@ -423,7 +427,7 @@ it("focuses the viewer on open and toggles playback once per Space press without
   fireEvent.keyDown(dialog, { key: " " });
   expect(pause).toHaveBeenCalledOnce();
   expect(
-    screen.getByRole("button", { name: "Play video" }),
+    stage().getByRole("button", { name: "Play video" }),
   ).toBeInTheDocument();
   expect(close).not.toHaveBeenCalled();
   expect(document.querySelector("[data-video-feedback]")).toBeNull();
@@ -440,7 +444,7 @@ it("preserves Space in the composer and on focused controls", async () => {
   for (const target of [
     await screen.findByRole("textbox", { name: "Reply to thread" }),
     screen.getByRole("button", { name: "Close fullscreen viewer" }),
-    screen.getByRole("button", { name: "Play video" }),
+    stage().getByRole("button", { name: "Play video" }),
     screen.getByRole("slider", { name: "Video volume" }),
   ]) {
     expect(fireEvent.keyDown(target, { key: " " })).toBe(true);

@@ -865,6 +865,10 @@ type ThreadBodyProps = Omit<
   | "onRetryNavigation"
 > & {
   view: ThreadView;
+  Composer?: typeof MessageComposer;
+  /** A host can reveal a row already verified in this view without retargeting the reader. */
+  revealLoaded?: boolean;
+  playback?: { url: string; seek(seconds: number): void } | undefined;
   /** Keep the reader hidden and unread until the incoming route lands. */
   routePending?: boolean | undefined;
   /** A failed same-thread link leaves the current reader usable. */
@@ -874,6 +878,9 @@ type ThreadBodyProps = Omit<
 /** Shared reader and composer. The host owns the view's lifetime, navigation,
  * header and dismissal. Changing the surrounding frame must not reopen it. */
 export function ThreadBody({
+  Composer = MessageComposer,
+  revealLoaded,
+  playback,
   localOnly,
   intro,
   body,
@@ -2272,7 +2279,8 @@ export function ThreadBody({
     ready:
       !offeringLink &&
       snapshot.targetStatus === "ready" &&
-      snapshot.target?.id === messageId,
+      (snapshot.target?.id === messageId ||
+        (!!revealLoaded && rows.some((row) => row.id === messageId))),
     complete: completeTarget,
     prepare: prepareTarget,
     // A notch between preparing and placing must not glide off the target.
@@ -2460,9 +2468,10 @@ export function ThreadBody({
         .length === 1;
     const handlers = new Map<string, (seconds: number) => void>();
     return (comment: ChannelMessage) => {
-      const target = targetFor(comment);
+      const target = targetFor(comment, playback?.url);
       if (!target) return;
       const { owner, attachment } = target;
+      if (playback && attachment.url === playback.url) return playback.seek;
       if (!viewerAvailable && (!inline || owner.id !== rootId)) return;
       let seek = handlers.get(attachment.url);
       if (!seek) {
@@ -2489,6 +2498,7 @@ export function ThreadBody({
     snapshot.root,
     rootId,
     localOnly,
+    playback,
     scope,
     onOpenMediaReview,
     openRootMedia,
@@ -3864,7 +3874,7 @@ export function ThreadBody({
       )}
       {composerRoot && (
         <MainComposer>
-          <MessageComposer
+          <Composer
             evidenceOwner={hostComposerProvenance}
             onFocusedRemoval={focusArchivedHistory}
             key={`${scope}:${channelId}:${composerRoot.id}`}

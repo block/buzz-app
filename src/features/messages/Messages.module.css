@@ -245,25 +245,11 @@
 }
 /* Shared horizontal gap between an avatar and its message body/byline;
    reused by gutter marks and relayed rows so every column aligns. */
-:is(
-  .feed,
-  .threadHistory,
-  .mediaReviewThread,
-  .message,
-  .relayedRow,
-  .relayedRun
-) {
+:is(.feed, .threadHistory, .message, .relayedRow, .relayedRun) {
   --message-avatar-offset: var(--space-2);
 }
 :where(html[data-message-density="compact"])
-  :is(
-    .feed,
-    .threadHistory,
-    .mediaReviewThread,
-    .message,
-    .relayedRow,
-    .relayedRun
-  ) {
+  :is(.feed, .threadHistory, .message, .relayedRow, .relayedRun) {
   --message-avatar-offset: calc(var(--space-2) + var(--space-half));
 }
 .message {
@@ -2179,9 +2165,6 @@ button.mediaPreview {
   background: var(--surface-inverse);
 }
 .mediaReviewConversation {
-  /* Comments beside media, and their loading placeholders, keep the small
-     avatar column. */
-  --size-message-avatar: var(--size-control-sm);
   container-type: inline-size;
   container-name: messages;
   display: flex;
@@ -2191,13 +2174,6 @@ button.mediaPreview {
   overflow: hidden;
   background: var(--surface-panel);
 }
-.mediaReviewThread {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 0 var(--space-4);
-  scrollbar-width: thin;
-}
 .mediaReviewThreadHeading {
   position: sticky;
   top: 0;
@@ -2205,15 +2181,6 @@ button.mediaPreview {
   flex-shrink: 0;
   margin-bottom: var(--space-2);
   background: var(--surface-panel);
-}
-.mediaReviewCommentCount {
-  padding-inline: var(--space-2);
-  color: var(--text-subtle);
-  font-size: var(--text-caption);
-  font-variant-numeric: tabular-nums;
-}
-.mediaReviewThread .message {
-  padding-bottom: var(--space-4);
 }
 .mediaReviewComposer {
   display: contents;
@@ -2663,11 +2630,6 @@ html[data-keyboard-navigation] .membership .membershipName:focus-visible {
   --reply-indent: var(--size-control);
   --reply-spine-offset: calc(var(--size-message-avatar) / 2);
 }
-/* Non-anchor fallback: Media Review comments carry bottom padding inside each
-   row, so place the fallback before the anchor rule below. */
-:where(.mediaReviewViewer .mediaReviewThread) .replyBranch {
-  --reply-spine-start: calc(100% - var(--space-2));
-}
 @supports (anchor-name: --reply-branch-avatar) and
   (anchor-scope: --reply-branch-avatar) {
   .replyBranch {
@@ -2679,20 +2641,6 @@ html[data-keyboard-navigation] .membership .membershipName:focus-visible {
 }
 .replyBranchSummary {
   margin-inline-start: calc(var(--size-message-avatar) + var(--space-2));
-}
-/* A comment's summary is inside the comment's box: placed by its row, or
-   after a line that draws itself. A comment that ends with its summary keeps
-   its end padding, so a selected comment's outline clears the summary, and
-   gives up its end margin, so the next comment is no further away. */
-.mediaReviewThread .replyBranchSummary {
-  margin-top: var(--space-3);
-}
-.mediaReviewViewer
-  .mediaReviewComment:has(
-    > .replyBranchSummary:last-child,
-    > [data-message-id] > .replyBranchSummary:last-child
-  ) {
-  margin-bottom: 0;
 }
 /* Summary metadata can reflow as whole avatar/count groups at narrow widths. */
 .replyBranchSummary > button {
@@ -3417,46 +3365,6 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 .mediaReviewViewer[data-comments-hidden] {
   grid-template-columns: minmax(0, 1fr) minmax(0, 0px);
 }
-.mediaReviewViewer .mediaReviewComment {
-  padding-block: var(--space-2);
-  margin-bottom: var(--space-2);
-}
-/* A working step stacked under its agent's comment reads as one group: the
-   row spacing between them gives way to the thread's stacked-row gap. The
-   viewer marks the pair; rows drawn inside a comment never change it. */
-.mediaReviewViewer .mediaReviewComment[data-stack-next] {
-  padding-bottom: 0;
-  margin-bottom: 0;
-}
-.mediaReviewViewer .mediaReviewComment[data-stack-previous] {
-  padding-top: var(--space-half);
-}
-:where(html[data-message-density="compact"])
-  .mediaReviewViewer
-  .mediaReviewComment[data-stack-next] {
-  padding-bottom: var(--space-1);
-}
-:where(html[data-message-density="compact"])
-  .mediaReviewViewer
-  .mediaReviewComment[data-stack-previous] {
-  padding-top: var(--space-1);
-}
-.mediaReviewComment[data-selected] {
-  outline: 1px solid var(--border-prominent);
-  outline-offset: -1px;
-}
-.mediaReviewViewer .mediaReviewThread .message {
-  --size-message-avatar: 1.5rem;
-  padding: 0;
-  grid-template-columns: 1.5rem minmax(0, 1fr);
-  column-gap: var(--space-2);
-}
-/* Nested comment branches share ThreadPanel's spine and hooks while keeping
-   comment row spacing inside each list item so sibling spines connect cleanly. */
-.mediaReviewViewer .mediaReviewThread .replyItem {
-  display: flow-root;
-}
-
 .mediaReviewViewer .threadNote {
   padding: var(--space-6) var(--space-3);
   text-align: center;
@@ -4949,17 +4857,6 @@ html[data-keyboard-navigation] .activityExpansion {
   display: block;
   width: var(--size-message-avatar);
   height: var(--size-message-avatar);
-}
-/* Media comments use 24px avatars. Size the slot, not only the image, so
-   comment and working-agent avatars share one column in every engine.
-   `.messageAvatar` keeps this above the slot sizes set by layout and density. */
-.mediaReviewViewer
-  .mediaReviewThread
-  .messageAvatar
-  :is(.nestedAvatar, .agentAvatarGroup) {
-  flex-basis: 1.5rem;
-  width: 1.5rem;
-  height: 1.5rem;
 }
 .agentAvatarGroupItem {
   position: absolute;

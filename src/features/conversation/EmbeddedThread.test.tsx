@@ -56,9 +56,17 @@ vi.mock("../messages/MessageComposer", () => ({
   ),
 }));
 vi.mock("../messages/MediaReviewViewer", () => ({
-  MediaReviewViewer: (props: { onOpenLink(url: string): boolean }) => (
+  MediaReviewViewer: (props: {
+    onOpenLink(url: string): boolean;
+    close(): void;
+  }) => (
     <section aria-label="Media review">
-      <button type="button" onClick={() => props.onOpenLink("fixture:one")}>
+      <button
+        type="button"
+        onClick={() => {
+          if (props.onOpenLink("fixture:one")) props.close();
+        }}
+      >
         Open panel from review
       </button>
     </section>

@@ -199,7 +199,7 @@ test("an image review keeps Channel settings open and hands the thread draft to 
     name: "Thread",
     exact: true,
   });
-  const hiddenThread = page.getByRole("complementary", {
+  const hiddenThread = page.locator("#root").getByRole("complementary", {
     name: "Thread",
     exact: true,
     includeHidden: true,
@@ -213,10 +213,10 @@ test("an image review keeps Channel settings open and hands the thread draft to 
   await expect(viewer).toBeVisible();
   await expect(hiddenThread).toHaveCount(0);
   await viewer
-    .getByRole("button", { name: "Show comments", exact: true })
+    .getByRole("button", { name: "Show thread", exact: true })
     .click();
   const reviewDraft = viewer
-    .getByRole("complementary", { name: "Media comments", exact: true })
+    .getByRole("complementary", { name: "Thread", exact: true })
     .getByRole("textbox", { name: "Reply to thread", exact: true });
   await expect(reviewDraft).toHaveText("Handoff draft");
   await reviewDraft.fill("Handoff draft, edited in the viewer");

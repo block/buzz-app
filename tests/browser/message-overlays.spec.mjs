@@ -424,7 +424,7 @@ test("a dialog opened from media review covers the viewer's controls", async ({
     exact: true,
   });
   await review
-    .getByRole("complementary", { name: "Media comments" })
+    .getByRole("complementary", { name: "Thread" })
     .getByRole("textbox", { name: "Reply to thread" })
     .fill("see docs");
   const takesPress = (control) =>
@@ -435,7 +435,7 @@ test("a dialog opened from media review covers the viewer's controls", async ({
       );
     });
   const controls = [];
-  for (const name of ["Hide comments", "Close fullscreen viewer"]) {
+  for (const name of ["Hide thread", "Close fullscreen viewer"]) {
     const control = review.getByRole("button", { name, exact: true });
     await expect.poll(() => takesPress(control)).toBe(true);
     controls.push(await control.elementHandle());
@@ -462,8 +462,8 @@ test("comment actions revealed while the drawer slides realign when it settles",
     name: "Image viewer",
     exact: true,
   });
-  const drawer = review.getByRole("complementary", { name: "Media comments" });
-  const row = drawer.locator("[data-review-comment] [data-message-id]").first();
+  const drawer = review.getByRole("complementary", { name: "Thread" });
+  const row = drawer.locator("li[data-owner] [data-message-id]").first();
   const actions = row.getByRole("group", {
     name: "Message actions",
     includeHidden: true,
@@ -474,7 +474,7 @@ test("comment actions revealed while the drawer slides realign when it settles",
       .toBe(true);
   await expect(row).toBeVisible();
   await review
-    .getByRole("button", { name: "Hide comments", exact: true })
+    .getByRole("button", { name: "Hide thread", exact: true })
     .click();
   await expect(drawer).toBeHidden();
   // The role hides at once, but the closing slide runs on. Reopening before it
@@ -483,7 +483,7 @@ test("comment actions revealed while the drawer slides realign when it settles",
   await expect
     .poll(() =>
       page
-        .locator('aside[aria-label="Media comments"]')
+        .locator('aside[aria-label="Thread"]')
         .evaluate((node) => getComputedStyle(node).visibility),
     )
     .toBe("hidden");
@@ -492,7 +492,7 @@ test("comment actions revealed while the drawer slides realign when it settles",
   // A mutation callback runs before any frame, and getAnimations() flushes
   // style, so it creates the slide still at its start.
   await page.evaluate(() => {
-    const drawer = document.querySelector('aside[aria-label="Media comments"]');
+    const drawer = document.querySelector('aside[aria-label="Thread"]');
     const viewer = drawer.closest("[data-comments-hidden]");
     window.drawerHeld = new Promise((resolve) => {
       const observer = new MutationObserver(() => {
@@ -510,7 +510,7 @@ test("comment actions revealed while the drawer slides realign when it settles",
     });
   });
   await review
-    .getByRole("button", { name: "Show comments", exact: true })
+    .getByRole("button", { name: "Show thread", exact: true })
     .click();
   await page.evaluate(() => window.drawerHeld);
   await hoverMessage(row);

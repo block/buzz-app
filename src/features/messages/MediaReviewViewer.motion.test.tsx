@@ -217,7 +217,7 @@ it("keeps Tab and Shift+Tab in the dialog when initial focus is its noninteracti
   ).toHaveFocus();
   dialog.focus();
   fireEvent.keyDown(dialog, { key: "Tab" });
-  expect(screen.getByRole("button", { name: "Show comments" })).toHaveFocus();
+  expect(screen.getByRole("button", { name: "Show thread" })).toHaveFocus();
   release();
 });
 

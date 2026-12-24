@@ -771,8 +771,8 @@ it("navigates local image and video previews while uploading without sent-messag
   vi.mocked(HTMLMediaElement.prototype.play).mockClear();
   fireEvent.keyDown(screen.getByRole("dialog"), { key: " " });
   expect(HTMLMediaElement.prototype.play).toHaveBeenCalledOnce();
-  expect(screen.queryByRole("button", { name: /comments/i })).toBeNull();
-  expect(screen.queryByLabelText("Media comments")).toBeNull();
+  expect(screen.queryByRole("button", { name: /show thread/i })).toBeNull();
+  expect(screen.queryByRole("complementary", { name: "Thread" })).toBeNull();
   fireEvent.keyDown(screen.getByRole("dialog"), { key: "ArrowLeft" });
   expect(
     screen.getByRole("dialog").querySelector("img")?.getAttribute("src"),

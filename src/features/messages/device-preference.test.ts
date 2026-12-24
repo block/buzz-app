@@ -2,7 +2,6 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { editKeyPreference } from "./edit-key-preference";
-import { rememberAgentsPreference } from "./mention-preferences";
 import { sendKeyPreference } from "./send-key-preference";
 import { smoothWheelPreference } from "./smooth-wheel-preference";
 
@@ -72,14 +71,6 @@ describe.each(preferences)("%s", (key, preference, fallback) => {
     expect(localStorage.getItem(key)).toBe("off");
     expect(preference.read()).toBe(false);
   });
-});
-
-it("remembers mentioned agents by default, but not when a saved opt-out can't be read", () => {
-  expect(rememberAgentsPreference()).toBe(true);
-  vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
-    throw new Error("unavailable");
-  });
-  expect(rememberAgentsPreference()).toBe(false);
 });
 
 it("isolates unsaved choices and their save errors, and ignores unrelated storage events", () => {

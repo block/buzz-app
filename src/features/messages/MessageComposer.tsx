@@ -386,6 +386,8 @@ const withChips = (
   );
   return chips.length ? { ...draft, chips } : draft;
 };
+const writableChannel = (channel: ChannelSummary | undefined) =>
+  !!channel && !channel.readOnly && !channel.archived;
 
 type DraftSaveResult = "saved" | "changed" | "failed";
 type FlushDraft = () => DraftSaveResult | undefined;

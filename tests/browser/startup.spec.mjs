@@ -451,39 +451,60 @@ test.describe("one saved community", () => {
     await expect(offline.row).toBeFocused();
   });
 
-  test.describe("a saved thread root", () => {
-    test.use({ exactMessages: true, historyCounts: { alpha: 3, beta: 0 } });
+  // Threads open in a side tab, or inline over the conversation.
+  for (const threadPlacement of ["side", "inline"]) {
+    test.describe(`a saved thread root, threads ${threadPlacement}`, () => {
+      test.use({
+        exactMessages: true,
+        historyCounts: { alpha: 3, beta: 0 },
+        threadPlacement,
+      });
 
-    test("a link to it, revealed from the device copy, opens its thread once the relay answers", async ({
-      page,
-      app,
-    }) => {
-      const offline = await openSavedOffline(
+      test("a link to it, revealed from the device copy, opens its thread once the relay answers", async ({
         page,
         app,
-        app.exact.root,
-        async () => {
-          // The relay counts the root's replies, as it would for any thread.
-          await expect
-            .poll(() => app.relay.hasRoute("primary", "alpha"))
-            .toBe(true);
-          app.threadSummary(app.exact.root.id, [], app.exact.replies.length);
-          await expect(
-            page.getByRole("button", { name: /^View thread: 80 replies/ }),
-          ).toBeVisible();
-        },
-      );
-      await expect(offline.row).toBeFocused();
-      const thread = page.getByLabel("Thread", { exact: true });
-      await expect(thread).toHaveCount(0);
-      await page.unroute("**/api/relay/*/session");
-      await page.evaluate(() => window.dispatchEvent(new Event("online")));
-      await expect(
-        page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
-      ).toBeEditable();
-      await expect(thread).toBeVisible();
+      }) => {
+        const offline = await openSavedOffline(
+          page,
+          app,
+          app.exact.root,
+          async () => {
+            // The relay counts the root's replies, as it would for any thread.
+            await expect
+              .poll(() => app.relay.hasRoute("primary", "alpha"))
+              .toBe(true);
+            app.threadSummary(app.exact.root.id, [], app.exact.replies.length);
+            await expect(
+              page.getByRole("button", { name: /^View thread: 80 replies/ }),
+            ).toBeVisible();
+          },
+        );
+        await expect(offline.row).toBeFocused();
+        const tabs = page.locator('[role="tab"][data-tab-value^="thread:"]');
+        const sheets = page.locator("[data-details-sheet-surface]");
+        await expect(tabs).toHaveCount(0);
+        await expect(sheets).toHaveCount(0);
+        const entries = await page.evaluate(() => history.length);
+        // The reader moves on while the relay is away.
+        const search = page.getByRole("button", { name: /^Search/ }).first();
+        await search.focus();
+        await page.unroute("**/api/relay/*/session");
+        await page.evaluate(() => window.dispatchEvent(new Event("online")));
+        await expect(
+          page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
+        ).toBeEditable();
+        if (threadPlacement === "inline") {
+          await expect(sheets).toHaveCount(1);
+          await expect(sheets).toBeVisible();
+          await expect(tabs).toHaveCount(0);
+          await settle(page);
+          await expect(search).toBeFocused();
+        } else await expect(tabs).toHaveCount(1);
+        // The link's visit is placed in place: history is as it was.
+        expect(await page.evaluate(() => history.length)).toBe(entries);
+      });
     });
-  });
+  }
 });
 
 // One theme: the light/dark colors are styling; dark also covers the mark filter.

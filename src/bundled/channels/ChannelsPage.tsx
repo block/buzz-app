@@ -2357,6 +2357,17 @@ function ChannelWorkspace({
         ? offer.projectInline(target)
         : navigation.resolve(target);
       if (placed) return;
+      // A saved reveal already finished this opening, which can no longer be
+      // resolved: the live head opens its address again in its place, which
+      // places the thread inline as it would have, leaving focus where the
+      // reader put it.
+      if (
+        revealed.opening === navigation.openingId &&
+        navigator.snapshot().attempt.id === navigation.openingId
+      ) {
+        void navigator.open(routedTarget, { replace: true, focus: "preserve" });
+        return;
+      }
     }
     // Each visit is applied once: Back/Forward switch tabs, never close them,
     // and a closed tab is not reopened by a re-render of the same visit. A
@@ -2612,6 +2623,7 @@ function ChannelWorkspace({
     heldThread,
     tabState.openThreadTab,
     threadPane,
+    revealed,
   ]);
   useLayoutEffect(() => {
     const held = heldThread;
@@ -4062,8 +4074,9 @@ function ChannelWorkspace({
           messageId={addressed?.inlineMessage}
           revealReply={addressed?.inlineReveal}
           linkNavigation={inlineLinkNavigation}
-          // Drawn behind the person's choice, it leaves focus where they put it.
-          revealsFocus={!inlineBehindChoice}
+          // Drawn behind the person's choice, or by an opening that keeps
+          // focus, it leaves focus where they put it.
+          revealsFocus={!inlineBehindChoice && navigation?.focus !== "preserve"}
           composerOpening={
             openingFocus === "composer" &&
             inlineThread === requestedInline &&

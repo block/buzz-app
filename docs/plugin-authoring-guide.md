@@ -1361,9 +1361,15 @@ Handle failures as follows:
   inline sheet or dialog. Only the text applies there. For example, a build
   viewer can show the current build number as it loads. Call the hook once
   in the mounted panel and pass an empty string while the name is unknown or
-  access is lost. A blank name or unmount restores the registered inline
-  title. Older hosts keep the registered title and may apply the hook to an
-  enclosing tab, so skip the hook in inline content without the marker.
+  access is lost. A nonblank name replaces any rich tab label. Clearing it
+  restores the original label and keeps the mounted panel's tab actions.
+  Unmounting removes the override and its actions.
+  On older hosts without the marker, inline calls can rename an enclosing
+  tab. `PanelProps` does not tell you the placement. If the same component
+  can open inline or in a tab and you cannot tell which, omit the hook on
+  those hosts and rely on the registered title in both places. A known
+  tab-only component can still call `ctx.panels.useTabTitle?.(label)` with
+  a nonblank name on older hosts.
 - For `ctx.agents.ui.Transcript`, set `endedAt` on a finished turn, or supply `outcome` if its end time is unknown. Use `at: 0` for an unknown item timestamp. Omit `completedAt` when a tool's start time is unknown.
 
 ### Menu items

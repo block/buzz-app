@@ -68,6 +68,26 @@ export function usePanelTabHost() {
 
 const InlineTitle = createContext<((label?: string) => void) | null>(null);
 
+export function useInlinePanelTitle(target: string | undefined) {
+  // A reader survives direct panel-to-panel navigation. Never render the
+  // previous target's name while its layout effect is being cleaned up.
+  const [panelTitle, setPanelTitle] = useState<{
+    target: string;
+    label: string;
+  }>();
+  const namePanel = useCallback(
+    (label?: string) => {
+      setPanelTitle(target && label ? { target, label } : undefined);
+    },
+    [target],
+  );
+  return {
+    label:
+      panelTitle && panelTitle.target === target ? panelTitle.label : undefined,
+    namePanel,
+  };
+}
+
 /** A layer owns its heading, even when rendered inside another tab. */
 export function InlinePanelScope({
   title,
@@ -90,7 +110,7 @@ export function usePluginPanelTitle(
   const label = args[0];
   useLayoutEffect(() => {
     if (!inline) return;
-    inline(label.trim() || undefined);
+    inline(label?.trim() || undefined);
     return () => inline();
   }, [inline, label]);
 }
@@ -257,10 +277,12 @@ export function PanelWorkspace({
   const selected = selectedLocal?.id ?? value;
   const tabs = items.flatMap((item) => {
     const title = titles[item.id];
+    const label = title?.label?.trim();
     return [
       {
         ...item,
-        ...title,
+        label: label || item.label,
+        labelContent: label ? undefined : item.labelContent,
         icon: title?.icon ?? item.icon ?? <BrowserIcon size="1rem" />,
         actions: title?.actions
           ? [...title.actions, ...(item.actions ?? [])]

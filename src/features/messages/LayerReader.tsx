@@ -1,5 +1,8 @@
-import { useCallback, useContext, useRef, useState } from "react";
-import { InlinePanelScope } from "../panels/PanelWorkspace";
+import { useContext, useRef } from "react";
+import {
+  InlinePanelScope,
+  useInlinePanelTitle,
+} from "../panels/PanelWorkspace";
 import { behindModal } from "../../shared/design-system/overlayLayer";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import {
@@ -42,19 +45,7 @@ function Layer({ open }: { open: OpenLayer }) {
       ? document.activeElement
       : null,
   );
-  // The sheet survives direct panel-to-panel navigation. Never render the
-  // previous target's name while its layout effect is being cleaned up.
-  const target = open.target;
-  const [panelTitle, setPanelTitle] = useState<{
-    target: string;
-    label: string;
-  }>();
-  const namePanel = useCallback(
-    (label?: string) => {
-      setPanelTitle(target && label ? { target, label } : undefined);
-    },
-    [target],
-  );
+  const { label, namePanel } = useInlinePanelTitle(open.target);
   const scroll = useRef<HTMLElement>(null);
   if (!address || !view) return null;
   // The layer reads at once, and draws once its thread's reply box is there.
@@ -107,8 +98,7 @@ function Layer({ open }: { open: OpenLayer }) {
     );
   const drawn = address.renderPanel(open);
   if (!drawn || waiting) return null;
-  const title =
-    panelTitle?.target === open.target ? panelTitle.label : drawn.title;
+  const title = label ?? drawn.title;
   const content = (
     <InlinePanelScope title={namePanel}>{drawn.content}</InlinePanelScope>
   );

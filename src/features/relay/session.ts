@@ -4525,8 +4525,9 @@ export function createRelaySession(
         listeners.delete(listener);
       };
     },
-    /** Fires once per live connection when the `profiles` route (which carries
-     * kind 0, 10100 and 30177) settles. `continuous` is true only when the
+    /** Fires when the `profiles` route (which carries kind 0, 10100 and 30177)
+     * settles: at least once per live connection, and again each time a later
+     * replay on that connection is cut. `continuous` is true only when the
      * replay covered every stored change since the previous connection; when
      * false, subscribers whose state depends on `profiles` should re-read. */
     subscribeProfilesResumed(listener: (continuous: boolean) => void) {

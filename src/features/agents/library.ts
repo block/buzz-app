@@ -1,4 +1,4 @@
-import { isTransientFailure } from "../relay/errors";
+import { isTransientFailure } from "../relay/errors.ts";
 
 /** A display-only projection of the local and owner-authored relay inventory, not proof of
  * ownership, membership, custody or running state. No prompts/configuration. */

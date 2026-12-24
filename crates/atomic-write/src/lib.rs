@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 /// Prefix used for staging files created beside the target path.
-pub const TEMP_PREFIX: &str = ".tmp";
+pub const TEMP_PREFIX: &str = ".buzz-atomic-write-";
 
 /// Atomically replaces `path` with `bytes`, creating missing parent directories.
 ///
@@ -26,6 +26,8 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         parent
     };
     fs::create_dir_all(parent)?;
+    #[cfg(unix)]
+    let parent_dir = File::open(parent)?;
     let mut temp = tempfile::Builder::new()
         .prefix(TEMP_PREFIX)
         .tempfile_in(parent)?;
@@ -33,7 +35,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     temp.as_file().sync_all()?;
     publish(temp, path)?;
     #[cfg(unix)]
-    File::open(parent)?.sync_all()?;
+    parent_dir.sync_all()?;
     Ok(())
 }
 

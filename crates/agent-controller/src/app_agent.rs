@@ -851,7 +851,7 @@ impl AppAgents {
             let bytes =
                 serde_json::to_vec(&saved).map_err(|_| "Could not encode protection defaults")?;
             // Install the fail-closed barrier before another build could see defaults
-            // it does not understand. Failure keeps the previous defaults authoritative.
+            // it does not understand. A barrier failure keeps the previous defaults authoritative.
             let (agents, format) = self.read()?;
             if format.version != PROTECTED_IDENTITIES {
                 return Err(PROTECTION_UPGRADE_REQUIRED.into());

@@ -263,26 +263,25 @@ const emptyIds: readonly string[] = [];
 const emptyProfiles: ReadonlyMap<string, Profile> = new Map();
 const readEmptyProfiles = () => emptyProfiles;
 
-function profileIdsKey(ids: readonly string[]) {
-  if (ids.length === 0) return "";
-  if (ids.length === 1) return ids[0] || "";
-  const seen = new Set<string>();
-  const unique: string[] = [];
-  for (const id of ids) {
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    unique.push(id);
-  }
-  unique.sort();
-  return unique.join(":");
+const sameIds = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((id, index) => id === b[index]);
+
+function useProfileIds(ids: readonly string[] | undefined): readonly string[] {
+  const unique = useMemo(
+    () => (ids?.length ? [...new Set(ids)].filter(Boolean).sort() : emptyIds),
+    [ids],
+  );
+  const stable = useRef<readonly string[]>(emptyIds);
+  if (stable.current !== unique && !sameIds(stable.current, unique))
+    stable.current = unique;
+  return stable.current;
 }
 
 function useSelectedProfiles(
   queries: ProfileQueries | null | undefined,
-  key: string,
+  selectedIds: readonly string[],
   retain: boolean,
 ): ReadonlyMap<string, Profile> {
-  const selectedIds = useMemo(() => (key ? key.split(":") : emptyIds), [key]);
   // Keep the previous map identity while the selected values are unchanged,
   // e.g. when added ids or rows have not loaded yet.
   const last = useRef<ReadonlyMap<string, Profile>>(emptyProfiles);
@@ -332,12 +331,10 @@ export function useProfiles(
     retain?: boolean | undefined;
   } = {},
 ): ReadonlyMap<string, Profile> {
-  const key = useMemo(() => profileIdsKey(ids), [ids]);
-  const profiles = useSelectedProfiles(queries, key, retain);
-  const ensureKey = ensure === true ? key : ensure ? profileIdsKey(ensure) : "";
-  const ensureIds = useMemo(
-    () => (ensureKey ? ensureKey.split(":") : emptyIds),
-    [ensureKey],
+  const selectedIds = useProfileIds(ids);
+  const profiles = useSelectedProfiles(queries, selectedIds, retain);
+  const ensureIds = useProfileIds(
+    ensure === true ? selectedIds : ensure || undefined,
   );
   const purges = useProfileGeneration(
     queries && ensureIds.length && reloadOnPurge ? queries : undefined,
@@ -357,9 +354,11 @@ export function useRowProfiles(
   queries: ProfileQueries,
   rows: readonly ChannelMessage[],
 ) {
+  const key = rowsProfileKey(rows);
+  const selectedIds = useMemo(() => (key ? key.split(":") : emptyIds), [key]);
   // New rows usually add authors whose profiles are still loading. Keep the map
   // identity then, so memoized rows do not all re-render for each page.
-  return useSelectedProfiles(queries, rowsProfileKey(rows), true);
+  return useSelectedProfiles(queries, selectedIds, true);
 }
 
 /** Subscribe to replacement as well as connection readiness; never capture a startup session once. */

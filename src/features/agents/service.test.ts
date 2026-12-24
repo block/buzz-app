@@ -22143,9 +22143,10 @@ it("adds and updates hosted agents from live kind 30177 records, ignoring older 
 it("skips rereading the agent list on a continuous reconnect, and rereads without clearing hosted agents after a cut replay", async () => {
   const initial = hosted("init-1", 100, "Sky");
   const addedElsewhere = hosted("added-2", 200, "Far", sibling);
-  const { service, plugin, session, recover, resettleProfiles } = await setup({
-    listed: [initial],
-  });
+  const { service, plugin, session, connect, recover, resettleProfiles } =
+    await setup({
+      listed: [initial],
+    });
   plugin.agents.register(cloud().type);
   await vi.waitFor(() => expect(service.find(hostedKey)?.name).toBe("Sky"));
 
@@ -22189,6 +22190,22 @@ it("skips rereading the agent list on a continuous reconnect, and rereads withou
   resettleProfiles(true);
   await settle();
   expect(reads).toHaveLength(3);
+
+  // A gap reported while a new session's first read is under way: same.
+  connect(false);
+  connect(true);
+  await settle();
+  expect(reads).toHaveLength(4);
+  resettleProfiles(true);
+  resettleProfiles(false);
+  await settle();
+  expect(reads).toHaveLength(4);
+  reads.at(-1)?.([initial]);
+  await settle();
+  expect(reads).toHaveLength(5);
+  reads.at(-1)?.([initial, addedElsewhere]);
+  await settle();
+  expect(service.find(sibling)?.name).toBe("Far");
 });
 
 it("keeps newer live listings when a reconnect read returns older ones", async () => {
@@ -22496,7 +22513,7 @@ it("renames a hosted agent through its provider and relists it; its settings are
   const now = Math.floor(Date.now() / 1000);
   for (const [name, created_at, shown] of [
     ["Sky", now - 60, "Sea"],
-    ["Lake", now + 60, "Lake"],
+    ["Lake", now + 30, "Lake"],
   ] as const) {
     emit({
       events: [hosted(name, created_at, name)],

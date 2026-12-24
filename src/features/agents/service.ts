@@ -1146,6 +1146,8 @@ export class AgentsService extends Service implements Agents {
   private edits = new Map<string, Map<string, Listing | null>>();
   /** By origin, the binding whose read of its records is under way. */
   private reading = new Map<string, Binding>();
+  /** By origin, a first read of its records under way, settled when done. */
+  private firstReads = new Map<string, Promise<void>>();
   /** Hosted agents whose setup, save or delete is running, so one waits for
    * the others. */
   private busy = new Set<string>();
@@ -9940,7 +9942,13 @@ export class AgentsService extends Service implements Agents {
     for (const [origin, { binding }] of this.bound) {
       if (!binding) continue;
       if (this.listings.has(origin)) this.list(origin, binding);
-      else void this.readListings(origin, binding);
+      else if (this.reading.get(origin) !== binding) {
+        const first = this.readListings(origin, binding).then(() => {
+          if (this.firstReads.get(origin) === first)
+            this.firstReads.delete(origin);
+        });
+        this.firstReads.set(origin, first);
+      }
     }
     const native = this.native;
     for (const identity of this.identities) {
@@ -10330,7 +10338,9 @@ export class AgentsService extends Service implements Agents {
         const started = listingsStarted;
         listingsStarted = true;
         if (!started || (continuous && !listingsOwed)) return;
-        if (!this.listings.has(origin)) {
+        const first = this.firstReads.get(origin);
+        // With none under way, the first read is still to come.
+        if (!this.listings.has(origin) && !first) {
           listingsOwed = false;
           return;
         }
@@ -10339,6 +10349,7 @@ export class AgentsService extends Service implements Agents {
         // A read under way may predate this gap, so another follows it, unless
         // a later gap's read will cover both.
         listingsRead = listingsRead.then(async () => {
+          await first;
           if (epoch !== listingsEpoch) return;
           const ok = await this.readListings(origin, binding);
           if (ok && epoch === listingsEpoch) listingsOwed = false;

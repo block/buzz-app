@@ -183,12 +183,12 @@ export function NewDocDocument({
   };
   return (
     <DocEditor
-      editorRef={editor}
+      ref={editor}
       label="New doc"
       title={title}
-      markdown={markdown}
+      value={markdown}
       markdownBytes={markdownBytes}
-      onMarkdownChange={(next) => {
+      onChange={(next) => {
         lastEditAt.current = Date.now();
         setMarkdown(next);
       }}

@@ -690,7 +690,7 @@ export function DocDocument({
   return (
     <>
       <DocEditor
-        editorRef={editor}
+        ref={editor}
         label={
           !unavailable && doc
             ? (displayTitle ?? "Doc")
@@ -699,9 +699,9 @@ export function DocDocument({
               : "Doc"
         }
         title={title}
-        markdown={markdown}
+        value={markdown}
         markdownBytes={markdownBytes}
-        onMarkdownChange={setMarkdown}
+        onChange={setMarkdown}
         source={source}
         onSourceChange={setSource}
         editing={editing}
@@ -710,6 +710,7 @@ export function DocDocument({
         active={active}
         unavailable={unavailable}
         dirty={dirty}
+        error={error}
         saveError={saveError}
         autoSave={
           dialog !== "history" &&
@@ -873,7 +874,6 @@ export function DocDocument({
         }
         alerts={
           <>
-            {error && <p role="alert">{error}</p>}
             {readOnlyMessage && editing && (
               <p className="text-caption text-subtle">{readOnlyMessage}</p>
             )}

@@ -4,7 +4,7 @@ import type { RelayReader } from "./reader";
 import type { ChannelQueries, ChannelSummary } from "./contracts";
 import { retryRead } from "./read-retry";
 import type { RelayWriter } from "./transport";
-import type { RelayEvent } from "./events";
+import { signedAsRequested, type RelayEvent } from "./events";
 import {
   currentStateFilters,
   decidedFrom,
@@ -392,11 +392,7 @@ export function createChannelDetails({
             const signed = await writer.sign(structuredClone(template), signal);
             signal.throwIfAborted();
             if (
-              signed.pubkey !== viewer ||
-              signed.kind !== template.kind ||
-              signed.created_at !== template.created_at ||
-              signed.content !== template.content ||
-              JSON.stringify(signed.tags) !== JSON.stringify(template.tags) ||
+              !signedAsRequested(signed, template, viewer) ||
               getEventHash(signed) !== signed.id ||
               !verifyEvent(signed)
             )

@@ -1345,12 +1345,18 @@ export class AgentRunners {
     }
     return release;
   }
-  /** The plugins whose agent types have a job in a lane or a turn working,
-   * or whose tools run an approved call. */
+  /** Whether a call the owner approved runs for `runner`'s agent. */
+  private calling(runner: Runner) {
+    return [...this.calls].some((call) => call.runner === runner);
+  }
+  /** The plugins whose agent types have a job in a lane, a turn working or an
+   * approved call running, which stops with them, and those whose tools run
+   * one. */
   workingPlugins() {
     const plugins = new Set([...this.calls].map(({ plugin }) => plugin));
     for (const runner of this.runners.values())
-      if (runner.type && hasWork(runner)) plugins.add(runner.type.pluginId);
+      if (runner.type && (hasWork(runner) || this.calling(runner)))
+        plugins.add(runner.type.pluginId);
     return plugins;
   }
   /** Whether an agent holds a voice seat, opening or live. */
@@ -5693,7 +5699,7 @@ export class AgentRunners {
           runner.queues.watch.length = 0;
         }
         // Another copy that took the agent would end its call as cut off.
-        if ([...this.calls].some((call) => call.runner === runner)) break;
+        if (this.calling(runner)) break;
         await this.release(runner);
         // It may have come back into view, or gained its type, meanwhile.
         if (this.host.ready(runner.key) !== agent || runner.type !== type)

@@ -473,8 +473,8 @@ it("after the app stops mid-run, tells the agent the outcome is unknown and neve
   expect(before.pay).toHaveBeenCalledOnce();
 });
 
-it("keeps the app and the plugin in use until an approved call's outcome is saved", async () => {
-  const f = await asking();
+it("keeps the app and both plugins in use until an approved call's outcome is saved", async () => {
+  const f = await asking({}, "billing");
   const restart = agentRestartControls(f.service);
   const { requestId } = await f.call({ to: "ada@example.org", amount: 5 });
   await vi.waitFor(() => expect(restart.hasPendingWork()).toBe(false));
@@ -500,7 +500,9 @@ it("keeps the app and the plugin in use until an approved call's outcome is save
   await vi.waitFor(() => expect(f.pay).toHaveBeenCalledOnce());
   const inUse = async () => {
     expect(f.service.isWorking()).toBe(true);
-    expect(f.service.workingPlugins()).toContain("example");
+    // The tool's plugin, and the one that runs the agent: replacing either
+    // stops the call.
+    expect(f.service.workingPlugins().sort()).toEqual(["billing", "example"]);
     expect(await restart.holdForRestart()).toBeNull();
   };
   await inUse();

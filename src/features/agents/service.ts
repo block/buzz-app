@@ -1075,9 +1075,9 @@ export class AgentsService extends Service implements Agents {
   registerExecution(provider: AgentExecutionProvider) {
     this.executions.register(this.ctx, provider);
   }
-  /** The plugins running agent work: their agent types have work in a lane
-   * or a turn working, their tools run a call the owner approved, or their
-   * execution providers have open sessions.
+  /** The plugins running agent work: their agent types have work in a lane,
+   * a turn working or a call the owner approved, their tools run such a call,
+   * or their execution providers have open sessions.
    * Replacing such a plugin stops that work. */
   readonly workingPlugins = () => [
     ...new Set([

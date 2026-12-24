@@ -50,13 +50,14 @@ impl FileDrops {
         self.lock().over = files;
     }
 
-    /// `files` says whether the drop itself lists files. A drop of something
+    /// `files` says whether the drop itself may list files. A drop of something
     /// else must not give out the ones a drag before it only carried across.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     fn drop(&self, files: bool) {
         let mut drops = self.lock();
         let over = std::mem::take(&mut drops.over);
-        if !files {
+        // The page never asks for a dropped link.
+        if !files || over.is_empty() {
             return;
         }
         // The page has not asked for the drop before this one yet, so it could
@@ -228,6 +229,10 @@ mod tests {
         drops.over(vec![second.clone()]);
         drops.drop(true);
         assert_eq!(drops.claim(), None);
+
+        // A link, which the page never asks for, holds up no files after it.
+        drops.over(Vec::new());
+        drops.drop(true);
 
         // Asked for in time, each drop gives its own.
         for path in [first, second] {

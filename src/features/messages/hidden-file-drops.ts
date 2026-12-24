@@ -18,7 +18,7 @@ function ownerOf(target: EventTarget) {
 }
 
 /** Since 2.50.3 WebKitGTK shows a page a drag of files as a link list with no
- * content, and no "Files". A dragged link lists plain text as well. */
+ * content, and no "Files". Most dragged links list plain text as well. */
 const hidesFiles = (event: DragEvent) => {
   const types = event.dataTransfer?.types;
   return (
@@ -27,6 +27,19 @@ const hidesFiles = (event: DragEvent) => {
     !types.includes("Files")
   );
 };
+
+/** Since 2.54.4 a link whose source offers no text lists none either. Only the
+ * drop tells: its address can be read. A list that also names a file still
+ * holds that file. */
+const isLink = (drop: DragEvent) => {
+  const list = drop.dataTransfer?.getData("text/uri-list") ?? "";
+  return !!list.trim() && !/^file:/im.test(list);
+};
+
+/** Whether the engine itself takes a link dropped here: editable text. */
+export const takesLinks = (target: EventTarget | null) =>
+  target instanceof HTMLElement &&
+  (target.isContentEditable || target.matches(":read-write"));
 
 /** What a drag of `files` looks like where the engine shows them. */
 function transferOf(files: readonly File[]) {
@@ -121,17 +134,31 @@ export function revealHiddenFileDrops(): () => void {
   const handle = (event: DragEvent) => {
     const { target, type } = event;
     if (own || !target || !hidesFiles(event)) return;
-    event.stopImmediatePropagation();
-    event.preventDefault();
+    if (type === "drop" && isLink(event)) {
+      finish(target, event);
+      return;
+    }
     if (type === "drop") {
+      event.stopImmediatePropagation();
+      event.preventDefault();
       void drop(event, target);
       return;
     }
     const shown = send(type, target, event, unread);
+    const effect = shown.defaultPrevented
+      ? (shown.dataTransfer?.dropEffect ?? "none")
+      : "none";
+    // It may be a link, and the engine sends no drop where the answer is none.
+    if (effect === "none" && takesLinks(target)) return;
+    event.stopImmediatePropagation();
+    event.preventDefault();
     if (type !== "dragleave" && event.dataTransfer)
-      event.dataTransfer.dropEffect = shown.defaultPrevented
-        ? (shown.dataTransfer?.dropEffect ?? "none")
-        : "none";
+      event.dataTransfer.dropEffect = effect;
+  };
+  // Takes the "drop here" marks away.
+  const finish = (target: EventTarget, event: DragEvent) => {
+    send("dragleave", target, event, unread);
+    window.dispatchEvent(new Event("dragend"));
   };
   const drop = async (event: DragEvent, target: EventTarget) => {
     const owner = ownerOf(target);
@@ -152,10 +179,9 @@ export function revealHiddenFileDrops(): () => void {
       console.error("Could not take the dropped files", error);
       problem = "Couldn’t take the dropped files. Drop them again.";
     }
-    // The drag ends here, which takes the "drop here" marks away. What is left
-    // of the drop area hears it, also when the part under the pointer is gone.
-    send("dragleave", path.find(there) ?? window, event, unread);
-    window.dispatchEvent(new Event("dragend"));
+    // What is left of the drop area hears that the drag ended, also when the
+    // part under the pointer is gone.
+    finish(path.find(there) ?? window, event);
     if (problem) showHostToast(problem, "error");
   };
   const kinds = ["dragenter", "dragover", "dragleave", "drop"] as const;

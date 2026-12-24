@@ -23,7 +23,11 @@ import { useFileDrop } from "./use-file-drop";
 class Transfer {
   files: File[] = [];
   dropEffect = "none";
-  constructor(private readonly listed?: string[]) {}
+  constructor(
+    private readonly listed?: string[],
+    private readonly links = "",
+  ) {}
+  getData = () => this.links;
   items = Object.assign([] as DataTransferItem[], {
     add: (file: File) => this.files.push(file),
   });
@@ -83,12 +87,13 @@ function engine(
   zone: Element,
   type: string,
   types = ["text/uri-list", "text/html"],
+  links = "",
 ) {
   const event = new Drag(type, {
     bubbles: true,
     cancelable: true,
     clientX: 7,
-    dataTransfer: new Transfer(types),
+    dataTransfer: new Transfer(types, links),
   });
   act(() => void zone.dispatchEvent(event));
   return event;
@@ -286,10 +291,45 @@ it("leaves limits and failed reads to the composer, file by file", async () => {
   expect(ignored).not.toHaveBeenCalled();
 });
 
+it("leaves the drop of a link without text to the page", async () => {
+  const attach = vi.fn<Attach>();
+  render(<Pane to="alpha" attach={attach} />);
+  const header = screen.getByText("Header");
+  const seen = vi.fn();
+  header.addEventListener("drop", seen);
+  const types = ["text/uri-list"];
+  const link = "https://example.org/page\r\n";
+  // It looks like files until it is dropped.
+  engine(header, "dragover", types);
+  expect(screen.getByText("Drop files here")).toBeTruthy();
+  const event = engine(header, "drop", types, link);
+  expect(seen).toHaveBeenCalledExactlyOnceWith(event);
+  expect(event.defaultPrevented).toBe(false);
+  expect(invoke).not.toHaveBeenCalled();
+  expect(screen.queryByText("Drop files here")).toBeNull();
+
+  // A file listed after a link is still a file.
+  const file = new File(["1"], "a.txt");
+  dropped.push({ files: [file], ready: Promise.resolve() });
+  engine(header, "drop", types, `${link}file:///a.txt\r\n`);
+  await waitFor(() => expect(attach).toHaveBeenCalledWith("alpha", [file]));
+});
+
 it("shows no drop where nothing takes files", () => {
   render(<p>Nothing</p>);
   const over = engine(screen.getByText("Nothing"), "dragover");
   expect(over.dataTransfer.dropEffect).toBe("none");
+  expect(over.defaultPrevented).toBe(true);
+});
+
+it("lets a text field have a link, and no file", async () => {
+  render(<input aria-label="Search" />);
+  const field = screen.getByLabelText("Search");
+  // Were this one claimed as "none", the engine would send no drop at all.
+  expect(engine(field, "dragover").defaultPrevented).toBe(false);
+  const link = engine(field, "drop", undefined, "https://example.org/page");
+  expect(link.defaultPrevented).toBe(false);
+  await drop(field, new File(["1"], "a.txt"))();
 });
 
 it("leaves dragged links and visible files alone", () => {

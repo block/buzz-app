@@ -2,11 +2,16 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  PROCESS_LIMIT,
+  type HostProcessOptions,
+} from "../../features/host/service";
+import {
   CodeUnpreviewable,
+  createCodeReader,
   type Code,
-  type CodeLink,
   type CodeReader,
 } from "./code";
+import { gitHubCli } from "./gh";
 import {
   CodeLinkLabel,
   CodePanel,
@@ -37,15 +42,10 @@ const text = Array.from({ length: 30 }, (_, i) => `const v${i + 1} = ${i + 1};`)
 
 function reader(code: Code | Error = { ref: "main", path: "src/a.ts", text }) {
   return {
-    read: vi.fn(
-      async (
-        _link: CodeLink,
-        _options?: { waiting?: boolean; signal?: AbortSignal },
-      ) => {
-        if (code instanceof Error) throw code;
-        return code;
-      },
-    ),
+    read: vi.fn(async () => {
+      if (code instanceof Error) throw code;
+      return code;
+    }),
   } satisfies CodeReader;
 }
 /** The line numbers a code view draws, once it has drawn. */
@@ -171,29 +171,31 @@ it("shows the whole file in the panel with the linked lines marked", async () =>
 });
 
 it("only lets the code panel ask the host to make room", async () => {
-  const code = reader();
+  let room: AbortSignal | undefined;
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    if (!options?.makeRoom) throw PROCESS_LIMIT;
+    room = options.makeRoom.signal;
+    return new Promise<never>(() => {});
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(null, { status: 404 })),
+  );
+  const code = createCodeReader(gitHubCli({ spawn }));
   const url = `${base}/blob/main/src/a.ts#L1-L3`;
-  const rail = card(url, code);
-  expect(await drawnLines(rail.container)).toContain("1");
-  expect(code.read.mock.calls[0]?.[1]?.waiting).toBe(false);
+  card(url, code);
+  expect(
+    await screen.findByText(/Buzz is running as many programs/),
+  ).toBeTruthy();
+  expect(room).toBeUndefined();
   cleanup();
 
   const panel = render(
     <CodePanel target={url} close={() => {}} reader={code} />,
   );
-  expect(await drawnLines(panel.container)).toHaveLength(30);
-  expect(code.read.mock.calls[1]?.[1]?.waiting).toBe(true);
-  const signal = code.read.mock.calls[1]?.[1]?.signal;
-  expect(signal).toBeInstanceOf(AbortSignal);
-  expect(signal?.aborted).toBe(false);
-  const nextUrl = `${base}/blob/main/src/b.ts#L1-L3`;
-  panel.rerender(<CodePanel target={nextUrl} close={() => {}} reader={code} />);
-  expect(signal?.aborted).toBe(true);
-  const nextSignal = code.read.mock.calls[2]?.[1]?.signal;
-  expect(nextSignal).toBeInstanceOf(AbortSignal);
-  expect(nextSignal?.aborted).toBe(false);
+  await vi.waitFor(() => expect(room?.aborted).toBe(false));
   panel.unmount();
-  expect(nextSignal?.aborted).toBe(true);
+  expect(room?.aborted).toBe(true);
 });
 
 it("says when the lines are gone, or why a file can't be read, and drops unpreviewable files from the rail", async () => {

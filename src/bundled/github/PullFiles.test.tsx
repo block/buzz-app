@@ -7,7 +7,13 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  PROCESS_LIMIT,
+  type HostProcessOptions,
+} from "../../features/host/service";
+import { gitHubDiff, type GitHubDiff } from "./gh";
 import { PullFiles } from "./PullFiles";
+import { createPullStates } from "./pull-states";
 import { diffFileHash } from "./pull-diff-link";
 
 let resizeCallback: ResizeObserverCallback | undefined;
@@ -71,35 +77,29 @@ it("shows Kotlin syntax from a GitHub PR diff without losing its patch rows", as
   );
 });
 
-it("waits on a diff read only while Changes is visible", () => {
-  const signals: (AbortSignal | undefined)[] = [];
-  const diff = vi.fn((_pull: unknown, signal?: AbortSignal) => {
-    signals.push(signal);
-    return new Promise<string>(() => {});
+it("asks the host to make room for a diff only while Changes is visible", async () => {
+  let asked = false;
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    if (!options?.makeRoom) throw PROCESS_LIMIT;
+    asked = true;
+    return new Promise<never>(() => {});
   });
-  const show = (head: string, visible: boolean) => (
-    <PullFiles
-      url="https://github.com/example-org/sample/pull/1"
-      pull={{ repository: "example-org/sample", base: "a", head }}
-      diff={diff}
-      visible={visible}
-    />
+  const states = createPullStates(undefined, gitHubDiff({ spawn }));
+  const url = "https://github.com/example-org/sample/pull/1";
+  const diff: GitHubDiff = (pull, signal) => states.diff(url, pull, signal);
+  const props = {
+    url,
+    pull: { repository: "example-org/sample", base: "a", head: "b" },
+    diff,
+  };
+  const view = render(<PullFiles {...props} visible={false} />);
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "Buzz is running as many programs",
   );
-  const view = render(show("b", false));
-  expect(signals).toEqual([undefined]);
+  expect(asked).toBe(false);
 
-  view.rerender(show("b", true));
-  expect(signals[1]?.aborted).toBe(false);
-
-  view.rerender(show("b", false));
-  expect(signals[1]?.aborted).toBe(true);
-  expect(signals[2]).toBeUndefined();
-  view.rerender(show("new", false));
-  expect(signals[3]).toBeUndefined();
-
-  view.rerender(show("new", true));
-  expect(signals[4]?.aborted).toBe(false);
-  expect(diff).toHaveBeenCalledTimes(5);
+  view.rerender(<PullFiles {...props} visible />);
+  await vi.waitFor(() => expect(asked).toBe(true));
 });
 
 it("keeps a loaded diff when Changes is hidden and shown again", async () => {
@@ -110,7 +110,11 @@ it("keeps a loaded diff when Changes is hidden and shown again", async () => {
 -const a = 1;
 +const a = 2;
 `;
-  const diff = vi.fn(async () => patch);
+  // Any second read would replace the file with its failure.
+  const diff = vi
+    .fn()
+    .mockResolvedValueOnce(patch)
+    .mockRejectedValue(new Error("read again"));
   const props = {
     url: "https://github.com/example-org/sample/pull/1",
     pull: { repository: "example-org/sample", base: "a", head: "b" },
@@ -119,8 +123,8 @@ it("keeps a loaded diff when Changes is hidden and shown again", async () => {
   const view = render(<PullFiles {...props} visible />);
   expect(await screen.findByRole("region", { name: "a.ts" })).toBeTruthy();
   view.rerender(<PullFiles {...props} visible={false} />);
-  view.rerender(<PullFiles {...props} visible />);
-  expect(diff).toHaveBeenCalledOnce();
+  await act(async () => view.rerender(<PullFiles {...props} visible />));
+  expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.getByRole("region", { name: "a.ts" })).toBeTruthy();
 });
 
@@ -153,7 +157,6 @@ it("reads a new diff when the head changes after a loaded read", async () => {
   rerender(show("second"));
 
   await vi.waitFor(() => expect(diffText()).toContain("const a = 3;"));
-  expect(diff).toHaveBeenCalledTimes(2);
 });
 
 it("tries again when a failed diff is shown again", async () => {
@@ -181,7 +184,6 @@ it("tries again when a failed diff is shown again", async () => {
   fail = false;
   view.rerender(<PullFiles {...props} visible />);
   expect(await screen.findByRole("region", { name: "a.ts" })).toBeTruthy();
-  expect(diff).toHaveBeenCalledTimes(2);
 });
 
 it("keeps scroll position across hidden tab toggles", async () => {

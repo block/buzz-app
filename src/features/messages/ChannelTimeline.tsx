@@ -1671,7 +1671,21 @@ function Timeline({
   const focusedNoticeOwner =
     focusedNoticeId &&
     (containedOwners.get(focusedNoticeId) ?? focusedNoticeId);
+  // Measure the leading page's folded slots together. Otherwise their
+  // estimates hide the gutter mark until successive batches come into
+  // range and measure to zero. A prepend shifts the old sizes down by
+  // the page length. Leave measured rows to ordinary virtualization.
+  const cache =
+    reserveHistorySpace && foldedActivity.size
+      ? handle.current?.cache
+      : undefined;
+  const sizes = cache?.[0];
+  const added = rows.length - (sizes?.length ?? 0);
   const keptIndices = (nothingKept ? [] : rows).flatMap((row, index) =>
+    (sizes &&
+      index < MAX_PAGE &&
+      foldedActivity.has(row.id) &&
+      (sizes[index - added] ?? -1) < 0) ||
     row.id === savedNoticeOwner ||
     row.id === focusedNoticeOwner ||
     row.id === focusedMessageId ||
@@ -2241,8 +2255,12 @@ function Timeline({
   // break same-second ties by id, rows by send time: a page can land below the
   // first row, or around the reader, who is then scrolled back to their row.
   const previous = edges.current.order;
+  // A follower filling the screen only needs the last row held. A page can
+  // reorder earlier rows in the same second without moving that anchor.
   const reading = previous.slice(
-    handle.current?.findItemIndex(handle.current.scrollOffset) ?? 0,
+    fillLanding.current && follow.current && rows.length > previous.length
+      ? -1
+      : (handle.current?.findItemIndex(handle.current.scrollOffset) ?? 0),
   );
   const retained =
     heldReader.current?.intent === intent.current

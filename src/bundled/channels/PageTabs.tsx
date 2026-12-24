@@ -1033,6 +1033,7 @@ export function PageTabs({
                       {
                         id: "conversation",
                         label,
+                        labelContent: workspace?.labelContent,
                         icon,
                         toolbar: (workspace?.headerActions ||
                           !!workspace?.actions?.length ||

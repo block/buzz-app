@@ -197,7 +197,8 @@ if that desktop app is up and running.
     repositories folder, cache, **New Solo chats** lifetime), **Mobile app**
     (or **Pair mobile**) and **Leave or remove**. Mobile pairing is built into
     Settings and also available in **Personal space**.
-  - **Community admin**: **Membership** for owners and admins.
+  - **Community admin**: **Membership** for owners and admins: members,
+    roles and, on relays that support it, **Make maintainer**.
   - **Buzz**: **Identity**, **Security** (desktop only), **Appearance**,
     **Notifications**, **Shortcuts**, **Agent setup**, **Decisions API**,
     **Speech to text**, **External apps** and **Software updates**. In the
@@ -627,6 +628,16 @@ if that desktop app is up and running.
   carries it on reads **Resumed**. In a
   transcript's header, **Show all replies** opens every loaded prompt and reply,
   and **Fold replies** closes them.
+- In a local agent's **Settings → Shared channels**, turn on **Minimize my
+  mentions** to send top-level messages tagging that agent as thread titles
+  when Buzz has loaded another person's profile in that channel. Otherwise,
+  Buzz sends the full message without waiting for profiles to load.
+  Open the thread for the full text.
+  **Keep expanded for me** shows those messages in full in your timeline.
+  Older clients may show multiline messages in full. Both switches start
+  off and apply only on this device. Disabling the Agents
+  plugin pauses both settings until you enable it again. DMs, Solo chats,
+  Huddles and replies stay unchanged.
 - **Harness** in an agent's settings moves a local agent to another harness
   when you save. Saving stops whatever it is working on, in every community,
   and Buzz asks whether to resume the requests it stopped: **Resume** gives each

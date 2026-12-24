@@ -745,6 +745,7 @@ export type ConversationExtensions = Readonly<{
   settings?: LinkPreviewSettings | undefined;
   codeBlocks?: ContributionReader<CodeBlockRenderer>;
   annotators?: ContributionReader<ComposerAnnotator>;
+  outgoingTitlePolicies?: ContributionReader<OutgoingTitlePolicy>;
   sendGates?: ContributionReader<SendGate>;
   detailsPolicies?: ContributionReader<DetailsPolicy>;
   threadBroadcastPolicies?: ContributionReader<ThreadBroadcastPolicy>;
@@ -787,6 +788,25 @@ export type ComposerDefault = Readonly<{
   ): string | ComposerRecipientSet | undefined;
   subscribe(listener: () => void): () => void;
 }>;
+/** Requests a signed thread title for a new top-level stream or forum post
+ * from the composer. Buzz calls policies synchronously in contribution-key
+ * order until an active policy returns exactly true. Use only available
+ * state. Exceptions and non-boolean results are ignored.
+ * The host retains signing, content, recipients, cancellation and send gates. */
+export type OutgoingTitlePolicy = Readonly<{
+  id: string;
+  requestTitle(
+    context: Readonly<{
+      /** Match against the relay session's scope before reading channel state. */
+      scope: string;
+      channelId: string;
+      viewer: string;
+      /** Unique notification recipients after removing references. */
+      recipients: readonly string[];
+    }>,
+  ): boolean;
+}>;
+
 /** Decides whether a message a conversation composer is about to publish
  * goes out now. The host asks gates in contribution-key order, after the
  * composer's own prompts and uploads; the first gate that answers true or
@@ -1041,6 +1061,7 @@ export type PageTabTarget = {
  * such as a share of a wide reader. */
 export type WorkspaceAsideWidth = number;
 export type WorkspaceSlots = Readonly<{
+  labelContent?: true;
   body?: true;
   headerActions?: true;
   trailing?: true;
@@ -1111,7 +1132,11 @@ export type ConversationWorkspaceProps = {
    * Scope it to this opening. Omit it on history traversal. An aborted signal
    * is ignored, and an explicit target.messageId takes precedence. */
   latestRequest?: AbortSignal | undefined;
+  /** Full accessible name and plain-text fallback for the main tab. */
   label: string;
+  /** Optional noninteractive presentation of this workspace's main tab label.
+   * Only used when the provider advertises workspaceSlots.labelContent. */
+  labelContent?: ReactNode;
   /** Content at the start of history. It scrolls with the messages. */
   intro?: ReactNode;
   /** Controls in the main tab's toolbar, before the actions menu. */

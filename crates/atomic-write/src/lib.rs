@@ -55,9 +55,8 @@ fn publish(temp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
     // hands the file back to tempfile, which removes it on drop.
     let (file, temp_path) = temp.keep().map_err(|error| error.error)?;
     drop(file);
-    fs::rename(&temp_path, path).map_err(|error| {
+    fs::rename(&temp_path, path).inspect_err(|_| {
         let _ = fs::remove_file(&temp_path);
-        error
     })
 }
 

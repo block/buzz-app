@@ -283,7 +283,7 @@ async fn failed_storage_does_not_report_saved_consent() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn directory_sync_failure_does_not_report_a_durable_revocation() {
+async fn unreadable_directory_does_not_report_or_apply_revocation() {
     use std::os::unix::fs::PermissionsExt;
 
     let temp = tempfile::tempdir().unwrap();

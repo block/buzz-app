@@ -5593,8 +5593,9 @@ export function createUnread({
     const generation = epoch;
     const readChunk = async (chunk: readonly string[]): Promise<boolean> => {
       if (closed || generation !== epoch) return false;
+      let fetched: readonly RelayEvent[];
       try {
-        const fetched = await reader.read(
+        fetched = await reader.read(
           [
             {
               kinds: [...kinds],
@@ -5605,9 +5606,6 @@ export function createUnread({
           ],
           { signal: lookupSignal(), priority: "background" },
         );
-        if (closed || generation !== epoch) return false;
-        onBatch(fetched, chunk);
-        return true;
       } catch (cause) {
         if (
           closed ||
@@ -5622,6 +5620,9 @@ export function createUnread({
           (await readChunk(chunk.slice(mid)))
         );
       }
+      if (closed || generation !== epoch) return false;
+      onBatch(fetched, chunk);
+      return true;
     };
     for (let at = 0; at < ids.length; at += 500)
       if (!(await readChunk(ids.slice(at, at + 500)))) return false;

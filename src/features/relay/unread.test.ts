@@ -95,6 +95,7 @@ function setup(
     close() {},
   };
   let incoming: (events: readonly RelayEvent[]) => void = () => {};
+  let recover = () => {};
   const query = vi.fn(
     async (_filters: readonly import("./events").ReadFilter[]) =>
       [] as RelayEvent[],
@@ -118,6 +119,7 @@ function setup(
       readState: signer ? host : { decode: host.decode },
       subscribe(callbacks) {
         incoming = callbacks.receive;
+        recover = () => callbacks.recover?.();
         return { update() {}, retry() {}, dispose() {} };
       },
     },
@@ -146,6 +148,7 @@ function setup(
     storage,
     emit,
     grant,
+    recover: () => recover(),
     target,
     snapshot: () => owner.session.unread.snapshot(target),
     journal: () => journal,
@@ -977,16 +980,27 @@ it("a subscriber sees a full repair batch mark the list incomplete", async () =>
   expect(seen.every((incomplete) => incomplete === true)).toBe(true);
 });
 
-it("repair halves its limit on RelayReadTooLarge, keeps it on retry, marks cut-off at the reduced limit, and resets after success", async () => {
+it("repair halves its limit on RelayReadTooLarge, keeps it on retry, marks cut-off at the reduced limit, resets after success, and stops at 1", async () => {
   const h = setup();
   h.grant("room");
-  const rows = Array.from({ length: 125 }, (_, i) =>
-    message(h.alice, "room", `large ${i}`, 200 + i),
-  );
+  h.grant("quiet");
+  const rows = [
+    ...Array.from({ length: 125 }, (_, i) =>
+      message(h.alice, "room", `large ${i}`, 2124 - i),
+    ),
+    // Older than newest (2124) by more than REPAIR_OVERLAP (960s).
+    message(h.alice, "quiet", "older quiet", 100),
+  ];
   const limits: number[] = [];
   let fail250Once = true;
   let readStateFails = false;
+  let maxLimit = 125;
   h.query.mockImplementation(async (filters) => {
+    if (filters[0]?.kinds?.includes(39002))
+      return ["room", "quiet"].flatMap((id) => [
+        roster(h.relay, id, [h.viewer.pubkey], 10),
+        metadata(h.relay, id, id, 10),
+      ]);
     if (readStateFails && filters[0]?.kinds?.includes(30078))
       throw new Error("unavailable");
     const limit = filters[0]?.limit;
@@ -996,24 +1010,41 @@ it("repair halves its limit on RelayReadTooLarge, keeps it on retry, marks cut-o
       fail250Once = false;
       throw new Error("timeout");
     }
-    if (limit > 125) throw new RelayReadTooLarge();
-    return rows.slice(0, limit);
+    if (limit > maxLimit) throw new RelayReadTooLarge();
+    const since = filters[0]?.since ?? 0;
+    return rows.filter((event) => event.created_at >= since).slice(0, limit);
   });
 
   // 500 is too large -> halves and saves 250; 250 times out.
   await h.session.unread.ensure();
   expect(limits).toEqual([500, 250]);
-  // Retry resumes at 250 (never re-downloading 500), halves to 125, and marks
-  // the channel incomplete at the reduced limit.
+  // Retry resumes at 250 (never re-downloading 500), halves to 125, marks
+  // cut-off at 125, and installs no `since` bound.
   limits.length = 0;
   await h.session.unread.refresh();
   expect(limits).toEqual([250, 125]);
   expect(unreadMessages(h.session.unread, "room").incomplete).toBe(true);
-  // A healthy refresh tries 500 again.
+  expect(
+    h.session.unread.snapshot({ kind: "channel", channelId: "quiet" })
+      .observedCount,
+  ).not.toBe(1);
+  // Next recovery tick tries 500 without `since`, recovering the quiet row.
+  maxLimit = 500;
+  limits.length = 0;
+  h.recover();
+  await vi.waitFor(() =>
+    expect(
+      h.session.unread.snapshot({ kind: "channel", channelId: "quiet" })
+        .observedCount,
+    ).toBe(1),
+  );
+  expect(limits).toEqual([500]);
+  // Drop back to 125, then verify read state still owed keeps the reduced limit
+  // until it loads.
+  maxLimit = 125;
   limits.length = 0;
   await h.session.unread.refresh();
-  expect(limits[0]).toBe(500);
-  // Read state still owed is a retry too, until it loads.
+  expect(limits).toEqual([500, 250, 125]);
   readStateFails = true;
   limits.length = 0;
   await h.session.unread.refresh();
@@ -1022,6 +1053,12 @@ it("repair halves its limit on RelayReadTooLarge, keeps it on retry, marks cut-o
   limits.length = 0;
   await h.session.unread.refresh();
   expect(limits[0]).toBe(500);
+  // Always too large: halves down to 1 and stops instead of looping.
+  maxLimit = 0;
+  limits.length = 0;
+  await h.session.unread.refresh();
+  expect(limits).toEqual([500, 250, 125, 62, 31, 15, 7, 3, 1]);
+  expect(h.snapshot().freshness).toBe("stale");
 });
 
 /** A quiet channel read through 200, then sampled by a full batch whose

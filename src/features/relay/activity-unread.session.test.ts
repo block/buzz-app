@@ -3027,6 +3027,7 @@ it("missed messages are read one pass at a time, and only new ones until the nex
 
 it("by-id retention splits oversized batches on RelayReadTooLarge and stops at a single oversized id", async () => {
   const h = behindBusyChannels(CARRIED_FLAGS);
+  h.show();
   h.upstream.maxIds = 0;
   await h.session.unread.ensure();
   // Every read too large: halves 4 -> 2 -> 1 and stops instead of flooding.

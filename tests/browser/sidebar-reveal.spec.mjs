@@ -398,6 +398,35 @@ test("a destination that kept its saved position is not followed, nor is the nex
   expect(errors).toEqual([]);
 });
 
+// The page the app opens on has no row until it resolves to a conversation.
+test("a row asking for the last destination's reveal keeps the following", async ({
+  page,
+}) => {
+  const { errors } = watchPageErrors(page);
+  await open(page);
+  await update(page, { mounted: true, retries: true, at: "page" });
+  await settle(page);
+  await update(page, { at: "row:45" });
+  const sidebar = page.getByRole("navigation", {
+    name: "Sidebar",
+    exact: true,
+  });
+  await expect(sidebar.locator('[data-row="45"]')).toBeInViewport({
+    ratio: 1,
+  });
+  await settle(page);
+  await page.evaluate(() =>
+    window.sidebar.update({
+      rows: window.sidebar.rows(50).filter((id) => id !== 45),
+    }),
+  );
+  await publishPluginRows(page, [60, 61, 62, 63, 64, 65, 45]);
+  await expect(sidebar.locator('[data-plugin-row="45"]')).toBeInViewport({
+    ratio: 1,
+  });
+  expect(errors).toEqual([]);
+});
+
 // Holding the position can leave a scroll event at an offset that did not change.
 test("rows leaving above the open row do not end the following", async ({
   page,

@@ -377,7 +377,9 @@ export function useSidebarView(
       reveal.current = undefined;
       restored.current = undefined;
       const follow = !plugin && (replaced || followable.current);
-      followable.current = false;
+      // A new entry can ask for the last destination's reveal before this hook's
+      // own pass runs, which must not use up the follow.
+      if (location === committed.current.location) followable.current = false;
       shown.current = follow
         ? { target, location, top: list.current.scrollTop }
         : undefined;

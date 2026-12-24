@@ -4,7 +4,10 @@ import { useReviewSidebarMotion } from "./use-review-sidebar-motion";
 import { readReviewOrigin } from "./use-review-entrance";
 import { VideoPlayer, videoTime } from "./VideoPlayer";
 import { useMediaElementSource } from "./use-media-element-source";
-import { PanelHeader } from "../../shared/design-system/ui/PanelHeader";
+import {
+  PanelHeader,
+  PanelHeaderLabel,
+} from "../../shared/design-system/ui/PanelHeader";
 import { Checkbox } from "../../shared/design-system/ui/Checkbox";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
@@ -578,7 +581,10 @@ function ReviewShell({
           >
             <div className={styles.mediaReviewConversationContent}>
               <div className={styles.mediaReviewThreadHeading}>
-                <PanelHeader variant="compact" title="Thread" />
+                <PanelHeader
+                  variant="compact"
+                  title={<PanelHeaderLabel title="Thread" />}
+                />
               </div>
               {rootId && source && view ? (
                 <LinkThreadTabContext value={openThread}>

@@ -188,6 +188,7 @@ import {
   readApiFailure,
   BROKER_REFUSAL_HEADER,
 } from "../src/features/relay/http-admission.ts";
+import { readBoundedText as readBoundedResponseText } from "../src/features/relay/read-bounded-text.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -226,25 +227,11 @@ const MAX_FILTERS = 4,
   AUTHORITY_TTL_MS = 30000,
   MAX_NIP11_BYTES = 1024 * 1024;
 
-async function readBoundedText(response, maxBytes, label) {
-  if (!response.body) throw new Error(`${label} response missing`);
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let bytes = 0,
-    text = "";
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) return text + decoder.decode();
-      bytes += value.byteLength;
-      if (bytes > maxBytes)
-        throw new Error(`${label} response exceeds capacity`);
-      text += decoder.decode(value, { stream: true });
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
+function readBoundedText(response, maxBytes, label) {
+  return readBoundedResponseText(response, maxBytes, {
+    missing: `${label} response missing`,
+    tooLarge: `${label} response exceeds capacity`,
+  });
 }
 
 async function handleVerifySignatures(req, res, cancel, verifier) {

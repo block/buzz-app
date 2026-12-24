@@ -672,7 +672,7 @@ export type AgentHandle = Readonly<{
   /** This device's plugins, as the agent may read and change them. */
   plugins?: AgentPlugins | undefined;
   /** On a run's handle only: saves a call of a tool that asks the owner
-   * first (`AddedTool.askOwner`). It can ask and take back, never answer. */
+   * first (`AddedTool.askOwner`). It can ask, never answer. */
   toolRequests?: import("./tool-requests").AgentToolRequests | undefined;
   /** On a run's handle only: wakes this agent in another of its
    * conversations, as `Agents.wake` would, telling it the wake is its own. */
@@ -2118,7 +2118,8 @@ export type Agents = {
    * reports a new step, as its harness names them. */
   subscribeSteps(agent: AgentKey, listener: () => void): () => void;
   /** Whether any local agent has a turn working now, of any kind: mentions,
-   * watches, timers and plugin wakes. Feature-detect. */
+   * watches, timers and plugin wakes; or a call its owner approved
+   * (`AddedTool.askOwner`). Feature-detect. */
   isWorking?(): boolean;
   /** Calls `listener` when `isWorking` changes. Feature-detect. */
   subscribeWorking?(listener: () => void): () => void;

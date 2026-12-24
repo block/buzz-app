@@ -844,7 +844,9 @@ type ToolRequestHost = Readonly<{
   ready(key: AgentKey): Agent | undefined;
   handle(key: AgentKey): ReturnType<AgentRunners["handle"]>;
   reads(key: AgentKey): ReturnType<AgentsService["readsOf"]>;
-  hold(plugin: string): ReturnType<AgentRunners["holdCall"]>;
+  /** Calls `listener` when `viewer` or `has` may answer differently. */
+  subscribe(listener: () => void): () => void;
+  hold(key: AgentKey, plugin: string): ReturnType<AgentRunners["holdCall"]>;
   wake(request: ToolRequest): void;
 }>;
 const toolRequestHosts = new WeakMap<object, ToolRequestHost>();
@@ -873,17 +875,23 @@ function toolRequestBlocked(service: object, request: ToolRequest) {
   return undefined;
 }
 /** The one run that follows the owner's Yes: the saved tool of the saved
- * plugin, called as the agent with the saved arguments. */
+ * plugin, called as the agent with the saved arguments. It is told to stop
+ * once `running` aborts, the tool's plugin is off or the owner is no longer
+ * signed in. Undefined when it was cut off and ended without an answer: it
+ * may have acted. */
 async function runToolRequest(
   service: object,
   request: ToolRequest,
-): Promise<string> {
+  running: AbortSignal,
+): Promise<string | undefined> {
   const host = toolRequestHostOf(service);
   const key = request.agent as AgentKey;
   const tool = host.tool(request.tool);
   const handle = host.handle(key);
   const source = host.reads(key);
   if (
+    running.aborted ||
+    request.owner !== host.viewer() ||
     !tool ||
     tool.pluginId !== request.plugin ||
     !tool.askOwner ||
@@ -897,10 +905,19 @@ async function runToolRequest(
         "The agent's community is not connected. The tool was not called.",
     );
   const ended = new AbortController();
+  let cutOff = false;
+  const recheck = () => {
+    if (!running.aborted && host.has(tool) && host.viewer() === request.owner)
+      return;
+    cutOff = true;
+    ended.abort(new Error("The agent or the tool's plugin is no longer here"));
+  };
   const check = () => {
     ended.signal.throwIfAborted();
-    if (host.reads(key)?.connection !== source.connection || !host.has(tool))
-      throw new Error("The agent or the tool's plugin is no longer here");
+    if (host.reads(key)?.connection === source.connection) return;
+    // This client can write nothing more, whatever the tool did before.
+    cutOff = true;
+    throw new Error("The agent's community was connected again");
   };
   const client = appClient(handle, {
     signal: ended.signal,
@@ -914,6 +931,8 @@ async function runToolRequest(
     memories: (slug, strong) =>
       source.memoryListing(ended.signal, slug, strong),
   });
+  running.addEventListener("abort", recheck);
+  const unsubscribe = host.subscribe(recheck);
   try {
     const reply = await callAddedTool(
       client,
@@ -931,7 +950,12 @@ async function runToolRequest(
     return typeof reply === "string"
       ? reply
       : (reply?.text ?? "Done. The tool answered without text.");
+  } catch (error) {
+    if (cutOff) return undefined;
+    throw error;
   } finally {
+    running.removeEventListener("abort", recheck);
+    unsubscribe();
     ended.abort();
   }
 }
@@ -1376,7 +1400,15 @@ export class AgentsService extends Service implements Agents {
       ready: (key) => this.ready(key),
       handle: (key) => runnersOf(this).handle(key),
       reads: (key) => this.readsOf(key),
-      hold: (plugin) => runnersOf(this).holdCall(plugin),
+      subscribe: (listener) => {
+        const stops = [this.communities, this.addedTools].map((source) =>
+          source.subscribe(listener),
+        );
+        return () => {
+          for (const stop of stops) stop();
+        };
+      },
+      hold: (key, plugin) => runnersOf(this).holdCall(key, plugin),
       wake: (request) =>
         runnersOf(this).wakeIn(
           request.agent as AgentKey,
@@ -3112,19 +3144,23 @@ export class AgentsService extends Service implements Agents {
       blocked: (request: ToolRequest) => toolRequestBlocked(this, request),
       /** `shown` is the `requestHash` of exactly what the owner read. */
       approve: async (id: string, shown: string) => {
-        let release: ReturnType<AgentRunners["holdCall"]>;
+        let held: ReturnType<AgentRunners["holdCall"]>;
         try {
           const done = await store.approve(
             id,
             shown,
-            (request) => runToolRequest(this, request),
+            async (request) =>
+              held && runToolRequest(this, request, held.signal),
             (request) => {
               const blocked = toolRequestBlocked(this, request);
               if (blocked) throw new Error(blocked);
               // Held from the claim until the outcome is saved and the agent's
               // wake is queued, which counts as work itself.
-              release = toolRequestHostOf(this).hold(request.plugin);
-              if (!release)
+              held = toolRequestHostOf(this).hold(
+                request.agent as AgentKey,
+                request.plugin,
+              );
+              if (!held)
                 throw new Error(
                   "Buzz is installing an update. Nothing was run. Answer again after it",
                 );
@@ -3133,7 +3169,7 @@ export class AgentsService extends Service implements Agents {
           settleToolRequests(this);
           return done;
         } finally {
-          release?.();
+          held?.release();
         }
       },
       answer: async (id: string, state: "denied" | "changed", note = "") => {

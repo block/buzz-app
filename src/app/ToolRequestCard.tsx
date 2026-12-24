@@ -32,7 +32,7 @@ function outcomeOf(request: ToolRequest) {
   if (outcome.status === "done") return "You answered Yes. It ran once.";
   if (outcome.status === "failed")
     return `You answered Yes, and it failed: ${outcome.error}`;
-  return "You answered Yes, but Buzz stopped while it ran. It may or may not have happened, and it is not run again.";
+  return "You answered Yes, but the call was cut off before it answered. It may or may not have happened, and it is not run again.";
 }
 
 /** An agent's tool call that waits for its owner, in the conversation it

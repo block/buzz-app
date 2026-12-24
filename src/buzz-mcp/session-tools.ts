@@ -67,7 +67,9 @@ export type AddedTool = Readonly<{
    * that card runs `call`: in the app, once, with the saved arguments, and
    * with the client the agent has outside a turn. The agent is then woken
    * with the result, or with the owner's No or the change they asked for.
-   * `call` has no timeout; one the app stopped during is not called again.
+   * `call` has no timeout, and `client.signal` aborts when the agent or the
+   * plugin stops. One that throws then, or that the app stopped during, ends
+   * as unknown. No request is called again.
    * Words or arguments too long to show whole are refused, never cut.
    *
    * Not with `hosted` or `operation`. Add such a tool only where

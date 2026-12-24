@@ -2162,9 +2162,15 @@ if (ctx.agents.toolRequests === true)
   members can read, so keep private values out of it.
 - On Yes, Buzz calls `call` once with the saved arguments and wakes the agent
   with the result. `client` is the agent's, but it cannot read files, and
-  `context` holds the conversation's `channel` and `root`. There is no timeout.
-  If the app stops during `call`, the request ends as unknown and is never
-  called again.
+  `context` holds the conversation's `channel`, `root` and `sourceRoot`.
+- `call` has no timeout, and automatic updates wait for it as they do for a
+  working agent, so limit your own waits. `client.signal` aborts when the
+  agent is deleted or stops running in this copy of Buzz, your plugin is
+  turned off or replaced, or the owner signs out. What `call` returns still
+  counts then. If it throws instead, or the app stops during it, the request
+  ends as unknown: the agent is told it may or may not have happened. So does
+  one that throws after its community was connected again, which ends what
+  `client` can do without the abort. No request is ever called again.
 - Only the owner's click on the card answers, and a Yes runs only what that card
   showed. A plugin can't answer or read requests, also not through
   `ctx.agents.storage`.

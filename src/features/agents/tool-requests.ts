@@ -45,7 +45,8 @@ const RESULT_MAX = 256 * 1024;
 export type ToolRequestOutcome =
   | Readonly<{ status: "done"; result: string }>
   | Readonly<{ status: "failed"; error: string }>
-  /** The app stopped while the tool ran. It may or may not have acted, and
+  /** The run was cut off before the tool answered: the app or the agent
+   * stopped, or the plugin was turned off. It may or may not have acted, and
    * it is not called again. */
   | Readonly<{ status: "unknown" }>;
 
@@ -512,15 +513,16 @@ export function createToolRequests(
     },
     /** The owner's Yes to the request whose `requestHash` is `shown`: calls
      * `run` with the request as saved, at most once for all time, and saves
-     * how it ended. One saved otherwise than it was shown is refused and
-     * stays open, for the owner to read again. `prepare` runs before the request is
-     * claimed and throws while the tool cannot run now; the request then
-     * stays open. Once claimed, a request is never run again, whatever
-     * happens to this call or the app. */
+     * how it ended: unknown when `run` was cut off, and so has no result. One
+     * saved otherwise than it was shown is refused and stays open, for the
+     * owner to read again. `prepare` runs before the request is claimed and
+     * throws while the tool cannot run now; the request then stays open. Once
+     * claimed, a request is never run again, whatever happens to this call or
+     * the app. */
     async approve(
       id: string,
       shown: string,
-      run: (request: ToolRequest) => Promise<string>,
+      run: (request: ToolRequest) => Promise<string | undefined>,
       prepare: (request: ToolRequest) => void = () => {},
     ) {
       await loaded;
@@ -545,12 +547,14 @@ export function createToolRequests(
         try {
           const result = await run(approved);
           outcome =
-            result.length > RESULT_MAX
-              ? {
-                  status: "done",
-                  result: `Done. The result was too long to keep (${result.length} characters).`,
-                }
-              : { status: "done", result };
+            result === undefined
+              ? { status: "unknown" }
+              : result.length > RESULT_MAX
+                ? {
+                    status: "done",
+                    result: `Done. The result was too long to keep (${result.length} characters).`,
+                  }
+                : { status: "done", result };
         } catch (error) {
           outcome = {
             status: "failed",
@@ -631,5 +635,5 @@ export function toolRequestAnswer(request: ToolRequest) {
     return `Your owner answered Yes to ${call}. Buzz ran it once, with the arguments you asked with. Its result:\n${outcome.result}`;
   if (outcome?.status === "failed")
     return `Your owner answered Yes to ${call}, and it failed: ${outcome.error}\nIt is not tried again. Ask again if it is still needed.`;
-  return `Your owner answered Yes to ${call}, but Buzz stopped while it ran. It may or may not have happened, and it is not tried again. Check before you ask for it again.`;
+  return `Your owner answered Yes to ${call}, but the call was cut off before it answered. It may or may not have happened, and it is not tried again. Check before you ask for it again.`;
 }

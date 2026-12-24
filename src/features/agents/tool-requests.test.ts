@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { appClient } from "../../buzz-mcp/app-client";
-import type { Context } from "../../buzz-mcp/client";
+import type { BuzzClient, Context } from "../../buzz-mcp/client";
 import { callSessionTool } from "../../buzz-mcp/session-tools";
 import { bundledOwner } from "../../plugins/provenance";
 import { threadReference } from "../relay/thread-reference";
@@ -283,14 +283,21 @@ const held = async (native: ReturnType<typeof fakeNative>) => {
   await vi.waitFor(() => expect(native.claim).toHaveBeenCalledWith(bot, 0));
   await new Promise((resolve) => setTimeout(resolve, 0));
 };
-/** An agent mid-turn, and a tool of the example plugin that asks first. */
-async function asking(options: Parameters<typeof setup>[0] = {}) {
+/** An agent mid-turn, and a tool that asks first, of the example plugin that
+ * also runs the agent or of another `plugin`. */
+async function asking(
+  options: Parameters<typeof setup>[0] = {},
+  plugin?: string,
+) {
   const f = await setup(options);
   if (!options.identities)
     await f.service.create({ type: "example/echo", name: "Worker" });
   await held(f.native);
   const pay = vi.fn(async (_client, _context, args) => `paid ${args.amount}`);
-  f.plugin.agents.addTool({
+  const { agents } = plugin
+    ? f.ctx.extend({ pluginOwner: { id: plugin, revision: "1" } as never })
+    : f.plugin;
+  agents.addTool({
     name: "example_pay",
     description: "Pay someone.",
     inputSchema: {
@@ -486,6 +493,77 @@ it("keeps the app and the plugin in use until an approved call's outcome is save
   expect(f.service.isWorking()).toBe(false);
 });
 
+it.each([
+  "its plugin is turned off",
+  "its agent is deleted",
+  "a new connection refuses its next write",
+  "its owner is no longer signed in",
+])(
+  "cuts off an approved call once %s, and never runs it again",
+  async (stop) => {
+    let on = true;
+    const identities = [echo];
+    const f = await asking(
+      { identities, pluginActive: (id) => id !== "billing" || on },
+      "billing",
+    );
+    const { requestId } = await f.call({ to: "ada@example.org", amount: 5 });
+    const read = shown(f.review, requestId);
+    let write = () => {};
+    f.pay.mockImplementation(
+      ({ signal, publish }: BuzzClient) =>
+        new Promise((_, reject) => {
+          signal?.addEventListener("abort", () => reject(new Error("stopped")));
+          write = () =>
+            void (async () =>
+              publish({
+                kind: 9,
+                content: "Paid",
+                tags: [["h", channel]],
+              }))().catch(reject);
+        }),
+    );
+    const run = f.review.approve(requestId, read);
+    await vi.waitFor(() => expect(f.pay).toHaveBeenCalledOnce());
+    // Losing the community for a while stops nothing, and no other copy of
+    // the app takes the agent, and ends the request as cut off, meanwhile.
+    f.connect(false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    f.connect(true);
+    expect(f.native.release).not.toHaveBeenCalled();
+    expect(f.pay.mock.calls[0]?.[0].signal.aborted).toBe(false);
+
+    if (stop === "a new connection refuses its next write") write();
+    else if (stop === "its owner is no longer signed in") {
+      const snapshot = f.communities.snapshot();
+      vi.spyOn(f.communities, "snapshot").mockReturnValue({
+        ...snapshot,
+        viewer: "9".repeat(64),
+      });
+      f.select(snapshot.selected);
+    } else if (stop === "its agent is deleted") {
+      identities[0] = { ...echo, deleted: true };
+      await f.service.refresh();
+    } else {
+      on = false;
+      f.settleStartup();
+    }
+    await expect(run).resolves.toMatchObject({
+      outcome: { status: "unknown" },
+    });
+    if (stop !== "its agent is deleted" && !stop.includes("signed in")) {
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+      expect(f.run.mock.calls[1]?.[0].trigger).toMatchObject({
+        text: expect.stringContaining(requestId),
+      });
+    }
+    on = true;
+    f.settleStartup();
+    await expect(f.review.approve(requestId, read)).rejects.toThrow();
+    expect(f.pay).toHaveBeenCalledOnce();
+  },
+);
+
 it("gives an agent, and a plugin, no way to answer a request", async () => {
   const f = await asking();
   const { requestId } = await f.call({ to: "ada@example.org", amount: 5 });
@@ -602,8 +680,10 @@ it("removes a deleted agent's requests, and never reruns the call it was in", as
   expect(again).not.toHaveBeenCalled();
   expect(f.pay).toHaveBeenCalledOnce();
 
+  // The call was told to stop, but its answer still says how it ended.
+  expect(f.pay.mock.calls[0]?.[0].signal.aborted).toBe(true);
   finish("paid");
-  await run;
+  await expect(run).resolves.toMatchObject({ outcome: { status: "done" } });
   await f.service.refresh();
   await vi.waitFor(() => expect(saved()).toEqual([]));
 });

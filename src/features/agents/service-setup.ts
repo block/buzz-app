@@ -67,7 +67,7 @@ export async function setup({
   readFile = undefined as AgentType<Config>["readFile"],
   /** How `run` answers, from the first delivery on. */
   answer = undefined as AgentType<Config>["run"],
-  pluginActive = (): boolean => true,
+  pluginActive = (_plugin?: string): boolean => true,
   subscribePlugin = (_listener: () => void) => () => {},
   /** Whether the Attention plugin is on once startup is over. */
   attention = true,

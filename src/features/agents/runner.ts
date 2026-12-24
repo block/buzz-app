@@ -1236,7 +1236,9 @@ export class AgentRunners {
   private startHolds = 0;
   private restartHeld = false;
   private pendingWakeClaims = 0;
-  private readonly calls = new Set<Readonly<{ plugin: string }>>();
+  private readonly calls = new Set<
+    Readonly<{ runner: Runner; plugin: string }>
+  >();
   private readonly workingListeners = new Set<() => void>();
   constructor(private readonly host: RunnerHost) {
     this.startupRecovery = host.startupRecovery;
@@ -1273,17 +1275,23 @@ export class AgentRunners {
       this.pendingWakeClaims--;
     };
   }
-  /** Counts a call of `plugin`'s tool that the owner approved, which runs
-   * outside any turn, as work until the returned release. Undefined while
-   * starts are held. */
-  holdCall(plugin: string) {
-    if (this.startHolds > 0) return;
-    const call = { plugin };
+  /** Counts a call of `plugin`'s tool that the agent's owner approved, which
+   * runs outside any turn, as work until `release`, and keeps the agent from
+   * other copies of the app. `signal` aborts once the agent stops here for
+   * good. Undefined while starts are held. */
+  holdCall(key: AgentKey, plugin: string) {
+    const runner = this.runners.get(key);
+    if (!runner || this.startHolds > 0) return;
+    const call = { runner, plugin };
     this.calls.add(call);
     this.noteWorking();
-    return () => {
-      this.calls.delete(call);
-      this.noteWorking();
+    return {
+      signal: runner.controller.signal,
+      release: () => {
+        this.calls.delete(call);
+        this.noteWorking();
+        void this.drain(runner);
+      },
     };
   }
   /** Pauses starts during an install while new work can still queue. */
@@ -5684,6 +5692,8 @@ export class AgentRunners {
           this.dropMentions(runner);
           runner.queues.watch.length = 0;
         }
+        // Another copy that took the agent would end its call as cut off.
+        if ([...this.calls].some((call) => call.runner === runner)) break;
         await this.release(runner);
         // It may have come back into view, or gained its type, meanwhile.
         if (this.host.ready(runner.key) !== agent || runner.type !== type)

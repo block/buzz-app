@@ -18,6 +18,7 @@ it("refuses an invalid view or a repeated id, and drops a view with its plugin",
         { ...view, title: " " },
         { ...view, component: "p" },
         { ...view, pageBadge: 3 },
+        { ...view, preferred: "yes" },
       ])
         expect(() =>
           ctx.workflowPageViews?.register(invalid as never),

@@ -185,7 +185,21 @@ const expectOnlyRows = () =>
       (child) => child.tagName,
     ),
   ).toEqual(["TR"]);
-const tab = (name: string) => screen.getByRole("tab", { name });
+const changeView = () => screen.getByRole("button", { name: "Change view" });
+async function choose(name: string) {
+  await userEvent.click(changeView());
+  await userEvent.click(await screen.findByRole("menuitemradio", { name }));
+}
+// The menu's labels in order, with the marked one starred; leaves it closed.
+async function menu() {
+  await userEvent.click(changeView());
+  const items = (await screen.findAllByRole("menuitemradio")).map(
+    (item) =>
+      `${item.textContent}${item.getAttribute("aria-checked") === "true" ? "*" : ""}`,
+  );
+  await userEvent.keyboard("{Escape}");
+  return items;
+}
 const region = (name: string) => within(screen.getByRole("region", { name }));
 
 it("switches between Buzz's rows and plugin views, and keeps the page's filters and Refresh", async () => {
@@ -195,15 +209,11 @@ it("switches between Buzz's rows and plugin views, and keeps the page's filters 
   await plugin("example.calendar", calendar);
   const other = { ...another, owner: "22".repeat(32) };
   page(registry, [fixtureDefinition, other]);
-  expect(screen.getAllByRole("tab").map((item) => item.textContent)).toEqual([
-    "Workflows",
-    "Calendar",
-    "Costs",
-  ]);
+  expect(await menu()).toEqual(["Workflows*", "Calendar", "Costs"]);
   expect(buzzList()).toBeVisible();
   expect(screen.getByRole("button", { name: "Sort workflows" })).toBeVisible();
 
-  await user.click(tab("Calendar"));
+  await choose("Calendar");
   expect(buzzList()).toBeNull();
   expect(screen.queryByRole("button", { name: "Sort workflows" })).toBeNull();
   expect(region("Calendar").queryByText(/^Second helper/)).toBeNull();
@@ -215,7 +225,7 @@ it("switches between Buzz's rows and plugin views, and keeps the page's filters 
   expect(region("Calendar").getByText("Off, yours")).toBeVisible();
   expect(region("Calendar").getByText("Off, someone else's")).toBeVisible();
   // The filters belong to the page, so they stay when the view changes.
-  await user.click(tab("Costs"));
+  await choose("Costs");
   expect(region("Costs").getByText(/^Second helper/)).toBeVisible();
 });
 
@@ -223,7 +233,7 @@ it("shows Buzz's own message when no workflow matches", async () => {
   const { registry, plugin } = host();
   await plugin("example.calendar", calendar);
   page(registry, [{ ...another, owner: "22".repeat(32) }]);
-  await userEvent.click(tab("Calendar"));
+  await choose("Calendar");
   expect(screen.getByText("You don’t have any workflows yet")).toBeVisible();
   expect(screen.queryByRole("region", { name: "Calendar" })).toBeNull();
 });
@@ -232,7 +242,7 @@ it("shows Buzz's notice for a partial list, with or without the view", async () 
   const { registry, plugin } = host();
   await plugin("example.calendar", calendar);
   const { definitions } = page(registry);
-  await userEvent.click(tab("Calendar"));
+  await choose("Calendar");
   const partial = (items: readonly WorkflowDefinition[]) =>
     act(() =>
       definitions.update({ status: "ready", data: { partial: true, items } }),
@@ -251,7 +261,7 @@ it("opens and closes Buzz's details from a view, and returns focus to what opene
   const { registry, plugin } = host();
   await plugin("example.calendar", calendar);
   page(registry, [fixtureDefinition, another]);
-  await user.click(tab("Calendar"));
+  await choose("Calendar");
   const row = (name: string) =>
     screen.getByRole("button", { name: `${name} in Fixture channel` });
   const details = () =>
@@ -285,7 +295,7 @@ it("gives each row Buzz's controls, whether or not the view places the parts", a
   await plugin("example.costs", costs);
   const { calls, finish } = page(registry);
   for (const name of ["Calendar", "Costs"]) {
-    await user.click(tab(name));
+    await choose(name);
     const before = { ...calls };
     await user.click(
       screen.getByRole("button", { name: "Run now: Message helper" }),
@@ -349,7 +359,7 @@ steps:
   const { calls, input, finish } = page(registry, [
     { ...fixtureDefinition, yaml },
   ]);
-  await user.click(tab("Calendar"));
+  await choose("Calendar");
   const view = region("Calendar");
   expect(
     view.getByText("When its trigger matches, run an action."),
@@ -379,12 +389,12 @@ it("shows Buzz's words for a workflow it can't read", async () => {
   await plugin("example.costs", costs);
   await plugin("example.calendar", calendar);
   page(registry, [{ ...fixtureDefinition, yaml: "name: [" }]);
-  await userEvent.click(tab("Calendar"));
+  await choose("Calendar");
   expect(region("Calendar").getByText("Unreadable, yours")).toBeVisible();
   expect(
     region("Calendar").getByText("Unreadable configuration"),
   ).toBeVisible();
-  await userEvent.click(tab("Costs"));
+  await choose("Costs");
   expect(region("Costs").queryByRole("switch")).toBeNull();
   expect(region("Costs").getByText("Unreadable configuration")).toBeVisible();
 });
@@ -393,15 +403,15 @@ it("remembers the chosen view, and shows Buzz's rows while its plugin is off", a
   const { registry, plugin } = host();
   const stop = await plugin("example.calendar", calendar);
   const first = page(registry);
-  await userEvent.click(tab("Calendar"));
+  await choose("Calendar");
   first.unmount();
 
   page(registry);
   expect(screen.getByRole("region", { name: "Calendar" })).toBeVisible();
   await stop();
   expect(buzzList()).toBeVisible();
-  // With no plugin views the page has no switcher.
-  expect(screen.queryByRole("tab")).toBeNull();
+  // With no plugin views the page has no menu.
+  expect(screen.queryByRole("button", { name: "Change view" })).toBeNull();
   await act(async () => void (await plugin("example.calendar", calendar)));
   expect(screen.getByRole("region", { name: "Calendar" })).toBeVisible();
 });
@@ -413,18 +423,105 @@ it("shows Buzz's rows when a view fails, and tries the view again when it is cho
     const { registry, plugin } = host();
     await plugin("example.costs", costs);
     page(registry);
-    await userEvent.click(tab("Costs"));
+    await choose("Costs");
     expect(buzzList()).toBeVisible();
-    expect(tab("Workflows")).toHaveAttribute("aria-selected", "true");
+    expect(await menu()).toEqual(["Workflows*", "Costs"]);
     expect(screen.getByText(/Costs isn't available right now/)).toBeVisible();
     broken = false;
-    await userEvent.click(tab("Costs"));
+    await choose("Costs");
     expect(region("Costs").getByText("Message helper")).toBeVisible();
     expect(screen.queryByText(/isn't available right now/)).toBeNull();
   } finally {
     broken = false;
     logged.mockRestore();
   }
+});
+
+const preferred = (view: WorkflowPageView) => ({ ...view, preferred: true });
+
+it("shows the first preferred view by contribution key until the person chooses", async () => {
+  const { registry, plugin } = host();
+  await plugin("example.costs", preferred(costs));
+  await plugin("example.calendar", preferred(calendar));
+  await plugin("example.agenda", { ...calendar, title: "Agenda" });
+  page(registry);
+  expect(screen.getByRole("region", { name: "Calendar" })).toBeVisible();
+  expect(await menu()).toEqual(["Workflows", "Agenda", "Calendar*", "Costs"]);
+});
+
+it("keeps a saved choice over a preferred view, including Buzz's own list", async () => {
+  const { registry, plugin } = host();
+  await plugin("example.calendar", preferred(calendar));
+  await plugin("example.costs", costs);
+  const first = page(registry);
+  await choose("Workflows");
+  expect(buzzList()).toBeVisible();
+  first.unmount();
+
+  const second = page(registry);
+  expect(buzzList()).toBeVisible();
+  expect(screen.queryByRole("region", { name: "Calendar" })).toBeNull();
+  await choose("Costs");
+  second.unmount();
+
+  page(registry);
+  expect(screen.getByRole("region", { name: "Costs" })).toBeVisible();
+});
+
+it("does not prefer another view over a choice whose plugin is off", async () => {
+  const { registry, plugin } = host();
+  await plugin("example.calendar", preferred(calendar));
+  const stop = await plugin("example.costs", costs);
+  page(registry);
+  await choose("Costs");
+  await stop();
+  expect(buzzList()).toBeVisible();
+});
+
+it("shows Buzz's rows when a preferred view fails or stops, and keeps the menu working", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  broken = true;
+  try {
+    const { registry, plugin } = host();
+    const stop = await plugin("example.costs", preferred(costs));
+    await plugin("example.calendar", calendar);
+    const first = page(registry);
+    expect(buzzList()).toBeVisible();
+    expect(screen.getByText(/Costs isn't available right now/)).toBeVisible();
+    expect(await menu()).toEqual(["Workflows*", "Calendar", "Costs"]);
+    // Choosing the already marked list saves it over the preference.
+    await choose("Workflows");
+    expect(screen.queryByText(/isn't available right now/)).toBeNull();
+    broken = false;
+    first.unmount();
+    page(registry);
+    expect(buzzList()).toBeVisible();
+
+    cleanup();
+    localStorage.clear();
+    page(registry);
+    expect(screen.getByRole("region", { name: "Costs" })).toBeVisible();
+    await stop();
+    expect(buzzList()).toBeVisible();
+    await choose("Calendar");
+    expect(screen.getByRole("region", { name: "Calendar" })).toBeVisible();
+  } finally {
+    broken = false;
+    logged.mockRestore();
+  }
+});
+
+it("changes view from the keyboard and returns focus to the button", async () => {
+  const user = userEvent.setup();
+  const { registry, plugin } = host();
+  await plugin("example.calendar", calendar);
+  page(registry);
+  changeView().focus();
+  await user.keyboard("{Enter}");
+  await screen.findByRole("menu");
+  await user.keyboard("{ArrowDown}{Enter}");
+  expect(screen.getByRole("region", { name: "Calendar" })).toBeVisible();
+  expect(changeView()).toHaveFocus();
 });
 
 it("adds plugin views and their badges to the page Buzz registers", async () => {
@@ -473,7 +570,7 @@ it("adds plugin views and their badges to the page Buzz registers", async () => 
         <Page />
       </ToastProvider>,
     );
-    await userEvent.click(tab("Calendar"));
+    await choose("Calendar");
     expect(region("Calendar").getByText(/^Message helper in/)).toBeVisible();
   } finally {
     logged.mockRestore();
@@ -485,7 +582,7 @@ it("deletes from the details opened in a view, once confirmed", async () => {
   const { registry, plugin } = host();
   await plugin("example.calendar", calendar);
   const { calls } = page(registry);
-  await user.click(tab("Calendar"));
+  await choose("Calendar");
   await user.click(screen.getByText("Message helper in Fixture channel"));
   await user.click(
     within(
@@ -520,7 +617,7 @@ it("keeps the same items for a view until one changes", async () => {
     },
   });
   page(registry, [fixtureDefinition, another]);
-  await user.click(tab("Calendar"));
+  await choose("Calendar");
   const first = seen.at(-1);
   await user.click(screen.getByRole("button", { name: "Refresh workflows" }));
   expect(seen.at(-1)?.refreshRequest).toBe(1);
@@ -540,7 +637,7 @@ it("updates a view when a workflow's text or its channel changes", async () => {
   await plugin("example.calendar", calendar);
   await plugin("example.costs", costs);
   const { show, updateChannel } = page(registry);
-  await userEvent.click(tab("Calendar"));
+  await choose("Calendar");
   const view = region("Calendar");
   act(() => show([{ ...another, id: fixtureDefinition.id }]));
   expect(view.getByText("Second helper in Fixture channel")).toBeVisible();
@@ -550,7 +647,7 @@ it("updates a view when a workflow's text or its channel changes", async () => {
   act(() => updateChannel({ name: "Renamed", archived: true }));
   expect(view.getByText("Archived channel")).toBeVisible();
 
-  await userEvent.click(tab("Costs"));
+  await choose("Costs");
   expect(
     screen.getByRole("button", { name: "Run now: Second helper" }),
   ).toHaveAccessibleDescription(/archived/i);

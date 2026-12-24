@@ -37,10 +37,7 @@ import {
 } from "./WorkflowMessageText";
 import { WorkflowWebhookSecrets } from "./WorkflowWebhookSecrets";
 import { WorkflowLanding, workflowOperationLocked } from "./WorkflowLanding";
-import {
-  useWorkflowPageViews,
-  WorkflowViewSwitcher,
-} from "./WorkflowPageViews";
+import { useWorkflowPageViews, WorkflowViewMenu } from "./WorkflowPageViews";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import { usePanelSplit } from "../../features/panels/usePanelSplit";
 import "./workflows.css";
@@ -241,6 +238,13 @@ export function WorkflowCommunity({
             <WorkflowPageHeader
               actions={
                 <>
+                  {views.length > 0 && eligible.length > 0 && (
+                    <WorkflowViewMenu
+                      views={views}
+                      shown={shown}
+                      onChoose={choose}
+                    />
+                  )}
                   <IconButton
                     hint="familiar"
                     size="sm"
@@ -266,13 +270,6 @@ export function WorkflowCommunity({
                 </>
               }
             />
-            {views.length > 0 && eligible.length > 0 && (
-              <WorkflowViewSwitcher
-                views={views}
-                shown={shown}
-                onChoose={choose}
-              />
-            )}
             <div className="workflows-body">
               {failed && (
                 <p role="status" className="workflow-page-status">
@@ -321,7 +318,6 @@ export function WorkflowCommunity({
                   viewer={viewer}
                   view={shown}
                   onViewFail={fail}
-                  besideViews={views.length > 0}
                 />
               )}
             </div>

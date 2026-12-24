@@ -7,6 +7,7 @@ import { PublishRejected } from "../relay/outbox";
 import { createRelaySession } from "../relay/session";
 import { archiveRelay, keypair, signed, type Key } from "../relay/testing";
 import {
+  archiveAgent,
   type OwnerConsent,
   publishAgentRecord,
   removeAgentFromChannels,
@@ -740,4 +741,43 @@ it.each(["dm", "system"])("changes no roles in a %s channel", async (type) => {
   fixture.channelTypes[channel("solely")] = type;
   await expect(remove()).rejects.toThrow("actor not authorized");
   expect(makeOwner).not.toHaveBeenCalled();
+});
+
+it("archiveAgent does not fail with unknown state when a tool read overlaps its refresh", async () => {
+  for (const toolFinishesFirst of [true, false]) {
+    const { fixture, instance } = setup();
+    const { session } = instance;
+    // Seed an already-archived agent so archiveAgent refreshes conditionally.
+    await session.archives.request("archive", agent.pubkey);
+    const baseQuery = fixture.transport.query.bind(fixture.transport);
+    const gates: (() => void)[] = [];
+    fixture.transport.query = async (filters, signal, id, priority) => {
+      if (filters.some((f) => f.kinds?.includes(13535))) {
+        await new Promise<void>((resolve) => {
+          gates.push(resolve);
+        });
+      }
+      return baseQuery(filters, signal, id, priority);
+    };
+    const archiving = archiveAgent(
+      session,
+      agent.pubkey,
+      new AbortController().signal,
+    );
+    await vi.waitFor(() => expect(gates).toHaveLength(1));
+    const toolRead = session.archives.read({ deadline: Date.now() + 5_000 });
+    await vi.waitFor(() => expect(gates).toHaveLength(2));
+    if (toolFinishesFirst) {
+      gates[1]?.();
+      expect((await toolRead).status).toBe("ready");
+      gates[0]?.();
+    } else {
+      gates[0]?.();
+      await expect(archiving).resolves.toBe("archived");
+      gates[1]?.();
+      expect((await toolRead).status).toBe("ready");
+      continue;
+    }
+    await expect(archiving).resolves.toBe("archived");
+  }
 });

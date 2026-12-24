@@ -16418,6 +16418,7 @@ it("rejects a known archived recipient at send entry without clearing the draft"
         state: () => (archived ? "archived" : "not-archived"),
         ensure: async () => {},
         refresh: async () => {},
+        read: async () => (archived ? firstArchived : noArchives),
         writable: false,
         supported: true,
         consent: vi.fn(),

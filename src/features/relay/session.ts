@@ -893,8 +893,10 @@ export function createRelaySession(
     (filter.kinds[0] === 13535 || filter.kinds[0] === 13534) &&
     filter.authors?.length === 1 &&
     filter.authors[0] === transport.archiveAuthority &&
-    Object.keys(filter).every((key) =>
-      ["kinds", "authors", "limit", "consistency"].includes(key),
+    Object.keys(filter).every(
+      (key) =>
+        ["kinds", "authors", "limit", "consistency"].includes(key) ||
+        (key === "since" && filter.kinds?.[0] === 13535),
     );
   const isArchiveRead = (filters: readonly ReadFilter[]) =>
     filters.some(isArchiveFilter) &&

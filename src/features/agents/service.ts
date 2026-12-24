@@ -3052,6 +3052,7 @@ export class AgentsService extends Service implements Agents {
             signal,
             relayAuthor: source.relayAuthor?.(),
             signingAuthority: source.workflowAuthority() ?? null,
+            archives: source.archives,
             searchFrom: source.searchFrom?.(),
             check: () => {
               handle.attention.enabled();

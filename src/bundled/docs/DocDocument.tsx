@@ -690,7 +690,7 @@ export function DocDocument({
   return (
     <>
       <DocEditor
-        ref={editor}
+        editorRef={editor}
         label={
           !unavailable && doc
             ? (displayTitle ?? "Doc")

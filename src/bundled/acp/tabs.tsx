@@ -3,6 +3,7 @@
 import {
   type FocusEvent,
   useEffect,
+  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
@@ -217,6 +218,8 @@ export type TabsRuntime = Readonly<{
     agent: string,
     rows: readonly Conversation[],
   ): readonly Conversation[];
+  /** Tells when `readableRows` may answer differently. */
+  subscribeChannels(agent: string, listener: () => void): () => void;
   /** Whether the agent's harness can replay its sessions; undefined until
    * known. */
   replays(agent: string): boolean | undefined;
@@ -764,6 +767,11 @@ export function createTabs({
     useClockFormat();
     const all = useSyncExternalStore(runtime.subscribe, () =>
       runtime.conversations(agent.key),
+    );
+    const [, refilter] = useReducer((count: number) => count + 1, 0);
+    useEffect(
+      () => runtime.subscribeChannels(agent.key, refilter),
+      [agent.key],
     );
     const rows = runtime.readableRows(agent.key, all);
     const replays = useSyncExternalStore(runtime.subscribe, () =>

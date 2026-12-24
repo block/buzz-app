@@ -79,7 +79,11 @@ import { sessionPrompts } from "../../features/agents/session-prompts";
 import { standaloneSessions } from "../../features/agents/standalone-sessions";
 import { withWakes } from "../../features/agents/session-usage";
 import { localStore, type AgentStore } from "../../features/agents/store";
-import { type AgentReads, workflowMarked } from "../../features/agents/reads";
+import {
+  type AgentReads,
+  followChannels,
+  workflowMarked,
+} from "../../features/agents/reads";
 import {
   ownerLabel,
   ownerRows,
@@ -547,25 +551,13 @@ export class PiRuntime {
   ) {
     return ownerRows(rows, this.reads(agent));
   }
-  /** Tells `listener` when `channelLabel` may answer differently: the
-   * community's channel list changed, or the connection it is read through
-   * did, which brings another list. The listener follows that connection as
-   * it comes, goes and is replaced. */
+  /** Tells `listener` when `channelLabel` may answer differently. */
   subscribeChannels(agent: AgentKey, listener: () => void) {
-    let reads = this.reads(agent);
-    let stop = reads?.subscribeChannels(listener);
-    const stopFollowing = this.subscribeRelay(agent, () => {
-      const current = this.reads(agent);
-      if (current?.connection === reads?.connection) return;
-      stop?.();
-      reads = current;
-      stop = current?.subscribeChannels(listener);
-      listener();
-    });
-    return () => {
-      stop?.();
-      stopFollowing();
-    };
+    return followChannels(
+      () => this.reads(agent),
+      (changed) => this.subscribeRelay(agent, changed),
+      listener,
+    );
   }
   /** The agent's conversations, most recently active first, with whether
    * each is working while it runs here. The first call reads them from Pi's

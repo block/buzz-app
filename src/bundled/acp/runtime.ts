@@ -90,6 +90,7 @@ import {
 import { readConversation } from "../../features/agent-harness/conversation";
 import {
   type AgentReads,
+  followChannels,
   ownerReads,
   readyAgentReads,
   workflowMarked,
@@ -1130,6 +1131,15 @@ export class AcpRuntime {
       (row) =>
         row.key.startsWith(STANDALONE) ||
         reads?.ownerReadable(row.channelId) === true,
+    );
+  }
+
+  /** Tells `listener` when `readableRows` may answer differently. */
+  subscribeChannels(agent: AgentKey, listener: () => void) {
+    return followChannels(
+      () => this.reads(agent),
+      (changed) => this.relay(agent)?.subscribe(changed) ?? (() => {}),
+      listener,
     );
   }
 

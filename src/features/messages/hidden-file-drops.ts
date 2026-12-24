@@ -1,7 +1,21 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { UPLOAD_MAX_BYTES } from "../relay/attachment-limits";
+import { showHostToast } from "../../shared/design-system/ui/Toast";
 
-type Dropped = Readonly<{ index: number; name: string; size: number }>;
+const owners = new WeakMap<Element, object>();
+/** Marks who takes the drops on `zone`, which can outlive them: a pane stays
+ * while its composer changes with the conversation. Returns how to stop. */
+export function ownDrops(zone: Element): () => void {
+  const owner = {};
+  owners.set(zone, owner);
+  return () => {
+    if (owners.get(zone) === owner) owners.delete(zone);
+  };
+}
+function ownerOf(target: EventTarget) {
+  let node = target instanceof Element ? target : null;
+  while (node && !owners.has(node)) node = node.parentElement;
+  return node && owners.get(node);
+}
 
 /** Since 2.50.3 WebKitGTK shows a page a drag of files as a link list with no
  * content, and no "Files". A dragged link lists plain text as well. */
@@ -51,38 +65,47 @@ function send(
   return event;
 }
 
-async function read({ index, name, size }: Dropped) {
-  // Past what anything here takes: its size alone gets it refused by name.
-  if (size > UPLOAD_MAX_BYTES)
-    return Object.defineProperty(new File([], name), "size", { value: size });
-  const bytes = await invoke<ArrayBuffer>("dropped_file", { index });
-  return new File([bytes], name, { type: typeOf(name) });
+/** How long the pick may take once the native side has offered the files. */
+const PICK_MS = 5000;
+let drops = 0;
+/** The files just dropped, as the engine's own: the native side picks them in
+ * a file input, as a file dialog would. So they have their real size and type,
+ * and nothing is read before someone reads them. */
+function droppedFiles() {
+  const id = ++drops;
+  const input = document.createElement("input");
+  input.type = "file";
+  input.multiple = true;
+  input.accept = `application/x-buzz-dropped-files.${id}`;
+  let pick = (_: Event) => {};
+  let late: ReturnType<typeof setTimeout> | undefined;
+  return new Promise<File[]>((resolve, reject) => {
+    pick = (event) => {
+      if ((event as CustomEvent<number>).detail === id) input.click();
+    };
+    window.addEventListener("buzz:dropped-files", pick);
+    input.onchange = () => resolve(Array.from(input.files ?? []));
+    input.oncancel = () => reject(new Error("The files were not picked"));
+    // A slow drive may take its time before this answers, but not after.
+    invoke<boolean>("offer_dropped_files", { id }).then((offered) => {
+      if (!offered) resolve([]);
+      else
+        late = setTimeout(
+          () => reject(new Error("The file input did not answer")),
+          PICK_MS,
+        );
+    }, reject);
+  }).finally(() => {
+    clearTimeout(late);
+    window.removeEventListener("buzz:dropped-files", pick);
+  });
 }
-
-/** The types a page acts on by itself; any other file goes by its name. */
-const TYPES: Readonly<Record<string, string>> = {
-  gif: "image/gif",
-  jpeg: "image/jpeg",
-  jpg: "image/jpeg",
-  json: "application/json",
-  md: "text/markdown",
-  mov: "video/quicktime",
-  mp3: "audio/mpeg",
-  mp4: "video/mp4",
-  pdf: "application/pdf",
-  png: "image/png",
-  svg: "image/svg+xml",
-  txt: "text/plain",
-  wav: "audio/wav",
-  webm: "video/webm",
-  webp: "image/webp",
-};
-const typeOf = (name: string) =>
-  TYPES[name.split(".").pop()?.toLowerCase() ?? ""] ?? "";
 
 /** On Linux, turns a drag whose files the engine hides into the file drag it
  * is, so every drop area works as it does elsewhere. The native side knows the
- * files and gives them out once, after the drop. Returns how to stop. */
+ * files and gives them out once, after the drop, which takes a moment. If the
+ * drop area belongs to something else by then, nobody gets them. Returns how
+ * to stop. */
 export function revealHiddenFileDrops(): () => void {
   if (!isTauri() || !navigator.platform.startsWith("Linux")) return () => {};
   // A picture dragged out of the app itself lists the same types.
@@ -111,17 +134,29 @@ export function revealHiddenFileDrops(): () => void {
         : "none";
   };
   const drop = async (event: DragEvent, target: EventTarget) => {
-    let files: File[] = [];
+    const owner = ownerOf(target);
+    const path = event.composedPath();
+    const there = (node: EventTarget) =>
+      !(node instanceof Node) || node.isConnected;
+    let problem = "";
     try {
-      files = await Promise.all(
-        (await invoke<Dropped[]>("dropped_files")).map(read),
-      );
+      const files = await droppedFiles();
+      if (files.length && there(target) && ownerOf(target) === owner) {
+        send("drop", target, event, files);
+        return;
+      }
+      if (files.length)
+        problem =
+          "This view changed before the files arrived. Drop them again.";
     } catch (error) {
       console.error("Could not take the dropped files", error);
+      problem = "Couldn’t take the dropped files. Drop them again.";
     }
-    // With nothing to give, a leave takes the "drop here" marks away.
-    if (files.length) send("drop", target, event, files);
-    else send("dragleave", target, event, unread);
+    // The drag ends here, which takes the "drop here" marks away. What is left
+    // of the drop area hears it, also when the part under the pointer is gone.
+    send("dragleave", path.find(there) ?? window, event, unread);
+    window.dispatchEvent(new Event("dragend"));
+    if (problem) showHostToast(problem, "error");
   };
   const kinds = ["dragenter", "dragover", "dragleave", "drop"] as const;
   for (const kind of kinds) window.addEventListener(kind, handle, true);

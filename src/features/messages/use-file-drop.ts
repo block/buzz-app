@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useState, type RefObject } from "react";
-import { revealHiddenFileDrops } from "./hidden-file-drops";
+import { ownDrops, revealHiddenFileDrops } from "./hidden-file-drops";
 
 /** An unclaimed file or link drop would navigate the webview to it, so the app rejects it. */
 export function useRejectUnclaimedDrops() {
@@ -112,6 +112,7 @@ export function useFileDrop(
         ),
       );
     };
+    const disown = ownDrops(zone);
     zone.addEventListener("dragenter", enter);
     zone.addEventListener("dragleave", leave);
     zone.addEventListener("dragover", over);
@@ -119,6 +120,7 @@ export function useFileDrop(
     window.addEventListener("drop", reset);
     window.addEventListener("dragend", reset);
     return () => {
+      disown();
       zone.removeEventListener("dragenter", enter);
       zone.removeEventListener("dragleave", leave);
       zone.removeEventListener("dragover", over);

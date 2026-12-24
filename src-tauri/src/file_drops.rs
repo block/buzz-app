@@ -3,9 +3,12 @@
 //! Since 2.50.3 WebKitGTK no longer tells a page that a drag holds files
 //! (CVE-2025-13947): the page sees an empty link list, and a drop nobody
 //! handles loads the file in place of the app. GTK still hands the widget the
-//! files, so this notes them and gives them to the page once, right after the
-//! person let go. `src/features/messages/hidden-file-drops.ts` is the page's
-//! half; `app_navigation.rs` refuses the load.
+//! files, so this notes them, and once the person let go it picks them in a
+//! file input of the page, as a file dialog would. The page then holds the
+//! engine's own files: nothing is read until something reads them, and they
+//! stay readable for as long as the page keeps them, as after Browse.
+//! `src/features/messages/hidden-file-drops.ts` is the page's half;
+//! `app_navigation.rs` refuses the load.
 //!
 //! The page can name no path here, and a drag that began in one of our own
 //! webviews is ignored: a page may put any `file://` address in its own drag.
@@ -14,8 +17,12 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// How long after the drop the page may ask for its files.
+/// How long after the drop the page may ask for its files, and then pick them.
 const CLAIM: Duration = Duration::from_secs(10);
+/// What the page's input accepts, with the number the page gave the drop. No
+/// other file input does, so those still open their dialog.
+#[cfg(target_os = "linux")]
+const ACCEPT: &str = "application/x-buzz-dropped-files.";
 
 #[derive(Default)]
 pub(crate) struct FileDrops(Mutex<Drops>);
@@ -25,17 +32,10 @@ struct Drops {
     /// The files under the drag now.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     over: Vec<PathBuf>,
-    /// The files the person let go of, until the page asks what they are.
+    /// The files the person let go of, until the page asks for them.
     dropped: Option<(Instant, Vec<PathBuf>)>,
-    /// The ones the page was told of, each read once.
-    told: Vec<Option<PathBuf>>,
-}
-
-#[derive(serde::Serialize)]
-pub(crate) struct DroppedFile {
-    index: usize,
-    name: String,
-    size: u64,
+    /// The ones it asked for, under its number for that drop, until picked.
+    offered: Vec<(Instant, u32, Vec<String>)>,
 }
 
 impl FileDrops {
@@ -56,73 +56,77 @@ impl FileDrops {
     fn drop(&self, files: bool) {
         let mut drops = self.lock();
         let over = std::mem::take(&mut drops.over);
-        if files {
-            drops.dropped = Some((Instant::now(), over));
+        if !files {
+            return;
         }
+        // The page has not asked for the drop before this one yet, so it could
+        // take these for that drop's. Neither is given then.
+        let waiting = drops
+            .dropped
+            .take()
+            .is_some_and(|(at, _)| at.elapsed() <= CLAIM);
+        drops.dropped = (!waiting).then(|| (Instant::now(), over));
     }
 
-    /// What was just dropped, folders left out. Answers once per drop.
-    fn claim(&self) -> Vec<DroppedFile> {
+    /// What was just dropped. Answers once per drop.
+    fn claim(&self) -> Option<Vec<PathBuf>> {
+        let (at, files) = self.lock().dropped.take()?;
+        (at.elapsed() <= CLAIM).then_some(files)
+    }
+
+    fn offer(&self, id: u32, files: Vec<String>) {
         let mut drops = self.lock();
-        drops.told.clear();
-        let Some((at, files)) = drops.dropped.take() else {
-            return Vec::new();
-        };
-        if at.elapsed() > CLAIM {
-            return Vec::new();
-        }
-        let mut told = Vec::new();
-        for path in files {
-            let (Ok(meta), Some(name)) = (path.metadata(), path.file_name()) else {
-                continue;
-            };
-            if !meta.is_file() {
-                continue;
-            }
-            told.push(DroppedFile {
-                index: drops.told.len(),
-                name: name.to_string_lossy().into_owned(),
-                size: meta.len(),
-            });
-            drops.told.push(Some(path));
-        }
-        told
+        drops.offered.retain(|(at, _, _)| at.elapsed() <= CLAIM);
+        drops.offered.push((Instant::now(), id, files));
     }
 
-    fn take(&self, index: usize) -> Option<PathBuf> {
-        self.lock().told.get_mut(index).and_then(Option::take)
+    /// The files offered for drop `id`, once.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn pick(&self, id: u32) -> Option<Vec<String>> {
+        let mut drops = self.lock();
+        let at = drops.offered.iter().position(|(_, of, _)| *of == id)?;
+        let (at, _, files) = drops.offered.remove(at);
+        (at.elapsed() <= CLAIM).then_some(files)
     }
 }
 
-/// The files of the drop that just happened.
-#[tauri::command]
-pub(crate) fn dropped_files<R: tauri::Runtime>(
-    window: tauri::WebviewWindow<R>,
-    drops: tauri::State<'_, FileDrops>,
-) -> Vec<DroppedFile> {
-    if window.label() == "main" {
-        drops.claim()
-    } else {
-        Vec::new()
-    }
+/// Folders are left out, as is a name WebKit's text-only API can't take.
+fn only_files(paths: Vec<PathBuf>) -> Vec<String> {
+    paths
+        .into_iter()
+        .filter(|path| path.is_file())
+        .filter_map(|path| path.into_os_string().into_string().ok())
+        .collect()
 }
 
-/// One of them, whole.
+/// Offers the files of the drop that just happened to the page's file input
+/// for drop `id`. False when it held none, such as a folder.
 #[tauri::command]
-pub(crate) async fn dropped_file<R: tauri::Runtime>(
+pub(crate) async fn offer_dropped_files<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     drops: tauri::State<'_, FileDrops>,
-    index: usize,
-) -> Result<tauri::ipc::Response, String> {
-    let path = (window.label() == "main")
-        .then(|| drops.take(index))
+    id: u32,
+) -> Result<bool, String> {
+    let paths = (window.label() == "main")
+        .then(|| drops.claim())
         .flatten()
-        .ok_or("That file was not just dropped")?;
-    tauri::async_runtime::spawn_blocking(move || std::fs::read(path))
+        .ok_or("No files were just dropped")?;
+    // A slow drive must not hold up the window.
+    let files = tauri::async_runtime::spawn_blocking(move || only_files(paths))
         .await
-        .map_err(|error| error.to_string())?
-        .map(tauri::ipc::Response::new)
-        .map_err(|error| format!("Could not read the dropped file: {error}"))
+        .map_err(|error| error.to_string())?;
+    if files.is_empty() {
+        return Ok(false);
+    }
+    drops.offer(id, files);
+    // WebKit opens a file input only for a person's action. The page's drop
+    // event does not count as one; a script from here does.
+    window
+        .eval(format!(
+            "window.dispatchEvent(new CustomEvent(\"buzz:dropped-files\", {{ detail: {id} }}))"
+        ))
+        .map_err(|error| error.to_string())?;
+    Ok(true)
 }
 
 /// Watches the main webview's drags without taking them from WebKit.
@@ -130,11 +134,12 @@ pub(crate) async fn dropped_file<R: tauri::Runtime>(
 pub(crate) fn watch<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
     use gtk::prelude::*;
     use tauri::Manager;
+    use webkit2gtk::{FileChooserRequestExt, WebViewExt};
 
     let app = webview.app_handle().clone();
     let result = webview.with_webview(move |platform| {
         let view = platform.inner();
-        let seen = app.clone();
+        let (seen, dropped) = (app.clone(), app.clone());
         view.connect_drag_data_received(move |_, context, _, _, data, _, _| {
             let uris = data.uris();
             // WebKit also asks for the drag's other formats, which hold none.
@@ -157,9 +162,26 @@ pub(crate) fn watch<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
                 .iter()
                 .any(|target| target.name() == "text/uri-list");
             let own = context.drag_get_source_widget().is_some();
-            app.state::<FileDrops>().drop(files && !own);
+            dropped.state::<FileDrops>().drop(files && !own);
             // WebKit still handles the drop itself.
             false
+        });
+        view.connect_run_file_chooser(move |_, request| {
+            let accepts = request.mime_types();
+            let Some(id) = accepts.iter().find_map(|kind| kind.strip_prefix(ACCEPT)) else {
+                return false;
+            };
+            let files = id
+                .parse()
+                .ok()
+                .and_then(|id| app.state::<FileDrops>().pick(id));
+            match files {
+                Some(files) => {
+                    request.select_files(&files.iter().map(String::as_str).collect::<Vec<_>>())
+                }
+                None => request.cancel(),
+            }
+            true
         });
     });
     if let Err(error) = result {
@@ -172,7 +194,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_drop_is_told_once_and_each_file_read_once() {
+    fn only_a_drop_gives_files_and_each_once() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("notes.txt");
         std::fs::write(&file, "notes").unwrap();
@@ -181,29 +203,49 @@ mod tests {
         // Passing over the window gives the page nothing, also when something
         // other than files is dropped next.
         drops.over(vec![file.clone()]);
-        assert!(drops.claim().is_empty());
+        assert_eq!(drops.claim(), None);
         drops.drop(false);
-        assert!(drops.claim().is_empty());
-        assert_eq!(drops.take(0), None);
+        assert_eq!(drops.claim(), None);
 
         drops.over(vec![folder.path().to_owned(), file.clone()]);
         drops.drop(true);
-        let told = drops.claim();
-        assert_eq!(told.len(), 1, "the folder is left out");
-        assert_eq!((told[0].name.as_str(), told[0].size), ("notes.txt", 5));
-        assert_eq!(drops.take(told[0].index), Some(file));
-        assert_eq!(drops.take(told[0].index), None);
-        assert!(drops.claim().is_empty());
+        let files = only_files(drops.claim().unwrap());
+        assert_eq!(files, [file.to_str().unwrap()], "the folder is left out");
+        assert_eq!(drops.claim(), None);
+
+        drops.offer(1, files.clone());
+        assert_eq!(drops.pick(2), None);
+        assert_eq!(drops.pick(1), Some(files));
+        assert_eq!(drops.pick(1), None);
     }
 
     #[test]
-    fn an_old_drop_is_not_told() {
+    fn a_drop_never_answers_for_the_one_before() {
+        let (first, second) = (PathBuf::from("/first"), PathBuf::from("/second"));
         let drops = FileDrops::default();
-        let file = tempfile::NamedTempFile::new().unwrap();
+        drops.over(vec![first.clone()]);
+        drops.drop(true);
+        drops.over(vec![second.clone()]);
+        drops.drop(true);
+        assert_eq!(drops.claim(), None);
+
+        // Asked for in time, each drop gives its own.
+        for path in [first, second] {
+            drops.over(vec![path.clone()]);
+            drops.drop(true);
+            assert_eq!(drops.claim(), Some(vec![path]));
+        }
+    }
+
+    #[test]
+    fn an_old_drop_gives_nothing() {
+        let drops = FileDrops::default();
         let Some(long_ago) = Instant::now().checked_sub(CLAIM * 2) else {
             return;
         };
-        drops.lock().dropped = Some((long_ago, vec![file.path().to_owned()]));
-        assert!(drops.claim().is_empty());
+        drops.lock().dropped = Some((long_ago, vec![PathBuf::from("/old")]));
+        assert_eq!(drops.claim(), None);
+        drops.lock().offered = vec![(long_ago, 1, vec!["/old".into()])];
+        assert_eq!(drops.pick(1), None);
     }
 }

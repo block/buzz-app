@@ -2164,6 +2164,11 @@ button.mediaPreview {
   padding: var(--space-4);
   background: var(--surface-inverse);
 }
+/* Keep split width changes out of the picture and message subtrees. */
+.mediaReviewStage,
+.mediaReviewConversation {
+  --secondary-panel-width: initial;
+}
 .mediaReviewConversation {
   container-type: inline-size;
   container-name: messages;
@@ -3416,15 +3421,13 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   }
 }
 
-/* Keep the sidebar at its resting size as it fades over the resized stage. */
+/* The sliding panel keeps its resting width even when its grid track closes. */
 .mediaReviewConversationContent {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
-}
-.mediaReviewViewer .mediaReviewConversationContent {
-  width: 24rem;
+  width: 100%;
 }
 .mediaReviewViewer .mediaReviewConversation {
   position: relative;
@@ -3464,7 +3467,6 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
     transform: translateY(100%);
   }
   .mediaReviewViewer .mediaReviewConversationContent {
-    width: 100%;
     height: clamp(18rem, 44vh, 22rem);
     flex: none;
   }

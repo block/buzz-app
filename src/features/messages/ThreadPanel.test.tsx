@@ -4515,6 +4515,7 @@ it("a covered reader reads no layout for live replies and is shown again at its 
   const reads = () =>
     [
       vi.spyOn(HTMLElement.prototype, "getBoundingClientRect"),
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get"),
       vi.spyOn(HTMLElement.prototype, "clientHeight", "get"),
       vi.spyOn(HTMLElement.prototype, "scrollHeight", "get"),
     ].flatMap((spy) =>
@@ -4524,6 +4525,7 @@ it("a covered reader reads no layout for live replies and is shown again at its 
     );
   const clearReads = () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockClear();
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockClear();
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockClear();
     vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockClear();
   };

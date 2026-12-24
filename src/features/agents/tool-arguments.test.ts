@@ -1,5 +1,44 @@
 import { expect, it } from "vitest";
+import { savedItemAddTool } from "../../bundled/reminders/tools";
 import { argumentProblem } from "./tool-arguments";
+
+it("checks each option of a schema against the fields declared around it", () => {
+  const reminder = savedItemAddTool(() => undefined).inputSchema;
+  const nested = {
+    type: "object",
+    properties: {
+      to: { type: "string" },
+      line: { type: "object", properties: { label: { type: "string" } } },
+    },
+    anyOf: [
+      { properties: { line: { required: ["label"] } }, required: ["line"] },
+      { properties: { amount: { type: "number" } }, required: ["amount"] },
+    ],
+  };
+  const closed = {
+    properties: { to: { type: "string" } },
+    anyOf: [{ required: ["to"], additionalProperties: false }],
+  };
+  for (const [schema, args] of [
+    [reminder, { note: "Save this" }],
+    [reminder, { message_url: "buzz://message", label: "to-do" }],
+    [nested, { to: "ada", line: { label: "a" } }],
+    [nested, { to: "ada", amount: 5 }],
+  ] as const)
+    expect(argumentProblem(schema, args)).toBeUndefined();
+  for (const [schema, args, why] of [
+    [reminder, { due_at: 5 }, "note is missing"],
+    [reminder, { note: "Save this", extra: 1 }, '"extra" is not one of'],
+    [reminder, { note: 5 }, "note must be string"],
+    [nested, { line: {} }, "line.label is missing"],
+    // Declared by the object around it, not by this one.
+    [nested, { line: { label: "a", to: "ada" } }, '"line.to" is not one of'],
+    // Declared by an option the call doesn't match.
+    [nested, { line: { label: "a" }, amount: "5" }, '"amount" is not one of'],
+    [closed, { to: "ada" }, '"to" is not one of'],
+  ] as const)
+    expect(argumentProblem(schema, args)).toContain(why);
+});
 
 it("checks nested fields, and refuses a schema it can't check whole", () => {
   const schema = {

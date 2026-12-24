@@ -55,18 +55,30 @@ const sizeOf = (value: unknown) =>
       ? value.length
       : (value as number);
 
+/** What `schema` says of the field `key`: its schema, `false` where it takes
+ * no such field, or undefined where it doesn't say. */
+const fieldOf = (schema: unknown, key: string): unknown =>
+  !record(schema)
+    ? schema
+    : record(schema.properties) && Object.hasOwn(schema.properties, key)
+      ? schema.properties[key]
+      : schema.additionalProperties;
+
 /** Why `value` is not what `schema` takes, or undefined when it is. A field
  * the schema doesn't declare is refused unless it declares others itself, with
- * `additionalProperties`. */
+ * `additionalProperties`. `around` are the schemas that take the same value and
+ * hold this one as an option of their `anyOf`: what they declare is declared
+ * here too, and they check it themselves. */
 export function argumentProblem(
   schema: unknown,
   value: unknown,
   at = "",
+  around: readonly unknown[] = [],
 ): string | undefined {
   const name = at || "the arguments";
   if (schema === true) return undefined;
   if (!record(schema)) return `${name} can't be checked against its schema`;
-  const { properties = {}, required = [], additionalProperties } = schema;
+  const { properties = {}, required = [] } = schema;
   for (const [keyword, rule] of Object.entries(schema)) {
     if (NOTES.has(keyword)) continue;
     const limit = LIMITS[keyword];
@@ -97,13 +109,24 @@ export function argumentProblem(
       case "items":
         if (Array.isArray(value))
           for (const [index, item] of value.entries()) {
-            const problem = argumentProblem(rule, item, `${at}[${index}]`);
+            const problem = argumentProblem(
+              rule,
+              item,
+              `${at}[${index}]`,
+              around.map((outer) => (record(outer) ? outer.items : outer)),
+            );
             if (problem) return problem;
           }
         break;
       case "anyOf": {
         const problems = Array.isArray(rule)
-          ? rule.map((option) => argumentProblem(option, value, at))
+          ? rule.map((option) =>
+              // `true` adds no rule, and declares no field either.
+              argumentProblem(option === true ? {} : option, value, at, [
+                ...around,
+                schema,
+              ]),
+            )
           : ["it has no options"];
         if (problems.every(Boolean)) return problems[0];
         break;
@@ -123,15 +146,17 @@ export function argumentProblem(
   for (const key of required)
     if (!Object.hasOwn(value, key)) return `${inside(key)} is missing`;
   for (const [key, item] of Object.entries(value)) {
-    const declared = Object.hasOwn(properties, key)
-      ? properties[key]
-      : (additionalProperties ?? false);
-    // An option of `anyOf` declares the fields; this level has none to check.
-    if (declared === false) {
-      if (!("properties" in schema) && Array.isArray(schema.anyOf)) continue;
+    const declared = fieldOf(schema, key);
+    const outer = around
+      .map((schema) => fieldOf(schema, key))
+      .filter((rule) => rule !== undefined && rule !== false);
+    // Declared around this option, or by the option of this level's own
+    // `anyOf` that took the value: one takes it only with every field declared.
+    if (declared === undefined && (outer.length || Array.isArray(schema.anyOf)))
+      continue;
+    if (declared === undefined || declared === false)
       return `${JSON.stringify(inside(key))} is not one of its fields`;
-    }
-    const problem = argumentProblem(declared, item, inside(key));
+    const problem = argumentProblem(declared, item, inside(key), outer);
     if (problem) return problem;
   }
   return undefined;

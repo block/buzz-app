@@ -177,6 +177,26 @@ const reopening = (
     ? { ...next, channelContext: kept }
     : found;
 };
+/** `next` in the tab `found` has, if any: it keeps the tab's count of repeat openings,
+ * one higher for a link, and the tab's identity while its context is the same. */
+const repeatOpening = (
+  found: PanelOpening | undefined,
+  next: PanelOpening,
+  fromLink: boolean,
+): PanelOpening => {
+  if (!found) return next;
+  const openRequest = fromLink
+    ? (found.openRequest ?? 0) + 1
+    : found.openRequest;
+  if (openRequest === undefined || openRequest === next.openRequest)
+    return next;
+  return {
+    ...next,
+    openRequest,
+    ...(next === found && { instance: openingInstance(found) }),
+  };
+};
+const openingInstance = (entry: PanelOpening) => entry.instance ?? entry;
 const sameContext = (a: PanelOpening, b: PanelOpening) =>
   a.channelId === b.channelId &&
   a.rootId === b.rootId &&
@@ -408,7 +428,13 @@ export function useConversationTabs({
     [inMain, tabState.select, tabState.selectMain],
   );
   const open = useCallback(
-    (next: Opening | undefined, append = false, pane?: TabPane) => {
+    (
+      next: Opening | undefined,
+      append = false,
+      pane?: TabPane,
+      /** A link's opening, which asks a tab that shows it to show it again. */
+      fromLink = false,
+    ) => {
       const found = next
         ? entryList.current.find(
             (entry) =>
@@ -425,7 +451,8 @@ export function useConversationTabs({
         existing && wanted && !sameContext(existing, wanted)
           ? wanted
           : undefined;
-      const selected = retarget || existing || wanted;
+      const chosen = retarget || existing || wanted;
+      const selected = chosen && repeatOpening(found, chosen, fromLink);
       // Timeline actions replace transient details, never retained channel tools.
       const retained = append
         ? entryList.current
@@ -437,17 +464,17 @@ export function useConversationTabs({
           );
       // A version address and its bare profile share a tab. Reopening
       // from a thread must preserve its position and unrelated tabs.
-      const replace = retarget
-        ? existing
-        : append && selected && !existing
+      const replace =
+        existing ??
+        (append && selected
           ? retained.find((entry) => panelTabId(entry) === panelTabId(selected))
-          : undefined;
+          : undefined);
       const updated =
-        replace && selected
-          ? retained.map((entry) => (entry === replace ? selected : entry))
-          : selected && !existing
-            ? [...retained, selected]
-            : retained;
+        !selected || selected === existing
+          ? retained
+          : replace
+            ? retained.map((entry) => (entry === replace ? selected : entry))
+            : [...retained, selected];
       entryList.current = updated;
       if (selected && historyPanel(selected))
         panelHistory.current.onVisitPanel?.(selected);
@@ -507,8 +534,11 @@ export function useConversationTabs({
       );
       // An open tab takes this panel's context, as a link's does in `open`.
       const wanted = reopening(existing, { ...entry, panel: next, target });
-      const replacement =
-        existing && sameContext(existing, wanted) ? existing : wanted;
+      const replacement = repeatOpening(
+        existing,
+        existing && sameContext(existing, wanted) ? existing : wanted,
+        true,
+      );
       if (historyPanel(replacement))
         panelHistory.current.onVisitPanel?.(replacement);
       entryList.current = entryList.current
@@ -528,7 +558,7 @@ export function useConversationTabs({
       const next = panelOpening(panels, entry.channelId, target, entry.rootId);
       if (!next) return false;
       // A child's tab is beside the conversation its parent's is.
-      open(panelBeside(next, panelSide(entry)), true);
+      open(panelBeside(next, panelSide(entry)), true, undefined, true);
       return true;
     },
   });
@@ -922,7 +952,7 @@ export function useConversationTabs({
         document.activeElement instanceof HTMLElement
           ? document.activeElement
           : null;
-      open(next, true);
+      open(next, true, undefined, true);
       return true;
     }
     return openLink(url, pane);
@@ -1178,7 +1208,7 @@ export function useConversationTabs({
       visitTab.shown.add(id);
     return {
       id,
-      instance: entry,
+      instance: openingInstance(entry),
       label: entry.panel.title,
       ...(entry.channelContext && {
         icon: entry.panel.tabIcon ? (
@@ -1217,8 +1247,9 @@ export function useConversationTabs({
             pane={main ? "main" : "side"}
             panel={entry.panel}
             contentKey={panelContentTarget(entry)}
-            opening={entry}
+            opening={openingInstance(entry)}
             target={entry.target}
+            openRequest={entry.openRequest}
             context={panelContext(entry)}
             channelContext={entry.channelContext}
             close={() => closeTab(entry)}

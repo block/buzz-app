@@ -73,6 +73,9 @@ export type PanelProps = {
   close(): void;
   target: string;
   context?: PanelContext | undefined;
+  /** Counts the times a link opened this tab again. Each change asks the
+   * panel to show `target` again, as a page it has moved on from. */
+  openRequest?: number | undefined;
 };
 export type Panel = Readonly<{
   id: string;
@@ -141,6 +144,11 @@ export type PanelOpening = {
   panel: RegisteredPanel;
   target: string;
   channelContext?: ChannelPanelContext;
+  /** See `PanelProps.openRequest`. */
+  openRequest?: number;
+  /** The opening this one repeats. Its tab keeps that identity, so a link
+   * opened again doesn't move focus or retire the panel's callbacks. */
+  instance?: object;
 };
 /** The panel a link opens, kept in the thread it was opened from. */
 export const panelOpening = (

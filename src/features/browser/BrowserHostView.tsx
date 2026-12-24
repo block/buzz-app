@@ -103,6 +103,7 @@ export function BrowserHostView({
   canResumeUrl,
   label,
   openSignIn,
+  openRequest,
   platform,
   sessions,
   pollInterval = 300,
@@ -114,7 +115,14 @@ export function BrowserHostView({
   const storage = builderlab?.storage ?? requestedStorage;
   const viewport = useRef<HTMLDivElement>(null);
   const session = useRef<string | undefined>(undefined);
-  const retryAttach = useRef<(() => void) | undefined>(undefined);
+  /** Retries a failed attach; false when none failed. */
+  const retryAttach = useRef<(() => boolean) | undefined>(undefined);
+  // A link opened again while the guest attaches, which may resume an
+  // earlier page; the guest goes to the link once it opens.
+  const pendingLink = useRef(false);
+  // The guest was sent to the link and has not settled yet; where it settles
+  // counts as the link, which may redirect.
+  const landing = useRef(false);
   // Where the guest last was, so a view whose guest was closed to make room
   // reopens there instead of at its starting URL.
   const resumeUrl = useRef(url);
@@ -159,6 +167,14 @@ export function BrowserHostView({
   const tabOwner = tabHost?.owner;
   // The last title the page had names it until it reports another.
   const titleKey = `${storage ?? ""}\n${url}`;
+  // Sends the guest to the link unless it already shows it: loading the page
+  // it shows again would discard what's typed there.
+  const returnToLink = useEffectEvent(async (sessionId: string) => {
+    const shown = await platform.status(sessionId);
+    if (sessions.shows(titleKey, url, shown)) return;
+    await platform.navigate(sessionId, url);
+    landing.current = true;
+  });
   const tabLabel = status.title || sessions.title(titleKey) || label;
   useLayoutEffect(() => {
     if (!nameTab || !tabOwner || !tabLabel) return;
@@ -251,9 +267,16 @@ export function BrowserHostView({
     const poll = async () => {
       const sessionId = session.current;
       if (!sessionId || disposed || !sessions.owns(sessionId)) return;
+      // A status asked for before the guest was sent to the link can still
+      // name the page it left.
+      const awaited = landing.current;
       try {
         const next = await platform.status(sessionId);
         if (!disposed && session.current === sessionId) {
+          if (awaited && landing.current && !next.loading) {
+            landing.current = false;
+            sessions.rememberLanding(titleKey, url, next);
+          }
           // Restore app destinations, not temporary auth/consent pages or their one-use tickets.
           if (
             next.url &&
@@ -284,6 +307,8 @@ export function BrowserHostView({
       const initialBounds = boundsFor(element);
       if (!visible(initialBounds)) return;
       attachStarted = true;
+      landing.current =
+        resumeUrl.current === url && !sessions.hasLanded(titleKey);
       setStatus((previous) => ({ ...previous, loading: true }));
       sessions
         .attach(
@@ -301,6 +326,13 @@ export function BrowserHostView({
           setPage(null);
           setRetrying(false);
           syncBounds(true);
+          if (pendingLink.current) {
+            pendingLink.current = false;
+            returnToLink(sessionId).catch((error) => {
+              if (!disposed && session.current === sessionId)
+                setLocalError(message(error));
+            });
+          }
           void poll();
         })
         .catch((error) => {
@@ -319,13 +351,14 @@ export function BrowserHostView({
     };
 
     retryAttach.current = () => {
-      if (!attachFailed) return;
+      if (!attachFailed) return false;
       attachFailed = false;
       attachStarted = false;
       setLocalError(null);
       setOpenFailed(false);
       setRetrying(true);
       begin();
+      return true;
     };
 
     const updatePresentation = () => {
@@ -385,6 +418,7 @@ export function BrowserHostView({
     return () => {
       disposed = true;
       retryAttach.current = undefined;
+      pendingLink.current = false;
       if (pollTimer) clearTimeout(pollTimer);
       resizeObserver.disconnect();
       mutationObserver.disconnect();
@@ -429,17 +463,42 @@ export function BrowserHostView({
   function navigate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     editing.current = false;
+    landing.current = false;
     const target = addressInputUrl(draft);
     void run((sessionId) =>
       platform.navigate(sessionId, target.url, target.fallbackToHttp),
     );
   }
 
+  // A link opened again to this page's tab shows the link, not wherever the
+  // page went from it.
+  const shownRequest = useRef(openRequest);
+  const showLink = useEffectEvent(() => {
+    editing.current = false;
+    resumeUrl.current = url;
+    setDraft(url);
+    const sessionId = session.current;
+    if (sessionId && sessions.owns(sessionId)) {
+      void run(returnToLink);
+      return;
+    }
+    // A guest closed to make room reopens at `resumeUrl` when shown, and a
+    // failed one retries there.
+    if (sessionId || retryAttach.current?.()) return;
+    pendingLink.current = true;
+  });
+  useEffect(() => {
+    if (openRequest === shownRequest.current) return;
+    shownRequest.current = openRequest;
+    showLink();
+  }, [openRequest]);
+
   function action(value: BrowserAction) {
     if (value === "reload" && !session.current) {
       retryAttach.current?.();
       return;
     }
+    if (value !== "reload") landing.current = false;
     void run((sessionId) => platform.action(sessionId, value));
   }
 

@@ -1193,6 +1193,154 @@ it("routes address and navigation controls to the active session", async () => {
   expect(platform.action).toHaveBeenCalledWith("session-1", "reload");
 });
 
+it("goes back to its link when opened again, only if the page moved", async () => {
+  const platform = fakePlatform();
+  const shows = (url: string) =>
+    vi.mocked(platform.status).mockResolvedValue({
+      url,
+      title: "Page",
+      loading: false,
+      error: null,
+    });
+  shows("https://app.example/");
+  const sessions = new BrowserSessions(platform);
+  const view = (openRequest?: number) => (
+    <BrowserHostView
+      url="https://app.example/"
+      openRequest={openRequest}
+      platform={platform}
+      sessions={sessions}
+      pollInterval={50_000}
+    />
+  );
+  const { rerender } = render(view());
+  await waitFor(() =>
+    expect(platform.status).toHaveBeenCalledWith("session-1"),
+  );
+  // Loading the page it already shows would discard a draft typed there.
+  const polled = vi.mocked(platform.status).mock.calls.length;
+  rerender(view(1));
+  await waitFor(() =>
+    expect(vi.mocked(platform.status).mock.calls.length).toBeGreaterThan(
+      polled,
+    ),
+  );
+  expect(platform.navigate).not.toHaveBeenCalled();
+  shows("https://code.example/pull/1");
+  rerender(view(2));
+  await waitFor(() =>
+    expect(platform.navigate).toHaveBeenCalledWith(
+      "session-1",
+      "https://app.example/",
+    ),
+  );
+  rerender(view(2));
+  expect(platform.navigate).toHaveBeenCalledTimes(1);
+  expect(platform.attach).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["the page its link redirects to", "https://app.example/home", 0],
+  ["another site reached before it settled", "https://code.example/", 1],
+])(
+  "opened again on %s, navigates only off its own site",
+  async (_, landed, navigations) => {
+    const platform = fakePlatform();
+    vi.mocked(platform.status).mockResolvedValue({
+      url: landed,
+      title: "Page",
+      loading: false,
+      error: null,
+    });
+    const sessions = new BrowserSessions(platform);
+    const view = (openRequest?: number) => (
+      <BrowserHostView
+        url="https://app.example/"
+        openRequest={openRequest}
+        platform={platform}
+        sessions={sessions}
+        pollInterval={50_000}
+      />
+    );
+    const { rerender } = render(view());
+    await waitFor(() =>
+      expect(screen.getByLabelText("Address")).toHaveValue(landed),
+    );
+    const polled = vi.mocked(platform.status).mock.calls.length;
+    await act(async () => rerender(view(1)));
+    await waitFor(() =>
+      expect(vi.mocked(platform.status).mock.calls.length).toBeGreaterThan(
+        polled,
+      ),
+    );
+    expect(platform.navigate).toHaveBeenCalledTimes(navigations);
+  },
+);
+
+it("shows its link once a guest that failed or is still opening opens", async () => {
+  const platform = fakePlatform();
+  const opening = deferred<string>();
+  vi.mocked(platform.attach)
+    .mockRejectedValueOnce(new Error("unreachable"))
+    .mockReturnValueOnce(opening.promise);
+  const sessions = new BrowserSessions(platform);
+  const view = (openRequest?: number) => (
+    <BrowserHostView
+      url="https://app.example/"
+      openRequest={openRequest}
+      platform={platform}
+      sessions={sessions}
+      pollInterval={50_000}
+    />
+  );
+  const { rerender } = render(view());
+  expect(await screen.findByText("unreachable")).toBeInTheDocument();
+  rerender(view(1));
+  await waitFor(() => expect(platform.attach).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(platform.attach).mock.calls[1]?.[0]).toBe(
+    "https://app.example/",
+  );
+  rerender(view(2));
+  await act(async () => opening.resolve("session-2"));
+  await waitFor(() =>
+    expect(platform.navigate).toHaveBeenCalledWith(
+      "session-2",
+      "https://app.example/",
+    ),
+  );
+  expect(platform.navigate).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a resumed page that already shows its link when opened again", async () => {
+  const platform = fakePlatform();
+  vi.mocked(platform.status).mockResolvedValue({
+    url: "https://app.example/",
+    title: "App",
+    loading: false,
+    error: null,
+  });
+  const opening = deferred<string>();
+  vi.mocked(platform.attach).mockReturnValueOnce(opening.promise);
+  const sessions = new BrowserSessions(platform);
+  const view = (openRequest?: number) => (
+    <BrowserHostView
+      url="https://app.example/"
+      openRequest={openRequest}
+      platform={platform}
+      sessions={sessions}
+      pollInterval={50_000}
+    />
+  );
+  const { rerender } = render(view());
+  await waitFor(() => expect(platform.attach).toHaveBeenCalledTimes(1));
+  rerender(view(1));
+  await act(async () => opening.resolve("session-1"));
+  await waitFor(() =>
+    expect(platform.status).toHaveBeenCalledWith("session-1"),
+  );
+  expect(platform.navigate).not.toHaveBeenCalled();
+});
+
 it("keeps Reload keyboard-accessible while the website is loading", async () => {
   const platform = fakePlatform();
   vi.mocked(platform.status).mockResolvedValue({

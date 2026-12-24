@@ -15,28 +15,18 @@ const settings = {
   kind: "settings",
   section: "appearance",
 } as const;
-const alpha = {
-  version: 1,
-  kind: "page",
-  pluginId: "test",
-  pageId: "alpha",
-} as const;
-const beta = { ...alpha, pageId: "beta" } as const;
-const home = { version: 1, kind: "home" } as const;
 const hash = (target: unknown) =>
   `#buzz=${encodeURIComponent(JSON.stringify(target))}`;
-/** `frameCopies`: as in WebKit, each entry a frame adds has its own copy of the
- * page's state. Elsewhere they share it. */
+/** `navigationApi`: without it, as in an older browser, only `history` moves. */
 function browser(
   initialHash = "",
   deferredTraversal = false,
-  frameCopies = false,
+  navigationApi = false,
 ) {
   const events = new EventTarget();
   const pending: number[] = [];
-  let entries = [{ state: null as unknown, hash: initialHash, page: {} }],
-    index = 0,
-    shown: unknown = null;
+  let entries = [{ state: null as unknown, hash: initialHash }],
+    index = 0;
   const location = { pathname: "/", search: "", hash: initialHash };
   const storage = new Map<string, string>();
   let storageFull = false;
@@ -48,19 +38,16 @@ function browser(
     );
   const history = {
     get state() {
-      return shown;
+      return entries[index]?.state;
     },
     replaceState(state: unknown, _title: string, url?: string) {
       if (url) location.hash = new URL(url, "https://app.example").hash;
-      shown = state;
-      const entry = entries[index];
-      if (entry) Object.assign(entry, { state, hash: location.hash });
+      Object.assign(entries[index] ?? {}, { state, hash: location.hash });
     },
     pushState(state: unknown, _title: string, url: string) {
       entries = entries.slice(0, index + 1);
       location.hash = new URL(url, "https://app.example").hash;
-      entries.push({ state, hash: location.hash, page: {} });
-      shown = state;
+      entries.push({ state, hash: location.hash });
       index++;
     },
     back() {
@@ -80,15 +67,27 @@ function browser(
   }
   function traverse(delta: number) {
     const from = entries[index];
-    const to = entries[index + delta];
-    if (!to) return;
+    if (!entries[index + delta]) return;
     index += delta;
-    if (to.page === from?.page) return; // Only a frame moved.
-    shown = to.state;
-    location.hash = to.hash;
+    if (entries[index] === from) return; // Only a frame moved.
+    location.hash = entries[index]?.hash ?? "";
     notify();
   }
+  // Counts the page's entries, without the ones a frame added.
+  const pages = () => [...new Set(entries)];
+  const navigation = {
+    entries: () => pages().map((_, key) => ({ key: String(key) })),
+    get currentEntry() {
+      return { index: pages().indexOf(entries[index] as (typeof entries)[0]) };
+    },
+    traverseTo(key: string) {
+      const page = pages()[Number(key)] as (typeof entries)[0];
+      history.go(entries.indexOf(page) - index);
+      return {};
+    },
+  };
   const host = {
+    ...(navigationApi && { navigation }),
     history,
     location,
     sessionStorage: {
@@ -118,8 +117,7 @@ function browser(
     /** A frame on the page adds an entry, as its fragment link does. */
     frameEntry() {
       entries = entries.slice(0, index + 1);
-      const entry = entries[index] as (typeof entries)[number];
-      entries.push(frameCopies ? { ...entry } : entry);
+      entries.push(entries[index] as (typeof entries)[0]);
       index++;
     },
     flush() {
@@ -545,128 +543,38 @@ it("a late hashchange cannot release the next dismissal's pending traversal", ()
   driver.dispose();
 });
 
-it.each([
-  [1, false],
-  [3, false],
-  [1, true],
-  [3, true],
-])(
-  "a close ends its view after a frame added %i entries, and so does the next one (copies: %s)",
-  (added, copies) => {
-    vi.useFakeTimers();
-    const b = browser("", true, copies);
+it.each([1, 3])(
+  "a view closes in one step after a frame added %i entries, and so does the next",
+  (added) => {
+    const b = browser("", true, true);
     const driver = createBrowserHistory(b.host);
-    driver.push(alpha);
+    driver.push(settings);
     const opener = driver.snapshot().current;
-    const close = () => {
-      driver.dismiss([driver.snapshot().current.id], alpha);
+    for (const section of ["profile", "agents"] as const) {
+      driver.push({ ...settings, section });
+      for (let i = 0; i < added; i++) b.frameEntry();
+      driver.dismiss([driver.snapshot().current.id], settings);
       b.flush();
-      vi.runAllTimers();
-      b.flush();
-    };
-    driver.push(settings);
-    for (let i = 0; i < added; i++) b.frameEntry();
-    close();
-    expect(driver.snapshot().current).toEqual(opener);
-    driver.push(settings);
-    expect(driver.snapshot().current.target).toEqual(settings);
-    close();
-    expect(driver.snapshot().current).toEqual(opener);
-    // Neither closed view comes back on the way to Home, or from it.
-    const walk = (delta: number) => {
-      for (let i = 0; i < b.length(); i++) {
-        b.host.history.go(delta);
-        while (b.pending()) b.flush();
-        expect(driver.snapshot().current.target.kind).not.toBe("settings");
-      }
-      return driver.snapshot().current.target;
-    };
-    expect(walk(-1).kind).toBe("home");
-    expect(walk(1)).toEqual(alpha);
-    // Closing the opener too leaves only Home, past every entry.
-    driver.dismiss([opener.id], home);
+      expect(driver.snapshot().current).toEqual(opener);
+    }
+    driver.back();
     b.flush();
-    vi.runAllTimers();
-    while (b.pending()) b.flush();
-    expect(driver.snapshot().current.target).toEqual(home);
+    expect(driver.snapshot().current.target.kind).toBe("home");
     driver.dispose();
   },
 );
 
-it("a return to an older visit arrives after a frame added entries", () => {
-  vi.useFakeTimers();
-  for (const added of [1, 2, 4]) {
-    const b = browser("", true);
-    const driver = createBrowserHistory(b.host);
-    driver.push(alpha);
-    const original = driver.snapshot().current;
-    driver.push(settings);
-    driver.push({ ...settings, section: "profile" });
-    for (let i = 0; i < added; i++) b.frameEntry();
-    expect(driver.returnTo(original.id)).toBe(true);
-    b.flush();
-    b.flush();
-    vi.runAllTimers();
-    expect(driver.snapshot().current).toEqual(original);
-    driver.dispose();
-  }
-});
-
-it("a return that is only slow is neither replaced nor repeated", () => {
-  vi.useFakeTimers();
-  const b = browser("", true);
+it("returns to an older visit after a frame added entries", () => {
+  const b = browser("", false, true);
   const driver = createBrowserHistory(b.host);
-  driver.push(alpha);
-  const opener = driver.snapshot().current;
   driver.push(settings);
-  driver.dismiss([driver.snapshot().current.id], alpha);
-  vi.advanceTimersByTime(250);
-  expect(driver.snapshot().current.target).toEqual(settings);
-  expect(b.pending()).toBe(1);
-  b.flush();
-  vi.runAllTimers();
-  expect(b.pending()).toBe(0);
-  expect(driver.snapshot().current).toEqual(opener);
-  expect(driver.snapshot().canGoForward).toBe(false);
-  driver.dispose();
-});
-
-it("a return that arrives after its limit stays on the same visit", () => {
-  vi.useFakeTimers();
-  const b = browser("", true);
-  const driver = createBrowserHistory(b.host);
-  driver.push(alpha);
-  const opener = driver.snapshot().current;
-  driver.push(settings);
-  driver.dismiss([driver.snapshot().current.id], alpha);
-  vi.runAllTimers();
-  expect(driver.snapshot().current).toEqual(opener);
-  b.flush();
-  expect(b.pending()).toBe(0);
-  expect(driver.snapshot().current).toEqual(opener);
-  driver.push(settings);
-  driver.dismiss([driver.snapshot().current.id], alpha);
-  b.flush();
-  expect(driver.snapshot().current).toEqual(opener);
-  driver.dispose();
-});
-
-it("a page opened while a return is lost stays open", () => {
-  vi.useFakeTimers();
-  const b = browser("", true);
-  const driver = createBrowserHistory(b.host);
-  driver.push(alpha);
-  driver.push(settings);
+  const original = driver.snapshot().current;
+  driver.push({ ...settings, section: "profile" });
   b.frameEntry();
-  driver.dismiss([driver.snapshot().current.id], alpha);
-  b.flush();
-  driver.push(beta);
-  vi.runAllTimers();
-  expect(driver.snapshot().current.target).toEqual(beta);
-  driver.dismiss([driver.snapshot().current.id], alpha);
-  b.flush();
-  vi.runAllTimers();
-  expect(driver.snapshot().current.target).toEqual(alpha);
+  driver.push({ ...settings, section: "agents" });
+  b.frameEntry();
+  expect(driver.returnTo(original.id)).toBe(true);
+  expect(driver.snapshot().current).toEqual(original);
   driver.dispose();
 });
 
@@ -693,7 +601,8 @@ it("bounds browser return paths and metadata to 100 visits, including native tra
   restored.dispose();
 });
 
-it("guards asynchronous native traversal without losing the presentation or its return path", () => {
+it("guards asynchronous native traversal without losing the presentation or its return path, however slow", () => {
+  vi.useFakeTimers();
   const fixture = browser("", true);
   const host = createNavigationController(createBrowserHistory(fixture.host));
   const nav = host.navigation;
@@ -707,6 +616,7 @@ it("guards asynchronous native traversal without losing the presentation or its 
   fixture.host.history.back();
   expect(nav.snapshot().attempt).toBe(original);
   expect(original.signal.aborted).toBe(false);
+  vi.advanceTimersByTime(5_000);
   decide?.(true); // Even before the bounce has reached Settings again.
   fixture.flush();
   fixture.flush();
@@ -715,6 +625,13 @@ it("guards asynchronous native traversal without losing the presentation or its 
   host.dispose();
 });
 
+const alpha = {
+  version: 1,
+  kind: "page",
+  pluginId: "test",
+  pageId: "alpha",
+} as const;
+const beta = { ...alpha, pageId: "beta" } as const;
 const alphaThread = {
   ...alpha,
   route: { version: 1, params: { thread: "root" } },

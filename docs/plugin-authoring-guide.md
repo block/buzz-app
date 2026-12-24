@@ -1405,7 +1405,7 @@ Handle failures as follows:
 wrote or picked, in a frame apart from Buzz's page. Only the macOS app has it:
 read `ctx.reflect.get("ui")?.ScriptFrame`, and when it is absent, say so or use
 your own fallback. The other desktop hosts can't tell which frame asks for a
-navigation or a native message. It needs macOS 26 or later: on an older one the
+navigation or a native message. It needs macOS 26.2 or later: on an older one the
 control is there, but every frame ends as `unavailable`.
 
 ```jsx

@@ -120,6 +120,13 @@ test("a frame that can still move the app's history doesn't start", async ({
   await open(page, "failed: unavailable");
 });
 
+test("a frame doesn't start where Buzz can't step past its entries", async ({
+  page,
+}) => {
+  await page.addInitScript(() => delete window.navigation);
+  await open(page, "failed: unavailable");
+});
+
 test("a view closes after its frame added entries to Back", async ({
   page,
 }) => {
@@ -148,20 +155,21 @@ test("a view closes after its frame added entries to Back", async ({
     }, target("start"));
     await expect.poll(showing).toBe("start");
   }
-  // Back passes the entries the frames left without showing a closed view.
+  // The browser's own Back then never shows a closed view.
   const shown = await page.evaluate(async () => {
-    const { visits } = window;
     const seen = [];
-    while (visits.snapshot().canGoBack && seen.length < 20) {
-      visits.back();
-      await new Promise((done) => setTimeout(done, 100));
-      seen.push(visits.snapshot().current.target.pageId ?? "home");
+    while (window.visits.snapshot().canGoBack) {
+      const moved = new Promise((done) =>
+        window.addEventListener("popstate", done, { once: true }),
+      );
+      history.back();
+      await moved;
+      const { target } = window.visits.snapshot().current;
+      seen.push(target.pageId ?? target.kind);
     }
     return seen;
   });
-  expect(shown.at(-1)).toBe("home");
-  expect(shown).not.toContain("first");
-  expect(shown).not.toContain("second");
+  expect(shown).toEqual(["home"]);
 });
 
 test("a frame that leaves its page is removed", async ({ page }) => {

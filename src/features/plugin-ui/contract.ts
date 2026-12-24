@@ -886,7 +886,7 @@ export type PluginUi = Readonly<{
   RelativeTime?: Control<PluginRelativeTimeProps>;
   /**
    * Only in the macOS app; absent on other platforms and older hosts. Before
-   * macOS 26 every frame ends as `unavailable`.
+   * macOS 26.2 every frame ends as `unavailable`.
    */
   ScriptFrame?: Control<PluginScriptFrameProps>;
   /**

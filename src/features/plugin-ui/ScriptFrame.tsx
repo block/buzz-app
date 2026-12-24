@@ -51,6 +51,12 @@ export function ScriptFrame({
   useEffect(() => {
     const parent = place.current;
     if (!parent) return;
+    // Its script can add entries to the page's history. Without this API Buzz
+    // can't step past them, and closing the view around the frame would fail.
+    if (!("navigation" in window)) {
+      latest.current.onFailure?.("unavailable");
+      return;
+    }
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts");
     frame.referrerPolicy = "no-referrer";

@@ -2322,10 +2322,11 @@ it("restarts a shared diff after its last room waiter leaves", async () => {
   await vi.waitFor(() => expect(host.rooms).toHaveLength(1));
   hidden.abort(new Error("hidden"));
   expect(host.rooms[0]?.aborted).toBe(true);
-  await oldRead;
 
+  // Shown again before the old read has settled.
   const visible = new AbortController();
   const newRead = states.diff(pull, diffHead, visible.signal);
+  await oldRead;
   await vi.waitFor(() => expect(host.grants).toHaveLength(2));
   host.grants[1]?.("new diff");
   await expect(newRead).resolves.toBe("new diff");

@@ -326,16 +326,22 @@ test.describe("one saved community", () => {
     await retained.dispose();
   });
 
-  /** Reloads offline onto a link to alpha's saved message, every session read
-   * failing; `attempts()` counts those reads. */
-  async function openSavedOffline(page, app) {
+  /** Launches offline onto a link to alpha's `saved` message, every session
+   * read failing; `attempts()` counts those reads. `prepare` runs on the
+   * live page first. */
+  async function openSavedOffline(
+    page,
+    app,
+    saved = app.histories.get("primary/alpha")[0],
+    prepare = async () => {},
+  ) {
     await open(page, app);
+    await prepare();
     await expect
       .poll(async () =>
         (await cached(page)).heads.some((h) => h.channelId === "alpha"),
       )
       .toBe(true);
-    const saved = app.histories.get("primary/alpha")[0];
     let attempts = 0;
     await page.route("**/api/relay/*/session", async (route) => {
       attempts++;
@@ -355,11 +361,11 @@ test.describe("one saved community", () => {
         messageId: saved.id,
       }),
     );
-    // A fresh document, as a cold link launch is, restores the saved head.
-    await page.evaluate((target) => {
-      location.hash = `buzz=${target}`;
-    }, target);
-    await page.reload({ waitUntil: "domcontentloaded" });
+    // A fresh document, as a cold link launch is, restores the saved head;
+    // the live page never opens the link.
+    await page.goto(`${app.origin}/?launch=link#buzz=${target}`, {
+      waitUntil: "domcontentloaded",
+    });
     return {
       attempts: () => attempts,
       row: page.locator(
@@ -443,6 +449,40 @@ test.describe("one saved community", () => {
     await offline.retry();
     await page.evaluate(() => window.releaseFrames());
     await expect(offline.row).toBeFocused();
+  });
+
+  test.describe("a saved thread root", () => {
+    test.use({ exactMessages: true, historyCounts: { alpha: 3, beta: 0 } });
+
+    test("a link to it, revealed from the device copy, opens its thread once the relay answers", async ({
+      page,
+      app,
+    }) => {
+      const offline = await openSavedOffline(
+        page,
+        app,
+        app.exact.root,
+        async () => {
+          // The relay counts the root's replies, as it would for any thread.
+          await expect
+            .poll(() => app.relay.hasRoute("primary", "alpha"))
+            .toBe(true);
+          app.threadSummary(app.exact.root.id, [], app.exact.replies.length);
+          await expect(
+            page.getByRole("button", { name: /^View thread: 80 replies/ }),
+          ).toBeVisible();
+        },
+      );
+      await expect(offline.row).toBeFocused();
+      const thread = page.getByLabel("Thread", { exact: true });
+      await expect(thread).toHaveCount(0);
+      await page.unroute("**/api/relay/*/session");
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await expect(
+        page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
+      ).toBeEditable();
+      await expect(thread).toBeVisible();
+    });
   });
 });
 

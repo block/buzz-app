@@ -1491,9 +1491,9 @@ function ChannelWorkspace({
       )
         return;
       // A message the saved timeline revealed stays where it is until the live
-      // head replaces the saved rows, and stays while that head holds it; one
-      // the live head dropped goes to the exact reader. Closing Members
-      // returns to such a message, revealing it again in the saved rows.
+      // head replaces the saved rows, which then places it as it would any
+      // opening. Closing Members returns to such a message, revealing it again
+      // in the saved rows.
       const held = !!placeSavedOpening(window, requestedMessage);
       const kept = revealed.opening === opening && held;
       // Members' modal visit holds it there too, so closing it can return.
@@ -1513,23 +1513,27 @@ function ChannelWorkspace({
         return;
       }
       selected = true;
-      // One the saved rows placed, or the opening closing Members started,
-      // stays in the timeline while the live head holds its row, whether or
-      // not its reveal has finished.
-      if (!kept && returned && (shown || returnTo === opening)) {
-        if (!shown) setExactOpening({ request: navigation, inTimeline: true });
+      // One the saved rows placed for Members, or the opening closing Members
+      // started, stays in the timeline while the live head holds its row,
+      // whether or not its reveal has finished.
+      if (returned && (kept || shown || returnTo === opening)) {
+        if (kept || !shown)
+          setExactOpening({
+            request: navigation,
+            inTimeline: true,
+            ...(kept && { quiet: true }),
+          });
         return;
       }
       // Freeze the presentation for this attempt. An isolated lookup or later
       // live event must not move an already-opened thread into the timeline.
-      setExactOpening(
-        kept
-          ? { request: navigation, inTimeline: true, quiet: true }
-          : {
-              request: navigation,
-              ...placeExactOpening(window, requestedMessage),
-            },
-      );
+      // One already revealed that stays in the timeline isn't revealed again.
+      const placement = placeExactOpening(window, requestedMessage);
+      setExactOpening({
+        request: navigation,
+        ...placement,
+        ...(kept && placement.inTimeline && { quiet: true }),
+      });
     };
     const stop = queries.channels.subscribeWindow(currentId, choose);
     choose();

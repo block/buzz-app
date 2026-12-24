@@ -67,6 +67,7 @@ import { STANDALONE_DEADLINE_MS } from "../agent-harness/standalone";
 import { EFFORT_TAG, MODEL_TAG } from "../relay/messages";
 import type { LiveBatch } from "../relay/incoming";
 import { CHANNEL_KINDS, LIVE_REPLAY_LIMIT } from "../relay/live";
+import { LARGE_READ_DEADLINE_MS } from "../relay/reader";
 import type { RelaySession } from "../relay/session";
 import {
   addressedTo,
@@ -2654,7 +2655,7 @@ export class AgentRunners {
    * the next catch-up starts. Any other stream, and one whose checkpoint is
    * still before the connect or before its route came back, is read again,
    * up to a little before now. */
-  catchUp(tick: boolean) {
+  catchUp(tick: boolean, reconnected = false) {
     if (this.restartHeld) return;
     const now = seconds();
     const observed = new Set<LiveCommunity>();
@@ -2741,21 +2742,22 @@ export class AgentRunners {
         const enabled =
           (stream.mentions ? runner.type?.run : on) && stream.enabled;
         if (!enabled) {
-          // Saved too, on a reconnect or within CHECKPOINT_ADVANCE_SAVE_MS,
-          // so one turned on
-          // after a restart starts from at most that long before this copy
-          // last saw it off, or from when Attention is shown.
+          // Saved too, at once when it goes off and on a reconnect, else
+          // within CHECKPOINT_ADVANCE_SAVE_MS, so one turned on after a
+          // restart starts from at most that long before this copy last saw
+          // it off, or from when Attention is shown.
+          const atOnce = reconnected || !this.quiet.has(stream.key);
           this.quiet.add(stream.key);
           this.started.delete(stream.key);
           this.restartCoverage.delete(stream.key);
-          // A tick may have moved it to now already, unsaved.
-          const last = tick ? checkpoint : this.savedCheckpoints[stream.key];
+          // It may have moved to now already, unsaved.
+          const last = atOnce ? this.savedCheckpoints[stream.key] : checkpoint;
           if ((last?.through ?? 0) < now || (hidden && !last?.hidden)) {
             this.setCheckpoint(stream.key, {
               through: now,
               ...(hidden && { hidden: true }),
             });
-            if (!tick || !checkpoint || !checkpoint.hidden !== !hidden)
+            if (atOnce || !checkpoint || !checkpoint.hidden !== !hidden)
               this.saveDue.add(runner.key);
           }
         } else if (
@@ -3708,6 +3710,7 @@ export class AgentRunners {
             signal,
             priority: "background",
             fresh: true,
+            deadlineMs: LARGE_READ_DEADLINE_MS,
             // Of every channel: a public one the session does not know yet too.
             ...(filter["#h"] ? {} : { resolveChannels: true }),
           });

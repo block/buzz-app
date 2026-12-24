@@ -14396,6 +14396,10 @@ it("catches a kind 9 watch up on what it missed, oldest first in batches, and no
     // Newest first, down to an empty page that ends the window.
     const reads = catchUpReads(first.session);
     expect(reads).toHaveLength(2);
+    for (const [filters, options] of vi.mocked(first.session.readRemote).mock
+      .calls)
+      if (reads.includes(filters[0] as ReadFilter))
+        expect(options).toMatchObject({ deadlineMs: 30_000 });
     expect(reads[0]).toEqual({
       kinds: [9],
       "#h": [channel],
@@ -19227,6 +19231,40 @@ it("saves progress that found nothing once a minute, and what it gives at once",
   onTestFinished(() => second.ctx.fiber.dispose());
   await vi.advanceTimersByTimeAsync(60_000);
   expect(second.run).not.toHaveBeenCalled();
+});
+
+it("saves a watch's progress at once when it goes off, and then once a minute", async () => {
+  vi.useFakeTimers({ now: 1_700_000_000_000 });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const storage = memoryStorage();
+  const { service } = await setup({ storage, identities: [echo] });
+  await service.save(bot, {
+    attentionEnabled: true,
+    attention: { ...chat, "watch/channel": null },
+  });
+  await vi.advanceTimersByTimeAsync(60_000);
+  const save = vi.spyOn(storage, "set");
+  const saves = () =>
+    save.mock.calls.filter(([key]) => key === catchUpKey(bot)).length;
+  await vi.advanceTimersByTimeAsync(10_000);
+  save.mockClear();
+  await service.save(bot, {
+    attention: { "watch/chat": { ...chat["watch/chat"], enabled: false } },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(saves()).toBe(1);
+  expect(
+    readCheckpoints(storage)[streamKey(bot, "watch/chat", channel)],
+  ).toEqual({ through: nowSeconds() });
+  // Each update in a new second moves it, but the save waits.
+  save.mockClear();
+  for (let i = 0; i < 20; i++) {
+    await vi.advanceTimersByTimeAsync(1_000);
+    await service.save(bot, { name: `Echo ${i}` });
+  }
+  expect(saves()).toBeLessThanOrEqual(1);
 });
 
 it.each(["relaunch", "cancel"])(

@@ -515,7 +515,7 @@ it("restores the selected native community and recovers discovery failure withou
   expect(fetch).not.toHaveBeenCalled();
 });
 
-async function usernameLinkSetup(failure?: "sign-in" | "roster") {
+async function usernameLinkSetup(failure?: "sign-in" | "roster" | "archived") {
   await services.dispose();
   vi.stubEnv("VITE_BUZZ_LIVE", "0");
   vi.mocked(isTauri).mockReturnValue(true);
@@ -548,19 +548,28 @@ async function usernameLinkSetup(failure?: "sign-in" | "roster") {
   ];
   const relay = keypair();
   const recipient = keypair().pubkey;
-  const profile = signed(relay, {
-    kind: 30382,
+  const previous = keypair().pubkey;
+  const archive = signed(relay, {
+    kind: 13535,
     content: "",
-    tags: [
-      ["d", recipient],
-      ["p", recipient],
-      ["active", "true"],
-      ["display_name", "Avery"],
-      ["username", "avery"],
-      ["issuer_label", "Example"],
-      ["verified_at", "1000"],
-    ],
+    tags: [["-"], ["p", previous, recipient]],
   });
+  const profile = (subject: string) =>
+    signed(relay, {
+      kind: 30382,
+      content: "",
+      tags: [
+        ["d", subject],
+        ["p", subject],
+        ["active", "true"],
+        ["display_name", "Avery"],
+        ["username", "avery"],
+        ["issuer_label", "Example"],
+        ["verified_at", "1000"],
+      ],
+    });
+  const matches = [profile(previous)];
+  if (failure !== "archived") matches.push(profile(recipient));
   const info = {
     self: relay.pubkey,
     federated_identity: {
@@ -595,6 +604,8 @@ async function usernameLinkSetup(failure?: "sign-in" | "roster") {
           return { status: 403, headers: {}, body: "evidence rejected\n" };
         if (failure === "roster")
           return { status: 200, headers: {}, body: "{}" };
+        if (JSON.parse(request.body)[0]?.kinds?.includes(13535))
+          return { status: 200, headers: {}, body: JSON.stringify([archive]) };
       }
       const match =
         request.community === target &&
@@ -604,7 +615,7 @@ async function usernameLinkSetup(failure?: "sign-in" | "roster") {
         status: 200,
         headers: {},
         body: JSON.stringify(
-          request.path === "/" ? info : match ? [profile] : [],
+          request.path === "/" ? info : match ? matches : [],
         ),
       };
     }
@@ -636,6 +647,18 @@ it("holds a startup username link until identity restores and addresses the veri
     kind: "page",
     scope,
     route: { params: { kind: "new-message", to: recipient } },
+  });
+});
+
+it("does not address an archived username or follow its unverified replacement", async () => {
+  const { identify, deliver } = await usernameLinkSetup("archived");
+  identify();
+  deliver();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(services.navigation.snapshot()).toMatchObject({
+    ingress: true,
+    reason: "not-found",
+    entry: { target: { kind: "home" } },
   });
 });
 

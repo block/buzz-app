@@ -160,6 +160,19 @@ export async function resolveUsernameMessageLink(
   );
   if (!ready || communities.retained(scope)?.session !== session)
     return { fail: "unavailable" };
+  // A background community may not have loaded its archives yet. Join the
+  // shared read without cancelling it when the link expires. As in people
+  // search, use the last known list if archive discovery is unavailable.
+  const { archives } = session;
+  signal.throwIfAborted();
+  void archives.ensure();
+  await waitFor(
+    () => (archives.snapshot().status === "loading" ? undefined : true),
+    archives.subscribe,
+    signal,
+  );
+  if (communities.retained(scope)?.session !== session)
+    return { fail: "unavailable" };
   const pubkey = await session.uniqueVerifiedUsername(username, signal);
   signal.throwIfAborted();
   if (communities.retained(scope)?.session !== session)

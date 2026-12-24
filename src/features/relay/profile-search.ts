@@ -237,7 +237,11 @@ export function createProfileSearch(
   }
   /** A username link needs exactly one current verified holder. The broad
    * kind:0 fallback cannot find everyone by their verified username. */
-  async function uniqueVerifiedUsername(username: string, signal: AbortSignal) {
+  async function uniqueVerifiedUsername(
+    username: string,
+    signal: AbortSignal,
+    isArchived: (pubkey: string) => boolean = () => false,
+  ) {
     const current = authority();
     if (!current?.searchable || !fallback.searchProfiles)
       throw new Error("Verified profile search is unavailable.");
@@ -245,7 +249,7 @@ export function createProfileSearch(
     // the 100-person lookup across four pages and count people, not events.
     const limit = 25;
     const seen = new Set<string>();
-    let match: string | undefined;
+    const matches: string[] = [];
     for (let page = 1; page <= PROFILE_SEARCH_MAX / limit; page++) {
       const events = await fallback.searchProfiles(username, limit, page, {
         signal,
@@ -267,11 +271,13 @@ export function createProfileSearch(
           verifiedProfile(head, current, true)?.username !== username
         )
           continue;
-        if (match) return;
-        match = pubkey;
+        matches.push(pubkey);
       }
-      if (people.size < limit || pastExactNames(username, events, people))
-        return match;
+      if (people.size < limit || pastExactNames(username, events, people)) {
+        // Use one archive snapshot for all pages, even if it changed mid-read.
+        const active = matches.filter((key) => !isArchived(key));
+        return active.length === 1 ? active[0] : undefined;
+      }
     }
   }
   return Object.assign(searchProfiles, {

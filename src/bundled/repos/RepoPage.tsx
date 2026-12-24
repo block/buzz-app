@@ -15,6 +15,8 @@ import type {
   OpenFailure,
 } from "../../features/navigation/controller";
 import type { NavigationScope } from "../../features/navigation/targets";
+import { JoinedLinksContext } from "../../features/navigation/JoinedLinksContext";
+import type { JoinedLinks } from "../../features/navigation/joined-links";
 import {
   buzzLinkTarget,
   buzzOpenUrl,
@@ -667,19 +669,35 @@ const RepoCodeBlocks = createContext<
 const RepoLinks = createContext<{ open: Open; scope: NavigationScope } | null>(
   null,
 );
+/** A README link's Buzz destination: in the repository's community, or in
+ * another community its viewer has joined that the link names. */
+function repoLinkTarget(
+  href: string,
+  scope: NavigationScope,
+  joinedLinks: JoinedLinks | undefined,
+) {
+  return (
+    buzzLinkTarget(href, scope) ??
+    joinedLinks?.target(href, scope.viewer) ??
+    null
+  );
+}
 const COMPONENTS: Components = {
   ...sharedComponents,
   a: function RepoLink({ href, children }) {
     const links = useContext(RepoLinks);
+    const joinedLinks = useContext(JoinedLinksContext);
     return (
       <a
         href={href}
         target="_blank"
         rel="noopener noreferrer"
         onClick={(event) => {
-          if (links && href && isBuzzLink(href, links.scope.communityOrigin)) {
+          if (!links || !href) return;
+          // Membership is read again as the link is followed.
+          const target = repoLinkTarget(href, links.scope, joinedLinks);
+          if (target || isBuzzLink(href, links.scope.communityOrigin)) {
             event.preventDefault();
-            const target = buzzLinkTarget(href, links.scope);
             if (target) void links.open(target);
           }
         }}
@@ -701,13 +719,15 @@ export function Body({
   scope: NavigationScope;
 }) {
   const codeBlocks = useContext(RepoCodeBlocks);
+  const joinedLinks = useContext(JoinedLinksContext);
   const plain = useMemo(() => !fitsDocumentRenderBudget(text, PROFILE), [text]);
   const urlTransform = useMemo(
     () => (url: string) => {
-      if (isBuzzLink(url)) return buzzLinkTarget(url, scope) ? url : "";
+      if (isBuzzLink(url))
+        return repoLinkTarget(url, scope, joinedLinks) ? url : "";
       return /^(https?:|mailto:)/i.test(url) ? url : "";
     },
-    [scope],
+    [scope, joinedLinks],
   );
   const links = useMemo(() => ({ open, scope }), [open, scope]);
   if (plain) return <div className="repo-markdown repo-plain">{text}</div>;
@@ -716,7 +736,8 @@ export function Body({
       <MarkdownDocument
         content={text}
         profile={PROFILE}
-        // Buzz links are admitted only in the current scope.
+        // Buzz links are admitted only in the current scope or a joined
+        // community they name.
         urlTransform={urlTransform}
         components={COMPONENTS}
         capabilities={{ codeBlocks, copy: true }}

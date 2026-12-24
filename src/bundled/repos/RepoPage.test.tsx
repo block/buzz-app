@@ -32,6 +32,8 @@ import { ReadError } from "../../features/relay/errors";
 import type { LiveCallbacks } from "../../features/relay/live";
 import { entityTarget, type EntityRoute } from "../../features/repos/routes";
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
+import { createJoinedLinks } from "../../features/navigation/joined-links";
+import { JoinedLinksContext } from "../../features/navigation/JoinedLinksContext";
 import type { GitSnapshot } from "../../features/repos/git";
 import type { RelayData, RelaySnapshot } from "../../features/relay/service";
 import { createRelaySession } from "../../features/relay/session";
@@ -790,6 +792,59 @@ it("routes each README's Buzz links in its own scope, and follows a changed scop
     entityTarget(route, other),
     entityTarget(route, other),
   ]);
+});
+
+it("opens a README link naming another joined community's message there", async () => {
+  const joined = "https://joined.example";
+  let memberships = [
+    { id: scope.communityOrigin, name: "Community" },
+    { id: joined, name: "Joined" },
+  ];
+  const links = createJoinedLinks({
+    snapshot: () => ({ viewer: scope.viewer, memberships }),
+  });
+  const opened: unknown[] = [];
+  const open = async (target: unknown) => {
+    opened.push(target);
+    return { status: "opened" } as const;
+  };
+  const messageId = "c".repeat(64);
+  const named = (origin: string) =>
+    `buzz://message?channel=plans&id=${messageId}&relay=${encodeURIComponent(origin)}`;
+  render(
+    <JoinedLinksContext value={links}>
+      <Body
+        text={[
+          `[Named](${named(joined)})`,
+          `[Unjoined](${named("https://unjoined.example")})`,
+          `[Local](buzz://message?channel=plans&id=${messageId})`,
+          "[Web](https://example.org/docs)",
+        ].join(" ")}
+        open={open}
+        scope={scope}
+      />
+    </JoinedLinksContext>,
+  );
+  // A community the viewer hasn't joined, like an invalid link, isn't admitted.
+  expect(screen.getByText("Unjoined").closest("a")).toHaveAttribute("href", "");
+  expect(screen.getByRole("link", { name: "Web" })).toHaveAttribute(
+    "href",
+    "https://example.org/docs",
+  );
+  await userEvent.click(screen.getByRole("link", { name: "Named" }));
+  await userEvent.click(screen.getByRole("link", { name: "Local" }));
+  // Leaving that community before the click opens nothing.
+  memberships = memberships.slice(0, 1);
+  await userEvent.click(screen.getByRole("link", { name: "Named" }));
+  const message = (communityOrigin: string) => ({
+    version: 1,
+    kind: "conversation",
+    scope: { viewer: scope.viewer, communityOrigin },
+    channelId: "plans",
+    messageId,
+    messageLink: true,
+  });
+  expect(opened).toEqual([message(joined), message(scope.communityOrigin)]);
 });
 
 it("admits each README's Buzz links in its own scope, and follows a changed scope", () => {

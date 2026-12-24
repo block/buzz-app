@@ -23,7 +23,7 @@ export async function readAuthorNames(
     ...new Set(
       // The agent a message names as relayed from, for its `relayed_from`.
       messages.flatMap((message) => {
-        const agent = relayedFromClaim(message)?.agent;
+        const agent = relayedFromClaim({ kind: 9, tags: message.tags })?.agent;
         return [
           messageAuthor(message, signingAuthority),
           ...(agent ? [agent] : []),

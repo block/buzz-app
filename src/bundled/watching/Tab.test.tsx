@@ -14,6 +14,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { agentAvatars } from "../../features/agents/avatar-packs";
 import { stubAnimationPlays } from "../../features/profiles/avatar-animation-testing";
 import { AgentSaveState } from "../../features/agents/AgentSaveButton";
+import { echo, setup } from "../../features/agents/service-setup";
+import { memoryStorage } from "../../features/agents/test-fakes";
 import type { Context } from "../../plugins/author";
 import { createTab, describe } from "./Tab";
 import { apply } from "./index";
@@ -787,67 +789,68 @@ it("deletes the watch the dialog showed, not one revised while it was open", asy
   ).toBeNull();
 });
 
-it("lets the owner have an agent's timers each start a new session", async () => {
-  const snapshot = {
-    status: "ready",
-    running: [
-      {
-        key: "membership-a",
-        pubkey: "a",
-        owner: viewer,
-        relay: "wss://example.com",
-        name: "Ada",
-        attentionEnabled: true,
-        timers: {},
-        attention: {
-          "interest/task": {
-            slug: "interest/task",
-            modifiedAt: 1,
-            value: { type: "interest", instructions: "Report daily." },
-          },
-          "watch/daily": {
-            slug: "watch/daily",
-            modifiedAt: 1,
-            value: {
-              type: "timer",
-              interest_id: "task",
-              enabled: true,
-              prompt: "Write the report",
-              armed_at: 100,
-              interval_secs: 86_400,
-              max_occurrences: null,
-              expires_at: null,
-              channel,
-            },
-          },
+it("keeps new timer sessions on after a reload", async () => {
+  const storage = memoryStorage();
+  const open = async () => {
+    const { service, ctx } = await setup({ storage, identities: [echo] });
+    const origin = "https://relay.example.test";
+    const disconnected = {
+      status: "disconnected",
+      origin,
+      viewer: echo.owner,
+      scope: `${origin}:${echo.owner}`,
+    };
+    const Tab = createTab({
+      agents: service,
+      relay: { snapshot: () => disconnected, subscribe: () => () => {} },
+    } as unknown as Context);
+    const show = () =>
+      render(
+        React.createElement(Tab, {
+          agent: { key: echo.pubkey },
+        } as Parameters<typeof Tab>[0]),
+      );
+    const close = async () => {
+      cleanup();
+      await ctx.fiber.dispose();
+    };
+    return { service, show, close };
+  };
+  const choice = () =>
+    screen.findByRole("switch", { name: "New session for each timer" });
+  const first = await open();
+  try {
+    await first.service.save(echo.pubkey, {
+      attention: {
+        "watch/daily": {
+          type: "timer",
+          interest_id: "default",
+          enabled: true,
+          prompt: "Write the report",
+          armed_at: Math.floor(Date.now() / 1000),
+          interval_secs: 86_400,
+          max_occurrences: null,
+          expires_at: null,
+          channel,
         },
       },
-    ],
-  };
-  const save = vi.fn(async () => {});
-  const disconnected = { status: "disconnected", ...community };
-  const ctx = {
-    react: React,
-    agents: {
-      presentWatch: () => undefined,
-      snapshot: () => snapshot,
-      classifier: () => "unavailable" as const,
-      subscribe: () => () => {},
-      save,
-    },
-    relay: { snapshot: () => disconnected, subscribe: () => () => {} },
-  } as unknown as Context;
-  render(
-    React.createElement(createTab(ctx), { agent: { key: "membership-a" } }),
-  );
-  fireEvent.click(
-    screen.getByRole("switch", { name: "New session for each timer" }),
-  );
-  await waitFor(() =>
-    expect(save).toHaveBeenCalledWith("membership-a", {
-      newTimerSessions: true,
-    }),
-  );
+    });
+    first.show();
+    expect((await choice()).getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(await choice());
+    await waitFor(async () =>
+      expect((await choice()).getAttribute("aria-checked")).toBe("true"),
+    );
+  } finally {
+    await first.close();
+  }
+  const second = await open();
+  try {
+    second.show();
+    expect((await choice()).getAttribute("aria-checked")).toBe("true");
+  } finally {
+    await second.close();
+  }
 });
 
 it("explains Attention to a new agent with no switch to turn on", () => {

@@ -504,8 +504,7 @@ html[data-keyboard-navigation] .agentAvatarGroupItem:focus-visible {
   border-radius: var(--radius-capsule);
   background: var(--reaction-surface, var(--affordance-reaction));
 }
-/* Your reactions take the other bubble's fill: yours on a received message,
-   the received one inside your bubble. */
+/* Your reactions use a selected fill paired with the surface they sit on. */
 .reactionItem[data-mine] {
   background: var(--reaction-self-surface, var(--affordance-reaction-self));
 }

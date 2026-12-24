@@ -496,8 +496,9 @@ export const ROLE_GROUPS: RoleGroup[] = [
       {
         token: "--affordance-reaction-self",
         variable: "--affordance-reaction-self",
-        pointsAt: "surface-message-own at Buzzin’; accent-9 at Chillin’",
-        use: "A reaction you made, on received bubbles and the panel: your own bubble's fill, paired with text-reaction-self.",
+        pointsAt:
+          "accent-7 in light mode; surface-message-own at Buzzin’ and accent-9 at Chillin’ in dark mode",
+        use: "A reaction you made on received bubbles and the panel, paired with text-reaction-self.",
         status: "core",
       },
       {
@@ -805,7 +806,8 @@ export const ROLE_GROUPS: RoleGroup[] = [
       {
         token: "text-reaction-self",
         variable: "--text-reaction-self",
-        pointsAt: "text-message-own at Buzzin’; accent ink at Chillin’",
+        pointsAt:
+          "accent-12 in light mode; text-message-own at Buzzin’ and accent ink at Chillin’ in dark mode",
         use: "Count of a reaction you made on received bubbles and the panel, paired with bg-affordance-reaction-self.",
         status: "core",
       },

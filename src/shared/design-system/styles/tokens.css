@@ -1799,10 +1799,10 @@
   --affordance-accent: var(--affordance-subtle);
   --affordance-accent-hover: var(--affordance-subtle-hover);
   --surface-message-highlight: var(--accent-3);
-  /* A reaction you made swaps bubble fills: your bubble's fill on a received
-     message and the panel, and the received fill inside your own bubble. */
-  --affordance-reaction-self: var(--surface-message-own);
-  --text-reaction-self: var(--text-message-own);
+  /* On light surfaces, mark your reactions with a lighter accent step so
+     dark emoji don't disappear on a strong fill like Mono's near-black. */
+  --affordance-reaction-self: var(--accent-7);
+  --text-reaction-self: var(--accent-12);
   --affordance-reaction-self-own: var(--surface-message);
   --text-reaction-self-own: var(--text-standard);
   --text-message-link: var(--accent-link);
@@ -2176,10 +2176,7 @@
   --surface-message-own: var(--accent-4);
   --text-message-own: var(--accent-12);
   --text-message-link-own: var(--accent-link);
-  /* The tinted bubble is too faint for a reaction you made, so it takes the
-     solid accent as at Buzzin’, and the panel fill inside your bubble. */
-  --affordance-reaction-self: var(--accent-9);
-  --text-reaction-self: var(--accent-ink);
+  /* A reaction you made inside your tinted bubble takes the panel fill. */
   --affordance-reaction-self-own: var(--neutral-1);
 }
 
@@ -2188,8 +2185,8 @@
   --surface-message-own: var(--accent-4);
   --text-message-own: var(--accent-12);
   --text-message-link-own: var(--accent-link);
-  /* As in light mode; inside your bubble a lifted neutral, since the panel is
-     darker than the bubble. */
+  /* Keep the solid accent on received bubbles and the panel. Inside your
+     bubble use a lifted neutral, since the panel is darker than the bubble. */
   --affordance-reaction-self: var(--accent-9);
   --text-reaction-self: var(--accent-ink);
   --affordance-reaction-self-own: var(--neutral-7);

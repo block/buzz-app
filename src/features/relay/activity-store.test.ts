@@ -4017,4 +4017,52 @@ test("live quiet-agent messages keep unreadFromPerson false with a confirmation 
     unread: true,
     unreadFromPerson: true,
   });
+
+  // 5. Unknown-profile sender in a quiet chat (`quietCandidate: true`) starts
+  //    bold (fail-safe `unreadFromPerson: true`), schedules the confirmation
+  //    check, and settles to `false` when the relay confirms it was an agent.
+  relay.read({
+    rows: [
+      conversationRow(CHANNEL, {
+        unread: false,
+        unreadFromPerson: false,
+        preview: hex("7"),
+      }),
+    ],
+    totals: totals(),
+    marker: "100.5",
+  });
+  await store.sync();
+  relay.read({
+    rows: [
+      conversationRow(CHANNEL, {
+        unread: true,
+        unreadFromPerson: false,
+        preview: hex("8"),
+      }),
+    ],
+    totals: totals({ channel: 1 }),
+    marker: "100.6",
+  });
+  const readsBefore = relay.reads().length;
+  store.observe({
+    channelId: CHANNEL,
+    id: hex("8"),
+    pubkey: OTHER,
+    createdAt: 1796742830,
+    broadcast: false,
+    agents: false,
+    own: false,
+    quietCandidate: true,
+  });
+  expect(store.snapshot().rows.get(`channel:${CHANNEL}`)).toMatchObject({
+    unread: true,
+    unreadFromPerson: true,
+  });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(relay.reads().length).toBe(readsBefore + 1);
+  expect(store.snapshot().rows.get(`channel:${CHANNEL}`)).toMatchObject({
+    unread: true,
+    unreadFromPerson: false,
+  });
 });

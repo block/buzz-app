@@ -512,7 +512,7 @@ export type ActivityUnreadOptions = Readonly<{
   projection?: MessageProjectionLookup;
   quietAgents?: {
     suppress(row: ActivityRow): boolean;
-    match?: QuietAgentView["match"];
+    match: QuietAgentView["match"];
     onChange(listener: () => void): void;
   };
   /** `"relay"` (default) shows relay row state in the UI; `"local"` keeps
@@ -1100,12 +1100,9 @@ function rowViews(
   const rowListeners = new Set<() => void>();
   let quietRevision = 0;
   let stopPlacedWatch: (() => void) | undefined;
-  const quietMatcher = quietAgents?.match
-    ? { match: quietAgents.match }
-    : undefined;
   const placedFor = (state: ActivityState): PlacedMentionIndex | undefined => {
     const placed = indexPlacedMentions(state, event);
-    if (!placed && (state.totals?.mention ?? 0) > 0 && quietMatcher) {
+    if (!placed && (state.totals?.mention ?? 0) > 0 && quietAgents) {
       stopPlacedWatch ??= base.subscribeInbox(() => {
         if (!rowListeners.size) {
           stopPlacedWatch?.();
@@ -1122,9 +1119,6 @@ function rowViews(
           for (const listener of [...rowListeners]) listener();
         }
       });
-    } else if (stopPlacedWatch) {
-      stopPlacedWatch();
-      stopPlacedWatch = undefined;
     }
     return placed;
   };
@@ -1176,27 +1170,23 @@ function rowViews(
       if (target.kind === "channel") {
         const row = rows.row(target);
         if (!row) return snapshot;
-        const quieted =
-          !!quietMatcher &&
-          isRelayRowQuieted(
-            row,
-            quietMatcher,
-            () => placedFor(store.snapshot()),
-            snapshot.attentionCount ?? 0,
-          );
+        const quieted = isRelayRowQuieted(
+          row,
+          quietAgents,
+          () => placedFor(store.snapshot()),
+          snapshot.attentionCount ?? 0,
+        );
         return channelView(target.channelId, snapshot, row, quieted);
       }
       if (target.kind === "thread") {
         const row = rows.row(target);
         if (!row) return snapshot;
-        const quieted =
-          !!quietMatcher &&
-          isRelayRowQuieted(
-            row,
-            quietMatcher,
-            () => placedFor(store.snapshot()),
-            snapshot.attentionCount ?? 0,
-          );
+        const quieted = isRelayRowQuieted(
+          row,
+          quietAgents,
+          () => placedFor(store.snapshot()),
+          snapshot.attentionCount ?? 0,
+        );
         return threadView(
           `${target.channelId}/${target.rootId}`,
           snapshot,

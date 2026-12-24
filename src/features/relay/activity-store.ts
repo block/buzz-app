@@ -254,6 +254,10 @@ export type LiveActivityMessage = Readonly<{
   /** Whether the message is a quiet-agent post in a quiet conversation
    * (excluding counted mentions of the viewer), as classified locally. */
   quietAgent?: boolean;
+  /** Whether the message arrived in a quiet conversation (not a counted
+   * mention) from a sender whose profile is not loaded yet, so the relay
+   * should confirm whether `unreadFromPerson` stays `false`. */
+  quietCandidate?: boolean;
 }>;
 
 export type CapturedRowPreview = Readonly<{
@@ -2360,20 +2364,20 @@ export class ActivityStore {
         }
       }
     }
-    // Confirm a live quiet-agent transition from read -> unread with the relay,
-    // so a person's message missed on the socket never stays hidden until focus.
+    // Confirm a live read -> unread quiet-agent transition, or a quiet-list
+    // post whose sender profile is not loaded yet, with the relay. A person's
+    // message missed on the socket after this check, or while the row is
+    // already unread, waits for the next `since` read (e.g. focus or signal).
     const checkQuietAgent =
       !message.own &&
       !message.agents &&
-      !!message.quietAgent &&
+      (!!message.quietAgent || !!message.quietCandidate) &&
       this.list.targets(message).some((key) => {
         const row = this.list.rows.get(key);
-        return (
-          !!row &&
-          !row.unread &&
-          !row.muted &&
-          row.unreadFromPerson !== undefined
-        );
+        if (!row || row.muted) return false;
+        return message.quietAgent
+          ? !row.unread && row.unreadFromPerson !== undefined
+          : row.unreadFromPerson === false;
       });
     // Check before a local send reads the row. An outstanding read can
     // still install a mention count from before this post.

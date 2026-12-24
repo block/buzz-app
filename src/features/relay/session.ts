@@ -1829,6 +1829,27 @@ export function createRelaySession(
       })
     );
   };
+  /** A message in a quiet conversation (excluding counted mentions) from a
+   * sender whose profile is not loaded yet, so the relay should confirm
+   * whether `unread_from_person` stays `false`. */
+  const quietAgentPendingProfile = (event: EventData) => {
+    if (!quietAgents || event.pubkey === transport?.viewer) return false;
+    const channelId = activityChannel(event);
+    if (!channelId || !quietAgents.names(channelId)) return false;
+    if (profiles.queries.snapshot().has(event.pubkey)) return false;
+    const match = quietAgents.match(
+      channelId,
+      sentEvent(event, retainedRoot).rootId,
+    );
+    if (!match) return false;
+    const mentioned =
+      !!transport?.viewer &&
+      !agentAudience(event) &&
+      event.tags.some(
+        ([name, value]) => name === "p" && value === transport.viewer,
+      );
+    return !(mentioned && match.mentions === "count");
+  };
   const channelActivity = createChannelActivity(
     transport?.channelActivity
       ? // A transient failure retries quietly before Recent shows its notice.
@@ -4658,11 +4679,8 @@ export function createRelaySession(
             eventsRevision: unread.eventsRevision,
             /** Notifies when quiet-agent classification changes for loaded
              * messages (profile or policy updates). */
-            subscribeQuietAgents(listener: () => void) {
-              const stop = unread.subscribeQuietAgents(() => listener());
-              return () => {
-                stop();
-              };
+            subscribeQuietAgents(listener: () => void): () => void {
+              return unread.subscribeQuietAgents(() => listener());
             },
             /** Muted conversations while the relay decides (`on` mode,
              * carried, read this session); undefined otherwise, when sidebar
@@ -6140,6 +6158,7 @@ export function createRelaySession(
       event: (id) =>
         recent.peek(id)?.event ?? retainedEvent(id) ?? unread.event(id),
       isQuietAgent: quietAgentEvent,
+      isQuietCandidate: quietAgentPendingProfile,
       author: (id) => findEvidence(id)?.pubkey,
       canParticipate: (id) => channels.canParticipate(id),
       followed: (channelId, rootId) =>

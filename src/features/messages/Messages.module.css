@@ -5039,6 +5039,7 @@ html[data-keyboard-navigation] .activityExpansion {
 }
 
 /* The painted bubble and its interactive area must have the same bounds. */
+.raisedBubble:has(> .activityBubbleControls),
 .messageBubble:has(> :is(.activityBubbleTrigger, .activityBubbleControls)) {
   padding: 0;
 }

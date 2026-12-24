@@ -1476,6 +1476,29 @@ hosts without the marker. Omitted, null and detached refs use the normal action
 bounds. Wheel input over floating actions follows their nearest scroll
 container, independently of this prop.
 
+## Agent working indicator
+
+A conversation preview or a support inbox can show chat's working bubble for
+one agent. Check for `ctx.conversation.ui.TypingIndicator` before rendering.
+Older hosts omit it, so keep your existing status display there.
+
+```tsx
+const { TypingIndicator } = ctx.conversation.ui;
+return TypingIndicator ? (
+  <TypingIndicator
+    channelId={channelId}
+    threadRootId={threadRootId}
+    agentPubkey={agentPubkey}
+  />
+) : null;
+```
+
+Omit `threadRootId` for the channel conversation alone. The host uses the
+current session and renders nothing without matching activity. Place the
+raised bubble directly, outside other buttons. Buzz owns its label, Activity
+panel and Stop controls, including which work the viewer can interrupt.
+The component exposes no interrupt callback.
+
 ## Raised message previews
 
 A workspace can float a recent message over its content. A notification

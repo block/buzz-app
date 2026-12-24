@@ -59,8 +59,24 @@ test("a frame runs its plugin's script and talks through its port", async ({
     .getByRole("button");
   await page.evaluate(() => window.post({ bars: 3 }));
   await expect(bar).toHaveText("Bars: 3");
-  await bar.click();
-  await expect(page.locator("output")).toContainText('{"picked":"Bars: 3"}');
+
+  // It gets no input until the plugin asks, and asking keeps the same frame.
+  const press = async () => {
+    const box = await page.locator("iframe").boundingBox();
+    await page.mouse.click(box.x + 20, box.y + 18);
+  };
+  const focused = () => page.evaluate(() => document.activeElement.tagName);
+  await press();
+  await page.keyboard.press("Tab");
+  expect(await focused()).toBe("BODY");
+  await page.evaluate(() => window.interact(true));
+  await press();
+  await expect(page.locator("output")).toHaveText(
+    /^connected\s+\{"picked":"Bars: 3"\}$/,
+  );
+  expect(await focused()).toBe("IFRAME");
+  await page.evaluate(() => window.interact(false));
+  await expect.poll(focused).toBe("BODY");
 
   // Other code gets a new frame and port, and only the port carries messages.
   await page.evaluate(() => window.run("noise"));
@@ -172,7 +188,9 @@ test("a view closes after its frame added entries to Back", async ({
   expect(shown).toEqual(["home"]);
 });
 
-test("a frame that leaves its page is removed", async ({ page }) => {
+test("a frame that leaves its page is removed, though its cleanup throws", async ({
+  page,
+}) => {
   await open(page);
   await page.evaluate(() => window.run("leaving"));
   await expect(page.locator("output")).toHaveText(/disconnected\s+connected$/);

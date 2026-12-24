@@ -1,5 +1,6 @@
 import { type CSSProperties, useEffect, useRef } from "react";
 import {
+  bool,
   pluginProps,
   str,
   validator,
@@ -36,6 +37,7 @@ type Props = PluginScriptFrameProps & { url?: string };
 export function ScriptFrame({
   title,
   code,
+  interactive,
   onConnect,
   onFailure,
   url = SCRIPT_FRAME_URL,
@@ -45,7 +47,11 @@ export function ScriptFrame({
   useEffect(() => {
     latest.current = { title, onConnect, onFailure };
     const frame = place.current?.querySelector("iframe");
-    if (frame) frame.title = title;
+    if (!frame) return;
+    frame.title = title;
+    // `inert` leaves the keyboard with a frame that had it, and WebKit ignores
+    // `frame.blur()` when nothing in the frame has the focus.
+    if (!interactive && document.activeElement === frame) window.focus();
   });
   // Another script is another frame: nothing of the last one stays.
   useEffect(() => {
@@ -80,8 +86,11 @@ export function ScriptFrame({
     };
     const fail = (reason: "unavailable" | "script" | "left") => {
       if (state === "closed") return;
-      close();
-      latest.current.onFailure?.(reason);
+      try {
+        close();
+      } finally {
+        latest.current.onFailure?.(reason);
+      }
     };
     const timer = setTimeout(() => fail("unavailable"), START_TIMEOUT_MS);
     // The page loads once. A second load means the frame left it,
@@ -112,12 +121,13 @@ export function ScriptFrame({
     });
     return close;
   }, [code, url]);
-  return <div ref={place} style={fill} />;
+  return <div ref={place} inert={!interactive} style={fill} />;
 }
 
 export const plugin = pluginProps<Props>()({
   title: str.or(""),
   code: str.or(""),
+  interactive: bool,
   // Not `valueFn`: the host calls what this returns.
   onConnect: validator<PluginScriptFrameProps["onConnect"]>((value) =>
     typeof value === "function"

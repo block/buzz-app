@@ -69,10 +69,12 @@ const noise = `parent.postMessage("from the script", "*"); port.postMessage("ran
 function App() {
   const [log, setLog] = useState<string[]>([]);
   const [code, setCode] = useState(chart);
+  const [interactive, setInteractive] = useState<boolean>();
   const add = (line: string) => setLog((lines) => [...lines, line]);
   const [port, setPort] = useState<MessagePort>();
   Object.assign(window, {
     run: (name: keyof typeof scripts) => setCode(scripts[name]),
+    interact: setInteractive,
     post: (message: unknown) => port?.postMessage(message),
   });
   return (
@@ -81,12 +83,16 @@ function App() {
         <ScriptFrame
           title="Example script"
           code={code}
+          interactive={interactive}
           url="https://frame.example.org/script"
           onConnect={(next) => {
             setPort(next);
             add("connected");
             next.onmessage = ({ data }) => add(JSON.stringify(data));
-            return () => add("disconnected");
+            return () => {
+              add("disconnected");
+              if (code === leaving) throw new Error("The cleanup failed");
+            };
           }}
           onFailure={(reason) => add(`failed: ${reason}`)}
         />

@@ -793,11 +793,8 @@ export type PluginRelativeTimeProps = Readonly<{
  * desktop commands, network, storage, nested frames, popups, forms and
  * navigation. It can't move through session history, but a `#fragment` link or
  * `location.hash` can add entries to it, and each is one more press of Back.
- * `port` is its way to the plugin. Once a person
- * presses something in the frame, it can take the keyboard focus, and right
- * after a press it can replace the clipboard; `inert` on an element around the
- * control prevents both. It still shares Buzz's process, so a script that never
- * yields blocks the app.
+ * `port` is its way to the plugin. It still shares Buzz's process, so a script
+ * that never yields blocks the app.
  *
  * The host decides nothing about the messages: check each one the frame sends,
  * as you would input from a stranger, before acting on it.
@@ -811,6 +808,13 @@ export type PluginScriptFrameProps = Readonly<{
    */
   code: string;
   /**
+   * Lets a person press, scroll and type in the frame. Default false: it gets
+   * no input or focus, and screen readers skip it. Once a person presses in the
+   * frame, `code` can take the keyboard focus, replace the clipboard and open
+   * the file picker. A change keeps the frame and its script.
+   */
+  interactive?: boolean | undefined;
+  /**
    * Gets the other end of `port` once `code` has run; what `code` already sent
    * waits for `onmessage` or `start()`. The returned function runs when the
    * frame ends, just before the host closes the port.
@@ -819,7 +823,8 @@ export type PluginScriptFrameProps = Readonly<{
   /**
    * The frame ended and was removed: this Buzz couldn't start it in 10 seconds
    * (`unavailable`), `code` threw while it first ran (`script`), or the frame
-   * left its page or tried to (`left`). The host shows nothing in its place.
+   * left its page, tried to, or was moved in the document (`left`). The host
+   * shows nothing in its place.
    */
   onFailure?: ((reason: "unavailable" | "script" | "left") => void) | undefined;
 }>;

@@ -1412,6 +1412,7 @@ control is there, but every frame ends as `unavailable`.
 <ScriptFrame
   title="Release chart"
   code={source}
+  interactive
   onConnect={(port) => {
     port.onmessage = ({ data }) => {
       if (data?.type === "select" && known.has(data.id)) select(data.id);
@@ -1439,16 +1440,24 @@ control is there, but every frame ends as `unavailable`.
   look IDs up in your own current data, and never act on an address or command
   the frame supplies. Frames on the page can also post to each other's windows,
   so `code` should listen on `port` and not on `window`.
-- Once a person presses something in the frame, `code` can take the keyboard
-  focus at any time, and gets what they type until they move it back. Right
-  after a press it can also replace the clipboard, so copy buttons work. It
-  can't read the clipboard, or write it without a press.
-- A person can drag a link or a `draggable` element out of the frame into
-  another app, with the address `code` gave it. Buzz itself takes no drops from
-  the frame.
-- For a drawing nobody needs to press, put `inert` on your own element around
-  the control. The frame then gets no presses, keys or focus. Screen readers
-  skip it too, so say what it shows in text of your own.
+- The frame gets no presses, scrolling, keys or focus unless you pass
+  `interactive`. Without it, screen readers skip the frame too, so say what it
+  shows in text of your own. Changing it keeps the script running, and turning
+  it off gives the keyboard back to Buzz's page.
+- In an `interactive` frame, once a person presses something, `code` can take
+  the keyboard focus at any time, and gets what they type until they move it
+  back. Right after a press it can also:
+  - replace the clipboard, so copy buttons work. It can't read the clipboard,
+    or write it without a press.
+  - open the system's file or folder picker. It gets the name, size and date of
+    each file the person chooses, or of every file in a chosen folder. Reading a
+    `File` or any `Blob` fails in the frame, but `code` can send the file through
+    the port, and your plugin can read it.
+- A person can also drag a link or a `draggable` element out of an `interactive`
+  frame into another app, with the address `code` gave it. Buzz itself takes no
+  drops from the frame.
+- `code` can play sound and speak with `speechSynthesis` without a press, in any
+  frame.
 - A frame opened while Buzz starts waits until those blocks are in place.
 - `onFailure` gets `unavailable` (the frame can't start, or didn't within 10
   seconds), `script` (`code` threw as it first ran) or `left` (the frame left
@@ -1458,6 +1467,9 @@ control is there, but every frame ends as `unavailable`.
   and the host can't stop it.
 - New `code`, or unmounting the control, ends the frame and closes the port.
   Keep outside it whatever should survive.
+- Moving the control within the page, as React can when a keyed list is
+  re-sorted, loads the frame again, so it ends as `left`. Order such a list with
+  CSS, or mount the control again with a new `key`.
 
 ## UI
 

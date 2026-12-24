@@ -3,6 +3,8 @@ mod archive;
 #[cfg(test)]
 mod build_resources;
 mod federated_identity;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod script_frame;
 mod update_channel_config;
 mod update_channels;
 use archive::relay_archive;
@@ -1530,6 +1532,10 @@ pub fn run() {
         Some(instance) => builder.manage(instance),
         None => builder,
     };
+    // Only macOS can refuse what the frame's content policy does not cover.
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .register_asynchronous_uri_scheme_protocol(script_frame::SCHEME, script_frame::protocol);
     let app = builder
         .manage(clipboard::Clipboard::default())
         .manage(update_channels::compiled_config())

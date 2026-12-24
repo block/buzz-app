@@ -301,18 +301,27 @@ describe("verified heads from a searchable relay", () => {
     const about = "x".repeat(200_000);
     const large = directory
       .slice(0, 64)
-      .map((profile, i) => [
-        { ...profile, content: JSON.stringify({ name: `Fak${i}`, about }) },
+      .map((profile) => [
+        { ...profile, content: JSON.stringify({ name: " Fak ", about }) },
       ]);
     expect(await lookup([...large, holder])).toBe(fake.pubkey);
-    expect(await lookup([holder, ...others.slice(1)])).toBe(fake.pubkey);
-    expect(await lookup([holder, ...others])).toBeUndefined();
+    // The first prefix-only person ends the exact tier, even for a common prefix.
+    expect(await lookup([holder, ...others, [prefixed]])).toBe(fake.pubkey);
+    const namesakes = directory.map((profile) => [
+      { ...profile, content: JSON.stringify({ display_name: "FAK" }) },
+    ]);
+    expect(await lookup([holder, ...namesakes])).toBeUndefined();
     // A repeated person across pages means the results shifted mid-search.
+    await expect(
+      lookup([holder, ...namesakes.slice(2), [fakeProfile]]),
+    ).rejects.toThrow();
     expect(
-      await lookup([holder, ...others.slice(2), [fakeProfile]]),
-    ).toBeUndefined();
-    expect(
-      await lookup([holder, ...others.slice(2), [named(plain.pubkey, "fak")]]),
+      await lookup([
+        holder,
+        [prefixed],
+        ...namesakes.slice(3),
+        [named(stranger.pubkey, "fak")],
+      ]),
     ).toBeUndefined();
   });
 

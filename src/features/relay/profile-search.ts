@@ -27,6 +27,42 @@ export type ProfileSearchOptions = {
   priority?: "foreground" | "background";
 };
 
+/** /profiles/search ranks people with any equal name before prefix-only
+ * matches. Names determine how far to page, never who owns the username. */
+function pastExactNames(
+  username: string,
+  events: readonly RelayEvent[],
+  people: ReadonlyMap<string, RelayEvent | undefined>,
+) {
+  const equal = (value: unknown) =>
+    typeof value === "string" && value.trim().toLowerCase() === username;
+  const exact = new Set<string>();
+  for (const event of events) {
+    if (event.kind !== 0) continue;
+    try {
+      const profile = JSON.parse(event.content);
+      if (equal(profile?.name) || equal(profile?.display_name))
+        exact.add(event.pubkey);
+    } catch {
+      // Invalid kind:0 JSON contributes no searchable names.
+    }
+  }
+  for (const [pubkey, head] of people) {
+    if (exact.has(pubkey)) continue;
+    if (
+      !head?.tags.some(
+        ([name, value]) =>
+          (name === "username" ||
+            name === "display_name" ||
+            name === "full_name") &&
+          equal(value),
+      )
+    )
+      return true;
+  }
+  return false;
+}
+
 /** How long a relay's 404 or 405 keeps searches on NIP-50 before the endpoint
  * is tried again. A relay upgraded while the app runs is used within this time. */
 export const PROFILE_SEARCH_RETRY_MS = 5 * 60_000;
@@ -223,7 +259,8 @@ export function createProfileSearch(
       if (people.size > limit) return;
       for (const [pubkey, head] of people) {
         // Overlapping pages may have skipped another holder.
-        if (seen.has(pubkey)) return;
+        if (seen.has(pubkey))
+          throw new Error("Profile search results changed between pages.");
         seen.add(pubkey);
         if (
           !head ||
@@ -233,8 +270,8 @@ export function createProfileSearch(
         if (match) return;
         match = pubkey;
       }
-      // Only a short page proves we saw the end of the prefix matches.
-      if (people.size < limit) return match;
+      if (people.size < limit || pastExactNames(username, events, people))
+        return match;
     }
   }
   return Object.assign(searchProfiles, {

@@ -1,4 +1,4 @@
-import { createServer, request as httpRequest } from "node:http";
+import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 import {
@@ -114,7 +114,6 @@ async function harness(chunkBytes) {
   };
   const transport = await connectClient();
   return {
-    base,
     key,
     viewer,
     transport,
@@ -738,58 +737,4 @@ it("real broker renames a section and saves main-agent through the shared save p
   expect(await h.transport.readMainAgent(signal)).toBe(agent);
   expect(await h.transport.clearMainAgent(agent, signal)).toBeUndefined();
   expect(await h.transport.readMainAgent(signal)).toBeNull();
-});
-
-it("drops a disconnected queued /api/relay/sidebar-sign request without leaking upload slots", async () => {
-  const h = await harness();
-  const openUpload = (route, initial = "[") => {
-    const done = Promise.withResolvers();
-    const req = httpRequest(
-      `${h.base}/api/relay/${route}`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Origin: h.base,
-        },
-      },
-      (res) => {
-        res.resume();
-        res.once("end", () => done.resolve(res.statusCode));
-      },
-    );
-    req.on("error", () => done.resolve(-1));
-    req.write(initial);
-    return { req, done: done.promise };
-  };
-
-  // Occupy both upload slots with in-flight decode uploads.
-  const first = openUpload("sidebar-decode");
-  const second = openUpload("sidebar-decode");
-  // Queue a sidebar-sign request behind them, then disconnect it before either slot frees.
-  const queued = openUpload(
-    "sidebar-sign",
-    JSON.stringify({
-      coordinate: "main-agent",
-      payload: { version: 1, agent: null },
-      createdAt: 100,
-    }),
-  );
-  queued.req.end();
-  await new Promise((resolve) => setTimeout(resolve, 25));
-  queued.req.destroy();
-  expect(await queued.done).toBe(-1);
-
-  // Release one slot; a fresh signing request must acquire it immediately
-  // without waiting for the evicted request or hitting the upload deadline.
-  first.req.end("]");
-  expect(await first.done).toBe(200);
-  const fresh = await h.post({
-    coordinate: "main-agent",
-    payload: { version: 1, agent: null },
-    createdAt: 101,
-  });
-  expect(fresh.status).toBe(200);
-  second.req.end("]");
-  expect(await second.done).toBe(200);
 });

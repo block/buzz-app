@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { finalizeEvent, getPublicKey, nip44 } from "nostr-tools";
 import { eventDto } from "../src/features/relay/events.ts";
 import {
@@ -30,26 +31,6 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const plainObject = (value) =>
   !!value && typeof value === "object" && !Array.isArray(value);
 
-function deepEqual(a, b) {
-  if (Object.is(a, b)) return true;
-  if (typeof a !== typeof b || a === null || b === null) return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    return (
-      Array.isArray(a) &&
-      Array.isArray(b) &&
-      a.length === b.length &&
-      a.every((item, index) => deepEqual(item, b[index]))
-    );
-  }
-  if (typeof a !== "object") return false;
-  const keysA = Object.keys(a);
-  const keysB = Object.keys(b);
-  return (
-    keysA.length === keysB.length &&
-    keysA.every((key) => Object.hasOwn(b, key) && deepEqual(a[key], b[key]))
-  );
-}
-
 /** Reject renderer-supplied arbitrary ciphertext/plaintext at the purpose-bound signer.
  * Delegates schema rules to the shared sidebar projections, mirroring `validate_sidebar_payload`
  * in `src-tauri/src/identity.rs`. */
@@ -70,16 +51,8 @@ export function validateSidebarPayload(coordinate, value) {
     return;
   }
 
-  const workspace =
-    coordinate === "channel-workspaces" ||
-    coordinate === "channel-workspace-sort" ||
-    coordinate === "channel-workspace-filter";
-  const canonical =
-    coordinate === "channel-workspace-sort"
-      ? "channel-sort"
-      : coordinate === "channel-workspace-filter"
-        ? "channel-filter"
-        : coordinate;
+  const workspace = coordinate.startsWith("channel-workspace");
+  const canonical = coordinate.replace("channel-workspace-", "channel-");
 
   if (
     canonical === "channel-workspaces" &&
@@ -87,69 +60,47 @@ export function validateSidebarPayload(coordinate, value) {
   )
     throw invalid();
 
-  if (
-    Object.hasOwn(value, "meta") &&
-    (canonical === "channel-sections" ||
-      canonical === "channel-sort" ||
-      canonical === "channel-filter")
-  ) {
+  const projectedKeys =
+    canonical === "channel-sections"
+      ? ["sections", "assignments"]
+      : canonical === "channel-sort" || canonical === "channel-filter"
+        ? ["groups"]
+        : [];
+  if (Object.hasOwn(value, "meta") && projectedKeys.length) {
     const projected = projectSidebarRecord(canonical, value, true);
-    const keys =
-      canonical === "channel-sections"
-        ? ["sections", "assignments"]
-        : ["groups"];
-    for (const key of keys) {
-      if (!deepEqual(value[key], projected[key]))
-        throw new Error("Sidebar projection disagrees with metadata");
-    }
-  }
-
-  if (canonical === "channel-sections" || canonical === "channel-workspaces") {
-    projectSidebarPreferences(
-      value,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      workspace,
-    );
-  } else if (canonical === "channel-stars") {
-    projectSidebarPreferences(undefined, value);
-  } else if (canonical === "channel-mutes") {
-    projectSidebarPreferences(undefined, undefined, value);
-  } else if (canonical === "channel-sort") {
-    // Shared projection ignores unrecognized modes for forward-compatibility;
-    // the signer still requires string values and bounded group keys.
     if (
-      !plainObject(value.groups) ||
-      Object.entries(value.groups).some(
-        ([group, mode]) => group.length > 264 || typeof mode !== "string",
+      projectedKeys.some(
+        (key) => !isDeepStrictEqual(value[key], projected[key]),
       )
     )
-      throw invalid();
-    projectSidebarPreferences(
-      undefined,
-      undefined,
-      undefined,
-      value,
-      undefined,
-      undefined,
-      workspace,
-    );
-  } else if (canonical === "channel-filter") {
-    projectSidebarPreferences(
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      value,
-      workspace,
-    );
-  } else {
-    throw invalid();
+      throw new Error("Sidebar projection disagrees with metadata");
   }
+
+  if (
+    canonical === "channel-sort" &&
+    (!plainObject(value.groups) ||
+      Object.entries(value.groups).some(
+        ([group, mode]) => group.length > 264 || typeof mode !== "string",
+      ))
+  )
+    throw invalid();
+
+  const at = (...names) => (names.includes(canonical) ? value : undefined);
+  const sections = at("channel-sections", "channel-workspaces");
+  const stars = at("channel-stars");
+  const mutes = at("channel-mutes");
+  const sort = at("channel-sort");
+  const filters = at("channel-filter");
+  if (!(sections || stars || mutes || sort || filters)) throw invalid();
+  projectSidebarPreferences(
+    sections,
+    stars,
+    mutes,
+    sort,
+    undefined,
+    filters,
+    workspace,
+  );
 }
 
 export function isSidebarEvent(event) {

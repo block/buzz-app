@@ -10,10 +10,17 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { ConversationTab } from "../bundled/channels/ConversationTab";
+import { composerDOMFixture } from "../features/messages/composer-testing";
+import {
+  stubThreadLayout,
+  threadSession,
+} from "../features/messages/thread-panel-testing";
+import { createRelaySession } from "../features/relay/session";
 import { ConversationService } from "../features/conversation/service";
 import { MessageRow } from "../features/messages/MessageRow";
 import { foldMessages } from "../features/relay/fold";
-import { keypair, signed } from "../features/relay/testing";
+import { keypair, message } from "../features/relay/testing";
 import {
   createPluginInstallCore,
   createPluginInstallRequests,
@@ -60,11 +67,16 @@ async function conversationFor(ctx: Context, bundled: boolean) {
   return conversation;
 }
 
-async function mount() {
+async function setup() {
   const ctx = new Context();
   ctx.provide("relay", { snapshot: () => ({ status: "idle" }) });
   const plugins = createPluginManager(ctx, {
     bundled: [
+      {
+        manifest: { ...browser, id: "example.notes", name: "Notes" },
+        module: { apply() {} },
+        enabledByDefault: false,
+      },
       {
         manifest: browser,
         module: { apply() {} },
@@ -107,16 +119,20 @@ async function mount() {
     id: browser.id,
     reason,
   });
-  const [row] = foldMessages("chan", "relay", [
-    signed(agentKey, {
-      kind: 9,
-      content: `Requested: enable Browser — ${reason}`,
-      tags: [
-        ["h", "chan"],
-        ["plugin-request", requestId],
-      ],
-    }),
-  ]);
+  const post = message(
+    agentKey,
+    "chan",
+    `Requested: enable Browser — ${reason}`,
+    10,
+    [["plugin-request", requestId]],
+  );
+  return { ctx, plugins, agent, requestId, installRequests, post };
+}
+
+async function mount() {
+  const fixture = await setup();
+  const { ctx, post } = fixture;
+  const [row] = foldMessages("chan", "relay", [post]);
   if (!row) throw new Error("No message");
   render(
     <MessageRow
@@ -129,7 +145,7 @@ async function mount() {
       onOpenLink={() => false}
     />,
   );
-  return { ctx, plugins, agent, requestId, installRequests };
+  return { ...fixture, row };
 }
 
 it("draws the request in its message and applies the change the owner confirms there", async () => {
@@ -170,7 +186,7 @@ it("draws the request in its message and applies the change the owner confirms t
 });
 
 it("keeps the request card, which holds the plugin manager, out of what other plugins read", async () => {
-  const { ctx } = await mount();
+  const { ctx, row } = await mount();
   await screen.findByRole("region", { name: "Plugin request: Browser" });
   const ids = async (bundled: boolean) =>
     (await conversationFor(ctx, bundled)).messages
@@ -179,6 +195,14 @@ it("keeps the request card, which holds the plugin manager, out of what other pl
   expect(await ids(false)).not.toContain("plugin-request");
   // Nor through the service unwrapped from its caller's context.
   const wrapped = await conversationFor(ctx, false);
+  const Body = wrapped.ui.MessageBody;
+  const preview = render(
+    <Body row={row} media={() => undefined} onOpenLink={() => false} />,
+  );
+  expect(
+    within(preview.container).queryByRole("button", { name: /Review/ }),
+  ).toBeNull();
+  expect(preview.container).toHaveTextContent(row.content);
   const unwrapped = Reflect.get(
     wrapped,
     Symbol.for("cordis.original"),
@@ -187,3 +211,125 @@ it("keeps the request card, which holds the plugin manager, out of what other pl
     "plugin-request",
   );
 });
+
+composerDOMFixture();
+stubThreadLayout();
+
+it.each(["conversation", "thread"] as const)(
+  "shows only waiting requests in a replaced %s and returns focus as they settle",
+  async (kind) => {
+    const { ctx, plugins, agent, requestId, post } = await setup();
+    const other = keypair();
+    const helper = plugins.requests.forAgent({
+      pubkey: other.pubkey,
+      name: "Helper",
+    });
+    const notes = await helper.request({
+      action: "enable",
+      id: "example.notes",
+      reason: "Take notes",
+    });
+    const rows = foldMessages("chan", "relay", [
+      message(other, "chan", "Forged", 9, [["plugin-request", requestId]]),
+      post,
+      message(other, "chan", "Notes", 11, [
+        ["plugin-request", notes.requestId],
+      ]),
+      // Both requests have left the workspace body's eight-row preview.
+      ...Array.from({ length: 8 }, (_, i) =>
+        message(other, "chan", "Later", 12 + i),
+      ),
+    ]);
+    const owner = createRelaySession(null);
+    const { session } = owner;
+    const window = {
+      ...session.channels.window("chan"),
+      status: "ready" as const,
+      rows,
+    };
+    const [root] = foldMessages("chan", "relay", [
+      message(other, "chan", "Plan", 1),
+    ]);
+    if (!root) throw new Error("Missing root");
+    const thread = threadSession(
+      rows.map((row) => ({
+        ...row,
+        threadRootId: root.id,
+        replyParentId: root.id,
+      })),
+    );
+    thread.setRoot(root);
+    const reader = {
+      ...session,
+      thread: thread.session.thread,
+      channels: { ...session.channels, window: () => window, ensure() {} },
+    };
+    cleanups.push(async () => owner.dispose());
+    const extensions = await conversationFor(ctx, true);
+    const tab = (replace: boolean) => (
+      <ConversationTab
+        active
+        tab={
+          kind === "thread"
+            ? {
+                id: kind,
+                kind,
+                channelId: "chan",
+                messageId: root.id,
+                rootId: root.id,
+              }
+            : { id: kind, kind, channelId: "chan" }
+        }
+        body={replace ? () => <p>Outline</p> : undefined}
+        session={reader}
+        scope="test"
+        channel={{ id: "chan", name: "Plan" }}
+        extensions={extensions}
+        openLink={() => false}
+        canOpenLink={() => false}
+        openThread={() => {}}
+        close={() => {}}
+      />
+    );
+    const view = render(tab(kind !== "thread"));
+    if (kind === "thread") {
+      // Chat renders just one inline card while the request is still pending.
+      expect(
+        await screen.findByRole("button", { name: "Review Browser" }),
+      ).toBeVisible();
+      view.rerender(tab(true));
+    }
+    const decline = await screen.findByRole("button", {
+      name: "Decline Notes",
+    });
+    expect(screen.queryByText("Forged")).toBeNull();
+    expect(
+      screen.getAllByRole("region", { name: /Plugin request/ }),
+    ).toHaveLength(2);
+    decline.focus();
+    fireEvent.click(decline);
+    expect(helper.status(notes.requestId).state).toBe("declined");
+    expect(
+      screen.queryByRole("region", { name: /Plugin request: Notes/ }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Decline Browser" }),
+    ).toHaveFocus();
+    const review = screen.getByRole("button", { name: "Review Browser" });
+    review.focus();
+    fireEvent.click(review);
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Enable plugin" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(agent.status(requestId).state).toBe("approved");
+    expect(screen.getByText("Outline")).toBeVisible();
+    expect(screen.queryByRole("region", { name: /Plugin request/ })).toBeNull();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("region", { name: "Conversation in Plan" }),
+      ).toHaveFocus(),
+    );
+  },
+);

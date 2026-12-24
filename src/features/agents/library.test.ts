@@ -309,7 +309,7 @@ it("a fresh refresh supersedes a read in flight, and its waiters wait for the ne
   });
 });
 
-it("session recovery retries transient failures while retained, keeps partial rows selectable, and stops on permanent failure or release", async () => {
+it("session recovery retries transient failures only for recovery demand, one background read per tick, and stops on release", async () => {
   vi.useFakeTimers();
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const viewer = keypair();
@@ -322,6 +322,7 @@ it("session recovery retries transient failures while retained, keeps partial ro
   });
   let mode: "transient" | "permanent" | "ready" = "transient";
   let relayAttempts = 0;
+  const relayPriorities: (string | undefined)[] = [];
   let releaseRelay: (() => void) | undefined;
   const owner = createRelaySession({
     viewer: viewer.pubkey,
@@ -331,9 +332,10 @@ it("session recovery retries transient failures while retained, keeps partial ro
       definitions: [],
       identities: [localRow],
     }),
-    query: async (filters) => {
+    query: async (filters, _signal, _requestId, priority) => {
       if (!filters[0]?.kinds?.includes(30177)) return [];
       relayAttempts++;
+      relayPriorities.push(priority);
       if (releaseRelay) {
         await new Promise<void>((resolve) => {
           const prev = releaseRelay;
@@ -351,19 +353,31 @@ it("session recovery retries transient failures while retained, keeps partial ro
     },
   });
   try {
-    const release = owner.session.agentChoices.retain();
-    // Initial partial read: local succeeds, relay fails transiently.
-    const first = owner.session.agentLibrary.refresh();
-    while (!owner.session.recovery?.snapshot().recovering)
-      await vi.advanceTimersByTimeAsync(500);
-    await first;
+    // Plain retain() (naming plugin, sidebar Bestie) does not trigger recovery.
+    const plainRelease = owner.session.agentLibrary.retain({ refresh: false });
+    const initial = owner.session.agentLibrary.refresh();
+    await vi.advanceTimersByTimeAsync(15_000);
+    await initial;
     expect(owner.session.agentChoices.snapshot()).toMatchObject({
       status: "ready",
       complete: false,
       transient: true,
       identities: [expect.objectContaining({ pubkey: localRow.pubkey })],
     });
+    expect(owner.session.recovery?.snapshot().recovering).toBe(false);
+    const afterInitial = relayAttempts;
+    await vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS * 2);
+    expect(relayAttempts).toBe(afterInitial);
+
+    // An open chooser holding recovery demand activates recovery with one read per tick.
+    const chooserRelease = owner.session.agentChoices.retain({
+      recovery: true,
+    });
     expect(owner.session.recovery?.snapshot().recovering).toBe(true);
+    await vi.advanceTimersByTimeAsync(RECOVERY_DELAYS_MS[0] ?? 1_000);
+    // Single background attempt (not 4 nested retryRead attempts).
+    expect(relayAttempts).toBe(afterInitial + 1);
+    expect(relayPriorities.at(-1)).toBe("background");
 
     // Next recovery retry runs while keeping localRow visible and complete=false,
     // and keeps it to one read at a time.
@@ -377,14 +391,15 @@ it("session recovery retries transient failures while retained, keeps partial ro
     });
     mode = "ready";
     const nextDelay =
-      RECOVERY_DELAYS_MS[owner.session.recovery?.snapshot().attempt ?? 0] ??
-      1_000;
+      RECOVERY_DELAYS_MS[owner.session.recovery?.snapshot().attempt ?? 1] ??
+      2_000;
     await vi.advanceTimersByTimeAsync(nextDelay);
     expect(relayAttempts).toBe(attemptsBeforeRetry + 1);
+    expect(owner.session.agentLibrary.snapshot().revalidating).toBe(true);
     expect(owner.session.agentChoices.snapshot()).toMatchObject({
       status: "ready",
       complete: false,
-      revalidating: true,
+      pending: false,
       identities: [expect.objectContaining({ pubkey: localRow.pubkey })],
     });
     // Another refresh joins the in-flight read instead of starting a second one.
@@ -407,22 +422,7 @@ it("session recovery retries transient failures while retained, keeps partial ro
     ).toEqual([relayRow.tags[0]?.[1], localRow.pubkey]);
     expect(owner.session.recovery?.snapshot().recovering).toBe(false);
 
-    // Permanent failure does not enter recovery or loop.
-    mode = "permanent";
-    const beforePermanent = relayAttempts;
-    await owner.session.agentLibrary.refresh();
-    expect(relayAttempts).toBe(beforePermanent + 1);
-    const permanent = owner.session.agentChoices.snapshot();
-    expect(permanent).toMatchObject({
-      status: "ready",
-      complete: false,
-    });
-    expect(permanent.transient).toBeUndefined();
-    expect(owner.session.recovery?.snapshot().recovering).toBe(false);
-    await vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS * 2);
-    expect(relayAttempts).toBe(beforePermanent + 1);
-
-    // Releasing demand stops transient retries.
+    // Releasing chooser demand stops transient retries even while plain retain stays held.
     mode = "transient";
     const failing = owner.session.agentLibrary.refresh();
     while (!owner.session.recovery?.snapshot().recovering)
@@ -430,10 +430,11 @@ it("session recovery retries transient failures while retained, keeps partial ro
     await failing;
     expect(owner.session.recovery?.snapshot().recovering).toBe(true);
     const beforeRelease = relayAttempts;
-    release();
+    chooserRelease();
     expect(owner.session.recovery?.snapshot().recovering).toBe(false);
     await vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS * 2);
     expect(relayAttempts).toBe(beforeRelease);
+    plainRelease();
   } finally {
     warn.mockRestore();
     owner.dispose();

@@ -477,7 +477,7 @@ These rules keep a row from moving under the user's pointer or keyboard.
   choice set stays unknown for that query: only the local step of section 5
   applies, over the local choices the client has, a chooser SHOULD NOT say
   that nothing matches, and a retry reads again. Transient agent-list failures
-  retry automatically through session recovery while retained, keeping already
+  retry automatically through session recovery while a chooser is open, keeping already
   listed agents selectable and showing a compact inline status indicator beside
   the search field (spinner while retrying, warning with Retry once the notice
   delay passes or on a permanent failure). A client SHOULD start

@@ -24,7 +24,9 @@ import {
   AtIcon,
   CaretDownIcon,
   CheckIcon,
+  CircleNotchIcon,
   RobotIcon,
+  WarningCircleIcon,
 } from "../../shared/design-system/icons/index";
 import {
   useContext,
@@ -69,6 +71,16 @@ import type { ComposerToolProps } from "../../features/conversation/contracts";
 import type { InsertTeam } from "../../features/conversation/insert-team";
 import { avatarMedia } from "../../shared/avatar-source";
 
+const noHoverQuery = "(hover: none)";
+function subscribeNoHover(listener: () => void) {
+  const media =
+    typeof window !== "undefined" ? window.matchMedia?.(noHoverQuery) : null;
+  media?.addEventListener("change", listener);
+  return () => media?.removeEventListener("change", listener);
+}
+const readNoHover = () =>
+  typeof window !== "undefined" && !!window.matchMedia?.(noHoverQuery).matches;
+
 type PickerLoadIssue = {
   state: "error" | "reconnecting";
   label: string;
@@ -77,7 +89,9 @@ type PickerLoadIssue = {
 };
 
 /** Inline recovery/error indicator on the search line; returns focus to the
- * search field if recovery clears while its Retry button holds focus. */
+ * search field if recovery clears while its Retry control holds focus. On
+ * touch devices without hover, the icon stays inline and opens a compact
+ * popover with the reason and Retry action on demand. */
 function PickerLoadStatus({
   issue,
   focusAfter,
@@ -85,22 +99,84 @@ function PickerLoadStatus({
   issue: PickerLoadIssue;
   focusAfter: RefObject<HTMLElement | null>;
 }) {
+  const noHover = useSyncExternalStore(
+    subscribeNoHover,
+    readNoHover,
+    () => false,
+  );
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
+  const popoverContent = useRef<HTMLDivElement>(null);
   useLayoutEffect(
     () => () => {
-      if (document.activeElement === button.current)
+      const active = document.activeElement;
+      if (active === button.current || popoverContent.current?.contains(active))
         focusAfter.current?.focus();
     },
     [focusAfter],
   );
+  if (!noHover)
+    return (
+      <LoadStatusIndicator
+        state={issue.state}
+        label={issue.label}
+        reason={issue.reason}
+        buttonRef={button}
+        onRetry={issue.retry}
+      />
+    );
+  const icon =
+    issue.state === "error" ? (
+      <WarningCircleIcon aria-hidden="true" />
+    ) : (
+      <CircleNotchIcon
+        aria-hidden="true"
+        className="motion-safe:animate-spin"
+      />
+    );
   return (
-    <LoadStatusIndicator
-      state={issue.state}
-      label={issue.label}
-      reason={issue.reason}
-      buttonRef={button}
-      onRetry={issue.retry}
-    />
+    <span
+      className={styles.loadStatus}
+      role={issue.state === "error" ? "alert" : "status"}
+    >
+      <span className="sr-only">{issue.reason}</span>
+      <PopoverRoot open={detailsOpen} onOpenChange={setDetailsOpen}>
+        <PopoverTrigger
+          render={
+            <IconButton
+              ref={button}
+              size="xs"
+              variant={issue.state === "error" ? "destructive" : "ghost"}
+              aria-label={issue.label}
+              title={issue.reason}
+              icon={icon}
+            />
+          }
+        />
+        <PopoverPopup
+          side="bottom"
+          align="end"
+          sideOffset={4}
+          size="compact"
+          aria-label={issue.label}
+        >
+          <div ref={popoverContent} className={styles.loadStatusPopover}>
+            <p className="text-caption text-subtle">{issue.reason}</p>
+            <Button
+              variant="subtle"
+              size="sm"
+              type="button"
+              onClick={() => {
+                setDetailsOpen(false);
+                issue.retry();
+              }}
+            >
+              Retry
+            </Button>
+          </div>
+        </PopoverPopup>
+      </PopoverRoot>
+    </span>
   );
 }
 
@@ -133,6 +209,7 @@ export function MentionPicker({
   const [search, setSearch] = useState("");
   const [error, setError] = useState<string>();
   const [namesAttempt, setNamesAttempt] = useState(0);
+  const handledNamesAttempt = useRef(0);
   const trigger = useRef<HTMLButtonElement>(null);
   const controls = useRef<HTMLFieldSetElement>(null);
   const accepted = useRef(false);
@@ -214,12 +291,11 @@ export function MentionPicker({
       return;
     }
     let current = true;
+    const manual = namesAttempt !== handledNamesAttempt.current;
+    handledNamesAttempt.current = namesAttempt;
     setError(undefined);
     void session.profiles
-      .ensure(
-        memberKey.split(":"),
-        namesAttempt > 0 ? "foreground" : "background",
-      )
+      .ensure(memberKey.split(":"), manual ? "foreground" : "background")
       .catch(() => {
         if (current)
           setError(
@@ -230,12 +306,16 @@ export function MentionPicker({
       current = false;
     };
   }, [session, open, memberKey, draftRoster, profileGeneration, namesAttempt]);
-  // Keep demand active while the open picker shows a retrying agent list so
-  // session recovery retries it even in channels that don't otherwise retain it.
-  const retainFailedAgents = open && !disabled && !!agents.transient;
+  // Count only open choosers as recovery demand so session recovery retries
+  // the agent list while this picker uses it and stops once it closes.
+  const retainAgentRecovery =
+    open &&
+    !disabled &&
+    (model.includeLegacy || teams.includeLegacy || !!agents.transient);
   useEffect(() => {
-    if (retainFailedAgents) return session.agentChoices.retain();
-  }, [session, retainFailedAgents]);
+    if (retainAgentRecovery)
+      return session.agentChoices.retain({ recovery: true });
+  }, [session, retainAgentRecovery]);
   const full = fullSession(session);
   const recovery = useRecovery(session.recovery);
   const rosterRetrying = useSyncExternalStore(
@@ -685,6 +765,9 @@ export function MentionPicker({
               !agentsFailed &&
               !agentsRetrying &&
               !candidates.length && <p role="status">Loading agents…</p>}
+            {teams.status && !teams.failed && (
+              <p role="status">{teams.status}</p>
+            )}
             {!draftRoster && (!inviteAgents || !!channel) && !members && (
               <p role="status">Channel membership unavailable.</p>
             )}

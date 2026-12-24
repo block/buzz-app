@@ -111,6 +111,13 @@ export function MentionCompletion({
     query.query,
     model,
   );
+  // Count open completion popups as recovery demand for the agent list.
+  const retainAgentRecovery =
+    model.includeLegacy || teams.includeLegacy || !!agents.transient;
+  useEffect(() => {
+    if (retainAgentRecovery)
+      return session.agentChoices.retain({ recovery: true });
+  }, [session, retainAgentRecovery]);
   const selected = useContext(SelectedMentionContext);
   const toolbar = useContext(ToolbarAgentsContext);
   const roster = useContext(DraftMentionRoster);

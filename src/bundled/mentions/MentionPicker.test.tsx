@@ -43,6 +43,7 @@ function createPickerSession({
   onDirectory,
   onArchives,
   onProfiles,
+  onRoster,
 }: {
   onInventory?: () => Promise<
     import("../../features/relay/events").RelayEvent[]
@@ -58,9 +59,10 @@ function createPickerSession({
   onArchives?: () => Promise<
     import("../../features/relay/events").RelayEvent[]
   >;
-  onProfiles?: () => Promise<
-    import("../../features/relay/events").RelayEvent[]
-  >;
+  onProfiles?: (
+    priority?: string,
+  ) => Promise<import("../../features/relay/events").RelayEvent[]>;
+  onRoster?: () => Promise<import("../../features/relay/events").RelayEvent[]>;
 } = {}) {
   const viewer = keypair();
   const relay = keypair();
@@ -74,6 +76,7 @@ function createPickerSession({
     {
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
+      ...(onArchives ? { archiveAuthority: relay.pubkey } : {}),
       scope: "https://relay.example.test",
       media: () => undefined,
       ...(readAgentLibrary ? { readAgentLibrary } : {}),
@@ -85,18 +88,21 @@ function createPickerSession({
             record: JSON.parse(event.content),
           })),
       },
-      async query(filters) {
+      async query(filters, _signal, _requestId, priority) {
         const kinds = filters[0]?.kinds ?? [];
         if (kinds.includes(30177) && onInventory) return onInventory();
         if (kinds.includes(30078) && onCatalog) return onCatalog();
-        if (kinds.includes(39002) || kinds.includes(39000))
+        if (kinds.includes(39002) || kinds.includes(39000)) {
+          if (onRoster) return onRoster();
           return channelEvents.filter((event) => kinds.includes(event.kind));
+        }
         if (kinds.includes(0)) {
-          if (filters[0]?.authors?.length && onProfiles) return onProfiles();
+          if (filters[0]?.authors?.length && onProfiles)
+            return onProfiles(priority);
           if (!filters[0]?.authors?.length && onDirectory) return onDirectory();
           return [memberProfile];
         }
-        if (kinds.includes(39010) && onArchives) return onArchives();
+        if (kinds.includes(13535) && onArchives) return onArchives();
         return [];
       },
     },
@@ -170,6 +176,16 @@ it("retries a temporary agent-list failure quietly, keeps listed agents selectab
     // Already-listed native agent stays visible and selectable during retry.
     expect(screen.getByRole("button", { name: /Peon/ })).toBeEnabled();
 
+    // Closing the picker stops retries even while a non-chooser retains the library.
+    const backgroundRetain = owner.session.agentLibrary.retain({
+      refresh: false,
+    });
+    await user.keyboard("{Escape}");
+    expect(owner.session.recovery?.snapshot().recovering).toBe(false);
+    // Reopening the picker resumes automatic recovery.
+    await user.click(screen.getByRole("button", { name: "Mention a member" }));
+    expect(owner.session.recovery?.snapshot().recovering).toBe(true);
+
     // Relay recovers: automatic retry clears the indicator with no click.
     failRelay = false;
     const nextDelay =
@@ -184,6 +200,7 @@ it("retries a temporary agent-list failure quietly, keeps listed agents selectab
     expect(
       await screen.findByRole("button", { name: /Relay Agent/ }),
     ).toBeEnabled();
+    backgroundRetain();
   } finally {
     warn.mockRestore();
     owner.dispose();
@@ -403,12 +420,18 @@ it("retries a partial read without listed library rows disappearing", async () =
   }
 });
 
-it("shows legacy teams failure through the inline LoadStatusIndicator, never bulky retry rows", async () => {
+it("shows loading status then inline LoadStatusIndicator for legacy teams failures", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   let failCatalog = true;
+  let holdCatalog = true;
+  let releaseCatalog!: () => void;
+  const catalogGate = new Promise<void>((resolve) => {
+    releaseCatalog = resolve;
+  });
   const { owner } = createPickerSession({
     onCatalog: async () => {
+      if (holdCatalog) await catalogGate;
       if (failCatalog)
         throw new ReadError("unavailable", "Relay read failed (502)", 502);
       return [];
@@ -429,6 +452,16 @@ it("shows legacy teams failure through the inline LoadStatusIndicator, never bul
       />,
     );
     await user.click(screen.getByRole("button", { name: "Mention a member" }));
+
+    // Non-error loading state stays visible while the catalog first loads.
+    expect(
+      await screen.findByText("Loading legacy teams…"),
+    ).toBeInTheDocument();
+    holdCatalog = false;
+    await act(async () => {
+      releaseCatalog();
+      await catalogGate;
+    });
 
     // While retrying transiently (< 30s): inline spinner, no visible error paragraph.
     const spinner = await screen.findByRole("button", {
@@ -460,12 +493,21 @@ it("shows legacy teams failure through the inline LoadStatusIndicator, never bul
   }
 });
 
-it("shows community search errors as an inline LoadStatusIndicator action", async () => {
+it("combines archive info and community search failures into one inline indicator and retries both", async () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   let failDirectory = true;
+  let failArchives = true;
+  let directoryCalls = 0;
+  let archiveCalls = 0;
   const { owner } = createPickerSession({
     onDirectory: async () => {
+      directoryCalls++;
       if (failDirectory) throw new Error("directory down");
+      return [];
+    },
+    onArchives: async () => {
+      archiveCalls++;
+      if (failArchives) throw new ReadError("denied", "Denied (403)", 403);
       return [];
     },
   });
@@ -482,18 +524,30 @@ it("shows community search errors as an inline LoadStatusIndicator action", asyn
     );
     await user.click(screen.getByRole("button", { name: "Mention a member" }));
     const retry = await screen.findByRole("button", {
-      name: "Retry community search",
+      name: "Retry failed reads",
     });
     const alert = retry.closest("[role='alert']");
     expect(alert).toBeInTheDocument();
-    expect(alert).toHaveTextContent(
-      "Could not search community people. Retry to refresh.",
-    );
+    expect(alert).toHaveTextContent(/Could not search community people/);
+    expect(alert).toHaveTextContent(/Archive|Denied|archived/i);
+
+    const beforeDirectory = directoryCalls;
+    const beforeArchives = archiveCalls;
     failDirectory = false;
     await user.click(retry);
+    // Directory recovered; archive failure remains as the single source.
+    await waitFor(() =>
+      expect(directoryCalls).toBeGreaterThan(beforeDirectory),
+    );
+    await waitFor(() => expect(archiveCalls).toBeGreaterThan(beforeArchives));
+    const archiveRetry = await screen.findByRole("button", {
+      name: "Retry archive information",
+    });
+    failArchives = false;
+    await user.click(archiveRetry);
     await waitFor(() =>
       expect(
-        screen.queryByRole("button", { name: "Retry community search" }),
+        screen.queryByRole("button", { name: "Retry archive information" }),
       ).toBeNull(),
     );
   } finally {
@@ -502,12 +556,109 @@ it("shows community search errors as an inline LoadStatusIndicator action", asyn
   }
 });
 
-it("shows archive and member name failures as inline LoadStatusIndicator actions", async () => {
+it("shows channel membership and member name failures inline and resets name retry priority", async () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const channel2 = "22222222-2222-4222-8222-222222222222";
+  const member2 = keypair();
+  let failRoster = true;
   let failProfiles = true;
-  const { owner } = createPickerSession({
-    onProfiles: async () => {
+  const profilePriorities: (string | undefined)[] = [];
+  const { owner, relay, viewer, member } = createPickerSession({
+    onRoster: async () => {
+      if (failRoster) throw new ReadError("denied", "Denied (403)", 403);
+      return [
+        roster(relay, CHANNEL, [viewer.pubkey, member.pubkey]),
+        metadata(relay, CHANNEL, "General"),
+        roster(relay, channel2, [viewer.pubkey, member2.pubkey]),
+        metadata(relay, channel2, "Second"),
+      ];
+    },
+    onProfiles: async (priority) => {
+      profilePriorities.push(priority);
       if (failProfiles) throw new ReadError("denied", "Denied (403)", 403);
+      return [];
+    },
+  });
+  const user = userEvent.setup();
+  try {
+    const view = render(
+      <MentionPicker
+        session={owner.session}
+        scope="test"
+        channelId={CHANNEL}
+        disabled={false}
+        select={() => true}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Mention a member" }));
+    const rosterRetry = await screen.findByRole("button", {
+      name: "Retry channel membership",
+    });
+    expect(rosterRetry.closest("[role='alert']")).toHaveTextContent(
+      "Could not refresh channel membership.",
+    );
+    failRoster = false;
+    await user.click(rosterRetry);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Retry channel membership" }),
+      ).toBeNull(),
+    );
+
+    // Once membership loads, member names fail on initial background read.
+    const namesRetry = await screen.findByRole("button", {
+      name: "Retry member names",
+    });
+    expect(namesRetry.closest("[role='alert']")).toHaveTextContent(
+      "Names unavailable. Exact public keys still identify recipients.",
+    );
+    expect(profilePriorities[0]).toBe("background");
+
+    // Manual Retry runs once at foreground priority.
+    failProfiles = false;
+    await user.click(namesRetry);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Retry member names" }),
+      ).toBeNull(),
+    );
+    expect(profilePriorities[1]).toBe("foreground");
+
+    // A later member-name read in the same picker returns to background priority.
+    view.rerender(
+      <MentionPicker
+        session={owner.session}
+        scope="test"
+        channelId={channel2}
+        disabled={false}
+        select={() => true}
+      />,
+    );
+    await waitFor(() => expect(profilePriorities.length).toBe(3));
+    expect(profilePriorities[2]).toBe("background");
+  } finally {
+    warn.mockRestore();
+    owner.dispose();
+  }
+});
+
+it("keeps the indicator compact on touch devices and reveals the reason on demand", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = vi.fn((query: string) => ({
+    matches: query === "(hover: none)",
+    media: query,
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })) as unknown as typeof window.matchMedia;
+  let failRelay = true;
+  const { owner } = createPickerSession({
+    onInventory: async () => {
+      if (failRelay) throw new ReadError("denied", "Denied (403)", 403);
       return [];
     },
   });
@@ -519,26 +670,38 @@ it("shows archive and member name failures as inline LoadStatusIndicator actions
         scope="test"
         channelId={CHANNEL}
         disabled={false}
+        inviteAgents
         select={() => true}
       />,
     );
     await user.click(screen.getByRole("button", { name: "Mention a member" }));
-    const retry = await screen.findByRole("button", {
-      name: "Retry member names",
+    const trigger = await screen.findByRole("button", {
+      name: "Retry agent list",
     });
-    const alert = retry.closest("[role='alert']");
+    const alert = trigger.closest("[role='alert']");
     expect(alert).toBeInTheDocument();
-    expect(alert).toHaveTextContent(
-      "Names unavailable. Exact public keys still identify recipients.",
+    // Reason is available to screen readers via sr-only without a visible inline row.
+    expect(alert?.querySelector(".sr-only")).toHaveTextContent(
+      /Could not read agent inventory/,
     );
-    failProfiles = false;
-    await user.click(retry);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+
+    // Tapping the icon reveals the reason and Retry action in a compact popover.
+    await user.click(trigger);
+    const retryAction = await screen.findByRole("button", { name: "Retry" });
+    expect(
+      retryAction.closest("[role='dialog']") ?? retryAction.parentElement,
+    ).toHaveTextContent(/Could not read agent inventory/);
+
+    failRelay = false;
+    await user.click(retryAction);
     await waitFor(() =>
       expect(
-        screen.queryByRole("button", { name: "Retry member names" }),
+        screen.queryByRole("button", { name: "Retry agent list" }),
       ).toBeNull(),
     );
   } finally {
+    window.matchMedia = originalMatchMedia;
     warn.mockRestore();
     owner.dispose();
   }

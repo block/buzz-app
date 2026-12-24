@@ -1725,8 +1725,13 @@ export function createRelaySession(
     transport
       ? inventoryReader(
           transport.readAgentLibrary ? requests.readAgentLibrary : undefined,
-          (signal) =>
-            readRelayLibrary(requests.reader, transport.viewer, signal),
+          (signal, priority) =>
+            readRelayLibrary(
+              requests.reader,
+              transport.viewer,
+              signal,
+              priority,
+            ),
         )
       : undefined,
     notify,
@@ -4300,11 +4305,12 @@ export function createRelaySession(
         recoverable(
           agentLibrary.subscribeRecovery,
           () =>
-            agentLibrary.retained()
+            agentLibrary.recoveryRetained()
               ? loadState(agentLibrary.queries.snapshot())
               : "settled",
           () => {
-            if (agentLibrary.retained()) void agentLibrary.queries.refresh();
+            if (agentLibrary.recoveryRetained())
+              void agentLibrary.queries.refresh({ recovery: true });
           },
           () => {
             if (

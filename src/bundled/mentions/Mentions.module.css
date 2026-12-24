@@ -19,14 +19,19 @@
   min-width: 0;
 }
 .searchRow > :first-child {
-  flex: 1 0 12rem;
+  flex: 1 1 0;
   min-width: 0;
 }
-/* Without hover the reason shows as text, which needs its own line. */
-@media (hover: none) {
-  .searchRow {
-    flex-wrap: wrap;
-  }
+.loadStatus {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.loadStatusPopover {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
 }
 .mentionContent label {
   display: grid;

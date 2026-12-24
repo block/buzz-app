@@ -405,6 +405,18 @@ it("preserves transient vs permanent failure classification for total and partia
       throw new ReadError("denied", "Relay read failed (403)", 403);
     })(signal).catch((error: unknown) => error);
     expect(isTransientFailure(caughtPermanent)).toBe(false);
+
+    // Scheduled recovery ticks make one background read instead of nesting retryRead.
+    const priorities: (string | undefined)[] = [];
+    const recoveryFailure = await inventoryReader(
+      undefined,
+      async (_signal, priority) => {
+        priorities.push(priority);
+        throw new ReadError("unavailable", "Relay read failed (503)", 503);
+      },
+    )(signal, { recovery: true }).catch((error: unknown) => error);
+    expect(isTransientFailure(recoveryFailure)).toBe(true);
+    expect(priorities).toEqual(["background"]);
   } finally {
     warn.mockRestore();
     vi.useRealTimers();

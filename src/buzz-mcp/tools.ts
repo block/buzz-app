@@ -61,6 +61,7 @@ import {
   verifiedProfileSubject,
 } from "../features/relay/verified-profile";
 import { imageType } from "../features/relay/attachment-limits";
+import { REPLY_URL } from "./reply-url";
 import { LIVE_CANVAS_BYTES } from "../features/channel-templates/model";
 import {
   threadChannel,
@@ -2270,7 +2271,15 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
   },
 
   async media_get(tools, args) {
-    const media = await tools.client.media(required(args, "url"));
+    const url = required(args, "url");
+    if (url.startsWith(REPLY_URL)) {
+      const id = url.slice(REPLY_URL.length);
+      const reply = tools.client.toolRequests?.reply(id);
+      if (reply === undefined)
+        throw new Error("Buzz no longer holds that result. Nothing was run.");
+      return reply;
+    }
+    const media = await tools.client.media(url);
     const saved = `Saved ${media.path} (${media.type}, ${media.size} bytes).`;
     const data = media.data ?? media.preview;
     if (data) {

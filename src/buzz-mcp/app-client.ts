@@ -511,6 +511,10 @@ export function appClient(
           check();
           return toolRequests.ask(input, post);
         },
+        reply: (id) => {
+          check();
+          return toolRequests.reply(id);
+        },
       },
     }),
     ...(plugins && {

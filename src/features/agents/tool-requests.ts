@@ -12,6 +12,8 @@
 // is reported as unknown instead of being run again (`interrupted`).
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
+import { REPLY_URL } from "../../buzz-mcp/reply-url";
+import type { Reply } from "../../buzz-mcp/tools";
 import { freezeArray } from "../../shared/freeze-array.ts";
 import type { AgentStore } from "./store";
 
@@ -39,11 +41,33 @@ export const EXPIRES_MS = 7 * 86_400_000;
 const KEPT_MS = 7 * 86_400_000;
 /** How long any request is kept at all. */
 const FORGOTTEN_MS = 30 * 86_400_000;
-/** The longest result kept for the agent. */
+/** The longest result saved for the agent. */
 const RESULT_MAX = 256 * 1024;
+/** How many whole replies are held in memory. */
+const REPLIES_MAX = 16;
+
+/** How an approved call that answered with `reply` is saved. */
+function doneWith(reply: Reply): ToolRequestOutcome {
+  const text = typeof reply === "string" ? reply : (reply.text ?? "");
+  const kept =
+    text.length > RESULT_MAX
+      ? `(The result was too long to keep: ${text.length} characters.)`
+      : text;
+  if (typeof reply === "string" && kept === text)
+    return { status: "done", result: text };
+  const image =
+    typeof reply === "string" ? [] : ["(The tool answered with an image.)"];
+  return {
+    status: "done",
+    result: [...(kept ? [kept] : []), ...image].join("\n"),
+    partial: true,
+  };
+}
 
 export type ToolRequestOutcome =
-  | Readonly<{ status: "done"; result: string }>
+  /** `partial` when the tool answered with more than `result`: an image, or
+   * a text too long to save (see `reply`). */
+  | Readonly<{ status: "done"; result: string; partial?: true }>
   | Readonly<{ status: "failed"; error: string }>
   /** The run was cut off before the tool answered: the app or the agent
    * stopped, or the plugin was turned off. It may or may not have acted, and
@@ -143,6 +167,8 @@ export type AgentToolRequests = Readonly<{
     >,
     post: (id: string) => Promise<unknown>,
   ): Promise<Readonly<{ id: string }>>;
+  /** The whole answer of the agent's approved call, while it is held. */
+  reply(id: string): Reply | undefined;
 }>;
 
 export type ToolRequests = ReturnType<typeof createToolRequests>;
@@ -316,6 +342,9 @@ export function createToolRequests(
   /** Requests being saved for the first time and posted, by id: the same
    * call asked again meanwhile ends as they do. */
   const asking = new Map<string, Promise<ToolRequest>>();
+  /** The last answers that are not saved whole, by request, oldest first.
+   * Agent storage is for small records, so a restart loses them. */
+  const replies = new Map<string, Reply>();
   const listeners = new Set<() => void>();
   let list: readonly ToolRequest[] = freezeArray([]);
   const notify = () => {
@@ -414,6 +443,10 @@ export function createToolRequests(
     get: (id: string) => requests.get(id),
     /** Every request held, oldest first. The same array until one changes. */
     snapshot: () => list,
+    /** The whole answer of request `id`'s call, when it was not saved whole
+     * and is still held; only for the `agent` that asked. */
+    reply: (agent: string, id: string) =>
+      requests.get(id)?.agent === agent ? replies.get(id) : undefined,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {
@@ -543,7 +576,7 @@ export function createToolRequests(
     async approve(
       id: string,
       shown: string,
-      run: (request: ToolRequest) => Promise<string | undefined>,
+      run: (request: ToolRequest) => Promise<Reply | undefined>,
       prepare: (request: ToolRequest) => void = () => {},
     ) {
       await loaded;
@@ -568,14 +601,12 @@ export function createToolRequests(
         try {
           const result = await run(approved);
           outcome =
-            result === undefined
-              ? { status: "unknown" }
-              : result.length > RESULT_MAX
-                ? {
-                    status: "done",
-                    result: `Done. The result was too long to keep (${result.length} characters).`,
-                  }
-                : { status: "done", result };
+            result === undefined ? { status: "unknown" } : doneWith(result);
+          if (result !== undefined && "partial" in outcome) {
+            replies.set(id, result);
+            const [oldest] = replies.keys();
+            if (oldest && replies.size > REPLIES_MAX) replies.delete(oldest);
+          }
         } catch (error) {
           outcome = {
             status: "failed",
@@ -620,6 +651,7 @@ export function createToolRequests(
         if (!gone(request.agent) || busy.has(request.id)) continue;
         if (request.state === "approved" && !request.outcome) continue;
         requests.delete(request.id);
+        replies.delete(request.id);
         await store.set(TOOL_REQUEST_PREFIX + request.id, null);
         await store.set(ANSWER_PREFIX + request.id, null);
       }
@@ -644,8 +676,9 @@ export function createToolRequests(
   };
 }
 
-/** What the agent is told once its owner answered, or the call ended. */
-export function toolRequestAnswer(request: ToolRequest) {
+/** What the agent is told once its owner answered, or the call ended. `held`
+ * is whether the whole of a partial result can still be had. */
+export function toolRequestAnswer(request: ToolRequest, held: boolean) {
   const call = `${request.tool} (request ${request.id})`;
   if (request.state === "denied")
     return `Your owner answered No to ${call}. It was not run. Do not ask for the same call again.`;
@@ -653,7 +686,13 @@ export function toolRequestAnswer(request: ToolRequest) {
     return `Your owner wants a change before ${call} runs. It was not run. Their note: ${request.note ?? ""}`;
   const outcome = request.outcome;
   if (outcome?.status === "done")
-    return `Your owner answered Yes to ${call}. Buzz ran it once, with the arguments you asked with. Its result:\n${outcome.result}`;
+    return `Your owner answered Yes to ${call}. Buzz ran it once, with the arguments you asked with. Its result:\n${outcome.result}${
+      !outcome.partial
+        ? ""
+        : held
+          ? `\nGet the whole result now with media_get, url "${REPLY_URL}${request.id}". Buzz holds it only until it restarts.`
+          : "\nThe whole result is gone: Buzz let go of it before you were told. The call is not run again."
+    }`;
   if (outcome?.status === "failed")
     return `Your owner answered Yes to ${call}, and it failed: ${outcome.error}\nIt is not tried again. Ask again if it is still needed.`;
   return `Your owner answered Yes to ${call}, but the call was cut off before it answered. It may or may not have happened, and it is not tried again. Check before you ask for it again.`;

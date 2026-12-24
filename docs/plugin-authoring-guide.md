@@ -2161,7 +2161,9 @@ if (ctx.agents.toolRequests === true)
   message that carries it holds only `question`, which that conversation's
   members can read, so keep private values out of it.
 - On Yes, Buzz calls `call` once with the saved arguments and wakes the agent
-  with the result. `client` is the agent's, but it cannot read files, and
+  with the result. An image, or a text over 256 KiB, is not in the wake and is
+  not saved: Buzz holds it until it restarts, and the wake tells the agent to
+  get it with `media_get`. `client` is the agent's, but it cannot read files, and
   `context` holds the conversation's `channel`, `root` and `sourceRoot`.
 - `call` has no timeout, and automatic updates wait for it as they do for a
   working agent. The agent's type cannot change meanwhile either, so limit

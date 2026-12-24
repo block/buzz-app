@@ -892,7 +892,7 @@ async function runToolRequest(
   service: object,
   request: ToolRequest,
   running: AbortSignal,
-): Promise<string | undefined> {
+): Promise<Reply | undefined> {
   const host = toolRequestHostOf(service);
   const key = request.agent as AgentKey;
   const tool = host.tool(request.tool);
@@ -947,7 +947,7 @@ async function runToolRequest(
       args: JSON.parse(request.arguments) as Record<string, unknown>,
       approved: true,
     });
-    return typeof reply === "string"
+    return typeof reply === "string" || typeof reply?.data === "string"
       ? reply
       : (reply?.text ?? "Done. The tool answered without text.");
   } catch (error) {
@@ -966,7 +966,7 @@ async function checkedToolRequest(
   service: object,
   request: ToolRequest,
   running: AbortSignal,
-): Promise<string | undefined> {
+): Promise<Reply | undefined> {
   const protection = () =>
     toolRequestHostOf(service).protection(request.agent as AgentKey);
   const before = protection();
@@ -988,7 +988,7 @@ async function checkedToolRequest(
       return error instanceof Error ? error.message : String(error);
     }
   };
-  let result: string | undefined;
+  let result: Reply | undefined;
   try {
     result = await runToolRequest(service, request, running);
   } catch (error) {
@@ -1465,7 +1465,11 @@ export class AgentsService extends Service implements Agents {
               // Asked outside a thread: a channel drops a wake that has
               // neither a thread nor `topLevel`.
               ...(request.root ? { root: request.root } : { topLevel: true }),
-              text: toolRequestAnswer(request),
+              text: toolRequestAnswer(
+                request,
+                toolRequestsOf(this).reply(request.agent, request.id) !==
+                  undefined,
+              ),
             },
             { plugin: request.plugin },
           ),
@@ -2253,6 +2257,7 @@ export class AgentsService extends Service implements Agents {
           );
           return { id: request.id };
         },
+        reply: (id) => toolRequestsOf(this).reply(agent.key, id),
       }),
       handoff: (agent, { from, ...wake }) =>
         this.wakeIn(agent.key, wake, { from }),

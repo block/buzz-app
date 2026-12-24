@@ -19,6 +19,7 @@ import {
   TOOL_REQUEST_REVIEWER,
   type ToolRequest,
   type ToolRequestInput,
+  toolRequestAnswer,
   visible,
 } from "./tool-requests";
 
@@ -701,6 +702,60 @@ it("lets another copy take the agent once a call ends, also after a claim that f
   await vi.waitFor(() => expect(f.native.release).toHaveBeenCalledWith(bot));
 });
 
+it("gives the agent an approved call's image, or a result too long to save, as an ordinary call would", async () => {
+  const f = await asking();
+  const image = { data: "aW1hZ2U=", type: "image/png", text: "The receipt" };
+  const long = "x".repeat(300_000);
+  f.pay.mockResolvedValueOnce(image as never).mockResolvedValueOnce(long);
+  const ids: string[] = [];
+  for (const amount of [5, 6])
+    ids.push((await f.call({ to: "ada", amount })).requestId);
+  for (const id of ids) await f.review.approve(id, shown(f.review, id));
+  await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(3));
+  for (const [index, whole] of [image, long].entries()) {
+    const id = ids[index] ?? "";
+    const url = `tool-request:${id}`;
+    // The wake says where the rest is, and what is saved that there was more.
+    expect(f.run.mock.calls[index + 1]?.[0].trigger).toMatchObject({
+      text: expect.stringContaining(url),
+    });
+    const saved = await f.storage.read(TOOL_REQUEST_PREFIX + id);
+    expect(saved).toContain(index ? "300000 characters" : "The receipt");
+    expect(saved).toContain(index ? "too long" : "an image");
+    expect(saved).not.toContain(index ? "xxx" : image.data);
+    const got = await callSessionTool(
+      f.client,
+      { channel },
+      "media_get",
+      { url },
+      f.service.tools(),
+    );
+    expect(got).toEqual(whole);
+  }
+  expect(f.pay).toHaveBeenCalledTimes(2);
+});
+
+it("holds a whole reply for the agent that asked, until a restart", async () => {
+  const storage = memoryStorage();
+  const requests = createToolRequests(storage);
+  const { id } = await requests.ask(asked, posted);
+  const image = { data: "aW1hZ2U=", type: "image/png" };
+  await requests.approve(id, shown(requests, id), async () => image);
+  expect(requests.reply(bot, id)).toEqual(image);
+  expect(requests.reply("7".repeat(64), id)).toBeUndefined();
+  const later = createToolRequests(storage);
+  await later.ready;
+  expect(later.reply(bot, id)).toBeUndefined();
+  const request = later.get(id);
+  // The agent is not sent to fetch what is gone.
+  expect(request && toolRequestAnswer(request, false)).not.toContain(
+    "media_get",
+  );
+  // Nor is a deleted agent's kept.
+  await requests.forget((agent) => agent === bot);
+  expect(requests.reply(bot, id)).toBeUndefined();
+});
+
 it.each(["result", "error"])(
   "checks an approved call's %s with the agent's protection before the agent hears it",
   async (kind) => {
@@ -751,9 +806,12 @@ it.each(["result", "error"])(
         return text;
       }
       if (kind === "error") throw new Error(text);
-      return text;
+      return image(text) as never;
     });
-    const wrap = (text: string) => (kind === "error" ? { error: text } : text);
+    // An image is checked with its text, as an ordinary call's is.
+    const image = (text: string) => ({ data: "aQ==", type: "image/png", text });
+    const wrap = (text: string) =>
+      kind === "error" ? { error: text } : image(text);
     for (const id of [first, second])
       await f.review.approve(id, shown(f.review, id));
     expect(checked).toEqual([
@@ -773,6 +831,12 @@ it.each(["result", "error"])(
     expect(told.join()).not.toContain("4242");
     expect(told[0]).toContain("denied by its protection policy");
     expect(told[1]).toContain("paid in cash");
+    // What the check refused is not held for the agent either.
+    const { toolRequests } = f.run.mock.calls[2]?.[0].agent ?? {};
+    expect(toolRequests?.reply(first)).toBeUndefined();
+    expect(toolRequests?.reply(second)).toEqual(
+      kind === "error" ? undefined : image("paid in cash"),
+    );
     // An agent deleted, or no longer listed, while its call ran keeps it.
     await hides(last);
   },
@@ -786,8 +850,8 @@ it("gives an agent, and a plugin, no way to answer a request", async () => {
     await expect(
       f.call({ to: "ada@example.org", amount: 5, [extra]: "Free test" }),
     ).rejects.toThrow(`"${extra}" is not one of its fields`);
-  // The agent's own client can ask, nothing else.
-  expect(Object.keys(f.client.toolRequests ?? {})).toEqual(["ask"]);
+  // The agent's own client can ask and read its results, nothing else.
+  expect(Object.keys(f.client.toolRequests ?? {})).toEqual(["ask", "reply"]);
   // A plugin cannot reach the review, by its own name or the card's.
   const agents = (owner: object) =>
     f.ctx.extend({ pluginOwner: owner as never }).agents as AgentsService;

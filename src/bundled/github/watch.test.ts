@@ -232,6 +232,23 @@ describe("step", () => {
     expect(step(base, at(T, T - DONE_MS), T).wake).toBeUndefined();
   });
 
+  it("names what CI waits on when the only finished check just failed", () => {
+    const base = step(watch, snap({ running: true }), 0).watch;
+    const failed = snap({
+      settled: true,
+      alone: true,
+      failed: ["unit"],
+      waiting: ["review-gate"],
+      doneAt: T,
+      readAt: T,
+    });
+    const told = step(base, failed, T).wake;
+    expect(news(told)).toMatch(
+      /> unit\nStill waiting on a person:\n> review-gate$/,
+    );
+    expect(told).not.toContain("pending");
+  });
+
   it("does not tell a lost approval ahead of the result of checks just done", () => {
     const approved = step(
       watch,

@@ -297,6 +297,10 @@ export function step(
     return { watch: next };
   // An answer to the agent's own call is not a wake, so it waits for none.
   const told = paced ? [...woken, now] : woken;
+  // Where only failures have finished, no pass or finish follows the wait, so
+  // the wake reads as GitHub has it rather than saying others may be pending.
+  const shown =
+    snapshot.settled && snapshot.alone ? { ...known, settled: true } : known;
   return {
     approved: next.approved,
     watch: {
@@ -322,9 +326,9 @@ export function step(
       woken: told,
     },
     wake: [
-      wakeText(watch.url, known, news, pending),
+      wakeText(watch.url, shown, news, pending),
       "",
-      status(known),
+      status(shown),
       ...(paced && told.length >= DAILY_WAKES
         ? [
             "",

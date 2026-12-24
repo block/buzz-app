@@ -21,6 +21,8 @@ import {
   secondRoot,
   fixture,
   entry,
+  telemetry,
+  telemetryTurn,
 } from "../messages/typing-indicator-testing";
 import { ConversationService } from "./service";
 import type { RelaySession } from "../relay/session";
@@ -699,8 +701,27 @@ it("offers remote Stop only with permission and never for another thread", async
   );
   view.rerender(bubble());
   expect(view.container).toBeEmptyDOMElement();
+  const unknown = telemetryTurn("unknown");
+  const sibling = telemetryTurn(
+    "sibling",
+    `Scope: thread\nThread root: ${secondRoot}`,
+  );
+  f.update([], telemetry(unknown, sibling));
+  expect(view.container).toBeEmptyDOMElement();
   f.update([{ pubkey: agent, channelId: "channel" }, entry(agent, secondRoot)]);
   await user.click(screen.getByRole("button", { name: /Agent working/ }));
   expect(await screen.findByRole("dialog")).toBeVisible();
   expect(screen.queryByRole("button", { name: /^Stop/ })).toBeNull();
+
+  f.update(
+    [],
+    telemetry(unknown, sibling, telemetryTurn("main", "Scope: channel")),
+  );
+  await user.click(screen.getByRole("button", { name: "Stop Agent" }));
+  expect(interrupt).toHaveBeenCalledTimes(2);
+  expect(interrupt).toHaveBeenLastCalledWith(
+    agent,
+    { channelId: "channel", threadRootId: null },
+    f.session.agentActivity,
+  );
 });

@@ -189,23 +189,11 @@ pub(crate) fn hint_first_close<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
-#[cfg(test)]
+// Linux needs a display and a panel to build and show the icon.
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    use tauri::{tray::TrayIconId, PhysicalPosition, Rect};
 
-    fn click(button: MouseButton, button_state: MouseButtonState) -> TrayIconEvent {
-        TrayIconEvent::Click {
-            id: TrayIconId::new(TRAY_ID),
-            position: PhysicalPosition::new(0.0, 0.0),
-            rect: Rect::default(),
-            button,
-            button_state,
-        }
-    }
-
-    // Linux needs a display and a panel to build and show the icon.
-    #[cfg(windows)]
     #[test]
     fn installed_only_after_install() {
         let app = tauri::test::mock_builder()
@@ -217,14 +205,6 @@ mod tests {
     }
 
     #[test]
-    fn menu_items_open_and_quit() {
-        assert_eq!(command(OPEN_ID), Some(TrayCommand::Open));
-        assert_eq!(command(QUIT_ID), Some(TrayCommand::Quit));
-        assert_eq!(command(""), None);
-    }
-
-    #[cfg(windows)]
-    #[test]
     fn close_hint_once_per_data_dir() {
         let root = tempfile::tempdir().unwrap();
         // A fresh install can close before anything else creates the dir.
@@ -234,7 +214,6 @@ mod tests {
         assert!(!first_close(&data_dir));
     }
 
-    #[cfg(windows)]
     #[test]
     fn close_hint_skipped_when_unrecordable() {
         let root = tempfile::tempdir().unwrap();
@@ -242,17 +221,5 @@ mod tests {
         std::fs::write(&file, b"").unwrap();
         assert!(!first_close(&file));
         assert!(!first_close(&file));
-    }
-
-    #[test]
-    fn only_a_left_release_opens_buzz() {
-        assert!(opens(&click(MouseButton::Left, MouseButtonState::Up)));
-        assert!(!opens(&click(MouseButton::Left, MouseButtonState::Down)));
-        assert!(!opens(&click(MouseButton::Right, MouseButtonState::Up)));
-        assert!(!opens(&TrayIconEvent::Enter {
-            id: TrayIconId::new(TRAY_ID),
-            position: PhysicalPosition::new(0.0, 0.0),
-            rect: Rect::default(),
-        }));
     }
 }

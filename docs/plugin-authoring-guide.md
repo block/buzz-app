@@ -2189,7 +2189,8 @@ if (ctx.agents.toolRequests === true)
 - Where `ctx.agents.approvedRequests === true`, a plugin can read the requests
   for its own tools. `pendingRequests()` lists those that wait, as
   `{ id, agent, tool, args, question, channel, root?, askedAt }`;
-  `ctx.agents.subscribe` tells when it changes. The call that follows a Yes has
+  `ctx.agents.subscribe` tells when it changes, but not when one expires: that
+  one is left out from the next read on. The call that follows a Yes has
   `context.request`, and `approvedRequest(id)` gives
   `{ id, tool, args, state }` for it. `state` is `"approved"` only while Buzz
   runs that call, then `"done"`, `"failed"` or `"unknown"`. It is `undefined`

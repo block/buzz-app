@@ -1962,7 +1962,8 @@ export type Agents = {
   ): import("./tool-requests").ApprovedToolRequest | undefined;
   /** The requests for this plugin's tools that wait for the owner, oldest
    * first. Only the card answers one. The same array until they change;
-   * `subscribe` tells when. */
+   * `subscribe` tells when, except that an expired one is left out from the
+   * next read on. */
   pendingRequests?(): readonly import("./tool-requests").PendingToolRequest[];
   /** Host receipts and a guarded wake for messages this plugin's tools queued. */
   readonly messageDelivery?: AgentMessageDelivery | undefined;

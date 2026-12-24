@@ -933,9 +933,6 @@ impl Profile {
 
     fn write(&self, file: &Incarnations) -> Result<()> {
         let bytes = serde_json::to_vec(file).map_err(|e| Error::Io(e.to_string()))?;
-        if self.file.parent().is_none() {
-            return Err(Error::Invalid("profile"));
-        }
         buzz_atomic_write::atomic_write(&self.file, &bytes).map_err(io)
     }
 

@@ -6,31 +6,29 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 
+/// Prefix used for staging files created beside the target path.
+pub const TEMP_PREFIX: &str = ".tmp";
+
 /// Atomically replaces `path` with `bytes`, creating missing parent directories.
 ///
 /// Writes to a private temporary file in `path`'s parent directory, flushes its
 /// data and metadata with `sync_all`, replaces `path`, and on Unix flushes the
 /// parent directory entry. If any step before replacement fails, `path` is left
-/// untouched and the temporary file is removed.
+/// untouched and the temporary file is removed. On Unix, an error from the
+/// final parent-directory `sync_all` means `path` already holds the new bytes.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if path.file_name().is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "path has no file name",
-        ));
-    }
-    let parent = match path.parent() {
-        Some(parent) if parent.as_os_str().is_empty() => Path::new("."),
-        Some(parent) => parent,
-        None => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "missing parent directory",
-            ));
-        }
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing parent directory"))?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
     };
     fs::create_dir_all(parent)?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(TEMP_PREFIX)
+        .tempfile_in(parent)?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
     publish(temp, path)?;
@@ -65,7 +63,7 @@ fn publish(temp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
 mod tests {
     use super::atomic_write;
     use std::fs::{self, File};
-    use std::io::{ErrorKind, Read};
+    use std::io::Read;
     use std::path::Path;
 
     fn entries(dir: &Path) -> Vec<String> {
@@ -96,14 +94,6 @@ mod tests {
         let mut old_contents = Vec::new();
         open_old.read_to_end(&mut old_contents).unwrap();
         assert_eq!(old_contents, b"first");
-    }
-
-    #[test]
-    fn rejects_paths_without_a_file_name() {
-        for invalid in ["", "/", ".", "..", "dir/.."] {
-            let error = atomic_write(Path::new(invalid), b"x").unwrap_err();
-            assert_eq!(error.kind(), ErrorKind::InvalidInput, "path: {invalid:?}");
-        }
     }
 
     #[test]

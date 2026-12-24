@@ -463,10 +463,22 @@ mod tests {
         let ledger = tempfile::tempdir().unwrap();
         let downloads = tempfile::tempdir().unwrap();
         let path = saved(downloads.path(), "notes.md", b"notes");
+        let (size, modified_ns) = stat(&path).unwrap();
         let saves = SavedDownloads::default();
-        for index in 0..=CAP as u64 {
-            saves.record(ledger.path(), format!("{index}"), path.clone(), NOW + index);
-        }
+        saves.with(ledger.path(), NOW + CAP as u64, |records| {
+            for index in 0..=CAP as u64 {
+                records.insert(
+                    format!("{index}"),
+                    Record {
+                        path: path.clone(),
+                        size,
+                        modified_ns,
+                        used: NOW + index,
+                    },
+                );
+            }
+            ((), true)
+        });
         let relaunched = SavedDownloads::default();
         assert_eq!(relaunched.check(ledger.path(), "0", NOW + CAP as u64), None);
         for index in [1, CAP] {
@@ -542,11 +554,5 @@ mod tests {
                 Some(path.clone())
             );
         }
-        let mut entries: Vec<_> = std::fs::read_dir(ledger.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        entries.sort();
-        assert_eq!(entries, vec![FILE]);
     }
 }

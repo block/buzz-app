@@ -1794,6 +1794,93 @@ it("reveals a nested marker again after collapse and shows the new reply", async
   expect(await within(comments).findByText("Follow-up")).toBeVisible();
 });
 
+it("reveals an image again after its branch is collapsed and keeps the addressed draft", async () => {
+  const peer = keypair();
+  const { user, publish } = await setupReview({
+    kind: "image",
+    replies: (_, root) => {
+      const question = message(peer, "one", "Which version?", 2, [
+        ["e", root.id, "", "reply"],
+      ]);
+      const topic = message(peer, "one", "Alternatives", 3, [
+        ["e", root.id, "", "reply"],
+      ]);
+      const image = message(peer, "one", "Alternate crop", 4, [
+        ["e", root.id, "", "root"],
+        ["e", topic.id, "", "reply"],
+        ["imeta", "url https://fixture.test/alternate.png", "m image/png"],
+      ]);
+      return [question, topic, image];
+    },
+  });
+  const thread = within(
+    await screen.findByRole("complementary", { name: "Thread" }),
+  );
+  const row = (await thread.findByText("Which version?")).closest<HTMLElement>(
+    "[data-message-id]",
+  );
+  assert.exists(row);
+  await user.hover(row);
+  await user.click(within(row).getByRole("button", { name: "Reply" }));
+  await user.type(thread.getByRole("textbox"), "Keep the original");
+  expect(thread.queryByText("Alternate crop")).toBeNull();
+  const next = screen.getByRole("button", { name: "Next image" });
+  await user.click(next);
+  expect(await thread.findByText("Alternate crop")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Previous image" }));
+  await user.click(thread.getByRole("button", { name: "Collapse 1 reply" }));
+  expect(thread.queryByText("Alternate crop")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Next image" }));
+  expect(await thread.findByText("Alternate crop")).toBeVisible();
+  await user.click(thread.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(publish).toHaveBeenCalled());
+  const sent = publish.mock.calls.find(([event]) => event.kind === 9)?.[0];
+  expect(sent?.content).toContain("Keep the original");
+  expect(sent?.tags).toContainEqual(["e", row.dataset.messageId, "", "reply"]);
+});
+
+it("keeps a timed comment in place between gallery moves", async () => {
+  const peer = keypair();
+  const url = "https://fixture.test/other.mp4";
+  const { user } = await setupReview({
+    kind: "video",
+    extraRootTags: [
+      ["imeta", "url https://fixture.test/still.png", "m image/png"],
+    ],
+    replies: (_, root) => {
+      const topic = message(peer, "one", "More clips", 2, [
+        ["e", root.id, "", "reply"],
+      ]);
+      const clip = message(peer, "one", "Other clip", 3, [
+        ["e", root.id, "", "root"],
+        ["e", topic.id, "", "reply"],
+        ["imeta", `url ${url}`, "m video/mp4"],
+      ]);
+      const note = message(peer, "one", "⏱ 0:21 — Check here", 4, [
+        ["e", root.id, "", "reply"],
+        ["buzz:media", url],
+      ]);
+      const last = message(peer, "one", "Last image", 5, [
+        ["e", root.id, "", "root"],
+        ["e", topic.id, "", "reply"],
+        ["imeta", "url https://fixture.test/last.png", "m image/png"],
+      ]);
+      return [topic, clip, note, last];
+    },
+  });
+  const thread = within(
+    await screen.findByRole("complementary", { name: "Thread" }),
+  );
+  await user.click(await screen.findByRole("button", { name: "Next media" }));
+  await screen.findByText("2 / 4");
+  expect(thread.queryByText("Other clip")).toBeNull();
+  await user.click(thread.getByRole("button", { name: "0:21" }));
+  await screen.findByText("3 / 4");
+  expect(thread.queryByText("Other clip")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Next media" }));
+  expect(await thread.findByText("Last image")).toBeVisible();
+});
+
 it("reveals the next image’s branch after jumping to a video marker", async () => {
   const peer = keypair();
   const imageUrl = "https://fixture.test/gallery-second.png";

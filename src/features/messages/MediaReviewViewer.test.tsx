@@ -251,6 +251,11 @@ it("expands the branch holding the reading anchor when opened over a nested repl
     "getBoundingClientRect",
   ).mockReturnValue(new DOMRect(0, 0, 100, 50));
   const owner = reviewSession(viewer, [root, parent, nested]);
+  const scroll = HTMLElement.prototype.scrollIntoView;
+  const placed: HTMLElement[] = [];
+  HTMLElement.prototype.scrollIntoView = function () {
+    placed.push(this);
+  };
   try {
     render(
       <MediaReviewViewer
@@ -266,8 +271,15 @@ it("expands the branch holding the reading anchor when opened over a nested repl
         close={() => {}}
       />,
     );
-    expect(await screen.findByText("Nested anchor")).toBeVisible();
+    const anchor = await screen.findByText("Nested anchor");
+    await waitFor(() =>
+      expect(placed.some((row) => row.contains(anchor))).toBe(true),
+    );
+    expect(anchor).toBeVisible();
+    expect(anchor.closest("[data-message-id]")).not.toHaveFocus();
   } finally {
+    if (scroll) HTMLElement.prototype.scrollIntoView = scroll;
+    else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
     vi.restoreAllMocks();
     thread.remove();
   }

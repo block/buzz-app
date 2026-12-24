@@ -871,6 +871,8 @@ type ThreadBodyProps = Omit<
   Composer?: typeof MessageComposer;
   /** A host can reveal a row already verified in this view without retargeting the reader. */
   revealLoaded?: boolean;
+  /** A restored reading position is not a new arrival. */
+  revealMark?: boolean;
   playback?: { url: string; seek(seconds: number): void } | undefined;
   /** Only the panel that claimed the workspace draft may offer it here. */
   mainComposer?: boolean;
@@ -885,6 +887,7 @@ type ThreadBodyProps = Omit<
 export function ThreadBody({
   Composer = MessageComposer,
   revealLoaded,
+  revealMark = true,
   playback,
   localOnly,
   intro,
@@ -2276,10 +2279,12 @@ export function ThreadBody({
         navigation?.target.kind === "conversation" &&
         navigation.target.panel === "members"
       ),
-    mark: !(
-      navigation?.target.kind === "conversation" &&
-      navigation.target.panel === "members"
-    ),
+    mark:
+      revealMark &&
+      !(
+        navigation?.target.kind === "conversation" &&
+        navigation.target.panel === "members"
+      ),
     settled: revealSettled,
     messageId,
     signal: active ? revealSignal : undefined,

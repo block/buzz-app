@@ -3386,15 +3386,6 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   border-radius: inherit;
   clip-path: var(--media-corner-clip, none);
 }
-/* Only the gutter avatar: an avatar inside a comment keeps its own size. */
-.mediaReviewViewer .mediaReviewComment .message > :first-child,
-.mediaReviewViewer .mediaReviewComment .messageAvatar [data-avatar-shape] {
-  width: 1.5rem;
-  height: 1.5rem;
-  min-width: 1.5rem;
-  min-height: 1.5rem;
-  font-size: var(--text-caption);
-}
 @container media-review (max-width: 51.25rem) {
   .mediaReviewViewer {
     grid-template-columns: minmax(0, 1fr);

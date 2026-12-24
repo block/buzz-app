@@ -350,12 +350,19 @@ function ReviewShell({
   }, [rootId, loading, replies.length]);
   const prepareSidebarMotion = useReviewSidebarMotion(frame, commentsOpen);
   const [commentsMotion, setCommentsMotion] = useState(false);
-  const selectionCounter = useRef(0);
-  const [selectedComment, setSelectedComment] = useState<{
+  // A time clicked in the thread changes playback without moving the reader.
+  const [threadTarget, setThreadTarget] = useState<{
     id: string;
-    attachmentUrl: string;
     request: number;
   }>();
+  const revealMessage = (id: string) =>
+    setThreadTarget((prior) => ({ id, request: (prior?.request ?? 0) + 1 }));
+  const revealOwner = (url: string) => {
+    const owner = editMessages.find((row) =>
+      row.attachments.some((item) => item.url === url),
+    );
+    if (owner) revealMessage(owner.id);
+  };
 
   const profiles = useRowProfiles(session.profiles, replies);
   const [currentTime, setCurrentTime] = useState(initialTime);
@@ -412,15 +419,6 @@ function ReviewShell({
       ? (mediaAttachments.find((item) => item.url === selectedImageUrl) ??
         attachment)
       : attachment;
-  if (
-    selectedComment &&
-    selectedComment.attachmentUrl !== displayedAttachment.url
-  )
-    setSelectedComment(undefined);
-  const activeSelectedComment =
-    selectedComment?.attachmentUrl === displayedAttachment.url
-      ? selectedComment
-      : undefined;
   const mediaTitle =
     displayedAttachment.name?.trim() ||
     (displayedAttachment.kind === "video" ? "Video" : "Image");
@@ -434,6 +432,7 @@ function ReviewShell({
       // The stage may unmount and an end-arrow may become disabled.
       // Keep subsequent keyboard events inside the surviving dialog.
       frame.current?.focus({ preventScroll: true });
+      revealOwner(next.url);
       selectAttachment(next, 0);
     }
   };
@@ -504,12 +503,8 @@ function ReviewShell({
       }),
     [hostThread, close],
   );
-  const displayedOwner = editMessages.find((row) =>
-    row.attachments.some((item) => item.url === displayedAttachment.url),
-  );
   const reveal =
-    activeSelectedComment?.id ??
-    (selectionRequest ? displayedOwner?.id : undefined) ??
+    threadTarget?.id ??
     (replies.some((row) => row.id === readingAnchor)
       ? readingAnchor
       : messageId);
@@ -610,14 +605,10 @@ function ReviewShell({
                       sourceThreadId={sourceRootId}
                       active={commentsOpen}
                       shown={commentsOpen}
-                      revealSelected={
-                        !!activeSelectedComment || reveal !== rootId
-                      }
+                      revealSelected={!!threadTarget || reveal !== rootId}
                       revealLoaded
-                      // Marker and gallery requests advance independently.
-                      revealRequest={
-                        activeSelectedComment?.request ?? -selectionRequest
-                      }
+                      revealRequest={threadTarget?.request}
+                      revealMark={!!threadTarget}
                       revealFocus={false}
                       conversationKind={conversationKind}
                       onOpenLink={openLink}
@@ -677,12 +668,7 @@ function ReviewShell({
           initialTime={initialTime}
           markers={markers}
           onMarker={(id) => {
-            selectionCounter.current += 1;
-            setSelectedComment({
-              id,
-              attachmentUrl: displayedAttachment.url,
-              request: selectionCounter.current,
-            });
+            revealMessage(id);
             setCommentsOpen(true);
           }}
           onError={() => setMediaFailed(true)}
@@ -710,7 +696,10 @@ function ReviewShell({
               : mediaAttachments.filter((item) => item.kind === "image")
           }
           selectedUrl={mixedGallery ? attachment.url : selectedImageUrl}
-          select={setSelectedImageUrl}
+          select={(url) => {
+            setSelectedImageUrl(url);
+            revealOwner(url);
+          }}
           media={(url, size) => session.media(url, size, channelId)}
           onOpenLink={onOpenLink}
         />

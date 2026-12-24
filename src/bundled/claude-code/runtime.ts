@@ -1,4 +1,3 @@
-import { readSubthread } from "../../features/relay/subthread";
 import {
   mcpFingerprint,
   mcpGeneration,
@@ -103,7 +102,10 @@ import {
   recentNotesSection,
   recentNotesSectionResult,
 } from "../../features/agent-harness/core-memory";
-import { readAuthorNames } from "../../features/agent-harness/author-names";
+import {
+  readConversation,
+  unseenAfter,
+} from "../../features/agent-harness/conversation";
 import {
   readProject,
   worksElsewhere,
@@ -128,13 +130,7 @@ import type {
   SessionState,
   SessionUsage,
 } from "../../features/agents/service";
-import {
-  CONTEXT_LIMIT,
-  type Scope,
-  steerPrompt,
-  systemPrompt,
-  turnPrompt,
-} from "./prompt";
+import { type Scope, steerPrompt, systemPrompt, turnPrompt } from "./prompt";
 import {
   AgentSessions,
   type Attribute,
@@ -252,8 +248,6 @@ const agentEnv = (
     ...(agent && mcpSlots?.length && { mcpSlots }),
   };
 };
-const CONVERSATION_READ_TIMEOUT_MS = 4_000;
-const CHAT = [9, 40002];
 
 type Entry = {
   project: ProjectSource;
@@ -2516,73 +2510,29 @@ export class ClaudeRuntime {
           ? rootId
           : undefined;
     const seen = fresh ? 0 : entry.sessions.seen(key, contextRoot);
-    // Read alongside the conversation: only a Solo chat's Canvas is handed over.
-    const canvas = reads?.canvas?.bind(reads);
     const owner = entry.handle?.owner;
-    const reading = solo
-      ? readProject(
-          canvas && owner ? () => canvas(channelId, owner) : undefined,
-          worksElsewhere(
-            reads ? this.folder(agent.key, key) : undefined,
-            sectionsOf(entry.handle, key),
-          ),
-        )
-      : Promise.resolve(undefined);
-    let earlier: readonly EventData[] = [];
-    // A chat its owner is still creating has nothing earlier to read.
-    if (reads && !summary?.starting && (thread || dm || topLevel))
-      try {
-        const budget = AbortSignal.timeout(CONVERSATION_READ_TIMEOUT_MS);
-        const events = await reads.read(
-          thread && !topLevel
-            ? [
-                {
-                  ids: [...new Set([rootId, ...(route ? [route.parent] : [])])],
-                  "#h": [channelId],
-                  limit: route ? 2 : 1,
-                },
-                { kinds: CHAT, "#h": [channelId], "#e": [rootId], limit: 200 },
-              ]
-            : [{ kinds: CHAT, "#h": [channelId], limit: CONTEXT_LIMIT + 1 }],
-          budget,
-        );
-        earlier = events
-          .filter(
-            (item) =>
-              CHAT.includes(item.kind) &&
-              item.tags.some(
-                ([key, value]) => key === "h" && value === channelId,
-              ) &&
-              item.id !== event.id &&
-              item.created_at <= event.created_at,
+    // Read alongside the conversation: only a Solo chat's Canvas is handed over.
+    const [conversation, loadedProject, folders] = await Promise.all([
+      readConversation(reads, {
+        label: "Claude",
+        event,
+        channelId,
+        channel: summary,
+        topLevel,
+        route,
+        unseen: unseenAfter(seen, agent.pubkey),
+      }),
+      solo
+        ? readProject(
+            reads,
+            owner,
+            channelId,
+            worksElsewhere(
+              reads ? this.folder(agent.key, key) : undefined,
+              sectionsOf(entry.handle, key),
+            ),
           )
-          .sort((a, b) => a.created_at - b.created_at);
-        if (route && event.id !== route.parent) {
-          earlier = (
-            await readSubthread(
-              earlier,
-              { channel: channelId, root: route.root, anchor: route.parent },
-              CHAT,
-              (filters) => reads.read(filters, budget),
-            )
-          ).events;
-        }
-      } catch (error) {
-        earlier = [];
-        console.warn("Claude could not read the conversation", error);
-      }
-    const unseen = earlier.filter(
-      (item) =>
-        item.created_at > seen && (!seen || item.pubkey !== agent.pubkey),
-    );
-    const signingAuthority = reads?.workflowAuthority();
-    const [names, loadedProject, folders] = await Promise.all([
-      readAuthorNames(
-        reads,
-        [event, ...unseen.slice(-CONTEXT_LIMIT)],
-        signingAuthority,
-      ),
-      reading,
+        : undefined,
       referencedFolders(event, owner, reads?.scope),
     ]);
     const commit = current();
@@ -2634,15 +2584,12 @@ export class ClaudeRuntime {
         : thread
           ? { thread }
           : {}),
-      context: unseen,
+      ...conversation,
       contextRoot,
       memory,
       recentNotes: notes,
       promptBase,
-      total: earlier.length + 1,
-      names,
       owner,
-      ...(signingAuthority ? { signingAuthority } : {}),
       ...(section ? { project: section } : {}),
       ...(scope === "community" && project
         ? { acceptProject: () => entry.project.resolve(channelId, project) }

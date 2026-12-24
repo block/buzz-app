@@ -40,7 +40,10 @@ import {
   MemoryReads,
   READ_TIMEOUT_MS,
 } from "../../features/agent-harness/core-memory";
-import { readAuthorNames } from "../../features/agent-harness/author-names";
+import {
+  readConversation,
+  unseenAfter,
+} from "../../features/agent-harness/conversation";
 import {
   readProject,
   worksElsewhere,
@@ -100,7 +103,6 @@ import type { EventData } from "../../features/relay/events";
 import type { ChannelLabel } from "../../features/channels/channel-icon";
 import { threadReference } from "../../features/relay/thread-reference";
 import {
-  CONTEXT_LIMIT,
   type Scope,
   steerPrompt,
   systemPrompt,
@@ -152,10 +154,8 @@ export const config = (value: unknown): Config => ({
   scope: sessionScope((value as Partial<Config> | undefined)?.scope),
 });
 
-const CONVERSATION_READ_TIMEOUT_MS = 4_000;
 /** How long an adopted run's mention is looked for. */
 const READ_MS = 10_000;
-const CHAT = [9, 40002];
 /** Starts a plugin wake's request, which no relay event's id does, so a run
  * an earlier app left is known as a wake's. */
 const WAKE = "plugin/";
@@ -2018,62 +2018,30 @@ export class PiRuntime {
     const summary = await reads?.channel(channelId);
     const dm = summary?.dm === true;
     const thread = threadReference(event);
-    const rootId = thread?.rootId ?? event.id;
     // The conversation it was admitted to, not the scope as it is now.
     const scope: Scope = scopeOfSession(key, channelId);
-    // Read alongside the conversation: only a Solo chat's Canvas is handed over.
-    const canvas = reads?.canvas?.bind(reads);
     const owner = this.agents.get(agent.key)?.handle?.owner;
-    const reading = solo
-      ? readProject(
-          canvas && owner ? () => canvas(channelId, owner) : undefined,
-          worksElsewhere(
-            reads ? this.folder(agent.key, key) : undefined,
-            sections,
-          ),
-        )
-      : Promise.resolve(undefined);
-    let earlier: readonly EventData[] = [];
-    // A chat its owner is still creating has nothing earlier to read.
-    if (reads && !summary?.starting && (thread || dm || topLevel))
-      try {
-        const events = await reads.read(
-          thread && !topLevel
-            ? [
-                { ids: [rootId], "#h": [channelId], limit: 1 },
-                { kinds: CHAT, "#h": [channelId], "#e": [rootId], limit: 200 },
-              ]
-            : [{ kinds: CHAT, "#h": [channelId], limit: CONTEXT_LIMIT + 1 }],
-          AbortSignal.timeout(CONVERSATION_READ_TIMEOUT_MS),
-        );
-        earlier = events
-          .filter(
-            (item) =>
-              CHAT.includes(item.kind) &&
-              item.tags.some(
-                ([key, value]) => key === "h" && value === channelId,
-              ) &&
-              item.id !== event.id &&
-              item.created_at <= event.created_at,
+    // Read alongside the conversation: only a Solo chat's Canvas is handed over.
+    const [conversation, loadedProject] = await Promise.all([
+      readConversation(reads, {
+        label: "Pi",
+        event,
+        channelId,
+        channel: summary,
+        topLevel,
+        unseen: unseenAfter(key === COMMUNITY_SESSION ? 0 : seen, agent.pubkey),
+      }),
+      solo
+        ? readProject(
+            reads,
+            owner,
+            channelId,
+            worksElsewhere(
+              reads ? this.folder(agent.key, key) : undefined,
+              sections,
+            ),
           )
-          .sort((a, b) => a.created_at - b.created_at);
-      } catch (error) {
-        console.warn("Pi could not read the conversation", error);
-      }
-    // A conversation already has its own replies; a new one is shown them too.
-    const unseen = earlier.filter(
-      (item) =>
-        key === COMMUNITY_SESSION ||
-        (item.created_at > seen && (!seen || item.pubkey !== agent.pubkey)),
-    );
-    const signingAuthority = reads?.workflowAuthority();
-    const [names, loadedProject] = await Promise.all([
-      readAuthorNames(
-        reads,
-        [event, ...unseen.slice(-CONTEXT_LIMIT)],
-        signingAuthority,
-      ),
-      reading,
+        : undefined,
     ]);
     const entry = this.agents.get(agent.key);
     const project =
@@ -2096,11 +2064,8 @@ export class PiRuntime {
         dm,
       },
       ...(thread ? { thread } : {}),
-      context: unseen,
-      total: earlier.length + 1,
-      names,
+      ...conversation,
       owner,
-      ...(signingAuthority ? { signingAuthority } : {}),
       ...(projectContext ? { project: projectContext } : {}),
       ...(scope === "community" && project && entry
         ? { acceptProject: () => entry.project.resolve(channelId, project) }

@@ -97,16 +97,13 @@ import type { EventData } from "../../features/relay/events";
 import type { RelayData } from "../../features/relay/service";
 import { threadReference } from "../../features/relay/thread-reference";
 import { turnChannel, turnOf } from "../../features/agent-harness/plugin-wake";
+import { type Scope, systemPrompt, turnPrompt } from "../claude-code/prompt";
 import {
-  CONTEXT_LIMIT,
-  type Scope,
-  systemPrompt,
-  turnPrompt,
-} from "../claude-code/prompt";
-import { readAuthorNames } from "../../features/agent-harness/author-names";
+  readConversation,
+  unseenAfter,
+} from "../../features/agent-harness/conversation";
 import {
-  project,
-  readCanvas,
+  readProject,
   worksElsewhere,
 } from "../../features/agent-harness/project";
 import { referencedSkills } from "../../features/agent-harness/referenced-folders";
@@ -212,8 +209,6 @@ export const running = (
   candidate: RecommendedCandidate | null | undefined,
 ): Config => followRecommended(value, config(value), candidate);
 
-const CONVERSATION_READ_TIMEOUT_MS = 4_000;
-const CHAT = [9, 40002];
 const TITLE_LIMIT = 80;
 
 /** A watch's or timer's prompt, after a context naming the agent as a
@@ -2027,14 +2022,13 @@ export class GooseRuntime {
     const summary = await reads?.channel(channelId);
     const dm = summary?.dm === true;
     const thread = threadReference(event);
-    const rootId = thread?.rootId ?? event.id;
     // A Solo chat is one conversation, as a DM is.
     const key =
       admitted ??
       scopedSessionKey(
         sessionScope,
         channelId,
-        topLevel || dm ? undefined : rootId,
+        topLevel || dm ? undefined : (thread?.rootId ?? event.id),
       );
 
     // The conversation it was admitted to, not the scope as it is now.
@@ -2051,58 +2045,20 @@ export class GooseRuntime {
     // its own, whatever folder the chat kept.
     const folder = reads ? this.folder(agent.key, key) : undefined;
     const chosen = this.installed(entry, channelId, key);
-    const ownerCanvas = reads?.canvas;
-    const reading = solo
-      ? readCanvas(
-          ownerCanvas && owner
-            ? () => ownerCanvas(channelId, owner)
-            : undefined,
-        ).then(
-          (read) => read && project(read.text, worksElsewhere(folder, chosen)),
-        )
-      : Promise.resolve(undefined);
-    const threadRead = (thread || (resumed && !dm)) && !topLevel;
-    let earlier: readonly EventData[] = [];
-    if (reads && (thread || dm || topLevel || resumed))
-      try {
-        const events = await reads.read(
-          threadRead
-            ? [
-                { ids: [rootId], "#h": [channelId], limit: 1 },
-                { kinds: CHAT, "#h": [channelId], "#e": [rootId], limit: 200 },
-              ]
-            : [{ kinds: CHAT, "#h": [channelId], limit: CONTEXT_LIMIT + 1 }],
-          AbortSignal.timeout(CONVERSATION_READ_TIMEOUT_MS),
-        );
-        earlier = events
-          .filter(
-            (item) =>
-              CHAT.includes(item.kind) &&
-              item.tags.some(
-                ([key, value]) => key === "h" && value === channelId,
-              ) &&
-              item.id !== event.id &&
-              (resumed || item.created_at <= event.created_at),
-          )
-          .sort((a, b) => a.created_at - b.created_at);
-      } catch (error) {
-        console.warn("goose could not read the conversation", error);
-      }
-    // A session already has its own replies; a new one is shown them too.
-    const unseen = earlier.filter(
-      (item) =>
-        item.created_at > seen && (!seen || item.pubkey !== agent.pubkey),
-    );
-    const signingAuthority = reads?.workflowAuthority();
-    const [names, canvas] = await Promise.all([
-      readAuthorNames(
-        reads,
-        [event, ...unseen.slice(-CONTEXT_LIMIT)],
-        signingAuthority,
-      ),
-      reading,
+    const [{ inThread, ...conversation }, loadedProject] = await Promise.all([
+      readConversation(reads, {
+        label: "goose",
+        event,
+        channelId,
+        channel: summary,
+        topLevel,
+        resumed,
+        unseen: unseenAfter(seen, agent.pubkey),
+      }),
+      solo
+        ? readProject(reads, owner, channelId, worksElsewhere(folder, chosen))
+        : undefined,
     ]);
-    const loadedProject = canvas;
     const turnProject =
       scope === "community" && admitted && current()
         ? entry.project.preview(channelId, solo ? loadedProject : NO_PROJECT)
@@ -2124,20 +2080,17 @@ export class GooseRuntime {
         dm,
       },
       ...(thread ? { thread } : {}),
-      context: unseen,
+      ...conversation,
       /** created_at of the newest event the turn is shown. A thread read in a
        * channel session stops at the event: the other threads were not read. */
       shown:
-        threadRead && key === channelId
+        inThread && key === channelId
           ? event.created_at
           : Math.max(
               event.created_at,
-              ...unseen.map((item) => item.created_at),
+              ...conversation.context.map((item) => item.created_at),
             ),
-      total: earlier.length + 1,
       owner,
-      ...(signingAuthority ? { signingAuthority } : {}),
-      names,
       ...(projectContext ? { project: projectContext } : {}),
       ...(scope === "community" && turnProject
         ? { acceptProject: () => entry.project.resolve(channelId, turnProject) }

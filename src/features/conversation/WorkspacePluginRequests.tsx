@@ -7,7 +7,7 @@ import styles from "../messages/Messages.module.css";
 import { MessageCard } from "./MessageBody";
 
 // Only the host card reads this. Chat keeps the outcome in the message,
-// while the workspace moves focus to a surviving control.
+// while the workspace moves focus to the strip or composer.
 export const WorkspaceRequestFocus = createContext<
   (() => HTMLElement | null) | null
 >(null);
@@ -23,29 +23,40 @@ export function WorkspacePluginRequests({
   const renderer = entries.find(
     (entry) => entry.id === "plugin-request" && isHostOnlyContribution(entry),
   );
-  const strip = useRef<HTMLDivElement>(null);
+  const strip = useRef<HTMLElement>(null);
   const composer = useComposerScope()?.handle;
   if (!renderer) return null;
 
   // The card checks the author against this device's request. A repeated
-  // tag from another author must never displace the real request.
+  // tag from another author must never displace the real request. Keep the
+  // first message so a later post can't remount a card during review.
   const messages = new Map<string, ChannelMessage>();
   for (const row of rows) {
-    if (row.pluginRequest)
-      messages.set(`${row.pluginRequest.id}:${row.authorId}`, row);
+    if (!row.pluginRequest) continue;
+    const key = `${row.pluginRequest.id}:${row.authorId}`;
+    if (!messages.has(key)) messages.set(key, row);
   }
   if (!messages.size) return null;
 
-  const survivor = () =>
-    strip.current?.querySelector<HTMLElement>("button:enabled") ??
-    composer?.dock()?.querySelector<HTMLElement>("[data-composer-input]") ??
-    strip.current?.closest<HTMLElement>(
-      "[data-attachment-drop-zone][tabindex]",
-    ) ??
-    null;
+  const survivor = () => {
+    // A held Enter must not activate the next request's Decline button.
+    if (strip.current?.childElementCount) return strip.current;
+    return (
+      composer?.dock()?.querySelector<HTMLElement>("[data-composer-input]") ??
+      strip.current?.closest<HTMLElement>(
+        "[data-attachment-drop-zone][tabindex]",
+      ) ??
+      null
+    );
+  };
   return (
     <WorkspaceRequestFocus.Provider value={survivor}>
-      <div ref={strip} className={styles.workspaceRequests}>
+      <section
+        ref={strip}
+        tabIndex={-1}
+        aria-label="Waiting requests"
+        className={styles.workspaceRequests}
+      >
         {Array.from(messages, ([key, message]) => (
           <MessageCard
             key={key}
@@ -56,7 +67,7 @@ export function WorkspacePluginRequests({
             {null}
           </MessageCard>
         ))}
-      </div>
+      </section>
     </WorkspaceRequestFocus.Provider>
   );
 }

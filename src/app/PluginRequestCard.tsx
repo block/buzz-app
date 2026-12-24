@@ -157,11 +157,14 @@ export function PluginRequestCard({
           request={reviewing}
           authorizeGit={authorizeGit}
           holdReview={holdReview}
-          returnFocus={() =>
-            workspaceFocus && !requests.pending().includes(reviewing)
-              ? workspaceFocus()
-              : (outcome.current ?? trigger.current)
-          }
+          returnFocus={() => {
+            if (!workspaceFocus || requests.pending().includes(reviewing))
+              return outcome.current ?? trigger.current;
+            // Returning the strip would let Base UI focus its first button.
+            if (document.activeElement === document.body)
+              workspaceFocus()?.focus();
+            return false;
+          }}
           onClose={() => setReviewing(undefined)}
         />
       )}

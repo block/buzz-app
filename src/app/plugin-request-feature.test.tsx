@@ -248,14 +248,18 @@ it.each(["conversation", "thread"] as const)(
       reason: "Take notes",
     });
     const rows = foldMessages("chan", "relay", [
-      message(other, "chan", "Forged", 9, [["plugin-request", requestId]]),
+      // Exercise both orders so neither the first nor the last author wins.
+      message(agentKey, "chan", "Forged notes", 9, [
+        ["plugin-request", notes.requestId],
+      ]),
       post,
-      message(other, "chan", "Notes", 11, [
+      message(other, "chan", "Forged", 11, [["plugin-request", requestId]]),
+      message(other, "chan", "Notes", 12, [
         ["plugin-request", notes.requestId],
       ]),
       // Both requests have left the workspace body's eight-row preview.
       ...Array.from({ length: 8 }, (_, i) =>
-        message(other, "chan", "Later", 12 + i),
+        message(other, "chan", "Later", 13 + i),
       ),
     ]);
     // A writable channel returns focus to its editor. A read-only
@@ -286,13 +290,12 @@ it.each(["conversation", "thread"] as const)(
       message(other, "chan", "Plan", 1),
     ]);
     if (!root) throw new Error("Missing root");
-    const thread = threadSession(
-      rows.map((row) => ({
-        ...row,
-        threadRootId: root.id,
-        replyParentId: root.id,
-      })),
-    );
+    const replies = rows.map((row) => ({
+      ...row,
+      threadRootId: root.id,
+      replyParentId: root.id,
+    }));
+    const thread = threadSession(replies);
     thread.setRoot(root);
     const reader = {
       ...session,
@@ -341,24 +344,45 @@ it.each(["conversation", "thread"] as const)(
     expect(
       screen.getAllByRole("region", { name: /Plugin request/ }),
     ).toHaveLength(2);
-    decline.focus();
-    fireEvent.click(decline);
-    expect(helper.status(notes.requestId).state).toBe("declined");
-    expect(
-      screen.queryByRole("region", { name: /Plugin request: Notes/ }),
-    ).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Decline Browser" }),
-    ).toHaveFocus();
+    const declineNotes = () => {
+      decline.focus();
+      fireEvent.click(decline);
+      expect(helper.status(notes.requestId).state).toBe("declined");
+      expect(
+        screen.queryByRole("region", { name: /Plugin request: Notes/ }),
+      ).toBeNull();
+    };
+    // A held Enter must never activate the next request's Decline button.
+    if (kind === "conversation") {
+      declineNotes();
+      expect(
+        screen.getByRole("region", { name: "Waiting requests" }),
+      ).toHaveFocus();
+    }
     const review = screen.getByRole("button", { name: "Review Browser" });
     review.focus();
     fireEvent.click(review);
     const dialog = await screen.findByRole("dialog");
+    if (kind === "thread") {
+      // Another post for the same request must leave the review open.
+      const original = replies.find((row) => row.id === post.id);
+      if (!original) throw new Error("Missing request");
+      thread.update([...replies, { ...original, id: "repeat", createdAt: 30 }]);
+      expect(dialog).toBeVisible();
+    }
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Enable plugin" }),
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(agent.status(requestId).state).toBe("approved");
+    if (kind === "thread") {
+      await waitFor(() =>
+        expect(
+          screen.getByRole("region", { name: "Waiting requests" }),
+        ).toHaveFocus(),
+      );
+      declineNotes();
+    }
     expect(screen.getByText("Outline")).toBeVisible();
     expect(screen.queryByRole("region", { name: /Plugin request/ })).toBeNull();
     await waitFor(() =>

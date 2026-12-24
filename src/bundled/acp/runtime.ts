@@ -63,6 +63,7 @@ import {
   startingFolder,
 } from "../../features/agents/conversation-folders";
 import { soloChat } from "../../features/agents/solo-chat";
+import { ownerTurns } from "../../features/agents/owner-view";
 import { sessionPrompts } from "../../features/agents/session-prompts";
 import { localStore, type AgentStore } from "../../features/agents/store";
 import type { Host } from "../../features/host/service";
@@ -1072,7 +1073,8 @@ export class AcpRuntime {
   }
 
   /** The agent's conversations on this device, most recent first, with the
-   * live ones' status. */
+   * live ones' status, including those in channels only the agent can read;
+   * show them through `readableRows`. */
   conversations(agent: AgentKey): readonly Conversation[] {
     let list = this.lists.get(agent);
     if (list) return list;
@@ -1128,6 +1130,17 @@ export class AcpRuntime {
     return list;
   }
 
+  /** The conversations among `rows` the owner can read, and the standalone
+   * turns, which are in no channel. */
+  readableRows(agent: AgentKey, rows: readonly Conversation[]) {
+    const reads = this.reads(agent);
+    return rows.filter(
+      (row) =>
+        row.key.startsWith(STANDALONE) ||
+        reads?.ownerReadable(row.channelId) === true,
+    );
+  }
+
   /** What each of the agent's new sessions was started with. */
   private prompts(agent: AgentKey) {
     return sessionPrompts(this.agentStore, "acp", agent);
@@ -1138,7 +1151,8 @@ export class AcpRuntime {
   }
 
   /** A saved conversation's transcript, replayed by a short-lived harness
-   * process on the current launch; undefined if the harness can't. */
+   * process on the current launch; undefined if the harness can't. It has no
+   * turns when the owner can't read the conversation's channel. */
   async transcript(
     agent: AgentKey,
     key: string,
@@ -1205,7 +1219,11 @@ export class AcpRuntime {
       transcript && {
         ...(missing ? { missing } : {}),
         turns: this.prompts(agent)
-          .shown(transcript.turns)
+          .shown(
+            channelId === undefined
+              ? transcript.turns
+              : ownerTurns(transcript.turns, this.reads(agent), { channelId }),
+          )
           .map((turn) => ({
             ...turn,
             channelId: channelId ?? null,

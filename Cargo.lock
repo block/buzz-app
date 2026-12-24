@@ -1074,6 +1074,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "bech32",
+ "buzz-atomic-write",
  "buzz-credential-store",
  "getrandom 0.4.4",
  "hex",
@@ -1090,6 +1091,13 @@ dependencies = [
  "tempfile",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "buzz-atomic-write"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]
@@ -1225,6 +1233,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "bech32",
+ "buzz-atomic-write",
  "buzz-credential-store",
  "cap-fs-ext",
  "cap-std",

@@ -1739,12 +1739,31 @@ export function relayBrokerPlugin({
             const readStateDecode =
               followsDecode || route === "/api/relay/read-state-decode";
             const kitDecode = route === "/api/relay/channel-kit-decode";
+            if (cancel.signal.aborted) return;
             if (sidebarUploads < SIDEBAR_UPLOAD_SLOTS) sidebarUploads++;
-            else await new Promise((turn) => sidebarUploadQueue.push(turn));
+            else {
+              const acquired = await new Promise((resolve) => {
+                const turn = () => {
+                  cancel.signal.removeEventListener("abort", onAbort);
+                  resolve(true);
+                };
+                const onAbort = () => {
+                  const index = sidebarUploadQueue.indexOf(turn);
+                  if (index >= 0) sidebarUploadQueue.splice(index, 1);
+                  resolve(false);
+                };
+                cancel.signal.addEventListener("abort", onAbort, {
+                  once: true,
+                });
+                sidebarUploadQueue.push(turn);
+              });
+              if (!acquired) return;
+            }
             // Whole-upload deadline, not an idle timeout that trickled bytes reset.
             const deadline = setTimeout(() => req.destroy(), SIDEBAR_UPLOAD_MS);
             deadline.unref();
             try {
+              cancel.signal.throwIfAborted();
               const chunks = [];
               let bytes = 0;
               const limit = sidebarSign
@@ -1753,6 +1772,7 @@ export function relayBrokerPlugin({
                   ? READ_STATE_DECODE_BYTES
                   : SIDEBAR_REQUEST_BYTES;
               for await (const part of req) {
+                cancel.signal.throwIfAborted();
                 bytes += Buffer.byteLength(part);
                 if (bytes > limit)
                   return json(res, 413, {
@@ -1762,7 +1782,9 @@ export function relayBrokerPlugin({
                   });
                 chunks.push(part);
               }
+              cancel.signal.throwIfAborted();
               const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+              cancel.signal.throwIfAborted();
               return json(
                 res,
                 200,
@@ -1777,7 +1799,7 @@ export function relayBrokerPlugin({
                         : decodeSidebar(body, key),
               );
             } catch {
-              if (!res.destroyed)
+              if (!cancel.signal.aborted && !res.destroyed)
                 return json(res, 400, {
                   error: sidebarSign
                     ? "Sidebar preferences could not be signed"

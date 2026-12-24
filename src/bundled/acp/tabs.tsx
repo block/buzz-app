@@ -357,11 +357,14 @@ export function createTabs({
     const launch = settingsSection !== "identity";
     // A preset switch needs a new confirmation, even back to the same command.
     const [reset, setReset] = useState(false);
+    const stored = readConfig(props.agent.config);
     const form = useSettingsForm(
       props,
       readConfig,
       SETTINGS,
-      reset && readConfig(props.agent.config).approval !== "",
+      (reset && stored.approval !== "") ||
+        // As New agent may have saved it. A save trims it, before confirming.
+        stored.workspace !== stored.workspace.trim(),
     );
     // What the form shows is the last config that could be read.
     const { draft, setDraft, latest: saved } = form;

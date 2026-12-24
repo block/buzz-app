@@ -560,6 +560,16 @@ it("keeps the approval, and Check available, once an edit whose save failed is u
   await waitFor(() => expect(saves).toEqual([initial]));
 });
 
+it("trims a stored workspace with a save, then lets the command be confirmed", async () => {
+  const { saves } = mount(undefined, { ...start, workspace: "~/work " });
+  const confirm = screen.getByRole("button", { name: "Confirm command" });
+  expect(confirm).toHaveAttribute("aria-disabled", "true");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(saves[0]?.workspace).toBe("~/work"));
+  await waitFor(() => expect(confirm).toBeEnabled());
+  expect(confirm).not.toHaveAttribute("aria-disabled", "true");
+});
+
 it("names the harness in a command conflict, and needs no confirmation once the latest is used", async () => {
   const initial = await approve({ ...start, preset: "cursor" });
   const { outside } = mount(undefined, initial);

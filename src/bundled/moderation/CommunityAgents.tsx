@@ -4,6 +4,7 @@ import {
   type CommunityAgentPage,
   type CommunityAgentResult,
 } from "../../features/communities/agent-directory";
+import { profileName } from "../../features/relay/profiles";
 import { publicKeyLabels } from "../../shared/identity/public-key";
 import { RobotIcon } from "../../shared/design-system/icons/index";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
@@ -161,12 +162,13 @@ export function CommunityAgents({
             >
               {agents.map((agent) => {
                 const label = labels.get(agent.pubkey) ?? agent.pubkey;
+                const displayName = profileName(agent.display_name);
                 return (
                   <li key={agent.pubkey} className={styles.member}>
                     <Avatar
                       alt=""
                       shape="squircle"
-                      fallback={agent.display_name || label}
+                      fallback={displayName ?? label}
                       fallbackContent={<RobotIcon />}
                     />
                     <div className="min-w-0 flex-1">
@@ -174,9 +176,7 @@ export function CommunityAgents({
                         className="m-0 truncate text-body-sm"
                         title={agent.pubkey}
                       >
-                        {agent.display_name
-                          ? `${agent.display_name} · ${label}`
-                          : label}
+                        {displayName ? `${displayName} · ${label}` : label}
                       </p>
                       <p
                         className="m-0 truncate text-caption text-muted"

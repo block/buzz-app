@@ -17,6 +17,7 @@ import type { Role } from "../../features/communities/roster";
 import type { RelayEvent } from "../../features/relay/events";
 import { keypair, signed, type Key } from "../../features/relay/testing";
 import type { RelayData } from "../../features/relay/service";
+import { formatPublicKey } from "../../shared/identity/public-key";
 import { CommunityAdmin } from "./CommunityAdmin";
 import { apply } from "./index";
 import { createCommunityMembership } from "./membership";
@@ -750,15 +751,18 @@ function mockDirectory() {
 
 it("shows the desktop agent directory separately and clears it when access is refused", async () => {
   const user = userEvent.setup();
-  const first = directoryRow("Scout");
+  const first = directoryRow("  Scout  ");
+  const blank = directoryRow("   ", "6".repeat(64));
+  const directional = directoryRow("Name\u200emark", "7".repeat(64));
   const directory = mockDirectory().mockImplementation(async (request) => {
     expect(request).toMatchObject({
       community: "https://primary.example",
       viewer: owner,
     });
     const { after } = request;
-    if (!after) return directoryResponse([first], first.pubkey);
-    expect(after).toBe(first.pubkey);
+    if (!after)
+      return directoryResponse([first, blank, directional], directional.pubkey);
+    expect(after).toBe(directional.pubkey);
     return { status: 403, body: "authorization denied\n" };
   });
   const fixture = relay(owner);
@@ -768,7 +772,14 @@ it("shows the desktop agent directory separately and clears it when access is re
   expect(directory).not.toHaveBeenCalled();
   await user.click(screen.getByRole("tab", { name: "Agents" }));
   expect(await screen.findByText(/^Scout · /)).toBeVisible();
-  expect(screen.getByText(/^Owner: Olive · /)).toBeVisible();
+  const agents = within(screen.getByRole("list", { name: "Community agents" }));
+  expect(agents.getAllByText(/^Owner: Olive · /)).toHaveLength(3);
+  expect(
+    agents.getByText(formatPublicKey(blank.pubkey) ?? blank.pubkey),
+  ).toBeVisible();
+  expect(
+    agents.getByText(formatPublicKey(directional.pubkey) ?? directional.pubkey),
+  ).toBeVisible();
   expect(screen.queryByRole("list", { name: "Members" })).toBeNull();
 
   await user.click(screen.getByRole("button", { name: "Show more" }));

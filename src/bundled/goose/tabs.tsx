@@ -23,6 +23,7 @@ import { withCompactAt } from "../../features/agents/compact-at";
 import {
   candidatesFor,
   offRecommended,
+  onAutomatic,
   onRecommended,
   type RecommendedRun,
   recommendedRun,
@@ -1370,17 +1371,6 @@ export function createTabs({
     const manual = (
       <>
         {settingsHost?.typeControl?.(form.configChanged)}
-        <SettingConflict
-          form={form}
-          group="model"
-          describe={({ provider, model, effort }) =>
-            [
-              provider || "Default provider",
-              model || "Default model",
-              `${effort || "default"} thinking`,
-            ].join(" · ")
-          }
-        />
         {/* A manual choice, even of the default, is never Recommended. */}
         <ProviderFields
           revision={providerRevision}
@@ -1447,6 +1437,19 @@ export function createTabs({
         {settingsSection !== "runtime" && (
           <>
             <SettingsGroup>
+              <SettingConflict
+                form={form}
+                group="model"
+                describe={(config) => {
+                  if (onAutomatic(config, "goose")) return "Automatic";
+                  const { provider, model, effort } = config;
+                  return [
+                    provider || "Default provider",
+                    model || "Default model",
+                    `${effort || "default"} thinking`,
+                  ].join(" · ");
+                }}
+              />
               {candidatesFor("goose").length ? (
                 <AISettings
                   automatic={following}

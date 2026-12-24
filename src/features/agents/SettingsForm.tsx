@@ -52,6 +52,8 @@ export function useSettingsForm<C extends object, G extends string>(
   { agent, save, settingsHost }: AgentViewProps<C>,
   read: (config: unknown) => C,
   settings: Readonly<Record<G, Setting<NoInfer<C>>>>,
+  /** Whether the type holds an edit of its own beside the draft. */
+  alsoChanged = false,
 ) {
   const id = useId();
   const config = read(agent.config);
@@ -72,7 +74,8 @@ export function useSettingsForm<C extends object, G extends string>(
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const changed = edits.changed || Boolean(settingsHost?.pendingSave);
+  const configChanged = edits.changed || alsoChanged;
+  const changed = configChanged || Boolean(settingsHost?.pendingSave);
   // The draft incorporates the current props; revise that exact snapshot.
   // The host routes staged provider changes through pendingSave instead.
   const write = (next: C) => save(next, { base: agent.configBase ?? {} });
@@ -97,7 +100,7 @@ export function useSettingsForm<C extends object, G extends string>(
     settings,
     saved,
     /** Edited here, apart from a type change the host has staged. */
-    configChanged: edits.changed,
+    configChanged,
     changed,
     unavailable,
     saving,
@@ -175,11 +178,14 @@ export function SettingConflict<C extends object, G extends string>({
   form,
   group,
   describe = form.settings[group].describe,
+  onUseLatest,
 }: {
   form: Form<C, G>;
   group: G;
   /** Replaces the setting's own, for words only the tab knows. */
   describe?: ((config: C) => ReactNode) | undefined;
+  /** Drops what the type holds beside the draft for this setting. */
+  onUseLatest?(): void;
 }) {
   if (!form.conflicts.includes(group)) return null;
   const { label, keys } = form.settings[group];
@@ -217,7 +223,10 @@ export function SettingConflict<C extends object, G extends string>({
       <div className="flex flex-wrap gap-2">
         <Button
           disabled={saving || unavailable}
-          onClick={() => resolve(group, true)}
+          onClick={() => {
+            resolve(group, true);
+            onUseLatest?.();
+          }}
         >
           Use latest
         </Button>

@@ -47,6 +47,7 @@ import {
   candidatesFor,
   followRecommended,
   offRecommended,
+  onAutomatic,
   onRecommended,
   type RecommendedRun,
   recommendedRun,
@@ -1402,6 +1403,7 @@ export function createTabs({
       draft.effort,
     );
     const describeModel = (config: Config) => {
+      if (onAutomatic(config, "claude-code")) return "Automatic";
       const model = config.model
         ? (routeLabel("claude-code", config.model) ??
           modelName(config.model, setupState.models))
@@ -1415,7 +1417,6 @@ export function createTabs({
     const modelControl = (
       <>
         {settingsHost?.typeControl?.(form.configChanged)}
-        <SettingConflict form={form} group="model" describe={describeModel} />
         <ModelPicker
           harness={remote ? undefined : "claude-code"}
           allowCustomModel
@@ -1513,6 +1514,11 @@ export function createTabs({
         {settingsSection !== "runtime" && (
           <>
             <SettingsGroup>
+              <SettingConflict
+                form={form}
+                group="model"
+                describe={describeModel}
+              />
               {candidatesFor("claude-code").length ? (
                 <AISettings
                   automatic={following}

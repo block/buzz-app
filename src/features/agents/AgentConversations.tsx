@@ -10,6 +10,7 @@ import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import type { ChannelLabel } from "../channels/channel-icon";
 import { PanelSubview } from "../panels/PanelSubview";
 import styles from "./ActivityLayout.module.css";
+import { CONVERSATION_LIMIT } from "./activity-transcript";
 import {
   ConversationName,
   OpenedConversation,
@@ -17,8 +18,6 @@ import {
   useOpenTranscript,
 } from "./OpenedConversation";
 import type { AgentViewProps } from "./service";
-
-export const CONVERSATION_LIMIT = 30;
 
 export type ConversationRow = Readonly<
   Partial<ChannelLabel> & {

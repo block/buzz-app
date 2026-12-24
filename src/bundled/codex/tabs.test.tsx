@@ -3609,6 +3609,26 @@ describe("Recommended", () => {
     expect(f.provider.recommended()).toEqual(candidate);
   });
 
+  it("shows a model conflict outside the rows Automatic hides", async () => {
+    const f = fixture();
+    const user = userEvent.setup();
+    const props = f.props({ ...defaults, model: "model-a" });
+    const view = render(<f.tabs.SettingsTab {...props} />);
+    await user.click(screen.getByRole("combobox", { name: "AI setup" }));
+    await user.click(await screen.findByRole("option", { name: /^Automatic/ }));
+    view.rerender(
+      <f.tabs.SettingsTab
+        {...props}
+        agent={{ ...props.agent, config: { ...defaults, model: "model-b" } }}
+      />,
+    );
+    const conflict = screen.getByRole("group", {
+      name: "Model and thinking conflict",
+    });
+    expect(conflict.closest("[inert]")).toBeNull();
+    expect(conflict).toHaveTextContent("Yours: Automatic");
+  });
+
   it("drops Recommended for a manual choice in Settings", async () => {
     const f = fixture();
     const save = vi.fn(async () => {});

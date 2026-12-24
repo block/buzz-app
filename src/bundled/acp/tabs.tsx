@@ -104,12 +104,14 @@ const SETTINGS = {
   instructions: COMMON_SETTINGS.instructions,
   workspace: COMMON_SETTINGS.workspace,
   scope: { ...COMMON_SETTINGS.scope, label: "Sessions" },
-  // The approval goes with the command: switching presets drops it.
   command: {
     label: "Command",
-    keys: ["preset", "command", "args", "approval"],
-    describe: ({ command, args }) =>
-      [command || "None", ...args.map((arg) => JSON.stringify(arg))].join(" "),
+    keys: ["preset", "command", "args"],
+    describe: (config) =>
+      `${preset(config.preset)?.title ?? "Custom command"} · ${[
+        config.command || "None",
+        ...config.args.map((arg) => JSON.stringify(arg)),
+      ].join(" ")}`,
   },
   // Never the values, which the form hides too.
   env: {
@@ -353,9 +355,20 @@ export function createTabs({
     // Split, Identity has who it is and Settings how it runs.
     const identity = settingsSection !== "runtime";
     const launch = settingsSection !== "identity";
-    const form = useSettingsForm(props, readConfig, SETTINGS);
+    // A preset switch needs a new confirmation, even back to the same command.
+    const [reset, setReset] = useState(false);
+    const form = useSettingsForm(
+      props,
+      readConfig,
+      SETTINGS,
+      reset && readConfig(props.agent.config).approval !== "",
+    );
     // What the form shows is the last config that could be read.
-    const { draft, setDraft, latest: saved, configChanged } = form;
+    const { draft, setDraft, latest: saved } = form;
+    const choosePreset = (id: string) => {
+      setDraft(withPreset(draft, id));
+      setReset(true);
+    };
     // The draft's variables as typed, whose unfinished rows it can't hold. They
     // start over once it takes others, as when they change elsewhere.
     const [typed, setTyped] = useState(() => ({
@@ -395,9 +408,16 @@ export function createTabs({
       env.current?.querySelector<HTMLElement>(focusing)?.focus();
       setFocusing(undefined);
     }, [focusing]);
-    // A preset switch needs a new confirmation, even back to the same command.
-    const current = useApproved(saved) && draft.approval === saved.approval;
-    const edited: Config = { ...draft, workspace: draft.workspace.trim() };
+    const current = useApproved(saved) && !reset;
+    const edited: Config = {
+      ...draft,
+      // The saved one, whatever an earlier save that failed made of it.
+      approval: reset ? "" : saved.approval,
+      workspace: draft.workspace.trim(),
+    };
+    // The form also counts an edit undone since a save that failed, which may
+    // still arrive. That needn't hold up confirming or checking what is saved.
+    const configChanged = JSON.stringify(edited) !== JSON.stringify(saved);
     // One duplicate can break both checks, so each message shows once.
     const found = [...new Set([...problems(edited), ...rowProblems(rows)])];
     // Until then the field counts as saved, so stored problems show at once.
@@ -435,6 +455,7 @@ export function createTabs({
       );
       if (!saved) return;
       setChecked(undefined);
+      setReset(false);
       setSubmitted(false);
       setLeft(new Set());
     };
@@ -478,7 +499,7 @@ export function createTabs({
     };
     return (
       <SettingsForm form={form} onSubmit={submit} disabled={checking}>
-        {identity && settingsHost?.typeControl?.(configChanged)}
+        {identity && settingsHost?.typeControl?.(form.configChanged)}
         {launch && (
           <>
             {!saved.command && preset(saved.preset) && (
@@ -486,20 +507,24 @@ export function createTabs({
                 Set up on this device: choose{" "}
                 <Button
                   variant="ghost"
-                  onClick={() => setDraft(withPreset(draft, saved.preset))}
+                  onClick={() => choosePreset(saved.preset)}
                 >
                   Use {preset(saved.preset)?.title}
                 </Button>{" "}
                 to fill in its command, then save and confirm it.
               </p>
             )}
-            <SettingConflict form={form} group="command" />
+            <SettingConflict
+              form={form}
+              group="command"
+              onUseLatest={() => setReset(false)}
+            />
             <Select
               label="Harness"
               variant="field"
               value={draft.preset}
               groups={PRESET_GROUPS}
-              onValueChange={(id) => setDraft(withPreset(draft, id))}
+              onValueChange={choosePreset}
             />
             <Field
               label="Command"

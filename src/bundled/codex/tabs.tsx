@@ -45,6 +45,7 @@ import {
   candidatesFor,
   followRecommended,
   offRecommended,
+  onAutomatic,
   onRecommended,
   type RecommendedCandidate,
   recommendationFinal,
@@ -1600,18 +1601,6 @@ export function createTabs(
     const customization = (
       <>
         {settingsHost?.typeControl?.(form.configChanged)}
-        <SettingConflict
-          form={form}
-          group="model"
-          describe={({ model, effort }) =>
-            [
-              model
-                ? (catalogModel(model, data)?.displayName ?? model)
-                : "Codex default",
-              `${effort ? effortName(effort) : "Default"} thinking`,
-            ].join(" · ")
-          }
-        />
         {catalogError && (
           <div className="grid justify-items-start gap-2">
             <p role="alert" className="m-0">
@@ -1684,6 +1673,20 @@ export function createTabs(
         {settingsSection !== "runtime" && (
           <>
             <SettingsGroup>
+              <SettingConflict
+                form={form}
+                group="model"
+                describe={(config) => {
+                  if (onAutomatic(config, "codex")) return "Automatic";
+                  const { model, effort } = config;
+                  return [
+                    model
+                      ? (catalogModel(model, data)?.displayName ?? model)
+                      : "Codex default",
+                    `${effort ? effortName(effort) : "Default"} thinking`,
+                  ].join(" · ");
+                }}
+              />
               {candidatesFor("codex").length ? (
                 <AISettings
                   automatic={following}

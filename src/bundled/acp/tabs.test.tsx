@@ -544,6 +544,41 @@ it("keeps arguments typed while a save is in flight", async () => {
   expect(args).toHaveValue("acp\n--force\n--more");
 });
 
+it("keeps the approval, and Check available, once an edit whose save failed is undone", async () => {
+  const initial = await approve(start);
+  const { saves } = mount(undefined, initial, 1);
+  const args = screen.getByRole("textbox", { name: "Arguments" });
+  const checkButton = screen.getByRole("button", { name: "Check" });
+  await userEvent.type(args, "\n--force");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("disk full");
+  expect(checkButton).toBeDisabled();
+  await userEvent.clear(args);
+  await userEvent.type(args, "acp");
+  expect(checkButton).toBeEnabled();
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(saves).toEqual([initial]));
+});
+
+it("names the harness in a command conflict, and needs no confirmation once the latest is used", async () => {
+  const initial = await approve({ ...start, preset: "cursor" });
+  const { outside } = mount(undefined, initial);
+  await userEvent.click(screen.getByRole("combobox", { name: "Harness" }));
+  await userEvent.click(
+    await screen.findByRole("option", { name: "Custom command" }),
+  );
+  outside({ ...initial, preset: "opencode" });
+  const conflict = screen.getByRole("group", { name: "Command conflict" });
+  expect(conflict).toHaveTextContent('Latest: OpenCode · cursor-agent "acp"');
+  expect(conflict).toHaveTextContent(
+    'Yours: Custom command · cursor-agent "acp"',
+  );
+  await userEvent.click(
+    within(conflict).getByRole("button", { name: "Use latest" }),
+  );
+  expect(screen.getByRole("button", { name: "Check" })).toBeEnabled();
+});
+
 it("asks which variables to keep once both sides changed them, without showing values", async () => {
   const { saves, outside } = mount();
   const value = screen.getByLabelText("Value of variable 1 (CURSOR_API_KEY)");

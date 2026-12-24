@@ -4,10 +4,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Button as BaseButton } from "@base-ui/react/button";
 import inlineStyles from "../../../shared/InlineReference.module.css";
-import {
-  AgentConversations,
-  CONVERSATION_LIMIT,
-} from "../../../features/agents/AgentConversations";
+import { CONVERSATION_LIMIT } from "../../../features/agents/activity-transcript";
+import { AgentConversations } from "../../../features/agents/AgentConversations";
 import { useOpenedSession } from "../../../features/agents/OpenedConversation";
 import type { AgentViewProps } from "../../../features/agents/service";
 import { TranscriptPanel } from "../../../features/agents/TranscriptPanel";

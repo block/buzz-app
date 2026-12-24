@@ -365,30 +365,20 @@ export function DocumentEditor({
     field?.addEventListener("select", rememberAccepted);
     return () => field?.removeEventListener("select", rememberAccepted);
   });
-  const onLinkOpenChangeRef = useRef(onLinkOpenChange);
-  onLinkOpenChangeRef.current = onLinkOpenChange;
   useEffect(() => {
     if (!linkOpen) {
       setLink(undefined);
       return;
     }
-    if (sourceMode) {
-      if (onSourceChange) {
-        onSourceChange(false);
-        return;
-      }
-      onLinkOpenChangeRef.current(false);
-      return;
-    }
-    if (!editing || source) {
-      onLinkOpenChangeRef.current(false);
-      return;
-    }
-    if (link) return;
-    const next = input.current?.editLink();
-    if (next) setLink(next);
-    else onLinkOpenChangeRef.current(false);
-  }, [editing, link, linkOpen, onSourceChange, source, sourceMode]);
+    if (sourceMode) onSourceChange?.(false);
+    setLink((old) => old ?? input.current?.editLink() ?? undefined);
+  }, [linkOpen, sourceMode, onSourceChange]);
+  const onLinkOpenChangeRef = useRef(onLinkOpenChange);
+  onLinkOpenChangeRef.current = onLinkOpenChange;
+  useEffect(() => {
+    if (!linkOpen || link || (sourceMode && onSourceChange)) return;
+    if (!input.current?.editLink()) onLinkOpenChangeRef.current(false);
+  }, [link, linkOpen, onSourceChange, sourceMode]);
   const editLink = (edit?: ComposerLinkEdit) => {
     const next = edit ?? input.current?.editLink();
     if (!next) return;

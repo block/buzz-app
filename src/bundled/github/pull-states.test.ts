@@ -1267,6 +1267,31 @@ it("is not settled while a check runs, more are unread, or the rollup waits", as
   }
 });
 
+it("tells when the newest finished check finished, and notices that change", async () => {
+  const at = (second: number) => `2000-01-01T00:00:0${second}Z`;
+  let last = 1;
+  const states = createPullStates(
+    ghFor(() => ({
+      r0: full({
+        checks: [
+          { name: "lint", status: "COMPLETED", completedAt: at(1) },
+          {
+            __typename: "StatusContext",
+            state: "SUCCESS",
+            createdAt: at(last + 1),
+          },
+          { name: "e2e", status: "IN_PROGRESS", completedAt: null },
+        ] as never,
+      }),
+    })),
+  );
+  const { state } = await states.read(pull, { maxAge: 0 });
+  expect(state).toMatchObject({ doneAt: Date.parse(at(2)) });
+  last = 3;
+  await states.read(pull, { maxAge: 0 });
+  expect(states.get(pull)).toMatchObject({ doneAt: Date.parse(at(4)) });
+});
+
 it("tells a check still runs after another failed, and when none does", async () => {
   const read = async (answer: ReturnType<typeof full>) => {
     const states = createPullStates(ghFor(() => ({ r0: answer })));

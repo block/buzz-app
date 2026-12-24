@@ -18,6 +18,7 @@ import {
   callAttentionTool,
   isAttentionTool,
 } from "./attention";
+import { callRoutingTool, isRoutingTool, ROUTING_TOOLS } from "./routing";
 import { BESTIE_TOOLS, callBestieTool, isBestieTool } from "./bestie";
 import type { BuzzClient, Context } from "./client";
 import {
@@ -78,6 +79,7 @@ export const BUZZ_SESSION: BuzzSession = Object.freeze({
   tools: [
     ...TOOLS,
     ...ATTENTION_TOOLS,
+    ...ROUTING_TOOLS,
     ...SOLO_WORKER_TOOLS,
     ...PLUGIN_TOOLS,
     ...SETTINGS_TOOLS,
@@ -131,15 +133,21 @@ const SEARCHED = new Set([
   "tabs",
 ]);
 
-/** The tools a session lists: the Buzz tools, then those plugins add. */
+/** The tools a session lists: the Buzz tools, then those plugins add. An
+ * agent whose controller doesn't route (`routing: false`) is not offered the
+ * routing tools: nothing would run the records they write. */
 export const sessionTools = (
   added: readonly AddedTool[] = [],
+  options: Readonly<{ routing?: boolean }> = {},
 ): readonly SessionTool[] => [
   ...TOOLS.map((tool) => ({
     ...tool,
     load: SEARCHED.has(tool.name) ? ("search" as const) : ("always" as const),
   })),
   ...ATTENTION_TOOLS.map((tool) => ({ ...tool, load: "search" as const })),
+  ...(options.routing === false
+    ? []
+    : ROUTING_TOOLS.map((tool) => ({ ...tool, load: "search" as const }))),
   ...SOLO_WORKER_TOOLS.map((tool) => ({ ...tool, load: "search" as const })),
   ...PLUGIN_TOOLS.map((tool) => ({ ...tool, load: "search" as const })),
   ...SETTINGS_TOOLS.map((tool) => ({ ...tool, load: "search" as const })),
@@ -297,6 +305,14 @@ async function dispatchSessionTool(
   if (isPluginTool(name)) return callPluginTool(client, context, name, args);
   if (isSettingsTool(name)) return callSettingsTool(client, name, args);
   if (isBestieTool(name)) return callBestieTool(client, name, args);
+  if (isRoutingTool(name)) {
+    const { routing } = client;
+    if (!routing)
+      throw new Error(
+        "Your routing isn't kept here: it is stored in your attention channel on your community.",
+      );
+    return callRoutingTool(routing, name, args);
+  }
   if (!isAttentionTool(name)) return callTool(client, context, name, args);
   const { attention } = client;
   if (!attention) throw new Error(`No tool ${name}`);

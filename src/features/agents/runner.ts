@@ -1292,6 +1292,8 @@ export class AgentRunners {
       release: () => {
         this.calls.delete(call);
         this.noteWorking();
+        // A change of type waited for the call, as it does for a turn.
+        this.host.finished(runner.key);
         void this.drain(runner);
       },
     };
@@ -2109,11 +2111,14 @@ export class AgentRunners {
     const runner = this.runners.get(key);
     return !!runner?.type?.run && !runner.mayHold && !!this.host.ready(key);
   }
-  /** Whether a turn of the agent is working now, in any community it is in. */
+  /** Whether a turn of the agent, or a call its owner approved, is working
+   * now, in any community it is in. */
   answering(key: AgentKey) {
     const pubkey = this.runners.get(key)?.member.pubkey;
     return [...this.runners.values()].some(
-      (runner) => runner.member.pubkey === pubkey && runner.working,
+      (runner) =>
+        runner.member.pubkey === pubkey &&
+        (runner.working || this.calling(runner)),
     );
   }
   /** Whether a change of type holds the agent's runner now. */
@@ -2138,8 +2143,9 @@ export class AgentRunners {
   /** Runs `change` while a change of type holds the agent's runners, in
    * every community it is in, as its type is theirs: no turn starts
    * meanwhile, and their queues resume after. Refused unless this copy of
-   * the app holds the agent, and while a turn is working unless `interrupts`,
-   * when `change` may end them with `stopTurns`. */
+   * the app holds the agent, while a call its owner approved is running, and
+   * while a turn is working unless `interrupts`, when `change` may end them
+   * with `stopTurns`. */
   retype<T>(
     key: AgentKey,
     name: string,
@@ -2147,7 +2153,8 @@ export class AgentRunners {
     interrupts = false,
   ) {
     return this.hold(key, change, {
-      busy: () => `${name} is answering; change its type when it finishes`,
+      busy: (pubkey) =>
+        `${name} is ${this.doing(pubkey)}; change its type when it finishes`,
       interrupts,
       absent:
         "This agent is not running in this copy of Buzz. Change its provider in the Buzz app that runs it.",
@@ -2163,7 +2170,7 @@ export class AgentRunners {
       busy: (pubkey) =>
         this.inCall(pubkey)
           ? `${name} is in a call; restart it when the call ends`
-          : `${name} is answering; restart it when it finishes`,
+          : `${name} is ${this.doing(pubkey)}; restart it when it finishes`,
       absent:
         "This agent is not running in this copy of Buzz. Restart it in the Buzz app that runs it.",
       changing: `${name} is already restarting or changing provider`,
@@ -2180,6 +2187,12 @@ export class AgentRunners {
         runner.turns.abort();
         runner.turns = new AbortController();
       }
+  }
+  /** What keeps the agent busy, in words for its owner. */
+  private doing(pubkey: string) {
+    return [...this.calls].some(({ runner }) => runner.member.pubkey === pubkey)
+      ? "running a tool call you approved"
+      : "answering";
   }
   private inCall(pubkey: string) {
     return [...this.runners.values()].some(
@@ -2203,6 +2216,8 @@ export class AgentRunners {
       (other) => other.member.pubkey === runner?.member.pubkey,
     );
     const busy = () =>
+      // Never run again, so nothing ends it: a turn can be resumed.
+      held.some((other) => this.calling(other)) ||
       (!refusals.interrupts && held.some((other) => other.working)) ||
       (!!refusals.call && !!runner && this.inCall(runner.member.pubkey));
     if (busy()) throw new Error(refusals.busy(runner?.member.pubkey ?? ""));

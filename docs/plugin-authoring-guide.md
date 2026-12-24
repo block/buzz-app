@@ -2164,7 +2164,8 @@ if (ctx.agents.toolRequests === true)
   with the result. `client` is the agent's, but it cannot read files, and
   `context` holds the conversation's `channel`, `root` and `sourceRoot`.
 - `call` has no timeout, and automatic updates wait for it as they do for a
-  working agent, so limit your own waits. `client.signal` aborts when the
+  working agent. The agent's type cannot change meanwhile either, so limit
+  your own waits. `client.signal` aborts when the
   agent is deleted or stops running in this copy of Buzz, your plugin is
   turned off or replaced, or the owner signs out. What `call` returns still
   counts then. If it throws instead, or the app stops during it, the request

@@ -1,9 +1,12 @@
+import { finalizeEvent, generateSecretKey } from "nostr-tools";
 import { afterEach, expect, it, vi } from "vitest";
 import { appClient } from "../../buzz-mcp/app-client";
 import type { BuzzClient, Context } from "../../buzz-mcp/client";
 import { callSessionTool } from "../../buzz-mcp/session-tools";
 import { bundledOwner } from "../../plugins/provenance";
 import { threadReference } from "../relay/thread-reference";
+import type { RelayEvent } from "../relay/events";
+import type { AgentConfigStore, Subject } from "./agent-config";
 import { agentRestartControls, type AgentsService } from "./service";
 import type { AgentIdentity } from "./native";
 import { echo, setup } from "./service-setup";
@@ -36,6 +39,14 @@ const asked: ToolRequestInput = {
   channel,
 };
 
+/** The agent's settings in its community, which name its type. */
+const typed: Subject = {
+  owner: viewer,
+  community: "https://relay.example.test",
+  subject: bot,
+  channel,
+  type: "buzz.agent.settings",
+};
 const posted = async () => {};
 /** The hash of what a card shows for the request, as the card sends it. */
 const shown = (
@@ -517,6 +528,77 @@ it("keeps the app and both plugins in use until an approved call's outcome is sa
   await run;
   await vi.waitFor(() => expect(restart.hasPendingWork()).toBe(false));
   expect(f.service.isWorking()).toBe(false);
+});
+
+it("changes its agent's type, or restarts it, only once an approved call has ended", async () => {
+  let mode: "local" | "synced" = "local";
+  const f = await asking(
+    {
+      binding: () => ({ settings: { mode, subject: typed } }),
+      retire: vi.fn(),
+    },
+    "billing",
+  );
+  const relay = vi.fn();
+  f.ctx
+    .extend({ pluginOwner: Object.freeze({ id: "other", revision: "one" }) })
+    .agents.register({
+      id: "relay",
+      title: "Relay",
+      defaults: () => ({ config: {} }),
+      run: relay,
+    });
+  const { requestId } = await f.call({ to: "ada@example.org", amount: 5 });
+  await vi.waitFor(() => expect(f.service.isWorking()).toBe(false));
+  let finish = (_: string) => {};
+  f.pay.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+  const run = f.review.approve(requestId, shown(f.review, requestId));
+  await vi.waitFor(() => expect(f.pay).toHaveBeenCalledOnce());
+  // Not even by the owner's own change, which may end a turn: a turn can be
+  // resumed, and this call is never run again.
+  const refusal = "running a tool call you approved";
+  await expect(f.service.retype(bot, "other/relay")).rejects.toThrow(refusal);
+  const app = f.ctx.extend({
+    pluginOwner: bundledOwner(
+      Object.freeze({ id: "buzz.agents", revision: "bundled" }),
+    ),
+  });
+  await expect(app.agents.restartAgent(bot)).rejects.toThrow(refusal);
+  // Another device changes the agent's type meanwhile.
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const { configStore } = f.service as unknown as {
+    configStore: AgentConfigStore;
+  };
+  mode = "synced";
+  configStore.applyRead(typed, configStore.capture(typed), {
+    kind: "head",
+    event: finalizeEvent(
+      {
+        kind: 45010,
+        created_at: 1,
+        content: JSON.stringify({
+          version: 1,
+          agentType: "other/relay",
+          settings: {},
+        }),
+        tags: [["op", "create"]],
+      },
+      generateSecretKey(),
+    ) as RelayEvent,
+  });
+  await vi.waitFor(() =>
+    expect(String(warn.mock.calls[0]?.[1])).toContain(refusal),
+  );
+  expect(f.native.setType).not.toHaveBeenCalled();
+  expect(f.pay.mock.calls[0]?.[0].signal.aborted).toBe(false);
+  finish("paid");
+  await expect(run).resolves.toMatchObject({ outcome: { status: "done" } });
+  // Then it takes the type, and hears the result as an agent of that type.
+  await vi.waitFor(() => expect(relay).toHaveBeenCalled());
+  expect(f.native.setType).toHaveBeenCalledWith(bot, "other/relay");
+  expect(relay.mock.calls[0]?.[0].trigger).toMatchObject({
+    text: expect.stringContaining("paid"),
+  });
 });
 
 it.each([

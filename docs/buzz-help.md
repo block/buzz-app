@@ -910,7 +910,7 @@ A plugin's agent tool can ask you first. The call then waits on a card in the
 conversation, with every argument, until you answer **Yes**, **No** or
 **Change** (with a note). **Yes** runs exactly that call, once. Only you can
 answer, on the computer running the agent. An automatic update waits for the
-run as it does for a working agent. If Buzz or the agent stops during the run,
+run as it does for a working agent, and so does a change of the agent's type. If Buzz or the agent stops during the run,
 or the plugin is turned off, the card says it may or may not have happened, and
 it is not run again. Unanswered requests expire after 7 days.
 

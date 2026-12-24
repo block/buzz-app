@@ -2271,7 +2271,8 @@ export type Agents = {
    * destination draft, saved against the `base` its preview showed; returns
    * what of the old config stayed behind. Once it can save, it stops any turn
    * the agent is working on, in every community, leaving the mentions it
-   * stopped `interrupted` for the owner to resume. */
+   * stopped `interrupted` for the owner to resume. Refused while a tool call
+   * its owner approved is running. */
   retype(
     agent: AgentKey,
     type: string,

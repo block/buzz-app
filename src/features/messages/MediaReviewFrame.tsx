@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useRef,
   type KeyboardEvent,
   type ReactNode,
@@ -11,7 +12,8 @@ import {
 } from "../../shared/design-system/ui/PanelHeader";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { XIcon } from "../../shared/design-system/icons";
-import { useModalBoundary } from "./useModalBoundary";
+import { behindActiveOverlay } from "../../shared/design-system/overlayLayer";
+import { ModalNavigationContext, useModalBoundary } from "./useModalBoundary";
 import { MediaActionAnnouncements } from "./MediaActionAnnouncements";
 import {
   type readReviewOrigin,
@@ -50,6 +52,11 @@ export function MediaReviewFrame({
     returnOrigin,
   );
   useModalBoundary(backdrop, frame, close, restoreFocus, navigated);
+  const leave = useCallback(() => {
+    if (!frame.current) return;
+    if (navigated) navigated.current = true;
+    close();
+  }, [close, frame, navigated]);
   return createPortal(
     // biome-ignore lint/a11y/noStaticElementInteractions: backdrop dismissal complements the close button and Escape shortcut.
     <div
@@ -58,7 +65,12 @@ export function MediaReviewFrame({
       data-dialog-layer=""
       role="presentation"
       onMouseDown={(event) => {
-        if (event.button === 0 && event.target === event.currentTarget)
+        if (
+          event.button === 0 &&
+          event.target === event.currentTarget &&
+          frame.current &&
+          !behindActiveOverlay(frame.current)
+        )
           dismiss(true);
       }}
     >
@@ -126,7 +138,7 @@ export function MediaReviewFrame({
         >
           <MediaActionAnnouncements>{children}</MediaActionAnnouncements>
         </div>
-        {sidebar}
+        <ModalNavigationContext value={leave}>{sidebar}</ModalNavigationContext>
       </section>
     </div>,
     document.body,

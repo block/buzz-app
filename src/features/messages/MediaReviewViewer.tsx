@@ -112,6 +112,7 @@ export function MediaReviewViewer(props: MediaReviewViewerProps) {
         branch?.subthreadId ?? messageId,
         {
           exact: true,
+          reading: true,
           latestOwn,
           ...(branch && { subthread: true }),
         },
@@ -232,14 +233,14 @@ function ResolvedReview({
         retry={view.refresh}
       />
     );
-  // Older pages extend the gallery. Keep the admitted reader and its draft
-  // mounted while fetching them, including the reader's own retry affordance.
-  const paging =
-    snapshot.readKind === "older" &&
+  // Keep an admitted reader and its draft through paging and quiet repairs.
+  // Unavailable media and lost access have already been handled above.
+  const keepReader =
+    (snapshot.readKind === "older" || snapshot.recovering) &&
     snapshot.root &&
     snapshot.targetStatus === "ready" &&
     attachmentAvailable;
-  if (snapshot.error && !paging)
+  if (snapshot.error && !keepReader)
     return (
       <ReviewShell
         {...pendingProps}
@@ -247,7 +248,10 @@ function ResolvedReview({
         retry={view.refresh}
       />
     );
-  if ((snapshot.status === "loading" && !paging) || snapshot.status === "idle")
+  if (
+    (snapshot.status === "loading" && !keepReader) ||
+    snapshot.status === "idle"
+  )
     return <ReviewShell {...pendingProps} loading />;
   if (!snapshot.root)
     return (

@@ -163,6 +163,16 @@ it.each(["image", "video"] as const)(
     const backdrop = dialog.parentElement;
     if (!backdrop) throw new Error("Missing backdrop");
     try {
+      const nested = document.createElement("section");
+      nested.setAttribute("role", "dialog");
+      nested.setAttribute("aria-modal", "true");
+      document.body.append(nested);
+      try {
+        fireEvent.mouseDown(backdrop, { button: 0 });
+        expect(dialog).toBeInTheDocument();
+      } finally {
+        nested.remove();
+      }
       // Finishing a drag outside must not count as a backdrop click.
       fireEvent.mouseDown(dialog, { button: 0 });
       fireEvent.mouseUp(backdrop, { button: 0 });

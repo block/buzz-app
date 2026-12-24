@@ -44,6 +44,10 @@ const publishClearance = () => {
     viewports.forEach(writeClearance);
   });
 };
+/** A modal must leave the dedicated notification portal available for F6. */
+export const isToastHost = (element: HTMLElement) =>
+  element.id === "buzz-toast-root" || viewports.has(element);
+
 const attachViewport = (viewport: HTMLElement | null) => {
   if (!viewport) return;
   viewports.add(viewport);

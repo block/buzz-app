@@ -355,6 +355,102 @@ function deferredRead() {
   return { promise, resolve, reject };
 }
 
+it("keeps a draft through a failed reconnect and resumes new replies", async () => {
+  const viewer = keypair(),
+    relay = keypair(),
+    peer = keypair();
+  const now = Math.floor(Date.now() / 1000);
+  const attachment = {
+    kind: "image" as const,
+    url: "https://fixture.test/reconnect.png",
+  };
+  const root = message(viewer, "one", "Photo", now - 10, [
+    ["imeta", `url ${attachment.url}`, "m image/png"],
+  ]);
+  const reply = message(viewer, "one", "Before", now - 5, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const events = [root, reply];
+  let traffic!: LiveCallbacks;
+  let offline = false;
+  const scope = "https://relay.example";
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    scope,
+    media: (url) => url,
+    writer: { sign: async (t) => signed(viewer, t), publish: async () => {} },
+    async query(filters) {
+      if (offline) throw new TypeError("offline");
+      return (
+        threadWindowQuery(
+          { relay, scope, viewer: viewer.pubkey },
+          filters,
+          events,
+        ) ?? events.filter((e) => filters.some((f) => f.ids?.includes(e.id)))
+      );
+    },
+    subscribe(callbacks) {
+      traffic = callbacks;
+      return { update() {}, retry() {}, dispose() {} };
+    },
+  });
+  owners.push(owner);
+  traffic.receive([
+    roster(relay, "one", [viewer.pubkey, peer.pubkey], 10),
+    metadata(relay, "one", "One"),
+  ]);
+  traffic.state({ status: "connected", routes: [] });
+  render(
+    <MediaReviewViewer
+      session={owner.session}
+      channelId="one"
+      channelName="One"
+      scope={scope}
+      messageId={root.id}
+      attachment={attachment}
+      initialTime={0}
+      close={() => {}}
+      onOpenLink={() => false}
+    />,
+  );
+  const draft = await screen.findByRole("textbox", { name: "Reply to thread" });
+  await userEvent.type(draft, "In progress");
+  offline = true;
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      traffic.established("one");
+      await vi.advanceTimersByTimeAsync(7500);
+    });
+    expect(draft).toBeInTheDocument();
+    expect(draft).toHaveTextContent("In progress");
+    expect(screen.getByText("Before")).toBeVisible();
+    events.push(
+      message(peer, "one", "After", now, [
+        ["e", root.id, "", "reply"],
+        ["imeta", "url https://fixture.test/new.png", "m image/png"],
+      ]),
+    );
+    offline = false;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10000);
+    });
+    // Flush the reader’s scheduled frame before switching clocks.
+    await act(async () => {
+      vi.advanceTimersToNextFrame();
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(await screen.findByText("After")).toBeVisible();
+  expect(draft).toBeInTheDocument();
+  expect(draft).toHaveTextContent("In progress");
+  await act(async () => traffic.receive([roster(relay, "one", [], 11)]));
+  expect(screen.queryByRole("img", { name: "Attachment preview" })).toBeNull();
+  expect(draft).not.toBeInTheDocument();
+});
+
 it.each([
   { firstKind: "image", outcome: "ready" },
   { firstKind: "video", outcome: "ready" },

@@ -171,6 +171,8 @@ test("content-opened tabs restore drafts without offering blank-tab creation", a
     .click();
   await expect(workspace).toHaveCount(0);
   await expect(split).toHaveCount(0);
+  // With the pane gone, typing goes to the channel's message box.
+  await expect(main.locator('[role="textbox"][data-tab-focus]')).toBeFocused();
   await expect
     .poll(async () => (await main.boundingBox()).width)
     .toBeCloseTo(fullWidth, 0);

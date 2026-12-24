@@ -55,6 +55,7 @@ import {
   PREVIEW_SOURCE_LIMIT,
 } from "../../features/markdown/plain-text";
 import { dmLabel } from "../inbox/dm-label";
+import { paneFocusTarget } from "../../app/focus-navigation";
 import { ConversationTab } from "./ConversationTab";
 import { TabSlot, useTabNodes } from "./TabHosts";
 import { createPortal, flushSync } from "react-dom";
@@ -320,6 +321,9 @@ export function useConversationTabs({
   );
   const splitTrigger = useRef<HTMLButtonElement>(null);
   const focusSplit = useRef(false);
+  // Closing the pane's tabs leaves no control to return to, so the main
+  // pane's message box takes focus, or its selected tab without one.
+  const focusMain = useRef(false);
   // An opener under a floating pane is inert until the close commits, so its
   // target resolves then. A pane that still covers it keeps focus instead.
   const focusUncovered =
@@ -332,9 +336,12 @@ export function useConversationTabs({
     const uncovered = resolve?.();
     if (resolve && !uncovered?.isConnected) focusSplit.current = true;
     const target = focusSplit.current
-      ? (splitTrigger.current ?? fallbackFocus?.current)
+      ? ((focusMain.current ? paneFocusTarget("main") : undefined) ??
+        splitTrigger.current ??
+        fallbackFocus?.current)
       : uncovered;
     focusSplit.current = false;
+    focusMain.current = false;
     const cover = target?.closest("[inert]");
     if (cover) focusDock(cover.parentElement);
     else target?.focus({ preventScroll: true });
@@ -1290,6 +1297,7 @@ export function useConversationTabs({
     entryList.current = entryList.current.filter(inMain);
     opening.current = undefined;
     focusSplit.current = true;
+    focusMain.current = true;
     tabState.closeSideTabs();
     closedTabs(closing, closingEntries);
     return true;

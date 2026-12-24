@@ -1930,7 +1930,7 @@ function ChannelWorkspace({
         (entry) => !entries.includes(entry),
       );
       const keptTab = tabState.tabs.find((tab) => tab.id === keep);
-      const keptEntry = remaining[0];
+      const keptEntry = remaining.find((entry) => panelTabId(entry) === keep);
       // A launcher's side panel outlives the tabs, as when its last tab
       // closes. The return keeps the pane as it was, shown or hidden, even
       // when the channel visit it lands on had saved an open pane.
@@ -4253,15 +4253,9 @@ function ChannelWorkspace({
                                   data-tab-pane-toggle=""
                                   size="toolbar"
                                   aria-label="Toggle tab pane"
-                                  title={
-                                    showingChannelPanel
-                                      ? "Close tab pane"
-                                      : "Open tab pane"
-                                  }
-                                  aria-expanded={!!showingChannelPanel}
-                                  onClick={() =>
-                                    tabState.setPaneOpen(!showingChannelPanel)
-                                  }
+                                  title="Open tab pane"
+                                  aria-expanded={false}
+                                  onClick={() => tabState.setPaneOpen(true)}
                                   icon={
                                     <SidebarRightIcon
                                       size="1rem"

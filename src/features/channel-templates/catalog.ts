@@ -8,16 +8,15 @@ type Kit = Pick<ChannelKit, "refresh" | "snapshot" | "subscribe">;
 /** Reads the saved catalog for a surface that needs it. While session recovery
  * retries a failure this waits, so the surface stays in its loading state (see
  * useStalledCatalog); it throws only for a failure that retrying cannot fix.
- * `loaded` accepts records an earlier read loaded instead of waiting.
  * `wait: false` throws for any failure, for a read the person asked for. */
 export async function loadCatalog(
   kit: Kit,
-  { loaded = false, wait = true } = {},
+  { wait = true } = {},
 ): Promise<readonly KitEntry[]> {
   await kit.refresh();
   const waiting = () => {
-    const { status, transient, entries } = kit.snapshot();
-    return transient ? !(loaded && entries.length) : status === "loading";
+    const { status, transient } = kit.snapshot();
+    return transient || status === "loading";
   };
   if (wait && waiting())
     await new Promise<void>((resolve) => {
@@ -27,8 +26,8 @@ export async function loadCatalog(
         resolve();
       });
     });
-  const { status, transient, entries, error } = kit.snapshot();
-  if (status !== "ready" && !(wait && transient))
+  const { status, entries, error } = kit.snapshot();
+  if (status !== "ready")
     throw new Error(error ?? "Workspace defaults are unavailable.");
   return entries;
 }

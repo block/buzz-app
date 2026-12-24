@@ -170,6 +170,77 @@ it("retries workspace defaults quietly, says so after a long failure, and clears
   }
 });
 
+it("waits for current workspace defaults instead of applying ones loaded before a failed read", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  const user = userEvent.setup();
+  const id = await projectTemplateId("work");
+  const defaults = (canvas: string): KitEntry => ({
+    eventId: canvas,
+    createdAt: 1,
+    record: {
+      version: 1,
+      community: "https://relay.example.org",
+      deleted: false,
+      value: {
+        type: "template",
+        id,
+        name: "Work defaults",
+        description: "",
+        teamIds: [],
+        agents: [],
+        canvas: workspaceCanvas({ folders: [], canvas }),
+      },
+    },
+  });
+  type Kit = RelaySession["channelKit"];
+  let kit: ReturnType<Kit["snapshot"]> = {
+    status: "ready",
+    entries: [defaults("Old checklist")],
+  };
+  const listeners = new Set<() => void>();
+  const update = (next: typeof kit) => {
+    kit = next;
+    for (const listener of listeners) listener();
+  };
+  const onCreate = vi.fn(async () => {});
+  render(
+    <CreateChannelDialog
+      {...setupProps()}
+      session={{
+        ...store.session,
+        channelKit: {
+          ...store.session.channelKit,
+          available: true,
+          snapshot: () => kit,
+          subscribe: (listener) => {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+          refresh: async () =>
+            update({ ...kit, status: "error", error: "Down", transient: true }),
+        },
+      }}
+      initialGroup="work"
+      destinations={[{ id: "work", name: "Work" }]}
+      open
+      onOpenChange={() => {}}
+      onCreate={onCreate}
+    />,
+  );
+  await user.type(screen.getByRole("textbox", { name: "Name" }), "Notes");
+  const create = screen.getByRole("button", { name: "Create channel" });
+  expect(screen.getByText("Loading workspace defaults…")).toBeVisible();
+  expect(create).toBeDisabled();
+  act(() => update({ status: "ready", entries: [defaults("New checklist")] }));
+  await waitFor(() => expect(create).toBeEnabled());
+  await user.click(create);
+  expect(onCreate).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      setup: expect.objectContaining({ canvas: "New checklist" }),
+    }),
+  );
+});
+
 it("shows a failure that retrying cannot fix at once, and Retry loads it", async () => {
   vi.stubGlobal("crypto", webcrypto);
   const user = userEvent.setup();

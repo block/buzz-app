@@ -139,7 +139,7 @@ function OpenCreateChannelDialog({
     setLoadingDefaults(true);
     setDefaultsError("");
     void (async () => {
-      const entries = await loadCatalog(session.channelKit, { loaded: true });
+      const entries = await loadCatalog(session.channelKit);
       const preferred = projectDefault(
         entries,
         await projectTemplateId(initialGroup),

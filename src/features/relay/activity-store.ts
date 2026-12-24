@@ -247,6 +247,8 @@ export type LiveActivityMessage = Readonly<{
   own: boolean;
   /** Your own message, sent from this client and not relayed for an agent. */
   sentHere?: boolean;
+  /** An agent posted through your account, on any device. */
+  relayed?: boolean;
   /** Whether the message tags the viewer with `p`. */
   mentionsViewer?: boolean;
 }>;
@@ -2315,7 +2317,11 @@ export class ActivityStore {
     this.emit();
     if (mentions || mayClearUnread) {
       this.scheduleCheck();
-    } else if (elsewhere) {
+    } else if (
+      elsewhere &&
+      (!message.relayed || targetKeys.length < messageTargets(message).length)
+    ) {
+      // A relayed post leaves unread alone, but a broadcast can add a thread.
       const shown = this.snapshot().rows;
       if (rows.some((row) => shown.get(activityRowKey(row))?.unread))
         this.scheduleCheck();

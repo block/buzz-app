@@ -119,15 +119,16 @@ function liveObserver(
       seen.add(message.id);
       if (seen.size > SEEN_LIMIT)
         seen.delete(seen.values().next().value as string);
-      store.observe(
-        message.own
-          ? {
-              ...message,
-              // An agent's message sent from here reads nothing for you.
-              sentHere: sentHere(message.id) && !relayedFromClaim(event),
-            }
-          : message,
-      );
+      if (message.own) {
+        const relayed = !!relayedFromClaim(event);
+        store.observe({
+          ...message,
+          relayed,
+          sentHere: !relayed && sentHere(message.id),
+        });
+      } else {
+        store.observe(message);
+      }
     }
     let targets: Set<string> | undefined;
     let possibleMention = false;

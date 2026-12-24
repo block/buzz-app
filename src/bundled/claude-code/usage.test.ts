@@ -758,16 +758,16 @@ it("anchors a checkpoint in one pass over the whole-file limit, tails incrementa
   // pass, and re-anchors so the next append is incremental again.
   verifiedStarts.length = 0;
   host.native.readPage.mockClear();
-  const edited = `${opening}${pad.repeat(5)}${reply(2000, "m2", usage(9, 4))}\n${pad.repeat(5)}${half}\n${reply(4000, "m4", usage(7, 8))}\n`;
+  const edited = `${opening}${pad.repeat(5)}${reply(2000, "m2", usage(9, 4))}\n${pad.repeat(5)}${half}\n${reply(4000, "m4", usage(7, 8))}\n${reply(4500, "m4b", usage(8, 1))}\n`;
   write((path) => writeFileSync(path, edited));
-  expect(inputs(await read())).toEqual([1, 9, 5, 7]);
-  expect(verifiedStarts).toHaveLength(1);
+  expect(inputs(await read())).toEqual([1, 9, 5, 7, 8]);
+  expect(verifiedStarts).toEqual([Buffer.byteLength(edited)]);
   expect(host.native.readPage).toHaveBeenCalled();
 
   verifiedStarts.length = 0;
   host.native.readPage.mockClear();
   write((path) => appendFileSync(path, `${reply(5000, "m5", usage(11, 1))}\n`));
-  expect(inputs(await read())).toEqual([1, 9, 5, 7, 11]);
+  expect(inputs(await read())).toEqual([1, 9, 5, 7, 8, 11]);
   expect(verifiedStarts).toEqual([Buffer.byteLength(edited)]);
   expect(host.native.readPage).not.toHaveBeenCalled();
 

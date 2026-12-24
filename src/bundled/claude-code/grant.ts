@@ -4,6 +4,7 @@
 // allowed without asking and nobody is asked (`--permission-mode dontAsk`),
 // and no settings file, CLAUDE.md, command, hook or MCP server of the
 // computer's own loads to widen it. Buzz's own tools are refused in Buzz.
+import { startList } from "../../features/agents/mcp-servers";
 
 /** The built-in tools an owner can grant, by what they are for. */
 export const GRANTS = ["read", "write", "web", "shell"] as const;
@@ -65,6 +66,30 @@ export const withGrant = <C extends { tools?: string }>(
       : rest
   ) as C;
 };
+
+/** Whether `next` holds its agent to less than `prior` let it use: it has
+ * a grant without some built-in tool or MCP server the agent had. */
+export function narrowed(
+  prior: Readonly<{ tools?: unknown }>,
+  next: Readonly<{ tools?: unknown }>,
+) {
+  const grant = grantOf(next);
+  if (!grant) return false;
+  const had = grantOf(prior);
+  const was = startList(prior);
+  const now = startList(next);
+  return (
+    !had ||
+    had.some((name) => !grant.includes(name)) ||
+    // A server changed in Settings gets a new slot.
+    was.servers.some(({ slot }) => !now.servers.some((s) => s.slot === slot)) ||
+    was.enabledInherited.some((name) => !now.enabledInherited.includes(name))
+  );
+}
+
+/** Why Buzz stopped a turn whose agent had a tool taken away. */
+export const NARROWED =
+  "This agent's tools were reduced while it was working, so Buzz stopped it.";
 
 /** How Claude names an MCP server in a tool's name. */
 const serverName = (name: string) => name.replace(/[^a-zA-Z0-9_-]/g, "_");

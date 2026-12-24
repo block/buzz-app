@@ -96,7 +96,7 @@ import type { ChannelLabel } from "../../features/channels/channel-icon";
 import { threadReference } from "../../features/relay/thread-reference";
 import { turnChannel, turnOf } from "../../features/agent-harness/plugin-wake";
 import type { ClaudeModel, Settled, Spawn, ToolServer } from "./claude";
-import { grantOf } from "./grant";
+import { grantOf, NARROWED, narrowed } from "./grant";
 import { type ClaudeNative, until } from "./native";
 import { appClient, readFile, relayKeyOf } from "../../buzz-mcp/app-client";
 import {
@@ -831,8 +831,9 @@ export class ClaudeRuntime {
   }
 
   /** Brings the runtime in line with this type's agents: changed settings
-   * restart idle sessions, removed agents stop, and a spare waits while any
-   * agent is here. */
+   * restart idle sessions, a tool taken away stops working ones too, removed
+   * agents stop, and a spare waits while any agent that could use it is
+   * here. */
   private readonly retirements = new Map<string, Promise<void>>();
   async retire(pubkey: string) {
     this.controls.interrupt(`${pubkey}/${COMMUNITY_SESSION}`, true);
@@ -901,9 +902,11 @@ export class ClaudeRuntime {
         JSON.stringify(entry.config) !== JSON.stringify(next) ||
         entry.name !== agent.name
       ) {
+        // A protected agent's tools are its policy's.
+        const less = !entry.protected && narrowed(entry.config, next);
         entry.config = next;
         entry.name = agent.name;
-        entry.sessions.reconfigure();
+        entry.sessions.reconfigure(less ? NARROWED : undefined);
       }
     }
     for (const remote of this.remote.values())
@@ -913,6 +916,8 @@ export class ClaudeRuntime {
         .filter(
           (agent) =>
             !agent.protection &&
+            // It never takes a spare, which has every tool.
+            !grantOf(this.resolveConfig(agent.config)) &&
             !this.target &&
             !(this.bound(agent.key) || this.confirmedRemote.has(agent.key)),
         )

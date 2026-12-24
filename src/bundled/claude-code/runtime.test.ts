@@ -4228,6 +4228,212 @@ it("gives an agent held to granted tools only Buzz's conversation tools, in Clau
   expect(native.readFile).not.toHaveBeenCalled();
 });
 
+const docs = {
+  name: "docs",
+  enabled: true,
+  slot: "00000000000000a1",
+  transport: "http",
+  url: "https://docs.example.org/mcp",
+  headers: [],
+};
+it.each([
+  ["the setting turned on", {}, { tools: "" }],
+  ["a tool taken away", { tools: "read shell" }, { tools: "read" }],
+  [
+    "an MCP server taken away",
+    { tools: "", mcpServers: { servers: [docs], enabledInherited: [] } },
+    { tools: "", mcpServers: { servers: [], enabledInherited: [] } },
+  ],
+])(
+  "stops a working turn for %s, says so once, and answers the next message on what is left",
+  async (_, before, after) => {
+    const { runtime, claudes, deliver, published } = setup([], { hold: true });
+    const save = (config: object) =>
+      runtime.sync([
+        {
+          key: self,
+          pubkey: self,
+          name: "Claude",
+          config: { ...DEFAULT_CONFIG, ...config },
+        } as Agent,
+      ]);
+    const prompted = () =>
+      claudes().filter((process) => process.prompts.length);
+    const root = message("1", "@Claude first");
+    save(before);
+    await deliver({ type: "mention", event: root });
+    await flush(10);
+    const [claude] = prompted();
+    if (!claude) throw new Error("Claude did not start");
+    // The host lets a stopped process run on for a moment.
+    claude.exitOnKill = false;
+    save(after);
+    await flush(10);
+    expect(claude.killed).toBe(true);
+    // Another change saved meanwhile starts nothing beside it.
+    save({ ...after, model: "sonnet" });
+    const next = message("2", "@Claude second", {
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "reply"],
+      ],
+    });
+    await deliver({ type: "mention", event: next });
+    await flush(10);
+    expect(prompted()).toEqual([claude]);
+    claude.exit(null);
+    await flush(20);
+    expect(published).toMatchObject([
+      { tags: expect.arrayContaining([["e", root.id, "", "reply"]]) },
+    ]);
+    const [, second] = prompted();
+    expect(claude.prompts).toHaveLength(1);
+    expect(second?.prompts).toHaveLength(1);
+    expect(second?.prompts[0]).toContain("@Claude second");
+    const args = second?.options.args ?? [];
+    expect(args[args.indexOf("--tools") + 1]).toBe(
+      after.tools ? "Read,Grep,Glob" : "",
+    );
+    expect(args.join(" ")).not.toContain(docs.url);
+    // The same conversation goes on.
+    expect(args).toContain("--resume");
+    runtime.dispose();
+  },
+);
+
+it("lets a working turn finish when its agent is given more tools", async () => {
+  const { runtime, claudes, deliver, published } = setup([], { hold: true });
+  const save = (tools?: string) =>
+    runtime.sync([
+      {
+        key: self,
+        pubkey: self,
+        name: "Claude",
+        config: { ...DEFAULT_CONFIG, ...(tools !== undefined && { tools }) },
+      } as Agent,
+    ]);
+  save("read");
+  await deliver({ type: "mention", event: message("1", "@Claude hi") });
+  await flush(10);
+  const claude = claudes().find((process) => process.prompts.length);
+  save("read web");
+  save();
+  await flush(10);
+  expect(claude?.killed).toBe(false);
+  claude?.finish();
+  await flush(10);
+  expect(claude?.killed).toBe(true);
+  expect(published).toEqual([]);
+  runtime.dispose();
+});
+
+it("keeps the conversation of a turn stopped before Claude loaded it", async () => {
+  const f = setup([], { hold: true });
+  const save = (tools: string) =>
+    f.runtime.sync([
+      {
+        key: self,
+        pubkey: self,
+        name: "Claude",
+        config: { ...DEFAULT_CONFIG, tools },
+      } as Agent,
+    ]);
+  const root = message("1", "@Claude first");
+  const reply = (id: string) =>
+    message(id, "@Claude again", {
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "reply"],
+      ],
+    });
+  const last = () => f.claudes().filter((item) => item.prompts.length);
+  save("read shell");
+  await f.deliver({ type: "mention", event: root });
+  await flush(10);
+  last()[0]?.finish();
+  await flush(10);
+  save("read web");
+  await flush(10);
+  const start = f.fake.spawn;
+  vi.spyOn(f.fake, "spawn").mockImplementationOnce(async (id, options) => {
+    const process = await start(id, options);
+    const fake = f.fake.processes.at(-1);
+    if (fake) {
+      const { emit } = fake;
+      fake.emit = (event) => event.subtype !== "init" && emit(event);
+    }
+    return process;
+  });
+  await f.deliver({ type: "mention", event: reply("2") });
+  await flush(10);
+  expect(last()).toHaveLength(2);
+  save("read");
+  await flush(20);
+  // Not asked again by itself, in this session or a new one.
+  expect(last()).toHaveLength(2);
+  expect(f.published).toHaveLength(1);
+  await f.deliver({ type: "mention", event: reply("3") });
+  await flush(10);
+  const args = (index: number) => last()[index]?.options.args ?? [];
+  const session = args(0)[args(0).indexOf("--session-id") + 1];
+  expect(args(2)[args(2).indexOf("--resume") + 1]).toBe(session);
+  f.runtime.dispose();
+});
+
+it("stops a one-off turn when a tool is taken away, and starts none ahead of need", async () => {
+  const { runtime, claudes, deliver, workingUntil } = setup([], { hold: true });
+  const save = (tools: string) => {
+    const config = { ...DEFAULT_CONFIG, tools };
+    runtime.sync([{ key: self, pubkey: self, config } as Agent]);
+    return { config };
+  };
+  await deliver(timer("slow", "ops"), save("shell"));
+  await flush(10);
+  const claude = claudes().find((process) => process.prompts.length);
+  expect(claude?.killed).toBe(false);
+  save("");
+  await expect(workingUntil.mock.calls[0]?.[0]).resolves.toMatchObject({
+    ok: false,
+  });
+  expect(claude?.killed).toBe(true);
+  // A process waiting for the next conversation would have every tool.
+  expect(claudes()).toEqual([claude]);
+  runtime.dispose();
+});
+
+it("runs a one-off turn on what is left when a tool is taken away while it starts", async () => {
+  let start = () => {};
+  const starting = new Promise<void>((resolve) => {
+    start = resolve;
+  });
+  const { runtime, claudes, deliver, spawns } = setup([], {
+    hold: true,
+    starting,
+  });
+  const save = (tools: string) => {
+    const config = { ...DEFAULT_CONFIG, tools };
+    runtime.sync([{ key: self, pubkey: self, config } as Agent]);
+    return { config };
+  };
+  const tools = (args: readonly string[] = []) =>
+    args[args.indexOf("--tools") + 1];
+  await deliver(timer("slow", "ops"), save("shell"));
+  await vi.waitFor(() =>
+    expect(spawns.some(([, options]) => tools(options?.args) === "Bash")).toBe(
+      true,
+    ),
+  );
+  save("");
+  start();
+  await flush(20);
+  const [early, late] = claudes();
+  expect(early?.killed).toBe(true);
+  expect(early?.prompts).toEqual([]);
+  expect(tools(late?.options.args)).toBe("");
+  expect(late?.prompts).toHaveLength(1);
+  runtime.dispose();
+});
+
 it("always offers attention tools, on search, and says in each turn whether attention is on", async () => {
   const { runtime, claudes, deliver, attention } = setup();
   const agent = {

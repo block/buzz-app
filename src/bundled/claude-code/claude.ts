@@ -282,6 +282,9 @@ export class ClaudeProcess {
   private readonly stdout = new LineBuffer();
   private stderr = "";
   private lastError: string | undefined;
+  /** Why it was stopped for good, once it may no longer use its tools. It
+   * takes no more messages while it exits. */
+  revoked: string | undefined;
   /** A `/compact` was sent: its failure fails the turn, unlike an automatic
    * compaction's mid-turn. */
   private compacting = false;
@@ -358,6 +361,7 @@ export class ClaudeProcess {
         resolve({ subtype: "error", error: "Claude exited" });
       this.calls.clear();
       const error =
+        this.revoked ??
         this.lastError ??
         (this.stderr.trim().split("\n").at(-1) ||
           `Claude exited (${code ?? "signal"})`);
@@ -917,6 +921,12 @@ export class ClaudeProcess {
         ok: false,
         error: "Claude is not running",
       });
+    if (this.revoked)
+      return Promise.resolve({
+        ok: false,
+        error: this.revoked,
+        undelivered: true,
+      });
     // The model first: effort applies to whichever model runs.
     this.setModel(model !== undefined || !this.busy ? model : this.pickedModel);
     this.setEffort(effort !== undefined || !this.busy ? effort : this.effort);
@@ -961,7 +971,7 @@ export class ClaudeProcess {
     return done;
   }
   private async stop() {
-    if (!this.alive || !this.active) return;
+    if (!this.alive || !this.active || this.revoked) return;
     this.stopping = true;
     const work = this.workLifetime;
     const fresh = !work.signal.aborted;
@@ -992,6 +1002,12 @@ export class ClaudeProcess {
   kill() {
     this.protectionLifetime.abort();
     return this.process.kill();
+  }
+  /** Stops it at once, not as Interrupt does: a turn it runs fails with
+   * `reason`. */
+  revoke(reason: string) {
+    this.revoked = reason;
+    return this.kill();
   }
 
   private write(message: Message) {
@@ -1366,7 +1382,7 @@ export class ClaudeProcess {
   }
   private done() {
     if (!this.pending) return this.endTurn();
-    const error = this.lastError;
+    const error = this.lastError && (this.revoked ?? this.lastError);
     this.settle(
       error
         ? { ok: false, error }

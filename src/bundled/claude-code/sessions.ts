@@ -552,6 +552,9 @@ export class AgentSessions {
         return { ok: false, error: "Claude was stopped", undelivered: true };
       const opening = this.opening.get(key);
       if (opening) await opening;
+      // Its session resumes only once the process that held it is gone.
+      const revoked = this.live.get(key)?.process;
+      if (revoked?.revoked) await revoked.exited;
       if (current && !current()) return { ok: true, undelivered: true };
       let live = this.live.get(key);
       if (live && (!live.process.running || this.stale(key, live, true))) {
@@ -717,7 +720,12 @@ export class AgentSessions {
       const delivered = await answering;
       // A saved session that no longer loads starts over rather than failing
       // every message in the conversation, shown the conversation so far.
-      if (!delivered.ok && saved && !live.process.started) {
+      if (
+        !delivered.ok &&
+        saved &&
+        !live.process.started &&
+        !live.process.revoked
+      ) {
         if (
           this.options.strictResume &&
           !(saved.pending && delivered.error?.includes("No conversation found"))
@@ -828,7 +836,7 @@ export class AgentSessions {
     // Claude takes the command in stream-json input as it does in a terminal.
     const settled = await this.answer(key, live, "/compact", {});
     // A saved session that no longer loads is the message's to start over.
-    if (!settled.ok && !live.process.started) {
+    if (!settled.ok && !live.process.started && !live.process.revoked) {
       if (this.options.strictResume)
         return {
           ...settled,
@@ -939,11 +947,18 @@ export class AgentSessions {
   }
 
   /** Stops idle processes started with old settings; busy ones stop when they
-   * next fall idle. */
-  reconfigure() {
+   * next fall idle, or at once, one-off turns' too, when the settings took a
+   * tool away: `revoked` is then why. One still starting starts again. */
+  reconfigure(revoked?: string) {
     this.clearDiscovery();
-    for (const [key, live] of this.live)
-      if (this.stale(key, live)) this.drop(key, live);
+    for (const [key, live] of this.live) {
+      // One already told to stop stays known until it has exited.
+      if (live.process.revoked) continue;
+      if (revoked && live.process.busy) void live.process.revoke(revoked);
+      else if (this.stale(key, live)) this.drop(key, live);
+    }
+    if (revoked)
+      for (const live of this.once.values()) void live?.process.revoke(revoked);
   }
 
   async shutdown() {
@@ -1186,7 +1201,8 @@ export class AgentSessions {
       } catch (error) {
         return { ok: false, error: message(error) };
       }
-      if (this.stale(key, live)) this.drop(key, live);
+      // One told to stop is dropped as it exits.
+      if (!live.process.revoked && this.stale(key, live)) this.drop(key, live);
     }
     return settled;
   }
@@ -1251,8 +1267,10 @@ export class AgentSessions {
   }
   /** Whether the process runs on settings that changed, and can stop for
    * them now: once no reply runs. For the sections only, a process with
-   * background work goes on, unless it is `delivering` a new turn. */
+   * background work goes on, unless it is `delivering` a new turn. One
+   * already stopped for them takes nothing more. */
   private stale(key: string, live: Live, delivering = false) {
+    if (live.process.revoked) return true;
     if (live.process.busy) return false;
     return (
       live.fingerprint !== this.options.fingerprint(key) ||

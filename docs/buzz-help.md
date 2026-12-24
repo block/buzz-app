@@ -727,7 +727,11 @@ if that desktop app is up and running.
   own Claude Code settings, CLAUDE.md files, hooks and commands don't load for
   it. Give one that edits files a folder of its own, since other agents there
   act on what it writes. It can still message your other agents, which use
-  their own tools. An older Buzz ignores the setting.
+  their own tools. Turning the setting on, or taking a tool or MCP server away,
+  stops what the agent is working on when you save. In a conversation a reply
+  says so, and you can **Retry** with the tools left; a timer's run shows
+  **Delivery uncertain** and isn't repeated. A tool you add waits for the
+  current work to finish. An older Buzz ignores the setting.
 - The servers in a harness's own config, such as `~/.codex/config.toml`,
   Claude Code's `~/.claude.json` (its own servers and those it keeps for a
   folder) and the servers of the plugins your own settings enable, or goose's

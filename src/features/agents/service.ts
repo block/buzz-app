@@ -847,6 +847,8 @@ type ToolRequestHost = Readonly<{
   /** Calls `listener` when `viewer` or `has` may answer differently. */
   subscribe(listener: () => void): () => void;
   hold(key: AgentKey, plugin: string): ReturnType<AgentRunners["holdCall"]>;
+  /** The agent's protection as it is saved now, also once it is deleted. */
+  protection(key: AgentKey): ReturnType<AgentProtectionService["bind"]>;
   wake(request: ToolRequest): void;
 }>;
 const toolRequestHosts = new WeakMap<object, ToolRequestHost>();
@@ -874,6 +876,13 @@ function toolRequestBlocked(service: object, request: ToolRequest) {
     return `${request.name} is not running in this copy of Buzz`;
   return undefined;
 }
+/** The conversation a request was asked from, as its tool gets it. */
+const requestContext = (request: ToolRequest) =>
+  Object.freeze({
+    channel: request.channel,
+    ...(request.sourceRoot ? { sourceRoot: request.sourceRoot } : {}),
+    ...(request.root ? { root: request.root } : {}),
+  });
 /** The one run that follows the owner's Yes: the saved tool of the saved
  * plugin, called as the agent with the saved arguments. It is told to stop
  * once `running` aborts, the tool's plugin is off or the owner is no longer
@@ -934,19 +943,10 @@ async function runToolRequest(
   running.addEventListener("abort", recheck);
   const unsubscribe = host.subscribe(recheck);
   try {
-    const reply = await callAddedTool(
-      client,
-      Object.freeze({
-        channel: request.channel,
-        ...(request.sourceRoot ? { sourceRoot: request.sourceRoot } : {}),
-        ...(request.root ? { root: request.root } : {}),
-      }),
-      tool,
-      {
-        args: JSON.parse(request.arguments) as Record<string, unknown>,
-        approved: true,
-      },
-    );
+    const reply = await callAddedTool(client, requestContext(request), tool, {
+      args: JSON.parse(request.arguments) as Record<string, unknown>,
+      approved: true,
+    });
     return typeof reply === "string"
       ? reply
       : (reply?.text ?? "Done. The tool answered without text.");
@@ -958,6 +958,47 @@ async function runToolRequest(
     unsubscribe();
     ended.abort();
   }
+}
+/** `runToolRequest`, with what the tool returned or threw checked by the
+ * agent's protection before the agent hears it, as `callSessionTool` does for
+ * an ordinary call. What the check refuses is not saved either. */
+async function checkedToolRequest(
+  service: object,
+  request: ToolRequest,
+  running: AbortSignal,
+): Promise<string | undefined> {
+  /** Why the agent may not read `content`; undefined when it may. */
+  const refusal = async (content: unknown) => {
+    try {
+      // Bound now: it may have changed while the tool ran.
+      await toolRequestHostOf(service)
+        .protection(request.agent as AgentKey)
+        ?.check(
+          {
+            kind: "tool-result",
+            session: JSON.stringify(requestContext(request)),
+            content,
+          },
+          running,
+        );
+      return undefined;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  };
+  let result: string | undefined;
+  try {
+    result = await runToolRequest(service, request, running);
+  } catch (error) {
+    const refused = await refusal({
+      error: error instanceof Error ? error.message : String(error),
+    });
+    if (refused === undefined) throw error;
+    throw new Error(`Its error message was withheld: ${refused}`);
+  }
+  if (result === undefined) return undefined;
+  const refused = await refusal(result);
+  return refused === undefined ? result : `Withheld: ${refused}`;
 }
 /** Ends as unknown each approved request whose run this program is not in,
  * once it runs the request's agent: a run needs that, and one program runs
@@ -1409,6 +1450,10 @@ export class AgentsService extends Service implements Agents {
         };
       },
       hold: (key, plugin) => runnersOf(this).holdCall(key, plugin),
+      protection: (key) => {
+        const member = this.identities.find((row) => row.key === key);
+        return member && this.protection.bind(member);
+      },
       wake: (request) =>
         runnersOf(this).wakeIn(
           request.agent as AgentKey,
@@ -3150,7 +3195,7 @@ export class AgentsService extends Service implements Agents {
             id,
             shown,
             async (request) =>
-              held && runToolRequest(this, request, held.signal),
+              held && checkedToolRequest(this, request, held.signal),
             (request) => {
               const blocked = toolRequestBlocked(this, request);
               if (blocked) throw new Error(blocked);

@@ -5,6 +5,7 @@ import { callSessionTool } from "../../buzz-mcp/session-tools";
 import { bundledOwner } from "../../plugins/provenance";
 import { threadReference } from "../relay/thread-reference";
 import { agentRestartControls, type AgentsService } from "./service";
+import type { AgentIdentity } from "./native";
 import { echo, setup } from "./service-setup";
 import { bot, channel, type fakeNative, viewer } from "./service-testing";
 import { memoryStorage } from "./test-fakes";
@@ -586,6 +587,74 @@ it.each([
     f.settleStartup();
     await expect(f.review.approve(requestId, read)).rejects.toThrow();
     expect(f.pay).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["result", "error"])(
+  "checks an approved call's %s with the agent's protection before the agent hears it",
+  async (kind) => {
+    const identities: AgentIdentity[] = [echo];
+    const f = await asking({ identities, protection: true });
+    const checked: unknown[] = [];
+    f.plugin.agentProtection.register({
+      processProtection: { readOnlyPaths: [], hiddenPaths: [] },
+      phases: () => ({ context: false, tool: false, "tool-result": true }),
+      checkEvidence: async ({ kind, session }, evidence) => {
+        let text = "";
+        for await (const part of evidence.read()) text += part;
+        checked.push([kind, JSON.parse(session).channel, JSON.parse(text)]);
+        return !text.includes("card 4242");
+      },
+    });
+    const ids: string[] = [];
+    for (const amount of [5, 6, 7])
+      ids.push((await f.call({ to: "ada", amount })).requestId);
+    const protectedAgent = {
+      ...echo,
+      protection: { provider: "example", policy: {} },
+      protectionRevision: 1,
+    };
+    identities[0] = protectedAgent;
+    await f.service.refresh();
+    const [first = "", second = "", last = ""] = ids;
+    await vi.waitFor(() => {
+      const request = f.review.get(first);
+      expect(request && f.review.blocked(request)).toBeUndefined();
+    });
+    f.pay.mockImplementation(async (_client, _context, { amount }) => {
+      const text = amount === 6 ? "paid in cash" : "paid with card 4242";
+      if (amount === 7) {
+        identities[0] = { ...protectedAgent, deleted: true };
+        await f.service.refresh();
+        return text;
+      }
+      if (kind === "error") throw new Error(text);
+      return text;
+    });
+    const wrap = (text: string) => (kind === "error" ? { error: text } : text);
+    for (const id of [first, second])
+      await f.review.approve(id, shown(f.review, id));
+    expect(checked).toEqual([
+      ["tool-result", channel, wrap("paid with card 4242")],
+      ["tool-result", channel, wrap("paid in cash")],
+    ]);
+    // The owner still reads that it ran, and how it ended.
+    for (const id of [first, second])
+      expect(f.review.get(id)?.outcome?.status).toBe(
+        kind === "error" ? "failed" : "done",
+      );
+    expect(JSON.stringify(f.review.get(first))).not.toContain("4242");
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(3));
+    const told = f.run.mock.calls
+      .slice(1)
+      .map(([{ trigger }]) => JSON.stringify(trigger));
+    expect(told.join()).not.toContain("4242");
+    expect(told[0]).toContain("denied by its protection policy");
+    expect(told[1]).toContain("paid in cash");
+    // An agent deleted while its call ran keeps its protection.
+    const { outcome } = await f.review.approve(last, shown(f.review, last));
+    expect(outcome?.status).toBe("done");
+    expect(JSON.stringify(outcome)).not.toContain("4242");
   },
 );
 

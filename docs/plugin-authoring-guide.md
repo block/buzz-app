@@ -2171,6 +2171,9 @@ if (ctx.agents.toolRequests === true)
   ends as unknown: the agent is told it may or may not have happened. So does
   one that throws after its community was connected again, which ends what
   `client` can do without the abort. No request is ever called again.
+- A protected agent's policy checks what `call` returns or throws before the
+  agent is told, as for any tool. What it refuses is withheld from the agent and
+  not saved; the card still says that the call ran or failed.
 - Only the owner's click on the card answers, and a Yes runs only what that card
   showed. A plugin can't answer or read requests, also not through
   `ctx.agents.storage`.

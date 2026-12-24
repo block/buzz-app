@@ -232,10 +232,11 @@ export function useSidebarView(
       }
     | undefined
   >(undefined);
-  // The revealed entry, while a replacement for it may still be revealed.
-  const shown = useRef<{ target: Element; location: string } | undefined>(
-    undefined,
-  );
+  // The revealed entry and the list's last offset, while a replacement for the
+  // entry may still be revealed.
+  const shown = useRef<
+    { target: Element; location: string; top: number } | undefined
+  >(undefined);
   // Until the first reveal or scroll, the saved destination keeps the
   // restored position.
   const restored = useRef(view.location);
@@ -252,14 +253,12 @@ export function useSidebarView(
     const scrolled = () => {
       const own = moved.current === viewport.scrollTop;
       moved.current = undefined;
-      if (own) return;
-      // Removing the revealed entry can shorten the list and clamp its offset.
-      if (
-        shown.current &&
-        !shown.current.target.isConnected &&
-        viewport.scrollTop >= viewport.scrollHeight - viewport.clientHeight - 1
-      )
-        return;
+      const last = shown.current;
+      const end = viewport.scrollHeight - viewport.clientHeight;
+      // A list that gets shorter pulls its offset back to the new end itself.
+      const clamped = last && end < last.top && viewport.scrollTop >= end - 1;
+      if (last) last.top = viewport.scrollTop;
+      if (own || clamped) return;
       shown.current = undefined;
       pending.current = false;
       // The user's position now belongs to the destination they navigated
@@ -363,7 +362,7 @@ export function useSidebarView(
       intent.current = { ...intent.current, location };
       reveal.current = undefined;
       restored.current = undefined;
-      shown.current = { target, location };
+      shown.current = { target, location, top: list.current.scrollTop };
       if (explicit) focusWithKeyboard(target);
     };
     attempt.current();

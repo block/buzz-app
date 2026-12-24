@@ -191,7 +191,14 @@ test("a plugin that takes the list over has its current row revealed", async ({
 }) => {
   const { errors } = watchPageErrors(page);
   const sidebar = await revealRow45(page);
-  // The host's rows leave first, which clamps the list back to the top.
+  // The list first gets shorter under the current row, which moves it.
+  const from = await sidebar.evaluate((element) => element.scrollTop);
+  await rows(page, 46);
+  await expect
+    .poll(() => sidebar.evaluate((element) => element.scrollTop))
+    .toBeLessThan(from);
+  await settle(page);
+  // Then the host's rows leave, which takes it back to the top.
   await rows(page, 0);
   await expect
     .poll(() => sidebar.evaluate((element) => element.scrollTop))

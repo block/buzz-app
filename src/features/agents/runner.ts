@@ -1237,7 +1237,7 @@ export class AgentRunners {
   private restartHeld = false;
   private pendingWakeClaims = 0;
   private readonly calls = new Set<
-    Readonly<{ runner: Runner; plugin: string }>
+    Readonly<{ runner: Runner; plugin: string; stop: AbortController }>
   >();
   private readonly workingListeners = new Set<() => void>();
   constructor(private readonly host: RunnerHost) {
@@ -1277,16 +1277,18 @@ export class AgentRunners {
   }
   /** Counts a call of `plugin`'s tool that the agent's owner approved, which
    * runs outside any turn, as work until `release`, and keeps the agent from
-   * other copies of the app. `signal` aborts once the agent stops here for
-   * good. Undefined while starts are held. */
+   * other copies of the app. `signal` aborts once this copy no longer runs the
+   * agent (`stopCalls`). Undefined while starts are held. */
   holdCall(key: AgentKey, plugin: string) {
     const runner = this.runners.get(key);
     if (!runner || this.startHolds > 0) return;
-    const call = { runner, plugin };
+    const call = { runner, plugin, stop: new AbortController() };
     this.calls.add(call);
     this.noteWorking();
+    // Asks now whether another copy took the agent, not at the next tick.
+    void this.drain(runner);
     return {
-      signal: runner.controller.signal,
+      signal: call.stop.signal,
       release: () => {
         this.calls.delete(call);
         this.noteWorking();
@@ -1344,6 +1346,13 @@ export class AgentRunners {
       throw error;
     }
     return release;
+  }
+  /** Tells each approved call of an agent this copy stops running, or no
+   * longer holds, to stop: another copy may run it now, and ends the
+   * request as cut off. Every way of losing an agent comes here, through
+   * `stopRuns` or `letGo`. */
+  private stopCalls(lost: (runner: Runner) => boolean) {
+    for (const { runner, stop } of this.calls) if (lost(runner)) stop.abort();
   }
   /** Whether a call the owner approved runs for `runner`'s agent. */
   private calling(runner: Runner) {
@@ -1544,10 +1553,15 @@ export class AgentRunners {
     this.whileSaving(pubkeyOf(key), save);
     return save;
   }
+  /** This copy no longer holds the agent, in any community. */
+  private letGo(pubkey: string) {
+    this.custodyLosses.set(pubkey, (this.custodyLosses.get(pubkey) ?? 0) + 1);
+    this.stopCalls((runner) => runner.member.pubkey === pubkey);
+  }
   /** Another copy holds the agent now, in every community, and may run its
    * turns: none resumes without asking, read in flight or waiting. */
   private lostTo(pubkey: string) {
-    this.custodyLosses.set(pubkey, (this.custodyLosses.get(pubkey) ?? 0) + 1);
+    this.letGo(pubkey);
     // Turns kept for a sign-in are offered now, as a restart would offer
     // them: held again, they are checked against what is saved like any
     // interrupted turn, before this copy saves the agent's turns again.
@@ -2277,9 +2291,14 @@ export class AgentRunners {
     const pass = this.passes.get(passKey(runner.key, lane));
     return !!pass && !pass.done && !pass.failedAt;
   }
-  /** Stops the runner's turns and kept handles, leaving it ready for more. */
-  private endRuns(runner: Runner) {
+  /** Stops the runner's turns, kept handles and approved calls. */
+  private stopRuns(runner: Runner) {
     runner.controller.abort();
+    this.stopCalls((other) => other === runner);
+  }
+  /** `stopRuns`, leaving the runner ready for more. */
+  private endRuns(runner: Runner) {
+    this.stopRuns(runner);
     runner.controller = new AbortController();
   }
   /** Clears the runner's activity in every scope its work was kept under,
@@ -2303,7 +2322,7 @@ export class AgentRunners {
     this.dropWatchWork(runner);
     runner.held.clear();
     runner.backlog.length = 0;
-    runner.controller.abort();
+    this.stopRuns(runner);
   }
   /** The runner's event watches for the agent's current attention. */
   private watches(runner: Runner, agent: Agent) {
@@ -5689,6 +5708,13 @@ export class AgentRunners {
       if (agent) delete runner.changed;
       const type = runner.type;
       const run = type?.run;
+      // An approved call goes on while its community is away, where nothing
+      // below asks whether another copy took the agent meanwhile.
+      if ((!agent || !run) && this.calling(runner)) {
+        await this.claim(runner);
+        if (this.host.ready(runner.key) !== agent || runner.type !== type)
+          continue;
+      }
       // A reload pauses new starts; custody and queued work wait for it.
       if (!agent && type && run && this.retained(runner)) break;
       // An agent this copy cannot run is left to another copy of the app.
@@ -7100,7 +7126,8 @@ export class AgentRunners {
     });
   }
   private async release(runner: Runner) {
-    if (!runner.mayHold) return;
+    // After a claim that failed, native may still hold it.
+    if (!runner.mayHold && !runner.custodyUnknown) return;
     this.claimed(runner, false);
     const { pubkey } = runner.member;
     await this.custodied(pubkey, async () => {
@@ -7108,7 +7135,7 @@ export class AgentRunners {
       for (const other of this.runners.values())
         if (other.member.pubkey === pubkey && this.runs(other.key)) return;
       const custody = this.custodyLosses.get(pubkey) ?? 0;
-      this.custodyLosses.set(pubkey, custody + 1);
+      this.letGo(pubkey);
       // A reminder save that passed its custody check lands, or fails,
       // first, so it never writes over the record of the next holder; an
       // occurrence it saved whose turn never started is put back first.

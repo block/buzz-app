@@ -522,6 +522,8 @@ it("keeps the app and both plugins in use until an approved call's outcome is sa
 it.each([
   "its plugin is turned off",
   "its agent is deleted",
+  "another copy of the app takes its agent",
+  "another copy takes its agent while its community is away",
   "a new connection refuses its next write",
   "its owner is no longer signed in",
 ])(
@@ -560,7 +562,11 @@ it.each([
     expect(f.pay.mock.calls[0]?.[0].signal.aborted).toBe(false);
 
     if (stop === "a new connection refuses its next write") write();
-    else if (stop === "its owner is no longer signed in") {
+    else if (stop.startsWith("another copy")) {
+      f.native.claim.mockResolvedValue(false);
+      if (stop.endsWith("away")) f.connect(false);
+      else f.plugin.agents.wake(bot, { channel, text: "Anything new?" });
+    } else if (stop === "its owner is no longer signed in") {
       const snapshot = f.communities.snapshot();
       vi.spyOn(f.communities, "snapshot").mockReturnValue({
         ...snapshot,
@@ -577,7 +583,11 @@ it.each([
     await expect(run).resolves.toMatchObject({
       outcome: { status: "unknown" },
     });
-    if (stop !== "its agent is deleted" && !stop.includes("signed in")) {
+    if (
+      stop !== "its agent is deleted" &&
+      !stop.startsWith("another copy") &&
+      !stop.includes("signed in")
+    ) {
       await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
       expect(f.run.mock.calls[1]?.[0].trigger).toMatchObject({
         text: expect.stringContaining(requestId),
@@ -589,6 +599,25 @@ it.each([
     expect(f.pay).toHaveBeenCalledOnce();
   },
 );
+
+it("lets another copy take the agent once a call ends, also after a claim that failed", async () => {
+  const f = await asking();
+  const { requestId } = await f.call({ to: "ada@example.org", amount: 5 });
+  let finish = (_: string) => {};
+  f.pay.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+  const run = f.review.approve(requestId, shown(f.review, requestId));
+  await vi.waitFor(() => expect(f.pay).toHaveBeenCalledOnce());
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  f.native.claim.mockRejectedValue(new Error("Could not read agent hosting"));
+  f.connect(false);
+  await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+  // Nobody is known to have taken it, so the call goes on.
+  expect(f.pay.mock.calls[0]?.[0].signal.aborted).toBe(false);
+  expect(f.native.release).not.toHaveBeenCalled();
+  finish("paid");
+  await expect(run).resolves.toMatchObject({ outcome: { status: "done" } });
+  await vi.waitFor(() => expect(f.native.release).toHaveBeenCalledWith(bot));
+});
 
 it.each(["result", "error"])(
   "checks an approved call's %s with the agent's protection before the agent hears it",

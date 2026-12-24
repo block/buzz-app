@@ -7,30 +7,43 @@ import { gfmPlainText, PREVIEW_SOURCE_LIMIT } from "../markdown/plain-text";
 import { detailsBrief } from "../relay/audience";
 import type { ChannelMessage } from "../relay/contracts";
 import { projectForward } from "../relay/fold";
-import { visibleHtmlSource } from "../relay/message-content";
+import { scanMarkdown, visibleHtmlSource } from "../relay/message-content";
 import { withoutRelayNotice } from "../relay/relayed-from";
 import { parseMediaTimeReply } from "./media-timecode";
 
 const COLLAPSIBLE_SOURCE_LIMIT = 32_768;
 
 // Literal autolinks can rescan the rest of a word for every candidate.
-// Keep that span within the ordinary preview budget, even in a long body.
-function tooCostly(source: string) {
-  if (source.length <= PREVIEW_SOURCE_LIMIT) return false;
-  return (
-    inlineWork(source) > MAX_INLINE_WORK ||
-    source
-      .split(/\s+/)
-      .some(
-        (word) => word.length > PREVIEW_SOURCE_LIMIT && mayHoldAutolink(word),
-      )
-  );
+// Share one ordinary preview's worst-case work across the note and copy.
+function tooCostly(note: string, copy = "") {
+  if (note.length + copy.length <= PREVIEW_SOURCE_LIMIT) return false;
+  if (inlineWork(note) + inlineWork(copy) > MAX_INLINE_WORK) return true;
+  let budget = PREVIEW_SOURCE_LIMIT ** 2;
+  for (const part of [note, copy]) {
+    for (const word of part.split(/\s+/)) {
+      if (!mayHoldAutolink(word)) continue;
+      budget -= word.length ** 2;
+      if (budget < 0) return true;
+    }
+  }
+  return false;
+}
+
+/** A leading numeric link definition such as [1]: url isn't an array. */
+function withoutLeadingDefinitions(content: string) {
+  if (!content.trimStart().startsWith("[") || !content.includes("]:"))
+    return content;
+  const blocks = scanMarkdown(content).tree.children;
+  if (blocks?.[0]?.type !== "definition") return content;
+  const first = blocks.find((block) => block.type !== "definition");
+  return content.slice(first?.position?.start.offset ?? content.length);
 }
 
 function structured(content: string) {
-  // A malformed envelope can survive folding. Err on the side of hiding
-  // ambiguous object/array payloads, including partial ones.
-  const text = visibleHtmlSource(content).trimStart();
+  // Hide ambiguous envelopes, including partial objects and arrays.
+  const text = visibleHtmlSource(
+    withoutLeadingDefinitions(content),
+  ).trimStart();
   return /^(?:\{|\[\s*(?:[{"[\]]|(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)\s*(?:,|\](?![([]))))/.test(
     text,
   );
@@ -60,10 +73,7 @@ export function messagePreview(
   if (!collapsible && sourceLength > PREVIEW_SOURCE_LIMIT) return "Message";
   if (sourceLength > COLLAPSIBLE_SOURCE_LIMIT)
     return "Message too long to preview";
-  if (
-    tooCostly(source) ||
-    (row.forward && tooCostly(row.forward.snapshot.content))
-  )
+  if (tooCostly(source, row.forward?.snapshot.content))
     return "Message too complex to preview";
   const shown = row.relayedFrom?.verified
     ? withoutRelayNotice(source, row.relayedFrom.notice)
@@ -76,6 +86,9 @@ export function messagePreview(
       new Set(row.attachments.map(({ url }) => url)),
     );
   const text = forward?.note.content ?? note;
+  // Removing attachments can join words that were separate in the source.
+  if (forward && tooCostly(text, forward.snapshot.content))
+    return "Message too complex to preview";
   const briefOnly = !collapsible && row.audience === "details";
   // A blank line can end the brief before the first value of an array.
   if (briefOnly && structured(text)) return "Message";

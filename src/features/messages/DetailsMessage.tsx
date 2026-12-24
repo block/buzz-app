@@ -15,6 +15,7 @@ import type {
 } from "../conversation/contracts";
 import type { ChannelMessage } from "../relay/contracts";
 import { Button } from "../../shared/design-system/ui/Button";
+import { useScrollOnFold } from "./CollapsibleMessage";
 import { useDetailsDisplayPreference } from "./details-preference";
 import styles from "./Messages.module.css";
 
@@ -112,6 +113,7 @@ export function DetailsMessage({
   messageId,
   preview,
   expandOnClick = true,
+  scrollOnFold = false,
   onExpand,
   onAutoOpen,
   kept,
@@ -128,6 +130,7 @@ export function DetailsMessage({
   /** Set false to reserve body clicks for the surrounding surface. In that
    * mode, keyboard focus in the clipped body expands it. */
   expandOnClick?: boolean;
+  scrollOnFold?: boolean;
   /** Expanding or folding, which is reading intent. */
   onExpand?: (() => void) | undefined;
   /** Drawn expanded as the latest, before the list places it. */
@@ -207,6 +210,7 @@ export function DetailsMessage({
   };
   const id = useId();
   const clip = useRef<HTMLDivElement>(null);
+  useScrollOnFold(clip, expanded, scrollOnFold);
   const [clipped, setClipped] = useState(false);
   // Expanded, nothing is held back; the toggle stays for Show less. One that
   // starts expanded offers it when there is more than its brief, also once a

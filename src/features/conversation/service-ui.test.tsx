@@ -334,6 +334,21 @@ it("shows only the brief and keeps a forwarded copy separate from the author's n
     }),
   );
   expect(view.container).toHaveTextContent(/^Brief$/);
+  const details = (content: string) =>
+    preview({ ...message("summary", content), audience: "details" });
+  view.rerender(
+    details("[1]: https://example.org\n\nSummary\n\nPrivate details"),
+  );
+  expect(view.container).toHaveTextContent(/^Summary$/);
+  for (const payload of [
+    "[\n\n1, 2]",
+    "[1,\n\n",
+    "[1]: https://example.org\n\n[\n\n1, 2]",
+  ]) {
+    view.rerender(details(payload));
+    expect(view.container).toHaveTextContent(/\S/);
+    expect(view.container).not.toHaveTextContent("[");
+  }
   view.rerender(
     preview({
       ...row,
@@ -660,6 +675,32 @@ it("uses a neutral preview for costly Markdown in a message, details or forwarde
       /too complex/i,
     );
   }
+});
+
+it("shares the autolink budget across the note and copy, including after removing images", () => {
+  const { preview } = previewService();
+  const link = (length: number) => "https://example.org/".padEnd(length, "a");
+  const forward = (note: string, content: string) => ({
+    ...message("forward", "Forwarded"),
+    forward: {
+      note,
+      snapshot: { ...message("copy", content), authorName: "Morgan" },
+    },
+  });
+  // Each side fits separately. Removing the image makes one long word.
+  const joined = `${link(2200)}![ ](x)${"b".repeat(2200)}`;
+  for (const row of [
+    message("links", `${link(4000)} ${link(4000)}`),
+    forward(link(3000), link(3000)),
+    forward(joined, "Copy"),
+    forward("Note", joined),
+  ]) {
+    expect(render(preview(row, true)).container).toHaveTextContent(
+      /too complex/i,
+    );
+  }
+  const safe = render(preview(forward(link(2200), link(2200)), true));
+  expect(safe.getAllByRole("link")).toHaveLength(2);
 });
 
 it("opens only locally readable preview links through the caller or session navigation", async () => {

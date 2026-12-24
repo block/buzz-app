@@ -1496,8 +1496,9 @@ When `MessageBody.supportsCollapsiblePreview === true`, pass both `preview`
 and `collapsible` to let Buzz offer **Show more** and **Show less** in place.
 Ordinary messages collapse by rendered height. Details start at the opening
 brief, regardless of chat preferences or details policies. Expanding reveals
-the rest of the safe body, including any forwarded copy. When nothing is
-held back, Buzz shows no toggle.
+the rest of the safe body, including any forwarded copy. Folding brings the
+opening back into view. Wide tables scroll sideways, even when the message
+is short enough to need no toggle.
 
 Let the body grow inside a scrollable surface. Keep the same message mounted
 with a stable key to preserve expansion. Body clicks remain available to
@@ -1508,8 +1509,9 @@ a visible link keeps the body folded so the link stays under the pointer.
 
 This mode accepts up to 32,768 UTF-16 code units under the same counting
 rules. Longer messages show “Message too long to preview”. Excessive inline
-Markdown work or long unbroken autolink candidates can also produce a
-neutral label. Buzz never cuts the source to fit. Older hosts with preview
+Markdown work or long autolink candidates can also produce a neutral label.
+The note and copy share a budget, checked before and after removing
+attachments. Buzz never cuts the source to fit. Older hosts with preview
 support ignore `collapsible` and keep the default limit.
 
 ## Message cards

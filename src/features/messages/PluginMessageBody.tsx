@@ -29,7 +29,8 @@ export type MessageBodyProps = Pick<
   /** Clamps the ordinary body only. */
   lines?: number | undefined;
   /** With preview and MessageBody.supportsCollapsiblePreview, let Buzz
-   * expand long messages and details in place. The caller owns scrolling. */
+   * expand long messages and details in place. Supply a scrollable surface
+   * so folding can bring the opening back into view. */
   collapsible?: true | undefined;
 };
 
@@ -90,7 +91,10 @@ export function PluginMessageBody({
         </div>
       );
     const body = (
-      <div className={styles.previewBody}>
+      <div
+        className={styles.previewBody}
+        data-collapsible={collapsible || undefined}
+      >
         {projection.body && render(projection.body)}
         {projection.quote && (
           <blockquote>
@@ -108,10 +112,11 @@ export function PluginMessageBody({
           messageId={row.id}
           preview={body}
           expandOnClick={false}
+          scrollOnFold
         />
       );
     return (
-      <CollapsibleMessage key={row.id} expandLabel="Show more">
+      <CollapsibleMessage key={row.id} expandLabel="Show more" scrollOnFold>
         {body}
       </CollapsibleMessage>
     );

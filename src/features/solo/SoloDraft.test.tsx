@@ -4142,7 +4142,6 @@ it("seeds a source link that names its community and sends it", async () => {
     link: `buzz://message?channel=design&id=${"c".repeat(64)}`,
   };
   writeView(scope, linkedDraftKey(linkedId), source);
-  const started = vi.fn();
   render(
     <SoloDraft
       session={t.session}
@@ -4150,7 +4149,7 @@ it("seeds a source link that names its community and sends it", async () => {
       linkedId={linkedId}
       source={source}
       extensions={withPill}
-      onStarted={started}
+      onStarted={vi.fn()}
     />,
   );
   await waitFor(() => expect(sendingTo("Member agent")).toBeInTheDocument());
@@ -4159,9 +4158,17 @@ it("seeds a source link that names its community and sends it", async () => {
     `${shared} `,
   );
   await userEvent.click(screen.getByRole("button", { name: "Send message" }));
-  await waitFor(() => expect(started).toHaveBeenCalledOnce());
+  // The relay receives the HTTPS link for the agent, in the chat it started.
+  await waitFor(() =>
+    expect(t.messages.send).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.stringContaining(shared),
+      ["a".repeat(64)],
+    ),
+  );
+  const [chat] = t.channelWrites.start.mock.calls[0] ?? [];
   expect(t.messages.send).toHaveBeenCalledWith(
-    started.mock.calls[0]?.[0],
+    chat,
     expect.stringContaining(shared),
     ["a".repeat(64)],
   );

@@ -1670,6 +1670,11 @@ export function useChannelTabState(
       update((s) => (s.sideDrawer === sideDrawer ? s : { ...s, sideDrawer })),
     [update],
   );
+  // Actions can run back to back before React renders the updated tabs.
+  const getTabs = useCallback(
+    () => snapshot()[key]?.tabs ?? empty.tabs,
+    [key, snapshot],
+  );
   const getEntries = useCallback(
     () => snapshot()[key]?.entries ?? empty.entries,
     [key, snapshot],
@@ -1695,6 +1700,7 @@ export function useChannelTabState(
       storeKey: key,
       selection: selectionOf(state),
       // Synchronous actions need the selection before React rerenders.
+      getTabs,
       getEntries,
       getSelected,
       getMainSelected,
@@ -1725,6 +1731,7 @@ export function useChannelTabState(
       state,
       getEntries,
       key,
+      getTabs,
       getSelected,
       getMainSelected,
       getSelection,

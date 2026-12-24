@@ -79,7 +79,7 @@ import {
   panelOpening,
   type RegisteredPanel,
 } from "../../features/panels/service";
-import { coveringDock, useCoveredByDock } from "./useCoveredByDock";
+import { coveringDock, focusDock, useCoveredByDock } from "./useCoveredByDock";
 import { Panel } from "../../shared/design-system/ui/Panel";
 import styles from "./Channels.module.css";
 import { BOARD_MAIN_MIN_REM } from "./panel-split";
@@ -295,6 +295,8 @@ export function PageTabs({
   extensions,
   visits,
   navigation,
+  onDismissTabs,
+  dismissArchivedPreview,
   focus,
   seen,
   workspace,
@@ -329,8 +331,57 @@ export function PageTabs({
     };
   }, []);
   const fallbackFocus = useRef<HTMLDivElement>(null);
+  // A link can reopen the same tab ID without going through the page opener.
+  function forgetPreview(tab: ConversationTab) {
+    const page = previews.get(session);
+    if (page?.get(id) === tab.id) page.delete(id);
+  }
+  function dismissed(tabs: readonly ConversationTab[]) {
+    tabs.forEach(forgetPreview);
+    try {
+      onDismissTabs?.((target) => !!tabOf(target, tabs));
+    } catch (error) {
+      console.error("Page tab dismissal callback failed", error);
+    }
+  }
+  const dismissForArchive = (channelId: string) =>
+    dismissArchivedPreview &&
+    list.channels.some(
+      (channel) => channel.id === channelId && channel.archived,
+    );
+  // A channel can be archived while the page is away. Omit its preview
+  // before the first render can mount a reader and request the thread.
+  const previewId = previews.get(session)?.get(id);
+  const previewTab =
+    previewId && tabState.tabs.find((tab) => tab.id === previewId);
+  const retired =
+    previewTab &&
+    tabPane(previewTab) === "side" &&
+    dismissForArchive(previewTab.channelId)
+      ? previewTab
+      : undefined;
+  useLayoutEffect(() => {
+    // Resolving a reply can merge its tab into an existing thread without
+    // a close event. Only clear the marker this render observed.
+    const page = previews.get(session);
+    if (
+      previewId &&
+      (!previewTab || retired || tabPane(previewTab) === "main") &&
+      page?.get(id) === previewId
+    )
+      page.delete(id);
+    if (retired) {
+      tabState.setTabs((tabs) => tabs.filter((tab) => tab !== retired));
+    }
+  });
+  const visibleTabs = retired
+    ? tabState.tabs.filter((tab) => tab !== retired)
+    : tabState.tabs;
   const secondary = useConversationTabs({
-    state: tabState,
+    onCloseConversation: (tab) => dismissed([tab]),
+    onCloseThread: (tab) => dismissed([tab]),
+    onCloseTabs: dismissed,
+    state: retired ? { ...tabState, tabs: visibleTabs } : tabState,
     relay: host.relay,
     session,
     panels: host.panels,
@@ -457,15 +508,26 @@ export function PageTabs({
   // A page's own close leaves focus to the page, so the workspaces adopt the
   // selection it leaves without focusing it; an open in the same update, as
   // when Archive advances, focuses its tab as usual.
-  const [closes, setCloses] = useState(0);
+  const [closes, setCloses] = useState({ main: 0, side: 0 });
+  // Keep the adoption token after removing an archived tab from the store.
+  // Changing it back would suppress focus on the next open.
+  const adoption = retired ? { ...closes, side: closes.side + 1 } : closes;
   const committedCloses = useRef(closes);
   useLayoutEffect(() => {
-    committedCloses.current = closes;
+    committedCloses.current = adoption;
+    if (retired) setCloses(adoption);
   });
   // A thread opened at a reply keeps its tab once its root resolves.
-  const tabOf = ({ channelId, threadId }: PageTabTarget) =>
-    (threadId && threadTab(tabState.tabs, channelId, threadId)) ||
-    tabState.tabs.find(
+  const currentTabs = () => {
+    const tabs = tabState.getTabs();
+    return retired ? tabs.filter((tab) => tab !== retired) : tabs;
+  };
+  const tabOf = (
+    { channelId, threadId }: PageTabTarget,
+    tabs: readonly ConversationTab[] = currentTabs(),
+  ) =>
+    (threadId && threadTab(tabs, channelId, threadId)) ||
+    tabs.find(
       (item) =>
         item.id ===
         (threadId
@@ -473,12 +535,28 @@ export function PageTabs({
           : `conversation:${channelId}`),
     );
   const isOpen = (target: PageTabTarget) => !!tabOf(target);
+  const showing = useRef<() => void>(() => {});
+  const showPage = useCallback(() => showing.current(), []);
   useLayoutEffect(() => {
+    showing.current = () => {
+      if (!mounted.current) return;
+      revealPage();
+      const preview = previews.get(session)?.get(id);
+      const tab = preview && currentTabs().find((item) => item.id === preview);
+      if (tab && tabPane(tab) === "side") removeTab(tab, true);
+    };
+    function removeTab(tab: ConversationTab, returning = false) {
+      forgetPreview(tab);
+      tabState.setTabs((tabs) => tabs.filter((item) => item.id !== tab.id));
+      // Returning may also select the page in main. Only the side pane
+      // should suppress its focus handoff in that case.
+      const { main, side } = committedCloses.current;
+      setCloses({ main: returning ? main : main + 1, side: side + 1 });
+    }
     closing.current = (target) => {
       const tab = tabOf(target);
       if (!mounted.current || !tab) return false;
-      tabState.setTabs((tabs) => tabs.filter((item) => item.id !== tab.id));
-      setCloses(committedCloses.current + 1);
+      removeTab(tab);
       return true;
     };
     opening.current = (
@@ -494,11 +572,17 @@ export function PageTabs({
           : secondary.canOpenConversation(channelId))
       )
         return false;
-      setCloses(committedCloses.current);
-      const known = new Set(tabState.tabs.map((tab) => tab.id));
       // An open thread keeps its tab in whichever pane it was moved to, and
       // under its verified root.
-      const existing = threadId ? tabOf({ channelId, threadId }) : undefined;
+      const tabs = currentTabs();
+      const existing = threadId
+        ? tabOf({ channelId, threadId }, tabs)
+        : undefined;
+      // Reject a preview that would immediately retire, before replacing
+      // the current one. Kept threads remain readable after archive.
+      if (!keep && !existing && dismissForArchive(channelId)) return false;
+      setCloses(committedCloses.current);
+      const known = new Set(tabs.map((tab) => tab.id));
       // Each open at a message asks the reader to show it again; any other
       // open focuses the composer.
       if (threadId)
@@ -536,9 +620,10 @@ export function PageTabs({
       previews.set(session, page);
       const opened = existing?.id || tabState.getSelected();
       const preview = page.get(id);
-      if (known.has(opened)) {
-        if (keep && opened === preview) page.delete(id);
-      } else if (!keep) {
+      if (keep) {
+        // A closed preview can reopen with the same tab ID.
+        if (opened === preview) page.delete(id);
+      } else if (!known.has(opened)) {
         if (preview && known.has(preview))
           tabState.setTabs((tabs) =>
             tabs.filter((tab) => tab.id !== preview || tabPane(tab) === "main"),
@@ -611,15 +696,21 @@ export function PageTabs({
     const last = focused.current;
     if (
       !last ||
-      last.node.isConnected ||
-      document.activeElement !== document.body
+      (last.node.isConnected && !last.node.closest("[inert], [hidden]")) ||
+      (document.activeElement !== document.body &&
+        document.activeElement !== last.node)
     )
       return;
     focused.current = undefined;
-    (
-      (last.tab && document.getElementById(last.tab)) ||
-      fallbackFocus.current
-    )?.focus({ preventScroll: true });
+    // The closing dock keeps its contents mounted but inert during exit.
+    if (covered) {
+      focusDock(split.ref.current);
+      return;
+    }
+    const tab = last.tab && document.getElementById(last.tab);
+    const target =
+      tab && !tab.closest("[inert], [hidden]") ? tab : fallbackFocus.current;
+    target?.focus({ preventScroll: true });
   });
   const split = usePanelSplit(
     scope,
@@ -642,14 +733,15 @@ export function PageTabs({
   const latestRequest = primaryTarget?.messageId
     ? undefined
     : workspace?.latestRequest;
-  const revealLatest = useEffectEvent(() => {
+  function revealPage() {
     tabState.selectMain(undefined);
     // The coverage observer may still be measuring a newly mounted workspace.
     const dock = showingPanel ? coveringDock(split.ref.current) : undefined;
     if (!dock) return;
     if (dock.contains(document.activeElement)) secondary.closePane();
     else tabState.setPaneOpen(false);
-  });
+  }
+  const revealLatest = useEffectEvent(revealPage);
   useLayoutEffect(() => {
     if (latestRequest && !latestRequest.aborted) revealLatest();
   }, [latestRequest]);
@@ -677,7 +769,7 @@ export function PageTabs({
   const [asideCloses, setAsideCloses] = useState(0);
   const sheetTrigger = useRef<HTMLElement | null>(null);
   const hasThreadTab = (channelId: string, rootId: string) =>
-    !!threadTab(tabState.tabs, channelId, rootId);
+    !!threadTab(currentTabs(), channelId, rootId);
   // A thread is never inline and in a tab at once: its tab wins.
   const sheet =
     sheetState?.owner === sheetOwner &&
@@ -1009,7 +1101,7 @@ export function PageTabs({
                     drag={secondary.drag.main}
                     label={`${label} tabs`}
                     focusOnMount={false}
-                    adoptSelection={closes}
+                    adoptSelection={closes.main}
                     value={secondary.selectedMain}
                     select={(tab) =>
                       tabState.selectMain(
@@ -1205,7 +1297,7 @@ export function PageTabs({
                             )}
                           </WorkspaceRow>
                         ) : (
-                          children(open, close, isOpen)
+                          children(open, close, isOpen, showPage)
                         ),
                       },
                       ...secondary.mainItems,
@@ -1240,7 +1332,7 @@ export function PageTabs({
                       select={secondary.selectPanelTab}
                       items={secondary.items}
                       focusOnMount={continuing.current}
-                      adoptSelection={closes}
+                      adoptSelection={adoption.side}
                     />
                   </Panel>
                 </div>

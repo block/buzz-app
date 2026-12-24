@@ -1092,6 +1092,28 @@ Ship your own artwork for `badge`, such as an inline `svg` drawn in
 `currentColor` at `1em`, as you do for other icons. The host doesn't supply
 badge icons.
 
+### Return to a page from a conversation preview
+
+The child of `ctx.conversation.ui.Tabs` receives `(open, close, isOpen, showPage)`.
+Check for `showPage` before using preview history. Call `showPage?.()` to
+select the page and drop only its replaceable side preview. Tabs moved to
+the main pane stay open.
+
+When `showPage` is present, the host also supports two optional props.
+Set `dismissArchivedPreview` to drop the preview when its channel is archived.
+With this option, `open()` returns `false` for a new preview in an already
+archived channel and leaves the current preview in place. You can still open
+a readable archived thread with `{ keep: true }` or select its existing tab.
+Use `onDismissTabs` to receive a predicate matching explicitly closed targets.
+If a reply tab merged into an existing thread before the close, the predicate
+matches the surviving thread, not the earlier reply ID.
+Call the predicate inside the callback. For example, a search page can remove
+closed results from history there. Preview replacement, archive dismissal,
+`showPage()` and programmatic `close()` leave that history intact.
+
+Older hosts pass only the first three arguments and ignore both props.
+Keep the current preview on those hosts and let the host manage tab closes.
+
 ### Route a message link to your page
 
 A versioned page route can define `route.resolveMessageLink(link, signal)`.

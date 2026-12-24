@@ -17,6 +17,40 @@ import styles from "./Panels.module.css";
 const DEFAULT_ROOT_FONT_SIZE = 16;
 type PrimarySizing = { defaultWidth: number; maxRatio: number };
 
+function rootFontSizeOf(element: HTMLElement) {
+  const fontSize = getComputedStyle(
+    element.ownerDocument.documentElement,
+  ).fontSize;
+  const pixels = fontSize.endsWith("px") ? Number.parseFloat(fontSize) : NaN;
+  return Number.isFinite(pixels) && pixels > 0
+    ? pixels
+    : DEFAULT_ROOT_FONT_SIZE;
+}
+
+// The one place a secondary width is fitted to the space its container has.
+function splitLimits(
+  size: { available: number; contentWidth: number; rootFontSize: number },
+  min: number,
+  primary: PrimarySizing | undefined,
+  mainMinRem: number | undefined,
+) {
+  const { available, contentWidth, rootFontSize } = size;
+  const floor = Math.max(min, available * (1 - (primary?.maxRatio ?? 1)));
+  const reserve = mainMinRem === undefined ? 320 : mainMinRem * rootFontSize;
+  const reachable =
+    (mainMinRem === undefined ? available : contentWidth) - reserve;
+  const constrained =
+    mainMinRem !== undefined && available > 0 && reachable < floor;
+  const minimum = constrained ? Math.max(0, Math.round(reachable)) : floor;
+  const max = constrained
+    ? minimum
+    : mainMinRem !== undefined && available > 0
+      ? Math.floor(reachable)
+      : Math.max(minimum, reachable);
+  const clamp = (width: number) => Math.min(max, Math.max(minimum, width));
+  return { minimum, max, clamp };
+}
+
 // The revision records which saved value an in-memory width replaced or
 // became, so a failed save survives notifications about other keys.
 function loadSplit(scope: string | undefined, key: string) {
@@ -50,14 +84,7 @@ export function usePanelSplit(
   primary?: PrimarySizing,
   mainMinRem?: number,
 ) {
-  const { preferred: _, ...split } = useSplit(
-    scope,
-    name,
-    defaultWidth,
-    min,
-    primary,
-    mainMinRem,
-  );
+  const split = useSplit(scope, name, defaultWidth, min, primary, mainMinRem);
   const { ref } = split;
   useLayoutEffect(() => {
     ref.current?.toggleAttribute("data-panel-cards", true);
@@ -110,11 +137,34 @@ function useSplit(
     const revision = scope ? viewRevision(scope, key) : undefined;
     setView({ scope, key, preferred: width, revision });
   };
+  // A joined surface lays out with its saved width as soon as it opens or its
+  // secondary region returns, before the handle has measured anything. Fit the
+  // width here first, so that layout never starts wider than the space allows.
+  const target = joined?.target;
+  const shown = joined?.shown;
+  useLayoutEffect(() => {
+    const element = target?.current;
+    if (!element || !shown || preferred === undefined) return;
+    const available = element.clientWidth;
+    if (!available) return;
+    const { clamp } = splitLimits(
+      {
+        available,
+        contentWidth: element.getBoundingClientRect().width,
+        rootFontSize: rootFontSizeOf(element),
+      },
+      min,
+      primary,
+      mainMinRem,
+    );
+    element.style.setProperty(
+      "--secondary-panel-width",
+      `${clamp(preferred)}px`,
+    );
+  }, [target, shown, preferred, min, primary, mainMinRem]);
   return {
     ref,
     style: undefined,
-    /** The saved width, before it is fitted to the space available. */
-    preferred,
     handle: (
       <PanelSplitHandle
         target={joined?.target ?? ref}
@@ -159,13 +209,7 @@ function PanelSplitHandle({
     const root = element.ownerDocument.documentElement;
     const measureRootFontSize = () => {
       if (mainMinRem === undefined) return;
-      const fontSize = getComputedStyle(root).fontSize;
-      const pixels = fontSize.endsWith("px")
-        ? Number.parseFloat(fontSize)
-        : NaN;
-      setRootFontSize(
-        Number.isFinite(pixels) && pixels > 0 ? pixels : DEFAULT_ROOT_FONT_SIZE,
-      );
+      setRootFontSize(rootFontSizeOf(element));
     };
     const measureSize = (entry?: ResizeObserverEntry) => {
       const borderInline = entry?.borderBoxSize?.[0]?.inlineSize;
@@ -202,19 +246,12 @@ function PanelSplitHandle({
       appearanceObserver?.disconnect();
     };
   }, [ref, mainMinRem]);
-  const floor = Math.max(min, available * (1 - (primary?.maxRatio ?? 1)));
-  const reserve = mainMinRem === undefined ? 320 : mainMinRem * rootFontSize;
-  const reachable =
-    (mainMinRem === undefined ? available : contentWidth) - reserve;
-  const constrained =
-    mainMinRem !== undefined && available > 0 && reachable < floor;
-  const minimum = constrained ? Math.max(0, Math.round(reachable)) : floor;
-  const max = constrained
-    ? minimum
-    : mainMinRem !== undefined && available > 0
-      ? Math.floor(reachable)
-      : Math.max(minimum, reachable);
-  const clamp = (width: number) => Math.min(max, Math.max(minimum, width));
+  const { minimum, max, clamp } = splitLimits(
+    { available, contentWidth, rootFontSize },
+    min,
+    primary,
+    mainMinRem,
+  );
   const width = clamp(
     preferred ??
       defaultWidth ??
@@ -248,6 +285,8 @@ type JoinedSplit = {
   target: RefObject<HTMLElement | null>;
   /** What the handle resizes, for assistive technology. */
   label: string;
+  /** Whether the secondary region is showing. */
+  shown: boolean;
 };
 
 /**
@@ -263,16 +302,8 @@ export function useJoinedPanelSplit(
   min?: number,
   mainMinRem?: number,
 ) {
-  const { handle, preferred } = useSplit(
-    scope,
-    name,
-    undefined,
-    min,
-    undefined,
-    mainMinRem,
-    joined,
-  );
-  return { handle, preferred };
+  return useSplit(scope, name, undefined, min, undefined, mainMinRem, joined)
+    .handle;
 }
 
 /** Attach ref to the layout container and render handle beside the secondary pane. */
@@ -290,12 +321,5 @@ export function usePluginPanelSplit(
   min?: number,
   primary?: PrimarySizing,
 ) {
-  const { preferred: _, ...split } = useSplit(
-    scope,
-    `plugin:${name}`,
-    defaultWidth,
-    min,
-    primary,
-  );
-  return split;
+  return useSplit(scope, `plugin:${name}`, defaultWidth, min, primary);
 }

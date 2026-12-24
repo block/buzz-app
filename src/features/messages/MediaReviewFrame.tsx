@@ -1,5 +1,4 @@
 import {
-  useLayoutEffect,
   useRef,
   type KeyboardEvent,
   type ReactNode,
@@ -46,24 +45,17 @@ export function MediaReviewFrame({
   const backdrop = useRef<HTMLDivElement>(null);
   // The media keeps at least the room it has in the narrowest side-by-side
   // viewer, so its controls never crowd.
-  const split = useJoinedPanelSplit(
+  const resize = useJoinedPanelSplit(
     scope,
     "media-viewer",
-    { target: frame, label: "Resize media and thread" },
+    {
+      target: frame,
+      label: "Resize media and thread",
+      shown: commentsOpen === true,
+    },
     undefined,
     24,
   );
-  // The handle fits the saved width to the viewer after its first paint. Lay
-  // the viewer out at that width from the start, so the picture opens into
-  // its resting place.
-  const savedWidth = useRef(split.preferred);
-  useLayoutEffect(() => {
-    if (savedWidth.current !== undefined)
-      frame.current?.style.setProperty(
-        "--secondary-panel-width",
-        `${savedWidth.current}px`,
-      );
-  }, [frame]);
   const { dismiss } = useReviewEntrance(
     frame,
     origin,
@@ -135,7 +127,7 @@ export function MediaReviewFrame({
         {sidebar && (
           <div className={styles.mediaReviewDock}>
             {/* A hidden thread leaves nothing to resize or to tab to. */}
-            {commentsOpen && split.handle}
+            {commentsOpen && resize}
             {sidebar}
           </div>
         )}

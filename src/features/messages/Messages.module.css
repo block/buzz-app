@@ -3413,9 +3413,6 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   background: var(--bg-media-canvas);
   padding: 0;
 }
-.mediaReviewViewer .mediaReviewConversation {
-  border-inline-start: 1px solid var(--border-standard);
-}
 .mediaReviewViewer[data-comments-hidden] {
   grid-template-columns: minmax(0, 1fr) minmax(0, 0px);
 }
@@ -3530,6 +3527,8 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   min-height: 0;
   width: var(--secondary-panel-width, 24rem);
   justify-self: end;
+  /* The divider line belongs to the dock, so the handle's grip sits on it. */
+  border-inline-start: 1px solid var(--border-standard);
 }
 .mediaReviewDock > .mediaReviewConversation {
   flex: 1;

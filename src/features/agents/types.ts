@@ -1956,7 +1956,9 @@ export type Agents = {
   /** A request the owner answered Yes to, for a tool this plugin added; any
    * other id, or another identity signed in, gives undefined. Its `state` is
    * "approved" only while the app runs that call, so a tool can check the
-   * `context.request` it is given, and then "done", "failed" or "unknown". */
+   * `context.request` it is given, and then "done", "failed" or, for a call
+   * that was cut off, "unknown". A call told to stop through `client.signal`
+   * stays "approved" until it ends. */
   approvedRequest?(
     id: string,
   ): import("./tool-requests").ApprovedToolRequest | undefined;

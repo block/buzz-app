@@ -648,6 +648,9 @@ it("after the app stops mid-run, tells the agent the outcome is unknown and neve
   await expect(
     after.review.approve(requestId, shown(after.review, requestId)),
   ).rejects.toThrow();
+  // Nor does its plugin take the saved Yes for one that is running.
+  const reader = after.plugin.agents as AgentsService;
+  expect(reader.approvedRequest(requestId)?.state).toBe("unknown");
   await vi.advanceTimersByTimeAsync(6_000);
   await vi.waitFor(() =>
     expect(after.review.get(requestId)).toMatchObject({
@@ -1421,6 +1424,35 @@ it("lets the plugin whose tool it is read a request, and no other plugin", async
   const { requestId: no } = await f.call({ ...args, amount: 6 });
   await f.review.answer(no, "denied");
   expect(mine.approvedRequest(no)).toBeUndefined();
+});
+
+it("tells the plugin whether its approved call failed or was cut off", async () => {
+  const f = await asking();
+  const mine = f.plugin.agents as AgentsService;
+  const { requestId: failed } = await f.call({ to: "ada", amount: 5 });
+  f.pay.mockRejectedValueOnce(new Error("declined"));
+  await f.review.approve(failed, shown(f.review, failed));
+  expect(mine.approvedRequest(failed)?.state).toBe("failed");
+
+  const { requestId: cut } = await f.call({ to: "ada", amount: 6 });
+  let during: string | undefined;
+  f.pay.mockImplementationOnce(async ({ publish }: BuzzClient) => {
+    f.connect(false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    f.connect(true);
+    during = mine.approvedRequest(cut)?.state;
+    // The new connection refuses it, so nobody knows what the call did.
+    await publish({ kind: 9, content: "Paid", tags: [["h", channel]] });
+    return "paid";
+  });
+  /** What a plugin that reads on each notice has. */
+  let read: string | undefined;
+  mine.subscribe(() => {
+    read = mine.approvedRequest(cut)?.state;
+  });
+  await f.review.approve(cut, shown(f.review, cut));
+  expect(during).toBe("approved");
+  expect(read).toBe("unknown");
 });
 
 it("lets a plugin read a request only while its owner is signed in", async () => {

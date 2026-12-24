@@ -2193,9 +2193,11 @@ if (ctx.agents.toolRequests === true)
   one is left out from the next read on. The call that follows a Yes has
   `context.request`, and `approvedRequest(id)` gives
   `{ id, tool, args, state }` for it. `state` is `"approved"` only while Buzz
-  runs that call, then `"done"`, `"failed"` or `"unknown"`. It is `undefined`
-  for a request the owner did not approve. Both show only the requests of the
-  owner who is signed in.
+  runs that call, then `"done"`, `"failed"` or, when it was cut off as above,
+  `"unknown"`. A call that was told to stop stays `"approved"` until it ends, so
+  check `client.signal` too before you act. It is `undefined` for a request the
+  owner did not approve. Both show only the requests of the owner who is signed
+  in.
 - Before `askOwner`, Buzz checks the arguments against `inputSchema` and refuses
   a field it doesn't declare. A schema with a keyword Buzz can't check, such as
   `$ref` or `pattern`, can't be asked with.

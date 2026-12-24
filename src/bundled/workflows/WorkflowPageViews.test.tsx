@@ -213,7 +213,10 @@ it("switches between Buzz's rows and plugin views, and keeps the page's filters 
   expect(buzzList()).toBeVisible();
   expect(screen.getByRole("button", { name: "Sort workflows" })).toBeVisible();
 
+  expect(changeView()).toHaveAccessibleDescription("Showing Workflows");
+
   await choose("Calendar");
+  expect(changeView()).toHaveAccessibleDescription("Showing Calendar");
   expect(buzzList()).toBeNull();
   expect(screen.queryByRole("button", { name: "Sort workflows" })).toBeNull();
   expect(region("Calendar").queryByText(/^Second helper/)).toBeNull();

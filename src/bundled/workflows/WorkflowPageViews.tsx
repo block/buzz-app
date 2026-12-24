@@ -93,6 +93,8 @@ export function WorkflowViewMenu({
     { value: BUZZ_LIST, label: "Workflows" },
     ...views.map((view) => ({ value: view.key, label: view.title })),
   ];
+  const current =
+    items.find((item) => item.value === shown?.key)?.label ?? "Workflows";
   return (
     <MenuRoot>
       <MenuTrigger
@@ -101,7 +103,8 @@ export function WorkflowViewMenu({
             size="sm"
             variant="ghost"
             aria-label="Change view"
-            title="Change view"
+            aria-description={`Showing ${current}`}
+            title={`Change view: ${current}`}
             icon={<SquaresFourIcon size="1rem" aria-hidden="true" />}
           />
         }
@@ -110,16 +113,10 @@ export function WorkflowViewMenu({
         <MenuRadioGroup
           aria-label="Workflow views"
           value={shown?.key ?? BUZZ_LIST}
+          onValueChange={onChoose}
         >
           {items.map((item) => (
-            <MenuRadioItem
-              key={item.value}
-              value={item.value}
-              closeOnClick
-              // Also when already marked: Buzz's list can stand in for a
-              // failed choice, and choosing it keeps it.
-              onClick={() => onChoose(item.value)}
-            >
+            <MenuRadioItem key={item.value} value={item.value} closeOnClick>
               {item.label}
             </MenuRadioItem>
           ))}

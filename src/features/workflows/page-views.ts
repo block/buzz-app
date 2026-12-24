@@ -73,8 +73,10 @@ export type WorkflowPageViewProps = Readonly<{
  * the person makes one, Buzz shows the first `preferred` view, else its list.
  *
  * Buzz mounts `component` in place of its rows only while the view is chosen
- * and a workflow matches the filters. If the view throws while rendering, or
- * its plugin stops, Buzz's rows show instead.
+ * and a workflow matches the filters. If the view throws while rendering,
+ * Buzz's rows show instead. If its plugin stops, Buzz picks again without it:
+ * its own rows, or for someone who hasn't chosen, another `preferred` view. A
+ * `preferred` view that starts later can also replace what they're seeing.
  */
 export type WorkflowPageView = Readonly<{
   /** Unique within the plugin. */

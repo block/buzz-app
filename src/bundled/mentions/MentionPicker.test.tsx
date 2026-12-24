@@ -775,6 +775,13 @@ it("preserves agent-list recovery backoff and warning when inline MentionComplet
     const view = render(<MentionCompletion key="0" {...props("")} />);
     while (!owner.session.recovery?.snapshot().recovering)
       await act(() => vi.advanceTimersByTimeAsync(500));
+    // During the quiet retry window (< 30s), status + Retry still hold Enter.
+    expect(owner.session.recovery?.snapshot().shown).toBe(false);
+    expect(published?.status).toBe(
+      "Reconnecting. Agents load when the connection is back.",
+    );
+    expect(published?.retry).toBeDefined();
+
     await act(() => vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS));
     expect(owner.session.recovery?.snapshot().shown).toBe(true);
     expect(published?.status).toContain("Could not load agents");
@@ -791,7 +798,20 @@ it("preserves agent-list recovery backoff and warning when inline MentionComplet
     expect(published?.retry).toBeDefined();
     expect(reads).toBe(readsBefore);
 
-    // Dismissing the menu stops recovery retries.
+    // Unmatched multi-word prose closes the inline menu and stops recovery retries
+    // even while the completion provider stays mounted.
+    view.rerender(<MentionCompletion key="2" {...props("Zed is typing")} />);
+    await act(() => Promise.resolve());
+    expect(owner.session.recovery?.snapshot().recovering).toBe(false);
+    const readsAfterProse = reads;
+    await act(() => vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS));
+    expect(reads).toBe(readsAfterProse);
+
+    // Returning to an accepted query resumes recovery, and unmounting stops it.
+    view.rerender(<MentionCompletion key="3" {...props("Zed")} />);
+    await act(() => Promise.resolve());
+    expect(owner.session.recovery?.snapshot().recovering).toBe(true);
+
     view.unmount();
     await act(() => Promise.resolve());
     expect(owner.session.recovery?.snapshot().recovering).toBe(false);
@@ -861,6 +881,86 @@ it("inline MentionCompletion Retry rereads a failed agent library even without i
     expect(
       owner.session.agentLibrary.snapshot().identities.map((a) => a.pubkey),
     ).toEqual([agentKey]);
+  } finally {
+    warn.mockRestore();
+    owner.dispose();
+  }
+});
+
+it("keeps archive and channel membership indicators mounted with focus while a retry is in flight", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  let archiveReads = 0;
+  let releaseArchiveRetry: (() => void) | undefined;
+  let rosterReads = 0;
+  let releaseRosterRetry: (() => void) | undefined;
+  const { owner, relay, viewer, member } = createPickerSession({
+    onArchives: async () => {
+      archiveReads++;
+      if (archiveReads === 1)
+        throw new ReadError("denied", "Denied (403)", 403);
+      await new Promise<void>((resolve) => {
+        releaseArchiveRetry = resolve;
+      });
+      return [];
+    },
+    onRoster: async () => {
+      rosterReads++;
+      if (rosterReads === 1) throw new ReadError("denied", "Denied (403)", 403);
+      if (rosterReads === 2) {
+        await new Promise<void>((resolve) => {
+          releaseRosterRetry = resolve;
+        });
+      }
+      return [
+        roster(relay, CHANNEL, [viewer.pubkey, member.pubkey]),
+        metadata(relay, CHANNEL, "General"),
+      ];
+    },
+  });
+  const user = userEvent.setup();
+  try {
+    render(
+      <MentionPicker
+        session={owner.session}
+        scope="test"
+        channelId={CHANNEL}
+        disabled={false}
+        select={() => true}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Mention a member" }));
+    const retry = await screen.findByRole("button", {
+      name: "Retry failed reads",
+    });
+    retry.focus();
+    expect(retry).toHaveFocus();
+
+    // Clicking Retry transitions both sources to status="loading" (clearing error).
+    // The indicator must stay mounted and focused until both retries settle.
+    await user.click(retry);
+    await waitFor(() => expect(releaseArchiveRetry).toBeDefined());
+    await waitFor(() => expect(releaseRosterRetry).toBeDefined());
+    expect(owner.session.archives?.snapshot().status).toBe("loading");
+    expect(owner.session.channels.list().status).toBe("loading");
+    expect(
+      screen.getByRole("button", { name: "Retry failed reads" }),
+    ).toHaveFocus();
+
+    // Settling archives alone leaves channel membership mounted and focused.
+    act(() => releaseArchiveRetry?.());
+    const rosterOnly = await screen.findByRole("button", {
+      name: "Retry channel membership",
+    });
+    expect(rosterOnly).toHaveFocus();
+
+    // Settling channel membership clears the indicator and restores search focus.
+    act(() => releaseRosterRetry?.());
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Retry channel membership" }),
+      ).toBeNull(),
+    );
+    expect(screen.getByRole("searchbox")).toHaveFocus();
   } finally {
     warn.mockRestore();
     owner.dispose();

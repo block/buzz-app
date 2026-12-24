@@ -136,7 +136,7 @@ export function useTeamMentions(
   const hasTeams = open && teams.length > 0;
   useEffect(() => {
     if (!hasTeams) return;
-    const release = session.agentChoices.retain({ recovery: true });
+    const release = session.agentChoices.retain();
     session.agentChoices.ensure(true);
     return release;
   }, [session, hasTeams]);

@@ -36,7 +36,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useTeamMentions } from "./use-team-mentions";
-import { useMentionChoices } from "./use-mention-choices";
+import { useAgentRecovery, useMentionChoices } from "./use-mention-choices";
 import {
   fullSession,
   type ComposerSession,
@@ -149,6 +149,12 @@ export function MentionPicker({
     model,
     open && !disabled && !!selectTeam,
   );
+  useAgentRecovery(
+    session,
+    open &&
+      !disabled &&
+      (model.includeLegacy || teams.includeLegacy || !!agents.transient),
+  );
   // The closed agent menu only renders an avatar for a single recipient; when
   // several are addressed, the composer's avatar strip follows them instead.
   const triggerRecipient =
@@ -203,6 +209,19 @@ export function MentionPicker({
   }, [session, open, memberKey, draftRoster, profileGeneration, namesAttempt]);
   const full = fullSession(session);
   const recovery = useRecovery(session.recovery);
+  // Archive reads and non-ready channel lists clear `error` while a retry is
+  // in flight. Keep their indicator mounted until the retry settles so focus,
+  // touch popovers, and screen-reader announcements stay stable across attempts.
+  const [keptArchiveIssue, setKeptArchiveIssue] = useState<{
+    session: ComposerSession;
+    error: string | undefined;
+    transient: boolean;
+  }>();
+  const [keptRosterIssue, setKeptRosterIssue] = useState<{
+    session: ComposerSession;
+    error: string;
+    retrying: boolean;
+  }>();
   const rosterRetrying = useSyncExternalStore(
     full?.live && open && !draftRoster && list.error
       ? full.live.subscribe
@@ -213,6 +232,56 @@ export function MentionPicker({
       rosterRecovering(full.live.snapshot().roster),
     () => false,
   );
+  if (!open) {
+    if (keptArchiveIssue) setKeptArchiveIssue(undefined);
+    if (keptRosterIssue) setKeptRosterIssue(undefined);
+  } else {
+    if (model.archives.status === "error") {
+      if (
+        keptArchiveIssue?.session !== session ||
+        keptArchiveIssue.error !== model.archives.error ||
+        keptArchiveIssue.transient !== !!model.archives.transient
+      )
+        setKeptArchiveIssue({
+          session,
+          error: model.archives.error,
+          transient: !!model.archives.transient,
+        });
+    } else if (model.archives.status !== "loading" && keptArchiveIssue) {
+      setKeptArchiveIssue(undefined);
+    }
+    if (!draftRoster && list.error) {
+      if (
+        keptRosterIssue?.session !== session ||
+        keptRosterIssue.error !== list.error ||
+        keptRosterIssue.retrying !== rosterRetrying
+      )
+        setKeptRosterIssue({
+          session,
+          error: list.error,
+          retrying: rosterRetrying,
+        });
+    } else if ((draftRoster || list.status !== "loading") && keptRosterIssue) {
+      setKeptRosterIssue(undefined);
+    }
+  }
+  const activeArchiveIssue =
+    model.archives.status === "error"
+      ? { error: model.archives.error, transient: !!model.archives.transient }
+      : open &&
+          model.archives.status === "loading" &&
+          keptArchiveIssue?.session === session
+        ? keptArchiveIssue
+        : undefined;
+  const activeRosterIssue = !draftRoster
+    ? list.error
+      ? { error: list.error, retrying: rosterRetrying }
+      : open &&
+          list.status === "loading" &&
+          keptRosterIssue?.session === session
+        ? keptRosterIssue
+        : undefined
+    : undefined;
   const chooseRecipient = (
     recipient: (typeof candidates)[number]["recipient"],
   ) => {
@@ -375,15 +444,15 @@ export function MentionPicker({
       reason: "Reconnecting. Legacy teams load when the connection is back.",
       retry: teams.retry,
     });
-  const archivesError = model.archives.status === "error";
+  const archivesError = !!activeArchiveIssue;
   const archivesRetrying =
-    !!session.recovery && archivesError && !!model.archives.transient;
+    !!session.recovery && archivesError && activeArchiveIssue.transient;
   if (archivesError && (!archivesRetrying || recovery.shown))
     pickerIssues.push({
       state: "error",
       label: "Retry archive information",
       touchLabel: "Archive information problem",
-      reason: model.archives.error ?? "Archive information unavailable.",
+      reason: activeArchiveIssue.error ?? "Archive information unavailable.",
       retry: () => void session.archives?.refresh(),
     });
   else if (archivesRetrying)
@@ -395,8 +464,8 @@ export function MentionPicker({
         "Reconnecting. Archive information loads when the connection is back.",
       retry: () => void session.archives?.refresh(),
     });
-  if (!draftRoster && list.error) {
-    if (rosterRetrying && !recovery.shown)
+  if (activeRosterIssue) {
+    if (activeRosterIssue.retrying && !recovery.shown)
       pickerIssues.push({
         state: "reconnecting",
         label: "Retry channel membership",

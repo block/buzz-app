@@ -9,7 +9,11 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useTeamMentions } from "./use-team-mentions";
-import { MENTION_ROWS, useMentionChoices } from "./use-mention-choices";
+import {
+  MENTION_ROWS,
+  useAgentRecovery,
+  useMentionChoices,
+} from "./use-mention-choices";
 import { useRecovery } from "../../features/relay/RecoveryNotice";
 import type { ComposerCompletionProps } from "../../features/conversation/contracts";
 import type { ComposerSession } from "../../features/messages/composer-session";
@@ -110,6 +114,20 @@ export function MentionCompletion({
     inviteAgents,
     query.query,
     model,
+  );
+  const admitted =
+    matchesMentionQuery(
+      query.query,
+      // Both rules need a name that starts with the query.
+      [...matchingMentions(model.candidates, query.query), ...choices].flatMap(
+        (c) => [...c.aliases, c.label],
+      ),
+    ) ||
+    (teams.names.length > 0 && matchesMentionQuery(query.query, teams.names));
+  useAgentRecovery(
+    session,
+    admitted &&
+      (model.includeLegacy || teams.includeLegacy || !!agents.transient),
   );
   const selected = useContext(SelectedMentionContext);
   const toolbar = useContext(ToolbarAgentsContext);
@@ -223,16 +241,6 @@ export function MentionCompletion({
   }, [session, memberKey, attempt, draftRoster, profileGeneration, evictions]);
   useEffect(() => {
     const members = memberKey ? memberKey.split(":") : [];
-    const admitted =
-      matchesMentionQuery(
-        query.query,
-        // Both rules need a name that starts with the query.
-        [
-          ...matchingMentions(model.candidates, query.query),
-          ...choices,
-        ].flatMap((c) => [...c.aliases, c.label]),
-      ) ||
-      (teams.names.length > 0 && matchesMentionQuery(query.query, teams.names));
     // A one-to-one DM's other member gets every message there, and the Solo
     // toolbar's agents every message sent with them picked, so they can't be
     // named quietly; nor can you, or a team.
@@ -423,9 +431,13 @@ export function MentionCompletion({
         ),
         query.query,
       );
-    const agentsError =
-      (agents.status === "error" || !!agents.error) &&
-      (!session.recovery || !agents.transient || recovery.shown);
+    const agentsFailed = agents.status === "error" || !!agents.error;
+    const agentsRetrying =
+      agentsFailed &&
+      !!session.recovery &&
+      !!agents.transient &&
+      !recovery.shown;
+    const agentsError = agentsFailed && !agentsRetrying;
     const withdraw = publish({
       spaceId: quiet
         ? matching.find(({ recipient }) => recipient.pubkey === model.spaceId)
@@ -479,16 +491,21 @@ export function MentionCompletion({
                           status:
                             "Could not load some names. Retry to refresh.",
                         }
-                      : model.directory.loading
-                        ? { status: "Searching community…" }
-                        : teams.status
-                          ? { status: teams.status }
-                          : {}),
+                      : agentsRetrying
+                        ? {
+                            status:
+                              "Reconnecting. Agents load when the connection is back.",
+                          }
+                        : model.directory.loading
+                          ? { status: "Searching community…" }
+                          : teams.status
+                            ? { status: teams.status }
+                            : {}),
       ...((admitted && teams.canRetry) ||
       model.directory.error ||
       (admitted &&
         (model.archives.status === "error" ||
-          agentsError ||
+          agentsFailed ||
           membershipMissing ||
           membershipError ||
           error))
@@ -500,9 +517,9 @@ export function MentionCompletion({
               // runs, shown rows that depend on it are disabled.
               const library = session.agentLibrary.snapshot();
               void session.agentChoices.refresh(
-                (model.includeLegacy && agentsError) ||
+                (model.includeLegacy && agentsFailed) ||
                   teams.includeLegacy ||
-                  (agentsError &&
+                  (agentsFailed &&
                     (library.status === "error" || !!library.error)),
                 { fresh: true },
               );
@@ -520,6 +537,7 @@ export function MentionCompletion({
   }, [
     session,
     publish,
+    admitted,
     query.query,
     query.start,
     channelId,

@@ -524,6 +524,9 @@ it("opens a preview link naming another joined community there, looking nothing 
   });
   dispose.push(async () => source.dispose());
   const session = source.session;
+  // A reference can trigger a relay read once the source roster is ready.
+  session.channels.ensureList();
+  await waitFor(() => expect(session.channels.list().status).toBe("ready"));
   const messageId = "c".repeat(64);
   const named = (origin: string) =>
     `buzz://message?channel=plans&id=${messageId}&relay=${encodeURIComponent(origin)}`;

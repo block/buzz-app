@@ -78,7 +78,15 @@ export function useSettingsForm<C extends object, G extends string>(
   const changed = configChanged || Boolean(settingsHost?.pendingSave);
   // The draft incorporates the current props; revise that exact snapshot.
   // The host routes staged provider changes through pendingSave instead.
-  const write = (next: C) => save(next, { base: agent.configBase ?? {} });
+  const write = async (next: C) => {
+    // A dialog opened before the config became unreadable can still save, and
+    // would replace what can't be read with blanks.
+    if (unavailable)
+      throw new Error(
+        "This agent's configuration can't be read. Try again when it's available.",
+      );
+    await save(next, { base: agent.configBase ?? {} });
+  };
   /** Holds the form while `work` saves, and shows why it failed. Resolves to
    * whether it saved. */
   const run = async (work: () => Promise<void>) => {

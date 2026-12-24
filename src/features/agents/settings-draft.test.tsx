@@ -114,6 +114,31 @@ it("treats model and thinking as one choice and accepts convergence", () => {
   expect(f.result.current.changed).toBe(false);
 });
 
+it("takes one setting saved in parts for its own save, not a change elsewhere", () => {
+  const f = editor();
+  const submitted = { ...DEFAULT_CONFIG, model: "opus", effort: "low" };
+  const partial = { ...DEFAULT_CONFIG, model: "opus" };
+  act(() => f.result.current.submitted(submitted));
+  act(() => f.result.current.setDraft({ ...submitted, effort: "high" }));
+  f.rerender({ key: "a", saved: partial, available: true });
+  expect(f.result.current.conflicts).toEqual([]);
+  f.rerender({ key: "a", saved: submitted, available: true });
+  expect(f.result.current.conflicts).toEqual([]);
+  expect(f.result.current.draft.effort).toBe("high");
+  expect(f.result.current.changed).toBe(true);
+});
+
+it("still reports a change elsewhere that arrives between a save's parts", () => {
+  const f = editor();
+  const submitted = { ...DEFAULT_CONFIG, model: "opus", effort: "low" };
+  act(() => f.result.current.submitted(submitted));
+  const partial = { ...DEFAULT_CONFIG, model: "opus" };
+  f.rerender({ key: "a", saved: partial, available: true });
+  const theirs = { ...partial, model: "sonnet" };
+  f.rerender({ key: "a", saved: theirs, available: true });
+  expect(f.result.current.conflicts).toEqual(["model"]);
+});
+
 it("acknowledges partial saves independently while preserving edits made during Save", () => {
   const f = editor();
   const submitted = {

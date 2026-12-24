@@ -19,6 +19,10 @@ type Draft<C, G> = {
 // may be a list or a map.
 const same = <C>(a: C, b: C, keys: readonly (keyof C)[]) =>
   keys.every((key) => JSON.stringify(a[key]) === JSON.stringify(b[key]));
+/** Whether each field is as in `a` or `b`: a save of `b` over `a` that has so
+ * far arrived in part, as when a group's fields are stored in two places. */
+const between = <C>(value: C, a: C, b: C, keys: readonly (keyof C)[]) =>
+  keys.every((key) => same(value, a, [key]) || same(value, b, [key]));
 const copy = <C>(from: C, keys: readonly (keyof C)[]) =>
   Object.fromEntries(keys.map((key) => [key, from[key]])) as Partial<C>;
 
@@ -46,12 +50,10 @@ function reconcile<C, G extends string>(
     const keys = groups[group];
     // Publication may arrive before or after the save promise, including a
     // partial save. Acknowledging submitted values must preserve later edits.
-    const acknowledged =
-      prior.submitted &&
-      awaiting.includes(group) &&
-      same(saved, prior.submitted, keys);
-    const base =
-      acknowledged && prior.submitted ? prior.submitted : prior.saved;
+    const submitted = awaiting.includes(group) ? prior.submitted : undefined;
+    const acknowledged = submitted && same(saved, submitted, keys);
+    const base = acknowledged ? submitted : prior.saved;
+    const arriving = submitted && between(saved, prior.saved, submitted, keys);
     if (acknowledged) awaiting.splice(awaiting.indexOf(group), 1);
     if (
       same(prior.value, base, keys) &&
@@ -61,7 +63,8 @@ function reconcile<C, G extends string>(
     value = { ...value, ...copy(prior.value, keys) };
     if (
       !same(value, saved, keys) &&
-      (prior.conflicts.includes(group) || !same(saved, base, keys))
+      (prior.conflicts.includes(group) ||
+        !(arriving || same(saved, base, keys)))
     )
       conflicts.push(group);
   }

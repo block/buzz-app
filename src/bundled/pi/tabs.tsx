@@ -938,7 +938,10 @@ export function createTabs({
       undefined,
       readConfig(agent.config).scope,
     );
-    const failed = !places && listing.status === "error" && listing.error;
+    const failed =
+      !places &&
+      listing.status === "error" &&
+      (listing.error || "Pi gave no reason.");
     return (
       <AgentConversations<Place>
         harness="Pi"

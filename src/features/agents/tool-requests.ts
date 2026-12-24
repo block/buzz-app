@@ -313,14 +313,18 @@ export function createToolRequests(
   const requests = new Map<string, ToolRequest>();
   /** Requests this program is answering, or running, now. */
   const busy = new Set<string>();
+  /** Requests being saved for the first time and posted, by id: the same
+   * call asked again meanwhile ends as they do. */
+  const asking = new Map<string, Promise<ToolRequest>>();
   const listeners = new Set<() => void>();
   let list: readonly ToolRequest[] = freezeArray([]);
   const notify = () => {
     list = freezeArray([...requests.values()]);
     for (const listener of listeners) listener();
   };
-  /** This program's copy changes at once; the save follows. An answer's own
-   * key already holds what matters, so a failed save here loses no answer. */
+  /** Saves a change of a request already saved. This program's copy changes
+   * at once; the save follows. An answer's own key already holds what matters,
+   * so a failed save here loses no answer. */
   async function save(request: ToolRequest) {
     const next = Object.freeze(request);
     requests.set(next.id, next);
@@ -423,7 +427,7 @@ export function createToolRequests(
     },
     /** Saves a call for the owner and has `post` publish its card. The same
      * pending call by the same agent is one request, however often it asks.
-     * Throws, in words for the agent, when it cannot be shown whole or
+     * Throws, in words for the agent, when it cannot be shown whole, saved or
      * posted; nothing is then left waiting. */
     async ask(
       input: ToolRequestInput,
@@ -464,10 +468,13 @@ export function createToolRequests(
         throw new Error(
           "Your owner has not answered your earlier requests yet. Wait for those answers first; nothing was run.",
         );
+      const opening = same && asking.get(same.id);
+      if (opening) return opening;
+      if (same && (same.posted || busy.has(same.id))) return same;
       const { root, ...rest } = input;
       const request =
         same ??
-        (await save({
+        Object.freeze<ToolRequest>({
           ...rest,
           ...(root ? { root } : {}),
           question,
@@ -475,25 +482,39 @@ export function createToolRequests(
           id: crypto.randomUUID(),
           askedAt: now(),
           state: "pending",
-        }));
-      // Asked again before its card went up, as after a crash: post it now.
-      if (request.posted || busy.has(request.id)) return request;
-      busy.add(request.id);
-      try {
-        await post(request);
-        return await save({ ...request, posted: true });
-      } catch (error) {
-        // The card is how the owner answers, so a request that cannot be
-        // posted is taken back instead of waiting where nobody sees it.
-        requests.delete(request.id);
-        notify();
-        await store.set(TOOL_REQUEST_PREFIX + request.id, null).catch(() => {});
-        throw new Error(
-          `${input.tool} needs your owner's Yes, and posting the request failed: ${error instanceof Error ? error.message : String(error)}. Nothing was run; call it again.`,
-        );
-      } finally {
-        busy.delete(request.id);
-      }
+        });
+      const { id } = request;
+      let step = "saving";
+      busy.add(id);
+      const done = (async () => {
+        try {
+          // One asked again before its card went up, as after a crash, is
+          // saved already. A Yes runs only what is saved, so without that
+          // there is nothing to ask.
+          if (!same) {
+            requests.set(id, request);
+            await store.set(TOOL_REQUEST_PREFIX + id, JSON.stringify(request));
+            notify();
+          }
+          step = "posting";
+          await post(request);
+          return await save({ ...request, posted: true });
+        } catch (error) {
+          // The card is how the owner answers, so a request that cannot be
+          // posted is taken back instead of waiting where nobody sees it.
+          requests.delete(id);
+          notify();
+          await store.set(TOOL_REQUEST_PREFIX + id, null).catch(() => {});
+          throw new Error(
+            `${input.tool} needs your owner's Yes, and ${step} the request failed: ${error instanceof Error ? error.message : String(error)}. Nothing was run; call it again.`,
+          );
+        } finally {
+          busy.delete(id);
+          asking.delete(id);
+        }
+      })();
+      asking.set(id, done);
+      return done;
     },
     /** The owner's No, or what they want changed. Nothing runs. */
     async answer(id: string, state: "denied" | "changed", note = "") {

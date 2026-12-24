@@ -257,6 +257,29 @@ it("refuses what it cannot show whole instead of cutting it", async () => {
     }),
   ).rejects.toThrow("posting the request failed: relay is down");
   expect(requests.snapshot()).toEqual([]);
+  // Nor does one that was not saved: a Yes could never run it. The same call
+  // asked meanwhile fails with it.
+  const storage = memoryStorage();
+  const full = createToolRequests(storage);
+  const failing = vi
+    .spyOn(storage, "set")
+    .mockRejectedValue(new Error("the disk is full"));
+  const card = vi.fn(posted);
+  const listed = new Set<number>();
+  full.subscribe(() => listed.add(full.snapshot().length));
+  const calls = await Promise.allSettled([
+    full.ask(asked, card),
+    full.ask(asked, card),
+  ]);
+  for (const call of calls)
+    expect(String((call as PromiseRejectedResult).reason)).toContain(
+      "saving the request failed: the disk is full",
+    );
+  expect(card).not.toHaveBeenCalled();
+  expect([...listed]).toEqual([0]);
+  failing.mockRestore();
+  await full.ask(asked, card);
+  expect(card).toHaveBeenCalledOnce();
   // The same call asked twice is one request; many different ones are capped.
   const first = await requests.ask(asked, posted);
   const again = vi.fn(posted);

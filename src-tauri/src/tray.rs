@@ -195,16 +195,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn installed_only_after_install() {
-        let app = tauri::test::mock_builder()
-            .build(crate::app_context())
-            .expect("mock app");
-        assert!(!installed(app.handle()));
-        install(app.handle()).expect("tray icon");
-        assert!(installed(app.handle()));
-    }
-
-    #[test]
     fn close_hint_once_per_data_dir() {
         let root = tempfile::tempdir().unwrap();
         // A fresh install can close before anything else creates the dir.

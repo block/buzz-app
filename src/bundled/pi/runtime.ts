@@ -22,7 +22,11 @@ import {
 // Buzz tools, signed by the agent's native-held key. The runtime reports a
 // turn that fails; what Pi writes without `send` stays in local activity.
 import { isFinalMessage } from "../../buzz-mcp/session-tools";
-import { appClient, readFile, relayKeyOf } from "../../buzz-mcp/app-client";
+import { appClient, readFile } from "../../buzz-mcp/app-client";
+import {
+  CommunityTools,
+  replyTags,
+} from "../../features/agent-harness/community-tools";
 import { contextSize } from "../../features/agent-harness/context-meter";
 import type { BuzzClient, Context } from "../../buzz-mcp/client";
 import { content, errorText } from "../../buzz-mcp/rpc";
@@ -35,11 +39,7 @@ import {
 } from "../../buzz-mcp/session-tools";
 import { turnChannel, turnOf } from "../../features/agent-harness/plugin-wake";
 import { SessionControls } from "../../features/agent-harness/session-control";
-import {
-  coreMemorySection,
-  MemoryReads,
-  READ_TIMEOUT_MS,
-} from "../../features/agent-harness/core-memory";
+import { coreMemorySection } from "../../features/agent-harness/core-memory";
 import {
   readConversation,
   unseenAfter,
@@ -186,10 +186,6 @@ type PiMcp = Readonly<{
 
 /** Where a mention's turn replies: its thread, or the top of a Solo chat. */
 type Where = Readonly<{ channel: string; root: string; topLevel: boolean }>;
-const replyTags = ({ channel, root, topLevel }: Where) => [
-  ["h", channel],
-  ...(topLevel ? [] : [["e", root, "", "reply"]]),
-];
 /** A Buzz thread or channel the agent has a Pi conversation for, with the
  * channel's name and kind once `channelLabel` has added them. */
 export type Place = Readonly<
@@ -298,7 +294,7 @@ type Delivered = {
 export class PiRuntime {
   private readonly agents = new Map<AgentKey, Entry>();
   private readonly revisions = new Map<AgentKey, number>();
-  private readonly memoryReads = new MemoryReads();
+  private readonly community = new CommunityTools((key) => this.reads(key));
   private readonly controls = new SessionControls(() => this.notify());
   private readonly listeners = new Set<() => void>();
   /** Each agent's working conversations, as last read, for a stable view. */
@@ -1394,9 +1390,7 @@ export class PiRuntime {
             agent: call.agent,
             conversation: call.conversation,
           }),
-        relayAuthor: this.reads(call.agent)?.relayAuthor?.(),
-        signingAuthority: relayKeyOf(this.reads(call.agent)),
-        searchFrom: this.reads(call.agent)?.searchFrom?.(),
+        ...this.community.options(call.agent),
         read: (path) => {
           // Relative to where the asking run works: its conversation's latest
           // run here started there, or, for a run an earlier app left, the
@@ -1422,8 +1416,6 @@ export class PiRuntime {
               )
             : this.readFile(path, { cwd });
         },
-        memories: (slug, strong) => this.memories(call.agent, slug, strong),
-        remembered: () => this.forgetMemory(call.agent),
         ...(signal ? { signal } : {}),
       });
     try {
@@ -1965,12 +1957,20 @@ export class PiRuntime {
   /** Says in the thread that a turn failed, so nobody waits on it. Tells the
    * owner even when a sibling asked, as Claude does: tagging the sibling would
    * wake it, and two agents failing alike would wake each other without end. */
-  private report(agent: AgentHandle, where: Where, error: string) {
+  private report(
+    agent: AgentHandle,
+    { channel, root, topLevel }: Where,
+    error: string,
+  ) {
     return agent
       .publish({
         kind: 9,
         content: `⚠️ I couldn't finish that: ${error.slice(0, 500)}`,
-        tags: [...replyTags(where), ["p", agent.owner], ...failureTags(error)],
+        tags: [
+          ...replyTags(channel, topLevel ? undefined : root),
+          ["p", agent.owner],
+          ...failureTags(error),
+        ],
       })
       .catch((failure) =>
         console.warn("Pi could not report a failed turn", failure),
@@ -2108,24 +2108,6 @@ export class PiRuntime {
     const readFile = this.host.readFile?.bind(this.host);
     if (!readFile) throw new Error("Pi agents run only in the desktop app");
     return readFile;
-  }
-
-  /** The agent's memory, or only entry `slug`, as its community's reads give
-   * it. */
-  private memories(agent: AgentKey, slug?: string, strong?: boolean) {
-    const reads = this.reads(agent);
-    if (!reads) return Promise.reject(new Error("Buzz is not connected"));
-    return this.memoryReads.read(
-      reads,
-      pubkeyOf(agent),
-      AbortSignal.timeout(READ_TIMEOUT_MS),
-      slug,
-      strong,
-    );
-  }
-  private forgetMemory(agent: AgentKey) {
-    const reads = this.reads(agent);
-    if (reads) this.memoryReads.forget(reads.connection, pubkeyOf(agent));
   }
 }
 

@@ -37,7 +37,7 @@ import type { RelayData } from "../relay/service";
 import { threadReference } from "../relay/thread-reference";
 import { ATTENTION_REVIEW } from "./attention-prompt";
 import { contextSize } from "./context-meter";
-import { MemoryReads, READ_TIMEOUT_MS } from "./core-memory";
+import { CommunityTools, replyTags } from "./community-tools";
 import { turnChannel, turnOf } from "./plugin-wake";
 import { readConversation, unseenAfter } from "./conversation";
 import { readProject, worksElsewhere } from "./project";
@@ -273,13 +273,9 @@ function deliveryTriggerId(trigger: Delivery["trigger"]) {
 
 export function harnessKit(sources: Sources): HarnessKit {
   const admitted = new WeakMap<HarnessConversation, Admitted>();
-  const memoryReads = new MemoryReads();
-  const session = (key: AgentKey) => {
-    const snapshot = sources.relay(key)?.snapshot();
-    return snapshot?.status === "ready" ? snapshot.session : undefined;
-  };
   const reader = (key: AgentKey) =>
     sources.reads?.(key) ?? ownerReads(sources.relay(key), key.slice(0, 64));
+  const community = new CommunityTools(reader);
   const known = (conversation: HarnessConversation) => {
     const found = admitted.get(conversation);
     if (!found)
@@ -514,42 +510,20 @@ export function harnessKit(sources: Sources): HarnessKit {
                   : {}),
               }
             : { channel: conversation.channel };
-      const pubkey = agent.pubkey;
-      const reads = () => reader(agent.key);
       return async (message) => {
         // Built when the call runs, and again after a reload it waits out.
-        const client = () => {
-          const ready = session(agent.key);
-          return appClient(agent, {
+        const client = () =>
+          appClient(agent, {
             ...(options.workspaceAccess && { workspaceContext: context }),
             ...(options.contextTokens
               ? { contextTokens: () => contextSize(options.contextTokens?.()) }
               : {}),
-            relayAuthor: ready?.relayAuthor,
-            signingAuthority: ready && (ready.workflowAuthority ?? null),
-            searchFrom: ready?.searchFrom,
+            ...community.options(agent.key),
             read: (path) =>
               options.read
                 ? options.read(path)
                 : Promise.reject(new Error(`This agent cannot read ${path}`)),
-            memories: (slug, strong) => {
-              const found = reads();
-              if (!found)
-                return Promise.reject(new Error("Buzz is not connected"));
-              return memoryReads.read(
-                found,
-                pubkey,
-                AbortSignal.timeout(READ_TIMEOUT_MS),
-                slug,
-                strong,
-              );
-            },
-            remembered: () => {
-              const found = reads();
-              if (found) memoryReads.forget(found.connection, pubkey);
-            },
           });
-        };
         const added = sources.added();
         return respond(client, context, message, added, {
           instructions: sessionHint(added),
@@ -607,22 +581,15 @@ export function harnessKit(sources: Sources): HarnessKit {
         kind: 9,
         content: text,
         tags: [
-          ["h", conversation.channel],
           ...(conversation.topLevel
-            ? []
-            : [
-                ...(conversation.sourceRoot
-                  ? [["e", conversation.sourceRoot, "", "root"]]
-                  : []),
-                [
-                  "e",
-                  conversation.sourceRoot
-                    ? (conversation.root ?? event.id)
-                    : (threadReference(event)?.rootId ?? event.id),
-                  "",
-                  "reply",
-                ],
-              ]),
+            ? replyTags(conversation.channel)
+            : replyTags(
+                conversation.channel,
+                conversation.sourceRoot
+                  ? (conversation.root ?? event.id)
+                  : (threadReference(event)?.rootId ?? event.id),
+                conversation.sourceRoot,
+              )),
           ...(options.notifyOwner ? [["p", agent.owner]] : []),
           ...(unavailable ? [[...unavailable]] : []),
         ],

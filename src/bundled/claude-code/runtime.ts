@@ -95,10 +95,12 @@ import { threadReference } from "../../features/relay/thread-reference";
 import { turnChannel, turnOf } from "../../features/agent-harness/plugin-wake";
 import type { ClaudeModel, Settled, Spawn, ToolServer } from "./claude";
 import { type ClaudeNative, until } from "./native";
-import { appClient, readFile, relayKeyOf } from "../../buzz-mcp/app-client";
+import { appClient, readFile } from "../../buzz-mcp/app-client";
 import {
-  MemoryReads,
-  READ_TIMEOUT_MS,
+  CommunityTools,
+  replyTags,
+} from "../../features/agent-harness/community-tools";
+import {
   recentNotesSection,
   recentNotesSectionResult,
 } from "../../features/agent-harness/core-memory";
@@ -408,7 +410,7 @@ export class ClaudeRuntime {
     }
   >();
   private readonly agents = new Map<AgentKey, Entry>();
-  private readonly memoryReads = new MemoryReads();
+  private readonly community = new CommunityTools((key) => this.reads(key));
   private readonly listeners = new Set<() => void>();
   /** Each agent's last session list, kept until something changes so a view
    * reading it gets the same array back. */
@@ -2099,7 +2101,9 @@ export class ClaudeRuntime {
       const [memory, notes] = await Promise.all([
         this.core(agent.key),
         recentNotesSectionResult((slug) =>
-          this.memories(agent.key, slug, AbortSignal.timeout(NOTES_WAIT_MS)),
+          this.community.memories(agent.key, slug, {
+            stop: AbortSignal.timeout(NOTES_WAIT_MS),
+          }),
         ),
       ]);
       entry.memory = memory;
@@ -2118,11 +2122,9 @@ export class ClaudeRuntime {
               const [memory, notes] = await Promise.all([
                 this.core(agent.key),
                 recentNotesSectionResult((slug) =>
-                  this.memories(
-                    agent.key,
-                    slug,
-                    AbortSignal.timeout(NOTES_WAIT_MS),
-                  ),
+                  this.community.memories(agent.key, slug, {
+                    stop: AbortSignal.timeout(NOTES_WAIT_MS),
+                  }),
                 ),
               ]);
               entry.memory = memory;
@@ -2354,18 +2356,13 @@ export class ClaudeRuntime {
         kind: 9,
         content: `⚠️ I couldn't finish that: ${this.explain(error.slice(0, 500))}`,
         tags: [
-          ["h", channel],
           ...(topLevel
-            ? []
-            : [
-                ...(route ? [["e", route.root, "", "root"]] : []),
-                [
-                  "e",
-                  route?.parent ?? threadReference(event)?.rootId ?? event.id,
-                  "",
-                  "reply",
-                ],
-              ]),
+            ? replyTags(channel)
+            : replyTags(
+                channel,
+                route?.parent ?? threadReference(event)?.rootId ?? event.id,
+                route?.root,
+              )),
           ["p", agent.owner],
           ...failureTags(error),
         ],
@@ -2490,7 +2487,9 @@ export class ClaudeRuntime {
       reads?.channel(channelId),
       this.core(agent.key),
       recentNotesSectionResult((slug) =>
-        this.memories(agent.key, slug, AbortSignal.timeout(NOTES_WAIT_MS)),
+        this.community.memories(agent.key, slug, {
+          stop: AbortSignal.timeout(NOTES_WAIT_MS),
+        }),
       ),
     ]);
     // Read as each turn starts; changed fields go with the next user message.
@@ -2654,9 +2653,7 @@ export class ClaudeRuntime {
                 );
               return entry.sessions.captureProtectionContext(conversation);
             },
-            relayAuthor: this.reads(agent)?.relayAuthor?.(),
-            signingAuthority: relayKeyOf(this.reads(agent)),
-            searchFrom: this.reads(agent)?.searchFrom?.(),
+            ...this.community.options(agent),
             read: (path) =>
               this.target
                 ? this.target.readFile(path, { cwd })
@@ -2669,9 +2666,6 @@ export class ClaudeRuntime {
                       handle.protection.processProtection,
                     )
                   : this.native.readFile(path, cwd),
-            memories: (slug, strong) =>
-              this.memories(agent, slug, undefined, strong),
-            remembered: () => this.forget(agent),
             signal,
             callSignal: signal,
           });
@@ -2818,11 +2812,9 @@ export class ClaudeRuntime {
             : entry.notesRead
               ? ""
               : recentNotesSection((slug) =>
-                  this.memories(
-                    agent,
-                    slug,
-                    AbortSignal.timeout(NOTES_WAIT_MS),
-                  ),
+                  this.community.memories(agent, slug, {
+                    stop: AbortSignal.timeout(NOTES_WAIT_MS),
+                  }),
                 ),
         ]);
         const shared = key ? entry.directories.get(key) : undefined;
@@ -2921,30 +2913,6 @@ export class ClaudeRuntime {
     });
     this.agents.set(agent, entry);
     return entry;
-  }
-
-  /** The agent's memory, or only entry `slug`, as its community's reads give
-   * it. `stop` ends the read sooner than its own limit. */
-  private memories(
-    agent: AgentKey,
-    slug?: string,
-    stop?: AbortSignal,
-    strong?: boolean,
-  ) {
-    const reads = this.reads(agent);
-    if (!reads) return Promise.reject(new Error("Buzz is not connected"));
-    const limit = AbortSignal.timeout(READ_TIMEOUT_MS);
-    return this.memoryReads.read(
-      reads,
-      pubkeyOf(agent),
-      stop ? AbortSignal.any([limit, stop]) : limit,
-      slug,
-      strong,
-    );
-  }
-  private forget(agent: AgentKey) {
-    const reads = this.reads(agent);
-    if (reads) this.memoryReads.forget(reads.connection, pubkeyOf(agent));
   }
 }
 

@@ -25,14 +25,14 @@ import {
 // signed by the agent's native-held key; the runtime only reports a turn that
 // fails.
 import type { Context } from "../../buzz-mcp/client";
-import {
-  coreMemorySection,
-  MemoryReads,
-  READ_TIMEOUT_MS,
-} from "../../features/agent-harness/core-memory";
+import { coreMemorySection } from "../../features/agent-harness/core-memory";
 import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
 import { respond } from "../../buzz-mcp/rpc";
-import { appClient, readFile, relayKeyOf } from "../../buzz-mcp/app-client";
+import { appClient, readFile } from "../../buzz-mcp/app-client";
+import {
+  CommunityTools,
+  replyTags,
+} from "../../features/agent-harness/community-tools";
 import {
   type AddedTool,
   addedKey,
@@ -329,7 +329,7 @@ export class GooseRuntime {
     entry.sessions.reconfigure(true);
     pending.resolve();
   }
-  private readonly memoryReads = new MemoryReads();
+  private readonly community = new CommunityTools((key) => this.reads(key));
   private readonly listeners = new Set<() => void>();
   private readonly views = new Map<
     AgentKey,
@@ -1992,10 +1992,10 @@ export class GooseRuntime {
         kind: 9,
         content,
         tags: [
-          ["h", channel],
-          ...(topLevel
-            ? []
-            : [["e", threadReference(event)?.rootId ?? event.id, "", "reply"]]),
+          ...replyTags(
+            channel,
+            topLevel ? undefined : (threadReference(event)?.rootId ?? event.id),
+          ),
           ...tags,
         ],
       })
@@ -2197,11 +2197,7 @@ export class GooseRuntime {
             )) as { data: string };
             return JSON.parse(data);
           },
-          relayAuthor: this.relay(agent)?.snapshot().session.relayAuthor,
-          signingAuthority: relayKeyOf(
-            ownerReads(this.relay(agent), pubkeyOf(agent)),
-          ),
-          searchFrom: this.relay(agent)?.snapshot().session.searchFrom,
+          ...this.community.options(agent),
           read: (path) => {
             // Relative to where the conversation's session runs. While Buzz
             // reconnects, that is the folder its session started in.
@@ -2220,8 +2216,6 @@ export class GooseRuntime {
                 )
               : this.desktop.readFile(path, { cwd });
           },
-          memories: (slug, strong) => this.memories(agent, slug, strong),
-          remembered: () => this.forget(agent),
         });
       const context = (conversation && entry.contexts.get(conversation)) || {};
       return respond(client, context, message, this.added());
@@ -2412,27 +2406,6 @@ export class GooseRuntime {
       onFailures: (failed) =>
         reportMcpFailures(handle.pubkey, list, failed, values),
     };
-  }
-
-  /** The agent's memory, or only entry `slug`, as the owner's reads of its
-   * community give it: it is encrypted to the owner, so no agent key is
-   * needed. */
-  private memories(agent: AgentKey, slug?: string, strong?: boolean) {
-    const pubkey = pubkeyOf(agent);
-    const reads = this.reads(agent);
-    if (!reads) return Promise.reject(new Error("Buzz is not connected"));
-    return this.memoryReads.read(
-      reads,
-      pubkey,
-      AbortSignal.timeout(READ_TIMEOUT_MS),
-      slug,
-      strong,
-    );
-  }
-  private forget(agent: AgentKey) {
-    const pubkey = pubkeyOf(agent);
-    const reads = this.reads(agent);
-    if (reads) this.memoryReads.forget(reads.connection, pubkey);
   }
 }
 

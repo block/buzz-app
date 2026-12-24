@@ -48,14 +48,11 @@ it("round-trips records and drops attention objects a reader would ignore", asyn
     value: { type: "event" },
     modifiedAt: 1,
   };
-  stored.direction = { agents: ["b".repeat(64), "not a key"] };
   storage.setItem(recordKey(pubkey), JSON.stringify(stored));
   storage.setItem(recordKey("nonsense"), JSON.stringify(record));
   const read = readRecords(storage);
   expect(read[pubkey]?.attention).toEqual(saved.attention);
   expect(read).not.toHaveProperty("nonsense");
-  // A narrowing that can't be read leaves only the owner, not everyone.
-  expect(read[pubkey]?.direction).toEqual({ agents: [] });
   // The invalid object is reported, and written back as it was.
   expect(read[pubkey]?.skipped?.["watch/bad"]).toMatchObject({
     value: { type: "event" },

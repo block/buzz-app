@@ -524,13 +524,6 @@ function changed(record: AgentRecord, change: AgentChange): AgentRecord {
   }
   let next = record;
   if (change.config !== undefined) next = { ...next, config: change.config };
-  if (change.direction !== undefined) {
-    const { direction: _, ...rest } = next;
-    const direction = change.direction && directionOf(change.direction);
-    if (change.direction && !direction)
-      throw new Error("Choose which of your agents may direct this one");
-    next = direction ? { ...rest, direction } : rest;
-  }
   if (change.attentionEnabled !== undefined) {
     const { attentionEnabled: _, ...rest } = next;
     next = change.attentionEnabled ? { ...rest, attentionEnabled: true } : rest;
@@ -666,7 +659,8 @@ export function teamPrompt(
     .join("\n\n");
 }
 export { fromOwner, mentionAuthority } from "./owner-attestation";
-import { directionOf } from "./owner-attestation";
+import { directionOf, type Direction } from "./owner-attestation";
+import { createDirections, withoutDirections } from "./direction";
 import { freezeArray } from "../../shared/freeze-array.ts";
 import { clearMcpFailures, type McpList, mcpStatus } from "./mcp-servers";
 
@@ -821,6 +815,16 @@ const wssOf = (origin: string) =>
  * host-only capabilities such as the device settings registry. Not `#private`
  * either: methods a plugin calls run with cordis's proxy as `this`. */
 const agentRunners = new WeakMap<object, AgentRunners>();
+/** Each service's record of who directs its agents. Not a field, for the same
+ * reason. */
+const directions = new WeakMap<object, ReturnType<typeof createDirections>>();
+const directionsOf = (service: object) => {
+  const self =
+    (Reflect.get(service, symbols.original) as object | undefined) ?? service;
+  const store = directions.get(self);
+  if (!store) throw new Error("This agents service has no directions");
+  return store;
+};
 const runnersOf = (service: object): AgentRunners => {
   const self =
     (Reflect.get(service, symbols.original) as object | undefined) ?? service;
@@ -1190,11 +1194,14 @@ export class AgentsService extends Service implements Agents {
 
   private readonly protection: AgentProtectionService;
   private readonly mentionListeners: MentionListeners;
+  /** What plugins and this service keep for agents, without who directs
+   * each: only `directions` reaches that. */
+  readonly storage: AgentStore;
   constructor(
     ctx: Context,
     private readonly communities: AgentCommunities,
     private readonly native: AgentsNative | undefined = nativeAgents(),
-    readonly storage: AgentStore = agentStorage(),
+    store: AgentStore = agentStorage(),
     private readonly authorize: (
       pubkey: string,
       signal: AbortSignal,
@@ -1211,6 +1218,9 @@ export class AgentsService extends Service implements Agents {
     deviceSettings?: DeviceSettings,
   ) {
     super(ctx, "agents");
+    const storage = withoutDirections(store);
+    this.storage = storage;
+    directions.set(this, createDirections(store));
     const recovered = agentPageRecovered();
     this.mentionListeners = new MentionListeners(storage, recovered);
     this.sessionAdmissions = createSessionAdmissions(
@@ -1719,6 +1729,10 @@ export class AgentsService extends Service implements Agents {
       durableTimerHandoff: this.storage.durableTimerHandoff === true,
       timers: (key) => this.timersOf(key),
       progress: (key, ran) => this.progress(key, ran),
+      direction: async (agent) => {
+        await this.readDirections([agent.pubkey]);
+        return directionsOf(this).of(agent.pubkey);
+      },
       start: async (agent) => {
         await this.checkExecution(agent.key, agent.type);
         return this.resolve(
@@ -2239,6 +2253,7 @@ export class AgentsService extends Service implements Agents {
       const tick = setInterval(() => {
         this.probeAfterSleep();
         runnersOf(this).tick();
+        void this.readDirections();
         this.reconnect();
         this.announce();
         runnersOf(this).catchUp(true);
@@ -5434,6 +5449,14 @@ export class AgentsService extends Service implements Agents {
       throw new Error(`${identity.name}'s provider is already changing`);
     const name = change.name?.trim();
     if (name === "") throw new Error("Name the agent");
+    const direction = change.direction && directionOf(change.direction);
+    if (change.direction && !direction)
+      throw new Error("Choose which of your agents may direct this one");
+    // Narrowing who directs it is saved before the rest of a change, and
+    // widening after it, so one cut off halfway leaves the narrower.
+    const narrows =
+      !!direction && directionsOf(this).narrows(pubkey, direction);
+    if (narrows) await this.saveDirection(key, direction);
     // Its config is its home record's, in every community; the rest is this
     // membership's own. Synced sides save to the relay first: an edit that
     // isn't saved there changes nothing here and stays in the editor.
@@ -5449,19 +5472,9 @@ export class AgentsService extends Service implements Agents {
       await this.change(pubkey, (saved) =>
         changed(saved ?? this.settingsOf(identity), { config: change.config }),
       );
-    // Who directs it is the agent's too, wherever it is changed.
-    if (!home && change.direction !== undefined)
-      await this.change(pubkey, (saved) =>
-        changed(saved ?? this.settingsOf(identity), {
-          direction: change.direction,
-        }),
-      );
-    const own = home
-      ? change
-      : { ...change, config: undefined, direction: undefined };
+    const own = home ? change : { ...change, config: undefined };
     if (
       own.config !== undefined ||
-      own.direction !== undefined ||
       own.attention ||
       own.watchEnabled ||
       own.attentionEnabled !== undefined
@@ -5476,6 +5489,8 @@ export class AgentsService extends Service implements Agents {
         undefined,
         own.restart,
       );
+    if (change.direction !== undefined && !narrows)
+      await this.saveDirection(key, direction ?? undefined);
     const picture =
       change.picture === undefined ? undefined : change.picture || null;
     const renamed = name !== undefined && name !== identity.name;
@@ -5485,6 +5500,35 @@ export class AgentsService extends Service implements Agents {
     if (repictured) await this.native.setPicture(identity, picture);
     // Shows the new name or picture and publishes it as the agent's profile.
     if (renamed || repictured) await this.refresh();
+  }
+
+  /** Saves who directs the agent, in every community it is in; undefined for
+   * every agent and workflow of its owner. */
+  private saveDirection(key: AgentKey, direction: Direction | undefined) {
+    const pubkey = pubkeyOf(key);
+    if (usingAgentStorageFallback())
+      throw new Error(
+        "Agent storage is unavailable. Restart Buzz before changing who directs an agent.",
+      );
+    return this.queued(pubkey, async () => {
+      if (!this.liveMember(key))
+        throw new Error("No such agent on this device");
+      const saved = directionsOf(this).save(pubkey, direction);
+      this.update();
+      await saved.finally(() => this.update());
+    });
+  }
+  /** Reads who directs these agents as saved now, as another program on this
+   * computer may have changed it. */
+  private async readDirections(
+    pubkeys: Iterable<string> = new Set(
+      this.identities.flatMap((row) => (row.deleted ? [] : [row.pubkey])),
+    ),
+  ) {
+    const read = await Promise.all(
+      [...pubkeys].map((pubkey) => directionsOf(this).read(pubkey)),
+    );
+    if (read.includes(true)) this.update();
   }
 
   /** Why `identity`'s synced settings can't be revised here: their head
@@ -8924,6 +8968,7 @@ export class AgentsService extends Service implements Agents {
         await this.storage.set(preference, null);
         this.sharedChannels.delete(preference);
       }
+      if (key === pubkeyOf(key)) await directionsOf(this).remove(key);
       await removeSessionPrompts(this.storage, key);
       await removeStandaloneSessions(this.storage, key);
       await removeAttentionWakes(this.storage, key);
@@ -9302,11 +9347,7 @@ export class AgentsService extends Service implements Agents {
     const settings = this.settingsOf(member);
     if (member.key === member.pubkey) return settings;
     const own = this.records[member.key] ?? blank(member.key);
-    return {
-      ...own,
-      config: settings.config,
-      ...(settings.direction && { direction: settings.direction }),
-    };
+    return { ...own, config: settings.config };
   }
   private retypePlan(
     identity: AgentIdentity,
@@ -9380,6 +9421,7 @@ export class AgentsService extends Service implements Agents {
     const editor = this.editorConfig(identity, record.config as object);
     const executionBinding = this.executions.read(identity.key);
     const attentionProblem = this.attentionProblem(identity.key, record);
+    const direction = directionsOf(this).of(identity.pubkey);
     return Object.freeze({
       key: identity.key,
       pubkey: identity.pubkey,
@@ -9402,7 +9444,7 @@ export class AgentsService extends Service implements Agents {
         attentionPending: true,
       }),
       ...(attentionProblem && { attentionProblem }),
-      ...(record.direction && { direction: record.direction }),
+      ...(direction && { direction }),
       config: editor?.config ?? record.config,
       sharedChannels: this.sharedChannelsFor(identity),
       ...(editor && { configBase: editor.base }),
@@ -9881,6 +9923,8 @@ export class AgentsService extends Service implements Agents {
 
   private async readList(native: AgentsNative, turn: number) {
     try {
+      // Only settings from before the list: an agent made since isn't in it.
+      const directed = directionsOf(this).pubkeys();
       const rows = await native.list();
       // A newer list is on its way; this one may predate a change.
       if (turn !== this.listed) return;
@@ -9905,9 +9949,10 @@ export class AgentsService extends Service implements Agents {
           .filter((saved) => !saved.deleted)
           .flatMap((saved) => [saved.key, saved.pubkey]),
       );
-      const gone = Object.keys(this.records).filter(
-        (key) => !live.has(key) && !this.reclaiming.has(key),
-      );
+      // An older build deletes an agent without removing who directs it.
+      const gone = [
+        ...new Set([...Object.keys(this.records), ...directed]),
+      ].filter((key) => !live.has(key) && !this.reclaiming.has(key));
       for (const key of gone)
         void this.change(key, () => null).catch((error) =>
           console.warn(`Agent ${key} settings were not removed`, error),
@@ -10400,7 +10445,7 @@ export class AgentsService extends Service implements Agents {
           prior.attentionHistory === record.attentionHistory &&
           prior.attentionEnabled === this.attentionRuns(identity.key, record) &&
           JSON.stringify(prior.direction) ===
-            JSON.stringify(record.direction) &&
+            JSON.stringify(directionsOf(this).of(identity.pubkey)) &&
           !!prior.attentionPending ===
             this.attentionPending(identity.key, record) &&
           prior.attentionProblem ===

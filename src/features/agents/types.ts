@@ -2204,7 +2204,8 @@ export type Agents = {
   /** Where agent types keep what they save for an agent, such as its
    * sessions. Every program that runs this machine's agents shares it, so
    * keep each agent's state under its own `key`, which is its membership's
-   * in one community. A write is saved only once its promise settles. */
+   * in one community. A write is saved only once its promise settles. Who
+   * directs an agent is not in it. */
   readonly storage: AgentStore;
   /** Makes an agent of `type` in the selected community: here, or with a
    * hosted type at its provider. A hosted one whose setup then fails is kept

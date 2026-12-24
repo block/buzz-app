@@ -42,7 +42,11 @@ import type {
   StepOrigin,
   WorkOutcome,
 } from "./local-activity";
-import { mayDirect, type MentionRefusal } from "./owner-attestation";
+import {
+  mayDirect,
+  type Direction,
+  type MentionRefusal,
+} from "./owner-attestation";
 import { isTurnFolderErrorCode, TurnFolderError } from "./turn-folder-fallback";
 import type { MentionPlacement } from "./mention-placement";
 import { actualTurnNotes } from "./mention-context";
@@ -586,6 +590,9 @@ type Runner = {
    * when a run starts instead. */
   readonly queues: Record<Lane, Job[]>;
   running: boolean;
+  /** The latest read of who directs the agent that a mention's turn waits
+   * for, while it is under way. */
+  directing?: Promise<unknown> | undefined;
   /** Each lane's runs in the current minute. */
   readonly rates: Record<Lane, { windowStart: number; admitted: number }>;
   /** Watches catching up now, whose live events wait in `waiting` until they
@@ -927,6 +934,9 @@ export type RunnerHost = RunnerHandleHost & {
   ): Promise<((signal: AbortSignal) => Promise<RoutedPick>) | undefined>;
   /** What its next run starts with, from this device's storage only. */
   start(agent: Agent): Start<unknown> | Promise<Start<unknown>>;
+  /** Who directs the agent as saved now, which another program on this
+   * computer may have changed since `agent` was read. */
+  direction?(agent: Agent): Promise<Agent["direction"]>;
   prepareSession?(
     agent: Agent,
     type: RegisteredAgentType,
@@ -5977,6 +5987,33 @@ export class AgentRunners {
     };
     const completion = Promise.resolve().then(async () => {
       this.assertProtected(agent, type, handle);
+      const directs = (event: RelayEvent, direction: Direction) =>
+        this.takesAsMention({ ...agent, direction }, event);
+      // Its owner always directs it, so their message waits for no read.
+      if (
+        trigger.type === "mention" &&
+        !directs(trigger.event, { agents: [] })
+      ) {
+        const read = this.host.direction?.(agent);
+        runner.directing = read;
+        let direction: Agent["direction"];
+        try {
+          direction = await read;
+        } finally {
+          if (runner.directing === read) runner.directing = undefined;
+        }
+        signal.throwIfAborted();
+        // Narrowed since it was heard: ignored, as the harness ignores it.
+        if (direction && !directs(trigger.event, direction)) {
+          woke();
+          job.work?.remove();
+          return;
+        }
+      } else if (runner.directing) {
+        // Started after that mention, so it goes to the harness after it too.
+        await runner.directing.catch(() => {});
+        signal.throwIfAborted();
+      }
       if (
         trigger.type === "mention" &&
         !(type.invocationRouting && this.host.routeConversation)

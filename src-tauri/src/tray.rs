@@ -115,8 +115,15 @@ pub(crate) fn installed<R: Runtime>(app: &AppHandle<R>) -> bool {
     KEEP_RUNNING.load(Ordering::Relaxed) && app.tray_by_id(TRAY_ID).is_some() && shown()
 }
 
+/// Whether turning the choice off must finish a close that only hid the
+/// window: with the icon gone too, nothing could bring the window back.
+fn finishes_close(enabled: bool, visible: bool) -> bool {
+    !enabled && !visible
+}
+
 /// The owner's choice in Settings → Notifications. Off, closing the window
-/// quits Buzz and the icon goes away.
+/// quits Buzz and the icon goes away. The page reports it only once it has
+/// started, so the window may have been closed, and hidden, before that.
 #[tauri::command]
 pub(crate) fn close_to_tray_set<R: Runtime>(
     window: tauri::WebviewWindow<R>,
@@ -126,6 +133,11 @@ pub(crate) fn close_to_tray_set<R: Runtime>(
         return Err("Only the main window chooses what closing it does".into());
     }
     KEEP_RUNNING.store(enabled, Ordering::Relaxed);
+    // Only a close hides the main window here. Closing it again now takes the
+    // ordinary way out.
+    if finishes_close(enabled, window.is_visible().unwrap_or(true)) {
+        return window.close().map_err(|e| e.to_string());
+    }
     match window.app_handle().tray_by_id(TRAY_ID) {
         Some(icon) => icon.set_visible(enabled).map_err(|e| e.to_string()),
         None => Ok(()),
@@ -242,6 +254,14 @@ mod tests {
         assert_eq!(command(OPEN_ID), Some(TrayCommand::Open));
         assert_eq!(command(QUIT_ID), Some(TrayCommand::Quit));
         assert_eq!(command(""), None);
+    }
+
+    #[test]
+    fn only_turning_it_off_behind_a_hidden_window_finishes_the_close() {
+        assert!(finishes_close(false, false));
+        assert!(!finishes_close(false, true));
+        assert!(!finishes_close(true, false));
+        assert!(!finishes_close(true, true));
     }
 
     #[cfg(windows)]

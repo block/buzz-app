@@ -26,11 +26,12 @@ const change = (
   });
 const conversation = (
   read: (filters: readonly ReadFilter[]) => Promise<readonly EventData[]>,
+  profiles = async () => {},
 ) =>
   readConversation(
     {
       read,
-      profiles: async () => {},
+      profiles,
       profile: (pubkey: string) =>
         pubkey === agent.pubkey ? profile : undefined,
       authorNames: () => undefined,
@@ -82,4 +83,41 @@ it("shows no conversation rather than text that may have been replaced", async (
   });
   expect(context).toEqual([]);
   expect(total).toBe(1);
+});
+
+it("shows no conversation when it can't tell whose agent was edited", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const answer = message(agent, "c", "Maybe stale", 10);
+  const relay = [answer, change(owner, 40003, answer, "Corrected")];
+  const { context } = await conversation(
+    async (filters) =>
+      relay.filter((event) => filters.some((f) => matchesEvent(event, f))),
+    async () => {
+      throw new Error("Timed out");
+    },
+  );
+  expect(context).toEqual([]);
+});
+
+it("reads past one message's many edits to the others' edits", async () => {
+  const typo = message(owner, "c", "Deploy to prod", 10);
+  const noisy = message(stranger, "c", "Noise", 11);
+  const edit = change(stranger, 40003, noisy, "Noise");
+  const relay: EventData[] = [
+    // Newest first, as a relay answers; unverified here, so not signed.
+    ...Array.from({ length: 500 }, (_, i) => ({
+      ...edit,
+      id: i.toString(16).padStart(64, "0"),
+      created_at: 1_000 - i,
+    })),
+    change(owner, 40003, typo, "Do not deploy"),
+    noisy,
+    typo,
+  ];
+  const { context } = await conversation(async (filters) =>
+    filters.flatMap((f) =>
+      relay.filter((event) => matchesEvent(event, f)).slice(0, f.limit),
+    ),
+  );
+  expect(context[0]?.content).toBe("Do not deploy");
 });

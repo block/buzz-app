@@ -17,7 +17,7 @@ import { pubkeyOf } from "../../features/agents/membership";
 import { type AgentReads, ownerReads } from "../../features/agents/reads";
 import { localOwed, localSessions } from "./sessions";
 import { localStore, type AgentStore } from "../../features/agents/store";
-import type { RelayEvent } from "../../features/relay/events";
+import type { ReadFilter, RelayEvent } from "../../features/relay/events";
 import { mcpFailureNote, mcpFailures } from "../../features/agents/mcp-servers";
 
 vi.mock("../../features/agents/mcp-servers", async (importOriginal) => ({
@@ -1035,6 +1035,38 @@ describe("AcpRuntime", () => {
     await deliver(message("2", "@Opal when?"), config).run;
     await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
     expect(fake.harnesses[0]?.turns[0]?.text).toContain("Ship it on Friday");
+  });
+
+  it("fills a deleted message's place in the prompt with an older one", async () => {
+    const config = await confirmed();
+    const earlier = Array.from({ length: 13 }, (_, i) => ({
+      ...message(String(i + 10), `Note ${i + 1}.`),
+      created_at: i + 1,
+    }));
+    const deletion = {
+      ...message("98", ""),
+      kind: 5,
+      tags: [
+        ["h", channel],
+        ["e", earlier[12]?.id ?? ""],
+      ],
+    };
+    const { fake, deliver, sync } = setup(
+      {},
+      {
+        dm: true,
+        read: async ([filter]) =>
+          (filter as Partial<ReadFilter>).kinds?.includes(5)
+            ? [deletion]
+            : earlier,
+      },
+    );
+    sync(config);
+    await deliver(message("99", "@Opal hello"), config).run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+    const prompt = fake.harnesses[0]?.turns[0]?.text;
+    expect(prompt).toContain('"Note 1."');
+    expect(prompt).not.toContain('"Note 13."');
   });
 
   it("runs an addressed wake in its thread, with its own prompt", async () => {

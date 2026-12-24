@@ -11,9 +11,7 @@ import {
 } from "../../features/agent-harness/turn-records";
 import type { AgentReads } from "../../features/agents/reads";
 import type { EventData, ReadFilter } from "../../features/relay/events";
-import { messageAuthor } from "../../features/relay/fold";
 import { compareMessages, eventMs } from "../../features/relay/message-order";
-import { relayedFromClaim } from "../../features/relay/relayed-from";
 import { threadReference } from "../../features/relay/thread-reference";
 import type { Conversation } from "./prompt";
 
@@ -81,26 +79,7 @@ export async function conversationHistory(
       ) < 0,
   );
   const changes = await readChanges(read, channelId, earlier);
-  const authors = [
-    ...new Set(found.map((item) => messageAuthor(item, signingAuthority))),
-  ];
-  // The agents messages and their edits name as relayed from, to name them.
-  const sources = [event, ...found, ...changes].flatMap(
-    (item) => relayedFromClaim({ kind: 9, tags: item.tags })?.agent ?? [],
-  );
-  if (profiles && found.length)
-    // The event's author too, so the turn can name them beside its pubkey.
-    await profiles
-      .profiles([...new Set([event.pubkey, ...authors, ...sources])])
-      .catch(() => {});
-  // With no history, only the name is wanted, which a slow read can skip.
-  else await readAuthorNames(profiles, [event]);
-  const context = {
-    owner,
-    names: profiles?.authorNames?.bind(profiles),
-    signingAuthority,
-  };
-  const messages = (
+  const shown = (
     await currentMessages(
       channelId,
       earlier,
@@ -117,8 +96,15 @@ export async function conversationHistory(
         threadReference(message)?.rootId === root,
     )
     .slice(-50)
-    .filter((message) => !cursor?.shown.has(message.id))
-    .map((message) => contextRecord(message, context, root));
+    .filter((message) => !cursor?.shown.has(message.id));
+  const names = await readAuthorNames(
+    profiles,
+    [event, ...shown],
+    signingAuthority,
+  );
+  const messages = shown.map((message) =>
+    contextRecord(message, { owner, names, signingAuthority }, root),
+  );
   cursor?.pending.push(...messages.map(({ id }) => id));
   if (cursor?.shown.size && !messages.length) return "";
   const section = root ? "thread-context" : "conversation-context";

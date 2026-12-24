@@ -847,8 +847,8 @@ export class AcpRuntime {
         // A session already has its own replies; a new one is shown them too. A
         // resumed turn's thread may sit below the mark another thread moved, so
         // it is shown all of it but what the session saw by id.
-        unseen: (earlier) => {
-          const candidates = earlier.filter(
+        unseen: (earlier) =>
+          earlier.filter(
             (item) =>
               // Owed messages follow the conversation's scope, not the trigger's.
               (scope !== "thread" || inRoot(item)) &&
@@ -857,15 +857,7 @@ export class AcpRuntime {
                 owed.includes(item.id)) &&
               !from.ids.includes(item.id) &&
               (fresh || resumed || item.pubkey !== pubkeyOf(self)),
-          );
-          // Owed messages come first; the newest others fill what is left.
-          const others = candidates.filter((item) => !owed.includes(item.id));
-          const room = CONTEXT_LIMIT - (candidates.length - others.length);
-          const recent = new Set(room > 0 ? others.slice(-room) : []);
-          return candidates.filter(
-            (item) => owed.includes(item.id) || recent.has(item),
-          );
-        },
+          ),
       }),
       solo
         ? readProject(

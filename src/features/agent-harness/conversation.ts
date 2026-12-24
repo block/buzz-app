@@ -9,10 +9,13 @@ import {
   type ReadFilter,
   type RelayEvent,
 } from "../relay/events";
+import { ReadError } from "../relay/errors";
 import { foldMessages, messageAuthor } from "../relay/fold";
+import { scanRelayEvents } from "../relay/scan-events";
 import { readSubthread } from "../relay/subthread";
 import { threadReference } from "../relay/thread-reference";
 import { readAuthorNames } from "./author-names";
+import { abortable } from "./core-memory";
 import { type ContextMessage, editedTags } from "./turn-records";
 
 /** How long a turn waits for the conversation before going without it. */
@@ -28,38 +31,54 @@ export const unseenAfter =
       (item) => item.created_at > seen && (!seen || item.pubkey !== pubkey),
     );
 
-/** Reads the edits and deletions of these messages. */
+/** Reads all the edits and deletions of these messages, or fails. */
 export async function readChanges(
   read: (filters: readonly ReadFilter[]) => Promise<readonly EventData[]>,
   channelId: string,
   messages: readonly EventData[],
 ) {
   if (!messages.length) return [];
-  const found = await read([
+  const changes: EventData[] = [];
+  const complete = await scanRelayEvents(
+    (filters) => read(filters as readonly ReadFilter[]),
     {
       kinds: CHANGES,
       "#h": [channelId],
       "#e": messages.map(({ id }) => id),
-      limit: 500,
     },
-  ]);
-  return found.filter((item) => CHANGES.includes(item.kind));
+    (item) => {
+      if (CHANGES.includes(item.kind)) changes.push(item);
+      return true;
+    },
+  );
+  if (!complete)
+    throw new ReadError("unavailable", "Too many edits to read them all");
+  return changes;
 }
 
 /** The messages as their timeline shows them now: edited ones as their edits
  * leave them, deleted ones left out. An owner's change to their agent's
- * message counts once `reads` has the agent's profile. */
+ * message counts by the agent's profile, so it fails if that can't be read. */
 export async function currentMessages(
   channelId: string,
   messages: readonly EventData[],
   changes: readonly EventData[],
-  reads?: Pick<AgentReads, "profile">,
+  reads?: Pick<AgentReads, "profile" | "profiles">,
   signingAuthority?: string,
 ): Promise<ContextMessage[]> {
-  const owners = new Map<string, { owner: string; profile: RelayEvent }>();
+  const raw = new Map(messages.map((item) => [item.id, item]));
+  // Only a message someone else changed needs its author's owner.
   const authors = new Set(
-    messages.map((message) => messageAuthor(message, signingAuthority)),
+    changes.flatMap((change) =>
+      change.tags.flatMap(([name, id]) => {
+        const target = name === "e" && id ? raw.get(id) : undefined;
+        const author = target && messageAuthor(target, signingAuthority);
+        return author && author !== change.pubkey ? [author] : [];
+      }),
+    ),
   );
+  if (authors.size) await reads?.profiles([...authors]);
+  const owners = new Map<string, { owner: string; profile: RelayEvent }>();
   await Promise.all(
     [...authors].map(async (author) => {
       const profile = reads?.profile(author);
@@ -68,7 +87,7 @@ export async function currentMessages(
       if (owner) owners.set(author, { owner, profile });
     }),
   );
-  const raw = new Map([...messages, ...changes].map((item) => [item.id, item]));
+  for (const change of changes) raw.set(change.id, change);
   return foldMessages(channelId, "", [...messages, ...changes], {
     includeReplies: true,
     signingAuthority,
@@ -125,7 +144,8 @@ export async function readConversation(
     resumed?: boolean | undefined;
     /** The subthread of `root` under `parent` the turn is in, if any. */
     route?: Readonly<{ root: string; parent: string }> | undefined;
-    /** Messages to read by id, however far back they are. */
+    /** Messages to read by id, however far back they are, and to show before
+     * any others. */
     owed?: readonly string[] | undefined;
     /** Those of the messages, oldest first, that the session was not shown. */
     unseen: (earlier: readonly EventData[]) => readonly EventData[];
@@ -135,9 +155,9 @@ export async function readConversation(
   const rootId = route?.root ?? thread?.rootId ?? event.id;
   const inThread = !!(thread || (resumed && !channel?.dm)) && !topLevel;
   const window = inThread || channel?.dm || topLevel;
-  let earlier: readonly EventData[] = [];
-  let fresh: readonly EventData[] = [];
-  let changes: readonly EventData[] = [];
+  const signingAuthority = reads?.workflowAuthority();
+  let context: readonly ContextMessage[] = [];
+  let total = 1;
   // A chat its owner is still creating has nothing earlier to read.
   if (reads && !channel?.starting && (window || owed.length))
     try {
@@ -159,7 +179,9 @@ export async function readConversation(
           ? [{ ids: [...owed], ...inChannel, limit: owed.length }]
           : []),
       ]);
-      earlier = [...new Map(events.map((item) => [item.id, item])).values()]
+      let earlier: readonly EventData[] = [
+        ...new Map(events.map((item) => [item.id, item])).values(),
+      ]
         .filter(
           (item) =>
             CHAT.includes(item.kind) &&
@@ -179,31 +201,37 @@ export async function readConversation(
             read,
           )
         ).events;
-      fresh = unseen(earlier);
-      changes = await readChanges(read, channelId, fresh);
+      const fresh = unseen(earlier);
+      const current = await abortable(
+        currentMessages(
+          channelId,
+          fresh,
+          await readChanges(read, channelId, fresh),
+          reads,
+          signingAuthority,
+        ),
+        signal,
+      );
+      total += earlier.length - (fresh.length - current.length);
+      // A prompt shows the last of these: the owed ones and the newest others,
+      // in the order they were sent.
+      const others = current.filter(({ id }) => !owed.includes(id));
+      const room = CONTEXT_LIMIT - (current.length - others.length);
+      const left = new Set(others.slice(0, room > 0 ? -room : undefined));
+      context = [...left, ...current.filter((item) => !left.has(item))];
     } catch (error) {
-      earlier = [];
-      fresh = [];
       console.warn(`${label} could not read the conversation`, error);
     }
-  const signingAuthority = reads?.workflowAuthority();
   const names = await readAuthorNames(
     reads,
-    [event, ...fresh, ...changes],
-    signingAuthority,
-  );
-  const context = await currentMessages(
-    channelId,
-    fresh,
-    changes,
-    reads,
+    [event, ...context.slice(-CONTEXT_LIMIT)],
     signingAuthority,
   );
   return {
     /** Whether it is the event's thread, not its channel, that was read. */
     inThread,
     context,
-    total: earlier.length - (fresh.length - context.length) + 1,
+    total,
     names,
     ...(signingAuthority ? { signingAuthority } : {}),
   };

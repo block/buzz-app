@@ -858,14 +858,19 @@ it("creates a fresh, uncopied invite when its limit is chosen again or the tab r
   };
   await chooseOneUse();
   await screen.findByDisplayValue("https://primary.example/invite/2");
-  await user.click(screen.getByRole("button", { name: "Copy link" }));
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Copy link" })).toHaveTextContent(
-      "Copied",
-    ),
+  // Hold the copy so its result arrives once the next link is showing.
+  let finishCopy = () => {};
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockReturnValue(
+    new Promise((resolve) => {
+      finishCopy = resolve;
+    }),
   );
+  onTestFinished(() => write.mockRestore());
+  await user.click(screen.getByRole("button", { name: "Copy link" }));
+  expect(write).toHaveBeenCalledWith("https://primary.example/invite/2");
   await chooseOneUse();
   await screen.findByDisplayValue("https://primary.example/invite/3");
+  await act(async () => finishCopy());
   expect(screen.getByRole("button", { name: "Copy link" })).toHaveTextContent(
     "Copy link",
   );

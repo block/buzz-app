@@ -671,7 +671,7 @@ function MembershipContent({
     // The relay requires membership; the admin must confirm a permanent link.
     confirm?: boolean;
   } | null>(null);
-  // Counts choices: choosing the current settings again also makes a new link.
+  // Counts choices: each discards the link, even when the value is unchanged.
   const [choice, setChoice] = useState(0);
   // Generation counter: a completion from an older request is ignored.
   const minting = useRef(0);
@@ -931,7 +931,7 @@ function MembershipContent({
             <InputGroup
               trailing={
                 <InviteLinkButton
-                  // Each choice makes a new link, which has not been copied.
+                  // The next link has not been copied.
                   key={choice}
                   url={url}
                   pending={pending}

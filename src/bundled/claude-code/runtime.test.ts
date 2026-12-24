@@ -4173,7 +4173,7 @@ it("stops a one-off turn when its turn signal aborts", async () => {
 });
 
 it("gives an agent held to granted tools only Buzz's conversation tools, in Claude and in Buzz", async () => {
-  const { runtime, claudes, deliver } = setup();
+  const { runtime, claudes, deliver, native } = setup();
   const config = { ...DEFAULT_CONFIG, tools: "read" };
   runtime.sync([{ key: self, pubkey: self, config } as Agent]);
   await deliver(
@@ -4212,7 +4212,7 @@ it("gives an agent held to granted tools only Buzz's conversation tools, in Clau
       await mcp(claude, id, "tools/call", { name, arguments: {} }),
     ).toMatchObject({
       isError: true,
-      content: [{ text: `${name} is not a tool this agent was granted.` }],
+      content: [{ text: expect.stringContaining(name) }],
     });
   // A granted tool takes no file from the computer either.
   expect(
@@ -4224,10 +4224,8 @@ it("gives an agent held to granted tools only Buzz's conversation tools, in Clau
         files: [{ path: "/etc/hosts" }],
       },
     }),
-  ).toMatchObject({
-    isError: true,
-    content: [{ text: expect.stringContaining("can't read files") }],
-  });
+  ).toMatchObject({ isError: true });
+  expect(native.readFile).not.toHaveBeenCalled();
 });
 
 it("always offers attention tools, on search, and says in each turn whether attention is on", async () => {

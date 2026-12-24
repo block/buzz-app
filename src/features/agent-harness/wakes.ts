@@ -25,13 +25,13 @@ export type RunOnce = (
 ) => Promise<TurnResult>;
 
 /** Runs `trigger` with `runOnce`, in the lane the runner holds for it.
- * Settles when its turn ends, or at once when it no longer runs. The host
- * says whether it is still `current`, asked as it starts and again while its
- * prompt is built: a wake whose watch or timer was disabled or removed, whose
- * watch changed or no longer matches, or whose agent's attention went off,
- * while it waited does not run. `harness` names the agent type in logs.
- * `destination` is the delivery address of a timer that starts a new session
- * each time: its turn is told to post there. */
+ * Settles when its turn ends, or at once when it no longer runs, and rejects
+ * when `runOnce` does. The host says whether it is still `current`, asked as
+ * it starts and again while its prompt is built: a wake whose watch or timer
+ * was disabled or removed, whose watch changed or no longer matches, or whose
+ * agent's attention went off, while it waited does not run. `harness` names
+ * the agent type in logs. `destination` is the delivery address of a timer
+ * that starts a new session each time: its turn is told to post there. */
 export async function wake(
   agent: AgentHandle,
   trigger: WakeTrigger,
@@ -57,7 +57,7 @@ export async function wake(
     return result;
   } catch (error) {
     console.warn(`${harness} ${trigger.type} turn failed: ${id}`, error);
-    return { ok: false, error: "The turn failed" };
+    throw error;
   }
 }
 

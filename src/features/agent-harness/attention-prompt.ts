@@ -44,7 +44,7 @@ const ONE_OFF =
   "`send` has no default destination in this turn: pass the `channel` (and `reply`) that the Interest instructions name.";
 /** A standalone turn that still has a delivery address. */
 const posted = ({ channel, root }: Destination) =>
-  `This turn runs outside the conversation it reports to, so that conversation's earlier turns are not here: read what you need. \`send\` has no default destination in this turn: pass \`channel: "${channel}"\`${root ? ` and \`reply: "${root}"\`` : ""}, the timer's delivery address, unless the Interest instructions name another place to report. The address does not grant permission to act or post elsewhere.`;
+  `This turn runs outside the conversation it reports to: read there what you need. \`send\` has no default destination in this turn: pass \`channel: "${channel}"\`${root ? ` and \`reply: "${root}"\`` : ""}, the timer's delivery address, unless the Interest instructions name another place to report. The address does not grant permission to act or post elsewhere.`;
 /** Where a turn outside any conversation posts: a channel, or a thread in it. */
 export type Destination = Readonly<{ channel: string; root?: string }>;
 

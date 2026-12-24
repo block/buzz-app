@@ -12561,6 +12561,85 @@ it.each([undefined, "e".repeat(64)])(
   },
 );
 
+it.each([undefined, "e".repeat(64)])(
+  "shows a timer's new-session turn where it posts, and Stop there ends only that turn (root: %s)",
+  async (root) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    // Saved in files, as on the desktop: each occurrence is handed off first.
+    const files = new Map<string, string>();
+    const turns: { key: string; signal: AbortSignal; end: () => void }[] = [];
+    const { service, native, activity } = await setup({
+      storage: fileStore(
+        new Map(),
+        async (key, value) => {
+          if (value === null) files.delete(key);
+          else files.set(key, value);
+        },
+        undefined,
+        async (key) => files.get(key) ?? null,
+      ),
+      runOnce: async ({ key, signal, prompt }) => {
+        await prompt();
+        return new Promise((resolve) => {
+          turns.push({ key, signal, end: () => resolve({ ok: true }) });
+          signal.addEventListener("abort", () =>
+            resolve({ ok: false, error: String(signal.reason) }),
+          );
+        });
+      },
+    });
+    await service.create({ type: "example/echo", name: "Echo" });
+    if (root)
+      native.query.mockResolvedValue([event(root, { tags: [["h", channel]] })]);
+    const report = {
+      ...tick["watch/tick"],
+      prompt: "Write the report",
+      channel,
+      ...(root ? { root } : {}),
+    };
+    await service.save(bot, {
+      attentionEnabled: true,
+      newTimerSessions: true,
+      attention: {
+        "interest/other": { type: "interest", instructions: "Other work." },
+        "watch/report": report,
+        "watch/other": { ...report, interest_id: "other" },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(turns).toHaveLength(2));
+    const row = (slug: string) =>
+      activity.reader.work().find((work) => work.attentionTimerId === slug);
+    for (const slug of ["watch/report", "watch/other"])
+      expect(row(slug)).toMatchObject({
+        channelId: channel,
+        state: "working",
+        stoppable: true,
+        requestText: expect.stringContaining("Write the report"),
+        ...(root ? { thread: true, threadRootId: root } : {}),
+      });
+    // It shows as typing there too.
+    const pulse = (await published(native, 20002))[0];
+    expect(pulse?.tags).toContainEqual(["h", channel]);
+    if (root) expect(pulse?.tags.flat()).toContain(root);
+    const turn = (name: string) => turns.filter(({ key }) => key === name);
+    await activity.reader.interrupt?.(row("watch/report") as LocalWork);
+    expect(turn("timer/report")[0]?.signal.aborted).toBe(true);
+    expect(turn("timer/other")[0]?.signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(row("watch/report")?.state).toBe("stopped");
+    expect(row("watch/other")?.state).toBe("working");
+    // The stopped occurrence stays spent, and the next one runs on time.
+    expect(turns).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(turn("timer/report")).toHaveLength(2));
+    for (const { end } of turns) end();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(row("watch/other")?.state).toBe("done");
+    expect(await published(native, 9)).toEqual([]);
+  },
+);
+
 it("aborts a standalone turn's signal at its deadline, counted from when it starts", async () => {
   vi.useFakeTimers({ now: 1_000_000 });
   const reasons: unknown[] = [];
@@ -30455,6 +30534,147 @@ describe("a timer turn that fails before it starts", () => {
       "⚠️ My timer weekly woke me but its turn couldn't start: first",
       "⚠️ My timer weekly woke me but its turn couldn't start: fourth",
     ]);
+  });
+
+  describe("in a new session", () => {
+    let warn: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => {
+      warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    });
+    afterEach(() => warn.mockRestore());
+
+    it.each([undefined, "e".repeat(64)])(
+      "is reported where it posts, and again only after one works (root: %s)",
+      async (root) => {
+        const runOnce = vi
+          .fn(
+            async (_: StandaloneTurn<Config>): Promise<TurnResult> => ({
+              ok: true,
+            }),
+          )
+          .mockResolvedValueOnce({ ok: false, error: "key-from-the-harness" })
+          .mockRejectedValueOnce(new Error("key-from-the-harness"))
+          .mockResolvedValueOnce({ ok: true })
+          .mockRejectedValueOnce(new Error("key-from-the-harness"))
+          .mockResolvedValueOnce({ ok: true })
+          .mockImplementationOnce(async ({ prompt }) => {
+            await prompt();
+            throw new Error("key-from-the-harness");
+          });
+        const { service, run, native, activity } = await setup({ runOnce });
+        await service.create({ type: "example/echo", name: "Echo" });
+        if (root)
+          native.query.mockResolvedValue([
+            event(root, { tags: [["h", channel]] }),
+          ]);
+        await service.save(bot, {
+          attentionEnabled: true,
+          newTimerSessions: true,
+          attention: { "watch/weekly": timer(6, root) },
+        });
+        for (const [turn, reports] of [1, 1, 1, 2, 2, 3].entries()) {
+          await vi.advanceTimersByTimeAsync(60_000);
+          await vi.waitFor(() => {
+            expect(runOnce).toHaveBeenCalledTimes(turn + 1);
+            expect(
+              runOnce.mock.settledResults.map(({ type }) => type),
+            ).not.toContain("incomplete");
+          });
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(await published(native, 9)).toHaveLength(reports);
+        }
+        expect(run).not.toHaveBeenCalled();
+        for (const notice of await published(native, 9))
+          expect(notice.tags).toEqual([
+            ["h", channel],
+            ...(root ? [["e", root, "", "reply"]] : []),
+            ["p", viewer],
+          ]);
+        // The harness's own words can carry a secret: they stay here.
+        expect(JSON.stringify(native.publish.mock.calls)).not.toContain(
+          "key-from-the-harness",
+        );
+        expect(activity.reader.work().at(-1)?.error).toBe(
+          "key-from-the-harness",
+        );
+      },
+    );
+
+    it.each([
+      "the owner stops its session",
+      "it ran out of time",
+      "the timer is removed",
+      "the agent is deleted",
+      "the Attention plugin is turned off",
+      "the owner switches identity",
+      "Buzz closes",
+      "it has no address",
+      undefined,
+    ])("is reported unless something else ended it (%s)", async (why) => {
+      let started = false;
+      let fail = () => {};
+      const { service, native, watching, signIn, ctx } = await setup({
+        sessionControls: {
+          state: () => "active",
+          run: async () => fail(),
+          scope: () => "community",
+        },
+        runOnce: async ({ prompt, signal }) => {
+          await prompt();
+          started = true;
+          return new Promise((_, reject) => {
+            fail = () => reject(new Error("The turn ended"));
+            signal.addEventListener("abort", () => fail());
+          });
+        },
+      });
+      await service.create({ type: "example/echo", name: "Echo" });
+      const { channel: _, ...unaddressed } = timer(1);
+      await service.save(bot, {
+        attentionEnabled: true,
+        newTimerSessions: true,
+        attention: {
+          "watch/weekly": why === "it has no address" ? unaddressed : timer(1),
+        },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => expect(started).toBe(true));
+      if (why === "the owner stops its session")
+        await service.session(bot, { channelId: channel }, "interrupt");
+      else if (why === "it ran out of time")
+        await vi.advanceTimersByTimeAsync(STANDALONE_DEADLINE_MS);
+      else if (why === "the timer is removed")
+        await service.save(bot, { attention: { "watch/weekly": null } });
+      else if (why === "the agent is deleted") await service.remove(bot);
+      else if (why === "the Attention plugin is turned off")
+        await watching?.dispose();
+      else if (why === "the owner switches identity") signIn("e".repeat(64));
+      else if (why === "Buzz closes") await ctx.fiber.dispose();
+      fail();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await published(native, 9)).toHaveLength(why ? 0 : 1);
+    });
+
+    it("is reported when its time runs out before the harness is ready", async () => {
+      const { service, native } = await setup({
+        runOnce: ({ signal }) =>
+          new Promise((resolve) =>
+            signal.addEventListener("abort", () =>
+              resolve({ ok: false, error: String(signal.reason) }),
+            ),
+          ),
+      });
+      await service.create({ type: "example/echo", name: "Echo" });
+      await service.save(bot, {
+        attentionEnabled: true,
+        newTimerSessions: true,
+        attention: { "watch/weekly": timer(1) },
+      });
+      await vi.advanceTimersByTimeAsync(60_000 + STANDALONE_DEADLINE_MS);
+      await vi.waitFor(async () =>
+        expect(await published(native, 9)).toHaveLength(1),
+      );
+    });
   });
 
   it("is reported at the channel level when its root is not in the channel", async () => {

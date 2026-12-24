@@ -176,7 +176,8 @@ export type Agent<Config = unknown> = Readonly<{
    * while this device is still reading it or can't. */
   attentionProblem?: string;
   /** Each of its timers starts a new session every time it fires, also one
-   * with a delivery address, which then only says where its turn posts.
+   * with a delivery address, which then only says where its turn posts and
+   * shows its activity.
    * Absent, a timer with a delivery address continues that conversation's
    * session. Its harness runs it as any standalone turn (`runOnce`), so one
    * that keeps a single session for the community still uses that. Kept on
@@ -898,8 +899,8 @@ export type Trigger =
       /** This is its last allowed occurrence. */
       spent: boolean;
     }>;
-/** An unaddressed wake with no default posting destination. A harness can
- * retain it in the agent's community session. */
+/** A wake outside any conversation, with no default posting destination. A
+ * harness can retain it in the agent's community session. */
 export type StandaloneTurn<Config = unknown> = Readonly<{
   /** The watch's or timer's delivery. */
   delivery: Delivery<Config>;

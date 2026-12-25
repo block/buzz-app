@@ -10,7 +10,12 @@ import type { IncomingMessage } from "../relay/incoming";
 import type { AgentLibrary } from "../agents/library";
 import type { NotificationCategory } from "./preferences";
 
-export type NotificationText = Readonly<{ title: string; body: string }>;
+export type NotificationText = Readonly<{
+  title: string;
+  body: string;
+  /** Shown instead when message text is off, so the body is not left empty. */
+  withoutText?: Readonly<{ title: string; body: string }>;
+}>;
 
 /** Bounded CommonMark text, not rendered HTML or a fetch of linked/attached content. */
 export function messagePreview(
@@ -50,12 +55,12 @@ export function messageNotificationText(
     channel?.channelType === "dm"
       ? "a direct message"
       : `#${shortText(channel?.name ?? "", 64) || message.channelId.slice(0, 8)}`;
-  const title =
+  const action =
     category === "mention"
-      ? `${sender} mentioned you in ${destination}`
+      ? `mentioned you in ${destination}`
       : category === "direct"
-        ? `${sender} sent you a direct message`
-        : `${sender} replied in ${destination}`;
+        ? "sent you a direct message"
+        : `replied in ${destination}`;
   // Cut only once a team's name is in place of its members'.
   const body = message.teams
     ? shortText(
@@ -68,5 +73,9 @@ export function messageNotificationText(
         200,
       )
     : messagePreview(message.previewContent);
-  return Object.freeze({ title, body });
+  return Object.freeze({
+    title: `${sender} ${action}`,
+    body,
+    withoutText: Object.freeze({ title: sender, body: action }),
+  });
 }

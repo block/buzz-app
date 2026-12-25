@@ -53,6 +53,12 @@ export function ShareCopy({
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Once the chat may hold the copy or its readers, another try could repeat it.
+  const [started, setStarted] = useState(false);
+  // The same name lets a retry finish an unconfirmed create, not add a chat.
+  const [name] = useState(
+    () => `Shared note · ${crypto.randomUUID().slice(0, 6)}`,
+  );
   const alive = useRef(false);
   const sending = useRef(false);
   useEffect(() => {
@@ -78,12 +84,13 @@ export function ShareCopy({
     if (person.pubkey !== session.viewer && !keys.includes(person.pubkey))
       choices.set(person.pubkey, person);
   }
-  const disabled = busy || !!error;
+  const disabled = busy || started;
   const valid = !!keys.length && !!body.trim() && !query.trim() && !disabled;
   const submit = async () => {
     if (!valid || sending.current) return;
     sending.current = true;
     setBusy(true);
+    setError("");
     let created = false;
     let queued = false;
     const active = () => alive.current && current();
@@ -97,7 +104,7 @@ export function ShareCopy({
       )
         throw new Error("Reconnect before sharing.");
       const channelId = await session.channelCreation.create({
-        name: `Shared note · ${crypto.randomUUID().slice(0, 6)}`,
+        name,
         visibility: "private",
         // A relay without channel labels refuses a labeled create.
         ...(session.channels.channelIdentity?.() === false
@@ -127,13 +134,16 @@ export function ShareCopy({
       if (next.status !== "opened") throw new Error();
       close();
     } catch (reason) {
-      if (alive.current)
+      if (alive.current) {
+        setStarted(created);
         setError(
           queued
             ? "Message queued. Check delivery in the new chat."
             : `No message sent. ${reason instanceof Error ? reason.message : "Couldn’t share."}${created ? " Check for an empty chat before trying again." : ""}`,
         );
+      }
     } finally {
+      sending.current = created;
       if (alive.current) setBusy(false);
     }
   };
@@ -171,9 +181,9 @@ export function ShareCopy({
       actions={
         <>
           <Button disabled={busy} onClick={close}>
-            {error ? "Close" : "Cancel"}
+            {started ? "Close" : "Cancel"}
           </Button>
-          {!error && (
+          {!started && (
             <Button
               variant="prominent"
               disabled={!valid}

@@ -131,6 +131,7 @@ import { useEditWithUpArrowPreference } from "./edit-key-preference";
 import { matches } from "../shortcuts/bindings";
 import { isApplePlatform } from "../shortcuts/format";
 import { firstAvailable, useStandingAgents } from "../solo/default-agent";
+import { ownNewChat } from "../solo/labels";
 import { soloAudience } from "../solo/recipients";
 import { agentUnavailable } from "../agents/choices";
 import { useAgentChoices } from "../agents/use-choices";
@@ -1334,8 +1335,14 @@ function Composer({
     session.agentChoices.snapshot,
     session.agentChoices.snapshot,
   );
-  // A Solo chat keeps its explicit model/effort picks across turns and mounts.
-  const stickyPicks = !!ownSoloConversation;
+  // The viewer's own Solo or New chat keeps its explicit model/effort picks
+  // across turns and mounts.
+  const newChat = useListedChannel(listed, channelId, (channel) => {
+    // One still starting is not listed yet.
+    const chat = channel ?? listed?.get?.(channelId);
+    return !!chat && ownNewChat(chat, session.viewer);
+  });
+  const stickyPicks = ownSoloConversation || newChat;
   const stickyPicksKey =
     submission?.modelPicksKey ?? soloModelPicksKey(channelId);
   // A remount reuses the picks another composer confirmed, so Send needs no

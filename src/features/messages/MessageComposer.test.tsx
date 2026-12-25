@@ -7028,29 +7028,39 @@ function soloModelPreferenceHarness(
       ],
     },
   ]),
+  newChat = false,
 ) {
-  const options = {
-    soloConversation: true,
-    ownSoloConversation: true,
-    chatPresentation: true,
-    requireMention: true,
-  };
+  const viewer = "f".repeat(64);
+  const options = newChat
+    ? { personalConversation: true }
+    : {
+        soloConversation: true,
+        ownSoloConversation: true,
+        chatPresentation: true,
+        requireMention: true,
+      };
   const mountChat = (
     channelId = "channel",
     extra: Partial<MessageComposerProps> = {},
   ) => {
     const channel = {
       id: channelId,
-      channelType: "solo" as const,
       visibility: "private" as const,
       members: [first.pubkey, second.pubkey],
+      ...(newChat
+        ? {
+            channelType: "stream" as const,
+            creator: viewer,
+            labels: ["buzz.chat"],
+          }
+        : { channelType: "solo" as const }),
     };
     const channels = [channel, { ...channel, id: "other-chat" }];
     const channelList = { status: "ready" as const, channels };
     const composer = mount(
       { ...options, channelId, ...extra },
       undefined,
-      undefined,
+      newChat ? viewer : undefined,
       agents,
     );
     composer.setLibrary([
@@ -7067,6 +7077,7 @@ function soloModelPreferenceHarness(
       channels: {
         ...composer.session.channels,
         list: () => channelList,
+        ...(newChat ? { get: () => channel } : {}),
       },
       channelWrites: {
         refreshMembership: vi.fn(async () => channel),
@@ -7925,6 +7936,34 @@ it.each(["missing", "rejected"])(
     });
   },
 );
+
+it("keeps model and effort in your New chat across turns and reopening", async () => {
+  const { mountChat, write, openPicker, modelButton, send } =
+    soloModelPreferenceHarness(undefined, true);
+  const picked = { [first.pubkey]: { model: "deep" } };
+  const h = mountChat();
+  await write(h, "a");
+  await openPicker(h);
+  await h.user.click(modelButton());
+  await h.user.click(
+    await screen.findByRole("menuitemradio", { name: "Deep" }),
+  );
+  await send(h);
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls[0]?.at(-1)).toEqual(picked);
+
+  await write(h, "b");
+  await send(h);
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledTimes(2));
+  expect(h.messages.send.mock.calls[1]?.at(-1)).toEqual(picked);
+
+  h.unmount();
+  const reopened = mountChat();
+  await write(reopened, "c");
+  await send(reopened);
+  await waitFor(() => expect(reopened.messages.send).toHaveBeenCalledOnce());
+  expect(reopened.messages.send.mock.calls[0]?.at(-1)).toEqual(picked);
+});
 
 it("sends and restores model and effort per Solo chat and agent", async () => {
   const { mountChat, write, openPicker, modelButton, send } =

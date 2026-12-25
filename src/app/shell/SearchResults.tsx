@@ -109,6 +109,7 @@ import {
 } from "../../features/search/usage";
 import { usePublicChannelSearch } from "../../features/channels/usePublicChannelSearch";
 import { useMemberCounts } from "../../features/channels/useChannelDirectory";
+import { savedThreadTabNames } from "../../bundled/channels/useChannelTabState";
 import {
   channelIcon,
   channelIconLabel,
@@ -191,6 +192,10 @@ import {
   directMessageWith,
   messagePerson,
 } from "../../features/direct-messages/message-person";
+
+/** A named thread's search key, also its usage pick. */
+const threadKey = (thread: { channelId: string; rootId: string }) =>
+  `thread:${thread.channelId}:${thread.rootId}`;
 
 function conversationName(
   channel: ChannelSummary,
@@ -433,23 +438,22 @@ export function SearchResults({
       session.searchFrom &&
       parseAuthorKindFilter(authorPrompt[2] ?? "")
     );
+  const listable = (channel: ChannelSummary) =>
+    !channel.huddle &&
+    !channel.metadataPending &&
+    (!channel.archived ||
+      // A saved member row stays read-only until the relay confirms it.
+      // A guest's archived row stays out, as it does live.
+      ((!channel.readOnly ||
+        (channel.cached && channel.viewerRole !== "guest")) &&
+        (channel.channelType === "stream" ||
+          channel.channelType === "forum" ||
+          channel.channelType === "solo"))) &&
+    (!channel.hidden || channel.channelType === "dm") &&
+    (!scopedChannelId || channel.id === scopedChannelId);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `listable` reads only the scope.
   const channels = useMemo(
-    () =>
-      list.channels.filter(
-        (channel) =>
-          !channel.huddle &&
-          !channel.metadataPending &&
-          (!channel.archived ||
-            // A saved member row stays read-only until the relay confirms it.
-            // A guest's archived row stays out, as it does live.
-            ((!channel.readOnly ||
-              (channel.cached && channel.viewerRole !== "guest")) &&
-              (channel.channelType === "stream" ||
-                channel.channelType === "forum" ||
-                channel.channelType === "solo"))) &&
-          (!channel.hidden || channel.channelType === "dm") &&
-          (!scopedChannelId || channel.id === scopedChannelId),
-      ),
+    () => list.channels.filter(listable),
     [list.channels, scopedChannelId],
   );
   // A DM hidden from the sidebar (Close conversation, or Hide conversation) has
@@ -1591,6 +1595,22 @@ export function SearchResults({
     (!archiveStatus ||
       archiveStatus === "ready" ||
       archiveStatus === "unavailable");
+  // Threads the viewer named on this device, found by those names
+  // (`savedThreadTabNames`). Only threads in a conversation search could
+  // list, so a row always opens: a joined one, or an open channel previewed
+  // without joining, whose thread tabs take names too.
+  const namedThreads =
+    parsed.text && session.viewer
+      ? savedThreadTabNames(session.scope).flatMap((thread) => {
+          const listed =
+            channels.find(({ id }) => id === thread.channelId) ??
+            session.channels.get?.(thread.channelId);
+          const channel = listed && listable(listed) ? listed : undefined;
+          return channel && rankName(thread.name) !== undefined
+            ? [{ ...thread, channel }]
+            : [];
+        })
+      : [];
   // What the viewer chose before for this typed text. Only candidates that
   // match count, so a stale choice cannot add a row, and an archived DM's
   // pick neither leads nor shadows an older live one.
@@ -1607,6 +1627,7 @@ export function SearchResults({
         .map(({ id }) => `channel:${id}`),
       ...publicChannels.channels.map(({ id }) => `channel:${id}`),
       ...pages.map(({ key }) => key),
+      ...namedThreads.map(threadKey),
       ...supplementAnswers.flatMap(({ rows }) =>
         rows
           .filter((row) => supplements?.pagePresentation(row.target))
@@ -1793,6 +1814,9 @@ export function SearchResults({
     ],
     channelRank,
   ).slice(0, 8);
+  const threadResults = byMatch(namedThreads, (thread) =>
+    rankOf(thread.name, threadKey(thread)),
+  ).slice(0, 8);
   // Display only; joined rows count the roster they carry.
   const memberCounts = useMemberCounts(session.channels);
   const memberCount = (channel: ChannelSummary) =>
@@ -1970,6 +1994,32 @@ export function SearchResults({
             .join(" · "),
         }
       : destination;
+  };
+  const threadDestination = (
+    thread: (typeof threadResults)[number],
+  ): SearchDestination => {
+    const key = threadKey(thread);
+    const matches = needle
+      ? matchName(thread.name, needle)?.positions
+      : undefined;
+    // The Threads heading and icon already say it's a thread; the row names
+    // its conversation as a message hit's preview does.
+    return {
+      key,
+      label: thread.name,
+      ...(matches ? { matches } : {}),
+      detail: whereOf(thread.channelId),
+      icon: ThreadIcon,
+      kind: "message",
+      peek: {
+        kind: "thread",
+        channelId: thread.channelId,
+        rootId: thread.rootId,
+      },
+      run: choose(key, () =>
+        openConversation(thread.channelId, thread.rootId, thread.rootId),
+      ),
+    };
   };
   // Choosing a person opens your DM with them, or a draft until the first send.
   const [personOpen, setPersonOpen] = useState<{
@@ -2882,6 +2932,17 @@ export function SearchResults({
       headingStatus: slowChannels ? "Searching…" : undefined,
     },
     {
+      label: "Threads",
+      tone: "message" as const,
+      icon: ThreadIcon,
+      destinations: threadResults.map(threadDestination),
+      best: Math.min(
+        ...threadResults.map((thread) =>
+          rankOf(thread.name, threadKey(thread)),
+        ),
+      ),
+    },
+    {
       label: "People",
       tone: "person" as const,
       icon: UserIcon,
@@ -3037,6 +3098,7 @@ export function SearchResults({
         ? "Still searching messages…"
         : directMessageResults.length ||
             chatResults.length ||
+            threadResults.length ||
             channelResults.length ||
             rankedPeople.length ||
             pages.length ||

@@ -271,6 +271,67 @@ it("shows a message sent in the hit's second once, on its side of the hit", asyn
   ]);
 });
 
+it("shows a thread's first message and its latest replies", async () => {
+  vi.useFakeTimers();
+  const root = "a".repeat(64);
+  const reply = (id: string, createdAt: number, content: string) => ({
+    ...event(id, createdAt, content),
+    tags: [
+      ["h", "channel"],
+      ["e", root, "", "root"],
+      ["e", root, "", "reply"],
+    ],
+  });
+  const readPage = vi.fn(
+    async ([filter]: [{ ids?: string[]; "#e"?: string[] }]) => ({
+      events: filter.ids
+        ? [event(root, 900, "Thread opener")]
+        : [
+            // A message that only quotes the root is not one of its replies.
+            {
+              ...event("quote", 1300, "quoting it"),
+              tags: [
+                ["h", "channel"],
+                ["e", root, "", "mention"],
+              ],
+            },
+            reply("r3", 1200, "third reply"),
+            reply("r2", 1100, "second reply"),
+            reply("r1", 1000, "first reply"),
+          ],
+    }),
+  );
+  render(
+    <SearchPreview
+      session={plainSession(readPage)}
+      cache={new Map()}
+      row={{
+        key: `thread:channel:${root}`,
+        label: "Launch plan",
+        detail: "#channel",
+        icon: ChatCircleIcon,
+        run: () => {},
+        peek: { kind: "thread", channelId: "channel", rootId: root },
+      }}
+      tone="message"
+      terms={[]}
+      nameOf={() => "Author"}
+      whereOf={() => "#channel"}
+    />,
+  );
+  await act(async () => {
+    vi.advanceTimersByTime(150);
+  });
+  expect(document.querySelector(".search-peek-summary")).toHaveTextContent(
+    "Launch plan#channel",
+  );
+  expect(shownLines()).toEqual([
+    expect.stringContaining("Thread opener"),
+    expect.stringContaining("second reply"),
+    expect.stringContaining("third reply"),
+  ]);
+});
+
 it("reads a preview again in a new search, not again in the same one", async () => {
   vi.useFakeTimers();
   const readPage = vi.fn(async () => ({ events: [] }));

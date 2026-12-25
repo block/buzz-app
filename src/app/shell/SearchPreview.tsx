@@ -35,6 +35,7 @@ export type PeekTarget =
       threadRootId?: string | undefined;
     }
   | { kind: "channel"; channelId: string; about?: string | undefined }
+  | { kind: "thread"; channelId: string; rootId: string }
   | { kind: "person"; pubkey: string };
 
 /** A highlight nobody has moved follows the first row, which more typing
@@ -60,6 +61,9 @@ const DWELL = 150;
 const SUCCESSOR_SPANS = [60, 3600, 7 * 86_400];
 const SUCCESSOR_PAGE = 20;
 
+/** A thread's preview shows its first message and this many latest replies. */
+const THREAD_REPLIES = 2;
+
 /** Previews read while search is open, by target, so returning to a row
  * reads nothing. Search makes one each time it opens; later activity and
  * Clear cache show the next time. */
@@ -76,7 +80,9 @@ const keyOf = (target: PeekTarget) =>
     ? `m:${target.messageId}`
     : target.kind === "channel"
       ? `c:${target.channelId}`
-      : `p:${target.pubkey}`;
+      : target.kind === "thread"
+        ? `t:${target.rootId}`
+        : `p:${target.pubkey}`;
 
 function linesOf(events: readonly { [key: string]: unknown }[]): Line[] {
   return events.flatMap((raw) => {
@@ -163,6 +169,20 @@ async function readLines(
       },
       ...later,
     ];
+  }
+  if (target.kind === "thread") {
+    const where = { kinds: SEARCH_KINDS, "#h": [target.channelId] };
+    const [root, replies] = await Promise.all([
+      read({ ...where, ids: [target.rootId], limit: 1 }),
+      // A page, not just two: messages that only quote the root name it too,
+      // and are dropped below.
+      read({ ...where, "#e": [target.rootId], limit: SUCCESSOR_PAGE }),
+    ]);
+    const latest = replies
+      .filter((line) => line.threadRootId === target.rootId)
+      .sort(chronological)
+      .slice(-THREAD_REPLIES);
+    return [...root, ...latest];
   }
   const latest = await read(
     target.kind === "channel"

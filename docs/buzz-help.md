@@ -544,7 +544,8 @@ if that desktop app is up and running.
   messages this device already received from any letters you remember
   (`dplyrlbk` finds "deploy rollback"), as you type, before the community's
   results arrive. Sorting a conversation's results by **Most recent** shows
-  only the community's results, newest first.
+  only the community's results, newest first. **Threads** lists threads you
+  renamed tabs for on this device, by those names.
   People search ignores word order: `okafor in` finds "Ines Okafor". `@`
   mentions still match from the start of a name.
 - **Voice Jump.** With the Voice Jump plugin on (it's off by default), ⇧⌘J

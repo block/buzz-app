@@ -76,9 +76,9 @@ import {
   type TranscriptInvocation,
 } from "../../features/profiles/target";
 import { formatPublicKey } from "../../shared/identity/public-key";
-import { selectProfiles } from "../../features/relay/profile-selection";
 import {
   useProfileGeneration,
+  useProfiles,
   useRelayConnection,
 } from "../../features/relay/react";
 import type { RelayData } from "../../features/relay/service";
@@ -489,15 +489,7 @@ function ProfileDetails({
   openConversation: AgentViewProps["openConversation"];
   close(): void;
 }) {
-  const selection = useMemo(
-    () => selectProfiles(session.profiles, [pubkey]),
-    [session.profiles, pubkey],
-  );
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
-  );
+  const profiles = useProfiles(session.profiles, [pubkey], { ensure: false });
   const profile = profiles.get(pubkey);
   const verificationDate = profile?.verified
     ? new Date(profile.verified.verifiedAt * 1000)

@@ -4,7 +4,7 @@ import {
   useChannelTyping,
   useChannelTypingSubscription,
 } from "../relay/use-channel-typing";
-import { selectProfiles } from "../relay/profile-selection";
+import { useProfiles } from "../relay/react";
 import { useActivityFocusHandoff } from "./use-activity-focus-handoff";
 import { liveAgentsStackWithPrevious } from "./message-grouping";
 import messageStyles from "./Messages.module.css";
@@ -511,23 +511,14 @@ export const TypingIndicator = memo(function TypingIndicator({
   );
   const resolveName = useChannelIdentityNames(session, channelId);
   // Only the profiles of the people this cue can name.
-  const nameable = [
-    ...new Set([
+  const profiles = useProfiles(
+    session.profiles,
+    [
       ...entries.map((entry) => entry.pubkey),
       ...details.keys(),
       ...activeAgents,
-    ]),
-  ]
-    .sort()
-    .join(",");
-  const selection = useMemo(
-    () => selectProfiles(session.profiles, nameable ? nameable.split(",") : []),
-    [session.profiles, nameable],
-  );
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
+    ],
+    { ensure: false },
   );
   // Read only the already-loaded channel window to name threads. No ensure/read.
   const needsRows = agents.length > 0 && !threadRootId;

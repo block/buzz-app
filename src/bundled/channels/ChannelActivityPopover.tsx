@@ -29,7 +29,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { selectProfiles } from "../../features/relay/profile-selection";
+import { useProfiles } from "../../features/relay/react";
 import type { Profile } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import type {
@@ -81,17 +81,10 @@ function ActivityRow({
   onOpen(): void;
   read(): Promise<unknown>;
 }) {
-  const selection = useMemo(
-    () =>
-      selectProfiles(session.profiles, [item.workflowOwnerId ?? item.authorId]),
-    [session.profiles, item.authorId, item.workflowOwnerId],
-  );
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
-  );
   const displayId = item.workflowOwnerId ?? item.authorId;
+  const profiles = useProfiles(session.profiles, [displayId], {
+    ensure: false,
+  });
   const profile = profiles.get(displayId);
   const resolveName = useChannelIdentityNames(session, item.channelId);
   const resolved = resolveName(

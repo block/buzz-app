@@ -475,6 +475,7 @@ function ReviewShell({
       }
       commentsOpen={commentsOpen}
       commentsMotion={commentsMotion}
+      scope={scope}
       restoreFocus={restoreFocus}
       close={close}
       navigate={mixedGallery ? navigateMedia : undefined}

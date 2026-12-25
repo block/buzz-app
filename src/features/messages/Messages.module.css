@@ -3400,7 +3400,9 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   place-items: center;
 }
 .mediaReviewViewer {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 24rem);
+  grid-template-columns:
+    minmax(0, 1fr)
+    minmax(0, var(--secondary-panel-width, 24rem));
   max-width: 95rem;
   max-height: 61.25rem;
   border: 1px solid var(--affordance-subtle-hover);
@@ -3425,9 +3427,6 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   --on-primary: var(--surface-inset);
   background: var(--bg-media-canvas);
   padding: 0;
-}
-.mediaReviewViewer .mediaReviewConversation {
-  border-inline-start: 1px solid var(--border-standard);
 }
 .mediaReviewViewer[data-comments-hidden] {
   grid-template-columns: minmax(0, 1fr) minmax(0, 0px);
@@ -3531,29 +3530,39 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   min-height: 0;
 }
 .mediaReviewViewer .mediaReviewConversationContent {
-  width: 24rem;
+  width: var(--secondary-panel-width, 24rem);
 }
-.mediaReviewViewer .mediaReviewConversation {
+/* The frame's region for the thread: it holds the divider's resize handle,
+   and its width is the one a drag changes. */
+.mediaReviewDock {
   position: relative;
   z-index: 1;
-  width: 24rem;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  width: var(--secondary-panel-width, 24rem);
   justify-self: end;
+  /* The divider line belongs to the dock, so the handle's grip sits on it. */
+  border-inline-start: 1px solid var(--border-standard);
+}
+.mediaReviewDock > .mediaReviewConversation {
+  flex: 1;
 }
 .mediaReviewViewer[data-review-resizing] .imageReviewStage {
   overflow: visible;
 }
-.mediaReviewViewer[data-comments-motion] .mediaReviewConversation {
+.mediaReviewViewer[data-comments-motion] .mediaReviewDock {
   transition:
     transform 200ms cubic-bezier(0.19, 1, 0.22, 1),
     visibility 0s;
 }
-.mediaReviewViewer[data-comments-hidden] .mediaReviewConversation {
+.mediaReviewViewer[data-comments-hidden] .mediaReviewDock {
   transform: translateX(100%);
   visibility: hidden;
   pointer-events: none;
 }
 .mediaReviewViewer[data-comments-motion][data-comments-hidden]
-  .mediaReviewConversation {
+  .mediaReviewDock {
   transition:
     transform 200ms cubic-bezier(0.19, 1, 0.22, 1),
     visibility 0s 200ms;
@@ -3562,12 +3571,16 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   transition: opacity var(--duration-fast) var(--easing-state);
 }
 @container media-review (max-width: 51.25rem) {
-  .mediaReviewViewer .mediaReviewConversation {
+  .mediaReviewDock {
     width: 100%;
     height: clamp(18rem, 44vh, 22rem);
     align-self: end;
   }
-  .mediaReviewViewer[data-comments-hidden] .mediaReviewConversation {
+  /* Stacked, the thread spans the viewer: there is no side divider to drag. */
+  .mediaReviewDock > [data-panel-resize] {
+    display: none;
+  }
+  .mediaReviewViewer[data-comments-hidden] .mediaReviewDock {
     transform: translateY(100%);
   }
   .mediaReviewViewer .mediaReviewConversationContent {
@@ -3578,9 +3591,9 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 }
 @media (prefers-reduced-motion: reduce) {
   .mediaReviewViewer[data-comments-motion],
-  .mediaReviewViewer[data-comments-motion] .mediaReviewConversation,
+  .mediaReviewViewer[data-comments-motion] .mediaReviewDock,
   .mediaReviewViewer[data-comments-motion][data-comments-hidden]
-    .mediaReviewConversation,
+    .mediaReviewDock,
   .mediaPreview[data-video-preview] .mediaExpand button {
     transition: none;
   }

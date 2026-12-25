@@ -114,7 +114,11 @@ export function ResizeHandle({
       direction === 1
         ? handle.current?.previousElementSibling
         : handle.current?.parentElement;
-    if (!(panel instanceof HTMLElement)) return;
+    if (
+      !(panel instanceof HTMLElement) ||
+      typeof ResizeObserver === "undefined"
+    )
+      return;
     const observer = new ResizeObserver((entries) => {
       const inlineSize = entries?.[0]?.borderBoxSize?.[0]?.inlineSize;
       const next = Math.round(

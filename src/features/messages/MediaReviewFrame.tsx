@@ -11,6 +11,7 @@ import {
 } from "../../shared/design-system/ui/PanelHeader";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { XIcon } from "../../shared/design-system/icons";
+import { useJoinedPanelSplit } from "../panels/usePanelSplit";
 import { useModalBoundary } from "./useModalBoundary";
 import { MediaActionAnnouncements } from "./MediaActionAnnouncements";
 import {
@@ -37,10 +38,24 @@ export function MediaReviewFrame({
   navigate,
   children,
   sidebar,
+  scope,
   restoreFocus,
   close,
 }: MediaReviewFrameProps) {
   const backdrop = useRef<HTMLDivElement>(null);
+  // The media keeps at least the room it has in the narrowest side-by-side
+  // viewer, so its controls never crowd.
+  const resize = useJoinedPanelSplit(
+    scope,
+    "media-viewer",
+    {
+      target: frame,
+      label: "Resize media and thread",
+      shown: commentsOpen === true,
+    },
+    undefined,
+    24,
+  );
   const { dismiss } = useReviewEntrance(
     frame,
     origin,
@@ -109,7 +124,13 @@ export function MediaReviewFrame({
         >
           <MediaActionAnnouncements>{children}</MediaActionAnnouncements>
         </div>
-        {sidebar}
+        {sidebar && (
+          <div className={styles.mediaReviewDock}>
+            {/* A hidden thread leaves nothing to resize or to tab to. */}
+            {commentsOpen && resize}
+            {sidebar}
+          </div>
+        )}
       </section>
     </div>,
     document.body,
@@ -131,6 +152,9 @@ type MediaReviewFrameProps = {
   navigate?: ((direction: -1 | 1) => void) | undefined;
   children: ReactNode;
   sidebar?: ReactNode;
+  /** Community and viewer workspace whose saved thread width applies; without
+   * one the width lasts only while the viewer is open. */
+  scope?: string | undefined;
   restoreFocus?: RefObject<HTMLElement | null> | undefined;
   close(): void;
 };

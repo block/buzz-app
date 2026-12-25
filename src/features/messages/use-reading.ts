@@ -10,6 +10,7 @@ import {
 import type { RelaySession } from "../relay/session";
 import type { ReadingHandle } from "../relay/unread";
 import { useMessageEditScope } from "./MessageEditScope";
+import { isElement, isNode } from "../../shared/dom-realm";
 
 // Accessibility isolation, such as a modal menu, pauses reading; the same
 // visit resumes once it lifts. Actual concealment also ends the visit.
@@ -22,14 +23,19 @@ const CONCEALED = '[inert], [hidden], [aria-hidden="true"]';
 function departed(element: Element) {
   for (let node: Element | null = element; node; node = node.parentElement) {
     if (node.hasAttribute("hidden")) return true;
-    if (node.hasAttribute("inert") && node.parentElement !== document.body)
+    if (
+      node.hasAttribute("inert") &&
+      node.parentElement !== element.ownerDocument.body
+    )
       return true;
   }
   return false;
 }
-/** Shared document attention gate for reading and row visits. */
-export function readingDocumentActive() {
-  return document.visibilityState === "visible" && document.hasFocus();
+/** Shared document attention gate for reading and row visits. Pass the
+ * reading element's document: a conversation rendered into another window
+ * (a pop-out or side window) reads while that window has focus. */
+export function readingDocumentActive(doc: Document = document) {
+  return doc.visibilityState === "visible" && doc.hasFocus();
 }
 
 /** Wake dwell after owner-controlled positioning, even when geometry is unchanged. */
@@ -136,6 +142,9 @@ export function useReading({
   useEffect(() => {
     if (!enabled || !scroller.current) return;
     const element: HTMLElement = scroller.current;
+    // The window the conversation is drawn in, which may not be this page's.
+    const doc = element.ownerDocument;
+    const win = doc.defaultView ?? window;
     let handle: ReadingHandle | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let frame: number | undefined;
@@ -164,7 +173,7 @@ export function useReading({
       if (
         !rootId ||
         visited ||
-        document.visibilityState !== "visible" ||
+        doc.visibilityState !== "visible" ||
         departed(element)
       )
         return;
@@ -186,7 +195,7 @@ export function useReading({
       // Retained content can move panes without restarting this observation.
       const tabPanel = surface?.closest('[role="tabpanel"]');
       const label = tabPanel?.getAttribute("aria-labelledby");
-      const tab = label ? document.getElementById(label) : null;
+      const tab = label ? doc.getElementById(label) : null;
       return (
         tab?.getAttribute("role") === "tab" &&
         tab.getAttribute("aria-selected") === "true" &&
@@ -194,7 +203,7 @@ export function useReading({
       );
     };
     const focused = (node: EventTarget | null) =>
-      node instanceof Node &&
+      isNode(node) &&
       (element.contains(node) ||
         !!surface?.contains(node) ||
         focusedTab(node) ||
@@ -211,8 +220,8 @@ export function useReading({
       element.isConnected &&
       !element.closest(CONCEALED) &&
       settled.current &&
-      readingDocumentActive() &&
-      focused(document.activeElement);
+      readingDocumentActive(doc) &&
+      focused(doc.activeElement);
     const active = () => ready() && element.getClientRects().length > 0;
     function cancel() {
       if (timer) clearTimeout(timer);
@@ -221,7 +230,7 @@ export function useReading({
       handle = undefined;
     }
     function unqueue() {
-      if (frame !== undefined) cancelAnimationFrame(frame);
+      if (frame !== undefined) win.cancelAnimationFrame(frame);
       frame = undefined;
       pending?.dispose();
       pending = undefined;
@@ -246,10 +255,9 @@ export function useReading({
         bounds.height > 0 &&
         bounds.width > 0 &&
         bounds.top >= Math.max(viewport.top, 0) - 1 &&
-        bounds.bottom <=
-          Math.min(shownBottom(viewport), window.innerHeight) + 1 &&
+        bounds.bottom <= Math.min(shownBottom(viewport), win.innerHeight) + 1 &&
         bounds.left >= Math.max(viewport.left, 0) - 1 &&
-        bounds.right <= Math.min(viewport.right, window.innerWidth) + 1
+        bounds.right <= Math.min(viewport.right, win.innerWidth) + 1
       );
     }
     /** Whether a person reads the row: not activity, and not out of sight. */
@@ -289,8 +297,7 @@ export function useReading({
       }
       for (const child of list.parentElement?.children ?? []) {
         if (child === list) break;
-        if (child instanceof HTMLElement && child.dataset.messageId)
-          yield child;
+        if (isElement(child) && child.dataset.messageId) yield child;
         else yield* child.querySelectorAll<HTMLElement>("[data-message-id]");
       }
       const children = list.children;
@@ -338,7 +345,7 @@ export function useReading({
     ) {
       const bounds = row.getBoundingClientRect();
       const top = Math.max(viewport.top, 0);
-      const bottom = Math.min(shownBottom(viewport), window.innerHeight);
+      const bottom = Math.min(shownBottom(viewport), win.innerHeight);
       return (
         !covered(bounds, covers) &&
         readable(row) &&
@@ -347,14 +354,14 @@ export function useReading({
           element.clientHeight / 2 &&
         bounds.width > 0 &&
         bounds.left >= Math.max(viewport.left, 0) &&
-        bounds.right <= Math.min(viewport.right, window.innerWidth)
+        bounds.right <= Math.min(viewport.right, win.innerWidth)
       );
     }
     /** Whether nothing a person reads follows the row. */
     function endsList(row: HTMLElement) {
       if (moreBelow(row.dataset.messageId ?? "")) return false;
       const forPeople = (next: Element) =>
-        next instanceof HTMLElement &&
+        isElement(next) &&
         !forAgents(
           next.dataset.messageId ?? next.dataset.previewMessageId ?? "",
         );
@@ -431,9 +438,9 @@ export function useReading({
         bounds.height > 0 &&
         bounds.width > 0 &&
         bounds.bottom > Math.max(viewport.top, 0) &&
-        bounds.bottom <= Math.min(shownBottom(viewport), window.innerHeight) &&
+        bounds.bottom <= Math.min(shownBottom(viewport), win.innerHeight) &&
         bounds.left >= Math.max(viewport.left, 0) &&
-        bounds.right <= Math.min(viewport.right, window.innerWidth)
+        bounds.right <= Math.min(viewport.right, win.innerWidth)
         ? latest
         : undefined;
     }
@@ -506,7 +513,9 @@ export function useReading({
         unqueue();
         return;
       }
-      frame ??= requestAnimationFrame(() => {
+      // The reading element's own window: an opener in the background may
+      // not run animation frames while the reader is in another window.
+      frame ??= win.requestAnimationFrame(() => {
         frame = undefined;
         const lease = pending;
         pending = undefined;
@@ -637,26 +646,25 @@ export function useReading({
       focused(event.type === "focusin" ? event.target : event.relatedTarget)
         ? schedule()
         : stop();
-    document.addEventListener("focusin", focus);
-    document.addEventListener("focusout", focus);
-    window.addEventListener("blur", stop);
-    window.addEventListener("focus", schedule);
+    doc.addEventListener("focusin", focus);
+    doc.addEventListener("focusout", focus);
+    win.addEventListener("blur", stop);
+    win.addEventListener("focus", schedule);
     const visibility = () => {
-      if (document.visibilityState === "visible") {
+      if (doc.visibilityState === "visible") {
         present();
         return schedule();
       }
       stop();
       depart();
     };
-    document.addEventListener("visibilitychange", visibility);
+    doc.addEventListener("visibilitychange", visibility);
     // Pane transforms can bring unchanged rows into view without a resize.
     const motion = (event: Event) => {
-      if (event.target instanceof Element && event.target.contains(element))
-        schedule();
+      if (isElement(event.target) && event.target.contains(element)) schedule();
     };
-    document.addEventListener("transitionend", motion);
-    document.addEventListener("animationend", motion);
+    doc.addEventListener("transitionend", motion);
+    doc.addEventListener("animationend", motion);
     const mutation = new MutationObserver(reflow);
     mutation.observe(element, {
       childList: true,
@@ -674,7 +682,7 @@ export function useReading({
       if (
         !records.some(
           (record) =>
-            record.target instanceof Element && record.target.contains(element),
+            isElement(record.target) && record.target.contains(element),
         )
       )
         return;
@@ -688,7 +696,7 @@ export function useReading({
       if (!now) return schedule();
       stop();
     });
-    concealment.observe(document.documentElement, {
+    concealment.observe(doc.documentElement, {
       attributes: true,
       subtree: true,
       attributeFilter: ["inert", "hidden", "aria-hidden"],
@@ -701,19 +709,19 @@ export function useReading({
       stopped = true;
       stop();
       depart();
-      document.removeEventListener("transitionend", motion);
-      document.removeEventListener("animationend", motion);
+      doc.removeEventListener("transitionend", motion);
+      doc.removeEventListener("animationend", motion);
       mutation.disconnect();
       concealment.disconnect();
       resize.disconnect();
       for (const event of ["pointerdown", "keydown", "reading-positioned"])
         element.removeEventListener(event, schedule);
       element.removeEventListener("scroll", reflow);
-      document.removeEventListener("focusin", focus);
-      document.removeEventListener("focusout", focus);
-      window.removeEventListener("blur", stop);
-      window.removeEventListener("focus", schedule);
-      document.removeEventListener("visibilitychange", visibility);
+      doc.removeEventListener("focusin", focus);
+      doc.removeEventListener("focusout", focus);
+      win.removeEventListener("blur", stop);
+      win.removeEventListener("focus", schedule);
+      doc.removeEventListener("visibilitychange", visibility);
     };
   }, [
     session,

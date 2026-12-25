@@ -712,21 +712,30 @@ fn cancellable_read(method: &str, path: &str) -> bool {
 /// The upload registry's semantics: a cancel may overtake its read IPC.
 /// The renderer does not queue reads, so the limit sits far above any burst of
 /// reads or overtaking cancels; it only stops a misbehaving page growing the maps.
-fn read_cancels() -> &'static Uploads {
-    static CANCELS: OnceLock<Uploads> = OnceLock::new();
-    CANCELS.get_or_init(|| Uploads::with_limit(4096))
+/// One registry per webview: a page's reload or cancel reaches only its own
+/// reads. Webview labels are a small fixed set, so each registry lives on.
+fn read_cancels(webview: &str) -> &'static Uploads {
+    static CANCELS: OnceLock<std::sync::Mutex<BTreeMap<String, &'static Uploads>>> =
+        OnceLock::new();
+    let mut registries = CANCELS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    registries
+        .entry(webview.to_owned())
+        .or_insert_with(|| Box::leak(Box::new(Uploads::with_limit(4096))))
 }
 
 /// Reads belong to the page that started them.
-pub(crate) fn cancel_reads() {
-    read_cancels().cancel_all();
+pub(crate) fn cancel_reads(webview: &str) {
+    read_cancels(webview).cancel_all();
 }
 
 /// Releases a registered read however it ends, including when its future is dropped.
-struct ReadEntry<'a>(&'a str);
+struct ReadEntry<'a>(&'static Uploads, &'a str);
 impl Drop for ReadEntry<'_> {
     fn drop(&mut self) {
-        read_cancels().finish(self.0);
+        self.0.finish(self.1);
     }
 }
 
@@ -740,8 +749,26 @@ pub(crate) fn event_kind(event: &serde_json::Value) -> Result<u16> {
         .ok_or_else(|| "Invalid event kind".into())
 }
 
+// Tauri injects the webview and states; the rest are the IPC arguments.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub(crate) async fn relay_http(
+pub(crate) async fn relay_http<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    host: tauri::State<'_, IdentityHost>,
+    fi: tauri::State<'_, FederatedIdentity>,
+    community: String,
+    path: String,
+    method: String,
+    body: Option<String>,
+    id: Option<String>,
+) -> Result<RelayResponse> {
+    relay_http_for(webview.label(), host, fi, community, path, method, body, id).await
+}
+
+/// `relay_http` for the webview labelled `webview`, whose reads it registers.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn relay_http_for(
+    webview: &str,
     host: tauri::State<'_, IdentityHost>,
     fi: tauri::State<'_, FederatedIdentity>,
     community: String,
@@ -800,11 +827,12 @@ pub(crate) async fn relay_http(
         signed_http(&method, &path),
         MAX_RESPONSE,
     );
-    cancellable(id.as_deref(), &method, &path, request).await
+    cancellable(webview, id.as_deref(), &method, &path, request).await
 }
 
 /// Runs `request`, or for a read with an `id`, until `relay_http_cancel` names it.
 async fn cancellable(
+    webview: &str,
     id: Option<&str>,
     method: &str,
     path: &str,
@@ -817,13 +845,11 @@ async fn cancellable(
         return Err("Relay writes cannot be cancelled".into());
     }
     let id = upload_id(Some(id)).map_err(|_| "Invalid relay read")?;
-    let Some(cancelled) = read_cancels()
-        .start(id)
-        .map_err(|_| "Relay reads are busy")?
-    else {
+    let reads = read_cancels(webview);
+    let Some(cancelled) = reads.start(id).map_err(|_| "Relay reads are busy")? else {
         return Ok(cancelled_read());
     };
-    let _entry = ReadEntry(id);
+    let _entry = ReadEntry(reads, id);
     // Dropping the request future closes its connection.
     tokio::select! {
         biased;
@@ -833,8 +859,15 @@ async fn cancellable(
 }
 
 #[tauri::command]
-pub(crate) fn relay_http_cancel(id: String) -> Result<()> {
-    read_cancels().cancel(upload_id(Some(&id)).map_err(|_| "Invalid relay read")?);
+pub(crate) fn relay_http_cancel<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    id: String,
+) -> Result<()> {
+    cancel_read(webview.label(), &id)
+}
+
+fn cancel_read(webview: &str, id: &str) -> Result<()> {
+    read_cancels(webview).cancel(upload_id(Some(id)).map_err(|_| "Invalid relay read")?);
     Ok(())
 }
 
@@ -977,6 +1010,11 @@ pub(crate) fn watch_refusals<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
         loop {
             match refused.recv().await {
                 Ok(refusal) => {
+                    let _ = app.emit_to(
+                        crate::popout_window::SIDE_LABEL,
+                        "relay-refusal",
+                        refusal.clone(),
+                    );
                     let _ = app.emit_to("main", "relay-refusal", refusal);
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
@@ -1185,6 +1223,9 @@ const PENDING_CANCEL_LIFETIME: Duration = Duration::from_secs(60);
 struct UploadState {
     active: HashMap<String, oneshot::Sender<()>>,
     pending: HashMap<String, Instant>,
+    /// The webview that started each owned upload, so its reload or close
+    /// ends only its own.
+    owners: HashMap<String, String>,
 }
 pub(crate) struct Uploads {
     state: std::sync::Mutex<UploadState>,
@@ -1228,8 +1269,36 @@ impl Uploads {
         Ok(Some(receiver))
     }
 
+    /// `start`, recording `owner` as the webview the upload belongs to.
+    fn start_owned(&self, id: &str, owner: &str) -> Result<Option<oneshot::Receiver<()>>> {
+        let started = self.start(id)?;
+        if started.is_some() {
+            self.lock().owners.insert(id.into(), owner.into());
+        }
+        Ok(started)
+    }
+
+    /// Cancels the running uploads `owner` started; returns their IDs.
+    fn cancel_owned(&self, owner: &str) -> Vec<String> {
+        let mut uploads = self.lock();
+        let ids: Vec<String> = uploads
+            .owners
+            .iter()
+            .filter(|(_, started)| started.as_str() == owner)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &ids {
+            uploads.owners.remove(id);
+            if let Some(sender) = uploads.active.remove(id) {
+                let _ = sender.send(());
+            }
+        }
+        ids
+    }
+
     fn cancel(&self, id: &str) {
         let mut uploads = self.lock();
+        uploads.owners.remove(id);
         if let Some(sender) = uploads.active.remove(id) {
             let _ = sender.send(());
             return;
@@ -1254,13 +1323,17 @@ impl Uploads {
     }
 
     pub(crate) fn cancel_all(&self) {
-        for (_, sender) in self.lock().active.drain() {
+        let mut uploads = self.lock();
+        uploads.owners.clear();
+        for (_, sender) in uploads.active.drain() {
             let _ = sender.send(());
         }
     }
 
     fn finish(&self, id: &str) {
-        self.lock().active.remove(id);
+        let mut uploads = self.lock();
+        uploads.active.remove(id);
+        uploads.owners.remove(id);
     }
 }
 
@@ -1276,14 +1349,16 @@ fn upload_id(value: Option<&str>) -> Result<&str> {
 /// Allocate only host-owned storage; callers never supply filesystem paths.
 #[tauri::command]
 pub(crate) async fn relay_upload_begin<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
     app: tauri::AppHandle<R>,
     id: String,
     size: usize,
 ) -> Result<()> {
     use tauri::Manager as _;
+    let owner = webview.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<Spools>()
-            .begin(&app.state::<Uploads>(), &id, size)
+            .begin(&app.state::<Uploads>(), &id, size, &owner)
     })
     .await
     .map_err(|_| "Upload receiving could not complete")?
@@ -2382,7 +2457,7 @@ pub(crate) fn download_request<R: tauri::Runtime>(
 ) -> Result<(Url, String)> {
     use tauri::Manager as _;
     let allowed = match webview.label() {
-        "main" => true,
+        "main" | crate::popout_window::SIDE_LABEL => true,
         "huddle" => app
             .try_state::<crate::huddle_window::HuddleWindow>()
             .is_some_and(|host| host.permits_download(source, name)),

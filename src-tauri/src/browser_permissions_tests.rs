@@ -70,6 +70,9 @@ fn native_command_permissions_isolate_webviews() {
     let huddle = WebviewWindowBuilder::new(&app, "huddle", WebviewUrl::default())
         .build()
         .unwrap();
+    let side = WebviewWindowBuilder::new(&app, "side", WebviewUrl::default())
+        .build()
+        .unwrap();
     // Any webview in the credential form's label family; the handler still
     // requires the current session's exact label, document and token.
     let entry = WebviewWindowBuilder::new(
@@ -418,6 +421,38 @@ fn native_command_permissions_isolate_webviews() {
             "remote content must not use main grants: {command}"
         );
     }
+    // The side window reads and sends; identity, agents, plugin host calls,
+    // updates and window management stay with main.
+    for command in [
+        "relay_socket_connect",
+        "relay_sign",
+        "media_download",
+        "identity_restore",
+    ] {
+        assert!(
+            invoke(side.as_ref(), command, local_origin).is_ok(),
+            "side must receive {command}"
+        );
+    }
+    for command in [
+        "sign_out",
+        "identity_export",
+        "identity_import",
+        "app_agent_create",
+        "plugin_host_run_command",
+        "plugin_import_install",
+        "side_window_open",
+        "update_restart",
+        "agent_mcp_env_values",
+        "notification_show",
+        "unread_indicator_set",
+        "browser_attach",
+    ] {
+        assert!(
+            invoke(side.as_ref(), command, local_origin).is_err(),
+            "side must not receive {command}"
+        );
+    }
     // The credential form's three commands belong to its own webview alone,
     // and it gets nothing else: no main command, event, opener or window.
     let entry_commands = [
@@ -431,7 +466,7 @@ fn native_command_permissions_isolate_webviews() {
             "{command}"
         );
         assert!(invoke(entry.as_ref(), command, "https://example.org").is_err());
-        for webview in [&main, &huddle, &guest] {
+        for webview in [&main, &huddle, &guest, &side] {
             assert!(
                 invoke(webview.as_ref(), command, local_origin).is_err(),
                 "{} must not reach {command}",

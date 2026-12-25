@@ -564,18 +564,17 @@ pub(crate) async fn relay_agent_memories_read<R: tauri::Runtime>(
     on_page: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Value> {
     let strong = strong.unwrap_or(false);
+    let label = webview.label().to_owned();
     let on_page = on_page.map(|channel| channel.channel_on(webview));
     let Some(id) = id else {
         return read_agent_memories(&host, &fi, community, agent, slug, strong, None).await;
     };
     let id = super::upload_id(Some(&id)).map_err(|_| "Invalid memory read")?;
-    let Some(cancelled) = super::read_cancels()
-        .start(id)
-        .map_err(|_| "Relay reads are busy")?
-    else {
+    let reads = super::read_cancels(&label);
+    let Some(cancelled) = reads.start(id).map_err(|_| "Relay reads are busy")? else {
         return Err("Memory read cancelled".into());
     };
-    let _entry = super::ReadEntry(id);
+    let _entry = super::ReadEntry(reads, id);
     // Dropping the read stops its paging, and a running decode at its next
     // record.
     tokio::select! {

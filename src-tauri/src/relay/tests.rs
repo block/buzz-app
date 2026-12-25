@@ -4751,7 +4751,7 @@ async fn spool_processing_cleans_after_upstream_and_conversion_failures() {
         let parent = tempfile::tempdir().unwrap();
         let spools = Spools::new(Ok(parent.path().to_owned()));
         let uploads = Uploads::default();
-        spools.begin(&uploads, "failure", 3).unwrap();
+        spools.begin(&uploads, "failure", 3, "main").unwrap();
         spools.append("failure", 0, b"bad").unwrap();
         let (spool, mut cancel) = spools.take("failure").unwrap();
         let path = spool.directory.path().to_owned();
@@ -4775,7 +4775,7 @@ async fn spool_processing_cleans_after_upstream_and_conversion_failures() {
             assert!(result.is_err());
         }
         assert!(!path.exists());
-        assert!(spools.begin(&uploads, "next", 3).is_ok());
+        assert!(spools.begin(&uploads, "next", 3, "main").is_ok());
     }
 }
 
@@ -4784,7 +4784,7 @@ async fn cancelled_spool_processing_never_starts_upstream_and_cleans() {
     let parent = tempfile::tempdir().unwrap();
     let spools = Spools::new(Ok(parent.path().to_owned()));
     let uploads = Uploads::default();
-    spools.begin(&uploads, "cancel", 3).unwrap();
+    spools.begin(&uploads, "cancel", 3, "main").unwrap();
     spools.append("cancel", 0, b"abc").unwrap();
     let (spool, mut cancel) = spools.take("cancel").unwrap();
     let path = spool.directory.path().to_owned();
@@ -4835,7 +4835,9 @@ async fn converted_spool_streams_signed_output_then_removes_both_files() {
     let bytes = std::fs::read(&input).unwrap();
     let spools = Spools::new(Ok(parent.path().join("spools")));
     let uploads = Uploads::default();
-    spools.begin(&uploads, "converted", bytes.len()).unwrap();
+    spools
+        .begin(&uploads, "converted", bytes.len(), "main")
+        .unwrap();
     for (index, chunk) in bytes.chunks(UPLOAD_CHUNK).enumerate() {
         spools
             .append("converted", index * UPLOAD_CHUNK, chunk)
@@ -4901,7 +4903,7 @@ async fn running_upstream_cancellation_closes_request_and_cleans_spool() {
     let parent = tempfile::tempdir().unwrap();
     let spools = Spools::new(Ok(parent.path().to_owned()));
     let uploads = Uploads::default();
-    spools.begin(&uploads, "running", 3).unwrap();
+    spools.begin(&uploads, "running", 3, "main").unwrap();
     spools.append("running", 0, b"abc").unwrap();
     let (spool, mut cancel) = spools.take("running").unwrap();
     let path = spool.directory.path().to_owned();
@@ -5261,7 +5263,8 @@ mod federated_header {
         ];
         let server = community.serve(routes.iter().map(|_| reply("200 OK", "{}")).collect());
         for (method, path, body) in &routes {
-            let response = relay_http(
+            let response = relay_http_for(
+                "main",
                 app.state(),
                 app.state(),
                 community.origin.to_string(),
@@ -5307,7 +5310,8 @@ mod federated_header {
             &format!("/api/invites{cursor}&limit=1"),
             "/api/invites/revoke",
         ] {
-            assert!(relay_http(
+            assert!(relay_http_for(
+                "main",
                 app.state(),
                 app.state(),
                 community.origin.to_string(),
@@ -5501,10 +5505,10 @@ async fn cancelled_native_reads_close_their_connection_and_writes_refuse_an_id()
             true,
             MAX_RESPONSE,
         );
-        cancellable(Some(id), "POST", "/query", request).await
+        cancellable("main", Some(id), "POST", "/query", request).await
     });
     let mut stream = accepted.recv_timeout(Duration::from_secs(5)).unwrap();
-    relay_http_cancel(id.into()).unwrap();
+    cancel_read("main", id).unwrap();
     assert_eq!(read.await.unwrap().unwrap().status, CANCELLED_READ);
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
@@ -5521,8 +5525,8 @@ async fn cancelled_native_reads_close_their_connection_and_writes_refuse_an_id()
 
     // A cancel that overtakes its read IPC still wins.
     let early = "33333333-3333-4333-8333-333333333333";
-    relay_http_cancel(early.into()).unwrap();
-    let response = cancellable(Some(early), "POST", "/profiles/search", async {
+    cancel_read("main", early).unwrap();
+    let response = cancellable("main", Some(early), "POST", "/profiles/search", async {
         unreachable!("an already cancelled read must not be sent")
     })
     .await
@@ -5530,7 +5534,7 @@ async fn cancelled_native_reads_close_their_connection_and_writes_refuse_an_id()
     assert_eq!(response.status, CANCELLED_READ);
 
     // A dispatched write may already have reached the relay.
-    let Err(error) = cancellable(Some(id), "POST", "/events", async {
+    let Err(error) = cancellable("main", Some(id), "POST", "/events", async {
         unreachable!("a write with a cancel id must not be sent")
     })
     .await
@@ -5538,6 +5542,42 @@ async fn cancelled_native_reads_close_their_connection_and_writes_refuse_an_id()
         panic!("a write accepted a cancel id");
     };
     assert!(error.to_string().contains("cannot be cancelled"));
+}
+
+#[tokio::test]
+async fn each_webview_cancels_only_its_own_reads() {
+    let id = "44444444-4444-4444-8444-444444444444";
+    let (_held, waiting) = tokio::sync::oneshot::channel::<()>();
+    let read = tokio::spawn(cancellable(
+        "isolation-side",
+        Some(id),
+        "POST",
+        "/query",
+        async move {
+            let _ = waiting.await;
+            unreachable!("the side window's read must end by its own cleanup")
+        },
+    ));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !read_cancels("isolation-side")
+            .lock()
+            .active
+            .contains_key(id)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the side read never registered");
+    // Labels of their own: other tests share "main" and run alongside.
+    // Main's reload, destroy or cancel by the same ID leaves the side read alone.
+    cancel_reads("isolation-main");
+    cancel_read("isolation-main", id).unwrap();
+    tokio::task::yield_now().await;
+    assert!(!read.is_finished());
+    // The side window's own cleanup ends it.
+    cancel_reads("isolation-side");
+    assert_eq!(read.await.unwrap().unwrap().status, CANCELLED_READ);
 }
 
 #[tokio::test]
@@ -5568,7 +5608,7 @@ async fn finished_native_reads_release_their_cancel_slot() {
     // More completed reads than the registry holds, some failing: each frees its id.
     for read in 0..100 {
         let id = format!("{read:08}-4444-4444-8444-444444444444");
-        let result = cancellable(Some(&id), "POST", "/query", async move {
+        let result = cancellable("main", Some(&id), "POST", "/query", async move {
             if read % 2 == 0 {
                 Ok(cancelled_read())
             } else {
@@ -5590,10 +5630,10 @@ async fn native_reads_beyond_the_upload_limit_run_together_and_cancel() {
         .map(|read| format!("{read:08}-6666-4666-8666-666666666666"))
         .collect();
     for id in &overtaken {
-        relay_http_cancel(id.clone()).unwrap();
+        cancel_read("main", id).unwrap();
     }
     for id in &overtaken {
-        let response = cancellable(Some(id), "POST", "/query", async {
+        let response = cancellable("main", Some(id), "POST", "/query", async {
             unreachable!("an already cancelled read must not be sent")
         })
         .await
@@ -5610,14 +5650,14 @@ async fn native_reads_beyond_the_upload_limit_run_together_and_cancel() {
         .cloned()
         .map(|id| {
             tokio::spawn(async move {
-                cancellable(Some(&id), "POST", "/query", std::future::pending()).await
+                cancellable("main", Some(&id), "POST", "/query", std::future::pending()).await
             })
         })
         .collect();
     tokio::time::timeout(Duration::from_secs(5), async {
         while !ids
             .iter()
-            .all(|id| read_cancels().lock().active.contains_key(id))
+            .all(|id| read_cancels("main").lock().active.contains_key(id))
         {
             assert!(
                 reads.iter().all(|read| !read.is_finished()),
@@ -5629,7 +5669,7 @@ async fn native_reads_beyond_the_upload_limit_run_together_and_cancel() {
     .await
     .expect("all reads registered");
     for id in &ids {
-        relay_http_cancel(id.clone()).unwrap();
+        cancel_read("main", id).unwrap();
     }
     for read in reads {
         assert_eq!(read.await.unwrap().unwrap().status, CANCELLED_READ);
@@ -5638,17 +5678,18 @@ async fn native_reads_beyond_the_upload_limit_run_together_and_cancel() {
     // A read whose future is dropped, as on IPC teardown, releases its entry.
     let dropped = "77777777-7777-4777-8777-777777777777";
     let read = tokio::spawn(cancellable(
+        "main",
         Some(dropped),
         "POST",
         "/query",
         std::future::pending(),
     ));
-    while !read_cancels().lock().active.contains_key(dropped) {
+    while !read_cancels("main").lock().active.contains_key(dropped) {
         tokio::task::yield_now().await;
     }
     read.abort();
     let _ = read.await;
-    assert!(!read_cancels().lock().active.contains_key(dropped));
+    assert!(!read_cancels("main").lock().active.contains_key(dropped));
 }
 
 #[test]

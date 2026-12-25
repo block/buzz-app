@@ -28,13 +28,18 @@ async function nativeUpdater(
     channels = null,
   },
 ) {
-  const capability = JSON.parse(
-    await readFile(
-      new URL("../../src-tauri/capabilities/default.json", import.meta.url),
-      "utf8",
-    ),
-  );
-  const granted = capability.permissions.map((permission) =>
+  // Main's grants are its own capability plus the one it shares with the side window.
+  const permissions = [];
+  for (const file of ["default.json", "shared-window.json"])
+    permissions.push(
+      ...JSON.parse(
+        await readFile(
+          new URL(`../../src-tauri/capabilities/${file}`, import.meta.url),
+          "utf8",
+        ),
+      ).permissions,
+    );
+  const granted = permissions.map((permission) =>
     typeof permission === "string" ? permission : permission.identifier,
   );
   if (onRestart) await page.exposeFunction("fixtureUpdateRestart", onRestart);

@@ -1767,6 +1767,7 @@ it("offers the header's chat actions from the sidebar row, plus inline Rename", 
   await user.click(chat.choice("Gutter marks"));
   expect(chat.actions).toEqual([
     "Chat settings",
+    "Open in new window",
     "Move to",
     "Share access",
     "Copy link",

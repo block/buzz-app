@@ -33,6 +33,7 @@ import {
 import { NavigationSectionHeading } from "../../shared/design-system/ui/NavigationSection";
 import { Panel } from "../../shared/design-system/ui/Panel";
 import styles from "../../bundled/channels/Channels.module.css";
+import { isElement, isNode } from "../../shared/dom-realm";
 import { ROW_CLICK_SLOP } from "./pressed-row-click";
 
 const Writable = createContext(false);
@@ -496,7 +497,7 @@ export function DraggableChannel({
 
 /** A press here edits the field rather than moving the card around it. */
 const isField = (target: EventTarget) =>
-  target instanceof Element &&
+  isElement(target) &&
   !!target.closest(
     'input, textarea, select, [contenteditable]:not([contenteditable="false"])',
   );
@@ -535,7 +536,7 @@ export function useSidebarSectionDrag({
       if (
         !suppressClick.current ||
         event.detail === 0 ||
-        !(event.target instanceof Node) ||
+        !isNode(event.target) ||
         !handle.current?.contains(event.target)
       )
         return;

@@ -191,6 +191,10 @@ export interface BuzzClient {
   /** The community's normalized HTTPS origin, when known, for parsing
    * same-community HTTPS `/open/` links. */
   readonly communityOrigin?: string | undefined;
+  /** Reads another community this same agent is a current member of, as
+   * itself there, with only the access it has there. Rejects unless the
+   * agent is connected there as itself. */
+  elsewhere?(origin: string): Promise<CommunityReader>;
   /** Trusted connection authorities, never inferred from query results. */
   readonly relayAuthor?: string | undefined;
   /** Without `relayAuthor`: learns the relay's key when a people search first
@@ -312,6 +316,15 @@ export interface BuzzClient {
   bestie?: DefaultAgentControl;
 }
 
+/** Another community, read as the same agent there. */
+export type CommunityReader = Readonly<{
+  /** Its normalized HTTPS origin. */
+  communityOrigin: string;
+  query(filters: readonly Filter[]): Promise<readonly BuzzEvent[]>;
+  /** Rejects unless the agent still reads `channels` there, as that
+   * community's relay shows it now. */
+  admit(channels: readonly string[]): Promise<void>;
+}>;
 /** Where the agent is working, so tools can default to it. `topLevel` keeps
  * this channel's messages out of threads. With no `root`, or with
  * `wholeChannel`, its session is the whole channel, unless the client's

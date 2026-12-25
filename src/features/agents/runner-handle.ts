@@ -1,4 +1,4 @@
-import type { PublishOptions } from "../../buzz-mcp/client";
+import type { CommunityReader, PublishOptions } from "../../buzz-mcp/client";
 import type { DeviceSettings } from "../../shared/device-settings";
 import { freezeArray } from "../../shared/freeze-array.ts";
 import type { ProtectionAction } from "../agent-protection/service";
@@ -66,6 +66,13 @@ export type RunnerHandleHost = {
   ): Promise<boolean>;
   /** The agent's community's verified-profile authority now. */
   verifiedProfileAuthority?(agent: Agent): VerifiedProfileAuthority | undefined;
+  /** Another community the agent is a member of, read as itself there
+   * (`BuzzClient.elsewhere`), until `signal` aborts. */
+  readElsewhere?(
+    agent: Agent,
+    origin: string,
+    signal: AbortSignal,
+  ): Promise<CommunityReader>;
   /** A running agent, in any community. */
   agent(key: AgentKey): Agent | undefined;
   /** Whether the agent is in the event's channel, or undefined while its
@@ -450,6 +457,7 @@ export function createRunnerHandle(
   const protection = host.protection?.(agent);
   const settings = run ? host.settings?.() : undefined;
   const workspaceAccess = run && host.workspaces;
+  const readElsewhere = run ? host.readElsewhere?.bind(host) : undefined;
   const creations = new Map<string, (event: RelayEvent) => void>();
   const isRoutedSubthread = (channelId: string, root: string) => {
     lifetime.throwIfAborted();
@@ -587,6 +595,12 @@ export function createRunnerHandle(
           gateway,
         )) ?? false,
       verifiedProfileAuthority: () => host.verifiedProfileAuthority?.(agent),
+      ...(readElsewhere && {
+        readElsewhere: (origin: string) => {
+          lifetime.throwIfAborted();
+          return readElsewhere(agent, origin, lifetime);
+        },
+      }),
       agentTypes: () => host.agentTypes(),
       // Drafts outlive the run's handover deadline, as a turn still working may
       // submit one, but not the agent or its type.

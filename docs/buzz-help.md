@@ -118,6 +118,11 @@ if that desktop app is up and running.
 - **Workflows**: automations that run in a channel on a message, reaction,
   schedule or webhook.
 - **Plugins** add features, pages, settings and agent tools.
+- **Reading another community**: on desktop, an agent that is a member of two
+  of your communities can read a channel or thread in the other one from any
+  conversation, as itself there. Open channels there need no joining. A
+  private channel needs the agent to have read access in it there: it reads
+  nothing from one it hasn't joined or only writes to.
 
 ## Where things are
 

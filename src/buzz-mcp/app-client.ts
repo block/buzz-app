@@ -6,6 +6,7 @@ import { relayOrigin } from "../features/communities/destination";
 import type {
   BuzzClient,
   Context,
+  Filter,
   Memories,
   PublishOptions,
   Template,
@@ -88,6 +89,7 @@ export function appClient(
     options.signal?.throwIfAborted();
     options.check?.();
   };
+  const readElsewhere = agent.readElsewhere;
   const publish = (
     event: Template,
     publishOptions?: PublishOptions,
@@ -279,6 +281,27 @@ export function appClient(
         return {};
       }
     })(),
+    ...(readElsewhere && {
+      elsewhere: async (origin: string) => {
+        check();
+        const reader = await readElsewhere(origin);
+        check();
+        return {
+          communityOrigin: reader.communityOrigin,
+          query: async (filters: readonly Filter[]) => {
+            check();
+            const events = await reader.query(filters);
+            check();
+            return events;
+          },
+          admit: async (channels: readonly string[]) => {
+            check();
+            await reader.admit(channels);
+            check();
+          },
+        };
+      },
+    }),
     relayAuthor: options.relayAuthor,
     verifiedProfileAuthority:
       options.verifiedProfileAuthority ??

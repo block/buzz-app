@@ -4401,6 +4401,7 @@ export function createRelaySession(
     relayAuthor: transport?.relayAuthor,
     /** The relay supports NIP-MA membership authorities. */
     membershipAuthority: transport?.membershipAuthority,
+    relayCommunity: transport?.readState?.communityId,
     /** NIP-AP config artifacts: the relay's own verified answer, never merged
      * with live or local outgoing events or fed to any projection, and a
      * kind-45010 writer when the host has one. Each read starts fresh. */

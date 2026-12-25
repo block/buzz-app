@@ -2,6 +2,7 @@ import { createAgentWorkspaces } from "./agent-workspaces";
 import { connectExternalAgent } from "./external-bridge";
 import { MODEL_FIELDS, resolveModelRoute, routable } from "./model-routing";
 import { hasMember } from "../relay/membership";
+import { ROSTER_LIMIT, unreadable } from "./elsewhere";
 import { wakeGap } from "../relay/wake-gap";
 import { followUpQueue } from "../messages/follow-up-queue";
 import type {
@@ -1985,6 +1986,8 @@ export class AgentsService extends Service implements Agents {
       handoff: (agent, { from, ...wake }) =>
         this.wakeIn(agent.key, wake, { from }),
       threadsApart: (agent, channelId) => this.threadsApart(agent, channelId),
+      readElsewhere: async (agent, origin, signal) =>
+        this.readElsewhere(agent, origin, signal),
       verifiedProfileAuthority: (agent) => {
         const snapshot = this.relay(agent.key)?.snapshot();
         // Not knowing the authority is not having none: a session still
@@ -4208,6 +4211,95 @@ export class AgentsService extends Service implements Agents {
       inboxes.set(key, inbox);
     }
     return inbox;
+  }
+  /** The same agent's current membership in another community its owner's
+   * app is connected to, read as itself there with only the access it has
+   * there, until either membership or its connection changes. */
+  private readElsewhere(agent: Agent, origin: string, signal: AbortSignal) {
+    const native = this.native;
+    const destination = originOf(origin);
+    const source = this.liveMember(agent.key);
+    const sourceBinding = source && this.bindingOf(source);
+    const member = !destination
+      ? undefined
+      : this.liveRows(agent.pubkey).find(
+          (row) =>
+            row.owner === agent.owner &&
+            !row.deleting &&
+            !row.joining &&
+            originOf(row.relay) === destination,
+        );
+    const binding = member && this.bindingOf(member);
+    if (
+      !native ||
+      !destination ||
+      !source ||
+      !sourceBinding?.communityId ||
+      !member ||
+      !binding?.communityId ||
+      binding.origin !== destination ||
+      binding.viewer !== agent.owner ||
+      binding.communityId === sourceBinding.communityId ||
+      binding.connection.since === undefined
+    )
+      throw new Error(
+        `${agent.name} isn't connected to ${destination ?? origin} as itself on this device, so nothing there was read.`,
+      );
+    const epoch = binding.connection.epoch;
+    const check = () => {
+      signal.throwIfAborted();
+      if (
+        sourceBinding.controller.signal.aborted ||
+        binding.controller.signal.aborted ||
+        this.communities.snapshot().viewer !== binding.viewer ||
+        this.liveMember(source.key) !== source ||
+        this.bindingOf(source) !== sourceBinding ||
+        this.liveMember(member.key) !== member ||
+        this.bindingOf(member) !== binding ||
+        binding.connection.epoch !== epoch ||
+        binding.connection.since === undefined
+      )
+        throw new Error(
+          `${agent.name}'s access to ${destination} changed, so nothing from it was read.`,
+        );
+    };
+    const query = async (filters: readonly object[]) => {
+      check();
+      const events = await native.query(member, filters);
+      check();
+      return events;
+    };
+    return {
+      communityOrigin: destination,
+      query,
+      admit: async (channels: readonly string[]) => {
+        if (!channels.length)
+          throw new Error(
+            `Nothing ${agent.name} read in ${destination} names a channel to check.`,
+          );
+        for (const channel of new Set(channels)) {
+          const gap = unreadable(
+            await query([
+              { kinds: [39000], "#d": [channel], limit: 1 },
+              // A membership authority's roster and a handoff to it can
+              // stand beside the relay's.
+              { kinds: [39002], "#d": [channel], limit: ROSTER_LIMIT },
+            ]),
+            {
+              relayAuthor: binding.session.relayAuthor,
+              membershipAuthority: binding.session.membershipAuthority === true,
+              relayCommunity: binding.session.relayCommunity,
+            },
+            agent.pubkey,
+            channel,
+          );
+          if (gap)
+            throw new Error(
+              `${agent.name} ${gap} channel ${channel} in ${destination}, so nothing from it was read.`,
+            );
+        }
+      },
+    };
   }
   conversationReads = (key: AgentKey): AgentReads | undefined =>
     this.inbox(key)?.reads ?? this.readsOf(key);
@@ -9253,16 +9345,22 @@ export class AgentsService extends Service implements Agents {
   }
   /** Each row as a membership, with its key. */
   private withKeys(rows: readonly AgentIdentity[]): readonly Member[] {
-    return rows.map((row) =>
-      Object.freeze({
-        ...row,
-        key: agentKey(
-          row.pubkey,
-          storedOrigin(row.relay) ?? row.relay,
-          homeOf(row),
-        ),
-      }),
+    const previous = new Map(
+      this.identities.map((member) => [member.key, member]),
     );
+    return rows.map((row) => {
+      const key = agentKey(
+        row.pubkey,
+        storedOrigin(row.relay) ?? row.relay,
+        homeOf(row),
+      );
+      const next = { ...row, key };
+      const member = previous.get(key);
+      // In-flight calls hold the membership. An unchanged native row retains it.
+      return member && JSON.stringify(member) === JSON.stringify(next)
+        ? member
+        : Object.freeze(next);
+    });
   }
   /** The agent's home record, which keeps its config: as saved or, without
    * one, its type's defaults, kept in memory until a save stores them.

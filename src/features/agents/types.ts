@@ -2,6 +2,7 @@ import type { ArtifactSummaryReader } from "../relay/artifact-summaries";
 import type { VerifiedProfileAuthority } from "../relay/verified-profile";
 import type {
   BuzzEvent,
+  CommunityReader,
   PublishOptions,
   Template,
 } from "../../buzz-mcp/client";
@@ -651,6 +652,8 @@ export type AgentHandle = Readonly<{
   /** Its community's verified-profile authority now, undefined while the
    * community advertises none or is not connected. */
   verifiedProfileAuthority?(): VerifiedProfileAuthority | undefined;
+  /** On a run's handle only: as `BuzzClient.elsewhere`. */
+  readElsewhere?(origin: string): Promise<CommunityReader>;
   /** Installed local types and owner-reviewed creation requests. */
   agentTypes?(): readonly Readonly<{ key: string; title: string }>[];
   createAgent?(

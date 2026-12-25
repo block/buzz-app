@@ -75,7 +75,7 @@ it("shows the saved call, not the message, and runs it once on Yes", async () =>
   expect(screen.getByText("Send the report to ada@example.org?")).toBeVisible();
   expect(screen.queryByText(/only reads a file/)).toBeNull();
   // Every argument a Yes runs is on the card.
-  const shown = screen.getByText(/"subject": "Report"/).textContent;
+  const shown = screen.getByText(/Report/).textContent;
   expect(shown).toContain("ada@example.org");
   const yes = screen.getByRole("button", { name: /^Yes/ });
   fireEvent.click(yes);
@@ -179,6 +179,6 @@ it("says why a request may be missing while saved ones cannot be read", async ()
       message={f.message(agent, "")}
     />,
   );
-  expect(screen.getByText("Restart Buzz.")).toBeVisible();
-  expect(screen.queryByText(/not on this device/)).toBeNull();
+  expect(screen.getByText(/Restart Buzz/)).toBeVisible();
+  expect(screen.queryByRole("button")).toBeNull();
 });

@@ -832,6 +832,85 @@ async fn cancellable(
     }
 }
 
+/// Blossom-authenticated GET or POST for `/media/{sha256}/transcript`.
+///
+/// `start: true` POSTs to enqueue Whisper STT; otherwise GETs the durable
+/// status JSON. Uses the same `t=get` Blossom proof as `buzz-media` reads.
+#[tauri::command]
+pub(crate) async fn relay_transcript(
+    host: tauri::State<'_, IdentityHost>,
+    fi: tauri::State<'_, FederatedIdentity>,
+    community: String,
+    sha256: String,
+    start: bool,
+) -> Result<RelayResponse> {
+    if sha256.len() != 64 || !sha256.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err("Invalid media hash".into());
+    }
+    let mut url = origin(&community)?;
+    url.set_path(&format!("/media/{sha256}/transcript"));
+    let assertion = evidence(host.inner(), Some(fi.inner()), &url).await?;
+    let content = if start {
+        "Start video transcript"
+    } else {
+        "Get video transcript"
+    };
+    let host_ref = host.inner();
+    let fi_ref = fi.inner();
+    let operation = async {
+        let auth = blossom_auth(
+            host_ref,
+            &url,
+            "get",
+            content,
+            vec![vec!["x".into(), sha256.clone()]],
+        )
+        .await?;
+        let client = client()?;
+        let mut request = if start {
+            client.post(url.clone())
+        } else {
+            client.get(url.clone())
+        };
+        request = request
+            .timeout(Duration::from_secs(60))
+            .header("Authorization", auth);
+        if let Some(header) = assertion.as_ref().and_then(Authorization::header) {
+            request = request.header(HEADER, header);
+        }
+        admit(host_ref, Some(fi_ref), assertion.as_ref()).await?;
+        let response = request.send().await.map_err(|_| "Relay unavailable")?;
+        let status = response.status().as_u16();
+        let mut headers = BTreeMap::new();
+        if let Some(value) = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+        {
+            headers.insert("content-type".into(), value.into());
+        }
+        let body = response
+            .text()
+            .await
+            .map_err(|_| "Relay response incomplete")?;
+        if body.len() > MAX_RESPONSE {
+            return Err("Relay response is too large".into());
+        }
+        Ok(RelayResponse {
+            status,
+            headers,
+            body,
+        })
+    };
+    if let Some(assertion) = assertion.as_ref() {
+        fi.during_admitted_operation(host.inner(), assertion, false, operation)
+            .await
+            .map_err(|_| "Relay unavailable".to_owned())?
+    } else {
+        operation.await
+    }
+}
+
 #[tauri::command]
 pub(crate) fn relay_http_cancel(id: String) -> Result<()> {
     read_cancels().cancel(upload_id(Some(&id)).map_err(|_| "Invalid relay read")?);
@@ -1138,8 +1217,8 @@ async fn read_bounded(
     }
     Ok(bytes)
 }
-/// The relay's largest accepted upload (videos).
-const MAX_UPLOAD: usize = 500 * 1024 * 1024;
+/// The relay's largest accepted upload (videos): 3 GiB.
+const MAX_UPLOAD: usize = 3 * 1024 * 1024 * 1024;
 
 /// A Blossom `Authorization` value. JS never signs these: `relay_sign` rejects
 /// kind 24242, so a script cannot mint a reusable read or a `delete` proof.
@@ -1620,13 +1699,12 @@ async fn upload_file_authorized(
 const MAX_MEDIA: usize = 100 * 1024 * 1024;
 /// Largest file the app may save for itself: an agent snapshot PNG.
 const FILE_DOWNLOAD_MAX: usize = 10 * 1024 * 1024;
-/// Largest video an origin that ignores `Range` may send whole: 500 MiB, the
-/// development broker's video limit. A video of exactly this size plays; a
-/// larger `Content-Length` gets 413 before any download, and a response
-/// without one is stopped and rejected with 413 once it passes this size.
-/// On macOS it also bounds a download from the native media menu. Edit this
-/// value to change the limit; it is compiled into the binary.
-pub(crate) const WHOLE_VIDEO_MAX: u64 = 500 * 1024 * 1024;
+/// Largest video an origin that ignores `Range` may send whole: 3 GiB, matching
+/// the client upload cap and self-host relay default. A video of exactly this
+/// size plays; a larger `Content-Length` gets 413 before any download, and a
+/// response without one is stopped and rejected with 413 once it passes this
+/// size. On macOS it also bounds a download from the native media menu.
+pub(crate) const WHOLE_VIDEO_MAX: u64 = 3 * 1024 * 1024 * 1024;
 /// Open-ended ranges are shortened so playback starts after one small chunk;
 /// the media element requests the next range itself.
 const MEDIA_CHUNK: u64 = 4 * 1024 * 1024;
@@ -2590,10 +2668,28 @@ fn built_variant(path: &str) -> Option<&str> {
         .find_map(|variant| path.strip_suffix(variant)?.strip_suffix('.'))
 }
 
-/// Only relay-hosted blobs on an HTTPS origin; never an arbitrary URL.
+/// Only relay-hosted blobs (and video transcript artifacts) on an HTTPS
+/// origin; never an arbitrary URL.
 fn media_url(target: &str) -> Option<Url> {
     let url = Url::parse(target).ok()?;
     let name = url.path().strip_prefix("/media/")?;
+    let mut base = url.clone();
+    base.set_path("/");
+    let origin_ok =
+        origin(base.as_str()).is_ok() && url.query().is_none() && url.fragment().is_none();
+    if !origin_ok {
+        return None;
+    }
+    let hash_ok = |hash: &str| {
+        hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    // Video transcript JSON / WebVTT: `/media/{sha}/transcript[.vtt]`.
+    if let Some(hash) = name
+        .strip_suffix("/transcript.vtt")
+        .or_else(|| name.strip_suffix("/transcript"))
+    {
+        return hash_ok(hash).then_some(url);
+    }
     let (hash, extension) = name.split_once('.').unwrap_or((name, ""));
     let extension_ok = extension.is_empty()
         || extension == "thumb.jpg"
@@ -2603,15 +2699,7 @@ fn media_url(target: &str) -> Option<Url> {
             && extension
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()));
-    let mut base = url.clone();
-    base.set_path("/");
-    (origin(base.as_str()).is_ok()
-        && url.query().is_none()
-        && url.fragment().is_none()
-        && hash.len() == 64
-        && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        && extension_ok)
-        .then_some(url)
+    (hash_ok(hash) && extension_ok).then_some(url)
 }
 
 /// Both URLs name one blob on one relay.

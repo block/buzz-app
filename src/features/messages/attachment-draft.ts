@@ -440,7 +440,7 @@ export function attachmentDraft(
                 ? new UploadError("size")
                 : retained + file.size > MAX_RETAINED_BYTES
                   ? new Error(
-                      "Attachment drafts are full (1,000 MiB). Send or remove some files first.",
+                      `Attachment drafts are full (${(MAX_RETAINED_BYTES / (1024 * 1024)).toLocaleString("en-US")} MiB). Send or remove some files first.`,
                     )
                   : undefined;
         if (!reason) {

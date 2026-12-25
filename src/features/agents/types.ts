@@ -895,8 +895,9 @@ export type StandaloneTurn<Config = unknown> = Readonly<{
   delivery: Delivery<Config>;
   /** Names the turn, for status views. */
   key: string;
-  /** Aborts when the agent is removed, its type is replaced, or
-   * STANDALONE_DEADLINE_MS after the turn starts (agent-harness/standalone).
+  /** Aborts when the agent is removed, its type is replaced, or its deadline
+   * passes: STANDALONE_DEADLINE_MS after the turn starts, or
+   * TIMER_DEADLINE_MS for a timer's (agent-harness/standalone).
    * Unlike the delivery's signal, it does not count time spent waiting in
    * the lane. A harness waits for readiness under it and stops its turn when
    * it aborts. */

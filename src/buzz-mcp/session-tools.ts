@@ -55,6 +55,30 @@ export type AddedTool = Readonly<{
    * `RemoteAgentType.tools`). Its client then has no device-only parts, and
    * `context.hosted` names the call and turn its provider reports. */
   hosted?: true;
+  /** Makes calls wait for the agent's owner. Buzz calls it with each call's
+   * arguments before anything runs. Answer with what the owner reads:
+   * `question`, one line of at most 120 characters that a Yes or a No
+   * answers, and `summary`, one line of at most 200 saying what a Yes does.
+   * Answer `undefined` to run this call now. A throw is a tool error, and
+   * nothing runs.
+   *
+   * A waiting call is saved with its exact arguments and shown to the owner
+   * in the agent's conversation, arguments in full. Only the owner's Yes on
+   * that card runs `call`: in the app, once, with the saved arguments, and
+   * with the client the agent has outside a turn. The agent is then woken
+   * with the result, or with the owner's No or the change they asked for.
+   * `call` has no timeout, and `client.signal` aborts when the agent or the
+   * plugin stops. One that throws then, or that the app stopped during, ends
+   * as unknown. No request is called again.
+   * Words or arguments too long to show whole are refused, never cut.
+   *
+   * Not with `hosted` or `operation`. Add such a tool only where
+   * `ctx.agents.toolRequests === true`: an older host ignores this field
+   * and runs the tool unasked. */
+  askOwner?(
+    args: Record<string, unknown>,
+    context: Context,
+  ): Readonly<{ question: string; summary?: string }> | undefined;
   /** Runs as the agent in `context`. Use `client.signal` to cancel waits and
    * check it before external writes. A throw is a tool error for the agent. */
   call(

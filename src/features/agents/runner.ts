@@ -52,6 +52,7 @@ import {
   type ReadFilter,
   type RelayEvent,
 } from "../relay/events";
+import { withTimeout } from "../../plugins/timeout";
 import { wake, wakePrompt } from "../agent-harness/wakes";
 import {
   type PluginTrigger,
@@ -432,7 +433,16 @@ type Job = {
     drop(reason?: WakeDropReason): void;
     settle(): void;
   };
+  receipt?: WakeReceipt;
 };
+/** What becomes of a plugin's wake whose sender keeps it until it is taken. */
+export type WakeReceipt = Readonly<{
+  /** A turn took it: its harness is handed it, or was started with it where
+   * the harness does not tell. */
+  accepted(): void;
+  /** Its turn ended, or it left the queue without one. */
+  settled(): void;
+}>;
 /** A failed turn that may be given again. */
 type FailedTurn = {
   readonly key: AgentKey;
@@ -1236,6 +1246,9 @@ export class AgentRunners {
   private startHolds = 0;
   private restartHeld = false;
   private pendingWakeClaims = 0;
+  private readonly calls = new Set<
+    Readonly<{ runner: Runner; plugin: string; stop: AbortController }>
+  >();
   private readonly workingListeners = new Set<() => void>();
   constructor(private readonly host: RunnerHost) {
     this.startupRecovery = host.startupRecovery;
@@ -1243,7 +1256,8 @@ export class AgentRunners {
     this.turns = this.left = this.stopped = host.interrupted.read();
   }
 
-  /** Whether any agent has a job in a lane or a turn still working. */
+  /** Whether any agent has a job in a lane, a turn still working or a call
+   * its owner approved. */
   isWorking() {
     return this.workingNow;
   }
@@ -1251,6 +1265,7 @@ export class AgentRunners {
   hasPendingWork() {
     return (
       this.pendingWakeClaims > 0 ||
+      this.calls.size > 0 ||
       [...this.runners.values()].some(
         (runner) =>
           hasWork(runner) ||
@@ -1268,6 +1283,33 @@ export class AgentRunners {
     this.pendingWakeClaims++;
     return () => {
       this.pendingWakeClaims--;
+    };
+  }
+  /** Counts a call of `plugin`'s tool that the agent's owner approved, which
+   * runs outside any turn, as work until `release`, and keeps the agent from
+   * other copies of the app. `signal` aborts once this copy no longer runs the
+   * agent (`stopCalls`). `confirm` asks the native claim whether this copy
+   * holds the agent, with its protection as it is here: undefined when that
+   * is not known in time. Undefined while starts are held. */
+  holdCall(key: AgentKey, plugin: string) {
+    const runner = this.runners.get(key);
+    if (!runner || this.startHolds > 0) return;
+    const call = { runner, plugin, stop: new AbortController() };
+    this.calls.add(call);
+    this.noteWorking();
+    return {
+      signal: call.stop.signal,
+      confirm: () =>
+        withTimeout(this.claim(runner), "The claim was not answered").catch(
+          () => undefined,
+        ),
+      release: () => {
+        this.calls.delete(call);
+        this.noteWorking();
+        // A change of type waited for the call, as it does for a turn.
+        this.host.finished(runner.key);
+        void this.drain(runner);
+      },
     };
   }
   /** Pauses starts during an install while new work can still queue. */
@@ -1321,11 +1363,25 @@ export class AgentRunners {
     }
     return release;
   }
-  /** The plugins whose agent types have a job in a lane or a turn working. */
+  /** Tells each approved call of an agent this copy stops running, or no
+   * longer holds, to stop: another copy may run it now, and ends the
+   * request as cut off. Every way of losing an agent comes here, through
+   * `stopRuns` or `letGo`. */
+  private stopCalls(lost: (runner: Runner) => boolean) {
+    for (const { runner, stop } of this.calls) if (lost(runner)) stop.abort();
+  }
+  /** Whether a call the owner approved runs for `runner`'s agent. */
+  private calling(runner: Runner) {
+    return [...this.calls].some((call) => call.runner === runner);
+  }
+  /** The plugins whose agent types have a job in a lane, a turn working or an
+   * approved call running, which stops with them, and those whose tools run
+   * one. */
   workingPlugins() {
-    const plugins = new Set<string>();
+    const plugins = new Set([...this.calls].map(({ plugin }) => plugin));
     for (const runner of this.runners.values())
-      if (runner.type && hasWork(runner)) plugins.add(runner.type.pluginId);
+      if (runner.type && (hasWork(runner) || this.calling(runner)))
+        plugins.add(runner.type.pluginId);
     return plugins;
   }
   /** Whether an agent holds a voice seat, opening or live. */
@@ -1337,7 +1393,8 @@ export class AgentRunners {
     return () => void this.workingListeners.delete(listener);
   }
   private noteWorking() {
-    const working = [...this.runners.values()].some(hasWork);
+    const working =
+      this.calls.size > 0 || [...this.runners.values()].some(hasWork);
     if (working === this.workingNow) return;
     this.workingNow = working;
     for (const listener of this.workingListeners) listener();
@@ -1512,10 +1569,15 @@ export class AgentRunners {
     this.whileSaving(pubkeyOf(key), save);
     return save;
   }
+  /** This copy no longer holds the agent, in any community. */
+  private letGo(pubkey: string) {
+    this.custodyLosses.set(pubkey, (this.custodyLosses.get(pubkey) ?? 0) + 1);
+    this.stopCalls((runner) => runner.member.pubkey === pubkey);
+  }
   /** Another copy holds the agent now, in every community, and may run its
    * turns: none resumes without asking, read in flight or waiting. */
   private lostTo(pubkey: string) {
-    this.custodyLosses.set(pubkey, (this.custodyLosses.get(pubkey) ?? 0) + 1);
+    this.letGo(pubkey);
     // Turns kept for a sign-in are offered now, as a restart would offer
     // them: held again, they are checked against what is saved like any
     // interrupted turn, before this copy saves the agent's turns again.
@@ -1763,13 +1825,17 @@ export class AgentRunners {
       ? undefined
       : placeOf(trigger, channel, flat, placement);
   }
-  wakeIn(key: AgentKey, trigger: PluginTrigger) {
+  wakeIn(key: AgentKey, trigger: PluginTrigger, receipt?: WakeReceipt) {
     const runner = this.runners.get(key);
     if (!runner || !this.runs(key) || !this.host.ready(key))
       throw new Error("This copy of Buzz does not run that agent");
     if (
       this.restartHeld ||
-      !this.enqueue(runner, { trigger, channelId: trigger.channel })
+      !this.enqueue(runner, {
+        trigger,
+        channelId: trigger.channel,
+        ...(receipt ? { receipt } : {}),
+      })
     )
       throw new Error("The agent is busy and could not take this wake");
   }
@@ -2063,11 +2129,14 @@ export class AgentRunners {
     const runner = this.runners.get(key);
     return !!runner?.type?.run && !runner.mayHold && !!this.host.ready(key);
   }
-  /** Whether a turn of the agent is working now, in any community it is in. */
+  /** Whether a turn of the agent, or a call its owner approved, is working
+   * now, in any community it is in. */
   answering(key: AgentKey) {
     const pubkey = this.runners.get(key)?.member.pubkey;
     return [...this.runners.values()].some(
-      (runner) => runner.member.pubkey === pubkey && runner.working,
+      (runner) =>
+        runner.member.pubkey === pubkey &&
+        (runner.working || this.calling(runner)),
     );
   }
   /** Whether a change of type holds the agent's runner now. */
@@ -2092,8 +2161,9 @@ export class AgentRunners {
   /** Runs `change` while a change of type holds the agent's runners, in
    * every community it is in, as its type is theirs: no turn starts
    * meanwhile, and their queues resume after. Refused unless this copy of
-   * the app holds the agent, and while a turn is working unless `interrupts`,
-   * when `change` may end them with `stopTurns`. */
+   * the app holds the agent, while a call its owner approved is running, and
+   * while a turn is working unless `interrupts`, when `change` may end them
+   * with `stopTurns`. */
   retype<T>(
     key: AgentKey,
     name: string,
@@ -2101,7 +2171,8 @@ export class AgentRunners {
     interrupts = false,
   ) {
     return this.hold(key, change, {
-      busy: () => `${name} is answering; change its type when it finishes`,
+      busy: (pubkey) =>
+        `${name} is ${this.doing(pubkey)}; change its type when it finishes`,
       interrupts,
       absent:
         "This agent is not running in this copy of Buzz. Change its provider in the Buzz app that runs it.",
@@ -2117,7 +2188,7 @@ export class AgentRunners {
       busy: (pubkey) =>
         this.inCall(pubkey)
           ? `${name} is in a call; restart it when the call ends`
-          : `${name} is answering; restart it when it finishes`,
+          : `${name} is ${this.doing(pubkey)}; restart it when it finishes`,
       absent:
         "This agent is not running in this copy of Buzz. Restart it in the Buzz app that runs it.",
       changing: `${name} is already restarting or changing provider`,
@@ -2134,6 +2205,12 @@ export class AgentRunners {
         runner.turns.abort();
         runner.turns = new AbortController();
       }
+  }
+  /** What keeps the agent busy, in words for its owner. */
+  private doing(pubkey: string) {
+    return [...this.calls].some(({ runner }) => runner.member.pubkey === pubkey)
+      ? "running a tool call you approved"
+      : "answering";
   }
   private inCall(pubkey: string) {
     return [...this.runners.values()].some(
@@ -2157,6 +2234,8 @@ export class AgentRunners {
       (other) => other.member.pubkey === runner?.member.pubkey,
     );
     const busy = () =>
+      // Never run again, so nothing ends it: a turn can be resumed.
+      held.some((other) => this.calling(other)) ||
       (!refusals.interrupts && held.some((other) => other.working)) ||
       (!!refusals.call && !!runner && this.inCall(runner.member.pubkey));
     if (busy()) throw new Error(refusals.busy(runner?.member.pubkey ?? ""));
@@ -2245,9 +2324,14 @@ export class AgentRunners {
     const pass = this.passes.get(passKey(runner.key, lane));
     return !!pass && !pass.done && !pass.failedAt;
   }
-  /** Stops the runner's turns and kept handles, leaving it ready for more. */
-  private endRuns(runner: Runner) {
+  /** Stops the runner's turns, kept handles and approved calls. */
+  private stopRuns(runner: Runner) {
     runner.controller.abort();
+    this.stopCalls((other) => other === runner);
+  }
+  /** `stopRuns`, leaving the runner ready for more. */
+  private endRuns(runner: Runner) {
+    this.stopRuns(runner);
     runner.controller = new AbortController();
   }
   /** Clears the runner's activity in every scope its work was kept under,
@@ -2271,7 +2355,7 @@ export class AgentRunners {
     this.dropWatchWork(runner);
     runner.held.clear();
     runner.backlog.length = 0;
-    runner.controller.abort();
+    this.stopRuns(runner);
   }
   /** The runner's event watches for the agent's current attention. */
   private watches(runner: Runner, agent: Agent) {
@@ -5511,8 +5595,10 @@ export class AgentRunners {
     const resumed = runner.queues.mention.flatMap(({ trigger }) =>
       trigger.type === "mention" && trigger.resumed ? [trigger.event.id] : [],
     );
-    for (const job of [...runner.queues.mention])
+    for (const job of [...runner.queues.mention]) {
       job.guardedWake?.drop("unavailable");
+      job.receipt?.settled();
+    }
     runner.queues.mention.length = 0;
     if (forget && resumed.length) this.unmark(runner.key, resumed);
   }
@@ -5606,6 +5692,7 @@ export class AgentRunners {
               ...(job.nativePlacement ? { nativePlacement: true } : {}),
               ...(job.note ? { note: job.note } : {}),
               ...(job.placed ? { placed: job.placed } : {}),
+              ...(job.receipt ? { receipt: job.receipt } : {}),
             });
             if (queued && trigger.type === "mention")
               this.retried(runner.key, trigger.event.id);
@@ -5657,6 +5744,13 @@ export class AgentRunners {
       if (agent) delete runner.changed;
       const type = runner.type;
       const run = type?.run;
+      // An approved call goes on while its community is away, where nothing
+      // below asks whether another copy took the agent meanwhile.
+      if ((!agent || !run) && this.calling(runner)) {
+        await this.claim(runner);
+        if (this.host.ready(runner.key) !== agent || runner.type !== type)
+          continue;
+      }
       // A reload pauses new starts; custody and queued work wait for it.
       if (!agent && type && run && this.retained(runner)) break;
       // An agent this copy cannot run is left to another copy of the app.
@@ -5666,6 +5760,8 @@ export class AgentRunners {
           this.dropMentions(runner);
           runner.queues.watch.length = 0;
         }
+        // Another copy that took the agent would end its call as cut off.
+        if (this.calling(runner)) break;
         await this.release(runner);
         // It may have come back into view, or gained its type, meanwhile.
         if (this.host.ready(runner.key) !== agent || runner.type !== type)
@@ -5922,8 +6018,10 @@ export class AgentRunners {
               : undefined,
         );
     };
+    const accepted = job.guardedWake?.accepted ?? job.receipt?.accepted;
     const invoke: typeof run = (delivery) => {
       woke();
+      if (!type.supportsGuardedWake) job.receipt?.accepted();
       return run(delivery);
     };
     const timerHandoff = job.timerHandoff;
@@ -6233,7 +6331,7 @@ export class AgentRunners {
         ...(route ? { route } : {}),
         ...(team ? { team } : {}),
         signal,
-        ...(job.guardedWake ? { accepted: job.guardedWake.accepted } : {}),
+        ...(accepted ? { accepted } : {}),
         workingUntil: working.hold,
         ...(job.work
           ? {
@@ -6358,6 +6456,7 @@ export class AgentRunners {
     void working.settled
       .then(async () => {
         job.guardedWake?.settle();
+        job.receipt?.settled();
         this.sourceJobs.delete(job);
         // Set once another copy moved its timer on: nothing here writes it.
         let stale = false;
@@ -7066,15 +7165,22 @@ export class AgentRunners {
     });
   }
   private async release(runner: Runner) {
-    if (!runner.mayHold) return;
+    // After a claim that failed, native may still hold it.
+    if (!runner.mayHold && !runner.custodyUnknown) return;
     this.claimed(runner, false);
     const { pubkey } = runner.member;
     await this.custodied(pubkey, async () => {
-      // It stays held while the agent runs here in another community.
+      // It stays held while the agent, or a call its owner approved, runs
+      // here in another community: that call goes on without its community or
+      // a claim that was answered.
       for (const other of this.runners.values())
-        if (other.member.pubkey === pubkey && this.runs(other.key)) return;
+        if (
+          other.member.pubkey === pubkey &&
+          (this.runs(other.key) || this.calling(other))
+        )
+          return;
       const custody = this.custodyLosses.get(pubkey) ?? 0;
-      this.custodyLosses.set(pubkey, custody + 1);
+      this.letGo(pubkey);
       // A reminder save that passed its custody check lands, or fails,
       // first, so it never writes over the record of the next holder; an
       // occurrence it saved whose turn never started is put back first.

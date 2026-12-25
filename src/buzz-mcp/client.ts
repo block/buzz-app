@@ -159,6 +159,9 @@ export interface BuzzClient {
   /** This device's plugins, where the host has them: read directly, changed
    * by owner-confirmed request. */
   plugins?: AgentPlugins;
+  /** Where a call of a tool that asks the owner first is saved for them.
+   * Only the app's own agents have it, and no plugin's tool is given it. */
+  toolRequests?: import("../features/agents/tool-requests").AgentToolRequests;
   /** Wakes the agent in another of its conversations here, `from` this one. */
   handoff?(
     handoff: Readonly<{
@@ -328,4 +331,7 @@ export type Context = Readonly<{
    * `call` names the call across retries and restarts, and `turn` the turn
    * that made it. `channel` and `root` are then that turn's conversation. */
   hosted?: Readonly<{ call: string; turn: string }>;
+  /** Set only for the one run that follows the owner's Yes: the request it
+   * carries out, as `Agents.approvedRequest` knows it. */
+  request?: string;
 }>;

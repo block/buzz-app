@@ -4,7 +4,9 @@ import * as emoji from "../bundled/emoji";
 import mentionsManifest from "../bundled/mentions/manifest.json";
 import * as mentions from "../bundled/mentions";
 import { PLUGIN_REQUEST_REVIEWER } from "../plugins/review-access";
+import { TOOL_REQUEST_REVIEWER } from "../features/agents/tool-requests";
 import * as pluginRequests from "./plugin-request-feature";
+import * as toolRequests from "./tool-request-feature";
 
 // Host-owned features use the shared contribution lifecycle, without catalog
 // entries or saved enablement. Keep their keys for composer and huddle consumers.
@@ -19,5 +21,15 @@ export const conversationFeatures: readonly BundledPlugin[] = [
       description: "Review agents' plugin requests in their conversations.",
     },
     module: pluginRequests,
+  },
+  {
+    manifest: {
+      id: TOOL_REQUEST_REVIEWER,
+      name: "Tool requests",
+      apiVersion: 1,
+      description:
+        "Answer agents' tool calls that wait for you, in their conversations.",
+    },
+    module: toolRequests,
   },
 ];

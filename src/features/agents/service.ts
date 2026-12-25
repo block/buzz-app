@@ -130,6 +130,7 @@ import {
   type GuardedWakeOutcome,
   type Revision,
   TIMEOUT_LIMIT_MS,
+  type WakeReceipt,
 } from "./runner";
 import { CoreMemoryCache } from "./core-memory-cache";
 import {
@@ -144,11 +145,21 @@ import { ownerReads, readyAgentReads, type AgentReads } from "./reads";
 import { type CancelTurnStatus, ControlUnanswered } from "./agent-control";
 import { AgentInbox } from "./inbox";
 import {
+  askingTool,
+  asksAs,
   callAddedTool,
   createToolOperation,
   nativeToolClient,
   type AgentToolProvider,
 } from "./tool-operation";
+import {
+  createToolRequests,
+  NONE_PENDING,
+  withoutToolRequests,
+  TOOL_REQUEST_REVIEWER,
+  toolRequestAnswer,
+  type ToolRequest,
+} from "./tool-requests";
 import type { BuzzClient } from "../../buzz-mcp/client";
 import type { Reply } from "../../buzz-mcp/tools";
 import {
@@ -813,6 +824,278 @@ const wssOf = (origin: string) =>
  * host-only capabilities such as the device settings registry. Not `#private`
  * either: methods a plugin calls run with cordis's proxy as `this`. */
 const agentRunners = new WeakMap<object, AgentRunners>();
+/** Each service's tool requests. Not a field, for the same reason: a plugin
+ * that could reach the store could answer a request as the owner. */
+const toolRequestStores = new WeakMap<
+  object,
+  ReturnType<typeof createToolRequests>
+>();
+const toolRequestsOf = (service: object) => {
+  const self =
+    (Reflect.get(service, symbols.original) as object | undefined) ?? service;
+  const store = toolRequestStores.get(self);
+  if (!store) throw new Error("This agents service has no tool requests");
+  return store;
+};
+type RegisteredAddedTool = Contribution<AddedTool & { id: string }>;
+/** What running an agent's tool outside a turn needs from its service. Kept
+ * off the service, as the store is: with these a plugin could run a tool
+ * that waits for the owner. */
+type ToolRequestHost = Readonly<{
+  viewer(): string | undefined;
+  tool(name: string): RegisteredAddedTool | undefined;
+  has(tool: RegisteredAddedTool): boolean;
+  ready(key: AgentKey): Agent | undefined;
+  handle(key: AgentKey): ReturnType<AgentRunners["handle"]>;
+  reads(key: AgentKey): ReturnType<AgentsService["readsOf"]>;
+  /** Calls `listener` when `viewer` or `has` may answer differently. */
+  subscribe(listener: () => void): () => void;
+  hold(key: AgentKey, plugin: string): ReturnType<AgentRunners["holdCall"]>;
+  /** The agent's protection as it is saved now, also once it is deleted. */
+  protection(key: AgentKey): ReturnType<AgentProtectionService["bind"]>;
+  wake(request: ToolRequest, receipt: WakeReceipt): void;
+}>;
+const toolRequestHosts = new WeakMap<object, ToolRequestHost>();
+const toolRequestHostOf = (service: object) => {
+  const self =
+    (Reflect.get(service, symbols.original) as object | undefined) ?? service;
+  const host = toolRequestHosts.get(self);
+  if (!host) throw new Error("This agents service has no tool requests");
+  return host;
+};
+/** Why no request can be answered now. Without native storage this window
+ * can't know what was already answered there. */
+const toolRequestsUnavailable = () =>
+  usingAgentStorageFallback()
+    ? "Buzz could not open its agent storage, so this can't be answered now. Restart Buzz"
+    : undefined;
+function toolRequestBlocked(service: object, request: ToolRequest) {
+  const unavailable = toolRequestsUnavailable();
+  if (unavailable) return unavailable;
+  const host = toolRequestHostOf(service);
+  if (request.owner !== host.viewer())
+    return "Only the agent's owner answers this request";
+  const tool = host.tool(request.tool);
+  if (!tool || tool.pluginId !== request.plugin || !tool.askOwner)
+    return `The plugin that adds ${request.tool} is not on`;
+  const agent = host.ready(request.agent as AgentKey);
+  if (
+    !agent ||
+    agent.owner !== request.owner ||
+    agent.pubkey !== request.pubkey ||
+    !host.handle(agent.key)
+  )
+    return `${request.name} is not running in this copy of Buzz`;
+  return undefined;
+}
+/** The conversation a request was asked from, as its tool gets it. */
+const requestContext = (request: ToolRequest) =>
+  Object.freeze({
+    channel: request.channel,
+    ...(request.sourceRoot ? { sourceRoot: request.sourceRoot } : {}),
+    ...(request.root ? { root: request.root } : {}),
+    ...(request.topLevel ? { topLevel: true } : {}),
+    ...(request.wholeChannel ? { wholeChannel: true } : {}),
+  });
+/** The one run that follows the owner's Yes: the saved tool of the saved
+ * plugin, called as the agent with the saved arguments. It is told to stop
+ * once `running` aborts, the tool's plugin is off or the owner is no longer
+ * signed in. Undefined when it was cut off and ended without an answer: it
+ * may have acted. */
+async function runToolRequest(
+  service: object,
+  request: ToolRequest,
+  running: AbortSignal,
+): Promise<Reply | undefined> {
+  const host = toolRequestHostOf(service);
+  const key = request.agent as AgentKey;
+  const tool = host.tool(request.tool);
+  const handle = host.handle(key);
+  const source = host.reads(key);
+  if (
+    running.aborted ||
+    request.owner !== host.viewer() ||
+    !tool ||
+    tool.pluginId !== request.plugin ||
+    !tool.askOwner ||
+    !handle ||
+    !source ||
+    handle.owner !== request.owner ||
+    handle.pubkey !== request.pubkey
+  )
+    throw new Error(
+      toolRequestBlocked(service, request) ??
+        "The agent's community is not connected. The tool was not called.",
+    );
+  const ended = new AbortController();
+  let cutOff = false;
+  const recheck = () => {
+    if (!running.aborted && host.has(tool) && host.viewer() === request.owner)
+      return;
+    cutOff = true;
+    ended.abort(new Error("The agent or the tool's plugin is no longer here"));
+  };
+  const check = () => {
+    ended.signal.throwIfAborted();
+    if (host.reads(key)?.connection === source.connection) return;
+    // This client can write nothing more, whatever the tool did before.
+    cutOff = true;
+    throw new Error("The agent's community was connected again");
+  };
+  const client = appClient(handle, {
+    signal: ended.signal,
+    check,
+    relayAuthor: source.relayAuthor?.(),
+    signingAuthority: source.workflowAuthority() ?? null,
+    searchFrom: source.searchFrom?.(),
+    read: async (path) => {
+      throw new Error(`An approved call cannot read ${path}`);
+    },
+    memories: (slug, strong) =>
+      source.memoryListing(ended.signal, slug, strong),
+  });
+  nativeToolClient(client, { signal: ended.signal, check });
+  running.addEventListener("abort", recheck);
+  const unsubscribe = host.subscribe(recheck);
+  try {
+    const context = Object.freeze({
+      ...requestContext(request),
+      request: request.id,
+    });
+    const reply = await callAddedTool(client, context, tool, {
+      args: JSON.parse(request.arguments) as Record<string, unknown>,
+      approved: true,
+    });
+    return typeof reply === "string" || typeof reply?.data === "string"
+      ? reply
+      : (reply?.text ?? "Done. The tool answered without text.");
+  } catch (error) {
+    if (cutOff) return undefined;
+    throw error;
+  } finally {
+    running.removeEventListener("abort", recheck);
+    unsubscribe();
+    ended.abort();
+  }
+}
+/** Asks the agent's protection about a request: why it refuses `action`;
+ * undefined when it doesn't. */
+function toolRequestCheck(
+  service: object,
+  request: ToolRequest,
+  running: AbortSignal,
+) {
+  const protection = () =>
+    toolRequestHostOf(service).protection(request.agent as AgentKey);
+  const before = protection();
+  return async (
+    action: Readonly<{
+      kind: "tool" | "tool-result";
+      content: unknown;
+      command?: string;
+    }>,
+  ) => {
+    try {
+      // As it is now, since it may have changed while the tool ran; as it was
+      // for an agent that is no longer listed.
+      await (protection() ?? before)?.check(
+        { ...action, session: JSON.stringify(requestContext(request)) },
+        running,
+      );
+      return undefined;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  };
+}
+/** What a Yes waits for before it counts: this copy is confirmed to hold the
+ * agent, and the agent's protection checks the call as saved, since the policy
+ * may have changed after the agent asked. Gives why the protection refuses it.
+ * Throws, and the request stays open, when anything else keeps it from running
+ * or can't be told. */
+async function confirmToolRequest(
+  service: object,
+  request: ToolRequest,
+  held: NonNullable<ReturnType<AgentRunners["holdCall"]>>,
+) {
+  const confirm = async () => {
+    const holds = await held.confirm();
+    const why =
+      holds === false
+        ? `Another copy of Buzz runs ${request.name} now`
+        : holds === undefined
+          ? `Buzz could not confirm that it still runs ${request.name}`
+          : (toolRequestBlocked(service, request) ??
+            (held.signal.aborted
+              ? `${request.name} changed in the meantime`
+              : undefined));
+    if (why)
+      throw new Error(
+        `${why}. Nothing was run, and the request is still open. Try again`,
+      );
+  };
+  await confirm();
+  const args = JSON.parse(request.arguments) as Record<string, unknown>;
+  const forbidden = await toolRequestCheck(
+    service,
+    request,
+    held.signal,
+  )({
+    kind: "tool",
+    content: { title: request.tool, arguments: args },
+    ...(typeof args.command === "string" ? { command: args.command } : {}),
+  });
+  // The check can take minutes, in which another copy may take the agent.
+  await confirm();
+  return forbidden;
+}
+/** `runToolRequest`, with the agent's protection checking what the tool
+ * returned or threw before the agent hears it, as `callSessionTool` does for
+ * an ordinary call. What it refuses is not saved either. */
+async function checkedToolRequest(
+  service: object,
+  request: ToolRequest,
+  running: AbortSignal,
+): Promise<Reply | undefined> {
+  const refusal = toolRequestCheck(service, request, running);
+  let result: Reply | undefined;
+  try {
+    result = await runToolRequest(service, request, running);
+  } catch (error) {
+    const refused = await refusal({
+      kind: "tool-result",
+      content: {
+        error: error instanceof Error ? error.message : String(error),
+      },
+    });
+    if (refused === undefined) throw error;
+    throw new Error(`Its error message was withheld: ${refused}`);
+  }
+  if (result === undefined) return undefined;
+  const refused = await refusal({ kind: "tool-result", content: result });
+  return refused === undefined ? result : `Withheld: ${refused}`;
+}
+/** Ends as unknown each approved request whose run this program is not in,
+ * once it runs the request's agent: a run needs that, and one program runs
+ * an agent, so the run was cut off. Then wakes each agent with its owner's
+ * answer where it asked, until a turn takes it: an agent that is busy, or
+ * not running, hears it later. */
+function settleToolRequests(service: object) {
+  if (toolRequestsUnavailable()) return;
+  const store = toolRequestsOf(service);
+  const host = toolRequestHostOf(service);
+  for (const request of store.interrupted())
+    if (host.handle(request.agent as AgentKey))
+      void store.cutOff(request.id).catch(() => {});
+  for (const request of store.undelivered()) {
+    const receipt = store.tell(request);
+    try {
+      host.wake(request, receipt);
+    } catch {
+      receipt.refused();
+    }
+  }
+}
 const runnersOf = (service: object): AgentRunners => {
   const self =
     (Reflect.get(service, symbols.original) as object | undefined) ?? service;
@@ -909,8 +1192,9 @@ export class AgentsService extends Service implements Agents {
   registerExecution(provider: AgentExecutionProvider) {
     this.executions.register(this.ctx, provider);
   }
-  /** The plugins running agent work: their agent types have work in a lane
-   * or a turn working, or their execution providers have open sessions.
+  /** The plugins running agent work: their agent types have work in a lane,
+   * a turn working or a call the owner approved, their tools run such a call,
+   * or their execution providers have open sessions.
    * Replacing such a plugin stops that work. */
   readonly workingPlugins = () => [
     ...new Set([
@@ -1182,11 +1466,14 @@ export class AgentsService extends Service implements Agents {
 
   private readonly protection: AgentProtectionService;
   private readonly mentionListeners: MentionListeners;
+  /** What plugins and this service keep for agents, without the saved tool
+   * requests: only `toolRequestStores` reaches those. */
+  readonly storage: AgentStore;
   constructor(
     ctx: Context,
     private readonly communities: AgentCommunities,
     private readonly native: AgentsNative | undefined = nativeAgents(),
-    readonly storage: AgentStore = agentStorage(),
+    store: AgentStore = agentStorage(),
     private readonly authorize: (
       pubkey: string,
       signal: AbortSignal,
@@ -1203,6 +1490,8 @@ export class AgentsService extends Service implements Agents {
     deviceSettings?: DeviceSettings,
   ) {
     super(ctx, "agents");
+    const storage = withoutToolRequests(store);
+    this.storage = storage;
     const recovered = agentPageRecovered();
     this.mentionListeners = new MentionListeners(storage, recovered);
     this.sessionAdmissions = createSessionAdmissions(
@@ -1219,6 +1508,50 @@ export class AgentsService extends Service implements Agents {
       createContributions<AgentAvatarSource>(ctx);
     this.attentionControls = createContributions<{ id: string }>(ctx);
     this.addedTools = createContributions<AddedTool & { id: string }>(ctx);
+    const requests = createToolRequests(executionStorage(store));
+    toolRequestStores.set(this, requests);
+    ctx.effect(() => requests.subscribe(() => this.notify()));
+    toolRequestHosts.set(this, {
+      viewer: () => this.communities.snapshot().viewer,
+      // From `tools`, which also gives each its message queue.
+      tool: (name) => this.tools().find((entry) => entry.name === name),
+      has: (tool) => this.addedTools.snapshot().includes(tool),
+      ready: (key) => this.ready(key),
+      handle: (key) => runnersOf(this).handle(key),
+      reads: (key) => this.readsOf(key),
+      subscribe: (listener) => {
+        const stops = [this.communities, this.addedTools].map((source) =>
+          source.subscribe(listener),
+        );
+        return () => {
+          for (const stop of stops) stop();
+        };
+      },
+      hold: (key, plugin) => runnersOf(this).holdCall(key, plugin),
+      protection: (key) => {
+        const member = this.identities.find((row) => row.key === key);
+        return member && this.protection.bind(member);
+      },
+      wake: (request, receipt) =>
+        runnersOf(this).wakeIn(
+          request.agent as AgentKey,
+          this.pluginWake(
+            {
+              channel: request.channel,
+              // Asked outside a thread: a channel drops a wake that has
+              // neither a thread nor `topLevel`.
+              ...(request.root ? { root: request.root } : { topLevel: true }),
+              text: toolRequestAnswer(
+                request,
+                toolRequestsOf(this).reply(request.agent, request.id) !==
+                  undefined,
+              ),
+            },
+            { plugin: request.plugin },
+          ),
+          receipt,
+        ),
+    });
     this.addedInstructions = createContributions<AgentInstructions>(ctx);
     this.attentionSources = createContributions<AttentionProducer>(ctx);
     this.modelRouters = createContributions<ModelRouter>(ctx);
@@ -1736,7 +2069,7 @@ export class AgentsService extends Service implements Agents {
             throw new Error("A hosted agent's key stays with its provider");
           if (input.instructions && !kind.adopt)
             throw new Error(`${kind.title} agents have no instructions to set`);
-          if (this.pendingRequests() >= 16)
+          if (this.waitingProposals() >= 16)
             throw new Error("Review the pending agent requests first");
           return {
             id: crypto.randomUUID(),
@@ -1815,7 +2148,7 @@ export class AgentsService extends Service implements Agents {
               draft = otherChanges;
             }
           }
-          if (this.pendingRequests() >= 16)
+          if (this.waitingProposals() >= 16)
             throw new Error("Review the pending agent requests first");
           return {
             id: crypto.randomUUID(),
@@ -1956,7 +2289,7 @@ export class AgentsService extends Service implements Agents {
         };
         if (Object.keys(change).length === 0)
           throw new Error("Propose at least one change");
-        if (this.pendingRequests() >= 16)
+        if (this.waitingProposals() >= 16)
           throw new Error("Review the pending agent requests first");
         const next: TeamUpdateRequest = {
           id: crypto.randomUUID(),
@@ -1982,6 +2315,41 @@ export class AgentsService extends Service implements Agents {
           name: agent.name,
           live: () => !!this.liveMember(agent.key),
         }),
+      toolRequests: (agent) => ({
+        ask: async (input, post) => {
+          const tool = this.addedTools
+            .snapshot()
+            .find((entry) => entry.name === input.tool);
+          if (!tool?.askOwner || !asksAs(input, tool))
+            throw new Error(`No tool ${input.tool} asked this`);
+          if (toolRequestsUnavailable())
+            throw new Error(
+              `${input.tool} needs your owner's Yes, and Buzz could not open the storage that keeps requests. Tell your owner to restart Buzz; nothing was run.`,
+            );
+          // The card is where the owner answers, so they must be able to
+          // read the conversation it is posted in.
+          const readable = this.ownerCanRead(agent, input.channel);
+          if (!readable)
+            throw new Error(
+              readable === false
+                ? `${input.tool} needs your owner's Yes, and your owner can't read this conversation, so they were not asked. Call it from a conversation your owner is in; nothing was run.`
+                : `${input.tool} needs your owner's Yes, and Buzz could not confirm yet that your owner can read this conversation, so they were not asked. Try again in a minute, or call it from another conversation your owner is in; nothing was run.`,
+            );
+          const request = await toolRequestsOf(this).ask(
+            {
+              ...input,
+              agent: agent.key,
+              pubkey: agent.pubkey,
+              name: agent.name,
+              owner: agent.owner,
+              plugin: tool.pluginId,
+            },
+            (request) => post(request.id),
+          );
+          return { id: request.id };
+        },
+        reply: (id) => toolRequestsOf(this).reply(agent.key, id),
+      }),
       handoff: (agent, { from, ...wake }) =>
         this.wakeIn(agent.key, wake, { from }),
       threadsApart: (agent, channelId) => this.threadsApart(agent, channelId),
@@ -2235,6 +2603,11 @@ export class AgentsService extends Service implements Agents {
         this.announce();
         runnersOf(this).catchUp(true);
         this.drainMessages();
+        // Another window may have answered, told or removed one.
+        void toolRequestsOf(this)
+          .refresh({ cache: true })
+          .catch(() => {})
+          .then(() => settleToolRequests(this));
       }, TIMER_TICK_MS);
       return () => {
         clearInterval(tick);
@@ -2861,12 +3234,142 @@ export class AgentsService extends Service implements Agents {
       throw new Error(
         "Agent tools need a lowercase name no Buzz tool has, a description, a JSON object inputSchema and call",
       );
+    // A value that is not a function would read as "never ask".
+    if (
+      tool.askOwner !== undefined &&
+      (typeof tool.askOwner !== "function" || tool.hosted || tool.operation)
+    )
+      throw new Error(
+        "askOwner is a function, on a tool that is neither hosted nor an operation's",
+      );
+    // A request is kept, shown and run under its plugin's id, so only an owner
+    // the runtime issued counts, not an id any scope can claim.
+    if (tool.askOwner && !isIssuedOwner(this.ctx.pluginOwner))
+      throw new Error(
+        "A tool that asks the owner must be added by an installed plugin",
+      );
     // Reserved from registration, not activation: plugins starting together
     // are not active yet, and the second to take a name must fail.
     if (this.toolNames.held(this.ctx, tool.name))
       throw new Error(`Another plugin adds agent tool ${tool.name}`);
-    this.addedTools.register(this.ctx, { ...tool, id: tool.name });
+    this.addedTools.register(this.ctx, {
+      ...(tool.askOwner ? askingTool(tool) : tool),
+      id: tool.name,
+    });
     this.toolNames.reserve(this.ctx, tool.name);
+  }
+  /** Calls of tools that ask the owner first are saved, shown to the owner
+   * and run by the app here (`AddedTool.askOwner`). */
+  readonly toolRequests = true;
+  /** The built-in card's side of those requests. Only it may answer one, so
+   * no plugin, and no agent through a plugin, can say Yes for the owner. */
+  toolRequestReview() {
+    const owner = this.ctx.pluginOwner;
+    if (!owner || !isBundledOwner(owner) || owner.id !== TOOL_REQUEST_REVIEWER)
+      throw new Error("Only the owner's review answers a tool request");
+    const store = toolRequestsOf(this);
+    const owned = (request: ToolRequest) =>
+      request.owner === this.communities.snapshot().viewer;
+    const mine = (id: string) => {
+      const request = store.get(id);
+      if (request && !owned(request))
+        throw new Error("Only the agent's owner answers this request");
+    };
+    return {
+      /** The request, while its owner is the one signed in: another identity
+       * on this device must not read its arguments. */
+      get: (id: string) => {
+        const request = store.get(id);
+        return request && owned(request) ? request : undefined;
+      },
+      /** Tells when `get` or `blocked` may answer differently: a request, who
+       * is signed in, the tools plugins add, or the agents running here. */
+      subscribe: (listener: () => void) => {
+        const stops = [
+          store,
+          this.communities,
+          this.addedTools,
+          { subscribe: this.subscribe },
+        ].map((source) => source.subscribe(listener));
+        return () => {
+          for (const stop of stops) stop();
+        };
+      },
+      refresh: store.refresh,
+      /** Why Yes cannot run the request now; undefined when it can. Without
+       * a request, why one that isn't here may be missing. */
+      blocked: (request?: ToolRequest) =>
+        request ? toolRequestBlocked(this, request) : toolRequestsUnavailable(),
+      /** `shown` is the `requestHash` of exactly what the owner read. */
+      approve: async (id: string, shown: string) => {
+        let held: ReturnType<AgentRunners["holdCall"]>;
+        let forbidden: string | undefined;
+        try {
+          const done = await store.approve(
+            id,
+            shown,
+            async (request) => {
+              if (forbidden !== undefined)
+                throw new Error(`The tool was not called: ${forbidden}`);
+              return held && checkedToolRequest(this, request, held.signal);
+            },
+            async (request) => {
+              const blocked = toolRequestBlocked(this, request);
+              if (blocked) throw new Error(blocked);
+              // Held from the click until the outcome is saved and the agent's
+              // wake is queued, which counts as work itself.
+              held = toolRequestHostOf(this).hold(
+                request.agent as AgentKey,
+                request.plugin,
+              );
+              if (!held)
+                throw new Error(
+                  "Buzz is installing an update. Nothing was run. Answer again after it",
+                );
+              forbidden = await confirmToolRequest(this, request, held);
+            },
+          );
+          settleToolRequests(this);
+          return done;
+        } finally {
+          held?.release();
+        }
+      },
+      answer: async (id: string, state: "denied" | "changed", note = "") => {
+        mine(id);
+        const done = await store.answer(id, state, note);
+        settleToolRequests(this);
+        return done;
+      },
+    };
+  }
+  /** The caller sees requests for its own tools only, and only those of the
+   * owner who is signed in. */
+  readonly approvedRequests = true as const;
+  approvedRequest(id: string) {
+    const plugin = this.issuedPlugin();
+    return plugin === undefined
+      ? undefined
+      : toolRequestsOf(this).approvedFor(
+          plugin,
+          this.communities.snapshot().viewer,
+          id,
+        );
+  }
+  pendingRequests() {
+    const plugin = this.issuedPlugin();
+    return plugin === undefined
+      ? NONE_PENDING
+      : toolRequestsOf(this).pendingFor(
+          plugin,
+          this.communities.snapshot().viewer,
+        );
+  }
+  /** The calling plugin's id, on the owner the runtime issued it: any scope
+   * can claim another plugin's. */
+  private issuedPlugin() {
+    const owner = this.ctx.pluginOwner;
+    return isIssuedOwner(owner) ? owner?.id : undefined;
   }
   createToolOperation(id: string): AgentToolProvider {
     const ctx = this.ctx;
@@ -3842,7 +4345,8 @@ export class AgentsService extends Service implements Agents {
     };
   };
   /** Whether any local agent has a turn working now, of any kind: mentions,
-   * watches, timers and plugin wakes. Quitting or restarting stops it. */
+   * watches, timers and plugin wakes; or a call its owner approved. Quitting
+   * or restarting stops it. */
   isWorking = () => runnersOf(this).isWorking();
   /** Reserves an idle restart and saves the relay replay boundary before Quit.
    * Call the returned release if the restart is canceled or fails. */
@@ -4570,7 +5074,7 @@ export class AgentsService extends Service implements Agents {
       this.approving.delete(id);
     }
   }
-  private pendingRequests() {
+  private waitingProposals() {
     return this.requests.length + this.updates.length + this.teamUpdates.length;
   }
   /** The community `agent` asks from. */
@@ -6899,9 +7403,12 @@ export class AgentsService extends Service implements Agents {
         await retire();
         await this.applyType(identity, type, plan.adopted);
       });
-    // The copy that runs it holds its runners while its type changes.
+    // The copy that runs it holds its runners while its type changes. So
+    // does one where it is still answering, or running an approved call,
+    // while its community is away: the change waits for that.
     void (
-      runnersOf(this).runs(identity.key)
+      runnersOf(this).runs(identity.key) ||
+      runnersOf(this).answering(identity.key)
         ? runnersOf(this).retype(identity.key, identity.name, exclusive)
         : exclusive()
     ).catch(failed);
@@ -9888,6 +10395,15 @@ export class AgentsService extends Service implements Agents {
         void this.change(key, () => null).catch((error) =>
           console.warn(`Agent ${key} settings were not removed`, error),
         );
+      if (!toolRequestsUnavailable())
+        void toolRequestsOf(this)
+          .forget((key) => !live.has(key) && !this.reclaiming.has(key))
+          .catch((error) =>
+            console.warn(
+              "Deleted agents' tool requests were not removed",
+              error,
+            ),
+          );
       // Nor do change requests, which would hold review slots unseen.
       this.updates = this.updates.filter((request) => live.has(request.agent));
       // A deleted agent leaves its teams; the teams stay.
@@ -10749,6 +11265,22 @@ export class AgentsService extends Service implements Agents {
       !summary.hidden &&
       summary.channelType !== "dm"
     );
+  }
+  /** Whether the agent's owner may read `channel`; undefined while that isn't
+   * known. */
+  private ownerCanRead(agent: Agent, channel: string): boolean | undefined {
+    if (!this.known(agent, channel)) return undefined;
+    const event = { tags: [["h", channel]] };
+    const summary = this.channelOf(agent, event);
+    const own = summary?.viewerMembership;
+    // The owner's own list outranks a roster that still names them.
+    if (
+      own?.pubkey === agent.owner &&
+      !own.joined &&
+      summary?.visibility !== "public"
+    )
+      return false;
+    return this.reads({ ...agent, pubkey: agent.owner }, event);
   }
   /** Whether the event's channel is a DM of exactly the agent and one other,
    * by the same roster. A group DM, or one whose roster is unknown, is not. */

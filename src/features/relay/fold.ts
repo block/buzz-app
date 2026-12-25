@@ -6,7 +6,7 @@ import { sentFromThread, threadReference } from "./thread-reference";
 import { messageAudience } from "./audience";
 import { relayedFromClaim, relayNotice } from "./relayed-from";
 import { threadTitleSource } from "./thread-title";
-import { pluginRequestId } from "./plugin-request";
+import { pluginRequestId, toolRequestId } from "./plugin-request";
 import { emojiTags } from "./emoji";
 import { readTeamMentions } from "./team-mentions";
 import { objectBody } from "./body";
@@ -592,6 +592,7 @@ export function foldMessages(
         ? safeMessageUrl(mediaTargets[0]?.[1] ?? "")
         : undefined;
     const pluginRequest = pluginRequestId(event);
+    const toolRequest = toolRequestId(event);
     const summary = parseSummary(summaries.get(event.id));
     const pending = includeReplies
       ? []
@@ -685,6 +686,7 @@ export function foldMessages(
             : {};
         })(),
         ...(pluginRequest ? { pluginRequest: { id: pluginRequest } } : {}),
+        ...(toolRequest ? { toolRequest: { id: toolRequest } } : {}),
         ...(() => {
           const source = edits[0] ?? event;
           if (source.pubkey !== event.pubkey) return {};

@@ -124,6 +124,8 @@ export type RunnerHandleHost = {
   ): Promise<Readonly<{ requestId: string; saved: false }>>;
   /** This device's plugins as the agent's handle offers them. */
   plugins?(agent: Agent): AgentHandle["plugins"];
+  /** Where the agent's calls that ask its owner first are saved. */
+  toolRequests?(agent: Agent): AgentHandle["toolRequests"];
   /** Wakes the agent in another of its conversations, as its own handoff. */
   handoff(agent: Agent, handoff: AgentHandoff): void;
   /** Whether the agent's threads in the channel have sessions of their own. */
@@ -614,6 +616,7 @@ export function createRunnerHandle(
       // `Agents.handle` a plugin's call would read as the agent's own.
       ...(run && {
         plugins: host.plugins?.(agent),
+        toolRequests: host.toolRequests?.(agent),
         handoff: (handoff: AgentHandoff) => {
           lifetime.throwIfAborted();
           host.handoff(agent, handoff);

@@ -117,7 +117,7 @@ Each line is the main call. Read the types for every field.
 | `accountActions` | An account menu entry | `ctx.accountActions.register({ id, title, component })` |
 | `sidebarSections` (optional) | A sidebar card, below | `registerCard({ id, title, component, icon?, actions?, state?, collapsible?, header?, padding? })`, or `register({ version: 1, id, title, icon, rows, select })` for a card of rows |
 | `conversation` | Composer and message UI | `registerAccessory` (`placement: "summary"` puts it on a message's reply summary line; see [Summary accessories](#summary-accessories)), `registerTool` (a composer toolbar control; `placement: "send"` puts it just before Send, see [Tools beside Send](#tools-beside-send); a narrow composer folds from the end of the row, see [Narrow toolbars](#narrow-toolbars)), `registerMessage` (with `ownsSurface: true`, a renderer that draws the whole message gets no bubble padding or fill; the host keeps the row's author, time and actions, and puts the bubble back when the renderer fails. Default false; older hosts ignore it; separately, a message carries `messageData`, the JSON string of its current event's one `message-data` tag, for structured cards; like the text, it is whatever the author signed, so parse it defensively. An edit signed by a different key than the original, such as an agent owner's, carries no `messageData`, so the message's `signerId ?? authorId` is always the key that signed it), `registerMessageAction` (optional `group`: `primary`, `share` or the default `more`, and `order`, place it in the message menu; optional `pressed(message, session)` makes it a toggle such as Save: while it answers true the toolbar button shows pressed and the menu entry checked, `icon` gets `{ pressed }` to draw that state, and `subscribe` tells rows to read it again; older hosts ignore `pressed` and show a plain action; `placement: "toolbar"` adds a hover-toolbar button, and `placement: "open"` makes the action what a tap on a one-line thread title row does instead of opening the thread, while Reply and the reply count still open it. On other rows, such as the title in full in its thread or a reply, an `open` action shows only at its `openFallback`: `toolbar` or `menuItem`. Check `conversation.messageOpenActions === true` first; older hosts list an `open` action in the menu; with `popover`, a `menu` action can open a short form beside its menu item, see [Message action popovers](#message-action-popovers)), `registerLink` (props `{ url, written, messageId?, interactive, dismiss? }`; `written` is `"bare"`, `"angle"` or `"labeled"`, and `"angle"` means no preview; a `buzz://plugin?id=<id>` link goes only to plugin `<id>`'s renderers, then Buzz's own, whatever another plugin's `order`), `registerLinkPreview` (offered HTTPS links and, on current hosts, `buzz://plugin?id=<id>` links, which only plugin `<id>` may claim; props include `dismiss?`, present only when the viewer may edit the message; it rewrites that link to `<url>`, or a labeled one to `[label](<url>)`, which gets no card either, and `report?(content)`, where a card says it is `"loading"`, `"found"` or `"empty"`; the host hides empty cards beside one that found something and keeps only the first when all are empty, and a card that never reports counts as found. A message previews only the first five links a renderer claims, and the rest stay plain links. With `drafts: true` the card also previews a link in the composer before it's sent, where `messageId` is absent and `dismiss` rewrites the draft; without it the card waits for the sent message, and the draft shows no card for that link. A link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card; the host draws its cards in a fixed slot, and `sizes(url)` says whether a link's card can draw large, see [Message cards](#message-cards)), [`registerOutgoingTitlePolicy`](#request-a-thread-title-on-send), `registerSendGate`, `registerDetailsPolicy` (see [Open details messages](#open-details-messages)), [`registerThreadBroadcastPolicy`](#thread-broadcast-choice), `registerComposerDefault` (see [Default composer recipient](#default-composer-recipient)), and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, SmallCard, DocumentEditor, ImageViewer, MembersDialog, Workspace) and `draftMessage` (see [Deliver a composer draft](#deliver-a-composer-draft)) |
-| `agents` | Agent tools and instructions | `ctx.agents.addTool({ name, description, inputSchema, call })`; `addInstructions({ id, text })`; `wake`; `registerAvatarSource({ id, title, icon, image, component })` adds an avatar picker tab: the component calls `choose(seed)` and the host draws that seed once with `image(seed)` for the preview and Save (see `AgentAvatarSource`); hooks need `host.agentHooks` |
+| `agents` | Agent tools and instructions | `ctx.agents.addTool({ name, description, inputSchema, call })`, with `askOwner` to [ask the owner first](#added-tools-that-ask-the-owner-first); `addInstructions({ id, text })`; `wake`; `registerAvatarSource({ id, title, icon, image, component })` adds an avatar picker tab: the component calls `choose(seed)` and the host draws that seed once with `image(seed)` for the preview and Save (see `AgentAvatarSource`); hooks need `host.agentHooks` |
 | `shortcuts` | Key bindings and keymap scopes | `ctx.shortcuts.register({ id, title, binding, run })`, `ctx.shortcuts.pushScope(handler)` |
 | `shortcuts` | Observe ordinary Reload Buzz from any screen | `ctx.shortcuts.onReload?.(listener)` in `apply`, below. Older hosts lack it. |
 | `commands` | Public host commands | `ctx.commands.run(id)`, `ctx.commands.canRun(id)`, `ctx.commands.ids()` |
@@ -2177,6 +2177,94 @@ runs the tool on this device and posts through the provider as the agent.
 - Older hosts ignore `hosted` and `remote.tools` and lack `callHostedTool`.
   Call it as `ctx.agents.callHostedTool?.(call)` and treat a missing method as
   no hosted tools.
+
+## Added tools that ask the owner first
+
+A tool can make a call wait for the agent's owner, for actions an agent
+shouldn't take alone, such as paying an invoice or sending an email.
+
+```ts
+if (ctx.agents.toolRequests === true)
+  ctx.agents.addTool({
+    name: "billing_pay",
+    description: "Pay an invoice.",
+    inputSchema: { type: "object", properties: { invoice: { type: "string" } } },
+    askOwner: (args) => ({
+      question: `Pay invoice ${String(args.invoice)}?`,
+      summary: "Charges the saved card.",
+    }),
+    call: async (client, context, args) => pay(String(args.invoice)),
+  });
+```
+
+- `askOwner(args, context)` answers with what the owner reads: `question`, one
+  line of at most 120 characters, and optionally `summary`, one line of at most
+  200 saying what a Yes does. Answer `undefined` to run this call now, such as
+  under a limit your plugin keeps. A throw is a tool error and nothing runs.
+- A waiting call is saved on this device with its exact arguments, and the
+  agent's call returns at once. The owner answers **Yes**, **No** or **Change**
+  on a card in the conversation. The card shows the arguments in full; the
+  message that carries it holds only `question`, which that conversation's
+  members can read, so keep private values out of it.
+- On Yes, Buzz calls `call` once with the saved arguments and wakes the agent
+  with the result. An image, or a text over 256 KiB, is not in the wake and is
+  not saved: Buzz holds it until it restarts, and the wake tells the agent to
+  get it with `media_get`. `client` is the agent's, but it cannot read files,
+  and `context` holds the conversation as the call named it, without `session`.
+- An answer that still waits for a busy agent when the app stops, or whose turn
+  could not start, is told later.
+- Before a Yes counts, Buzz confirms that this copy still runs the agent. If
+  another copy runs it, or that can't be confirmed, `call` does not run and the
+  request stays open.
+- `call` has no timeout, and automatic updates wait for it as they do for a
+  working agent. The agent's type cannot change meanwhile either, so limit
+  your own waits. `client.signal` aborts when the agent is deleted or stops running in this copy of Buzz, your plugin is
+  turned off or replaced, or the owner signs out. What `call` returns still
+  counts then. If it throws instead, or the app stops during it, the request
+  ends as unknown: the agent is told it may or may not have happened. So does
+  one that throws after its community was connected again, which ends what
+  `client` can do without the abort. No request is ever called again.
+- A protected agent's policy checks the saved call again after the Yes, as the
+  policy is by then. If it refuses, `call` does not run, and the card and the
+  agent are told so. The policy also checks what `call` returns or throws before
+  the agent is told, as for any tool. What it refuses is withheld from the agent
+  and not saved; the card still says that the call ran or failed.
+- Only the owner's click on the card answers, and a Yes runs only what that card
+  showed. A plugin can't answer requests, and `ctx.agents.storage` leaves them
+  out.
+- Where `ctx.agents.approvedRequests === true`, a plugin can read the requests
+  for its own tools. `pendingRequests()` lists those that wait, as
+  `{ id, agent, tool, args, question, channel, root?, askedAt }`;
+  `ctx.agents.subscribe` tells when it changes, but not when one expires: that
+  one is left out from the next read on. The call that follows a Yes has
+  `context.request`, and `approvedRequest(id)` gives
+  `{ id, tool, args, state }` for it. `state` is `"approved"` only while Buzz
+  runs that call, then `"done"`, `"failed"` or, when it was cut off as above,
+  `"unknown"`, which a result that is still saved later replaces. A call that
+  was told to stop stays `"approved"` until it ends, so check `client.signal`
+  too before you act. It is `undefined` for a request the
+  owner did not approve. Both show only the requests of the owner who is signed
+  in.
+- Before `askOwner`, Buzz checks the arguments against `inputSchema` and refuses
+  a field it doesn't declare. A schema with a keyword Buzz can't check, such as
+  `$ref` or `pattern`, can't be asked with.
+- Refused, never shortened: longer words, arguments over 4000 characters as
+  JSON, and control or invisible characters in either. Line breaks and tabs are
+  fine in arguments. The joiners U+200C and U+200D pass only inside a joined
+  emoji (U+200D) or between two letters of Arabic or an Indic script. An agent
+  holds at most 16 open requests, and one expires after 7 days.
+- While Buzz can't open its agent storage, a call that asks is refused and no
+  open request can be answered, until Buzz is restarted.
+- A call from a conversation the owner can't read, or can't be confirmed to
+  read, is refused before anything is saved or posted, and the agent is told to
+  ask in one its owner is in.
+- A call outside a conversation is refused. `askOwner` cannot be combined with
+  `hosted` or `operation`.
+- Other plugins and agent types can read your tool through `ctx.agents.tools()`.
+  Its `call` there goes through `askOwner` too. The client and context of such a
+  call are what its caller says, so decide from the arguments.
+- Older hosts ignore `askOwner` and would run the tool unasked, so add the tool
+  only where `ctx.agents.toolRequests === true`.
 
 ## Deliver a composer draft
 

@@ -1627,26 +1627,93 @@ async fn upload(
     serde_json::from_slice(&body).map_err(|_| "Invalid upload receipt".into())
 }
 
-/// The URL of repository `repo` of `owner` in the agent's community, and the
-/// headers Git sends there as the agent for the next minute, one per line:
+/// The repository URL and the Git access supported by this Desktop build.
+/// On a federated community the bundled launcher obtains a scoped credential.
+/// Legacy builds use the headers Git sends as the agent for the next minute:
 /// `Authorization`, then the agent's sign-in evidence when the community
 /// requires it. The key stays native. These are the only assertion headers
 /// that leave native code: the NIP-98 proof grants only that repository for 60
 /// seconds; the assertion is scoped to the relay for its issuer's lifetime and
 /// is bound to the agent's key (NIP-FI, Assertion–key binding).
 #[tauri::command]
-pub(crate) async fn app_agent_git_auth(
+pub(crate) async fn app_agent_git_auth<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: tauri::State<'_, AppAgentHost>,
     pubkey: String,
     relay: String,
     owner: String,
     repo: String,
+    scoped_git: Option<bool>,
 ) -> Result<Value, String> {
-    let (agent, key, evidence) = state.signer_for(pubkey, relay, GIT_EVIDENCE).await?;
+    use tauri::Manager as _;
+    let credentials = app.state::<crate::credential_service::CredentialService>();
+    let (member, stamp) = state.caller_stamp(pubkey.clone(), relay.clone()).await?;
+    let origin = member.relay.replacen("wss://", "https://", 1);
+    let launcher = bundled_git_carrier(&app).filter(|_| scoped_git == Some(true));
+    let launcher = if launcher.is_some()
+        && credentials
+            .exact_git_proofs(origin.trim_end_matches('/'))
+            .await
+    {
+        launcher
+    } else {
+        None
+    };
+    let margin = if launcher.is_some() {
+        Duration::ZERO
+    } else {
+        GIT_EVIDENCE
+    };
+    let (agent, key, evidence) = state.signer_at(pubkey, relay, stamp, margin).await?;
+    if let Some(launcher) = launcher.filter(|_| evidence.header().is_some()) {
+        let url = agent.git_repository_url(&owner, &repo)?;
+        evidence.dispatch()?;
+        return Ok(serde_json::json!({ "url": url, "launcher": launcher }));
+    }
     let (url, auth) = agent.git_auth(&key, &owner, &repo)?;
     let auth = serde_json::to_vec(&auth).map_err(|_| "Could not authorize Git")?;
     evidence.dispatch()?;
     Ok(serde_json::json!({ "url": url, "header": git_headers(&auth, evidence.header()) }))
+}
+
+fn bundled_git_carrier<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let _ = app;
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        use tauri::Manager;
+        app.path()
+            .resource_dir()
+            .ok()
+            .and_then(|root| bundled_git_carrier_at(&root))
+    }
+}
+
+#[cfg(not(windows))]
+fn bundled_git_carrier_at(root: &std::path::Path) -> Option<String> {
+    let path = root.join("bin/buzz");
+    if !path.is_absolute() || !path.is_file() {
+        return None;
+    }
+    path.into_os_string().into_string().ok()
+}
+
+#[cfg(all(test, not(windows)))]
+#[test]
+fn bundled_git_carrier_requires_the_buzz_launcher() {
+    let resources = tempfile::tempdir().unwrap();
+    let bin = resources.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(bin.join("git-remote-buzz"), b"helper").unwrap();
+    assert!(bundled_git_carrier_at(resources.path()).is_none());
+    std::fs::write(bin.join("buzz"), b"launcher").unwrap();
+    assert_eq!(
+        bundled_git_carrier_at(resources.path()).as_deref(),
+        bin.join("buzz").to_str()
+    );
 }
 
 /// How long the Git headers must stay valid: the minute the `repo` tool

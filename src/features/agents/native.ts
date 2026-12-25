@@ -136,7 +136,9 @@ export type AgentMedia = Readonly<{
   preview?: string;
 }>;
 /** A repository's URL and the `Authorization` header Git sends there. */
-export type GitAuth = Readonly<{ url: string; header: string }>;
+export type GitAuth = Readonly<
+  { url: string; header: string } | { url: string; launcher: string }
+>;
 export type AgentsNative = {
   list(): Promise<readonly AgentIdentity[]>;
   /** Generates a key, has the signed-in owner attest it, and saves both. */
@@ -255,7 +257,12 @@ export type AgentsNative = {
   media(member: Membership, url: string): Promise<AgentMedia>;
   /** A repository's URL in the agent's community and the Git header that
    * authorizes it there as the agent for a minute. */
-  gitAuth(member: Membership, owner: string, repo: string): Promise<GitAuth>;
+  gitAuth(
+    member: Membership,
+    owner: string,
+    repo: string,
+    scopedGit?: boolean,
+  ): Promise<GitAuth>;
   /** Writes memory entry `slug`, encrypted to the owner, newer than `after`;
    * a `null` body deletes it. */
   remember(
@@ -425,8 +432,14 @@ export const nativeAgents = (): AgentsNative | undefined =>
           invoke("app_agent_upload", { pubkey, relay, data, mime }),
         media: ({ pubkey, relay }, url) =>
           invoke("app_agent_media", { pubkey, relay, url }),
-        gitAuth: ({ pubkey, relay }, owner, repo) =>
-          invoke("app_agent_git_auth", { pubkey, relay, owner, repo }),
+        gitAuth: ({ pubkey, relay }, owner, repo, scopedGit) =>
+          invoke("app_agent_git_auth", {
+            pubkey,
+            relay,
+            owner,
+            repo,
+            scopedGit,
+          }),
         remember: ({ pubkey, relay }, slug, body, after) =>
           invoke("app_agent_remember", { pubkey, relay, slug, body, after }),
         publishProfile: ({ pubkey, relay }, force) =>

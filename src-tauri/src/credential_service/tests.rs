@@ -1075,6 +1075,221 @@ async fn evidence_is_the_bare_assertion_the_cli_prefixes_once() {
     assert_eq!(agent::settled(served).await.len(), 2);
 }
 
+#[tokio::test]
+async fn a_git_scope_signs_only_its_repo_and_service_and_renews_evidence() {
+    use crate::federated_identity::agent::tests as issuer;
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use base64::Engine;
+
+    let probe = issuer::fixture("http://unused".into());
+    let now = unix_now().unwrap();
+    let first = issuer::issued(&probe.agent, json!({ "exp": now + 30 }));
+    let second = issuer::issued(&probe.agent, json!({}));
+    let (base, served) = issuer::issuer(vec![
+        (200, issuer::enrolled(&probe.agent.owner)),
+        (200, first.clone()),
+        (200, second.clone()),
+    ])
+    .await;
+    let fiat = issuer::fixture(base);
+    let fixture = fixture_with(
+        probe.agent,
+        probe.key,
+        FederatedIdentity::unconfigured(),
+        fiat.tokens,
+    );
+    let trace_path = fixture._dir.path().join("provider.jsonl");
+    fixture.service.0.git_trace.capture(&trace_path);
+    let (issued, parent) = bound(&fixture).await;
+    let repo = format!("https://relay.example/git/{}/widgets", fixture.agent.owner);
+    let service = "git-upload-pack";
+    let scope = ask(
+        &fixture,
+        &parent,
+        "git_scope",
+        &[&format!("{repo}.git"), service],
+    )
+    .await;
+    assert_eq!(scope.0, StatusCode::OK, "{}", scope.1);
+    let scope = serde_json::from_str::<Value>(scope.1["result"].as_str().unwrap()).unwrap();
+    assert_eq!(scope["repo_url"], repo);
+    assert_eq!(
+        scope["url"].as_str(),
+        fixture.service.0.endpoint.get().map(String::as_str)
+    );
+    let token = scope["token"].as_str().unwrap();
+
+    let discovery = format!("{repo}/info/refs?service={service}");
+    let rpc = format!("{repo}/{service}");
+    async fn authorize(
+        fixture: &Fixture,
+        token: &str,
+        method: &str,
+        url: &str,
+    ) -> (StatusCode, Value) {
+        ask(fixture, token, "git_http_auth", &[method, url]).await
+    }
+    let check = |reply: (StatusCode, Value), method, url, assertion: &Value| {
+        assert_eq!(reply.0, StatusCode::OK, "{}", reply.1);
+        let headers: Value = serde_json::from_str(reply.1["result"].as_str().unwrap()).unwrap();
+        let assertion_header = headers["federated_identity"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("Bearer ")
+            .unwrap();
+        assert_eq!(assertion_header, assertion["assertion"].as_str().unwrap());
+        let claims = URL_SAFE_NO_PAD
+            .decode(assertion_header.split('.').nth(1).unwrap())
+            .unwrap();
+        let claims: Value = serde_json::from_slice(&claims).unwrap();
+        let proof = headers["authorization"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("Nostr ")
+            .unwrap();
+        let bytes = STANDARD.decode(proof).unwrap();
+        let event: nostr::event::Event = serde_json::from_slice(&bytes).unwrap();
+        event.verify().unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["pubkey"], claims["nostr_pubkey"]);
+        assert_eq!(value["pubkey"], fixture.agent.pubkey);
+        assert_eq!(value["kind"], 27235);
+        let tags = value["tags"].as_array().unwrap();
+        assert!(tags.contains(&json!(["u", url])));
+        assert!(tags.contains(&json!(["method", method])));
+        assert!(tags.contains(&serde_json::from_str::<Value>(&fixture.agent.auth).unwrap()));
+        event.id
+    };
+
+    let first_id = check(
+        authorize(&fixture, token, "GET", &discovery).await,
+        "GET",
+        &discovery,
+        &first,
+    );
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+    let post = check(
+        authorize(&fixture, token, "POST", &rpc).await,
+        "POST",
+        &rpc,
+        &second,
+    );
+    let repeated = check(
+        authorize(&fixture, token, "POST", &rpc).await,
+        "POST",
+        &rpc,
+        &second,
+    );
+    assert_ne!(repeated, post);
+    let alias = format!("{repo}.git/info/refs?service={service}");
+    let alias_id = check(
+        authorize(&fixture, token, "GET", &alias).await,
+        "GET",
+        &alias,
+        &second,
+    );
+    assert_eq!(issuer::settled(served).await.len(), 3);
+
+    for (method, url) in [
+        ("GET", repo.clone()),
+        ("POST", format!("{repo}/git-receive-pack")),
+        ("GET", format!("{repo}/info/refs?service=git-receive-pack")),
+        ("POST", format!("{repo}-other/git-upload-pack")),
+        ("POST", format!("{repo}.git.git/git-upload-pack")),
+        ("POST", format!("{rpc}?extra=1")),
+        ("GET", rpc.clone()),
+    ] {
+        assert_eq!(
+            error(&authorize(&fixture, token, method, &url).await),
+            (StatusCode::FORBIDDEN, "denied")
+        );
+    }
+    let other_origin = repo.replace("relay.example", "other.example");
+    assert_eq!(
+        error(&ask(&fixture, &parent, "git_scope", &[&other_origin, service]).await),
+        (StatusCode::FORBIDDEN, "denied"),
+    );
+    for method in ["sign_event", "federated_identity", "git_scope"] {
+        assert_eq!(
+            error(&ask(&fixture, token, method, &[]).await),
+            (StatusCode::FORBIDDEN, "denied"),
+        );
+    }
+
+    // A handle dies with the caller even while it still has time remaining.
+    drop(issued);
+    assert_eq!(
+        error(&authorize(&fixture, token, "GET", &discovery).await),
+        (StatusCode::UNAUTHORIZED, "revoked")
+    );
+    let trace = std::fs::read_to_string(trace_path).unwrap();
+    let records = trace
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        records,
+        [first_id, post, repeated, alias_id].map(|id| json!({
+            "action": "issued",
+            "event_id": id.to_hex(),
+            "scope_repo": repo,
+            "scope_op": service,
+        }))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_expired_git_scope_cannot_fall_back_to_its_live_parent() {
+    let fixture = fixture();
+    let (_issued, parent) = bound(&fixture).await;
+    let repo = format!("https://relay.example/git/{}/widgets", fixture.agent.owner);
+    let scope = ask(&fixture, &parent, "git_scope", &[&repo, "git-receive-pack"]).await;
+    assert_eq!(scope.0, StatusCode::OK, "{}", scope.1);
+    let scope: Value = serde_json::from_str(scope.1["result"].as_str().unwrap()).unwrap();
+    let token = scope["token"].as_str().unwrap();
+    let rpc = format!("{repo}/git-receive-pack");
+
+    // Ordinary relays have no FI assertion. The scoped NIP-98 proof still works.
+    let proof = ask(&fixture, token, "git_http_auth", &["POST", &rpc]).await;
+    assert_eq!(proof.0, StatusCode::OK, "{}", proof.1);
+    let proof: Value = serde_json::from_str(proof.1["result"].as_str().unwrap()).unwrap();
+    assert_eq!(proof["federated_identity"], "");
+    tokio::time::advance(Duration::from_secs(10 * 60)).await;
+    assert_eq!(
+        error(&ask(&fixture, token, "git_http_auth", &["POST", &rpc]).await),
+        (StatusCode::UNAUTHORIZED, "revoked"),
+    );
+    assert_eq!(
+        error(&ask(&fixture, &parent, "git_http_auth", &["POST", &rpc]).await),
+        (StatusCode::FORBIDDEN, "denied"),
+    );
+    assert_eq!(
+        ask(&fixture, &parent, "get_public_key", &[]).await.0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn scoped_git_requires_evidence_for_a_configured_fi_community() {
+    let identity = crate::federated_identity::testing::restoring();
+    // Discovery yields no assertion, but the Desktop config still covers this host.
+    identity.discovered(RELAY, false);
+    let fixture = fixture_signed_in(identity);
+    let (_issued, parent) = bound(&fixture).await;
+    let repo = format!("https://relay.example/git/{}/widgets", fixture.agent.owner);
+    let scope = ask(&fixture, &parent, "git_scope", &[&repo, "git-upload-pack"]).await;
+    assert_eq!(scope.0, StatusCode::OK, "{}", scope.1);
+    let scope: Value = serde_json::from_str(scope.1["result"].as_str().unwrap()).unwrap();
+    let token = scope["token"].as_str().unwrap();
+    let url = format!("{repo}/info/refs?service=git-upload-pack");
+    assert_eq!(
+        error(&ask(&fixture, token, "git_http_auth", &["GET", &url]).await),
+        (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_token_is_rate_limited_and_recovers() {
     let fixture = fixture();

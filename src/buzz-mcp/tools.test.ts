@@ -7006,6 +7006,22 @@ const announcing = (events: BuzzEvent[]) => {
   return { client, published };
 };
 
+it("gives a scoped Git command without putting credentials in the repo tool response", async () => {
+  const { client } = fake([
+    hive({ [bob]: "admin" }),
+    repo(bob, "hive", ["chan"]),
+  ]);
+  const url = `https://relay/git/${bob}/hive.git`;
+  client.gitAuth = vi.fn(async () => ({
+    url,
+    launcher: "/Buzz Foundation/bin/buzz",
+  }));
+  const answer = await callTool(client, { channel: "chan" }, "repo", {});
+  expect(answer).toBe(
+    `hive: ${url}\n'/Buzz Foundation/bin/buzz' git clone '${url}'\nUse '/Buzz Foundation/bin/buzz' git fetch or '/Buzz Foundation/bin/buzz' git push for later operations.`,
+  );
+});
+
 it("gives the channel's repository and a Git header signed for it", async () => {
   const { client } = fake([
     hive({ [bob]: "admin", [alice]: "member" }),

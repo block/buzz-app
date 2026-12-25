@@ -66,6 +66,57 @@ async fn an_approved_pairing_acts_as_the_human_on_its_relay() {
 }
 
 #[tokio::test]
+async fn a_git_scope_under_a_pairing_uses_the_owner_and_dies_with_the_pairing() {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+
+    let owner = human_pubkey().await;
+    let (base, assertion, issuer) = testing::issuer(&owner, RELAY).await;
+    let fixture = fixture_signed_in(testing::signed_in(base, RELAY, true));
+    fixture.service.start_in(None).await.unwrap();
+    let parent = paired(&fixture).await;
+    let repo = format!("https://relay.example/git/{owner}/widgets");
+    let service = "git-receive-pack";
+    let result = ask(&fixture, &parent, "git_scope", &[&repo, service]).await;
+    assert_eq!(result.0, StatusCode::OK, "{}", result.1);
+    let scope: Value = serde_json::from_str(result.1["result"].as_str().unwrap()).unwrap();
+    let token = scope["token"].as_str().unwrap();
+    let upstream = format!("{repo}/{service}");
+    let result = ask(&fixture, token, "git_http_auth", &["POST", &upstream]).await;
+    assert_eq!(result.0, StatusCode::OK, "{}", result.1);
+    let headers: Value = serde_json::from_str(result.1["result"].as_str().unwrap()).unwrap();
+    assert_eq!(headers["federated_identity"], format!("Bearer {assertion}"));
+    let authorization = headers["authorization"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("Nostr ")
+        .unwrap();
+    let event = STANDARD.decode(authorization).unwrap();
+    let signed: nostr::event::Event = serde_json::from_slice(&event).unwrap();
+    signed.verify().unwrap();
+    assert_eq!(signed.pubkey.to_hex(), owner);
+    let event: Value = serde_json::from_slice(&event).unwrap();
+    assert!(event["tags"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(["u", upstream])));
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), issuer)
+            .await
+            .unwrap()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    assert!(fixture.service.0.pairings.clear().await.is_ok());
+    assert_eq!(
+        error(&ask(&fixture, token, "git_http_auth", &["POST", &upstream]).await),
+        (StatusCode::UNAUTHORIZED, "revoked"),
+    );
+}
+
+#[tokio::test]
 async fn only_the_digest_is_saved() {
     let fixture = fixture();
     let token = paired(&fixture).await;

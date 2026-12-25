@@ -831,6 +831,9 @@ pub fn prepare_url(url: &str, sha256: &str, bytes: Vec<u8>) -> Result<PreparedIm
     Ok(prepared)
 }
 
+/// The host owns the carrier and applies its transport policy to every child.
+pub type ConfigureGitProxy = Box<dyn Fn(&mut Command) -> [(String, String); 2] + Send>;
+
 struct Git {
     scratch: tempfile::TempDir,
     deadline: Instant,
@@ -838,6 +841,7 @@ struct Git {
     /// Repository URL and its NIP-98 token. Git sends the header only to that URL prefix.
     authorization: Option<(String, String)>,
     federated_header: Option<String>,
+    proxy_config: Option<ConfigureGitProxy>,
     retired: Option<Box<dyn Fn() -> bool + Send>>,
     /// Blobs may be absent and are fetched on demand by Git's own follow-up fetches, which
     /// inherit this command's configuration and environment.
@@ -865,6 +869,7 @@ impl Git {
             ssh_auth_sock: None,
             authorization: None,
             federated_header: None,
+            proxy_config: None,
             retired: None,
             promisor: false,
             branch_only: false,
@@ -934,6 +939,10 @@ impl Git {
         // with no review comes only from the address the person installed from.
         if self.authorization.is_some() || self.branch_only {
             settings.push(("http.followRedirects".into(), "false".into()));
+        }
+        if let Some(config) = &self.proxy_config {
+            command.args(["-c", "protocol.http.allow=always"]);
+            settings.extend(config(&mut command));
         }
         if !settings.is_empty() {
             command.env("GIT_CONFIG_COUNT", settings.len().to_string());
@@ -1517,6 +1526,44 @@ pub fn prepare_git_authorized(
         retired,
         access,
         false,
+        None,
+    )
+}
+
+/// Read a community repository through the host's per-invocation loopback proxy.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_git_proxy(
+    repository: &str,
+    reference: &str,
+    path: Option<&str>,
+    required: Option<RequiredCommit<'_>>,
+    retired: Option<Box<dyn Fn() -> bool + Send>>,
+    access: &AccessRules,
+    local_url: &str,
+    config: ConfigureGitProxy,
+) -> Result<PreparedImport> {
+    let local = url::Url::parse(local_url).map_err(err)?;
+    if local.scheme() != "http"
+        || local.host_str() != Some("127.0.0.1")
+        || local.port().is_none()
+        || !local.username().is_empty()
+        || local.password().is_some()
+        || local.query().is_some()
+        || local.fragment().is_some()
+    {
+        return Err("Invalid local Git proxy URL".into());
+    }
+    prepare_git_with(
+        repository,
+        reference,
+        path,
+        required,
+        None,
+        None,
+        retired,
+        access,
+        false,
+        Some((local_url, config)),
     )
 }
 
@@ -1538,6 +1585,7 @@ pub fn prepare_git_branch(
         None,
         access,
         true,
+        None,
     )
 }
 
@@ -1552,6 +1600,7 @@ fn prepare_git_with(
     retired: Option<Box<dyn Fn() -> bool + Send>>,
     access: &AccessRules,
     branch_only: bool,
+    proxy: Option<(&str, ConfigureGitProxy)>,
 ) -> Result<PreparedImport> {
     let url = repository_url(repository)?;
     let reference = reference.trim();
@@ -1585,7 +1634,7 @@ fn prepare_git_with(
     git.retired = retired;
     // Without a home directory `~/` sockets cannot be found, so no rule applies.
     let transport = match dirs::home_dir() {
-        Some(home) => access.resolve(&url, authorization.is_some(), &home)?,
+        Some(home) => access.resolve(&url, authorization.is_some() || proxy.is_some(), &home)?,
         None => Transport {
             clone_url: url.clone(),
             ssh_auth_sock: None,
@@ -1600,21 +1649,22 @@ fn prepare_git_with(
         );
     }
     git.ssh_auth_sock = transport.ssh_auth_sock.clone();
-    let prepared = acquire(
-        &mut git,
-        &url,
-        &transport.clone_url,
-        reference,
-        scope,
-        required,
-    )
-    .map_err(|error| match &transport.rule {
-        Some(rule) => format!(
-            "{error} (repository access rule {rule}, agent socket {})",
-            agent_label(&transport)
-        ),
-        None => error,
-    })?;
+    let clone_url = if let Some((local_url, config)) = proxy {
+        git.proxy_config = Some(config);
+        local_url
+    } else {
+        &transport.clone_url
+    };
+    let prepared =
+        acquire(&mut git, &url, clone_url, reference, scope, required).map_err(|error| {
+            match &transport.rule {
+                Some(rule) => format!(
+                    "{error} (repository access rule {rule}, agent socket {})",
+                    agent_label(&transport)
+                ),
+                None => error,
+            }
+        })?;
     if git.retired.as_ref().is_some_and(|retired| retired()) {
         return Err("Repository authorization retired".into());
     }

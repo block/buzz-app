@@ -26,7 +26,10 @@ import {
   SESSION_ADMISSION_PREFIX,
   type AgentSessionRouter,
 } from "../../features/agents/session-admission";
-import { memoryStorage } from "../../features/agents/test-fakes";
+import {
+  memoryStorage,
+  repositoryAccess,
+} from "../../features/agents/test-fakes";
 import {
   PROMPTS_BUDGET,
   sessionPrompts,
@@ -156,6 +159,7 @@ function setup(
   thread: readonly EventData[] = [],
   options: Readonly<{
     hold?: boolean;
+    target?: ConstructorParameters<typeof ClaudeRuntime>[11];
     starting?: Promise<void>;
     workflowAuthority?: string;
     signal?: AbortSignal;
@@ -375,7 +379,7 @@ function setup(
     undefined,
     undefined,
     undefined,
-    undefined,
+    options.target,
     undefined,
     options.readyReads,
     options.gatewayRoute,
@@ -536,6 +540,41 @@ it("names each saved session's channel as the community lists it, and omits one 
   ]);
 });
 
+it("gives remote Claude a signed clone command for the guest", async () => {
+  const event = message("1", "@Claude clone the repo");
+  const f = setup([event], {
+    hold: true,
+    target: {
+      workspace: "/guest/project",
+      signal: new AbortController().signal,
+      spawn: vi.fn(),
+      resolveDirectory: async (path) => path,
+      readFile: async () => new Uint8Array(),
+      workingUntil: () => {},
+      dispose: async () => {},
+    },
+  });
+  Object.assign(f.agent, repositoryAccess(event, channel));
+  await f.deliver({ type: "mention", event });
+  await flush(10);
+  const worker = f.claudes().find((process) => process.prompts.length);
+  const repo = await mcp(worker, 1, "tools/call", {
+    name: "repo",
+    arguments: {},
+  });
+  worker?.finish();
+  const url = `https://relay/git/${alice}/hive.git`;
+  expect(repo).toMatchObject({
+    content: [
+      {
+        text: expect.stringContaining(
+          `git -c http.${url}.extraHeader='Authorization: Nostr abc' clone ${url}`,
+        ),
+      },
+    ],
+  });
+});
+
 it("hands a mention to its thread's session", async () => {
   const root = message("1", "Build is red");
   const mention = message("2", "@Claude can you look?", {
@@ -546,7 +585,10 @@ it("hands a mention to its thread's session", async () => {
       ["p", self],
     ],
   });
-  const { deliver, published, claudes } = setup([root, mention]);
+  const { deliver, published, claudes, agent } = setup([root, mention], {
+    hold: true,
+  });
+  Object.assign(agent, repositoryAccess(root, channel));
   await deliver({ type: "mention", event: mention });
   await flush(10);
   const claude = claudes().find((process) => process.prompts.length);
@@ -570,6 +612,21 @@ it("hands a mention to its thread's session", async () => {
   expect(claude?.options.cwd).toBe("~/.buzz");
   // It runs the agent, so it asks for the agent environment variables.
   expect(claude?.options.secrets).toEqual(["agent-env"]);
+  const repo = await mcp(claude, 1, "tools/call", {
+    name: "repo",
+    arguments: {},
+  });
+  claude?.finish();
+  expect(repo).toMatchObject({
+    content: [
+      {
+        text: expect.stringContaining(
+          `'/Buzz Foundation/bin/buzz' git clone 'https://relay/git/${alice}/hive.git'`,
+        ),
+      },
+    ],
+  });
+  expect(JSON.stringify(repo)).not.toContain("Authorization:");
   expect(published).toEqual([]);
 });
 

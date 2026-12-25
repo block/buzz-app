@@ -4330,6 +4330,7 @@ export class CodexRuntime {
     const { agent } = owner;
     const client = () =>
       appClient(agent, {
+        scopedGit: !this.target,
         attentionSession: call.threadId,
         workspaceContext:
           community ||

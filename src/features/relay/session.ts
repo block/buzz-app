@@ -1,3 +1,4 @@
+import { isolateListener } from "./isolate-listener";
 import { threadChannel, threadReference } from "./thread-reference";
 import type { LocalAgentSource } from "../agents/local-activity";
 // FOUNDATION: One relay session owns reads, local intent, delivery and shared views.
@@ -909,7 +910,7 @@ export function createRelaySession(
         const pending = new Set([...notifications, ...quiet.take()]);
         notifications.clear();
         quiet.immediately(() => {
-          for (const listener of pending) notify(listener);
+          for (const listener of pending) notify(isolateListener(listener));
         });
         for (const revoked of [...followRevocations]) revoked();
       }
@@ -1971,10 +1972,7 @@ export function createRelaySession(
     relayAuthor: transport?.relayAuthor ?? "",
     rosterAuthors,
     held: nipMa ? heldRoster : undefined,
-    confirmLeft: nipMa
-      ? async (id, signal) =>
-          (await channels.unlisted([id], signal)).includes(id)
-      : undefined,
+    confirmLeft: nipMa ? channels.confirmLeft : undefined,
     canAccess: (id) => !closed && channels.canParticipate(id),
     acceptDiscovery: (events) => channels.acceptDiscovery(events),
     listed: (id) => {
@@ -2207,10 +2205,11 @@ export function createRelaySession(
       options?: Readonly<{ traffic?: boolean }>,
     ) {
       const offChannels = channels.queries.subscribeList(listener, options);
+      const activityListener = isolateListener(listener);
       const offActivity =
         options?.traffic === false
-          ? channelActivity.subscribeSettled(listener)
-          : channelActivity.subscribe(listener);
+          ? channelActivity.subscribeSettled(activityListener)
+          : channelActivity.subscribe(activityListener);
       return () => {
         offChannels();
         offActivity();
@@ -5321,7 +5320,11 @@ export function createRelaySession(
       : undefined,
     channelLifecycle: lifecycle.capability,
     channelDetails: details.capability,
-    memberAdministration: memberAdministration.capability,
+    memberAdministration: Object.freeze({
+      ...memberAdministration.capability,
+      subscribe: (listener: () => void) =>
+        memberAdministration.capability.subscribe(isolateListener(listener)),
+    }),
     agentActivity: activity.queries,
     /** Asks one of the viewer's agents on another device to stop a turn;
      * only where the host signs control frames and the live socket sends. */
@@ -5823,10 +5826,10 @@ export function createRelaySession(
       };
       observations.add(receive);
       const unsubscribe = writes?.local.subscribe(() => checkLocal());
-      const reset = (clear = false) => {
+      const reset = isolateListener((clear: boolean = false) => {
         if (disposed) return;
         options?.onReset?.(clear);
-      };
+      });
       acceptedResets.add(reset);
       const dispose = () => {
         disposed = true;

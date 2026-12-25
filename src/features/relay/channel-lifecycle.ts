@@ -154,10 +154,16 @@ export function createChannelLifecycle({
   held?: HeldAnswer | undefined;
   /** NIP-MA: whether the writer's current roster, found the way the cleanup
    * of a failed send finds it (fresh metadata, then the chain followed to its
-   * signer, unfiltered), no longer lists the viewer. Absent: a viewer-scoped
+   * signer, unfiltered), no longer lists the viewer. Apply removal before
+   * releasing the writer check if so. Absent: a viewer-scoped
    * read of the signer asked decides. */
   confirmLeft?:
-    | ((id: string, signal: AbortSignal) => Promise<boolean>)
+    | ((
+        id: string,
+        signal: AbortSignal,
+        remove: (id: string) => void,
+        retry: <T>(read: () => Promise<T>) => Promise<T>,
+      ) => Promise<boolean>)
     | undefined;
   canAccess(id: string): boolean;
   acceptDiscovery(events: readonly RelayEvent[]): void;
@@ -809,8 +815,11 @@ export function createChannelLifecycle({
               // viewer, and removal revokes access and deletes saved state.
               // The viewer is gone only when discovery, settled on the
               // channel's current signer, holds a roster that omits them.
-              if (await reread(signal, () => confirmLeft(id, signal))) {
-                removed(id);
+              if (
+                await confirmLeft(id, signal, removed, (read) =>
+                  reread(signal, read),
+                )
+              ) {
                 for (const listener of removalListeners) listener(id);
                 return;
               }

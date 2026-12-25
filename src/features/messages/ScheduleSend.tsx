@@ -1,4 +1,6 @@
 import {
+  useId,
+  useLayoutEffect,
   useEffect,
   useEffectEvent,
   useRef,
@@ -13,6 +15,12 @@ import type {
   ScheduledSends,
 } from "../relay/scheduled-sends";
 import { writeClipboardText } from "../../shared/clipboard";
+import {
+  clockHourCycle,
+  type HourCycle,
+  useClockFormat,
+} from "../../shared/clock-preference";
+import type { TimeDraft } from "../../shared/design-system/ui/DateTimePicker";
 import { formatTime } from "../../shared/datetime";
 import {
   ClockIcon,
@@ -46,7 +54,10 @@ import {
   PopoverRoot,
   PopoverTitle,
 } from "../../shared/design-system/ui/Popover";
+import { useScheduleZones, type Conversation } from "./schedule-zones";
 import type { RelaySession } from "../relay/session";
+import { sameTimeZone } from "../profiles/local-time";
+import { TimeZonePicker } from "../profiles/TimeZoneField";
 import { ComposerSheet } from "./ComposerSheet";
 import {
   FutureTimePicker,
@@ -83,6 +94,7 @@ export function SchedulePopover({
   side = "top",
   open,
   onOpenChange,
+  conversation,
   title,
   confirmLabel,
   initial,
@@ -94,6 +106,7 @@ export function SchedulePopover({
   side?: "top" | "left";
   open: boolean;
   onOpenChange(open: boolean): void;
+  conversation?: Conversation | undefined;
   title: string;
   confirmLabel: string;
   /** Kept to the second when it is still in range and left untouched. */
@@ -112,6 +125,7 @@ export function SchedulePopover({
         data-schedule-popover=""
       >
         <ScheduleTimeForm
+          conversation={conversation}
           title={title}
           confirmLabel={confirmLabel}
           initial={initial}
@@ -124,7 +138,107 @@ export function SchedulePopover({
   );
 }
 
+// Leave room for the zone field, summary and actions in short windows.
+const shortWindow = () => window.matchMedia?.("(max-height: 46rem)");
+function subscribeHeight(change: () => void) {
+  const query = shortWindow();
+  query?.addEventListener("change", change);
+  return () => query?.removeEventListener("change", change);
+}
+const compactPicker = () => shortWindow()?.matches ?? false;
+
+function SendTimes({
+  hourCycle,
+  value,
+  zone,
+  zones,
+  onInteract,
+  direct,
+}: {
+  hourCycle: HourCycle;
+  value: Date;
+  zone: string;
+  zones: string[];
+  onInteract(): void;
+  direct: boolean;
+}) {
+  const summary = useRef<HTMLDivElement>(null);
+  const listFocused = useRef(false);
+  useLayoutEffect(() => {
+    if (zones.length < 2 && listFocused.current) {
+      listFocused.current = false;
+      summary.current?.focus();
+    }
+  }, [zones.length]);
+  const recipient = zones.length === 1 ? zones[0] : undefined;
+  const display = (timeZone?: string) =>
+    value.toLocaleString([], {
+      ...(timeZone ? { timeZone } : {}),
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "shortOffset",
+      hourCycle,
+    });
+  return (
+    <>
+      <div
+        ref={summary}
+        aria-label="Send times"
+        tabIndex={-1}
+        role="status"
+        className={`text-body-sm ${styles.times}`}
+      >
+        {!zones.some((name) => sameTimeZone(zone, name)) &&
+          (zones.length < 2 ||
+            !sameTimeZone(
+              zone,
+              Intl.DateTimeFormat().resolvedOptions().timeZone,
+            )) && (
+            <>
+              <span>Selected zone</span>
+              <strong>{display(zone)}</strong>
+            </>
+          )}
+        {recipient && (
+          <>
+            <span>{direct ? "Recipient" : recipient.replaceAll("_", " ")}</span>
+            <strong>{display(recipient)}</strong>
+          </>
+        )}
+        <span>Your time</span>
+        <strong>{display()}</strong>
+      </div>
+      {zones.length > 1 && (
+        <section
+          className={styles.zoneList}
+          aria-label="Local times"
+          onFocus={() => {
+            listFocused.current = true;
+            onInteract();
+          }}
+          onBlur={() => {
+            listFocused.current = false;
+          }}
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users scroll the list of zones.
+          tabIndex={0}
+        >
+          {zones.map((name) => (
+            <div className="text-body-sm" key={name}>
+              <strong>{name.replaceAll("_", " ")}</strong>
+              <div>{display(name)}</div>
+            </div>
+          ))}
+        </section>
+      )}
+    </>
+  );
+}
+
 function ScheduleTimeForm({
+  conversation,
   title,
   confirmLabel,
   initial,
@@ -132,6 +246,7 @@ function ScheduleTimeForm({
   close,
   confirm,
 }: {
+  conversation?: Conversation | undefined;
   title: string;
   confirmLabel: string;
   initial?: number | undefined;
@@ -140,11 +255,57 @@ function ScheduleTimeForm({
   confirm(at: number): Promise<void> | void;
 }) {
   const time = useFutureTime({ initial, maxAhead });
+  const compact = useSyncExternalStore(subscribeHeight, compactPicker);
+  useClockFormat();
+  const { zones, direct, loading, note } = useScheduleZones(conversation);
+  const errorId = useId();
+  const [draft, setDraft] = useState<TimeDraft>();
+  // Pin the displayed zone on interaction, including month navigation.
+  const [choice, setChoice] = useState<{
+    zone: string;
+    showSelector: boolean;
+  }>();
+  // A roster change may remove comparisons, never an editing zone. Only
+  // a direct recipient can supply a default for the whole conversation.
+  const preference = clockHourCycle();
+  const clock = Intl.DateTimeFormat([], {
+    hour: "numeric",
+    minute: "2-digit",
+    ...(preference ? { hourCycle: preference } : {}),
+  });
+  const { timeZone: deviceZone, hour12 } = clock.resolvedOptions();
+  // Keep the system's 12/24-hour choice, but display hours the field
+  // accepts even where midnight would be 0 AM (h11) or 24 (h24).
+  // Some 12-hour formats (fr-CM in Chromium) omit the period entirely.
+  // An edit to an evening time would then silently select the morning.
+  const hourCycle =
+    hour12 &&
+    clock.formatToParts(time.value).some((part) => part.type === "dayPeriod")
+      ? "h12"
+      : "h23";
+  // Defer an automatic zone change while a calendar day has focus. The
+  // calendar otherwise reinterprets that focused date as an instant.
+  const [calendarZone, setCalendarZone] = useState<string>();
+  const zone =
+    choice?.zone ??
+    calendarZone ??
+    (direct ? zones?.[0] : undefined) ??
+    deviceZone;
+  const showZone = !!zones || choice?.showSelector || zone !== deviceZone;
+  const pinZone = () => {
+    if (!choice || (showZone && !choice.showSelector))
+      setChoice({ zone, showSelector: showZone });
+  };
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
-  const { at, valid } = time;
+  const { at } = time;
+  const valid = time.valid && !draft?.error;
   const submit = async () => {
     if (!valid || pending) return;
+    if (at <= nowSeconds()) {
+      setError("Choose a time in the future.");
+      return;
+    }
     setPending(true);
     setError(undefined);
     try {
@@ -166,13 +327,75 @@ function ScheduleTimeForm({
       }}
     >
       <PopoverTitle>{title}</PopoverTitle>
-      <FutureTimePicker
-        time={time}
-        label="Send"
-        disabled={pending}
-        onChange={() => setError(undefined)}
-      />
-      <FutureTimeSummary time={time} verb="Sends" />
+      {showZone && (
+        <div onFocusCapture={direct === false ? pinZone : undefined}>
+          <TimeZonePicker
+            onOpen={pinZone}
+            value={zone}
+            disabled={pending}
+            onChange={(next) => {
+              setChoice({ zone: next, showSelector: true });
+              setError(undefined);
+            }}
+          />
+        </div>
+      )}
+      <div
+        onPointerDownCapture={pinZone}
+        onKeyDownCapture={({ key }) => {
+          if (
+            key.startsWith("Arrow") ||
+            ["PageUp", "PageDown", "Home", "End", "Enter", " "].includes(key)
+          )
+            pinZone();
+        }}
+      >
+        <FutureTimePicker
+          entry={{
+            onDayFocus: (focused) =>
+              setCalendarZone(focused ? zone : undefined),
+            errorId,
+            draft,
+            hourCycle,
+            edit: (next) => {
+              if (next) pinZone();
+              setDraft(next);
+              setError(undefined);
+            },
+          }}
+          layout={compact ? "compact" : "inline"}
+          timeZone={zone}
+          time={time}
+          label="Send"
+          disabled={pending}
+          onChange={() => {
+            pinZone();
+            setError(undefined);
+          }}
+        />
+      </div>
+      {draft?.error ? (
+        <p id={errorId} role="alert" className="text-body-sm text-danger">
+          {draft.error}
+        </p>
+      ) : (showZone || loading) && time.valid ? (
+        <SendTimes
+          hourCycle={hourCycle}
+          value={time.value}
+          zone={zone}
+          zones={zones ?? []}
+          onInteract={pinZone}
+          direct={!!direct}
+        />
+      ) : (
+        <FutureTimeSummary
+          time={time}
+          verb="Sends"
+          showOffset
+          hourCycle={hourCycle}
+        />
+      )}
+      {note && <p className="text-body-sm text-subtle">{note}</p>}
       {error && (
         <p role="alert" className="text-body-sm text-danger">
           {error}
@@ -314,6 +537,7 @@ function conversationSchedules(
  * suggestions, or a day and time picked beside the button.
  */
 export function ScheduleSend({
+  session,
   scheduled,
   channelId,
   rootId,
@@ -322,6 +546,7 @@ export function ScheduleSend({
   submenu,
   onPickerChange,
 }: {
+  session?: RelaySession;
   scheduled: ScheduledSends;
   channelId: string;
   rootId?: string;
@@ -447,6 +672,7 @@ export function ScheduleSend({
   );
   const picker = (
     <SchedulePopover
+      conversation={session ? { session, channelId } : undefined}
       anchor={submenu ? submenu.anchor : trigger}
       open={custom}
       onOpenChange={setCustom}
@@ -669,6 +895,7 @@ export function useScheduledEditRequest(
 
 /** Who or where a row is shown as: its conversation on the page, or you. */
 export type ScheduledRowIdentity = Readonly<{
+  conversation?: Conversation | undefined;
   avatar: ReactNode;
   title: string;
   /** Read out with the row, such as "Design, thread". */
@@ -1015,6 +1242,7 @@ function ScheduledRow({
         </span>
       </NavigationCard>
       <SchedulePopover
+        conversation={identity.conversation}
         anchor={more}
         side="left"
         open={!!picking}

@@ -1,3 +1,4 @@
+import { isolateListener } from "./isolate-listener";
 import { retryRead } from "./read-retry";
 import { reactionTarget } from "./reaction-target";
 import {
@@ -91,6 +92,7 @@ import { freezeArray, publishStable } from "../../shared/freeze-array.ts";
 import { channelPositions, sharePositions } from "./list-index";
 
 type Listener = () => void;
+
 // Windows replace their event arrays and never edit one in place, so an index
 // per array stays right for as long as that array is held.
 const eventIndexes = new WeakMap<
@@ -640,6 +642,7 @@ export function createChannelStore(
       : UNAVAILABLE;
   let allowed: Set<string> | undefined;
   let coverage: "partial" | undefined;
+  const pendingLeaves = new Set<string>();
   const discovery = transport
     ? new DiscoveryState(
         transport.viewer,
@@ -2988,6 +2991,9 @@ export function createChannelStore(
       discovery.isPending(id),
     );
     let discoveryChanged = false;
+    // An event can be refused or a retained handoff can need a fresh read
+    // during listing. Both change membership without replacing a channel.
+    const previousStatus = new Map<string, string>();
     const receivedAt = now();
     const removals = new Map<string, RosterRemoval>();
     for (const event of events) {
@@ -3005,6 +3011,15 @@ export function createChannelStore(
         const previous = id ? discovery.rosterVersion(id) : undefined;
         if (id && previous?.id !== event.id && newer(previous, event) === event)
           removal = { id, overflowed: discovery.overflowRevision };
+      }
+      if (
+        !discoveryChanged &&
+        discovery.membershipAuthority &&
+        (event.kind === 39000 || event.kind === 39002)
+      ) {
+        const id = tag(event, "d");
+        if (id && !previousStatus.has(id))
+          previousStatus.set(id, discovery.membership(id).status);
       }
       discoveryChanged =
         discovery.accept(
@@ -3050,6 +3065,12 @@ export function createChannelStore(
       discovery.retain(complete, started);
       coverage = undefined;
     }
+    if (!discoveryChanged)
+      for (const [id, status] of previousStatus)
+        if (discovery.membership(id).status !== status) {
+          discoveryChanged = true;
+          break;
+        }
     const confirmed = list.channels.filter(
       (channel) =>
         channel.cached &&
@@ -3465,7 +3486,9 @@ export function createChannelStore(
     );
     // What the read asked, as sent: a step a live list took while it was in
     // flight owes a signer it never asked, and stays owed.
-    for (const id of ids)
+    let membershipChanged = false;
+    for (const id of ids) {
+      const previous = discovery.membership(id).status;
       discovery.followed(
         id,
         sent.get(id) ?? [],
@@ -3474,6 +3497,10 @@ export function createChannelStore(
         since,
         rosters.filter((event) => tag(event, "d") === id),
       );
+      // A leave publishes its result after applying the decision.
+      if (!pendingLeaves.has(id) && owner.membership(id).status !== previous)
+        membershipChanged = true;
+    }
     if (settings.consistency === "strong")
       for (const id of ids)
         if (
@@ -3482,6 +3509,9 @@ export function createChannelStore(
           versions(id) === begun.get(id)
         )
           empty.add(id);
+    // Applying the lists can notify listeners while a handoff is still
+    // outstanding. Clearing that obligation can settle an unchanged roster.
+    if (membershipChanged) notifyList();
     return empty;
   }
   /** The viewer's signed rosters among `batch`, at most DISCOVERY_CONFIRM_LIMIT
@@ -3549,17 +3579,45 @@ export function createChannelStore(
    * is never unlisted: a read would ask a key that may no longer sign its
    * roster. */
   async function unlisted(ids: readonly string[], signal: AbortSignal) {
+    const decide = await readUnlisted(ids, signal);
+    return decide();
+  }
+
+  // Only a leave can remove a channel. Keep its answer in transition until
+  // removal commits, without blocking restored channels in a cleanup batch.
+  async function confirmLeft(
+    id: string,
+    signal: AbortSignal,
+    remove: (id: string) => void,
+    retry: <T>(read: () => Promise<T>) => Promise<T>,
+  ) {
+    pendingLeaves.add(id);
+    try {
+      const decide = await retry(() => readUnlisted([id], signal));
+      if (!decide().includes(id)) return false;
+      remove(id);
+      return true;
+    } finally {
+      pendingLeaves.delete(id);
+      if (!disposed && discovery?.membership(id).status === "settled")
+        notifyList();
+    }
+  }
+
+  async function readUnlisted(ids: readonly string[], signal: AbortSignal) {
     if (disposed || options.cachedOnly || !discovery)
       throw new Error("Relay is unavailable");
-    const owner = discovery;
-    // Each judgment holds the writer's requirement on a channel from here to
-    // its `finally`, so a check that throws first can't release a count that
-    // belongs to another holder.
-    for (const id of ids) owner.recheck(id, true);
+    let changed = false;
+    for (const id of ids) {
+      const before = discovery.membership(id).status;
+      discovery.recheck(id, true);
+      if (discovery.membership(id).status !== before) changed = true;
+    }
     try {
+      if (changed) notifyList();
       return await judgeUnlisted(ids, signal);
     } finally {
-      for (const id of ids) owner.endRecheck(id);
+      for (const id of ids) discovery.endRecheck(id);
     }
   }
   async function judgeUnlisted(ids: readonly string[], signal: AbortSignal) {
@@ -3603,6 +3661,7 @@ export function createChannelStore(
       );
     };
     const settled = ids.filter(answerable);
+    const judgedVersions = new Map(settled.map((id) => [id, versions(id)]));
     const signers = new Map(
       settled.map((id) => [id, discovery?.membership(id).signer]),
     );
@@ -3651,15 +3710,21 @@ export function createChannelStore(
         signal,
       ))
         listed.add(tag(event, "d") ?? "");
-    // What a read omitted says nothing once its signer moved meanwhile.
-    return settled.filter(
-      (id) =>
-        !undecided.includes(id) &&
-        !listed.has(id) &&
-        (!lostEmpty.has(id) || gone(id)) &&
-        answerable(id) &&
-        discovery?.membership(id).signer === signers.get(id),
-    );
+    // Revalidate synchronously with removal. A grant can arrive even while
+    // the caller resumes from awaiting the writer's answer.
+    return () => {
+      signal.throwIfAborted();
+      if (disposed) throw new Error("Relay is unavailable");
+      return settled.filter(
+        (id) =>
+          versions(id) === judgedVersions.get(id) &&
+          !undecided.includes(id) &&
+          !listed.has(id) &&
+          (!lostEmpty.has(id) || gone(id)) &&
+          answerable(id) &&
+          discovery?.membership(id).signer === signers.get(id),
+      );
+    };
   }
   /** Apply roster authority as soon as it succeeds; names are a separate,
    * optional read and cannot delay revocation or overwrite newer live grants. */
@@ -5623,9 +5688,21 @@ export function createChannelStore(
       ? { cachedOnly: true as const }
       : { refer: referChannel }),
     refreshRoster,
-    membership: (channelId: string) => discovery?.membership(channelId),
+    membership: (channelId: string) => {
+      const answer = discovery?.membership(channelId);
+      // A concurrent list notification can expose the writer's intermediate
+      // answer before it has decided whether to remove this channel.
+      return answer?.status === "settled" && pendingLeaves.has(channelId)
+        ? { ...answer, status: "transition" as const }
+        : answer;
+    },
     appliedRoster: (channelId: string) => discovery?.rosterVersion(channelId),
-    currentRoster: (channelId: string) => discovery?.currentRoster(channelId),
+    currentRoster: (channelId: string) => {
+      const answer = discovery?.currentRoster(channelId);
+      return answer?.status === "settled" && pendingLeaves.has(channelId)
+        ? { ...answer, status: "transition" as const, roster: undefined }
+        : answer;
+    },
     acceptDiscovery: (
       events: readonly RelayEvent[],
       lookup?: Pick<ChannelReadOptions, "viewerLookup">,
@@ -5648,7 +5725,11 @@ export function createChannelStore(
           : {}),
       }),
     subscribeList: (listener: Listener, options?: { traffic?: boolean }) =>
-      subscribe(listListeners, listener, options?.traffic === false),
+      subscribe(
+        listListeners,
+        isolateListener(listener),
+        options?.traffic === false,
+      ),
     window: (channelId: string) =>
       windows.get(channelId)?.snapshot ?? idleWindow(channelId),
     subscribeWindow(channelId: string, listener: Listener) {
@@ -6384,6 +6465,7 @@ export function createChannelStore(
     /** A reader has this conversation's timeline mounted. */
     watched: (id: string) => !!windowListeners.get(id)?.size,
     unlisted,
+    confirmLeft,
     purgeAccess,
     denyChannel,
     suspendPreviews(ids: readonly string[]) {

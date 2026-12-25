@@ -1,3 +1,4 @@
+import { RelayReadTooLarge } from "./errors";
 import { assert, expect, it, vi } from "vitest";
 import type { LiveCallbacks } from "./live";
 import type { ReadFilter, RelayEvent } from "./events";
@@ -1402,6 +1403,10 @@ it("keeps a channel in transition when a handoff lands while the read that follo
   try {
     channels.ensureList();
     await vi.waitFor(() => expect(channels.list().channels).toHaveLength(1));
+    let observed: string | undefined;
+    channels.subscribeList(() => {
+      observed = channels.membership?.(channel)?.status;
+    });
     // Metadata names the next authority: the app follows the old one.
     moved = true;
     gated = true;
@@ -1424,6 +1429,7 @@ it("keeps a channel in transition when a handoff lands while the read that follo
       }),
     );
     expect(channels.membership?.(channel)?.status).toBe("settled");
+    expect(observed).toBe("settled");
   } finally {
     owner.dispose();
   }
@@ -1838,6 +1844,67 @@ it("follows an omitted channel's failed catch-up again on the next scan", async 
   }
 });
 
+it("publishes a retained handoff recheck before the next scan page", async () => {
+  const next = keypair();
+  const handoff = stepped(authority, 1_700_000_200, {
+    extra: [["membership_authority", next.pubkey]],
+  });
+  const events = [naming(next, 1_700_000_300), handoff];
+  const read = readerOf(() => events);
+  let paging = false;
+  let observed: string | undefined;
+  let atLastPage: string | undefined;
+  const first = signed(relay, {
+    kind: 39002,
+    content: "",
+    created_at: 1_700_000_400,
+    tags: [
+      ["d", "55555555-5555-4555-8555-555555555555"],
+      ["p", viewer.pubkey],
+    ],
+  });
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    membershipAuthority: true,
+    media: () => undefined,
+    query: async (filters) => {
+      const page = filters.find(
+        (f) => f["#p"] && f.kinds?.includes(39002) && !f["#d"],
+      );
+      if (!paging || !page) return read(filters);
+      if ((page.limit ?? 0) > 1) throw new RelayReadTooLarge();
+      if (!page.before_id) return [first];
+      if (page.before_id === first.id) return [handoff];
+      atLastPage = observed;
+      return [];
+    },
+  });
+  const channels = owner.session.channels;
+  try {
+    channels.ensureList();
+    await vi.waitFor(() =>
+      expect(channels.membership?.(channel)?.status).toBe("settled"),
+    );
+    for (let tick = 0; tick < 10; tick++) await flush();
+    vi.useFakeTimers({ toFake: ["performance"] });
+    vi.advanceTimersByTime(10 * 60 * 1000);
+    channels.subscribeList(
+      () => {
+        observed = channels.membership?.(channel)?.status;
+      },
+      { traffic: false },
+    );
+    paging = true;
+    channels.refreshList?.();
+    await vi.waitFor(() => expect(atLastPage).toBeDefined());
+    expect(atLastPage).toBe("transition");
+  } finally {
+    vi.useRealTimers();
+    owner.dispose();
+  }
+});
+
 it("drops a member the next authority removed, though a scan keeps returning the handoff that listed them", async () => {
   const next = keypair();
   const handoff = stepped(authority, 1_700_000_200, {
@@ -2169,6 +2236,141 @@ const outboxOf = (initial: OutgoingEvent) => {
     },
   };
 };
+
+it.each([
+  [
+    "a refused roster",
+    stepped(authority, 1_700_000_200, {
+      extra: [["membership_authority", "invalid"]],
+    }),
+  ],
+  ["an unfamiliar signer", stepped(stranger, 1_700_000_200)],
+] as const)(
+  "notifies subscribers when %s makes settled membership uncertain",
+  async (_reason, event) => {
+    const owner = createRelaySession({
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      membershipAuthority: true,
+      media: () => undefined,
+      query: readerOf(() => [decided, list]),
+    });
+    const channels = owner.session.channels;
+    try {
+      channels.ensureList();
+      await vi.waitFor(() =>
+        expect(channels.membership?.(channel)?.status).toBe("settled"),
+      );
+      const observed: string[] = [];
+      channels.subscribeList(
+        () =>
+          observed.push(channels.membership?.(channel)?.status ?? "missing"),
+        { traffic: false },
+      );
+      channels.acceptDiscovery?.([event]);
+      expect(channels.membership?.(channel)?.status).toBe("transition");
+      expect(observed.at(-1)).toBe("transition");
+    } finally {
+      owner.dispose();
+    }
+  },
+);
+
+it("settles a restored channel while the sweep still checks another failed send", async () => {
+  const other = "55555555-5555-4555-8555-555555555555";
+  const sends = [
+    strandedSend(),
+    {
+      ...strandedSend(),
+      event: message(viewer, other, "Another", 1_700_000_000),
+    },
+  ];
+  let observed: string | undefined;
+  let duringCheck: string | undefined;
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      membershipAuthority: true,
+      media: () => undefined,
+      query: async (filters) => {
+        if (!filters.some((f) => f.consistency === "strong")) return [];
+        if (filters.some((f) => f["#p"] && f["#d"]?.includes(other))) {
+          duringCheck = observed;
+        }
+        return readerOf(() => [decided, list])(filters);
+      },
+      writer: {
+        kinds: [9, 9007],
+        sign: async (template) => signed(viewer, template),
+        publish: async () => {},
+      },
+    },
+    { outboxStorage: { load: () => sends, save: () => {} } },
+  );
+  try {
+    owner.session.channels.subscribeList(() => {
+      observed = owner.session.channels.membership?.(channel)?.status;
+    });
+    owner.session.channels.ensureList();
+    await vi.waitFor(() =>
+      expect(owner.session.outbox?.snapshot()).toHaveLength(1),
+    );
+    expect(duringCheck).toBe("settled");
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("reports settled membership after an empty writer read dismisses a failed send", async () => {
+  const outbox = outboxOf(strandedSend());
+  let served = [
+    metadata(relay, channel, "private", 1_700_000_050, [
+      ["private"],
+      ["t", "stream"],
+    ]),
+    stepped(relay, 1_700_000_100),
+  ];
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      membershipAuthority: true,
+      media: () => undefined,
+      query: readerOf(() => served),
+      writer: {
+        kinds: [9, 9007],
+        sign: async (template) => signed(viewer, template),
+        publish: async () => {},
+      },
+    },
+    { outboxStorage: outbox.storage },
+  );
+  const channels = owner.session.channels;
+  const reported = vi.fn();
+  vi.stubGlobal("reportError", reported);
+  try {
+    channels.ensureList();
+    await vi.waitFor(() => expect(channels.list().channels).toHaveLength(1));
+    const error = new Error("listener failed");
+    channels.subscribeList(() => {
+      if (channels.membership?.(channel)?.status === "transition") throw error;
+    });
+    let observed: string | undefined;
+    channels.subscribeList(() => {
+      observed = channels.membership?.(channel)?.status;
+    });
+    served = [];
+    channels.refreshList?.();
+    await vi.waitFor(() => expect(outbox.records()).toHaveLength(0));
+    expect(channels.membership?.(channel)?.status).toBe("settled");
+    expect(observed).toBe("settled");
+    expect(reported).toHaveBeenCalledWith(error);
+  } finally {
+    vi.unstubAllGlobals();
+    owner.dispose();
+  }
+});
 
 it("keeps a failed send the confirming read listed, though the signer hands off before any second read", async () => {
   const next = keypair();

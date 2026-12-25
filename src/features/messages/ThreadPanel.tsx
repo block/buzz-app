@@ -9,8 +9,6 @@ import {
   flushOverflowChecks,
 } from "../markdown/code-blocks";
 import { TypingIndicator, useLiveConversationAgents } from "./TypingIndicator";
-import { ActivityExpansion } from "./ActivityExpansion";
-import { ActivityGroupPreview } from "./ActivityGroupPreview";
 import {
   activityPresentation,
   workAnchors,
@@ -26,12 +24,9 @@ import {
 } from "./activity-groups";
 import { WorkspacePluginRequests } from "../conversation/WorkspacePluginRequests";
 import { useWorkPlaces } from "../conversation/typing-presentation";
-import { RelayedRunPreview } from "./RelayedRunPreview";
-import { GutterMarkRun } from "./GutterMarkRun";
 import { useGutterArrivalPreview } from "./use-gutter-arrival-preview";
 import { useThreadTitlePresentation } from "./thread-title-preference";
 import { rememberAgentsPreference } from "./mention-preferences";
-import { DayDivider } from "./MessageTimestamp";
 import { MessageLoading } from "./MessageLoading";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { workflowLabel } from "../relay/workflow-attribution";
@@ -40,9 +35,8 @@ import { moveMessageSelection, selectedMessage } from "./message-selection";
 import { MessageSelection } from "./use-message-selection";
 import { MessageEditScope } from "./MessageEditScope";
 import { useMessageSelectionCopy } from "./selection-copy";
-import { ReplySummary } from "./ReplySummary";
-import { ReplyBranch } from "./ReplyBranch";
 import { replyTree } from "./reply-tree";
+import { ThreadReplyList } from "./ThreadReplyList";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { formatPublicKey } from "../../shared/identity/public-key";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -133,8 +127,9 @@ import {
 } from "./thread-virtualizer/reply-items";
 import type { ThreadReplyItem } from "./thread-virtualizer/types";
 import {
+  handleThreadScrollKey,
+  prepareThreadScrollKey,
   ThreadJumpButton,
-  ThreadVirtualReplyList,
   useRowMountPins,
   useThreadVirtualizer,
 } from "./thread-virtualizer/use-thread-virtualizer";
@@ -1349,8 +1344,6 @@ function ThreadMessages({
     readonly [ChannelMessage | undefined, readonly ChannelMessage[]] | undefined
   >(undefined);
   const fillAfterResize = useRef<(() => void) | undefined>(undefined);
-  const waitingForMount = useRef<Set<string>>(new Set());
-  const [mountedTick, bumpMountedTick] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: each new target request ends any in-flight wheel glide.
   useLayoutEffect(() => {
     intent.current++;
@@ -1859,7 +1852,7 @@ function ThreadMessages({
       fillAfterResize.current?.();
     },
   });
-  const { controller } = virtual;
+  const { controller, mountedTick, waitForOwner, notifyCommitted } = virtual;
   const {
     active: activeArrival,
     exiting: exitingArrival,
@@ -2569,16 +2562,8 @@ function ThreadMessages({
     else if (autoOpened.current !== latestId.current)
       autoOpened.current = undefined;
     fillAfterCommit.current?.();
-    if (waitingForMount.current.size === 0) return;
-    let ready = false;
-    for (const ownerId of waitingForMount.current) {
-      if (controller.ownerNode(ownerId) || !virtual.byId.has(ownerId)) {
-        waitingForMount.current.delete(ownerId);
-        ready = true;
-      }
-    }
-    if (ready) bumpMountedTick((value) => value + 1);
-  }, [controller, dismissLatest, virtual.byId]);
+    notifyCommitted();
+  }, [controller, dismissLatest, notifyCommitted]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Rendered rows/profiles change scroll height; sending and mountedTick retry pending placement.
   useLayoutEffect(() => {
     const element = scroller.current;
@@ -2673,7 +2658,7 @@ function ThreadMessages({
             break;
           }
           if (result === "pending") {
-            waitingForMount.current.add(projection.ownerOf.get(id) ?? id);
+            waitForOwner(id);
             return;
           }
         }
@@ -2730,7 +2715,7 @@ function ThreadMessages({
       const lineItem = lineRow ? virtual.byId.get(lineRow) : undefined;
       if (lineRow && lineItem?.unreadLine && !controller.ownerNode(lineRow)) {
         if (controller.scrollToOwner(lineRow, 0)) {
-          waitingForMount.current.add(lineRow);
+          waitForOwner(lineRow);
           return;
         }
       }
@@ -2850,9 +2835,9 @@ function ThreadMessages({
         controller.following ||
         controller.getSnapshot().rows.some((item) => item.id === owner)
       ) {
-        waitingForMount.current.add(owner);
+        waitForOwner(owner);
       } else if (controller.scrollToOwner(owner, 0)) {
-        waitingForMount.current.add(owner);
+        waitForOwner(owner);
       }
     }
   }, [
@@ -2875,325 +2860,66 @@ function ThreadMessages({
     controller.onReaderInput();
     if (!controller.landed && !routePending) controller.markLanded();
   };
-  const rowRef = useCallback(
-    (item: ThreadReplyItem) =>
-      item.row.id === messageId && !item.group ? selectedBranchRef : undefined,
-    [messageId, selectedBranchRef],
+  const replyMediaTime = useCallback(
+    () => (canSeekVideo ? handleMediaTime : undefined),
+    [canSeekVideo, handleMediaTime],
   );
-  const renderItemContent = useCallback(
-    function renderItem(item: ThreadReplyItem): ReactNode {
-      const {
-        row,
-        depth,
-        continuation,
-        previousOwnsSurface,
-        stackNext,
-        day,
-        unreadLine,
-        unreadAfter,
-        previousId,
-        nextId,
-        orphanNote,
-        descendants,
-        unreadCount,
-        openHistory,
-        group,
-        presentation,
-        requestRows,
-        children,
-      } = item;
-      const unreadLabel = unreadCount
-        ? `${unreadCount} new in available replies`
-        : undefined;
-      const renderMessage = (
-        entry: ChannelMessage,
-        inside = false,
-        branchSummary?: ReactNode,
-      ) => {
-        const recordedActivity = presentation.byRow.get(entry.id);
-        const requestId = presentation.replyRequests.get(entry.id);
-        return (
-          <MessageRow
-            localOnly={localOnly}
-            branchSummary={branchSummary}
-            representedAgents={stableActivity.agents(
-              entry.id,
-              presentation.representedAgents.get(entry.id),
-            )}
-            repliedAgents={stableActivity.agents(
-              `replied:${entry.id}`,
-              presentation.repliedAgents.get(entry.id),
-            )}
-            anchoredAgents={stableActivity.agents("anchored", anchoredAgents)}
-            anchorsWork={workPlaces.rows.has(entry.id)}
-            stoppedRequest={requestId ? requestRows.get(requestId) : undefined}
-            recordedActivity={stableActivity.activity(
-              entry.id,
-              recordedActivity,
-              group ? "history" : recordedActivity?.container,
-            )}
-            viewer={session.viewer}
-            extensions={localOnly ? undefined : extensions}
-            session={localOnly ? undefined : session}
-            scope={scope}
-            onReply={
-              snapshot.root && !soloConversation && !localOnly
-                ? targetReply
-                : undefined
-            }
-            row={entry}
-            getThreadRoot={getThreadRoot}
-            stackPrevious={inside || continuation}
-            previousOwnsSurface={!inside && previousOwnsSurface}
-            stackNext={inside || stackNext}
-            profile={profiles.get(entry.authorId)}
-            participantProfiles={profiles}
-            agentPubkeys={agentPubkeys}
-            media={session.media}
-            onOpenLink={onOpenLink}
-            canOpenLink={canOpenLink}
-            minimized={minimized.get(entry.id)}
-            keepExpanded={kept.has(entry.id)}
-            relayOpen={openRelays.has(entry.id)}
-            onRelayOpenChange={handleRelayOpenChange}
-            day={!inside && day}
-            layout={continuation ? "continuation" : "thread"}
-            compactAvatar={depth > 0}
-            retry={localOnly ? undefined : session.messages.retry}
-            keepMounted={keepRowMounted}
-            onExpandDetails={localOnly ? undefined : expandDetails}
-            onAutoOpenDetails={localOnly ? undefined : openedDetails}
-            detailsState={detailsState}
-            latest={!inside && entry.id === lastMessage?.id}
-            conversationKind={conversationKind}
-            {...(canSeekVideo ? { onMediaTime: handleMediaTime } : {})}
-            {...(!localOnly && onOpenMediaReview && rootId
-              ? { onOpenMediaReview: openRootMedia }
-              : {})}
-          />
-        );
-      };
-      const renderHistory = (entry: ChannelMessage) => (
-        <div ref={entry.id === messageId ? selectedBranchRef : undefined}>
-          {renderMessage(entry, true)}
-        </div>
-      );
-      const toggleGroup = () => toggleActivity(group?.ids ?? [row.id]);
-      // A line that can fold into a group has no work under it, and its
-      // expansion clips what it holds, a focus ring at its edge included. Its
-      // branch's summary follows the expansion.
-      const folds = row.audience === "agents" || !!row.relayedFrom?.verified;
-      // Any other row places the summary, above the work it started. A row
-      // with replies is always shown here: `groups` holds no row that has
-      // replies, so such a row is neither hidden nor grouped. Grouping one
-      // would hide it: a row that places its summary would take the summary
-      // with it, and a line that folds would leave its summary on screen under
-      // no message.
-      const message = (summary: ReactNode) => (
-        <>
-          <ActivityExpansion open={!group} enabled={folds}>
-            {renderMessage(row, false, folds ? undefined : summary)}
-          </ActivityExpansion>
-          {folds && summary}
-        </>
-      );
-      return (
-        <>
-          {unreadLine && (
-            <div className={styles.newMessages} data-new-messages-boundary>
-              <hr className="sr-only select-none" aria-label="New messages" />
-              <span className="select-none" aria-hidden="true">
-                New messages
-              </span>
-            </div>
-          )}
-          {/* Not while the root, or history that may hold the parent, loads. */}
-          {orphanNote && (
-            <p className={styles.threadNote}>
-              Earlier reply unavailable in loaded history.
-            </p>
-          )}
-          {group && (
-            <div data-activity-group-id={group.ids[0]}>
-              {/* A relayed or gutter run lists its lines without their own dividers. */}
-              {day &&
-                ("gutter" in group || "relayed" in group || !openHistory) && (
-                  <DayDivider createdAt={row.createdAt} />
-                )}
-              {"gutter" in group ? (
-                <GutterMarkRun
-                  minimized={minimized}
-                  run={group}
-                  arrival={arrivalFor(group.ids[0])}
-                  renderMembership={() => null}
-                  gutterMarks={extensions?.gutterMarks}
-                  session={session}
-                  profiles={profiles}
-                  agentPubkeys={agentPubkeys}
-                  viewer={session.viewer}
-                  expanded={openHistory}
-                  onToggle={toggleGroup}
-                  onReveal={(target) => {
-                    const element = scroller.current;
-                    if (!element) return true;
-                    const viewport = element.getBoundingClientRect();
-                    const bounds = target.getBoundingClientRect();
-                    if (
-                      bounds.top < viewport.top ||
-                      bounds.bottom > viewport.bottom
-                    ) {
-                      target.scrollIntoView({
-                        block: "nearest",
-                        behavior: "instant",
-                      });
-                      const rowEl =
-                        target.closest<HTMLElement>("[data-message-id]") ??
-                        target.closest<HTMLElement>("[data-activity-group-id]");
-                      controller.adoptNativeScroll(rowEl ?? undefined);
-                      readingPositioned(element);
-                    }
-                    return true;
-                  }}
-                  renderHistory={(entry) => renderHistory(entry)}
-                  onOpenRelay={openRelayRow}
-                  previousId={previousId}
-                  nextId={nextId}
-                  unreadAfter={unreadAfter}
-                  layout="thread"
-                />
-              ) : "relayed" in group ? (
-                <RelayedRunPreview
-                  session={session}
-                  run={group}
-                  renderHistory={renderHistory}
-                  profiles={profiles}
-                  agentPubkeys={agentPubkeys}
-                  media={session.media}
-                  expanded={openHistory}
-                  onToggle={toggleGroup}
-                  extensions={extensions}
-                  scope={scope}
-                  onOpenLink={openViewLink}
-                  layout="thread"
-                />
-              ) : (
-                <ActivityGroupPreview
-                  session={session}
-                  group={group}
-                  openActivity={openViewLink}
-                  canOpenActivity={canOpenLink}
-                  renderHistory={renderHistory}
-                  profiles={profiles}
-                  media={session.media}
-                  layout="thread"
-                  expanded={openHistory}
-                  onToggle={groupToggle(group)}
-                />
-              )}
-            </div>
-          )}
-          <ReplyBranch
-            message={message}
-            hasReplies={descendants.length > 0}
-            layout={continuation ? "continuation" : "thread"}
-            label={`View ${descendants.length} ${descendants.length === 1 ? "reply" : "replies"}${unreadLabel ? `. ${unreadLabel}` : ""}`}
-            summary={
-              <ReplySummary
-                count={descendants.length}
-                participants={[
-                  ...new Set(
-                    descendants.map((reply) => reply.authorId).reverse(),
-                  ),
-                ]}
-                profiles={profiles}
-                agentPubkeys={agentPubkeys}
-                resolveName={resolveName}
-                media={session.media}
-                unreadLabel={unreadLabel}
-                unreadCount={unreadCount}
-              />
-            }
-            depth={depth}
-            open={expanded.has(row.id)}
-            onExpand={() => {
-              controller.dropFollow();
-              setExpanded((current) => new Set([...current, row.id]));
-            }}
-            collapseLabel={`Collapse ${descendants.length} ${descendants.length === 1 ? "reply" : "replies"}`}
-            onCollapse={() => {
-              controller.dropFollow();
-              setExpanded(
-                (current) =>
-                  new Set([...current].filter((id) => id !== row.id)),
-              );
-            }}
-          >
-            {children.length > 0 && (
-              <ol className={styles.threadList}>
-                {children.map((child) => (
-                  <li
-                    key={child.id}
-                    ref={
-                      child.row.id === messageId && !child.group
-                        ? selectedBranchRef
-                        : undefined
-                    }
-                    className={styles.replyItem}
-                    data-layout={child.continuation ? "continuation" : "thread"}
-                    data-reply-continuation={
-                      child.replyContinuation || undefined
-                    }
-                  >
-                    {renderItem(child)}
-                  </li>
-                ))}
-              </ol>
-            )}
-          </ReplyBranch>
-        </>
-      );
-    },
-    [
-      arrivalFor,
-      stableActivity,
-      anchoredAgents,
-      workPlaces,
+  const replyListPanel = useMemo(
+    () => ({
+      scroller,
+      minimized,
+      kept,
+      openRelays,
+      onRelayOpenChange: handleRelayOpenChange,
+      onOpenRelay: openRelayRow,
       toggleActivity,
       groupToggle,
-      session,
-      extensions,
-      scope,
-      snapshot.root,
-      soloConversation,
+      arrivalFor,
+      openViewLink,
+      selectedMessageId: messageId,
+      selectedHistoryRef: selectedBranchRef,
+      rowRef: (item: ThreadReplyItem) =>
+        item.row.id === messageId && !item.group
+          ? selectedBranchRef
+          : undefined,
       localOnly,
-      targetReply,
+      conversationKind,
+      lastMessageId: lastMessage?.id,
+      onReply:
+        snapshot.root && !soloConversation && !localOnly
+          ? targetReply
+          : undefined,
       getThreadRoot,
-      profiles,
-      agentPubkeys,
-      onOpenLink,
+      anchoredAgents,
+      workAnchorRows: workPlaces.rows,
+      onExpandDetails: localOnly ? undefined : expandDetails,
+      onAutoOpenDetails: localOnly ? undefined : openedDetails,
       canOpenLink,
+    }),
+    [
       minimized,
       kept,
       openRelays,
       handleRelayOpenChange,
       openRelayRow,
-      keepRowMounted,
-      expandDetails,
-      openedDetails,
-      detailsState,
-      lastMessage?.id,
-      conversationKind,
-      canSeekVideo,
-      handleMediaTime,
-      onOpenMediaReview,
-      rootId,
-      openRootMedia,
+      toggleActivity,
+      groupToggle,
+      arrivalFor,
+      openViewLink,
       messageId,
       selectedBranchRef,
-      controller,
-      openViewLink,
-      resolveName,
-      expanded,
+      localOnly,
+      conversationKind,
+      lastMessage?.id,
+      snapshot.root,
+      soloConversation,
+      targetReply,
+      getThreadRoot,
+      anchoredAgents,
+      workPlaces.rows,
+      expandDetails,
+      openedDetails,
+      canOpenLink,
     ],
   );
   const selectedParent = snapshot.replies.find((row) => row.id === replyParent);
@@ -3572,13 +3298,7 @@ function ThreadMessages({
             // Every key is reader intent, including one message selection takes.
             // Selection scrolls the scroller itself, so it moves from the
             // place the reader sees only after waiting commits position.
-            const jump =
-              event.key === "Home" ||
-              event.key === "End" ||
-              (event.metaKey &&
-                (event.key === "ArrowUp" || event.key === "ArrowDown"));
-            if (jump) controller.prepareAbsoluteScroll();
-            else controller.flushPending(true);
+            const jump = prepareThreadScrollKey(event, controller);
             intent.current++;
             moveMessageSelection(event);
             if (event.defaultPrevented) {
@@ -3591,24 +3311,16 @@ function ThreadMessages({
               return;
             }
             if (
-              [
-                "ArrowUp",
-                "ArrowDown",
-                "PageUp",
-                "PageDown",
-                "Home",
-                "End",
-                " ",
-              ].includes(event.key)
-            ) {
-              if (!jump) controller.endJump();
-              keepReadingPosition();
-              if (
-                ["ArrowUp", "PageUp", "Home"].includes(event.key) ||
-                (event.key === " " && event.shiftKey)
-              )
-                loadOlder();
-            }
+              handleThreadScrollKey(
+                event,
+                controller,
+                jump,
+                keepReadingPosition,
+              ) &&
+              (["ArrowUp", "PageUp", "Home"].includes(event.key) ||
+                (event.key === " " && event.shiftKey))
+            )
+              loadOlder();
           }}
           tabIndex={0}
         >
@@ -3738,7 +3450,7 @@ function ThreadMessages({
                           />
                         </div>
                       )}
-                    <ThreadVirtualReplyList
+                    <ThreadReplyList
                       controller={controller}
                       model={virtual.model}
                       byId={virtual.byId}
@@ -3747,11 +3459,26 @@ function ThreadMessages({
                       active={!!active}
                       commitOptions={commitOptions}
                       listRef={listRef}
-                      listClassName={styles.threadList}
-                      itemClassName={styles.replyItem}
-                      rowRef={rowRef}
                       onCommitted={handleVirtualCommit}
-                      renderUnit={renderItemContent}
+                      session={session}
+                      scope={scope}
+                      extensions={extensions}
+                      profiles={profiles}
+                      agentPubkeys={agentPubkeys}
+                      resolveName={resolveName}
+                      stableActivity={stableActivity}
+                      expanded={expanded}
+                      setExpanded={setExpanded}
+                      keepRowMounted={keepRowMounted}
+                      panel={replyListPanel}
+                      onOpenLink={onOpenLink}
+                      onOpenMediaReview={
+                        !localOnly && onOpenMediaReview && rootId
+                          ? openRootMedia
+                          : undefined
+                      }
+                      mediaTime={replyMediaTime}
+                      detailsState={detailsState}
                     />
                     {!localOnly && !preview && !positioning && composerRoot && (
                       <AgentConnectionSetup

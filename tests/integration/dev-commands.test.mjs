@@ -83,6 +83,7 @@ function recipe(name, ...args) {
       `#!${process.execPath}\nrequire("node:fs").appendFileSync(process.env.BUZZ_TEST_CALLS, JSON.stringify(process.argv.slice(2)) + "\\n");
 if (process.argv[2] === "tauri" && process.argv[3] === "dev") console.log("VIEWER:" + JSON.stringify(process.env.BUZZ_DEV_VIEWER));
 if (process.argv[2] === "tauri" && process.argv[3] === "dev") console.log("RELEASE_KEY:" + JSON.stringify(process.env.BUZZ_DEV_RELEASE_KEY ?? null));
+if (process.argv[2] === "tauri" && process.argv[3] === "dev") console.log("ENV_LOCAL:" + process.env.BUZZ_DESKTOP_DEV_ENV_LOCAL);
 if (process.argv[2] === "tauri" && process.argv[3] === "dev") console.log("HELPER:" + JSON.stringify([process.env.BUZZ_DEV_CREDENTIAL_HELPER ?? null, process.env.BUZZ_DEV_CREDENTIAL_HELPER_AUTHORIZE ?? null, process.env.BUZZ_DEV_HELPER_SIGNING ?? null, process.env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER?.endsWith("/scripts/dev-sign-run.sh") ?? null]));
 if (process.argv[2] === "tauri") console.log("ENV:" + JSON.stringify({ fi: process.env.BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG, other: process.env.LOCAL_ONLY_SECRET, updater: process.env.BUZZ_UPDATER_ENDPOINT }));
 \n`,
@@ -708,6 +709,15 @@ test("desktop refuses me after other arguments", () => {
 // build inputs such as the FI descriptor can live there. Both launchers share
 // launchEnvironment, so desktop-bundle only checks that it is wired in.
 const descriptor = '{"version":1,"id":"example"}';
+
+test("desktop tells Cargo whether .env.local exists", () => {
+  assert.match(launched("desktop").stdout, /^ENV_LOCAL:missing$/m);
+  assert.match(
+    launched("desktop", { local: "" }).stdout,
+    /^ENV_LOCAL:present$/m,
+  );
+});
+
 const envCases = [
   [
     "local value",

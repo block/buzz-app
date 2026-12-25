@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { loadEnv } from "vite";
 import {
@@ -43,6 +44,13 @@ const port = values.port === undefined ? undefined : Number(values.port);
 const help = forwarded.some((arg) => arg === "--help" || arg === "-h");
 const root = fileURLToPath(new URL("../", import.meta.url));
 const env = launchEnvironment(root, me ? ME_SETTINGS : undefined);
+// Let Cargo detect a newly created .env.local on the next dev start.
+dropVariable(env, "BUZZ_DESKTOP_DEV_ENV_LOCAL");
+env.BUZZ_DESKTOP_DEV_ENV_LOCAL = existsSync(
+  new URL("../.env.local", import.meta.url),
+)
+  ? "present"
+  : "missing";
 dropVariable(env, "BUZZ_DEV_RELEASE_KEY");
 if (me) env.BUZZ_DEV_RELEASE_KEY = "1";
 // On macOS `me` also routes Keychain items through a helper it installs once,

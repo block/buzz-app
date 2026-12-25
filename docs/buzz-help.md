@@ -435,6 +435,10 @@ if that desktop app is up and running.
   move there too, listed by name; picking one brings its button back while
   you use it. If the toolbar still doesn't fit, it wraps, with Send at the end.
   **Also send to channel** sits on its own line above the toolbar in threads.
+- **Quoting.** Select message text and press **Q**, or choose **Quote highlight**
+  from the message menu, to quote it into the composer. The quote starts with a
+  **From** link to the original message. Turn that off on this device in
+  **Settings → Shortcuts → Quote selected text → Include link to the message**.
 - **Schedule send.** Where the community supports it, the clock button after
   the issues and pull requests button posts the message later, even if your
   devices are off then. It suggests in an hour, this time tomorrow or this time next week, or

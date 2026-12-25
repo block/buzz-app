@@ -104,6 +104,18 @@ write tests for implementation details or for how the UI looks.
 - **CI** runs everything on every PR, so you don't need to run the full suite
   yourself.
 
+## PR approvals for external contributors
+
+If GitHub Actions says a workflow from your fork is awaiting approval, ask a
+maintainer on the PR to approve the run.
+See the [GitHub Actions guide](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks).
+
+If `github-security/external-pr-head-approved` is pending or failed, ask an
+organization member with write access to the repository to approve your latest
+commit. This check can block merging even when CI passes. Each new commit
+needs fresh approval. See
+[Block's contributor guide](https://github.com/block/.github/blob/main/CONTRIBUTING.md#approval-of-the-latest-commit).
+
 ## Get it reviewed
 
 Try the change in the app yourself before you ask for review. When CI is green

@@ -33,6 +33,7 @@ import {
 import { Button } from "../../shared/design-system/ui/Button";
 import { Checkbox } from "../../shared/design-system/ui/Checkbox";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
+import { useDiscardStep } from "../../shared/design-system/ui/DiscardChanges";
 import {
   ChannelPrivacyConfirmation,
   skipPrivacyConfirmation,
@@ -86,15 +87,7 @@ function OpenCreateChannelDialog({
   initialStarred = false,
   groupsReady,
 }: Props) {
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const keepEditing = useRef<HTMLButtonElement>(null);
-  const previousDiscard = useRef(confirmDiscard);
   const input = useRef<HTMLInputElement>(null);
-  useLayoutEffect(() => {
-    if (confirmDiscard !== previousDiscard.current)
-      (confirmDiscard ? keepEditing.current : input.current)?.focus();
-    previousDiscard.current = confirmDiscard;
-  }, [confirmDiscard]);
   const privateControlId = useId();
   const privateSwitch = useRef<HTMLSpanElement>(null);
   const privacyCancel = useRef<HTMLButtonElement>(null);
@@ -253,7 +246,6 @@ function OpenCreateChannelDialog({
       "None of its agents are in this community, and it has no Canvas.");
   const destination = destinations.find((g) => g.id === groupId);
   const editing = useRef(false);
-  editing.current = !busy && !privacyChoice && !confirmDiscard;
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -272,7 +264,6 @@ function OpenCreateChannelDialog({
     setTemporaryTtl(DEFAULT_TEMPORARY_CHANNEL_TTL_SECONDS);
     setPrivateChannel(startPrivate);
     setPrivacyChoice(undefined);
-    setConfirmDiscard(false);
     setError("");
     setGroupId(initialGroup);
     setStarred(initialStarred);
@@ -298,16 +289,24 @@ function OpenCreateChannelDialog({
     !shareWorkspaceInstructions ||
     (chosenTemplate !== undefined &&
       chosenTemplate !== (workspaceTemplate?.id ?? ""));
+  const discard = useDiscardStep({
+    dirty,
+    returnFocus: input,
+    description: "Your channel draft has unsaved changes.",
+    backLabel: "Back to channel creation",
+    onDiscard: () => {
+      if (!busy) onOpenChange(false);
+    },
+  });
+  editing.current = !busy && !privacyChoice && !discard.active;
   const requestClose = () => {
     if (busy) return;
     if (privacyChoice) setPrivacyChoice(undefined);
-    else if (confirmDiscard) setConfirmDiscard(false);
-    else if (dirty) setConfirmDiscard(true);
-    else onOpenChange(false);
+    else discard.requestClose();
   };
 
   const submit = async () => {
-    if (invalid || busy || privacyChoice || confirmDiscard) return;
+    if (invalid || busy || privacyChoice || discard.active) return;
     editing.current = false;
     setBusy(true);
     setError("");
@@ -361,18 +360,14 @@ function OpenCreateChannelDialog({
       }}
       dismissOnOutsideClick
       step={
-        confirmDiscard
-          ? { key: "discard", scale: 0.95 }
-          : privacyChoice
-            ? { key: "privacy", scale: 0.95 }
-            : { key: "details", scale: 1.05 }
+        privacyChoice
+          ? { key: "privacy", scale: 0.95 }
+          : { key: "details", scale: 1.05 }
       }
       footerGap={privacyChoice ? "compact" : "default"}
       preventClose={busy}
       title={
-        confirmDiscard ? (
-          "Discard changes?"
-        ) : privacyChoice ? (
+        privacyChoice ? (
           privacyChoice === "private" ? (
             "Make channel private?"
           ) : (
@@ -404,32 +399,13 @@ function OpenCreateChannelDialog({
           </span>
         )
       }
-      description={
-        confirmDiscard ? "Your channel draft has unsaved changes." : undefined
-      }
       closeLabel={
-        confirmDiscard || privacyChoice
-          ? "Back to channel creation"
-          : "Close channel creation"
+        privacyChoice ? "Back to channel creation" : "Close channel creation"
       }
       initialFocus={input}
       finalFocus={finalFocus}
       actions={
-        confirmDiscard ? (
-          <>
-            <Button ref={keepEditing} onClick={() => setConfirmDiscard(false)}>
-              Keep editing
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={() => {
-                if (!busy) onOpenChange(false);
-              }}
-            >
-              Discard changes
-            </Button>
-          </>
-        ) : privacyChoice ? (
+        privacyChoice ? (
           <>
             <Button
               ref={privacyCancel}
@@ -489,8 +465,9 @@ function OpenCreateChannelDialog({
           </>
         )
       }
+      {...discard.dialogProps}
     >
-      {confirmDiscard ? null : privacyChoice ? (
+      {discard.active ? null : privacyChoice ? (
         <ChannelPrivacyConfirmation
           visibility={privacyChoice}
           checked={skipWarning}

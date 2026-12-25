@@ -21,9 +21,9 @@ import {
 import { useProfileMessage } from "../../features/profiles/useProfileMessage";
 import {
   AgentSaveState,
-  DiscardChanges,
   useAgentSaveReports,
 } from "../../features/agents/AgentSaveButton";
+import { DiscardChanges } from "../../shared/design-system/ui/DiscardChanges";
 import { AgentDetails } from "../agents/AgentDetails";
 import { AgentMessageButton } from "../agents/AgentMessageButton";
 import { useAgents } from "../../features/agents/react";

@@ -168,6 +168,7 @@ import {
 } from "../../features/agents/gateway/contract";
 import { controlTurn } from "../../features/agents/gateway/forwarding";
 import { unattributedNotice } from "../../features/agents/gateway/route";
+import { underParent } from "../../features/agents/gateway/turn";
 import {
   controlRoute,
   gatewayProvider,
@@ -3225,6 +3226,18 @@ export class CodexRuntime {
         ...(connectionLost ? { connectionLost: true } : {}),
       });
     delivery.workingUntil(replied);
+    // A routed subthread's parent is the thread the mention would have used.
+    const gateway = underParent(
+      delivery.gateway,
+      route &&
+        this.entry(agent.key, reads.scope).saved[
+          scopedKey(
+            configuredSettings.scope,
+            channelId,
+            configuredSettings.scope === "thread" ? rootOf(event) : undefined,
+          )
+        ]?.threadId,
+    );
     // Codex makes one more model call after a final send before its turn
     // ends; the agent is done working on this request once it has replied.
     const request: TextRequest = {
@@ -3280,7 +3293,7 @@ export class CodexRuntime {
         ? { resumed: true }
         : {}),
       ...(solo && delivery.named ? { named: delivery.named } : {}),
-      ...(delivery.gateway ? { gateway: delivery.gateway } : {}),
+      ...(gateway ? { gateway } : {}),
       ...(wake && delivery.gatewayFallback
         ? { gatewayFallback: delivery.gatewayFallback }
         : {}),

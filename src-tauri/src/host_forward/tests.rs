@@ -1570,6 +1570,36 @@ async fn a_registered_child_is_admitted_under_its_own_session() {
 }
 
 #[tokio::test]
+async fn only_a_childs_request_names_its_parent_session() {
+    let mut gateway = fake_gateway().await;
+    let mut config = config(gateway.origin).unwrap();
+    config
+        .headers
+        .insert("parent_session".into(), "x-gw-ctx-parent-session".into());
+    let forward = HostForward::new(Some(config));
+    forward
+        .push(forward.page(), PLUGIN, "route-a", 1, true)
+        .unwrap();
+    let generation = associated(&forward, 1);
+    register(&forward, generation.id, "call-1", CHILD);
+    // The harness's own value never gets through, on either request.
+    for (session, parent) in [(CHILD, Some(SESSION)), (SESSION, None)] {
+        invoke(&generation.url, session)
+            .header("x-gw-ctx-parent-session", "spoofed")
+            .send()
+            .await
+            .unwrap();
+        let seen = recv(&mut gateway.seen).await;
+        let named: Vec<_> = seen
+            .headers
+            .get_all("x-gw-ctx-parent-session")
+            .iter()
+            .collect();
+        assert_eq!(named, parent.into_iter().collect::<Vec<_>>());
+    }
+}
+
+#[tokio::test]
 async fn a_request_first_child_waits_dispatching_nothing_until_registered() {
     let mut gateway = fake_gateway().await;
     let forward = patient(gateway.origin);

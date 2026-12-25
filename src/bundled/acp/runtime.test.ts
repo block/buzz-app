@@ -1918,8 +1918,12 @@ describe("AcpRuntime", () => {
     expect(picks(cache, config).models.map((m) => m.id)).toEqual(["a", "b"]);
   });
 
-  it("runs a standalone wake on the saved model and effort, not the harness defaults", async () => {
-    const config = await confirmed({ model: "b", effort: "high" });
+  /** What a standalone wake on `saved` settings sets, in order, up to its prompt. */
+  async function standaloneSteps(
+    saved: Record<string, string>,
+    extra: Partial<Delivery> = {},
+  ) {
+    const config = await confirmed(saved);
     const select = (id: string, category: string, values: string[]) => ({
       id,
       name: id,
@@ -1944,6 +1948,7 @@ describe("AcpRuntime", () => {
         relay: "wss://acp.example",
       },
       config,
+      ...extra,
     } as unknown as Delivery;
     const done = runtime.runOnce({
       delivery,
@@ -1954,14 +1959,37 @@ describe("AcpRuntime", () => {
     await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
     fake.harnesses[0]?.turns[0]?.finish();
     await done;
-    const steps = (fake.harnesses[0]?.received ?? []).flatMap((m) =>
+    return (fake.harnesses[0]?.received ?? []).flatMap((m) =>
       m.method === "session/set_config_option"
         ? [m.params?.value]
         : m.method === "session/prompt"
           ? ["prompt"]
           : [],
     );
-    expect(steps).toEqual(["b", "high", "prompt"]);
+  }
+
+  it("runs a standalone wake on the saved model and effort, not the harness defaults", async () => {
+    await expect(
+      standaloneSteps({ model: "b", effort: "high" }),
+    ).resolves.toEqual(["b", "high", "prompt"]);
+  });
+
+  it("runs a standalone wake on its model route's pick", async () => {
+    const route = vi.fn(async () => ({ model: "b", effort: "high" }));
+    await expect(
+      standaloneSteps({ model: "a", effort: "low" }, { route }),
+    ).resolves.toEqual(["b", "high", "prompt"]);
+    expect(route).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs a standalone wake on a synced model route's pick, checked as the turn's own", async () => {
+    const route = vi.fn(async () => ({ model: "b", effort: "high" }));
+    await expect(
+      standaloneSteps(
+        { model: "route:auto" },
+        { route, synced: { model: "route:auto" } },
+      ),
+    ).resolves.toEqual(["b", "high", "prompt"]);
   });
 
   it("refuses a synced model the harness doesn't offer, unless the message picks one", async () => {

@@ -38,6 +38,12 @@ export type ConfigValue = { value?: string; options?: ConfigValue[] };
 /** A prompt the harness took in: it received every message in it. */
 const SUCCESS = new Set(["end_turn", "max_tokens", "max_turn_requests"]);
 
+/** Where a per-turn choice's fields came from: the turn itself. */
+const picked = ({ model, effort }: Pick): Source => ({
+  ...(model ? { model: "message" as const } : {}),
+  ...(effort ? { effort: "message" as const } : {}),
+});
+
 /** The request signal still ends tool authority on successful completion. */
 export const ACP_NORMAL_COMPLETION = "The ACP turn completed normally";
 
@@ -691,7 +697,9 @@ export class AcpSession {
         try {
           if (this.beforeTurn) await this.beforeTurn();
           // A model route chooses as its turn starts.
-          const chosen = route ? await route() : { model, effort };
+          const chosen: Pick | undefined = route
+            ? await route()
+            : { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
           if (!chosen) {
             if (waiter) this.discard(waiter);
             continue;
@@ -733,10 +741,12 @@ export class AcpSession {
             if (waiter) this.discard(waiter);
             continue;
           }
+          // A route's choice is the turn's own, checked as a message's pick
+          // is, never as the saved route it replaced.
           const refused = this.parity?.refuse?.(
             this.state,
-            { ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
-            source,
+            chosen,
+            route ? picked(chosen) : source,
           );
           // Only its own request fails: queued ones still run.
           if (refused) {

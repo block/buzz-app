@@ -88,6 +88,11 @@ import type {
   TurnResult,
 } from "../../features/agents/service";
 import { pubkeyOf, type AgentKey } from "../../features/agents/membership";
+import {
+  keptEffort,
+  ownPick,
+  standalonePick,
+} from "../../features/agent-harness/standalone";
 import { hasOwnEnv } from "../agents/agent-env";
 import type { Host, HostFileWrites } from "../../features/host/service";
 import type { EventData } from "../../features/relay/events";
@@ -2099,7 +2104,7 @@ export class ClaudeRuntime {
       entry.handle = agent;
       entry.team = team ?? "";
     }
-    const refused = await this.refusal(agent.key, delivery.synced?.effort);
+    const refused = await this.refusal(agent.key, keptEffort(delivery));
     if (refused) return { ok: false, error: refused };
     if (settings.scope !== "community") {
       const [memory, notes] = await Promise.all([
@@ -2187,6 +2192,10 @@ export class ClaudeRuntime {
                       }),
                     delivered: () =>
                       entry.project.resolve(undefined, NO_PROJECT),
+                    // A new turn in the shared session is routed; one
+                    // folded into a running turn keeps that turn's picks.
+                    pick: ownPick(delivery),
+                    ...(delivery.route ? { route: delivery.route } : {}),
                     ...this.turnAttribution(
                       agent.key,
                       delivery.gateway,
@@ -2210,6 +2219,7 @@ export class ClaudeRuntime {
             prompt,
             signal,
             this.attribution(agent.key, delivery.gateway, "standalone", warned),
+            standalonePick(delivery),
             delivery.current,
           );
     this.notify();

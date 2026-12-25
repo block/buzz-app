@@ -3,6 +3,7 @@
 // module also runs subscriptions without an address through AgentType.runOnce.
 import {
   ATTENTION_REVIEW,
+  type Destination,
   catchUpPrompt,
   timerPrompt,
   sourcePrompt,
@@ -24,23 +25,29 @@ export type RunOnce = (
 ) => Promise<TurnResult>;
 
 /** Runs `trigger` with `runOnce`, in the lane the runner holds for it.
- * Settles when its turn ends, or at once when it no longer runs. The host
- * says whether it is still `current`, asked as it starts and again while its
- * prompt is built: a wake whose watch or timer was disabled or removed, whose
- * watch changed or no longer matches, or whose agent's attention went off,
- * while it waited does not run. `harness` names the agent type in logs. */
+ * Settles when its turn ends, or at once when it no longer runs, and rejects
+ * when `runOnce` does. The host says whether it is still `current`, asked as
+ * it starts and again while its prompt is built: a wake whose watch or timer
+ * was disabled or removed, whose watch changed or no longer matches, or whose
+ * agent's attention went off, while it waited does not run. `harness` names
+ * the agent type in logs. `destination` is the delivery address of a timer
+ * that starts a new session each time: its turn is told to post there. */
 export async function wake(
   agent: AgentHandle,
   trigger: WakeTrigger,
   current: () => boolean,
   runOnce: RunOnce,
   harness: string,
+  destination?: Destination,
 ): Promise<TurnResult> {
   const id = trigger.slug.replace(/^watch\//, "");
   if (!current()) return { ok: true };
   try {
     const result = await runOnce(`${trigger.type}/${id}`, () =>
-      wakePrompt(agent, trigger, id, current, { standalone: true }),
+      wakePrompt(agent, trigger, id, current, {
+        standalone: true,
+        ...(destination ? { destination } : {}),
+      }),
     );
     if (!result.ok)
       console.warn(
@@ -50,7 +57,7 @@ export async function wake(
     return result;
   } catch (error) {
     console.warn(`${harness} ${trigger.type} turn failed: ${id}`, error);
-    return { ok: false, error: "The turn failed" };
+    throw error;
   }
 }
 
@@ -64,7 +71,13 @@ export async function wakePrompt(
   {
     standalone = false,
     includeReview = standalone,
-  }: Readonly<{ standalone?: boolean; includeReview?: boolean }> = {},
+    destination,
+  }: Readonly<{
+    standalone?: boolean;
+    includeReview?: boolean;
+    /** Set for a standalone timer turn that has a delivery address. */
+    destination?: Destination;
+  }> = {},
 ) {
   const { attention } = agent;
   if (!stillCurrent()) return undefined;
@@ -120,6 +133,7 @@ export async function wakePrompt(
               ...instructions,
               spent: trigger.spent,
               conversation: current.type === "timer" && !!current.channel,
+              ...(destination ? { destination } : {}),
             });
   // Asked again: the attention can change while it is read.
   if (!stillCurrent()) return undefined;

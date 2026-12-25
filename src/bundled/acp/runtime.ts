@@ -685,8 +685,8 @@ export class AcpRuntime {
   }
 
   /** Runs a standalone turn, such as a watch's or a timer's, in a one-off
-   * session that joins no conversation. Its failure goes only to the app log,
-   * whole (`wake` in `agent-harness/wakes.ts`). */
+   * session that joins no conversation. Its failure goes whole only to the app
+   * log (`wake` in `agent-harness/wakes.ts`) and its local activity. */
   async runOnce({
     delivery,
     key,

@@ -23,6 +23,7 @@ import type {
   SessionPlace,
   Trigger,
   TurnPlace,
+  TurnResult,
   Agents,
 } from "./types";
 import {
@@ -5876,15 +5877,24 @@ export class AgentRunners {
       lifetime,
       AbortSignal.timeout(type.timeoutMs ?? 60_000),
     ]);
-    const anchor = conversationWake(job.trigger, "");
-    this.showWork(runner, job, anchor);
+    const address = conversationWake(job.trigger, "");
+    // A timer of an agent whose timers each start a new session runs alone,
+    // as one with no delivery address does; its address then only says where
+    // its turn posts and shows its activity.
+    const alone =
+      job.trigger.type === "timer" &&
+      agent.newTimerSessions === true &&
+      !!type.runOnce;
+    const anchor = alone ? undefined : address;
+    this.showWork(runner, job, address);
     const handle = this.handleFor(runner, agent, true, job.work, lifetime);
-    const destination = !addressed(job.trigger) ? anchor : undefined;
+    const destination = !addressed(job.trigger) ? address : undefined;
     const working = this.working(
       runner,
-      anchor ? { ...job, trigger: anchor, channelId: anchor.channel } : job,
+      address ? { ...job, trigger: address, channelId: address.channel } : job,
       agent,
       lifetime,
+      alone,
     );
     const trigger = job.trigger;
     const named =
@@ -5894,6 +5904,11 @@ export class AgentRunners {
     if (trigger.type === "timer") this.recordFire(agent.key, job);
     let attempted = false;
     let rootRefused = false;
+    // A standalone turn, which outlives its handover.
+    let standing: Promise<TurnResult & { stopped?: true }> | undefined;
+    // Whether its harness was ready and took its prompt, and its time limit.
+    let prompted = false;
+    let limit: AbortSignal | undefined;
     const custody = this.custodyGeneration(agent.key);
     // Letting the agent go waits from a reminder's handoff until its turn
     // starts or, if it never does, its occurrence is first put back.
@@ -6277,23 +6292,26 @@ export class AgentRunners {
         if (job.guardedWake && !delivery.current()) return;
         return invoke(delivery);
       }
-      if (anchor) {
-        if (!delivery.current()) return;
-        if (anchor.root) {
-          if (
-            !(await this.wakeRoot(
-              agent,
-              anchor.channel,
-              anchor.root,
-              signal,
-              delivery.current,
-            ))
-          ) {
-            rootRefused = true;
-            throw new Error("The delivery root is not in its channel");
-          }
-          if (!delivery.current()) return;
+      // Whether a wake with a delivery address may still go there.
+      const deliverable = async (to: ConversationWake) => {
+        if (!delivery.current()) return false;
+        if (!to.root) return true;
+        if (
+          !(await this.wakeRoot(
+            agent,
+            to.channel,
+            to.root,
+            signal,
+            delivery.current,
+          ))
+        ) {
+          rootRefused = true;
+          throw new Error("The delivery root is not in its channel");
         }
+        return delivery.current();
+      };
+      if (anchor) {
+        if (!(await deliverable(anchor))) return;
         const wakeText = async () => {
           const text = await wakePrompt(
             handle,
@@ -6331,29 +6349,81 @@ export class AgentRunners {
           return;
         return invoke(delivery);
       }
+      if (destination && !(await deliverable(destination))) return;
+      // Stop where it shows ends this turn alone, whatever its session.
+      const stop = new AbortController();
       // A watch or timer is a standalone turn; this lane is held until it ends.
-      delivery.workingUntil(
-        wake(
-          handle,
-          trigger,
-          delivery.current,
-          (key, prompt) =>
-            standalone(lifetime, async (signal) => {
-              if (
-                timerHandoff &&
-                (!(await beforeTimerHandoff(
-                  () => !signal.aborted && delivery.current(),
-                )) ||
-                  signal.aborted ||
-                  !delivery.current())
-              )
-                return { ok: false, error: "The reminder was not handed off" };
-              woke();
-              return runOnce({ delivery, key, signal, prompt });
-            }),
-          type.title,
-        ),
+      standing = wake(
+        handle,
+        trigger,
+        delivery.current,
+        (key, prompt) =>
+          standalone(lifetime, async (signal) => {
+            limit = signal;
+            if (
+              timerHandoff &&
+              (!(await beforeTimerHandoff(
+                () => !signal.aborted && delivery.current(),
+              )) ||
+                signal.aborted ||
+                !delivery.current())
+            )
+              return { ok: false, error: "The reminder was not handed off" };
+            woke();
+            job.work?.interruptible(async () => {
+              working.ownerStop();
+              stop.abort(new Error("The owner stopped the request"));
+            });
+            return runOnce({
+              delivery,
+              key,
+              signal: AbortSignal.any([signal, stop.signal]),
+              prompt: async () => {
+                const text = await prompt();
+                if (text !== undefined) {
+                  prompted = true;
+                  job.work?.requestText(text);
+                }
+                return text;
+              },
+            });
+          }),
+        type.title,
+        destination && {
+          channel: destination.channel,
+          ...(destination.root ? { root: destination.root } : {}),
+        },
+      ).then(
+        (result) => {
+          if (stop.signal.aborted || (!result.ok && working.stopped()))
+            return { ok: true, stopped: true };
+          // Not handed off, or no longer wanted: nothing ran.
+          if (!attempted || (result.ok && !prompted)) job.work?.remove();
+          return result;
+        },
+        (error) => {
+          if (working.stopped()) return { ok: true, stopped: true };
+          if (!attempted && !this.stillCurrent(runner, job)) job.work?.remove();
+          throw error;
+        },
       );
+      // A harness reports a conversation's turn, but not a standalone one. Its
+      // own error can carry anything, secrets included, so that is not posted.
+      // One stopped at its time limit once it worked says nothing.
+      const failed = () => {
+        if (prompted && limit?.aborted) return;
+        report(prompted ? "failed" : "couldn't start");
+      };
+      void standing.then(
+        (result) => {
+          if (result.ok) {
+            if (reported) this.reportedWakes.delete(reported.key);
+          } else if (attempted) failed();
+        },
+        (error) =>
+          attempted ? failed() : report(`couldn't start: ${reason(error)}`),
+      );
+      delivery.workingUntil(standing);
     });
     void working.settled
       .then(async () => {
@@ -6583,12 +6653,43 @@ export class AgentRunners {
       trigger.type !== "attention"
         ? { key: `${agent.key}\0${trigger.slug}`, trigger, destination }
         : undefined;
+    // A wake that fails with no harness to report it says so where its turn
+    // would have been, once until one of its turns works again.
+    const report = (failure: string) => {
+      if (
+        !reported ||
+        lifetime.aborted ||
+        this.reportedWakes.has(reported.key) ||
+        !this.stillCurrent(runner, job) ||
+        this.host.member(agent, wakeAnchor(reported.destination)) !== true
+      )
+        return;
+      this.reportedWakes.add(reported.key);
+      const what = reported.trigger.type === "timer" ? "timer" : "watch";
+      const slug = reported.trigger.slug.replace(/^watch\//, "");
+      // A root refused as not in its channel is not replied to.
+      const root = rootRefused ? undefined : reported.destination.root;
+      void handle
+        .publish({
+          kind: 9,
+          content: `⚠️ My ${what} ${slug} woke me but its turn ${failure}`,
+          tags: [
+            ["h", reported.destination.channel],
+            ...(root ? [["e", root, "", "reply"]] : []),
+            ["p", agent.owner],
+          ],
+        })
+        .catch((failure) =>
+          console.warn("A failed wake could not be reported", failure),
+        );
+    };
+    const reason = (error: unknown) => message(error).slice(0, 500);
     // Handover expiry releases the queue, never the actual work's outcome.
     void completion.then(
       () => {
-        if (!attempted) job.work?.remove();
+        if (!standing && !attempted) job.work?.remove();
         working.release();
-        if (reported) this.reportedWakes.delete(reported.key);
+        if (!standing && reported) this.reportedWakes.delete(reported.key);
       },
       (error) => {
         if (!attempted && !this.stillCurrent(runner, job)) job.work?.remove();
@@ -6599,35 +6700,7 @@ export class AgentRunners {
             ? { errorCode: error.code }
             : {}),
         });
-        // A wake that fails before its turn is handed over has no harness to
-        // report it, so it says so where its turn would have been, once until
-        // one of its turns starts again.
-        if (
-          !reported ||
-          lifetime.aborted ||
-          this.reportedWakes.has(reported.key) ||
-          !this.stillCurrent(runner, job) ||
-          this.host.member(agent, wakeAnchor(reported.destination)) !== true
-        )
-          return;
-        this.reportedWakes.add(reported.key);
-        const what = reported.trigger.type === "timer" ? "timer" : "watch";
-        const slug = reported.trigger.slug.replace(/^watch\//, "");
-        // A root refused as not in its channel is not replied to.
-        const root = rootRefused ? undefined : reported.destination.root;
-        void handle
-          .publish({
-            kind: 9,
-            content: `⚠️ My ${what} ${slug} woke me but its turn couldn't start: ${message(error).slice(0, 500)}`,
-            tags: [
-              ["h", reported.destination.channel],
-              ...(root ? [["e", root, "", "reply"]] : []),
-              ["p", agent.owner],
-            ],
-          })
-          .catch((failure) =>
-            console.warn("A failed wake could not be reported", failure),
-          );
+        if (!standing) report(`couldn't start: ${reason(error)}`);
       },
     );
     const aborted = new Promise<never>((_, reject) => {
@@ -6695,12 +6768,14 @@ export class AgentRunners {
    * `workingUntil` have settled, however long that takes. A
    * mention run is shown typing in its thread meanwhile, from its first
    * `workingUntil`: a runtime that ignores the mention never shows it. Its
-   * activity stays on this device. */
+   * activity stays on this device. `alone`, its trigger is only where it
+   * shows: it runs in no session of that conversation. */
   private working(
     runner: Runner,
     job: Job,
     agent: Agent,
     lifetime: AbortSignal,
+    alone = false,
   ) {
     const { trigger, channelId, nativePlacement, work } = job;
     work?.started();
@@ -6847,19 +6922,27 @@ export class AgentRunners {
       } else if (resumable) this.unmark(runner.key, [resumable]);
       this.pruneRequests(runner.key);
     };
-    /** Whether the settled turn failed, and as the connection was lost. */
-    const failed = () => {
-      if (outcome.ok) return undefined;
+    /** Whether its owner stopped it, or the session it runs in. */
+    const stoppedByOwner = () => {
       const placed = place && "root" in place ? place.root : undefined;
       const stoppedAt = Math.max(
         ...[
           stopKey(runner.key),
-          stopKey(runner.key, channel),
-          stopKey(runner.key, channel, root),
-          stopKey(runner.key, place?.channel ?? channel, placed),
+          ...(alone
+            ? []
+            : [
+                stopKey(runner.key, channel),
+                stopKey(runner.key, channel, root),
+                stopKey(runner.key, place?.channel ?? channel, placed),
+              ]),
           ...(routedTo ? [stopKey(runner.key, channel, routedTo)] : []),
         ].map((covers) => this.stops.get(covers) ?? 0),
       );
+      return ownerStopped || stoppedAt >= startedAt;
+    };
+    /** Whether the settled turn failed, and as the connection was lost. */
+    const failed = () => {
+      if (outcome.ok) return undefined;
       const community = this.host.community(agent);
       const relay = relayAtFailure(
         community?.connection,
@@ -6871,7 +6954,7 @@ export class AgentRunners {
       // A folder that can't be used fails the same way on any connection.
       const other = signedOut || !!outcome.errorCode;
       const lost = !other && (harnessLost || relayLost(relay));
-      const stopped = ownerStopped || stoppedAt >= startedAt;
+      const stopped = stoppedByOwner();
       if (!stopped)
         this.host.failed?.(runner.key, {
           at: seconds(),
@@ -6988,6 +7071,7 @@ export class AgentRunners {
       ownerStop: () => {
         ownerStopped = true;
       },
+      stopped: stoppedByOwner,
       undelivered: () => undelivered,
       /** Settles once the run and all it handed off have, or it is retired. */
       settled,

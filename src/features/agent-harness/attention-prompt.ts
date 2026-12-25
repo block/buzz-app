@@ -42,6 +42,11 @@ const CONVERSATION =
   "Continue in the supplied conversation. The delivery address selects the execution conversation and default posting destination; explicit reporting instructions in the Interest take precedence. It does not grant permission to act or post elsewhere.";
 const ONE_OFF =
   "`send` has no default destination in this turn: pass the `channel` (and `reply`) that the Interest instructions name.";
+/** A standalone turn that still has a delivery address. */
+const posted = ({ channel, root }: Destination) =>
+  `This turn runs outside the conversation it reports to: read there what you need. \`send\` has no default destination in this turn: pass \`channel: "${channel}"\`${root ? ` and \`reply: "${root}"\`` : ""}, the timer's delivery address, unless the Interest instructions name another place to report. The address does not grant permission to act or post elsewhere.`;
+/** Where a turn outside any conversation posts: a channel, or a thread in it. */
+export type Destination = Readonly<{ channel: string; root?: string }>;
 
 /** The Interest a watch or timer serves, or why it has none. */
 function interestBlock(
@@ -73,6 +78,8 @@ export function timerPrompt(
     /** This is its last allowed occurrence. */
     spent: boolean;
     conversation?: boolean;
+    /** Its delivery address, for a turn in a session of its own. */
+    destination?: Destination;
   }>,
 ) {
   return [
@@ -87,7 +94,7 @@ export function timerPrompt(
               "spent: true. This is its last allowed occurrence. The timer will be removed after this turn succeeds unless you change or rearm it first.",
             ]
           : []),
-        `This turn was started by your schedule, not by a message. Follow the Interest instructions, and publish only if it produced something worth knowing. ${SOURCES} ${input.conversation ? CONVERSATION : ONE_OFF}`,
+        `This turn was started by your schedule, not by a message. Follow the Interest instructions, and publish only if it produced something worth knowing. ${SOURCES} ${input.destination ? posted(input.destination) : input.conversation ? CONVERSATION : ONE_OFF}`,
       ].join("\n"),
     ),
     interestBlock(input.interest, input.instructions, "timer"),

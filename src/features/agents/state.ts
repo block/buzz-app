@@ -26,6 +26,7 @@ import {
   type AgentStateEntry,
   type AgentStore,
   ARCHIVE_UNCHECKED_KEY,
+  NEW_TIMER_SESSIONS_PREFIX,
   RECORD_PREFIX,
   SHARED_CHANNELS_PREFIX,
   STORAGE_KEY,
@@ -55,6 +56,7 @@ export function isAgentKey(key: string) {
     key.startsWith(TURN_FAILURES_PREFIX) ||
     key.startsWith(RECORD_PREFIX) ||
     key.startsWith(SHARED_CHANNELS_PREFIX) ||
+    key.startsWith(NEW_TIMER_SESSIONS_PREFIX) ||
     key.startsWith(WAKES_PREFIX) ||
     key.startsWith("buzz.agent.execution.v1:") ||
     key.startsWith("buzz.agents.session-admission.v1:") ||

@@ -319,6 +319,7 @@ import {
   setAttention,
   writeArchiveUnchecked,
   recentEntries,
+  newTimerSessionsKey,
   removeRecord,
   splitLegacyRecords,
   writeRecord,
@@ -5458,6 +5459,17 @@ export class AgentsService extends Service implements Agents {
         undefined,
         own.restart,
       );
+    const { newTimerSessions } = change;
+    if (newTimerSessions !== undefined)
+      await this.queued(key, async () => {
+        if (!this.liveMember(key))
+          throw new Error("No such agent on this device");
+        await this.storage.set(
+          newTimerSessionsKey(key),
+          newTimerSessions ? "1" : null,
+        );
+        this.update();
+      });
     const picture =
       change.picture === undefined ? undefined : change.picture || null;
     const renamed = name !== undefined && name !== identity.name;
@@ -5563,7 +5575,8 @@ export class AgentsService extends Service implements Agents {
       change.config !== undefined ||
       change.attention ||
       change.watchEnabled ||
-      change.attentionEnabled !== undefined
+      change.attentionEnabled !== undefined ||
+      change.newTimerSessions !== undefined
     )
       throw new Error("A hosted agent's settings save through its provider");
     const name = change.name === undefined ? agent.name : change.name.trim();
@@ -7300,6 +7313,7 @@ export class AgentsService extends Service implements Agents {
           signal,
         );
         await this.leaveAttention(binding, pubkey, signal);
+        await this.storage.set(newTimerSessionsKey(member.key), null);
         if (member.key === pubkey) {
           if (deleting) {
             // Home can reconnect while another community's departure awaits,
@@ -7389,6 +7403,7 @@ export class AgentsService extends Service implements Agents {
     await native.holdRemoval(member);
     try {
       if (key === member.pubkey) await removeAttentionWakes(this.storage, key);
+      await this.storage.set(newTimerSessionsKey(key), null);
       await native.remove(member);
       this.setArchiveUnchecked(key, false);
       this.unlist(originOf(member.relay) ?? "", member.pubkey);
@@ -8905,6 +8920,7 @@ export class AgentsService extends Service implements Agents {
         await this.storage.set(preference, null);
         this.sharedChannels.delete(preference);
       }
+      await this.storage.set(newTimerSessionsKey(key), null);
       await removeSessionPrompts(this.storage, key);
       await removeStandaloneSessions(this.storage, key);
       await removeAttentionWakes(this.storage, key);
@@ -9353,6 +9369,9 @@ export class AgentsService extends Service implements Agents {
       ? agent
       : Object.freeze({ ...agent, sharedChannels });
   }
+  private newTimerSessions(key: AgentKey) {
+    return this.storage.get(newTimerSessionsKey(key)) === "1";
+  }
   private view(identity: Member, record: AgentRecord): Agent {
     const editor = this.editorConfig(identity, record.config as object);
     const executionBinding = this.executions.read(identity.key);
@@ -9379,6 +9398,7 @@ export class AgentsService extends Service implements Agents {
         attentionPending: true,
       }),
       ...(attentionProblem && { attentionProblem }),
+      ...(this.newTimerSessions(identity.key) && { newTimerSessions: true }),
       config: editor?.config ?? record.config,
       sharedChannels: this.sharedChannelsFor(identity),
       ...(editor && { configBase: editor.base }),
@@ -10375,6 +10395,7 @@ export class AgentsService extends Service implements Agents {
           prior.sourceRuns === record.sourceRuns &&
           prior.attentionHistory === record.attentionHistory &&
           prior.attentionEnabled === this.attentionRuns(identity.key, record) &&
+          !!prior.newTimerSessions === this.newTimerSessions(identity.key) &&
           !!prior.attentionPending ===
             this.attentionPending(identity.key, record) &&
           prior.attentionProblem ===

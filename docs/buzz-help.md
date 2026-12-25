@@ -176,7 +176,9 @@ if that desktop app is up and running.
   same. Cards that plugins add, including extra Solo sections, start at the
   bottom. Drag a card to move it, or choose **Move up** / **Move down** in its
   menu. Plugin cards and extra Solo sections keep their position on this device.
-  Drag a card's bottom edge to choose how many rows it shows.
+  Drag a card's bottom edge to choose how many rows it shows. Turn on
+  **Settings → Appearance → Show hidden sidebar on hover** to reveal a hidden
+  sidebar temporarily by moving the pointer to the left edge on wide windows.
 - **Search**: the top bar (⌘K or ⌘T; Ctrl elsewhere). ⌘F searches the current
   conversation. ⌘/ lists shortcuts. In results, **People** lists each person
   once: choosing them opens your DM, or a new message to them. People you

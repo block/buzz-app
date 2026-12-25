@@ -56,6 +56,8 @@ import { PanelFrame } from "../../features/panels/PanelFrame";
 import { useRelayConnection } from "../../features/relay/react";
 import { macTitleBarDragHandlers } from "./title-bar";
 import { hasIntegratedWindowControls, WindowControls } from "./WindowControls";
+import { sidebarHoverRevealPreference } from "./sidebar-hover-preference";
+import { useSidebarHoverReveal } from "./useSidebarHoverReveal";
 
 const macDesktop = isTauri() && /Mac/i.test(navigator.platform);
 const titleBarDragProps = macDesktop ? macTitleBarDragHandlers : {};
@@ -261,8 +263,24 @@ function AppShellContent({
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [navigationOpen, setNavigationOpen] = useState(false);
   const navigationToggle = useRef<HTMLButtonElement>(null);
+  const navigationRef = useRef<HTMLDivElement>(null);
+  const hoverRevealEnabled = sidebarHoverRevealPreference.usePreference();
+  const {
+    hoverOpen: sidebarHoverOpen,
+    clearHoverOpen,
+    showTrigger: showSidebarHoverTrigger,
+    triggerProps: sidebarHoverTriggerProps,
+  } = useSidebarHoverReveal({
+    enabled:
+      hoverRevealEnabled && hasNavigation && collapsibleSidebar && !narrow,
+    sidebarOpen,
+    settingsOpen,
+    creationOpen,
+    navigationRef,
+  });
   const visibleSidebar =
-    hasNavigation && (narrow ? navigationOpen : sidebarOpen);
+    hasNavigation &&
+    (narrow ? navigationOpen : sidebarOpen || sidebarHoverOpen);
   const creationInNavigation = !!creationAction && creationInSidebar;
   useEffect(
     () =>
@@ -279,12 +297,19 @@ function AppShellContent({
           (isApplePlatform(navigator.platform) ||
             !document.activeElement?.closest(".xterm")),
         run: () => {
+          clearHoverOpen();
           setSidebarOpen(true);
           setNavigationOpen(true);
           setCreationOpen(true);
         },
       }),
-    [searchServices, creationAction, creationContainer, hasNavigation],
+    [
+      searchServices,
+      creationAction,
+      creationContainer,
+      hasNavigation,
+      clearHoverOpen,
+    ],
   );
   const toggleLabel = narrow
     ? navigationOpen
@@ -373,7 +398,10 @@ function AppShellContent({
               title={toggleLabel}
               onClick={() => {
                 if (narrow) setNavigationOpen((open) => !open);
-                else setSidebarOpen((open) => !open);
+                else {
+                  clearHoverOpen();
+                  setSidebarOpen((open) => !open);
+                }
               }}
               icon={<SidebarIcon aria-hidden="true" size={16} />}
             />
@@ -445,6 +473,7 @@ function AppShellContent({
       narrow,
       toggleLabel,
       visibleSidebar,
+      clearHoverOpen,
       navigationService,
       navigationToolbar,
       toolbarRoom,
@@ -496,6 +525,14 @@ function AppShellContent({
       {chrome}
 
       <div className="shell-workspace">
+        {showSidebarHoverTrigger && (
+          <div
+            className="shell-sidebar-hover-trigger"
+            data-shell-sidebar-hover-trigger=""
+            aria-hidden="true"
+            {...sidebarHoverTriggerProps}
+          />
+        )}
         <div
           ref={workspaceRef}
           className="shell-dialog-frame"
@@ -507,6 +544,7 @@ function AppShellContent({
           <div className="relative flex min-h-0 min-w-0 flex-1">
             <div className="shell-content">
               <div
+                ref={navigationRef}
                 id="shell-navigation"
                 hidden={!hasNavigation}
                 className="shell-navigation"

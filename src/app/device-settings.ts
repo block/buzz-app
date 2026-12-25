@@ -8,6 +8,7 @@ import { followUpBehaviorSetting } from "../features/messages/follow-up-preferen
 import { rememberAgentsSetting } from "../features/messages/mention-preferences";
 import { smoothWheelSetting } from "../features/messages/smooth-wheel-preference";
 import { animateAvatarsSetting } from "../features/profiles/animate-avatars-preference";
+import { sidebarHoverRevealSetting } from "./shell/sidebar-hover-preference";
 import { threadPlacementSetting } from "../features/messages/thread-preferences";
 import { messageSortSetting } from "../features/search/message-sort-preference";
 import { unreadFirstSetting } from "../features/search/unread-first-preference";
@@ -29,6 +30,7 @@ export const deviceSettings = (appearance: Appearance) =>
   createDeviceSettings([
     ...appearanceSettings(appearance),
     animateAvatarsSetting,
+    sidebarHoverRevealSetting,
     ...clockSettings,
     namePreferenceSetting,
     threadPlacementSetting,

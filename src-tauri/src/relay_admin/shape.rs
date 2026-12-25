@@ -6,7 +6,8 @@
 #![allow(dead_code)] // Fields exist to be checked, not read.
 
 use super::route::{
-    BackfillAction, FeedbackStatus, ReportAction, ReportStatus, Role, StaffRequest,
+    BackfillAction, Command as Intent, FeedbackStatus, ReportAction, ReportStatus, Role,
+    StaffRequest,
 };
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -360,6 +361,70 @@ struct ControlEcho {
     backfill: Option<Backfill>,
 }
 
+#[derive(Deserialize, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum CommandStatus {
+    Pending,
+    Executed,
+    Cancelled,
+}
+
+/// The operator command API's `Command` (snake_case, unlike the admin DTOs).
+/// `kind` and `intent` stay open: the list shows kinds this app never proposes.
+#[derive(Deserialize)]
+struct Command {
+    id: uuid::Uuid,
+    kind: String,
+    intent: Value,
+    target_community: Option<String>,
+    proposed_by: String,
+    proposed_at: String,
+    approved_by: Option<String>,
+    approved_at: Option<String>,
+    cancelled_by: Option<String>,
+    cancelled_at: Option<String>,
+    executed_at: Option<String>,
+    receipt: Option<Value>,
+    status: CommandStatus,
+    signers_required: u8,
+}
+
+#[derive(Deserialize)]
+struct Commands {
+    signers: Signers,
+    commands: Vec<Command>,
+}
+
+#[derive(Deserialize)]
+#[serde(try_from = "u8")]
+struct Signers(u8);
+
+impl TryFrom<u8> for Signers {
+    type Error = &'static str;
+    fn try_from(n: u8) -> Result<Self, Self::Error> {
+        matches!(n, 1 | 2)
+            .then_some(Self(n))
+            .ok_or("signers must be 1 or 2")
+    }
+}
+
+/// A command answer for `id` in one of `statuses`.
+fn command(v: &Value, id: &str, statuses: &[CommandStatus]) -> Option<Command> {
+    let command = Command::deserialize(v).ok()?;
+    (uuid::Uuid::parse_str(id).ok() == Some(command.id) && statuses.contains(&command.status))
+        .then_some(command)
+}
+
+/// A propose answer must echo the proposed kind and intent: a replay of a
+/// different command is not this write's answer.
+fn proposed(v: &Value, id: &str, intent: &Intent) -> bool {
+    use CommandStatus as S;
+    command(v, id, &[S::Pending, S::Executed]).is_some_and(|c| {
+        let echo = serde_json::json!({ "kind": c.kind, "intent": c.intent });
+        Intent::deserialize(&echo).ok().as_ref() == Some(intent)
+    })
+}
+
 /// The control answer for `request`, if `v` is one that echoes it.
 fn control(request: &StaffRequest, v: &Value) -> Option<ControlEcho> {
     let StaffRequest::ControlBackfill {
@@ -423,6 +488,17 @@ pub(super) fn valid(request: &StaffRequest, status: u16, body: Option<&Value>) -
         R::GetMember { .. } => is::<MemberDetail>(v),
         R::GetEvent { .. } => is::<EventPreview>(v),
         R::ListBackfills {} => is::<Backfills>(v),
+        R::ListCommands {} => is::<Commands>(v),
+        R::ProposeCommand {
+            request_id,
+            command: intent,
+        } => status == 200 && proposed(v, request_id, intent),
+        R::ApproveCommand { id } => {
+            status == 200 && command(v, id, &[CommandStatus::Executed]).is_some()
+        }
+        R::CancelCommand { id } => {
+            status == 200 && command(v, id, &[CommandStatus::Cancelled]).is_some()
+        }
         R::ControlBackfill { action, .. } => {
             status == 200 && control(request, v).is_some_and(|c| settled(*action, &c.outcome))
         }
@@ -495,7 +571,21 @@ pub(super) fn rejection(
     body: &[u8],
 ) -> Option<(String, String)> {
     let control = matches!(request, Some(StaffRequest::ControlBackfill { .. }));
+    // A backfill start the relay holds for a second signer answers a bare
+    // `dual_control_required` envelope rather than a control refusal.
+    let start = matches!(
+        request,
+        Some(StaffRequest::ControlBackfill {
+            action: BackfillAction::Start,
+            ..
+        })
+    );
     let ErrorBody { code, message, .. } = match serde_json::from_slice::<Envelope>(body) {
+        Ok(envelope)
+            if start && status == 409 && envelope.error.code == "dual_control_required" =>
+        {
+            envelope.error
+        }
         // A control's 404 and 409 are refusals, which always echo the
         // request; a bare envelope there is not the relay's answer.
         Ok(_) if control && matches!(status, 404 | 409) => return None,

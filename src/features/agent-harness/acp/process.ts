@@ -375,7 +375,7 @@ export class AcpProcess {
         ? launch.named
         : undefined;
     const title = named || load !== undefined ? undefined : launch.title;
-    const provider = launch.choice?.().provider ?? "";
+    const { provider = "", model = "" } = launch.choice?.() ?? {};
     let server: HostMcpServer | undefined;
     // The harness connects while it opens the session, before it is known here.
     let session: AcpSession | undefined;
@@ -514,6 +514,7 @@ export class AcpProcess {
               _meta: hooks.newSessionMeta(buzz, {
                 ...(title ? { title } : {}),
                 provider,
+                model,
                 ...(launch.platform ? { platform: launch.platform } : {}),
                 ...(launch.tags ? { tags: launch.tags } : {}),
                 ...(launch.subagents ? { subagents: true } : {}),
@@ -538,7 +539,9 @@ export class AcpProcess {
       launch.choice,
       // A resumed session runs on whatever it was saved with (goose 1.57.0
       // keeps its saved provider), so its first turn puts it on the choice.
-      load === undefined ? { provider, model: "" } : { ...SAVED },
+      load === undefined
+        ? { provider, model: hooks.newSessionMeta ? model : "" }
+        : { ...SAVED },
       // A resumed conversation already opens with it.
       prompting && load === undefined
         ? standard

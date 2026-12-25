@@ -64,7 +64,7 @@ const setup = (
     home: "/home/test",
     hold,
     ...(silent && { silent }),
-    providers: [{ providerId: "openai", defaultModel: "gpt-default" }],
+    providers: [{ providerId: "openai", configuredModel: "gpt-default" }],
   });
   const process = new AgentProcess(
     wrap ? { ...fake, spawn: wrap(fake.spawn) } : fake,
@@ -458,12 +458,11 @@ describe("AgentSessions", () => {
       GOOSE_PROVIDER: null,
       GOOSE_MODEL: null,
     });
-    expect(goose?.opened[0]?._meta).toMatchObject({ provider: "openai" });
-    expect(goose?.configured).toEqual(["session-1 model=gpt-4.1"]);
-    const methods = goose?.received.map((message) => message.method) ?? [];
-    expect(methods.indexOf("session/set_config_option")).toBeLessThan(
-      methods.indexOf("session/prompt"),
-    );
+    expect(goose?.opened[0]?._meta).toMatchObject({
+      provider: "openai",
+      model: "gpt-4.1",
+    });
+    expect(goose?.configured).toEqual([]);
   });
 
   it("applies a provider change made during a turn at the next turn", async () => {
@@ -1864,6 +1863,7 @@ it.each([false, true])(
     choice = { provider: "openai", model: "gpt-4.1" };
     let current = true;
     const late = sessions.deliver("source", "cancelled history", 10, {
+      effort: "high",
       current: () => current,
     });
     try {
@@ -1946,6 +1946,7 @@ it.each(["startup", "provider"] as const)(
     });
     let instructions = "Old Interest instructions";
     const late = sessions.deliver("source", instructions, 1, {
+      effort: "high",
       refresh: async () => instructions,
     });
     try {

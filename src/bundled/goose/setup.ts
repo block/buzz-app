@@ -34,7 +34,8 @@ export type Provider = Readonly<{
   id: string;
   name: string;
   description: string;
-  defaultModel: string;
+  configuredModel: string;
+  suggestedModel?: string;
   configured: boolean;
   /** The fields a key or host is entered in. */
   keys: readonly ConfigKey[];
@@ -75,7 +76,8 @@ type Entry = {
   providerId: string;
   providerName: string;
   description?: string;
-  defaultModel?: string;
+  configuredModel?: string;
+  suggestedModel?: string;
   configured?: boolean;
   visibleInSetup?: boolean;
   deprecated?: boolean;
@@ -221,31 +223,14 @@ export class GooseSetup {
     try {
       if (Object.keys(fields).length) await this.save(choice.provider, fields);
       const providerId = choice.provider.trim();
-      const { defaults, providers } = await this.providers();
+      const modelId =
+        choice.model.trim() ||
+        (await this.providers()).providers.find(
+          (item) => item.id === providerId,
+        )?.configuredModel;
+      if (!modelId)
+        throw new Error("Choose a default model for this provider.");
       await this.with(async (goose) => {
-        let modelId =
-          choice.model.trim() ||
-          (providerId === defaults.provider ? defaults.model?.trim() : "");
-        if (!modelId) {
-          // Goose stores per-provider choices separately from catalog metadata.
-          const { value } = (await goose.request(
-            "_goose/unstable/config/read",
-            {
-              key: "providers",
-              isSecret: false,
-            },
-          )) as { value?: Record<string, { model?: unknown }> | null };
-          const stored = value?.[providerId]?.model;
-          modelId =
-            (typeof stored === "string" ? stored.trim() : "") ||
-            providers
-              .find((provider) => provider.id === providerId)
-              ?.defaultModel.trim();
-        }
-        if (!modelId)
-          throw new Error(
-            "Choose a default model with goose configure, then try again.",
-          );
         await goose.request("_goose/unstable/defaults/save", {
           providerId,
           modelId,
@@ -273,7 +258,7 @@ export class GooseSetup {
     const listed = providers.find((item) => item.id === id);
     const current =
       choice.model.trim() ||
-      (provider ? listed?.defaultModel : defaults.model) ||
+      (provider ? listed?.configuredModel : defaults.model) ||
       "";
     // A provider not set up offers only the model the agent names.
     const ready = Boolean(id && !listed?.needs);
@@ -518,19 +503,7 @@ export class GooseSetup {
       .sort((a, b) => Number(Boolean(a)) - Number(Boolean(b)));
     if (wanted.length) {
       const read = this.with(async (goose, cwd) => {
-        // goose opens a session naming no provider only on its config's
-        // default provider and model. Without that model, the session names
-        // the default provider and opens on the provider's own default
-        // model, which is not the one goose would run "" on.
-        const defaults = provider
-          ? {}
-          : ((await goose.request(
-              "_goose/unstable/defaults/read",
-              {},
-              REQUEST_TIMEOUT_MS,
-            )) as { providerId?: string | null; modelId?: string | null });
-        const fallback = !provider && !defaults.modelId && defaults.providerId;
-        const named = fallback || provider;
+        const first = wanted[0];
         const opened = (await goose.request(
           "session/new",
           {
@@ -538,7 +511,8 @@ export class GooseSetup {
             mcpServers: [],
             _meta: {
               enabledExtensions: [],
-              ...(named ? { provider: named } : {}),
+              ...(provider ? { provider } : {}),
+              ...(first ? { model: first } : {}),
             },
           },
           REQUEST_TIMEOUT_MS,
@@ -547,19 +521,18 @@ export class GooseSetup {
           const found = new Map<string, Efforts | Error>();
           for (const model of wanted) {
             try {
-              if (!model && fallback)
-                throw new Error("goose's config names no default model");
-              const { configOptions = [] } = model
-                ? ((await goose.request(
-                    "session/set_config_option",
-                    {
-                      sessionId: opened.sessionId,
-                      configId: "model",
-                      value: model,
-                    },
-                    REQUEST_TIMEOUT_MS,
-                  )) as ConfigOptions)
-                : opened;
+              const { configOptions = [] } =
+                model !== first
+                  ? ((await goose.request(
+                      "session/set_config_option",
+                      {
+                        sessionId: opened.sessionId,
+                        configId: "model",
+                        value: model,
+                      },
+                      REQUEST_TIMEOUT_MS,
+                    )) as ConfigOptions)
+                  : opened;
               const option = configOptions.find(
                 (item) => item.category === "thought_level",
               );
@@ -752,7 +725,8 @@ function provider(entry: Entry): Provider {
     id: entry.providerId,
     name: entry.providerName,
     description: entry.description ?? "",
-    defaultModel: entry.defaultModel ?? "",
+    configuredModel: entry.configuredModel ?? "",
+    ...(entry.suggestedModel && { suggestedModel: entry.suggestedModel }),
     configured: Boolean(entry.configured),
     keys: keys
       .filter((key) => !key.oauthFlow && !key.deviceCodeFlow)

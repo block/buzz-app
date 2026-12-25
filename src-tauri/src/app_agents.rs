@@ -18,6 +18,7 @@ use std::time::Duration;
 use tauri::ipc::Channel;
 use tokio::sync::oneshot;
 
+use crate::failure_record::{self, Kind, Outcome};
 use crate::federated_identity::{
     agent::{Admission, AgentTokens, RelinkFailure, Stamp},
     assertion,
@@ -287,7 +288,8 @@ impl AppAgentHost {
         let evidence = self
             .tokens
             .authorize_for(&agent, &key, incarnation, valid_for)
-            .await?;
+            .await
+            .inspect_err(|_| failure_record::record(Kind::Auth, Outcome::Failed))?;
         Ok((agent, key, evidence))
     }
     /// Saves an imported identity with its key, opening the agent's next
@@ -1437,7 +1439,8 @@ async fn read(
 ) -> Result<Value, String> {
     let bytes = serde_json::to_vec(filters).map_err(|_| "Could not encode agent read")?;
     let (status, body) = signed_read(agent, key, evidence, agent.query_url(), bytes).await?;
-    if !status.is_success() {
+    if let Some(outcome) = failure_record::http_failure(status.as_u16()) {
+        failure_record::record(Kind::AgentRelay, outcome);
         return Err(format!(
             "The community refused the agent read: {}",
             reason(status, &body)
@@ -1466,14 +1469,23 @@ async fn signed_read(
         .body(bytes)
         .send()
         .await
+        .inspect_err(|error| {
+            failure_record::record(Kind::AgentRelay, failure_record::transport_failure(error));
+        })
         .map_err(|error| read_failed(&error))?;
     let status = response.status();
     let body = match bounded(response, READ_LIMIT).await {
         Ok(body) => body,
-        Err(Body::Cut(error)) if status.is_success() => return Err(read_failed(&error)),
+        Err(Body::Cut(error)) if status.is_success() => {
+            failure_record::record(Kind::AgentRelay, failure_record::transport_failure(&error));
+            return Err(read_failed(&error));
+        }
         // A refusal stays one, even when its reason cannot be read.
         Err(Body::Cut(_)) => Vec::new(),
-        Err(error) => return Err(error.into()),
+        Err(error) => {
+            failure_record::record(Kind::AgentRelay, Outcome::Failed);
+            return Err(error.into());
+        }
     };
     Ok((status, body))
 }
@@ -1533,7 +1545,8 @@ async fn search_profiles(
     ) {
         return Ok(None);
     }
-    if !status.is_success() {
+    if let Some(outcome) = failure_record::http_failure(status.as_u16()) {
+        failure_record::record(Kind::AgentRelay, outcome);
         return Err(format!(
             "The community refused the profile search: {}",
             reason(status, &body)
@@ -2123,12 +2136,14 @@ async fn post_receipt(request: reqwest::RequestBuilder, signed: Value) -> Result
         .get("id")
         .and_then(Value::as_str)
         .ok_or("Invalid agent event")?;
-    let response = request.send().await.map_err(|_| {
+    let response = request.send().await.map_err(|error| {
+        failure_record::record(Kind::AgentRelay, failure_record::transport_failure(&error));
         format!("Agent event {event_id} unconfirmed; it may or may not have been accepted")
     })?;
     let status = response.status();
     let body = response.bytes().await.unwrap_or_default();
-    if !status.is_success() {
+    if let Some(outcome) = failure_record::http_failure(status.as_u16()) {
+        failure_record::record(Kind::AgentRelay, outcome);
         let message = format!(
             "The community refused the agent event: {}",
             reason(status, &body)
@@ -2141,7 +2156,14 @@ async fn post_receipt(request: reqwest::RequestBuilder, signed: Value) -> Result
             _ => PostError::Uncertain(message),
         });
     }
-    check_post_receipt(&body, event_id)?;
+    check_post_receipt(&body, event_id).inspect_err(|error| {
+        let outcome = match error {
+            PostError::Refused(_) => Outcome::Refused,
+            PostError::Retryable(_) => Outcome::RateLimited,
+            PostError::Uncertain(_) => Outcome::Failed,
+        };
+        failure_record::record(Kind::AgentRelay, outcome);
+    })?;
     Ok(signed)
 }
 

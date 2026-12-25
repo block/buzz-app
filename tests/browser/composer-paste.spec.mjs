@@ -833,8 +833,9 @@ test("undoing a long paste restores the link and mention it joined", async ({
   await input.fill("");
   await paste(`[@Fixture Reader](nostr:${npubEncode(app.viewer)})`);
   await expect(recipients).toBeVisible();
-  // Text joined onto the name ends the mention.
-  await paste(`s${tail}`);
+  // Text joined onto the name ends the mention. An underscore continues a
+  // name; a letter or digit would start a new word instead.
+  await paste(`_s${tail}`);
   await expect(recipients).toBeHidden();
   await input.press("ControlOrMeta+z");
   await expect(input).toHaveJSProperty("value", "@Fixture Reader");

@@ -385,7 +385,10 @@ continues the member's name with another character, such as `Wes-Smith`, can
 still be typed in full. Where
 Space may hold a pending mention, so may this character, kept after the chip.
 A selected or pending mention ends at a name boundary: the next character that
-is not a letter, mark, digit or underscore.
+is not a letter, mark, digit or underscore. A letter or digit typed or inserted
+right after a selected mention's or team's chip starts a new word: the desktop
+client puts a space before it, so the mention keeps its recipients instead of
+returning to prose. To mention a longer name, delete the chip and type it.
 
 While the client cannot yet decide — the member list, member names or agent
 list is still loading, or a directory search for the query is waiting or
@@ -414,7 +417,7 @@ to the longer name as if Space had been typed after it, under the same bound.
 Words that stop mid-name or complete none of those names return the text to
 prose. A pending mention, extended or not, MUST end at a name boundary: a name
 character typed right after it (`@honey`, Space, Backspace, `suckle`) returns
-it to the typed query, as an edit does to a recipient. The chooser then reopens over the typed name, and the complete search
+it to the typed query. The chooser then reopens over the typed name, and the complete search
 for the pending name already settles the directory for every query extending
 it (section 6), so no search is waiting and the Space that completes the
 longer name selects it: `@mira Exam` returned to prose, then `ple ` selects

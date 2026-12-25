@@ -4352,6 +4352,66 @@ it("keeps a recipient when a quote or apostrophe follows its chip, however the c
   expect(h.input).toHaveValue("@Honey’");
   expect(h.draft().recipients).toEqual([{ ...honey, start: 0, end: 6 }]);
 });
+it("keeps a recipient when a word is typed or inserted right after its chip, separating it with a space", async () => {
+  const h = mount();
+  act(() => h.input.insertText("", honey));
+  await h.user.keyboard("{Backspace}help");
+  expect(h.input).toHaveValue("@Honey help");
+  expect(h.draft().recipients).toEqual([{ ...honey, start: 0, end: 6 }]);
+  const d = mount();
+  act(() => d.input.insertText("", honey));
+  await d.user.keyboard("{Backspace}2");
+  expect(d.input).toHaveValue("@Honey 2");
+  expect(d.draft().recipients).toEqual([{ ...honey, start: 0, end: 6 }]);
+  // A paste over the space separates the same way.
+  const p = mount();
+  act(() => p.input.insertText("", honey));
+  act(() => p.input.setSelectionRange(6, 7));
+  paste(p.input, "help");
+  expect(p.input).toHaveValue("@Honey help");
+  expect(p.draft().recipients).toEqual([{ ...honey, start: 0, end: 6 }]);
+  // Undo takes the paste and its space back together.
+  act(() => p.input.undo(false));
+  expect(p.input).toHaveValue("@Honey ");
+  // Backspace over the space keeps it, and the caret moves on to the chip.
+  const b = mount();
+  act(() => b.input.insertText("", honey));
+  await b.user.keyboard("help");
+  act(() => b.input.setSelectionRange(7, 7));
+  await b.user.keyboard("{Backspace}");
+  expect(b.input).toHaveValue("@Honey help");
+  expect(b.input.selectionStart).toBe(6);
+  await b.user.keyboard("{Backspace}{Backspace}");
+  expect(b.draft().recipients).toEqual([]);
+  // A code toggle typed after the chip formats the word, not the space.
+  const c = mount();
+  act(() => c.input.insertText("", honey));
+  await c.user.keyboard("{Backspace}");
+  act(() => c.input.toggleFormat("code"));
+  await c.user.keyboard("hi");
+  expect(c.markdown()).toMatch(/ `hi`$/);
+  expect(c.draft().recipients).toEqual([{ ...honey, start: 0, end: 6 }]);
+  // A link opened as source later in the draft keeps its place, so replacing
+  // all of it still makes a chip.
+  const link = "[docs](https://example.com/docs)";
+  const k = mount("", { links: true });
+  act(() => k.input.insertText("", honey));
+  act(() => k.input.insertText(`see ${link}`));
+  await k.user.keyboard("{ArrowLeft}");
+  expect(k.input.querySelector("[data-link]")).toBeNull();
+  act(() => k.input.setSelectionRange(6, 7));
+  await k.user.keyboard("h");
+  expect(k.input).toHaveValue(`@Honey hsee ${link}`);
+  act(() => k.input.setSelectionRange(12, 12 + link.length));
+  await k.user.keyboard("https://example.org/ ");
+  expect(k.input.querySelector("[data-link]")).not.toBeNull();
+  // With no room left for the space, the word joins the name as before.
+  const l = mount("", { maxLength: 7 });
+  act(() => l.input.insertText("", honey));
+  await l.user.keyboard("{Backspace}h");
+  expect(l.input).toHaveValue("@Honeyh");
+  expect(l.draft().recipients).toEqual([]);
+});
 it("leaves a pending chip to the identity link that adopts it, without restoring its typed query", async () => {
   const h = mount("[@honey", { links: true });
   let id = "";
@@ -6874,6 +6934,30 @@ describe("team chips", () => {
       expect(h.draft().recipients).toHaveLength(fits ? 2 : 0);
       cleanup();
     }
+  });
+
+  it("keeps every member when a word is typed right after its chip, if the space fits", async () => {
+    const h = mount();
+    act(() => {
+      h.input.insertText("", crew);
+    });
+    await h.user.keyboard("{Backspace}hi");
+    expect(h.input).toHaveValue("@Crew hi");
+    expect(teamed(h.draft())).toEqual(whole);
+    // Backspace over the space keeps it, and the next one reaches the chip.
+    act(() => h.input.setSelectionRange(6, 6));
+    await h.user.keyboard("{Backspace}");
+    expect(h.input).toHaveValue("@Crew hi");
+    expect(h.input.selectionStart).toBe(5);
+    cleanup();
+    // The room is counted by what is sent: the members' names.
+    const full = mount("", { maxLength: "@Mic @Ada ".length });
+    act(() => {
+      full.input.insertText("", crew);
+    });
+    await full.user.keyboard("{Backspace}h");
+    expect(full.input).toHaveValue("@Crewh");
+    expect(full.draft().recipients).toEqual([]);
   });
 
   it("turns back into text when typing extends its name, so no chip stays that tags no one", async () => {

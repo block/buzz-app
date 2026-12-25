@@ -280,6 +280,7 @@ if that desktop app is up and running.
 
 - **Mentions.** Pick people and agents from the **@** picker so they're
   notified. Your own agents join a channel when you mention them, with Undo.
+  Text typed right after a mention starts a new word, so the mention stays.
   Anyone else who isn't in the channel shows a row above the composer: they
   won't be notified unless you switch on **Add when I send**. In a DM, agents
   can be added in place the same way, but people can't. An agent you add sees

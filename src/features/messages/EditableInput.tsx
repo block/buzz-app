@@ -1046,6 +1046,44 @@ export function EditableInput({
           end: next.source(to),
         }));
         const safe = mentionDraft(next.draft);
+        // A letter or digit right after a recipient's or team's chip, typed,
+        // pasted or left by a replaced selection, would continue its name and
+        // return the chip to prose, so nobody would be notified. Start a new
+        // word instead, when the space still fits the length limit; deleting
+        // the chip still lets the person type a longer name. Undo and redo
+        // restore what they recorded.
+        const joined = transactions.some(isHistoryTransaction)
+          ? []
+          : next.tokens.filter(
+              (token) =>
+                (token.node.attrs.recipient || token.node.attrs.team) &&
+                /^[\p{L}\p{N}]/u.test(next.draft.text.slice(token.end)) &&
+                !safe.recipients.some(
+                  (item) =>
+                    item.start === token.start && item.end === token.end,
+                ),
+            );
+        if (joined.length) {
+          const spaced = state.tr;
+          for (const token of [...joined].reverse())
+            spaced.insert(token.to, composerSchema.text(" ", token.node.marks));
+          if (serializedLength(spaced.doc) <= current.current.maxLength)
+            safe.recipients = [
+              ...safe.recipients,
+              ...joined.flatMap(({ node, start, end }) => {
+                const team: ComposerTeam | null = node.attrs.team;
+                return team
+                  ? team.members.map((member) => ({
+                      ...member,
+                      team: team.name,
+                      start,
+                      end,
+                    }))
+                  : [{ ...node.attrs.recipient, start, end }];
+              }),
+            ];
+          else joined.length = 0;
+        }
         // If the whole text is deferred, every possible decoration is inside
         // the paste. Defer its scan too. A paste joining existing text still
         // needs the scan now: a token can cross the join.
@@ -1242,6 +1280,40 @@ export function EditableInput({
           )
             tr.setSelection(Selection.atEnd(tr.doc));
         }
+        // The space takes the chip's marks, never a code toggle typed after it.
+        for (const token of [...joined].reverse())
+          tr.insert(
+            tr.mapping.map(token.to),
+            composerSchema.text(" ", token.node.marks),
+          );
+        // Links kept as source after a chip move along with its new space.
+        if (joined.length)
+          plain.current = plain.current.map((range) => {
+            const shift = joined.filter(
+              (token) => token.end <= range.start,
+            ).length;
+            return { start: range.start + shift, end: range.end + shift };
+          });
+        // Backspace over the space leaves the caret at the chip's edge. It
+        // stays before the restored space, so the next Backspace reaches the
+        // chip; a forward Delete there moves on past the space instead.
+        const caret = old.selection.from;
+        const chip =
+          caret > 1 ? old.doc.resolve(caret - 1).nodeBefore?.attrs : null;
+        const backward =
+          old.selection.empty &&
+          !!(chip?.recipient || chip?.team) &&
+          old.doc.textBetween(caret - 1, caret) === " ";
+        const edge = joined.find(
+          (token) =>
+            backward &&
+            state.selection.empty &&
+            state.selection.from === token.to,
+        );
+        if (edge)
+          tr.setSelection(
+            TextSelection.create(tr.doc, tr.mapping.map(edge.to, -1)),
+          );
         if (!tr.docChanged) return;
         // ProseMirror never passes a plugin its own appended transaction.
         mapPending(tr.mapping);

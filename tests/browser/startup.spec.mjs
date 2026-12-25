@@ -1,6 +1,7 @@
 import { openChannelDetails } from "./channel-details.mjs";
 import { test, expect } from "./fixture.mjs";
 import { open, edge, settle } from "./timeline.mjs";
+import { finalizeEvent, generateSecretKey } from "nostr-tools";
 
 // These journeys cover real document boot, IndexedDB reload, React session
 // replacement and DOM continuity. Failure/corruption matrices live in Vitest.
@@ -324,6 +325,189 @@ test.describe("one saved community", () => {
     expect(await retained.evaluate((node) => node.isConnected)).toBe(true);
     await retained.dispose();
   });
+
+  /** Launches offline onto a link to alpha's `saved` message, every session
+   * read failing; `attempts()` counts those reads. `prepare` runs on the
+   * live page first. */
+  async function openSavedOffline(
+    page,
+    app,
+    saved = app.histories.get("primary/alpha")[0],
+    prepare = async () => {},
+  ) {
+    await open(page, app);
+    await prepare();
+    await expect
+      .poll(async () =>
+        (await cached(page)).heads.some((h) => h.channelId === "alpha"),
+      )
+      .toBe(true);
+    let attempts = 0;
+    await page.route("**/api/relay/*/session", async (route) => {
+      attempts++;
+      app.report.startupFailures ??= [];
+      app.report.startupFailures.push(route.request().url());
+      await route.fulfill({ status: 502, json: { error: "Fixture offline" } });
+    });
+    const target = encodeURIComponent(
+      JSON.stringify({
+        version: 1,
+        kind: "conversation",
+        scope: {
+          viewer: app.viewer,
+          communityOrigin: "https://primary.example",
+        },
+        channelId: "alpha",
+        messageId: saved.id,
+      }),
+    );
+    // A fresh document, as a cold link launch is, restores the saved head;
+    // the live page never opens the link.
+    await page.goto(`${app.origin}/?launch=link#buzz=${target}`, {
+      waitUntil: "domcontentloaded",
+    });
+    return {
+      attempts: () => attempts,
+      row: page.locator(
+        `[data-channel-timeline] [data-message-id="${saved.id}"]`,
+      ),
+      /** One failed reconnect, which binds the opening to a new connection. */
+      async retry() {
+        const tried = attempts;
+        await page.evaluate(() => window.dispatchEvent(new Event("online")));
+        await expect.poll(() => attempts).toBeGreaterThan(tried);
+      },
+    };
+  }
+
+  test("a saved message a link opens offline is revealed once, leaving focus where the reader puts it through retries", async ({
+    page,
+    app,
+  }) => {
+    const offline = await openSavedOffline(page, app);
+    await expect(
+      page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
+    ).toBeDisabled();
+    await expect(offline.row).toBeFocused();
+    // The reader moves on; no failed retry takes focus back to the message.
+    const search = page.getByRole("button", { name: /^Search/ }).first();
+    await search.focus();
+    await expect(search).toBeFocused();
+    for (let retry = 0; retry < 3; retry++) await offline.retry();
+    await settle(page);
+    await expect(search).toBeFocused();
+    // Alpha moved on while the reader was offline.
+    const missed = finalizeEvent(
+      {
+        kind: 9,
+        content: "posted while you were offline",
+        tags: [["h", "alpha"]],
+        created_at: Math.floor(Date.now() / 1000),
+      },
+      generateSecretKey(),
+    );
+    app.histories.get("primary/alpha").push(missed);
+    const caughtUp = page.locator(
+      `[data-channel-timeline] [data-message-id="${missed.id}"]`,
+    );
+    await expect(caughtUp).toHaveCount(0);
+    // The relay is back: the live head arrives, and still nothing moves focus.
+    await page.unroute("**/api/relay/*/session");
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(
+      page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
+    ).toBeEditable();
+    await expect(caughtUp).toContainText("posted while you were offline");
+    await expect(offline.row).toBeVisible();
+    await settle(page);
+    await expect(search).toBeFocused();
+  });
+
+  test("a saved message a reconnect interrupts before it is placed is revealed on the next connection", async ({
+    page,
+    app,
+  }) => {
+    // On the link's launch, hold every animation frame, which the reveal
+    // needs to place its row.
+    await page.addInitScript(() => {
+      if (!location.hash.startsWith("#buzz=")) return;
+      const queued = [];
+      const request = window.requestAnimationFrame.bind(window);
+      window.holdFrames = true;
+      window.requestAnimationFrame = (callback) => {
+        if (!window.holdFrames) return request(callback);
+        queued.push(callback);
+        return -queued.length;
+      };
+      window.releaseFrames = () => {
+        window.holdFrames = false;
+        for (const callback of queued.splice(0)) request(callback);
+      };
+    });
+    const offline = await openSavedOffline(page, app);
+    await expect(offline.row).toBeAttached();
+    await offline.retry();
+    await page.evaluate(() => window.releaseFrames());
+    await expect(offline.row).toBeFocused();
+  });
+
+  // Threads open in a side tab, or inline over the conversation.
+  for (const threadPlacement of ["side", "inline"]) {
+    test.describe(`a saved thread root, threads ${threadPlacement}`, () => {
+      test.use({
+        exactMessages: true,
+        historyCounts: { alpha: 3, beta: 0 },
+        threadPlacement,
+      });
+
+      test("a link to it, revealed from the device copy, opens its thread once the relay answers", async ({
+        page,
+        app,
+      }) => {
+        const offline = await openSavedOffline(
+          page,
+          app,
+          app.exact.root,
+          async () => {
+            // The relay counts the root's replies, as it would for any thread.
+            await expect
+              .poll(() => app.relay.hasRoute("primary", "alpha"))
+              .toBe(true);
+            app.threadSummary(app.exact.root.id, [], app.exact.replies.length);
+            await expect(
+              page.getByRole("button", { name: /^View thread: 80 replies/ }),
+            ).toBeVisible();
+          },
+        );
+        await expect(offline.row).toBeFocused();
+        const tabs = page.locator('[role="tab"][data-tab-value^="thread:"]');
+        const sheets = page.locator("[data-details-sheet-surface]");
+        await expect(tabs).toHaveCount(0);
+        await expect(sheets).toHaveCount(0);
+        const entries = await page.evaluate(() => history.length);
+        // The reader moves on while the relay is away.
+        const search = page.getByRole("button", { name: /^Search/ }).first();
+        await search.focus();
+        await page.unroute("**/api/relay/*/session");
+        await page.evaluate(() => window.dispatchEvent(new Event("online")));
+        // The inline sheet draws over the composer, which it makes inert.
+        if (threadPlacement === "inline") {
+          await expect(sheets).toHaveCount(1);
+          await expect(sheets).toBeVisible();
+          await expect(tabs).toHaveCount(0);
+          await settle(page);
+          await expect(search).toBeFocused();
+        } else {
+          await expect(
+            page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
+          ).toBeEditable();
+          await expect(tabs).toHaveCount(1);
+        }
+        // The link's visit is placed in place: history is as it was.
+        expect(await page.evaluate(() => history.length)).toBe(entries);
+      });
+    });
+  }
 });
 
 // One theme: the light/dark colors are styling; dark also covers the mark filter.

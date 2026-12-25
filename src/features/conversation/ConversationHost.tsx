@@ -1,6 +1,7 @@
 import type { Context } from "@deepseek-ai/cordis";
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -10,6 +11,7 @@ import {
 } from "react";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { buzzLinkTarget } from "../navigation/buzz-links";
+import { JoinedLinksContext } from "../navigation/JoinedLinksContext";
 import {
   InlinePanelScope,
   useInlinePanelTitle,
@@ -124,10 +126,13 @@ export function ConversationHost({
     [host, panels],
   );
   /** Replacements stay in the opening message's thread, like Channels. */
+  const joinedLinks = useContext(JoinedLinksContext);
   const open = useCallback(
     (url: string, rootId?: string) => {
       if (!active()) return false;
-      const target = buzzLinkTarget(url, { viewer, communityOrigin: relayUrl });
+      const target =
+        buzzLinkTarget(url, { viewer, communityOrigin: relayUrl }) ??
+        joinedLinks?.target(url, viewer);
       if (target) {
         setOverlay(undefined);
         void host.navigation.open(target);
@@ -140,7 +145,7 @@ export function ConversationHost({
       setOverlay(next);
       return true;
     },
-    [active, enter, host, channelId, viewer, relayUrl],
+    [active, enter, host, channelId, viewer, relayUrl, joinedLinks],
   );
   const onOpenLink = useCallback<ConversationInteractions["onOpenLink"]>(
     (url, origin) => open(url, origin?.rootId),

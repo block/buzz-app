@@ -18,7 +18,7 @@ import type { ChannelList, ChannelSummary, Profile } from "../relay/contracts";
 import { mentionedChannels, messageReferences } from "./message-references";
 import { MessageLink } from "../conversation/MessageLink";
 import type { ConversationExtensions } from "../conversation/contracts";
-import { parseBuzzLink } from "../navigation/buzz-links";
+import { namesAnotherCommunity, parseBuzzLink } from "../navigation/buzz-links";
 import type { AgentLibrary } from "../agents/library";
 import { profileKey } from "../profiles/target";
 import styles from "../../shared/InlineReference.module.css";
@@ -498,13 +498,19 @@ export function useReferenceDirectory(
   );
 }
 
+/** The channel of this community that a link names. A link naming another
+ * community names none here, even where both hold a channel with its ID. */
 export function channelForLink(
   url: string,
   channels: readonly ReferenceChannel[],
   communityOrigin?: string,
 ) {
   const parsed = parseBuzzLink(url, communityOrigin);
-  const target = parsed?.format === "legacy" ? parsed : undefined;
+  const target =
+    parsed?.format === "legacy" &&
+    !namesAnotherCommunity(parsed, communityOrigin)
+      ? parsed
+      : undefined;
   return target && channels.find((item) => item.id === target.channelId);
 }
 

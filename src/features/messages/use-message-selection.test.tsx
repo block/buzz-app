@@ -155,7 +155,7 @@ it("keeps a managed quote through outbox settlement but rejects conversation and
     expect(quoteSelection(quote)).toBe(true);
     expect(insertQuote).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining(source.id),
-      [`buzz://message?channel=room&id=${source.id}`],
+      [`https://quote.test/open/message?channel=room&id=${source.id}`],
     );
     const oldConversation = capture();
     view.rerender(<Surface session={first.session} conversationId="other" />);

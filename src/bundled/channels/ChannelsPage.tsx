@@ -138,7 +138,10 @@ import { UnreadOptions } from "./UnreadBadge";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 import { OpenPinnedMessagesContext } from "../../features/messages/use-pins";
 import { LinkThreadTabContext } from "../../features/conversation/LinkLabelContext";
-import { placeExactOpening } from "../../features/conversation/exact-opening";
+import {
+  placeExactOpening,
+  placeSavedOpening,
+} from "../../features/conversation/exact-opening";
 import { confirmedChannel } from "../../features/conversation/ConfirmedChannel";
 import { ConversationHost } from "../../features/conversation/ConversationHost";
 import { ThreadLinkOffer } from "../../features/messages/thread-link-offer";
@@ -215,6 +218,7 @@ import { inFieldOutsideComposer } from "./conversation-rows";
 import styles from "./Channels.module.css";
 import { BOARD_MAIN_MIN_REM } from "./panel-split";
 import type { CommunityReader } from "../../features/communities/service";
+import { JoinedLinksContext } from "../../features/navigation/JoinedLinksContext";
 import { avatarMedia } from "../../shared/avatar-source";
 import {
   type FocusPublisher,
@@ -282,6 +286,10 @@ export function ChannelsPage({
   const session = useRelayConnection(relay);
   const openSwitcher = useContext(OpenCommunitySwitcher);
   const sessionNavigation = navigation?.forSession(relay, session);
+  // The opening whose message the timeline last placed on screen. Each
+  // connection rebinds the opening and may remount the workspace; neither
+  // reveals it again, though one interrupted before its row was placed does.
+  const [revealed] = useState<Revealed>(() => ({ opening: "" }));
   // An opening visit's deadline bounds Connecting; once it has settled, a
   // retrying connection is a failure that keeps trying, not a connection.
   // Only that case reads the visit, so only it follows the visit settling.
@@ -436,6 +444,7 @@ export function ChannelsPage({
           seen={seen}
           claimsMessageLinks={claimsMessageLinks}
           claimsThreadOpens={claimsThreadOpens}
+          revealed={revealed}
         />
       )}
     </section>
@@ -473,6 +482,17 @@ function LiveNewMessage(
 
 const subscribeNever = () => () => {};
 
+type Revealed = {
+  opening: string;
+  /** The opening that closing Members over a top-level message the saved
+   * rows showed started, or, until it starts, the visit and target it lands
+   * on; openings in `skip` came before it. */
+  returning?:
+    | { to: string }
+    | { skip: readonly string[]; entry: string; target: string }
+    | undefined;
+};
+
 function ChannelWorkspace({
   extensions,
   chatMenus,
@@ -495,6 +515,7 @@ function ChannelWorkspace({
   seen,
   claimsMessageLinks,
   claimsThreadOpens,
+  revealed,
 }: {
   extensions?: ConversationExtensions | undefined;
   chatMenus?: Conversation["chatMenus"] | undefined;
@@ -519,6 +540,8 @@ function ChannelWorkspace({
   seen?: Seen | undefined;
   claimsMessageLinks?: (() => boolean) | undefined;
   claimsThreadOpens?: (() => boolean) | undefined;
+  /** The opening whose message the timeline last placed on screen. */
+  revealed: Revealed;
 }) {
   const messageDraft =
     navigation?.target.kind === "page"
@@ -1079,8 +1102,34 @@ function ChannelWorkspace({
     // Passive history retains Members; explicit dismissal retires its visit.
     // The guard above keeps cleanup from overwriting a routed handoff.
     const { panel: _panel, ...target } = navigation.target;
-    if (open) void navigator.open({ ...target, panel: "members" });
-    else navigator.dismiss([navigation.entryId], target);
+    if (open) {
+      void navigator.open({ ...target, panel: "members" });
+      return;
+    }
+    // Closing over a top-level message the saved rows show returns to it
+    // there, whether or not the modal let its reveal finish.
+    const window = queries.channels.window(target.channelId);
+    const returning =
+      !!target.messageId &&
+      !target.threadRootId &&
+      !target.inline &&
+      window.freshness === "cached" &&
+      !!placeSavedOpening(window, target.messageId);
+    const before = navigator.snapshot().attempt.id;
+    const landing = visitBeneath(navigator, [navigation.entryId]);
+    revealed.returning = undefined;
+    navigator.dismiss([navigation.entryId], target);
+    if (!returning) return;
+    // The dismissal's own opening: started at once, or, when history traverses
+    // later, the next opening of the visit it returns to with this target.
+    const after = navigator.snapshot().attempt.id;
+    if (after !== before) revealed.returning = { to: after };
+    else if (landing && targetKey(landing.target) === targetKey(target))
+      revealed.returning = {
+        skip: [navigation.openingId, before],
+        entry: landing.id,
+        target: targetKey(target),
+      };
   };
   const openMembers = (trigger: HTMLButtonElement) => {
     membersTrigger.current = trigger;
@@ -1379,11 +1428,31 @@ function ChannelWorkspace({
     request: PageNavigation;
     inTimeline: boolean;
     rootId?: string;
+    /** Revealed from the saved timeline before the relay could confirm it. */
+    saved?: true;
+    /** Already revealed for this opening: shown where it is, not again. */
+    quiet?: true;
   }>();
   useEffect(() => {
+    // Only the opening that closing Members starts returns to its message;
+    // any other opening ends the wait for it.
+    const back = revealed.returning;
     if (
-      cached ||
-      current?.cached ||
+      back &&
+      !("to" in back) &&
+      navigation &&
+      !back.skip.includes(navigation.openingId)
+    )
+      revealed.returning =
+        navigation.entryId === back.entry &&
+        targetKey(navigation.target) === back.target
+          ? { to: navigation.openingId }
+          : undefined;
+    const returnTo =
+      revealed.returning && "to" in revealed.returning
+        ? revealed.returning.to
+        : undefined;
+    if (
       !navigation ||
       !requestedMessage ||
       requestedThread === requestedMessage ||
@@ -1392,10 +1461,26 @@ function ChannelWorkspace({
       navigation.signal.aborted
     )
       return;
+    const saved = cached || current?.cached;
+    const opening = navigation.openingId;
     let selected = false;
+    let shown = false;
     const choose = () => {
       if (selected || navigation.signal.aborted) return;
       const window = queries.channels.window(currentId);
+      if (saved) {
+        const placement = placeSavedOpening(window, requestedMessage);
+        if (!placement) return;
+        selected = true;
+        const quiet = revealed.opening === opening;
+        setExactOpening({
+          request: navigation,
+          ...placement,
+          saved: true,
+          ...(quiet && { quiet }),
+        });
+        return;
+      }
       // A reply that names its root opens its thread at once rather than wait
       // for the channel head; the thread reads its own root and reports the
       // real one. A loaded head still places a top-level message in the
@@ -1405,12 +1490,49 @@ function ChannelWorkspace({
         !requestedThread
       )
         return;
+      // A message the saved timeline revealed stays where it is until the live
+      // head replaces the saved rows, which then places it as it would any
+      // opening. Closing Members returns to such a message, revealing it again
+      // in the saved rows.
+      const held = !!placeSavedOpening(window, requestedMessage);
+      const kept = revealed.opening === opening && held;
+      // Members' modal visit holds it there too, so closing it can return.
+      const returned =
+        held &&
+        !requestedThread &&
+        !requestedInline &&
+        (membersRequested || returnTo === opening);
+      if (window.freshness === "cached" && (kept || returned)) {
+        if (!kept && shown) return;
+        shown = true;
+        setExactOpening({
+          request: navigation,
+          inTimeline: true,
+          ...(kept && { quiet: true }),
+        });
+        return;
+      }
       selected = true;
+      // One the saved rows placed for Members, or the opening closing Members
+      // started, stays in the timeline while the live head holds its row,
+      // whether or not its reveal has finished.
+      if (returned && (kept || shown || returnTo === opening)) {
+        if (kept || !shown)
+          setExactOpening({
+            request: navigation,
+            inTimeline: true,
+            ...(kept && { quiet: true }),
+          });
+        return;
+      }
       // Freeze the presentation for this attempt. An isolated lookup or later
       // live event must not move an already-opened thread into the timeline.
+      // One already revealed that stays in the timeline isn't revealed again.
+      const placement = placeExactOpening(window, requestedMessage);
       setExactOpening({
         request: navigation,
-        ...placeExactOpening(window, requestedMessage),
+        ...placement,
+        ...(kept && placement.inTimeline && { quiet: true }),
       });
     };
     const stop = queries.channels.subscribeWindow(currentId, choose);
@@ -1422,16 +1544,28 @@ function ChannelWorkspace({
     navigation,
     requestedMessage,
     requestedThread,
+    requestedInline,
     requestedInChannel,
     currentId,
     queries,
+    revealed,
+    membersRequested,
   ]);
+  const markRevealed = useCallback(
+    (visit: PageNavigation) => {
+      revealed.opening = visit.openingId;
+    },
+    [revealed],
+  );
   // A live connection can still be confirming its restored membership. Keep
   // the pending intent; an exact reader cannot use display-only authority.
+  // Only a message the saved timeline already shows is revealed meanwhile.
   const exact = useMemo(
     () =>
       cached || current?.cached
-        ? undefined
+        ? exactOpening?.saved && exactOpening.request === navigation
+          ? exactOpening
+          : undefined
         : navigation && requestedInChannel
           ? { request: navigation, inTimeline: true }
           : navigation &&
@@ -2223,6 +2357,17 @@ function ChannelWorkspace({
         ? offer.projectInline(target)
         : navigation.resolve(target);
       if (placed) return;
+      // A saved reveal already finished this opening, which can no longer be
+      // resolved: the live head opens its address again in its place, which
+      // places the thread inline as it would have, leaving focus where the
+      // reader put it.
+      if (
+        revealed.opening === navigation.openingId &&
+        navigator.snapshot().attempt.id === navigation.openingId
+      ) {
+        void navigator.open(routedTarget, { replace: true, focus: "preserve" });
+        return;
+      }
     }
     // Each visit is applied once: Back/Forward switch tabs, never close them,
     // and a closed tab is not reopened by a re-render of the same visit. A
@@ -2478,6 +2623,7 @@ function ChannelWorkspace({
     heldThread,
     tabState.openThreadTab,
     threadPane,
+    revealed,
   ]);
   useLayoutEffect(() => {
     const held = heldThread;
@@ -3040,6 +3186,7 @@ function ChannelWorkspace({
     linkNavigation.current = navigation;
     linkChannel.current = cached ? undefined : current;
   });
+  const joinedLinks = useContext(JoinedLinksContext);
   const openLink = useCallback(
     (
       url: string,
@@ -3213,6 +3360,12 @@ function ChannelWorkspace({
           return true;
         }
       }
+      // A link that names another community the viewer has joined opens there.
+      const joined = viewer ? joinedLinks?.target(url, viewer) : null;
+      if (joined) {
+        void navigator.open(joined);
+        return true;
+      }
       const { routedThread, channelId: shownId } = linkContext.current;
       const channelId = viewChannel ?? shownId;
       const next = channelId && panelOpening(panels, channelId, url, rootId);
@@ -3256,6 +3409,7 @@ function ChannelWorkspace({
       tabState.leaveVisit,
       tabState.openThreadTab,
       panelTrigger,
+      joinedLinks,
     ],
   );
   // An agent's request to show something here opens as a link would.
@@ -3725,7 +3879,7 @@ function ChannelWorkspace({
               !inlineLinkNavigation &&
               heldThread !== navigation &&
               (!requestedMessage ||
-                exact?.inTimeline ||
+                (exact?.inTimeline && !exact.quiet) ||
                 (contextTarget &&
                   !detailReply &&
                   navigation?.target.kind === "conversation" &&
@@ -3742,6 +3896,7 @@ function ChannelWorkspace({
             revealMessageId={
               sent?.channelId === current.id ? sent.id : undefined
             }
+            onVisitRevealed={markRevealed}
           />
         ) : removed ? null : (
           <div
@@ -3919,8 +4074,9 @@ function ChannelWorkspace({
           messageId={addressed?.inlineMessage}
           revealReply={addressed?.inlineReveal}
           linkNavigation={inlineLinkNavigation}
-          // Drawn behind the person's choice, it leaves focus where they put it.
-          revealsFocus={!inlineBehindChoice}
+          // Drawn behind the person's choice, or by an opening that keeps
+          // focus, it leaves focus where they put it.
+          revealsFocus={!inlineBehindChoice && navigation?.focus !== "preserve"}
           composerOpening={
             openingFocus === "composer" &&
             inlineThread === requestedInline &&

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { HuddleDiscussion } from "../../features/huddle/discussion";
+import type { RelaySession } from "../../features/relay/session";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { ImageReviewStage } from "../../features/messages/ImageReviewStage";
 import { MessageRow } from "../../features/messages/MessageRow";
@@ -27,9 +28,12 @@ export function HuddleDiscussionView({
   openThread,
   closeThread,
   allowImageCopy = true,
+  references,
 }: {
   allowImageCopy?: boolean;
   discussion: HuddleDiscussion;
+  /** The viewer's session, for presenting the links in messages. */
+  references?: RelaySession | undefined;
   composer: ReactNode;
   openLink?: ((target: string) => boolean) | undefined;
   older(): void;
@@ -167,6 +171,7 @@ export function HuddleDiscussionView({
                   participants: row.participants ?? [],
                 }}
                 communityOrigin={discussion.communityOrigin}
+                references={references}
                 participantProfiles={
                   new Map(
                     Object.entries(row.mentionNames ?? {}).map(

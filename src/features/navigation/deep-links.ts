@@ -7,7 +7,13 @@ import type { createInviteIntent } from "../communities/invite-intent";
 import { parseInviteLink, type InviteLink } from "../communities/invite-link";
 import { communityDestination } from "../communities/destination";
 import type { ClientSnapshot } from "../communities/service";
-import { agentCardTarget, parseBuzzLink, settingsTarget } from "./buzz-links";
+import {
+  agentCardTarget,
+  linkDestination,
+  parseBuzzLink,
+  settingsTarget,
+} from "./buzz-links";
+import { joinedScope } from "./joined-links";
 import { newMessageTarget } from "../channel-navigation/new-message-route";
 import { entityTarget } from "../repos/routes";
 import type { Navigation, OpenFailure, OpenResult } from "./controller";
@@ -20,7 +26,11 @@ import { isSignInLink, requestSignIn } from "../identity/sign-in-requests";
 
 export type DeepLinkStep =
   | Readonly<{ open: OpenTarget }>
-  | Readonly<{ fail: OpenFailure }>;
+  | Readonly<{
+      fail: OpenFailure;
+      /** The community a valid link names, which the viewer hasn't joined. */
+      unjoined?: string;
+    }>;
 /** What the shell exposes: drain held URLs, and learn when more are held. */
 export type DeepLinkShell = Readonly<{
   take(): Promise<readonly string[]>;
@@ -30,8 +40,9 @@ export type DeepLinkHost = Readonly<{
   navigation: Pick<Navigation, "open" | "snapshot" | "subscribe">;
   /** Host-only: record an ingress that produced no destination. */
   fail(reason: OpenFailure, retry?: () => Promise<OpenResult>): void;
-  /** Explain a link that names no Buzz destination. */
-  rejected(): void;
+  /** Explain a link that names no Buzz destination, or one in `unjoined`, a
+   * community the viewer hasn't joined. */
+  rejected(unjoined?: string): void;
   /** A newer link names a destination, so an earlier rejection's notice is stale. */
   accepted(): void;
   /** Whether Inbox can open, as the router will decide once startup settles. */
@@ -48,7 +59,8 @@ export type DeepLinkHost = Readonly<{
   >;
   authorize?: (request: ExternalAuthorization, viewer: string) => void;
 }>;
-type Client = Pick<ClientSnapshot, "status" | "viewer" | "selected">;
+type Client = Pick<ClientSnapshot, "status" | "viewer" | "selected"> &
+  Partial<Pick<ClientSnapshot, "memberships">>;
 
 // Require the canonical scheme here. The native URL parser may already have
 // normalized its case before this bridge receives it. Every address outside the
@@ -64,11 +76,13 @@ const buzzLink = (url: unknown) =>
 /** Decide what one OS URL means for the signed-in client. The OS ingress accepts
  * the Buzz link forms, `buzz://message?channel=&id=[&thread=]` and
  * `buzz://channel/<id>`, which carry no community and so bind to the selected one.
+ * A message link's `relay` names its community instead: it opens only there, in
+ * a community the viewer has joined.
  * A bound target still passes the usual viewer, membership and channel checks;
  * nothing here grants access. */
 export function deepLinkStep(
   url: string,
-  client: Pick<Client, "viewer" | "selected">,
+  client: Pick<Client, "viewer" | "selected" | "memberships">,
 ): DeepLinkStep {
   const link = buzzLink(url);
   if (!link) return { fail: "invalid-target" };
@@ -83,7 +97,22 @@ export function deepLinkStep(
         }),
       };
     if (link.format === "settings") return { open: settingsTarget(link) };
-    if (!client.viewer || !client.selected) return { fail: "unavailable" };
+    if (!client.viewer) return { fail: "unavailable" };
+    // A message link that names its community opens only there, selected or
+    // not; every other link binds to the selected community.
+    const named = link.format === "legacy" ? link.communityOrigin : undefined;
+    const scope = named
+      ? joinedScope(client.memberships ?? [], client.viewer, named)
+      : client.selected
+        ? {
+            viewer: client.viewer,
+            communityOrigin: communityDestination(client.selected).url,
+          }
+        : undefined;
+    if (!scope)
+      return named
+        ? { fail: "invalid-target", unjoined: named }
+        : { fail: "unavailable" };
     if (link.format === "removed")
       return {
         open: {
@@ -91,46 +120,27 @@ export function deepLinkStep(
           kind: "page",
           pluginId: "buzz.repos",
           pageId: "repos",
-          scope: {
-            viewer: client.viewer,
-            communityOrigin: communityDestination(client.selected).url,
-          },
+          scope,
         },
       };
     if (link.format === "agent-card")
       return {
-        open: agentCardTarget(link.card, {
-          viewer: client.viewer,
-          communityOrigin: communityDestination(client.selected).url,
-        }),
+        open: agentCardTarget(link.card, scope),
       };
     if (link.format === "new-message")
       return {
-        open: newMessageTarget(
-          {
-            viewer: client.viewer,
-            communityOrigin: communityDestination(client.selected).url,
-          },
-          link.to,
-        ),
+        open: newMessageTarget(scope, link.to),
       };
     if (link.format === "entity")
       return {
-        open: entityTarget(link.route, {
-          viewer: client.viewer,
-          communityOrigin: communityDestination(client.selected).url,
-        }),
+        open: entityTarget(link.route, scope),
       };
-    const { format: _format, ...destination } = link;
     return {
       open: parseOpenTarget({
         version: 1,
         kind: link.format === "plugin" ? "plugin" : "conversation",
-        scope: {
-          viewer: client.viewer,
-          communityOrigin: communityDestination(client.selected).url,
-        },
-        ...destination,
+        scope,
+        ...linkDestination(link),
         ...(link.format === "legacy" &&
           link.messageId && { messageLink: true }),
       }),
@@ -182,7 +192,11 @@ export function bindDeepLinks(
   // is on. One that launched the app opens Inbox, or, with Inbox turned off,
   // explains itself over the start page. Until the client and Inbox both settle
   // it waits like any held link, and newer navigation cancels it.
-  const reject = (client: Client, launch: boolean): Promise<OpenResult> => {
+  const reject = (
+    client: Client,
+    launch: boolean,
+    unjoined?: string,
+  ): Promise<OpenResult> => {
     const scope =
       client.status === "ready" && client.viewer && client.selected
         ? {
@@ -194,7 +208,7 @@ export function bindDeepLinks(
     if ((launch && !scope) || inbox === "loading")
       return Promise.resolve({ status: "failed", reason: "invalid-target" });
     held = undefined;
-    host.rejected();
+    host.rejected(unjoined);
     if (scope && inbox === "on")
       return host.navigation.open({
         version: 1,
@@ -256,7 +270,18 @@ export function bindDeepLinks(
       held = undefined;
       return host.navigation.open(step.open);
     }
-    if (step.fail === "invalid-target") return reject(client, incoming.launch);
+    if (step.fail === "invalid-target") {
+      // A link naming a community the viewer hasn't joined can't wait for a
+      // selection to admit it: a ready account refuses it on this visit.
+      const named = buzzLink(incoming.url);
+      const refused =
+        named?.format === "legacy" &&
+        !!named.communityOrigin &&
+        client.status === "ready" &&
+        !!client.viewer &&
+        !client.selected;
+      return reject(client, incoming.launch && !refused, step.unjoined);
+    }
     // Only an unbound link fails here; it stays held for Retry.
     incoming.reported = true;
     host.fail(step.fail, openHeld);
@@ -437,6 +462,7 @@ export function createDeepLinkShell(): DeepLinkShell | undefined {
 /** The latest rejected OS link, for one notice at a time: a repeat replaces it. */
 export function createRejectedLinks() {
   let current: number | undefined;
+  let community: string | undefined;
   let next = 0;
   const listeners = new Set<() => void>();
   const emit = () => {
@@ -450,8 +476,11 @@ export function createRejectedLinks() {
         listeners.delete(listener);
       };
     },
-    reject() {
+    /** The community the showing notice's link names, if it was valid. */
+    unjoined: () => community,
+    reject(unjoined?: string) {
       current = ++next;
+      community = unjoined;
       emit();
     },
     /** Without an id, clears whichever notice is showing. */

@@ -35,6 +35,7 @@ import {
   bindDeepLinks,
   createRejectedLinks,
 } from "../features/navigation/deep-links";
+import { createJoinedLinks } from "../features/navigation/joined-links";
 import { bindSearchUsage } from "../features/search/usage";
 import {
   communityDestination,
@@ -246,6 +247,7 @@ export function createServices() {
     subscribe: communities.subscribe,
     retained: communities.retained,
   });
+  const joinedLinks = createJoinedLinks(communities);
   ctx.provide("knownCommunities", {
     snapshot: communities.snapshot,
     subscribe: communities.subscribe,
@@ -614,6 +616,7 @@ export function createServices() {
     shadowReports: unread.shadowReports,
     invites,
     rejectedLinks,
+    joinedLinks,
     deepLinks,
     externalApps,
     appearance,

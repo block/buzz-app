@@ -388,6 +388,9 @@ if that desktop app is up and running.
   A plugin that asks for them can also open a thread you open from a
   message's replies, the channel activity card, Activity, a notification or
   search; Back returns to where you opened it.
+  A message link that names a community you’ve joined opens there; one that
+  names a community you haven’t joined says so and opens nothing. An older
+  link without a community opens in the community you’re viewing.
   **Copy link** on a message, channel, huddle, or repository copies an
   `https://<community>/open/…` link that opens the destination in Buzz and
   renders inline inside that community.

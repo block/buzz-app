@@ -15,3 +15,15 @@ export function placeExactOpening(
     ? { inTimeline: root.replyCount === 0, rootId: root.id }
     : { inTimeline: false };
 }
+
+/** Where a device copy shows an exact message while the relay can't confirm
+ * it: a top-level message the saved window holds is revealed in the timeline,
+ * as it is already on screen. Anything else waits for the relay. */
+export function placeSavedOpening(
+  window: ChannelWindow,
+  messageId: string,
+): Readonly<{ inTimeline: true }> | undefined {
+  return window.rows.some((row) => row.id === messageId && !row.threadRootId)
+    ? { inTimeline: true }
+    : undefined;
+}

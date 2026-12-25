@@ -35,6 +35,7 @@ import { UpdateNotice } from "../features/updates/UpdateNotice";
 import { UpdateAction } from "../features/updates/UpdateAction";
 import { PluginUpdateAction, PluginUpdates } from "./PluginUpdates";
 import { RejectedLinkNotice } from "../features/navigation/RejectedLinkNotice";
+import { JoinedLinksContext } from "../features/navigation/JoinedLinksContext";
 import { ExternalAuthorizationDialog } from "../features/agents/ExternalAuthorizationDialog";
 import { MediaMenuDownloadNotice } from "../features/messages/MediaDownloadAction";
 import { ReportMessageProvider } from "../features/messages/ReportMessageDialog";
@@ -248,7 +249,9 @@ function ConnectedApp({ services }: { services: AppServices }) {
           navigation={services.navigation}
         >
           <ReportMessageProvider relay={services.relay}>
-            <ConnectedAppContent services={services} />
+            <JoinedLinksContext value={services.joinedLinks}>
+              <ConnectedAppContent services={services} />
+            </JoinedLinksContext>
           </ReportMessageProvider>
         </PluginUpdates>
       </AgentsContext.Provider>

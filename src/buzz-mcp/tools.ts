@@ -73,7 +73,8 @@ import {
   readableTags,
   relayedSource,
 } from "../features/agent-harness/turn-records";
-import { parseBuzzLink } from "../features/navigation/buzz-links";
+import { buzzOpenUrl } from "../features/navigation/buzz-links";
+import { ownBuzzLink } from "./own-link";
 import { soloChannelMetadata } from "../features/relay/discovery";
 import { byteSize } from "../features/relay/budget";
 import {
@@ -1169,7 +1170,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         );
       const link =
         typeof args.message_url === "string"
-          ? parseBuzzLink(args.message_url, tools.client.communityOrigin)
+          ? ownBuzzLink(args.message_url, tools.client.communityOrigin)
           : null;
       if (link?.format !== "legacy" || !link.messageId)
         throw new Error("message_url must be a Buzz message link.");
@@ -1426,7 +1427,9 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       const channel = tag(event, "h");
       const thread = threadReference(event)?.rootId;
       const owner = tag(event, "auth");
-      const link = channel ? messageLink(channel, event.id, thread) : event.id;
+      const link = channel
+        ? messageLink(tools.client.communityOrigin, channel, event.id, thread)
+        : event.id;
       const meta = [
         link,
         channel && (places.get(channel) ?? channel),
@@ -2540,6 +2543,7 @@ async function post(
       })
     : tools.client.publish(template));
   const link = messageLink(
+    tools.client.communityOrigin,
     channel,
     event.id,
     threadReference(template)?.rootId,
@@ -2548,9 +2552,16 @@ async function post(
 }
 
 /** The Buzz link that opens message `id` in `channel`, in the thread `thread`
- * when it has one. */
-function messageLink(channel: string, id: string, thread: string | undefined) {
-  return `buzz://message?${new URLSearchParams({ channel, id, ...(thread ? { thread } : {}) })}`;
+ * when it has one: the relay's HTTPS link, which names its community wherever
+ * it is pasted, or the bare form when the relay's origin isn't known. */
+function messageLink(
+  communityOrigin: string | undefined,
+  channel: string,
+  id: string,
+  thread: string | undefined,
+) {
+  const buzz = `buzz://message?${new URLSearchParams({ channel, id, ...(thread ? { thread } : {}) })}`;
+  return buzzOpenUrl(buzz, communityOrigin) ?? buzz;
 }
 
 /** One call's helpers, so lookups it repeats are made once. */
@@ -2743,7 +2754,7 @@ class Tools {
    * or a channel's ID or name (optionally #name). */
   async place(value: string) {
     const v = value.trim();
-    const link = parseBuzzLink(v, this.client.communityOrigin);
+    const link = ownBuzzLink(v, this.client.communityOrigin);
     if (link?.format === "legacy") return this.placeOf(link.channelId);
     if (v.startsWith("@")) {
       const person = await this.author(v.slice(1));

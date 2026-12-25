@@ -67,6 +67,8 @@ import {
   type Navigation,
 } from "../../features/navigation/controller";
 import { createMemoryHistory } from "../../features/navigation/history";
+import { createJoinedLinks } from "../../features/navigation/joined-links";
+import { JoinedLinksContext } from "../../features/navigation/JoinedLinksContext";
 import type { PageNavigation } from "../../features/navigation/service";
 import type { OpenTarget } from "../../features/navigation/targets";
 import { PlugIcon, RobotIcon } from "../../shared/design-system/icons";
@@ -683,8 +685,15 @@ it("opens memory Buzz links in their community and rejects a retired page's call
   const user = userEvent.setup();
   const viewer = "f".repeat(64),
     channelId = "11111111-1111-4111-8111-111111111111",
-    messageId = "e".repeat(64);
+    messageId = "e".repeat(64),
+    joinedChannel = "22222222-2222-4222-8222-222222222222",
+    joinedMessage = "d".repeat(64);
   const url = `buzz://message?channel=${channelId}&id=${messageId}`;
+  const joined = "https://secondary.example";
+  // As `send` and `search` cite a message in another community.
+  const portable = `${joined}/open/message?channel=${joinedChannel}&id=${joinedMessage}`;
+  const joinedRoot = "c".repeat(64);
+  const reads: unknown[] = [];
   // The relay names the linked channel, so its link isn't withheld.
   const relayKey = keypair();
   const metadata = signed(relayKey, {
@@ -695,19 +704,26 @@ it("opens memory Buzz links in their community and rejects a retired page's call
   const owner = createRelaySession({
     viewer,
     relayAuthor: relayKey.pubkey,
-    query: async (filters) =>
-      filters.some(
+    query: async (filters) => {
+      reads.push(filters);
+      return filters.some(
         (filter) =>
           filter.kinds?.includes(39000) && filter["#d"]?.includes(channelId),
       )
         ? [metadata]
-        : [],
+        : [];
+    },
     media: () => undefined,
   });
   const memories = createAgentMemories(
     async () => ({
       entries: [
-        { slug: "core", body: url, eventId: "b".repeat(64), createdAt: 1 },
+        {
+          slug: "core",
+          body: `${url}\n\n[Secondary plan](${portable})\n\n[Secondary reply](${portable}&thread=${joinedRoot})\n\n[Secondary channel](${joined}/open/channel/${joinedChannel})\n\n[Notes](https://example.com/notes)`,
+          eventId: "b".repeat(64),
+          createdAt: 1,
+        },
       ],
       partial: false,
     }),
@@ -722,15 +738,13 @@ it("opens memory Buzz links in their community and rejects a retired page's call
     pageId: "agents",
     scope: null,
   } as const;
-  let entryId = "agents";
-  const open = vi.fn(async () => ({ status: "opened" as const }));
-  const navigator = {
-    snapshot: () => ({ entry: { id: entryId, target } }),
-    open,
-  } as unknown as Navigation;
+  const controller = createNavigationController(createMemoryHistory(target));
+  const navigator = controller.navigation;
+  const agentsVisit = navigator.snapshot().entry;
+  // The Agents page as the host showed it on that visit.
   const navigation = {
-    entryId,
-    openingId: entryId,
+    entryId: agentsVisit.id,
+    openingId: agentsVisit.id,
     target,
     signal: signal.signal,
     position: () => undefined,
@@ -750,30 +764,81 @@ it("opens memory Buzz links in their community and rejects a retired page's call
     snapshot: () => connection,
     subscribe: () => () => {},
   } as unknown as RelayData;
+  const joinedLinks = createJoinedLinks({
+    snapshot: () => ({
+      viewer,
+      memberships: [
+        { id: "https://relay.example", name: "Relay" },
+        { id: joined, name: "Secondary" },
+      ],
+    }),
+  });
+  const visit = () => navigator.snapshot().entry;
+  /** Follows memory link `name` from the Agents visit, then returns to it. */
+  const follow = async (name: string) => {
+    await user.click(screen.getByRole("link", { name }));
+    const opened = visit().target;
+    act(() => navigator.back());
+    await waitFor(() => expect(visit()).toEqual(agentsVisit));
+    return opened;
+  };
+  const message = (communityOrigin: string, ids: object) => ({
+    version: 1,
+    kind: "conversation",
+    scope: { viewer, communityOrigin },
+    messageLink: true,
+    ...ids,
+  });
   try {
-    view.rerender(<AgentsPage agents={view.agents} relay={relay} {...page} />);
+    view.rerender(
+      <JoinedLinksContext value={joinedLinks}>
+        <AgentsPage agents={view.agents} relay={relay} {...page} />
+      </JoinedLinksContext>,
+    );
     await user.click(screen.getByRole("gridcell", { name: /Ada/ }));
     await user.click(screen.getByRole("tab", { name: "Memory" }));
     await user.click(await screen.findByRole("button", { name: "core" }));
+    expect(await follow(url)).toEqual(
+      message("https://relay.example", { channelId, messageId }),
+    );
+    expect(await follow("Secondary plan")).toEqual(
+      message(joined, { channelId: joinedChannel, messageId: joinedMessage }),
+    );
+    expect(await follow("Secondary reply")).toEqual(
+      message(joined, {
+        channelId: joinedChannel,
+        messageId: joinedMessage,
+        threadRootId: joinedRoot,
+      }),
+    );
+    // This relay read the local link's channel, and nothing the other
+    // community's links name.
+    expect(JSON.stringify(reads)).toContain(channelId);
+    expect(JSON.stringify(reads)).not.toMatch(
+      new RegExp(`${joinedChannel}|${joinedMessage}|${joinedRoot}`),
+    );
+    // Another community's channel page and a web page open in the browser.
+    for (const name of ["Secondary channel", "Notes"]) {
+      const link = screen.getByRole("link", { name });
+      expect(link).toHaveAttribute("target", "_blank");
+      expect(fireEvent.click(link)).toBe(true);
+      expect(visit()).toEqual(agentsVisit);
+    }
+    // Once the reader has left the Agents visit, its links open nothing.
     const link = screen.getByRole("link", { name: url });
     await user.click(link);
-    expect(open).toHaveBeenCalledExactlyOnceWith({
-      version: 1,
-      kind: "conversation",
-      scope: { viewer, communityOrigin: "https://relay.example" },
-      channelId,
-      messageId,
-      messageLink: true,
-    });
-    entryId = "another-page";
-    await user.click(link);
-    expect(open).toHaveBeenCalledTimes(1);
-    entryId = "agents";
+    const left = visit();
+    expect(left).not.toEqual(agentsVisit);
+    await user.click(screen.getByRole("link", { name: "Secondary plan" }));
+    expect(visit()).toEqual(left);
+    act(() => navigator.back());
+    await waitFor(() => expect(visit()).toEqual(agentsVisit));
     signal.abort();
     await user.click(link);
-    expect(open).toHaveBeenCalledTimes(1);
+    expect(visit()).toEqual(agentsVisit);
   } finally {
     view.unmount();
+    controller.dispose();
     owner.dispose();
   }
 });

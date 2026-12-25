@@ -194,7 +194,7 @@ function messageTarget(row: ChannelMessage, scope: string | undefined) {
   }
 }
 
-/** Canonical `buzz://message` link for internal draft and quote references. */
+/** Canonical `buzz://message` link for internal draft references. */
 export function messageBuzzLink(
   row: ChannelMessage,
   scope: string | undefined,
@@ -209,7 +209,8 @@ export function messageBuzzLink(
   return `buzz://message?${params}`;
 }
 
-/** Shareable HTTPS `/open/message` link for the community, for Copy link actions. */
+/** Shareable HTTPS `/open/message` link for the community, for Copy link and
+ * quote sources: it names the community wherever it is pasted. */
 export function messageCopyLink(
   row: ChannelMessage,
   scope: string | undefined,

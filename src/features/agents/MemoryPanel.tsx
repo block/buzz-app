@@ -52,6 +52,8 @@ import { MessageLink } from "../conversation/MessageLink";
 import type { ConversationExtensions } from "../conversation/contracts";
 import { labelText } from "../messages/label-text";
 import { parseBuzzLink } from "../navigation/buzz-links";
+import { JoinedLinksContext } from "../navigation/JoinedLinksContext";
+import { joinedMessageTarget } from "../navigation/joined-links";
 import { splitPartition } from "../relay/partition";
 import { remarkMemoryLinks } from "./memory-markdown";
 import { fitsDocumentRenderBudget } from "../markdown/document-profile";
@@ -103,10 +105,18 @@ const MARKDOWN: Components = {
   // Keep link instances mounted while parent views update their link services.
   a: ({ href, children }) => {
     const links = useContext(MemoryLinksContext);
+    const joinedLinks = useContext(JoinedLinksContext);
     const communityOrigin = links?.session.scope
       ? splitPartition(links.session.scope)?.communityOrigin
       : undefined;
-    if (!href || !parseBuzzLink(href, communityOrigin))
+    const viewer = links?.session.viewer;
+    // An HTTPS link to another joined community's message opens there too;
+    // that community's other pages stay in the browser.
+    const inApp =
+      !!href &&
+      (!!parseBuzzLink(href, communityOrigin) ||
+        (!!viewer && !!joinedMessageTarget(joinedLinks, href, viewer)));
+    if (!href || !inApp)
       return href ? (
         <a href={href} target="_blank" rel="noreferrer">
           {children}

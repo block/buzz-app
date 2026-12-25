@@ -103,6 +103,7 @@ import type { ConversationExtensions } from "../../features/conversation/contrac
 import { useAgentSettingsHost } from "../agents/AgentSettingsHost";
 import { conversationOpener } from "../agents/routes";
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
+import { JoinedLinksContext } from "../../features/navigation/JoinedLinksContext";
 import type { NavigationScope } from "../../features/navigation/targets";
 import { avatarMedia, avatarSource } from "../../shared/avatar-source";
 
@@ -357,22 +358,34 @@ function OwnedAgentProfile({
   // A host that opens the link as a new tab keeps this one, so discarded
   // edits are reset here rather than by leaving.
   const [discards, setDiscards] = useState(0);
+  const joinedLinks = useContext(JoinedLinksContext);
   if (!owned) return null;
   const address = navigation?.snapshot().entry.target;
   const conversationTarget = (link: string) => {
     const target = scope && buzzLinkTarget(link, scope);
     return target?.kind === "conversation" ? target : undefined;
   };
+  // A link naming another community the viewer has joined opens there.
+  const joinedTarget = (link: string) =>
+    scope ? joinedLinks?.target(link, scope.viewer) : null;
   const go = (link: string) => {
     const target = conversationTarget(link);
     if (target && navigation) {
       openFromPanel(navigation, target, pane);
       return true;
     }
+    const joined = navigation && joinedTarget(link);
+    if (joined) {
+      void navigation.open(joined);
+      return true;
+    }
     return (context?.push ?? context?.open)?.(link);
   };
   const openLink = (link: string) => {
-    if (!context?.canOpen(link) && !(navigation && conversationTarget(link)))
+    if (
+      !context?.canOpen(link) &&
+      !(navigation && (conversationTarget(link) || joinedTarget(link)))
+    )
       return false;
     if (!unsaved.saving && !unsaved.dirty) return !!go(link);
     if (!unsaved.saving) setLeaving(link);

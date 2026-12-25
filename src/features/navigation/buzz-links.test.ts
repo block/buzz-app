@@ -36,6 +36,45 @@ it("resolves the desktop channel/message alias, including UUID v7 and uppercase 
     }),
   ).toEqual({ open: buzzLinkTarget(href, scope) });
 });
+it("opens a message link that names its community only in that joined community", () => {
+  const other = { ...scope, communityOrigin: "https://secondary.example" };
+  const named = `${example}&relay=${encodeURIComponent("wss://Secondary.example/")}`;
+  const client = {
+    viewer: scope.viewer,
+    selected: scope.communityOrigin,
+    memberships: [
+      { id: scope.communityOrigin, name: "Community" },
+      { id: "wss://secondary.example", name: "Secondary" },
+    ],
+  };
+  expect(deepLinkStep(named, client)).toEqual({
+    open: buzzLinkTarget(example, other),
+  });
+  expect(buzzLinkTarget(named, other)).toEqual(buzzLinkTarget(example, other));
+  // Named, it needs no selected community, as in Personal space; bare, it does.
+  expect(deepLinkStep(named, { ...client, selected: null })).toEqual(
+    deepLinkStep(named, client),
+  );
+  expect(deepLinkStep(example, { ...client, selected: null })).toEqual({
+    fail: "unavailable",
+  });
+  // An HTTPS link's own authority names its community, whatever `relay` says.
+  const served = `${other.communityOrigin}/open/message${example.slice("buzz://message".length)}&relay=${encodeURIComponent(scope.communityOrigin)}`;
+  expect(buzzLinkTarget(served, other)).toEqual(buzzLinkTarget(example, other));
+  // Never in the community the reader is in, nor anywhere they haven't joined.
+  expect(buzzLinkTarget(named, scope)).toBeNull();
+  expect(
+    deepLinkStep(named, {
+      ...client,
+      memberships: client.memberships.slice(0, 1),
+    }),
+  ).toEqual({ fail: "invalid-target", unjoined: other.communityOrigin });
+  expect(
+    parseBuzzLink(
+      `${named}&relay=${encodeURIComponent(other.communityOrigin)}`,
+    ),
+  ).toBeNull();
+});
 it("recognizes the reported message link and binds it to the receiving community and viewer", () => {
   expect(buzzLinkKind(example)).toBe("message");
   expect(buzzLinkTarget(example, scope)).toEqual({
@@ -106,9 +145,16 @@ it("ignores query parameters outside the Buzz link grammar, as the original desk
   expect(parseBuzzLink(`${example}&viewer=${"b".repeat(64)}`)).toEqual(parsed);
   expect(
     parseBuzzLink(
-      `buzz://message?foo=bar&channel=${parsed.channelId}&relay=evil&id=${parsed.messageId}`,
+      `buzz://message?foo=bar&channel=${parsed.channelId}&id=${parsed.messageId}`,
     ),
   ).toEqual(parsed);
+  // A message link's `relay` names its community; one that isn't a relay
+  // origin makes the link unusable rather than bind it elsewhere.
+  expect(
+    parseBuzzLink(
+      `buzz://message?channel=${parsed.channelId}&relay=evil&id=${parsed.messageId}`,
+    ),
+  ).toBeNull();
   // The channel forms carry everything in the path and ignore any query.
   expect(parseBuzzLink("buzz://channel/general?relay=evil")).toEqual({
     format: "legacy",

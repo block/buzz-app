@@ -123,27 +123,35 @@ it("offers only actions the relay permission matrix allows", () => {
     role,
     grants,
   });
-  expect(allowedActions("owner", m("member"), false, true)).toEqual([
+  expect(allowedActions("owner", m("member"), false, true, true)).toEqual([
     "promote",
     "appoint-maintainer",
+    "appoint-moderator",
     "remove",
   ]);
-  expect(allowedActions("owner", m("admin"), false, true)).toEqual([
+  expect(allowedActions("owner", m("admin"), false, true, true)).toEqual([
     "demote",
     "remove",
   ]);
-  expect(allowedActions("owner", m("owner"), false, true)).toEqual([]);
-  expect(allowedActions("owner", m("admin"), true, true)).toEqual([]);
-  expect(allowedActions("admin", m("member"), false, true)).toEqual([
+  expect(allowedActions("owner", m("owner"), false, true, true)).toEqual([]);
+  expect(allowedActions("owner", m("admin"), true, true, true)).toEqual([]);
+  expect(allowedActions("admin", m("member"), false, true, true)).toEqual([
     "appoint-maintainer",
+    "appoint-moderator",
     "remove",
   ]);
   expect(
-    allowedActions("admin", m("member", ["maintainer"]), false, true),
-  ).toEqual(["remove-maintainer", "remove"]);
-  expect(allowedActions("admin", m("admin"), false, true)).toEqual([]);
-  expect(allowedActions("member", m("member"), false, true)).toEqual([]);
-  expect(allowedActions(undefined, m("member"), false, true)).toEqual([]);
+    allowedActions(
+      "admin",
+      m("member", ["maintainer", "moderator"]),
+      false,
+      true,
+      true,
+    ),
+  ).toEqual(["remove-maintainer", "remove-moderator", "remove"]);
+  expect(allowedActions("admin", m("admin"), false, true, true)).toEqual([]);
+  expect(allowedActions("member", m("member"), false, true, true)).toEqual([]);
+  expect(allowedActions(undefined, m("member"), false, true, true)).toEqual([]);
 });
 
 function relay(
@@ -152,6 +160,7 @@ function relay(
   profiles = new Map<string, { name: string; picture?: string }>(),
   people: { pubkey: string; name: string }[] = [],
   community = "https://primary.example",
+  communityModeration = true,
 ) {
   const read = vi.fn(async () => events);
   const live = new Set<
@@ -159,6 +168,7 @@ function relay(
   >();
   const session = {
     relayAuthor: relayKey,
+    communityModeration,
     subscribeLive: (
       listener: (batch: { events: ReturnType<typeof snapshot>[] }) => void,
     ) => {
@@ -342,11 +352,18 @@ it("confirms member removal and shows the relay's refusal", async () => {
 });
 
 it.each([
-  ["legacy", {}, false],
+  ["legacy", {}, false, ["Remove"]],
   [
     "grants-only",
     { supported_extensions: ["buzz-community-maintainers"] },
+    false,
+    ["Make maintainer", "Remove"],
+  ],
+  [
+    "moderation",
+    { supported_extensions: ["buzz-community-maintainers"] },
     true,
+    ["Make maintainer", "Make moderator", "Remove"],
   ],
   [
     "policy-serving",
@@ -354,12 +371,13 @@ it.each([
       channel_creation: "maintainers",
       supported_extensions: ["buzz-community-maintainers"],
     },
-    true,
+    false,
+    ["Make maintainer", "Remove"],
   ],
-  ["unreadable", undefined, false],
+  ["unreadable", undefined, false, ["Remove"]],
 ] as const)(
   "only offers supported controls on a %s relay",
-  async (name, info, grants) => {
+  async (name, info, communityModeration, expectedActions) => {
     const user = userEvent.setup();
     const calls = broker({
       "icon-info": () =>
@@ -371,6 +389,7 @@ it.each([
       undefined,
       undefined,
       `https://${name}.example`,
+      communityModeration,
     );
     render(<CommunityAdmin relay={data} active={() => true} />);
     await waitFor(() =>
@@ -384,7 +403,7 @@ it.each([
         (await screen.findAllByRole("menuitem")).map(
           (item) => item.textContent,
         ),
-      ).toEqual(grants ? ["Make maintainer", "Remove"] : ["Remove"]),
+      ).toEqual(expectedActions),
     );
     // Channel creation policy waits for the coordinated relay change.
     expect(screen.queryByText("Who can create channels")).toBeNull();
@@ -394,7 +413,7 @@ it.each([
   },
 );
 
-it("keeps member actions locked until an accepted Maintainer grant is confirmed", async () => {
+it("keeps member actions locked until an accepted grant is confirmed", async () => {
   const user = userEvent.setup();
   const calls = broker({
     member: () => Response.json({ accepted: true }),
@@ -454,11 +473,50 @@ it("keeps member actions locked until an accepted Maintainer grant is confirmed"
   await waitFor(() =>
     expect(screen.queryByText(/Member · Maintainer/)).toBeNull(),
   );
+
+  // The moderator grant follows the same confirmation on a moderation relay.
+  await user.click(
+    screen.getAllByRole("button", { name: /^Actions for / })[0] as HTMLElement,
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Make moderator" }),
+  );
+  read.mockResolvedValue([
+    snapshot([...roster, ["grant", member, "moderator"]]),
+  ]);
+  await user.click(
+    within(await screen.findByRole("alertdialog")).getByRole("button", {
+      name: "Make moderator",
+    }),
+  );
+  expect(await screen.findByText(/Member · Moderator/)).toBeVisible();
+  await user.click(
+    screen.getAllByRole("button", { name: /^Actions for / })[0] as HTMLElement,
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Remove moderator" }),
+  );
+  const revokeModerator = await screen.findByRole("alertdialog");
+  expect(revokeModerator).toHaveAccessibleDescription(
+    /still remove messages.*channels/i,
+  );
+  read.mockResolvedValue([snapshot(roster)]);
+  await user.click(
+    within(revokeModerator).getByRole("button", { name: "Remove moderator" }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByText(/Member · Moderator/)).toBeNull(),
+  );
   expect(calls.filter((c) => c.route === "member").map((c) => c.body)).toEqual(
-    [true, false].map((enabled) => ({
+    [
+      ["maintainer", true],
+      ["maintainer", false],
+      ["moderator", true],
+      ["moderator", false],
+    ].map(([grant, enabled]) => ({
       action: "grant",
       pubkey: member,
-      grant: "maintainer",
+      grant,
       enabled,
     })),
   );

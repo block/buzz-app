@@ -3,6 +3,7 @@ import type { RelayData } from "../../features/relay/service";
 import { communityFromScope } from "../../features/relay/gifs";
 import {
   MEMBERSHIP_KIND,
+  MODERATOR,
   membersFromSnapshot,
   type Member,
   type Role,
@@ -12,6 +13,8 @@ export type MembershipSnapshot = Readonly<{
   status: "idle" | "loading" | "ready" | "error";
   members: readonly Member[] | null;
   role?: Role;
+  /** The viewer's own roster entry, with its grants. */
+  self?: Member;
   /** The displayed roster's version, to order a later confirmation against. */
   version?: RosterVersion;
   refreshing: boolean;
@@ -23,6 +26,8 @@ const initial: MembershipSnapshot = Object.freeze({
   members: null,
   refreshing: false,
 });
+const INITIAL_READ_RETRY_MS = 1_000;
+const MAX_READ_RETRY_MS = 30_000;
 type RosterVersion = Readonly<{ created_at: number; id: string }>;
 const newestFirst = (a: RosterVersion, b: RosterVersion) =>
   b.created_at - a.created_at || a.id.localeCompare(b.id);
@@ -51,6 +56,8 @@ export function createCommunityMembership(relay: RelayData) {
   let disposed = false;
   let demands = 0;
   let stopLive: (() => void) | undefined;
+  // The membership route came back while a read was in flight.
+  let refreshAfterRead = false;
   let cancellationRetried = "";
   const listeners = new Set<() => void>();
   const publish = (next: MembershipSnapshot) => {
@@ -65,6 +72,7 @@ export function createCommunityMembership(relay: RelayData) {
       controller?.abort();
       stopLive?.();
       stopLive = undefined;
+      refreshAfterRead = false;
       value = initial;
       latestRoster = undefined;
     }
@@ -79,11 +87,11 @@ export function createCommunityMembership(relay: RelayData) {
   ) => {
     const members = event ? membersFromSnapshot(event, author) : null;
     if (event) latestRoster = event;
-    const role = members?.find((member) => member.pubkey === viewer)?.role;
+    const self = members?.find((member) => member.pubkey === viewer);
     publish({
       status: "ready",
       members,
-      ...(role ? { role } : {}),
+      ...(self ? { role: self.role, self } : {}),
       ...(event
         ? { version: { created_at: event.created_at, id: event.id } }
         : {}),
@@ -91,7 +99,15 @@ export function createCommunityMembership(relay: RelayData) {
       ...(error ? { error } : {}),
     });
   };
-  const load = async (refresh: boolean, reacquired = false, retry = false) => {
+  /** `refresh` confirms with the writer; `force` reads even when a roster is
+   * loading or shown; `recovery` keeps retrying a read that fails. */
+  const load = async ({
+    refresh = false,
+    reacquired = false,
+    force = false,
+    recovery = false,
+    retryDelay = INITIAL_READ_RETRY_MS,
+  } = {}): Promise<void> => {
     const connection = current();
     if (
       disposed ||
@@ -107,7 +123,7 @@ export function createCommunityMembership(relay: RelayData) {
     if (demands && !stopLive) {
       const session = connection.session;
       const subscribedKey = key;
-      stopLive = session.subscribeLive(
+      const stopEvents = session.subscribeLive(
         ({ events, replay }) => {
           if (disposed || !demands || subscribedKey !== key) return;
           const author = session.relayAuthor;
@@ -137,16 +153,41 @@ export function createCommunityMembership(relay: RelayData) {
         },
         { replay: true },
       );
+      const membershipIsLive = () => {
+        const state = session.live?.snapshot();
+        return (
+          state?.status === "connected" &&
+          state.routes.some(
+            (route) => route.id === "membership" && route.status === "live",
+          )
+        );
+      };
+      let wasLive = membershipIsLive();
+      // A recovered membership route may have missed roster changes.
+      const stopStatus = session.live?.subscribe(() => {
+        const isLive = membershipIsLive();
+        const established = isLive && !wasLive;
+        wasLive = isLive;
+        if (!established || disposed || !demands || subscribedKey !== key)
+          return;
+        if (value.refreshing) refreshAfterRead = true;
+        else void load({ force: true, recovery: true });
+      });
+      stopLive = () => {
+        stopEvents();
+        stopStatus?.();
+      };
     }
     if (
       !fresh &&
-      !retry &&
+      !force &&
       (value.status === "loading" || (value.status === "ready" && !reacquired))
     )
       return;
     controller?.abort();
     const owner = new AbortController();
     controller = owner;
+    refreshAfterRead = false;
     liveConfirmed = false;
     const capturedKey = key;
     const retained = value.status === "ready" ? value.members : null;
@@ -154,6 +195,7 @@ export function createCommunityMembership(relay: RelayData) {
       status: retained ? "ready" : "loading",
       members: retained,
       ...(value.role ? { role: value.role } : {}),
+      ...(value.self ? { self: value.self } : {}),
       ...(value.version ? { version: value.version } : {}),
       refreshing: true,
     });
@@ -221,24 +263,46 @@ export function createCommunityMembership(relay: RelayData) {
       ) {
         cancellationRetried = capturedKey;
         // Retry the cancelled read as it was: only a refresh confirms a change.
-        return load(fresh, reacquired, true);
+        return load({
+          refresh: fresh,
+          reacquired,
+          force: true,
+          recovery,
+          retryDelay,
+        });
       }
       publish({
         status: value.members ? "ready" : "error",
         members: value.members,
         ...(value.role ? { role: value.role } : {}),
+        ...(value.self ? { self: value.self } : {}),
         ...(value.version ? { version: value.version } : {}),
         refreshing: false,
         error: `Could not load members: ${message(reason)}`,
       });
+      // With no roster to show, or after the route recovered, keep trying.
+      if ((!retained || recovery) && demands) {
+        setTimeout(() => {
+          if (demands && !owner.signal.aborted && controller === owner)
+            void load({
+              force: true,
+              recovery,
+              retryDelay: Math.min(retryDelay * 2, MAX_READ_RETRY_MS),
+            });
+        }, retryDelay);
+      }
+    } finally {
+      if (refreshAfterRead && controller === owner && demands && !disposed) {
+        refreshAfterRead = false;
+        void load({ force: true, recovery: true });
+      }
     }
   };
   const relayChanged = () => {
     const before = key;
     const connection = current();
     for (const listener of listeners) listener();
-    if (before !== key && demands && connection.status === "ready")
-      void load(false);
+    if (before !== key && demands && connection.status === "ready") void load();
   };
   const stop = relay.subscribe(relayChanged);
   return {
@@ -250,7 +314,7 @@ export function createCommunityMembership(relay: RelayData) {
     ensure() {
       const reacquired = demands === 0;
       demands++;
-      void load(false, reacquired);
+      void load({ reacquired });
       let released = false;
       return () => {
         if (released) return;
@@ -259,6 +323,7 @@ export function createCommunityMembership(relay: RelayData) {
         if (!demands) {
           stopLive?.();
           stopLive = undefined;
+          refreshAfterRead = false;
         }
       };
     },
@@ -280,7 +345,7 @@ export function createCommunityMembership(relay: RelayData) {
         )
           return;
       }
-      return load(true);
+      return load({ refresh: true });
     },
     dispose() {
       disposed = true;
@@ -296,3 +361,7 @@ export type CommunityMembership = ReturnType<typeof createCommunityMembership>;
 export const canManageMembership = (snapshot: MembershipSnapshot) =>
   snapshot.status === "ready" &&
   (snapshot.role === "owner" || snapshot.role === "admin");
+/** Owners and admins manage the roster; moderators use only the message actions. */
+export const canUseModeration = (snapshot: MembershipSnapshot) =>
+  canManageMembership(snapshot) ||
+  (snapshot.status === "ready" && !!snapshot.self?.grants.includes(MODERATOR));

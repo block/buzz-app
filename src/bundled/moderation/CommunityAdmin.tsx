@@ -26,6 +26,7 @@ import {
   MinusIcon,
   UserIcon,
   WrenchIcon,
+  GavelIcon,
 } from "../../shared/design-system/icons/index";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
@@ -48,7 +49,9 @@ import { SearchField } from "../../shared/design-system/ui/SearchField";
 import {
   allowedActions,
   changeMember,
+  GRANT_ACTIONS,
   MAINTAINER,
+  MODERATOR,
   reflects,
   mintInvite,
   type Action,
@@ -312,23 +315,25 @@ function Members({
       target,
       target.pubkey === viewer,
       grantsSupported,
+      session.communityModeration,
     ).includes(pending.action);
   const verb = {
     promote: "Make admin",
     demote: "Make member",
     "appoint-maintainer": "Make maintainer",
     "remove-maintainer": "Remove maintainer",
+    "appoint-moderator": "Make moderator",
+    "remove-moderator": "Remove moderator",
     remove: "Remove",
   } as const;
   const change = (member: Member, action: Action): MemberChange =>
     action === "remove"
       ? { action: "remove", pubkey: member.pubkey }
-      : action === "appoint-maintainer" || action === "remove-maintainer"
+      : action in GRANT_ACTIONS
         ? {
             action: "grant",
             pubkey: member.pubkey,
-            grant: MAINTAINER,
-            enabled: action === "appoint-maintainer",
+            ...GRANT_ACTIONS[action as keyof typeof GRANT_ACTIONS],
           }
         : {
             action: "role",
@@ -382,6 +387,7 @@ function Members({
                     member,
                     member.pubkey === viewer,
                     grantsSupported,
+                    session.communityModeration,
                   );
               const label = name(member.pubkey);
               const picture = profiles.get(member.pubkey)?.picture;
@@ -403,6 +409,9 @@ function Members({
                       )}
                       {member.grants.includes(MAINTAINER) && (
                         <WrenchIcon className="shrink-0 text-subtle" />
+                      )}
+                      {member.grants.includes(MODERATOR) && (
+                        <GavelIcon className="shrink-0 text-subtle" />
                       )}
                     </p>
                   </div>
@@ -431,6 +440,9 @@ function Members({
                                   <UserIcon size={14} />
                                 ) : action === "remove" ? (
                                   <MinusIcon size={14} />
+                                ) : GRANT_ACTIONS[action].grant ===
+                                  MODERATOR ? (
+                                  <GavelIcon size={14} />
                                 ) : (
                                   <WrenchIcon size={14} />
                                 )}
@@ -445,6 +457,7 @@ function Members({
                   <span className="shrink-0 text-caption text-subtle">
                     {member.role[0]?.toUpperCase() + member.role.slice(1)}
                     {member.grants.includes(MAINTAINER) ? " · Maintainer" : ""}
+                    {member.grants.includes(MODERATOR) ? " · Moderator" : ""}
                     {member.pubkey === viewer ? " · You" : ""}
                   </span>
                 </li>
@@ -472,7 +485,11 @@ function Members({
                     ? "They get the Maintainer grant. Their community role stays Member."
                     : pending.action === "remove-maintainer"
                       ? "They lose the Maintainer grant. Their community role stays Member."
-                      : "They will no longer be able to invite people or manage members."
+                      : pending.action === "appoint-moderator"
+                        ? "Moderators can remove messages and time out members, but not owners, admins or other moderators. Each action is recorded with their name."
+                        : pending.action === "remove-moderator"
+                          ? "They lose community moderator permissions to remove messages and time out members. They can still remove messages in active channels they own or administer."
+                          : "They will no longer be able to invite people or manage members."
           }
           pending={busy}
           initialFocus={pending.action === "remove" ? undefined : proceed}

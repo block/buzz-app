@@ -1,5 +1,6 @@
 import type { VisibleEvent } from "../../features/relay/projection";
 import { compareIds } from "../../features/relay/message-order";
+import { deletionApplies } from "../../features/relay/fold";
 import { threadReference } from "../../features/relay/thread-reference";
 import { plainText } from "../../features/markdown/plain-text";
 
@@ -86,9 +87,20 @@ function current(events: readonly ReadEvent[], viewer: string) {
 export function sentEntries(
   events: readonly ReadEvent[],
   viewer: string,
+  removals: readonly ReadEvent[] = [],
 ): Entry[] {
   const entries = new Map<string, Entry>();
+  const removed = new Set<string>();
   const now = current(events, viewer);
+  const byTarget = new Map<string, ReadEvent[]>();
+  for (const removal of removals) {
+    if (removal.kind !== 9005 || !accepted(removal)) continue;
+    for (const id of targetsOf(removal)) {
+      const existing = byTarget.get(id);
+      if (existing) existing.push(removal);
+      else byTarget.set(id, [removal]);
+    }
+  }
   for (const original of events) {
     if (
       original.kind !== 9 ||
@@ -96,6 +108,12 @@ export function sentEntries(
       !accepted(original)
     )
       continue;
+    if (
+      byTarget
+        .get(original.id)
+        ?.some((removal) => deletionApplies(removal, original, undefined))
+    )
+      removed.add(original.id);
     const event = now(original);
     if (!event) continue;
     const channelId = event.tags.find((tag) => tag[0] === "h")?.[1];
@@ -116,7 +134,8 @@ export function sentEntries(
       (a, b) =>
         (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0) || compareIds(b.id, a.id),
     )
-    .slice(0, SENT_LIMIT);
+    .slice(0, SENT_LIMIT)
+    .filter(({ id }) => !removed.has(id));
 }
 
 /** One readable line: spoilers hidden, Markdown and media reduced to their words. */

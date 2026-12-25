@@ -15,7 +15,8 @@ import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { REPLY_URL } from "../../buzz-mcp/reply-url";
 import type { Reply } from "../../buzz-mcp/tools";
 import { freezeArray } from "../../shared/freeze-array.ts";
-import type { AgentStore } from "./store";
+import type { WakeReceipt } from "./runner";
+import type { AgentScanOptions, AgentStore } from "./store";
 
 /** The built-in feature that draws the owner's card, as `pluginOwner.id`
  * names it. Only it may answer a request (`Agents.toolRequestReview`). */
@@ -41,6 +42,10 @@ export const EXPIRES_MS = 7 * 86_400_000;
 const KEPT_MS = 7 * 86_400_000;
 /** How long any request is kept at all. */
 const FORGOTTEN_MS = 30 * 86_400_000;
+/** How long until an answer that no turn took is told again, doubled each
+ * time up to the most. */
+const TELL_AGAIN_MS = 60_000;
+const TELL_AGAIN_MAX_MS = 3_600_000;
 /** The longest result saved for the agent. */
 const RESULT_MAX = 256 * 1024;
 /** How many whole replies are held in memory. */
@@ -107,7 +112,7 @@ export type ToolRequest = Readonly<{
   decidedAt?: number;
   /** Set once an approved call has ended. */
   outcome?: ToolRequestOutcome;
-  /** Whether the agent was woken with the answer. */
+  /** Whether a turn of the agent took the answer. */
   delivered?: true;
 }>;
 
@@ -357,6 +362,19 @@ export function createToolRequests(
   now: () => number = Date.now,
 ) {
   const requests = new Map<string, ToolRequest>();
+  /** This program's own changes, in order, and each request's last one: what
+   * was read before a change does not undo it. */
+  let edits = 0;
+  const edited = new Map<string, number>();
+  const put = (id: string, request: ToolRequest | undefined) => {
+    edited.set(id, ++edits);
+    if (request) requests.set(id, request);
+    else requests.delete(id);
+  };
+  /** Answers on their way to their agents, in a queue or a starting turn. */
+  const telling = new Set<string>();
+  /** When to tell an answer again that no turn took. */
+  const again = new Map<string, { at: number; delay: number }>();
   /** Requests this program is answering, or running, now. */
   const busy = new Set<string>();
   /** Requests being saved for the first time and posted, by id: the same
@@ -368,7 +386,9 @@ export function createToolRequests(
   const listeners = new Set<() => void>();
   let list: readonly ToolRequest[] = freezeArray([]);
   const notify = () => {
-    list = freezeArray([...requests.values()]);
+    list = freezeArray(
+      [...requests.values()].sort((a, b) => a.askedAt - b.askedAt),
+    );
     for (const listener of listeners) listener();
   };
   /** Saves a change of a request already saved. This program's copy changes
@@ -378,7 +398,7 @@ export function createToolRequests(
    * where this one knows of no end. */
   async function save(request: ToolRequest) {
     const next = Object.freeze(request);
-    requests.set(next.id, next);
+    put(next.id, next);
     notify();
     let kept: ToolRequest | undefined;
     await store
@@ -405,21 +425,28 @@ export function createToolRequests(
         if (!kept) console.warn("A tool request could not be saved", error);
       });
     if (!kept) return next;
-    requests.set(next.id, kept);
+    put(next.id, kept);
     notify();
     return kept;
   }
   /** Reads what is saved, by this program or another that runs this
-   * machine's agents. A request this program is answering keeps its copy,
-   * and no copy goes back to an earlier state. */
-  async function read() {
+   * machine's agents, and notifies when that changes a copy here. A request
+   * this program is answering keeps its copy, and no copy goes back to an
+   * earlier state. */
+  async function read(options?: AgentScanOptions) {
+    const since = edits;
     const [saved, answers] = await Promise.all([
-      store.scan(TOOL_REQUEST_PREFIX),
-      store.scan(ANSWER_PREFIX),
+      store.scan(TOOL_REQUEST_PREFIX, options),
+      store.scan(ANSWER_PREFIX, options),
     ]);
+    const newer = (id: string) => busy.has(id) || (edited.get(id) ?? 0) > since;
+    let changed = false;
+    for (const id of [...requests.keys()])
+      if (!(TOOL_REQUEST_PREFIX + id in saved) && !newer(id))
+        changed = requests.delete(id);
     for (const value of Object.values(saved)) {
       const stored = parsed(value);
-      if (!stored || busy.has(stored.id)) continue;
+      if (!stored || newer(stored.id)) continue;
       const request = answered(
         stored,
         answerOf(answers[ANSWER_PREFIX + stored.id]),
@@ -427,13 +454,15 @@ export function createToolRequests(
       const held = requests.get(request.id);
       if (held && held.state !== "pending" && !request.outcome && held.outcome)
         continue;
-      requests.set(
-        request.id,
+      const next =
         held?.delivered && !request.delivered && !endedElse(request, held)
           ? Object.freeze({ ...request, delivered: true as const })
-          : request,
-      );
+          : request;
+      if (JSON.stringify(next) === JSON.stringify(held)) continue;
+      requests.set(next.id, next);
+      changed = true;
     }
+    if (changed) notify();
   }
   const loaded = (async () => {
     await read();
@@ -476,7 +505,7 @@ export function createToolRequests(
     );
     if (kept?.claim === mine.claim) return answered(request, mine);
     // Another window or program answered first: show what it said.
-    requests.set(request.id, answered(request, kept));
+    put(request.id, answered(request, kept));
     notify();
     throw new Error("This request was already answered");
   }
@@ -497,10 +526,9 @@ export function createToolRequests(
         listeners.delete(listener);
       };
     },
-    async refresh() {
+    async refresh(options?: AgentScanOptions) {
       await loaded;
-      await read();
-      notify();
+      await read(options);
     },
     /** Saves a call for the owner and has `post` publish its card. The same
      * pending call by the same agent is one request, however often it asks.
@@ -569,7 +597,7 @@ export function createToolRequests(
           // saved already. A Yes runs only what is saved, so without that
           // there is nothing to ask.
           if (!same) {
-            requests.set(id, request);
+            put(id, request);
             await store.set(TOOL_REQUEST_PREFIX + id, JSON.stringify(request));
             notify();
           }
@@ -579,7 +607,7 @@ export function createToolRequests(
         } catch (error) {
           // The card is how the owner answers, so a request that cannot be
           // posted is taken back instead of waiting where nobody sees it.
-          requests.delete(id);
+          put(id, undefined);
           notify();
           await store.set(TOOL_REQUEST_PREFIX + id, null).catch(() => {});
           throw new Error(
@@ -631,7 +659,7 @@ export function createToolRequests(
       open(id);
       if (request?.id !== id) throw new Error("This request is not saved");
       if (requestHash(request) !== shown) {
-        if (request.state === "pending") requests.set(id, request);
+        if (request.state === "pending") put(id, request);
         notify();
         throw new Error(
           "This request is not what was shown. Nothing was run. Read it again before you answer",
@@ -704,28 +732,54 @@ export function createToolRequests(
       for (const request of [...requests.values()]) {
         if (!gone(request.agent) || busy.has(request.id)) continue;
         if (request.state === "approved" && !request.outcome) continue;
-        requests.delete(request.id);
+        put(request.id, undefined);
         replies.delete(request.id);
         await store.set(TOOL_REQUEST_PREFIX + request.id, null);
         await store.set(ANSWER_PREFIX + request.id, null);
       }
       notify();
     },
-    /** Answered requests whose agent has not been told yet, oldest first. */
+    /** Answered requests whose agent is to be told now, oldest first. */
     undelivered: () =>
       list.filter(
         (request) =>
           !request.delivered &&
           !busy.has(request.id) &&
+          !telling.has(request.id) &&
+          (again.get(request.id)?.at ?? 0) <= now() &&
           (request.state === "denied" ||
             request.state === "changed" ||
             !!request.outcome),
       ),
-    /** Marked at once, so the same answer is not sent twice while it saves. */
-    async delivered(id: string) {
-      const request = requests.get(id);
-      if (request && !request.delivered)
-        await save({ ...request, delivered: true });
+    /** Follows a wake that tells the agent `request` as it is now. The answer
+     * is saved as told only once a turn takes it: until then a restart, or
+     * another program that takes the agent, tells it. */
+    tell(request: ToolRequest): WakeReceipt & Readonly<{ refused(): void }> {
+      const { id } = request;
+      telling.add(id);
+      let taken = false;
+      return {
+        accepted() {
+          if (taken) return;
+          taken = true;
+          telling.delete(id);
+          again.delete(id);
+          const held = requests.get(id);
+          // One that ended in another way meanwhile is told once more.
+          if (held && !held.delivered && !endedElse(held, request))
+            void save({ ...held, delivered: true });
+        },
+        settled() {
+          if (taken || !telling.delete(id)) return;
+          const delay = Math.min(
+            (again.get(id)?.delay ?? TELL_AGAIN_MS / 2) * 2,
+            TELL_AGAIN_MAX_MS,
+          );
+          again.set(id, { at: now() + delay, delay });
+        },
+        /** The wake was not queued, so nothing failed: the next try is due. */
+        refused: () => void telling.delete(id),
+      };
     },
   };
 }

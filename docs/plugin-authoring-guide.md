@@ -2165,6 +2165,8 @@ if (ctx.agents.toolRequests === true)
   not saved: Buzz holds it until it restarts, and the wake tells the agent to
   get it with `media_get`. `client` is the agent's, but it cannot read files,
   and `context` holds the conversation as the call named it, without `session`.
+- An answer that still waits for a busy agent when the app stops, or whose turn
+  could not start, is told later.
 - `call` has no timeout, and automatic updates wait for it as they do for a
   working agent. The agent's type cannot change meanwhile either, so limit
   your own waits. `client.signal` aborts when the agent is deleted or stops running in this copy of Buzz, your plugin is

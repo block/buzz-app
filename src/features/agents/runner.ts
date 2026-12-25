@@ -432,7 +432,16 @@ type Job = {
     drop(reason?: WakeDropReason): void;
     settle(): void;
   };
+  receipt?: WakeReceipt;
 };
+/** What becomes of a plugin's wake whose sender keeps it until it is taken. */
+export type WakeReceipt = Readonly<{
+  /** A turn took it: its harness is handed it, or was started with it where
+   * the harness does not tell. */
+  accepted(): void;
+  /** Its turn ended, or it left the queue without one. */
+  settled(): void;
+}>;
 /** A failed turn that may be given again. */
 type FailedTurn = {
   readonly key: AgentKey;
@@ -1811,13 +1820,17 @@ export class AgentRunners {
       ? undefined
       : placeOf(trigger, channel, flat, placement);
   }
-  wakeIn(key: AgentKey, trigger: PluginTrigger) {
+  wakeIn(key: AgentKey, trigger: PluginTrigger, receipt?: WakeReceipt) {
     const runner = this.runners.get(key);
     if (!runner || !this.runs(key) || !this.host.ready(key))
       throw new Error("This copy of Buzz does not run that agent");
     if (
       this.restartHeld ||
-      !this.enqueue(runner, { trigger, channelId: trigger.channel })
+      !this.enqueue(runner, {
+        trigger,
+        channelId: trigger.channel,
+        ...(receipt ? { receipt } : {}),
+      })
     )
       throw new Error("The agent is busy and could not take this wake");
   }
@@ -5577,8 +5590,10 @@ export class AgentRunners {
     const resumed = runner.queues.mention.flatMap(({ trigger }) =>
       trigger.type === "mention" && trigger.resumed ? [trigger.event.id] : [],
     );
-    for (const job of [...runner.queues.mention])
+    for (const job of [...runner.queues.mention]) {
       job.guardedWake?.drop("unavailable");
+      job.receipt?.settled();
+    }
     runner.queues.mention.length = 0;
     if (forget && resumed.length) this.unmark(runner.key, resumed);
   }
@@ -5672,6 +5687,7 @@ export class AgentRunners {
               ...(job.nativePlacement ? { nativePlacement: true } : {}),
               ...(job.note ? { note: job.note } : {}),
               ...(job.placed ? { placed: job.placed } : {}),
+              ...(job.receipt ? { receipt: job.receipt } : {}),
             });
             if (queued && trigger.type === "mention")
               this.retried(runner.key, trigger.event.id);
@@ -5997,8 +6013,10 @@ export class AgentRunners {
               : undefined,
         );
     };
+    const accepted = job.guardedWake?.accepted ?? job.receipt?.accepted;
     const invoke: typeof run = (delivery) => {
       woke();
+      if (!type.supportsGuardedWake) job.receipt?.accepted();
       return run(delivery);
     };
     const timerHandoff = job.timerHandoff;
@@ -6308,7 +6326,7 @@ export class AgentRunners {
         ...(route ? { route } : {}),
         ...(team ? { team } : {}),
         signal,
-        ...(job.guardedWake ? { accepted: job.guardedWake.accepted } : {}),
+        ...(accepted ? { accepted } : {}),
         workingUntil: working.hold,
         ...(job.work
           ? {
@@ -6433,6 +6451,7 @@ export class AgentRunners {
     void working.settled
       .then(async () => {
         job.guardedWake?.settle();
+        job.receipt?.settled();
         this.sourceJobs.delete(job);
         // Set once another copy moved its timer on: nothing here writes it.
         let stale = false;

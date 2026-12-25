@@ -130,6 +130,7 @@ import {
   type GuardedWakeOutcome,
   type Revision,
   TIMEOUT_LIMIT_MS,
+  type WakeReceipt,
 } from "./runner";
 import { CoreMemoryCache } from "./core-memory-cache";
 import {
@@ -849,7 +850,7 @@ type ToolRequestHost = Readonly<{
   hold(key: AgentKey, plugin: string): ReturnType<AgentRunners["holdCall"]>;
   /** The agent's protection as it is saved now, also once it is deleted. */
   protection(key: AgentKey): ReturnType<AgentProtectionService["bind"]>;
-  wake(request: ToolRequest): void;
+  wake(request: ToolRequest, receipt: WakeReceipt): void;
 }>;
 const toolRequestHosts = new WeakMap<object, ToolRequestHost>();
 const toolRequestHostOf = (service: object) => {
@@ -1024,7 +1025,7 @@ async function checkedToolRequest(
 /** Ends as unknown each approved request whose run this program is not in,
  * once it runs the request's agent: a run needs that, and one program runs
  * an agent, so the run was cut off. Then wakes each agent with its owner's
- * answer where it asked, until the wake is taken: an agent that is busy, or
+ * answer where it asked, until a turn takes it: an agent that is busy, or
  * not running, hears it later. */
 function settleToolRequests(service: object) {
   const store = toolRequestsOf(service);
@@ -1033,12 +1034,12 @@ function settleToolRequests(service: object) {
     if (host.handle(request.agent as AgentKey))
       void store.cutOff(request.id).catch(() => {});
   for (const request of store.undelivered()) {
+    const receipt = store.tell(request);
     try {
-      host.wake(request);
+      host.wake(request, receipt);
     } catch {
-      continue;
+      receipt.refused();
     }
-    void store.delivered(request.id);
   }
 }
 const runnersOf = (service: object): AgentRunners => {
@@ -1475,7 +1476,7 @@ export class AgentsService extends Service implements Agents {
         const member = this.identities.find((row) => row.key === key);
         return member && this.protection.bind(member);
       },
-      wake: (request) =>
+      wake: (request, receipt) =>
         runnersOf(this).wakeIn(
           request.agent as AgentKey,
           this.pluginWake(
@@ -1492,6 +1493,7 @@ export class AgentsService extends Service implements Agents {
             },
             { plugin: request.plugin },
           ),
+          receipt,
         ),
     });
     this.addedInstructions = createContributions<AgentInstructions>(ctx);
@@ -2531,7 +2533,11 @@ export class AgentsService extends Service implements Agents {
         this.announce();
         runnersOf(this).catchUp(true);
         this.drainMessages();
-        settleToolRequests(this);
+        // Another window may have answered, told or removed one.
+        void toolRequestsOf(this)
+          .refresh({ cache: true })
+          .catch(() => {})
+          .then(() => settleToolRequests(this));
       }, TIMER_TICK_MS);
       return () => {
         clearInterval(tick);

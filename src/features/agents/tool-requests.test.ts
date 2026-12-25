@@ -282,7 +282,9 @@ it("keeps a call's result when another program ends the call as cut off meanwhil
   // was told that it was cut off.
   last = async () => {};
   await takes.cutOff(during.id);
-  await takes.delivered(during.id);
+  const cut = takes.get(during.id);
+  if (!cut) throw new Error("Expected the request");
+  takes.tell(cut).accepted();
   const cutOff = disk.get(TOOL_REQUEST_PREFIX + during.id) ?? "";
   expect(cutOff).toContain('"unknown"');
   await during.end();
@@ -1182,6 +1184,69 @@ it("tells the agent No or the change asked for, and runs nothing", async () => {
   expect(f.review.get(first.requestId)?.state).toBe("denied");
   expect(told[1]).toContain("Split it in two");
   expect(f.pay).not.toHaveBeenCalled();
+});
+
+it("keeps an answer until a turn takes it, also over a restart, and then tells it once", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const setup = {
+    storage: memoryStorage(),
+    identities: [echo],
+    supportsGuardedWake: true as const,
+  };
+  const before = await asking(setup);
+  const { requestId } = await before.call({ to: "ada", amount: 5 });
+  // Another turn keeps the agent busy, so the answer waits in its queue.
+  before.run.mockImplementation(({ workingUntil }) =>
+    workingUntil(new Promise(() => {})),
+  );
+  before.plugin.agents.wake(bot, { channel, text: "Take your time" });
+  await vi.waitFor(() => expect(before.run).toHaveBeenCalledTimes(2));
+  await before.review.answer(requestId, "denied");
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(before.review.get(requestId)?.delivered).toBeUndefined();
+
+  // The app starts again. The first turn told fails before its harness has it.
+  const after = await asking(setup);
+  const told = () =>
+    after.run.mock.calls.filter(([{ trigger }]) =>
+      JSON.stringify(trigger).includes(requestId),
+    ).length;
+  after.run.mockImplementationOnce(() => {
+    throw new Error("The harness did not start");
+  });
+  after.run.mockImplementation(({ accepted }) => accepted?.());
+  await vi.advanceTimersByTimeAsync(6_000);
+  await vi.waitFor(() => expect(told()).toBe(1));
+  expect(after.review.get(requestId)?.delivered).toBeUndefined();
+  // It is told again, but not at every tick.
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(told()).toBe(1);
+  await vi.advanceTimersByTimeAsync(50_000);
+  await vi.waitFor(() => expect(told()).toBe(2));
+  expect(after.review.get(requestId)?.delivered).toBe(true);
+  await vi.advanceTimersByTimeAsync(300_000);
+  expect(told()).toBe(2);
+});
+
+it("tells the agent an answer its owner gave in another window", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const f = await asking();
+  const { requestId } = await f.call({ to: "ada", amount: 5 });
+  const other = createToolRequests(f.storage);
+  await other.ready;
+  await other.answer(requestId, "changed", "Split it in two");
+  await vi.advanceTimersByTimeAsync(6_000);
+  await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+  expect(f.run.mock.calls[1]?.[0].trigger).toMatchObject({
+    text: expect.stringContaining("Split it in two"),
+  });
+  // Nothing changes after that, so nobody is told that something did.
+  const heard = vi.fn();
+  f.review.subscribe(heard);
+  const drawn = f.review.get(requestId);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(f.review.get(requestId)).toBe(drawn);
+  expect(f.run).toHaveBeenCalledTimes(2);
 });
 
 it("does not run a request whose tool is gone or belongs to another plugin", async () => {

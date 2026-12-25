@@ -114,3 +114,40 @@ export function onSignInRequest(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
+
+// Unlike Replace, leaving from the profile must never start a browser sign-in.
+// Persist only the destination, never a key or a credential. Keep asking for
+// fresh credentials across cancellation and restart until sign-in succeeds.
+const PROFILE_EXIT = "buzz.profile-exit.v1";
+export type ExitAction = "sign-out" | "switch";
+
+export function prepareProfileExit(action: ExitAction) {
+  try {
+    localStorage.removeItem(AFTER_RESTART);
+    localStorage.setItem(PROFILE_EXIT, action);
+  } catch {
+    throw new Error(
+      "Couldn’t prepare a fresh sign-in. Check local storage and try again.",
+    );
+  }
+  return clearProfileExit;
+}
+
+export function profileExit(): ExitAction | undefined {
+  if (typeof window === "undefined") return undefined;
+  try {
+    const action = localStorage.getItem(PROFILE_EXIT);
+    if (action === "switch" || action === "sign-out") return action;
+  } catch {
+    // If storage cannot be checked, ask for credentials.
+    return "sign-out";
+  }
+}
+
+export function clearProfileExit() {
+  try {
+    localStorage.removeItem(PROFILE_EXIT);
+  } catch {
+    // At worst the next launch asks for credentials again.
+  }
+}

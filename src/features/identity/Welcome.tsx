@@ -119,6 +119,8 @@ import { SetupProgress } from "./SetupProgress";
 import { PrivateKey } from "./PrivateKey";
 import { signOutFailure } from "./SignOut";
 import {
+  clearProfileExit,
+  profileExit,
   onSignInRequest,
   requestSignInAfterRestart,
   takeExpectedKey,
@@ -268,9 +270,10 @@ export function Welcome({
   // setup, which Cancel returns to; a typed address's own sign-in clears it.
   const fromChoice = useRef(false);
   // Whether sign-ins ask the browser for credentials over its session, which
-  // would finish them as the account just left: armed by Use a different
-  // account, kept by every restart, cleared once one completes.
-  const switching = useRef(false);
+  // would finish them as the account just left. Profile exits and Use a
+  // different account both require a fresh sign-in.
+  const [exit] = useState(profileExit);
+  const switching = useRef(!!exit);
   const [login] = useState(() =>
     createFirstRunLogin(
       (signal) => {
@@ -362,7 +365,7 @@ export function Welcome({
   // "I've used Buzz before": Let's find your account replaces the landing
   // until its Back. Kept by every other way back, so a sign-in that ends there
   // returns to it.
-  const [findingAccount, setFindingAccount] = useState(false);
+  const [findingAccount, setFindingAccount] = useState(exit === "switch");
   // What the person said about themselves: "new" once they chose I'm new to
   // Buzz or Create account. Any other sign-in may be a returning user's, so an
   // account with no key pauses before a new one is made (`no-identity`).
@@ -958,6 +961,9 @@ export function Welcome({
     await login.signIn();
     if (attempt !== cancels.current || login.snapshot().status !== "signed-in")
       return;
+    // Importing a key skips this browser step. In that case the federated
+    // service still needs the exit hint for the next sign-in.
+    if (exit) clearProfileExit();
     switching.current = false;
     // Only someone who said they're new gets a key made without asking.
     const ask = intent.current !== "new";

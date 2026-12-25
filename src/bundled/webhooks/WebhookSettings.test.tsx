@@ -438,6 +438,7 @@ const channelExpr = () =>
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 it("lists the supported providers and delivery modes and asks for a channel expression only when the provider selects the channel", async () => {
@@ -632,6 +633,92 @@ it("sends a required secret with the first registration", async () => {
   });
   expect(screen.queryByText("Signing secret")).toBeNull();
   expect(screen.queryByDisplayValue("chosen-secret")).toBeNull();
+});
+
+it("does not offer Buildkite or register a sender on another relay", async () => {
+  vi.stubEnv("VITE_BUZZ_BUILDKITE_RELAYS", "https://relay.example.org.other");
+  const { requests } = await setup();
+  await ready();
+  expect(await options("Provider")).not.toContain("Buildkite");
+  expect(requests.filter((entry) => entry.path === REGISTER)).toHaveLength(0);
+});
+
+it.each(["Provider", "Delivery"])(
+  "reveals the required Buildkite channel when choosing %s first",
+  async (first) => {
+    vi.stubEnv("VITE_BUZZ_BUILDKITE_RELAYS", "https://relay.example.org");
+    await setup();
+    await ready();
+    expect(advanced().open).toBe(false);
+    const delivery = () =>
+      choose("Delivery", "Provider selects the destination channel");
+    if (first === "Delivery") await delivery();
+    await choose("Provider", "Buildkite");
+    if (first === "Provider") await delivery();
+    expect(advanced().open).toBe(true);
+    fireEvent.change(must(channelExpr()), {
+      target: { value: "payload.channel" },
+    });
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Create webhook" })
+        .disabled,
+    ).toBe(false);
+  },
+);
+
+it("registers Buildkite before saving its webhook token and a message for build events", async () => {
+  vi.stubEnv("VITE_BUZZ_BUILDKITE_RELAYS", "https://relay.example.org");
+  const { webhookGateway } = await setup();
+  await ready();
+  await choose("Provider", "GitHub");
+  fireEvent.change(secretField(), { target: { value: "github-secret" } });
+  await choose("Provider", "Buildkite");
+  expect(screen.queryByLabelText("Signing secret")).toBeNull();
+  create();
+
+  await screen.findByText("Webhook created");
+  expect(screen.getByText(/HMAC.*build\.finished.*Reset secret/)).toBeTruthy();
+  const body = must(webhookGateway.createIntegration.mock.calls[0]?.[1]);
+  expect(body).toMatchObject({
+    provider: "buildkite",
+    delivery_mode: "channel_subscriptions",
+  });
+  expect(body.secret).not.toBe("github-secret");
+  expect(typeof body.secret).toBe("string");
+  expect(String(body.secret).length).toBeGreaterThan(32);
+  expect(body).not.toHaveProperty("group_key_action");
+  fireEvent.change(secretField(), { target: { value: "buildkite-token" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save secret" }));
+  await screen.findByText("Secret saved. It can't be read back.");
+  expect(screen.queryByText(/HMAC.*build\.finished.*Reset secret/)).toBeNull();
+  expect(webhookGateway.putIntegrationSecret.mock.calls[0]?.[2]).toMatchObject({
+    revision: 2,
+    secret: "buildkite-token",
+  });
+  const render = (build: Record<string, unknown>) =>
+    evaluatePreview({
+      expression: String(body.message_expr),
+      provider: "buildkite",
+      sample: JSON.stringify({
+        event: "build.finished",
+        build,
+        pipeline: { name: "Deploy" },
+      }),
+    });
+  expect(
+    render({
+      state: "passed",
+      number: 42,
+      branch: "main",
+      web_url: "https://buildkite.example.org/build/42",
+    }),
+  ).toEqual({
+    messageData:
+      '"Build Deploy #42 passed on main\\nhttps://buildkite.example.org/build/42"',
+  });
+  expect(render({ state: "passed", blocked: true })).toEqual({
+    messageData: '"Build Deploy blocked"',
+  });
 });
 
 it("retries a sent registration with the same agent and operation, its formatting locked", async () => {
@@ -1387,6 +1474,24 @@ const stale = (current: number) =>
   });
 const detailPane = async () =>
   within(await screen.findByRole("region", { name: "Integration detail" }));
+
+it("finishes Buildkite setup after reopening the webhook", async () => {
+  const { webhookGateway } = await setup({
+    creating: false,
+    registrations: [registration(CREATED, AGENT, "buildkite")],
+  });
+  const detail = await detailPane();
+  fireEvent.click(detail.getByRole("button", { name: "Reset secret" }));
+  fireEvent.change(detail.getByLabelText(/New signing secret/), {
+    target: { value: "buildkite-token" },
+  });
+  fireEvent.click(detail.getByRole("button", { name: "Save secret" }));
+  await detail.findByText("Secret saved. It can't be read back.");
+  expect(webhookGateway.putIntegrationSecret.mock.calls[0]?.[2]).toMatchObject({
+    revision: 2,
+    secret: "buildkite-token",
+  });
+});
 
 it("resets an existing signing secret and retries an unconfirmed save with the same operation", async () => {
   const { webhookGateway } = await setup({

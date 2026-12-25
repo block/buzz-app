@@ -64,7 +64,13 @@ export function MermaidDiagram({
   const message = failure?.code === code ? failure.message : undefined;
   return (
     <>
-      <div ref={container} className={styles.diagram} hidden={!!message} />
+      <div
+        ref={container}
+        className={
+          expanded ? `${styles.diagram} ${styles.expanded}` : styles.diagram
+        }
+        hidden={!!message}
+      />
       {message && (
         <>
           {/* Not <pre>: the host frame already surrounds this content. */}

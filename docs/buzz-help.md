@@ -391,6 +391,12 @@ if that desktop app is up and running.
   **Copy link** on a message, channel, huddle, or repository copies an
   `https://<community>/open/…` link that opens the destination in Buzz and
   renders inline inside that community.
+- **Draft links.** A message link can carry a `draft`, as in
+  `buzz://message?channel=<id>&id=<event>&draft=Ship%20it%3F`. It opens the
+  message's thread with that text in the reply box, after any agents the box
+  would tag itself, only when the thread has no draft of yours, and never sends
+  it. A Solo chat has no reply box in its threads, so there the link opens the
+  message without the text.
 - **Web links.** Right-click a link in a message to open or copy it. When a
   plugin offers a panel action, it appears below **Copy link**.
   Some web links, such as GitHub pages and apps, open in a Buzz panel. Turn on

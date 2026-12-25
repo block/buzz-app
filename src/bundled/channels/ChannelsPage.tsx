@@ -1203,6 +1203,22 @@ function ChannelWorkspace({
   );
   // Solo has no main tab workspace; its threads open beside the chat.
   const threadPane = solo ? ("side" as const) : undefined;
+  // A Solo thread has no reply box, so a link's draft has nowhere to go: the
+  // visit drops it and opens the message as the link without it would.
+  useLayoutEffect(() => {
+    const target = navigation?.target;
+    if (
+      !solo ||
+      !navigation ||
+      navigation.signal.aborted ||
+      target?.kind !== "conversation" ||
+      target.draft === undefined ||
+      target.channelId !== currentId
+    )
+      return;
+    const { draft: _draft, ...address } = target;
+    navigation.resolve(address);
+  }, [solo, navigation, currentId]);
   // Confirmations belong to this visit; a Solo conversation that leaves the
   // owner's view opens its nearest sidebar neighbor, or else a new draft,
   // rather than an empty page.
@@ -1408,9 +1424,15 @@ function ChannelWorkspace({
       selected = true;
       // Freeze the presentation for this attempt. An isolated lookup or later
       // live event must not move an already-opened thread into the timeline.
+      // A link's draft fills the reply composer, so it always opens the thread.
       setExactOpening({
         request: navigation,
-        ...placeExactOpening(window, requestedMessage),
+        ...placeExactOpening(
+          window,
+          requestedMessage,
+          navigation.target.kind === "conversation" &&
+            navigation.target.draft !== undefined,
+        ),
       });
     };
     const stop = queries.channels.subscribeWindow(currentId, choose);
@@ -2198,6 +2220,9 @@ function ChannelWorkspace({
       routedTarget.kind === "conversation" &&
       // A visit that names an inline thread already is not asking for another.
       !routedTarget.inline &&
+      // A link's draft is filed by the thread it opens, under that thread's
+      // resolved root, so it opens the thread rather than reading it inline.
+      routedTarget.draft === undefined &&
       !routedTarget.detail &&
       !routedTarget.panel &&
       !routedTarget.forward &&
@@ -3153,6 +3178,8 @@ function ChannelWorkspace({
             opensAnotherChannel &&
             target.kind === "conversation" &&
             target.messageId &&
+            // A link's draft opens its thread to fill the reply composer.
+            target.draft === undefined &&
             shown.kind === "conversation" &&
             shown.channelId === current?.id
           ) {

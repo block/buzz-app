@@ -380,6 +380,14 @@ it("opens a message link's thread in a tab from its context menu, else as a clic
   await user.click(await screen.findByRole("menuitem", { name: "Open link" }));
   expect(openThreadTab).toHaveBeenLastCalledWith("alpha", messageId, rootId);
   expect(onOpenLink).toHaveBeenCalledWith(reply);
+  // A tab can't carry a link's draft, so that link opens as a click would.
+  openThreadTab.mockClear().mockReturnValue(true);
+  const drafted = `${threadLink}&draft=Ship%20it%3F`;
+  view.rerender(tree(drafted));
+  fireEvent.contextMenu(screen.getByRole("link"));
+  await user.click(await screen.findByRole("menuitem", { name: "Open link" }));
+  expect(openThreadTab).not.toHaveBeenCalled();
+  expect(onOpenLink).toHaveBeenLastCalledWith(drafted);
 });
 
 it("leaves noninteractive message content without a menu or anchor", () => {

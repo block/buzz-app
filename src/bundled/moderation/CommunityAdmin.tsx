@@ -73,6 +73,7 @@ import styles from "./CommunityAdmin.module.css";
 import { DIRECT_MEMBER_ADD_ENABLED } from "./features";
 import { canShareInvite, shareInvite } from "./shareInvite";
 import { InviteLinks } from "./InviteLinks";
+import { CommunityAgents } from "./CommunityAgents";
 import { useMaintainerGrants } from "./maintainer-grants";
 
 const DAY = 24 * 60 * 60;
@@ -95,7 +96,12 @@ const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
 const STALE = "The member list is out of date. Retry before making changes.";
 
-export type MembershipMethod = "members" | "invite" | "links" | "direct";
+export type MembershipMethod =
+  | "members"
+  | "agents"
+  | "invite"
+  | "links"
+  | "direct";
 type MembershipSelection = {
   selectedMethod?: MembershipMethod | undefined;
   onMethodChange?: ((method: MembershipMethod) => void) | undefined;
@@ -138,7 +144,7 @@ export function CommunityAdmin({
       </p>
       {community && connection.viewer ? (
         <Members
-          key={`${connection.scope}:${connection.generation}`}
+          key={`${connection.scope}:${connection.viewer}:${connection.generation}`}
           session={connection.session}
           community={community}
           viewer={connection.viewer}
@@ -341,6 +347,10 @@ function Members({
       onMethodChange={onMethodChange}
       busy={busy || !!pending}
       community={community}
+      viewer={viewer}
+      agentsAvailable={
+        nativeIdentityEnabled() && session.communityAgents === true
+      }
       members={members}
       name={name}
       owner={role === "owner"}
@@ -565,6 +575,8 @@ function MembershipContent({
   children,
   busy,
   community,
+  viewer,
+  agentsAvailable,
   members,
   name,
   owner,
@@ -579,6 +591,9 @@ function MembershipContent({
   children: ReactNode;
   busy: boolean;
   community: string;
+  viewer: string;
+  /** The desktop host can read the directory and the relay advertises it. */
+  agentsAvailable: boolean;
   members: readonly Member[];
   name(pubkey: string): string;
   owner: boolean;
@@ -591,7 +606,8 @@ function MembershipContent({
   const [localMethod, setMethod] = useState<MembershipMethod>("members");
   const requestedMethod = selectedMethod ?? localMethod;
   const method =
-    !DIRECT_MEMBER_ADD_ENABLED && requestedMethod === "direct"
+    (!DIRECT_MEMBER_ADD_ENABLED && requestedMethod === "direct") ||
+    (!agentsAvailable && requestedMethod === "agents")
       ? "members"
       : requestedMethod;
   const open = method === "invite";
@@ -770,6 +786,16 @@ function MembershipContent({
               panelId: "invite-members-panel",
               disabled: adding || busy,
             },
+            ...(agentsAvailable
+              ? [
+                  {
+                    value: "agents" as const,
+                    label: "Agents",
+                    panelId: "membership-agents-panel",
+                    disabled: adding || busy,
+                  },
+                ]
+              : []),
             {
               value: "invite",
               label: "Invite",
@@ -802,6 +828,24 @@ function MembershipContent({
           aria-labelledby="invite-members-panel-tab"
         >
           {children}
+        </section>
+      )}
+      {method === "agents" && (
+        <section
+          role="tabpanel"
+          id="membership-agents-panel"
+          tabIndex={-1}
+          aria-labelledby="membership-agents-panel-tab"
+        >
+          {!stale && active() && (
+            <CommunityAgents
+              community={community}
+              viewer={viewer}
+              name={name}
+              members={members}
+              checkingAccess={refreshing}
+            />
+          )}
         </section>
       )}
       {open && (

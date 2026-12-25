@@ -5872,6 +5872,7 @@ async fn a_rejected_assertion_is_dropped_so_the_next_try_gets_a_fresh_one() {
             AuthorizationContext {
                 fi: Some(&fi),
                 assertion: Some(&authorization),
+                expected_viewer: None,
             },
             url,
             "POST",

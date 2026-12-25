@@ -58,6 +58,8 @@ export function useMessageSelection(
       remove: (row) => latest.current.actions?.remove(row),
       canMarkUnread: (row) => !!latest.current.actions?.canMarkUnread(row),
       markUnread: (row) => latest.current.actions?.markUnread(row),
+      canTogglePin: (row) => !!latest.current.actions?.canTogglePin(row),
+      togglePin: (row) => latest.current.actions?.togglePin(row),
       composer: () => editScope?.focusTarget() ?? null,
       canQuote: () => !!quoteTarget(),
       quote: (html, sourceLinks) =>

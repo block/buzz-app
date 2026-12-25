@@ -61,6 +61,7 @@ export const HOST_SHORTCUT_ORDER = {
   editMessage: 87,
   reactToMessage: 88,
   reactToLatest: 89,
+  pinMessage: 90,
   replyToMessage: 91,
   markMessageUnread: 92,
   deleteMessage: 93,
@@ -492,6 +493,26 @@ function registerMessageShortcuts(shortcuts: ShortcutsService) {
         const selected = selectedMessage();
         if (selected?.list.canMarkUnread(selected.row))
           selected.list.markUnread(selected.row);
+      },
+    }),
+    shortcuts.registerHost({
+      id: "pin-message",
+      title: "Pin or unpin selected message",
+      // A chord, since everyone in the channel sees a pin.
+      // Option types "π" on a US Mac layout, so the key is listed both ways.
+      binding: [
+        { key: "p", mod: true, alt: true },
+        { key: "π", mod: true, alt: true },
+      ],
+      order: HOST_SHORTCUT_ORDER.pinMessage,
+      when: () => {
+        const selected = selectedMessage();
+        return !!selected && selected.list.canTogglePin(selected.row);
+      },
+      run: () => {
+        const selected = selectedMessage();
+        if (selected?.list.canTogglePin(selected.row))
+          selected.list.togglePin(selected.row);
       },
     }),
     shortcuts.registerHost({

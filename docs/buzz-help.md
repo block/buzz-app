@@ -397,7 +397,9 @@ if that desktop app is up and running.
   **Settings → Appearance → Open links in your browser** to open them in your
   default browser instead; Buzz message links still open in Buzz.
 - **Pins.** **Pin to channel** (**Pin to DM** in a DM) in a message's More
-  menu adds it to the pin list, up to 250. Open **Channel actions → View
+  menu adds it to the pin list, up to 250. **⌘⌥P** (Ctrl+Alt+P elsewhere) pins
+  or unpins the selected message; press **↑** in an empty message box to select
+  one. Change the key in **Settings → Shortcuts**. Open **Channel actions → View
   pinned messages** to see the Pinned tab. The header pin appears when the
   channel has pins or the tab is open. The pin beside a message's timestamp
   opens the same tab. Solo chats have no pins.

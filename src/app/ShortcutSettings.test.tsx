@@ -334,6 +334,7 @@ it("presents actual host registrations in navigation, interface sizing, search/s
       "Edit selected message",
       "React to selected message",
       "React to latest message",
+      "Pin or unpin selected message",
       "Reply in thread to selected message",
       "Mark as unread from selected message",
       "Delete selected message",

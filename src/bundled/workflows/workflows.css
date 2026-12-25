@@ -12,9 +12,6 @@
   padding: var(--space-4) var(--space-panel-inset) var(--space-8);
   container-type: inline-size;
 }
-.workflow-view-switcher {
-  padding-inline: var(--space-panel-inset);
-}
 .workflow-view-badges {
   display: inline-flex;
   align-items: center;

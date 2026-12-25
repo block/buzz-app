@@ -38087,7 +38087,7 @@ it("checks a provider operation and admits one exact proposal from a consumer to
     description: "Propose a question.",
     inputSchema: { type: "object" },
     operation: provider.operation,
-    async call(_client, context, args, issued) {
+    async call(received, context, args, issued) {
       if (!issued) throw new Error("Expected operation proof");
       proof = issued;
       expect(context).toEqual({ channel, root: "root" });
@@ -38103,6 +38103,10 @@ it("checks a provider operation and admits one exact proposal from a consumer to
         "No matching",
       );
       authority = provider.resolve(issued, args);
+      expect(authority.client).toBe(received);
+      expect(authority.context).toBe(context);
+      expect(authority.client.settings).toBeUndefined();
+      expect(authority.client.workspaces).toBeUndefined();
       expect(authority.client.key).toBe(handle.key);
       expect(authority.client.pubkey).toBe(bot);
       expect(authority.client.owner).toBe(viewer);

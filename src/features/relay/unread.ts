@@ -38,6 +38,7 @@ import type { Priority, RelayReader } from "./reader";
 import { eventVisibility } from "./event-access";
 import { foldMessages, deletionApplies, messageAuthor } from "./fold";
 import { reactionTarget } from "./reaction-target";
+import { attachmentSummary } from "./attachment-summary";
 import { compareIds, eventMs } from "./message-order";
 import { threadReference } from "./thread-reference";
 import {
@@ -499,17 +500,7 @@ const previewBody = (content: string, audience: string | undefined) =>
  * when attachment presentation left no text, so the row is never blank. */
 const previewText = (message: ChannelMessage) => {
   const body = previewBody(message.content, message.audience);
-  if (body.trim() || !message.attachments.length) return body;
-  const count = message.attachments.length;
-  const [first] = message.attachments;
-  const kind = message.attachments.every((item) => item.kind === first?.kind)
-    ? first?.kind
-    : undefined;
-  const noun =
-    kind === "image" ? "image" : kind === "video" ? "video" : "attachment";
-  return count === 1
-    ? `${noun[0]?.toUpperCase()}${noun.slice(1)}`
-    : `${count} ${noun}s`;
+  return body.trim() ? body : attachmentSummary(message.attachments) || body;
 };
 /** Only what a preview binds, so other changes to the message keep the
  * snapshot equal. */

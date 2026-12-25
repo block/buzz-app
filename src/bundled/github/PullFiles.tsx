@@ -16,6 +16,7 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { Checkbox } from "../../shared/design-system/ui/Checkbox";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
+import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import {
   LazyDiffViewer as DiffViewer,
   scrollParent,
@@ -83,6 +84,12 @@ function describeFile(content: string, index: number) {
   const path = moved?.[2]
     ? gitPath(moved[2])
     : (same ?? (quoted && gitPath(`"${quoted}"`)));
+  // For renames the old path belongs to the part we can shorten.
+  const destination = path || `File change ${index + 1}`;
+  const slash = destination.lastIndexOf("/") + 1;
+  const prefix =
+    (from && path ? `${from} → ` : "") + destination.slice(0, slash);
+  const basename = destination.slice(slash);
   const files = parsePatch(content);
   let additions = 0;
   let deletions = 0;
@@ -101,8 +108,9 @@ function describeFile(content: string, index: number) {
         ? "Deleted"
         : undefined,
     path,
-    name:
-      from && path ? `${from} → ${path}` : path || `File change ${index + 1}`,
+    name: prefix + basename,
+    prefix,
+    basename,
     additions,
     deletions,
   };
@@ -175,24 +183,29 @@ function PullFile({
           aria-controls={bodyId}
           onClick={() => setExpanded(!open)}
         />
-        <span className={styles.fileChangeName} title={file.name}>
-          {file.name}
-        </span>
+        <Tooltip content={file.name}>
+          <span className={styles.fileChangeName}>
+            <span className={styles.directory}>
+              <bdi dir="ltr">{file.prefix}</bdi>
+            </span>
+            <span className={styles.basename}>{file.basename}</span>
+          </span>
+        </Tooltip>
         {file.change && (
           <span className={styles.fileChangeType}>{file.change}</span>
         )}
-        {(file.additions > 0 || file.deletions > 0) && (
-          <span className={styles.fileChangeCounts}>
-            {file.additions > 0 && (
-              <span className={styles.additions}>+{file.additions}</span>
-            )}
-            {file.deletions > 0 && (
-              <span className={styles.deletions}>−{file.deletions}</span>
-            )}
-          </span>
-        )}
-        {viewed !== undefined && changeViewed && (
-          <span className={styles.fileChangeViewed}>
+        <span className={styles.fileReview}>
+          {(file.additions > 0 || file.deletions > 0) && (
+            <span className={styles.fileChangeCounts}>
+              {file.additions > 0 && (
+                <span className={styles.additions}>+{file.additions}</span>
+              )}
+              {file.deletions > 0 && (
+                <span className={styles.deletions}>−{file.deletions}</span>
+              )}
+            </span>
+          )}
+          {viewed !== undefined && changeViewed && (
             <Checkbox
               size="sm"
               label="Viewed"
@@ -203,8 +216,8 @@ function PullFile({
                 changeViewed(next);
               }}
             />
-          </span>
-        )}
+          )}
+        </span>
       </figcaption>
       {error && (
         <div role="alert" className={styles.fileViewNotice}>

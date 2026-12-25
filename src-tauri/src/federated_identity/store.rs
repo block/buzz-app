@@ -1218,9 +1218,13 @@ mod tests {
         // Plain debug never opens `me`'s copies, so it can't end Buzz.app's
         // sessions or forget what `me` retired.
         let services = [service_for(false), service_for(true), RELEASE_SERVICE];
-        assert!(services
-            .iter()
-            .all(|one| services.iter().filter(|other| *other == one).count() == 1));
+        if cfg!(debug_assertions) {
+            let distinct: std::collections::HashSet<_> = services.iter().collect();
+            assert_eq!(distinct.len(), services.len());
+        } else {
+            // A release build only has Buzz.app's.
+            assert_eq!(services, [RELEASE_SERVICE; 3]);
+        }
         assert_eq!(service(), service_for(false));
         assert_eq!(root().unwrap(), root_for(false).unwrap());
     }

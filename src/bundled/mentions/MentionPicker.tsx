@@ -36,8 +36,14 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useTeamMentions } from "./use-team-mentions";
-import { useMentionChoices } from "./use-mention-choices";
-import type { ComposerSession } from "../../features/messages/composer-session";
+import { useAgentRecovery, useMentionChoices } from "./use-mention-choices";
+import {
+  fullSession,
+  type ComposerSession,
+} from "../../features/messages/composer-session";
+import { rosterRecovering } from "../../features/relay/live-recovery";
+import { useRecovery } from "../../features/relay/RecoveryNotice";
+import { LoadStatusIndicator } from "../../shared/LoadStatusIndicator";
 import { withHumanMentionSelection } from "../../features/messages/mention-draft";
 import { withTeams } from "./mention-ranking";
 import {
@@ -60,6 +66,14 @@ import styles from "./Mentions.module.css";
 import type { ComposerToolProps } from "../../features/conversation/contracts";
 import type { InsertTeam } from "../../features/conversation/insert-team";
 import { avatarMedia } from "../../shared/avatar-source";
+
+type PickerLoadIssue = {
+  state: "error" | "reconnecting";
+  label: string;
+  touchLabel: string;
+  reason: string;
+  retry(): void;
+};
 
 /** Select identities from the shared relay roster, never from display-name matching. */
 export function MentionPicker({
@@ -89,6 +103,8 @@ export function MentionPicker({
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [error, setError] = useState<string>();
+  const [namesAttempt, setNamesAttempt] = useState(0);
+  const handledNamesAttempt = useRef(0);
   const trigger = useRef<HTMLButtonElement>(null);
   const controls = useRef<HTMLFieldSetElement>(null);
   const accepted = useRef(false);
@@ -133,6 +149,12 @@ export function MentionPicker({
     model,
     open && !disabled && !!selectTeam,
   );
+  useAgentRecovery(
+    session,
+    open &&
+      !disabled &&
+      (model.includeLegacy || teams.includeLegacy || !!agents.transient),
+  );
   // The closed agent menu only renders an avatar for a single recipient; when
   // several are addressed, the composer's avatar strip follows them instead.
   const triggerRecipient =
@@ -165,10 +187,16 @@ export function MentionPicker({
   const profileGeneration = useProfileGeneration(session.profiles);
   useEffect(() => {
     void profileGeneration;
-    if (draftRoster || !open || !memberKey) return;
+    if (draftRoster || !open || !memberKey) {
+      setError(undefined);
+      return;
+    }
     let current = true;
+    const manual = namesAttempt !== handledNamesAttempt.current;
+    handledNamesAttempt.current = namesAttempt;
+    setError(undefined);
     void session.profiles
-      .ensure(memberKey.split(":"), "background")
+      .ensure(memberKey.split(":"), manual ? "foreground" : "background")
       .catch(() => {
         if (current)
           setError(
@@ -178,7 +206,82 @@ export function MentionPicker({
     return () => {
       current = false;
     };
-  }, [session, open, memberKey, draftRoster, profileGeneration]);
+  }, [session, open, memberKey, draftRoster, profileGeneration, namesAttempt]);
+  const full = fullSession(session);
+  const recovery = useRecovery(session.recovery);
+  // Archive reads and non-ready channel lists clear `error` while a retry is
+  // in flight. Keep their indicator mounted until the retry settles so focus,
+  // touch popovers, and screen-reader announcements stay stable across attempts.
+  const [keptArchiveIssue, setKeptArchiveIssue] = useState<{
+    session: ComposerSession;
+    error: string | undefined;
+    transient: boolean;
+  }>();
+  const [keptRosterIssue, setKeptRosterIssue] = useState<{
+    session: ComposerSession;
+    error: string;
+    retrying: boolean;
+  }>();
+  const rosterRetrying = useSyncExternalStore(
+    full?.live && open && !draftRoster && list.error
+      ? full.live.subscribe
+      : noAudienceSubscribe,
+    () =>
+      !!full?.live &&
+      !!full.recovery &&
+      rosterRecovering(full.live.snapshot().roster),
+    () => false,
+  );
+  if (!open) {
+    if (keptArchiveIssue) setKeptArchiveIssue(undefined);
+    if (keptRosterIssue) setKeptRosterIssue(undefined);
+  } else {
+    if (model.archives.status === "error") {
+      if (
+        keptArchiveIssue?.session !== session ||
+        keptArchiveIssue.error !== model.archives.error ||
+        keptArchiveIssue.transient !== !!model.archives.transient
+      )
+        setKeptArchiveIssue({
+          session,
+          error: model.archives.error,
+          transient: !!model.archives.transient,
+        });
+    } else if (model.archives.status !== "loading" && keptArchiveIssue) {
+      setKeptArchiveIssue(undefined);
+    }
+    if (!draftRoster && list.error) {
+      if (
+        keptRosterIssue?.session !== session ||
+        keptRosterIssue.error !== list.error ||
+        keptRosterIssue.retrying !== rosterRetrying
+      )
+        setKeptRosterIssue({
+          session,
+          error: list.error,
+          retrying: rosterRetrying,
+        });
+    } else if ((draftRoster || list.status !== "loading") && keptRosterIssue) {
+      setKeptRosterIssue(undefined);
+    }
+  }
+  const activeArchiveIssue =
+    model.archives.status === "error"
+      ? { error: model.archives.error, transient: !!model.archives.transient }
+      : open &&
+          model.archives.status === "loading" &&
+          keptArchiveIssue?.session === session
+        ? keptArchiveIssue
+        : undefined;
+  const activeRosterIssue = !draftRoster
+    ? list.error
+      ? { error: list.error, retrying: rosterRetrying }
+      : open &&
+          list.status === "loading" &&
+          keptRosterIssue?.session === session
+        ? keptRosterIssue
+        : undefined
+    : undefined;
   const chooseRecipient = (
     recipient: (typeof candidates)[number]["recipient"],
   ) => {
@@ -298,6 +401,127 @@ export function MentionPicker({
   // roster have their own status text.
   const agentsLoading = agents.status === "loading" || model.agentsPending;
   const agentsFailed = agents.status === "error" || !!agents.error;
+  const agentsRetrying = !!session.recovery && !!agents.transient;
+  const agentsWarning = agentsFailed && (!agentsRetrying || recovery.shown);
+  const retryAgents = () =>
+    void session.agentChoices.refresh(
+      model.includeLegacy ||
+        teams.includeLegacy ||
+        session.agentLibrary.snapshot().status === "error" ||
+        !!session.agentLibrary.snapshot().error,
+      { fresh: true },
+    );
+  const pickerIssues: PickerLoadIssue[] = [];
+  if (agentsWarning)
+    pickerIssues.push({
+      state: "error",
+      label: "Retry agent list",
+      touchLabel: "Agent list problem",
+      reason: agents.error ?? "Could not load agents.",
+      retry: retryAgents,
+    });
+  else if (agentsRetrying)
+    pickerIssues.push({
+      state: "reconnecting",
+      label: "Retry agent list",
+      touchLabel: "Agent list status",
+      reason: "Reconnecting. Agents load when the connection is back.",
+      retry: retryAgents,
+    });
+  if (teams.failed)
+    pickerIssues.push({
+      state: "error",
+      label: "Retry legacy teams",
+      touchLabel: "Legacy teams problem",
+      reason: teams.error ?? "Could not load legacy teams.",
+      retry: teams.retry,
+    });
+  else if (teams.retrying)
+    pickerIssues.push({
+      state: "reconnecting",
+      label: "Retry legacy teams",
+      touchLabel: "Legacy teams status",
+      reason: "Reconnecting. Legacy teams load when the connection is back.",
+      retry: teams.retry,
+    });
+  const archivesError = !!activeArchiveIssue;
+  const archivesRetrying =
+    !!session.recovery && archivesError && activeArchiveIssue.transient;
+  if (archivesError && (!archivesRetrying || recovery.shown))
+    pickerIssues.push({
+      state: "error",
+      label: "Retry archive information",
+      touchLabel: "Archive information problem",
+      reason: activeArchiveIssue.error ?? "Archive information unavailable.",
+      retry: () => void session.archives?.refresh(),
+    });
+  else if (archivesRetrying)
+    pickerIssues.push({
+      state: "reconnecting",
+      label: "Retry archive information",
+      touchLabel: "Archive information status",
+      reason:
+        "Reconnecting. Archive information loads when the connection is back.",
+      retry: () => void session.archives?.refresh(),
+    });
+  if (activeRosterIssue) {
+    if (activeRosterIssue.retrying && !recovery.shown)
+      pickerIssues.push({
+        state: "reconnecting",
+        label: "Retry channel membership",
+        touchLabel: "Channel membership status",
+        reason:
+          "Reconnecting. Channel membership refreshes when the connection is back.",
+        retry: () => session.channels.refreshList?.(),
+      });
+    else
+      pickerIssues.push({
+        state: "error",
+        label: "Retry channel membership",
+        touchLabel: "Channel membership problem",
+        reason: "Could not refresh channel membership.",
+        retry: () => session.channels.refreshList?.(),
+      });
+  }
+  if (model.directory.error)
+    pickerIssues.push({
+      state: "error",
+      label: "Retry community search",
+      touchLabel: "Community search problem",
+      reason: model.directory.error,
+      retry: model.directory.retry,
+    });
+  if (error)
+    pickerIssues.push({
+      state: "error",
+      label: "Retry member names",
+      touchLabel: "Member names problem",
+      reason: error,
+      retry: () => setNamesAttempt((value) => value + 1),
+    });
+  const errorIssues = pickerIssues.filter((issue) => issue.state === "error");
+  const visibleIssues = errorIssues.length ? errorIssues : pickerIssues;
+  const loadIssue: PickerLoadIssue | undefined = visibleIssues.length
+    ? {
+        state: errorIssues.length ? "error" : "reconnecting",
+        label:
+          visibleIssues.length === 1
+            ? (visibleIssues[0]?.label ?? "Retry")
+            : errorIssues.length
+              ? "Retry failed reads"
+              : "Retry loading",
+        touchLabel:
+          visibleIssues.length === 1
+            ? (visibleIssues[0]?.touchLabel ?? "Load status")
+            : errorIssues.length
+              ? "Load problems"
+              : "Load status",
+        reason: visibleIssues.map((issue) => issue.reason).join(" "),
+        retry: () => {
+          for (const issue of pickerIssues) issue.retry();
+        },
+      }
+    : undefined;
   // No results is only known once nothing is pending and the agent read has
   // not failed: Retry may still bring rows.
   const empty =
@@ -305,6 +529,7 @@ export function MentionPicker({
     !model.pending &&
     !agentsLoading &&
     !agentsFailed &&
+    !agentsRetrying &&
     !candidates.length &&
     !teams.choices.length;
   const teamRow = (team: (typeof teams.choices)[number]) => (
@@ -463,34 +688,46 @@ export function MentionPicker({
           }
         >
           <div className={styles.mentionContent}>
-            <SearchField
-              variant="capsule"
-              inputRef={searchInput}
-              label={
-                !audience &&
-                allowsOutsideMentions(channel, draftRoster, inviteAgents)
-                  ? "Search community people and agents"
-                  : draftRoster
-                    ? "Search recipients"
-                    : "Search members and agents"
-              }
-              value={search}
-              onValueChange={setSearch}
-              disabled={disabled}
-              aria-controls={highlight.listId}
-              {...highlight.fieldProps}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") event.preventDefault();
-                // Shift+Enter and Shift+arrows stay text keys, as before.
-                const handled =
-                  !event.shiftKey &&
-                  withHumanMentionSelection(event.nativeEvent, () =>
-                    highlight.keyDown(event),
-                  );
-                // Keep these keys from the composer behind the popup.
-                if (handled || event.key === "Enter") event.stopPropagation();
-              }}
-            />
+            <div className={styles.searchRow}>
+              <SearchField
+                variant="capsule"
+                inputRef={searchInput}
+                label={
+                  !audience &&
+                  allowsOutsideMentions(channel, draftRoster, inviteAgents)
+                    ? "Search community people and agents"
+                    : draftRoster
+                      ? "Search recipients"
+                      : "Search members and agents"
+                }
+                value={search}
+                onValueChange={setSearch}
+                disabled={disabled}
+                aria-controls={highlight.listId}
+                {...highlight.fieldProps}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.preventDefault();
+                  // Shift+Enter and Shift+arrows stay text keys, as before.
+                  const handled =
+                    !event.shiftKey &&
+                    withHumanMentionSelection(event.nativeEvent, () =>
+                      highlight.keyDown(event),
+                    );
+                  // Keep these keys from the composer behind the popup.
+                  if (handled || event.key === "Enter") event.stopPropagation();
+                }}
+              />
+              {loadIssue && (
+                <LoadStatusIndicator
+                  state={loadIssue.state}
+                  label={loadIssue.label}
+                  touchLabel={loadIssue.touchLabel}
+                  reason={loadIssue.reason}
+                  onRetry={loadIssue.retry}
+                  focusAfter={searchInput}
+                />
+              )}
+            </div>
             {!draftRoster && inviteAgents && (
               <p>
                 {parentAdmission
@@ -501,57 +738,12 @@ export function MentionPicker({
             {model.directory.loading && (
               <p role="status">Searching community…</p>
             )}
-            {model.directory.error && (
-              <>
-                <p role="status">{model.directory.error}</p>
-                <Button type="button" onClick={model.directory.retry}>
-                  Retry community search
-                </Button>
-              </>
-            )}
-            {agentsLoading && !candidates.length && (
-              <p role="status">Loading agents…</p>
-            )}
-            {agentsFailed && (
-              <Button
-                type="button"
-                onClick={() =>
-                  void session.agentChoices.refresh(
-                    model.includeLegacy || teams.includeLegacy,
-                  )
-                }
-              >
-                Retry agent list
-              </Button>
-            )}
-            {model.archives.status === "error" && (
-              <Button
-                type="button"
-                onClick={() => void session.archives?.refresh()}
-              >
-                Retry archive information
-              </Button>
-            )}
-            {teams.status && (
-              <p role="status">
-                {teams.status}{" "}
-                {teams.canRetry && (
-                  <Button onClick={teams.retry}>Retry legacy teams</Button>
-                )}
-              </p>
-            )}
-            {error && <p role="status">{error}</p>}
-            {!draftRoster && list.error && (
-              <>
-                <p role="alert">Could not refresh channel membership.</p>
-                <Button
-                  disabled={disabled}
-                  type="button"
-                  onClick={() => session.channels.refreshList?.()}
-                >
-                  Retry channel membership
-                </Button>
-              </>
+            {agentsLoading &&
+              !agentsFailed &&
+              !agentsRetrying &&
+              !candidates.length && <p role="status">Loading agents…</p>}
+            {teams.status && !teams.failed && (
+              <p role="status">{teams.status}</p>
             )}
             {!draftRoster && (!inviteAgents || !!channel) && !members && (
               <p role="status">Channel membership unavailable.</p>

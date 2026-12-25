@@ -75,7 +75,7 @@ export function useTeamMentions(
   );
   const full = fullSession(session);
   const kit = full?.channelKit;
-  const { stalled } = useCatalogOutage(full);
+  const outage = useCatalogOutage(full);
   const catalog = useSyncExternalStore(
     kit?.subscribe ?? subscribeNone,
     kit?.snapshot ?? snapshotNone,
@@ -281,7 +281,12 @@ export function useTeamMentions(
     const names = [
       ...new Set([...teams, ...(rows ?? [])].map(({ value }) => value.name)),
     ];
-    const failed = catalog.transient ? !!stalled : catalog.status === "error";
+    const recovery = !!full?.recovery;
+    const failed =
+      catalog.transient && recovery
+        ? !!outage.stalled
+        : catalog.status === "error";
+    const retrying = open && recovery && outage.retrying && !outage.stalled;
     return {
       choices,
       includeLegacy: hasTeams,
@@ -296,6 +301,12 @@ export function useTeamMentions(
               (catalog.status === "idle" || catalog.status === "loading")
             ? "Loading legacy teams…"
             : undefined,
+      retrying,
+      failed: open && failed,
+      error:
+        open && failed
+          ? (catalog.error ?? "Could not load legacy teams.")
+          : undefined,
       canRetry: open && failed,
       retry: () => void kit?.refresh(),
     };
@@ -306,7 +317,9 @@ export function useTeamMentions(
     roster,
     model,
     catalog,
-    stalled,
+    outage.retrying,
+    outage.stalled,
+    full,
     teams,
     rows,
     open,

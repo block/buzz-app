@@ -864,10 +864,21 @@ function mount(
       identities: AgentLibrarySnapshot["identities"],
       status: AgentLibrarySnapshot["status"] = "ready",
       error?: string,
+      transient?: true,
     ) {
       act(() => {
-        const { error: _previous, ...rest } = library;
-        library = { ...rest, identities, status, ...(error ? { error } : {}) };
+        const {
+          error: _previous,
+          transient: _prevTransient,
+          ...rest
+        } = library;
+        library = {
+          ...rest,
+          identities,
+          status,
+          ...(error ? { error } : {}),
+          ...(transient ? { transient } : {}),
+        };
         for (const listener of libraryListeners) listener();
       });
     },
@@ -23017,6 +23028,34 @@ it("rereads the agent library on Retry when it failed and the owner has agents i
   expect(
     screen.getByRole("option", { name: /In oss\.example\.com/ }),
   ).toHaveAttribute("aria-disabled", "false");
+});
+
+it("keeps Enter from sending an unfinished mention while the agent list is quietly retrying", async () => {
+  const recoveryState = { recovering: true, shown: false, attempt: 1 };
+  const h = mountDirectoryMention({
+    inviteAgents: true,
+    channel: { channelType: "stream" },
+    session: {
+      recovery: {
+        subscribe: () => () => {},
+        snapshot: () => recoveryState,
+        retryAll: () => {},
+      },
+    },
+  });
+  h.setLibrary([], "error", "Could not read agent inventory.", true);
+  await h.user.type(h.input(), "@rocket");
+  await h.release({ people: [], hasMore: false });
+  await screen.findByText(
+    "Reconnecting. Agents load when the connection is back.",
+  );
+  expect(
+    screen.getByRole("option", { name: "Retry suggestions" }),
+  ).toBeVisible();
+  await h.user.keyboard("{Enter}");
+  expect(h.messages.send).not.toHaveBeenCalled();
+  expect(h.input()).toHaveValue("@rocket");
+  expect(h.session.agentLibrary.refresh).toHaveBeenCalledOnce();
 });
 
 it.each([

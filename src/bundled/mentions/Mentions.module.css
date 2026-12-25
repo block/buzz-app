@@ -12,6 +12,16 @@
 .mentionContent > :not(.mentionChoices) {
   flex-shrink: 0;
 }
+.searchRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1h);
+  min-width: 0;
+}
+.searchRow > :first-child {
+  flex: 1 1 0;
+  min-width: 0;
+}
 .mentionContent label {
   display: grid;
   gap: var(--space-1h);

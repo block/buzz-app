@@ -2514,6 +2514,15 @@ function Composer({
     !replacing &&
     !value.forward &&
     outbox?.supports(9);
+  // Where Follow-up behavior applies, ⌥ with a send key or Send does the other
+  // behavior for one message. Elsewhere ⌥Enter stays a line break.
+  const optionFlipsFollowUp =
+    !!host &&
+    ownSoloConversation &&
+    !threadRootId &&
+    !submission &&
+    !editing.target &&
+    !replacing;
   const emptyDraft = untouchedDraft(value) && !sentFiles.length;
   useLayoutEffect(() => {
     if (!canBroadcast || !presented || emptyDraft) setAlsoSendToChannel(false);
@@ -4309,7 +4318,7 @@ function Composer({
       references: [...references, ...asked],
     };
   }
-  async function send(human = false, at?: number) {
+  async function send(human = false, at?: number, otherFollowUp = false) {
     const broadcast = canBroadcast && alsoSendToChannel;
     const replaced = replacingRef.current;
     if (replaced) at = replaced.at;
@@ -4623,12 +4632,13 @@ function Composer({
         (person) =>
           !captured.recipients.some((item) => item.pubkey === person.pubkey),
       );
+    // ⌥ while sending does the other Follow-up behavior for this message.
     const queueable =
       at === undefined &&
       !!host &&
       ownSoloConversation &&
       !threadRootId &&
-      followUpBehaviorPreference() === "queue";
+      (followUpBehaviorPreference() === "queue") !== otherFollowUp;
     // Agents a send added are announced with Undo once its message is out; a
     // send that stops before handing off its message still names them.
     let releaseAdded = () => {};
@@ -6698,23 +6708,26 @@ function Composer({
                   }
                   // ⌘/Ctrl+Enter sends in either mode, even inside a list where
                   // Enter adds an item. With it chosen, plain Enter falls through
-                  // to the editor's line break.
+                  // to the editor's line break. Adding ⌥ to either key does the
+                  // other Follow-up behavior where that applies.
+                  const other = optionFlipsFollowUp && event.altKey;
                   if (
                     matches(
-                      [{ key: "Enter", mod: true }],
+                      [{ key: "Enter", mod: true, alt: other }],
                       event.nativeEvent,
                       isApplePlatform(navigator.platform),
                     )
                   ) {
                     event.preventDefault();
-                    if (!event.repeat) send(event.nativeEvent.isTrusted);
+                    if (!event.repeat)
+                      send(event.nativeEvent.isTrusted, undefined, other);
                     return;
                   }
                   if (
                     !sendWithModEnter &&
                     event.key === "Enter" &&
                     !event.shiftKey &&
-                    !event.altKey &&
+                    (!event.altKey || other) &&
                     !event.ctrlKey &&
                     !event.metaKey
                   ) {
@@ -6728,7 +6741,7 @@ function Composer({
                       event.currentTarget.insertLineBreak();
                       return;
                     }
-                    send(event.nativeEvent.isTrusted);
+                    send(event.nativeEvent.isTrusted, undefined, other);
                   }
                 }}
               />
@@ -7002,7 +7015,11 @@ function Composer({
                     onClick={(event) => {
                       if (!event.nativeEvent.isTrusted) return;
                       event.preventDefault();
-                      void send(true);
+                      void send(
+                        true,
+                        undefined,
+                        optionFlipsFollowUp && event.altKey,
+                      );
                     }}
                     style={editing.target ? undefined : accentButtonStyle}
                     aria-label={

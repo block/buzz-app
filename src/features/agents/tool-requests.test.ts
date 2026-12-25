@@ -1477,6 +1477,26 @@ it("tells the plugin whether its approved call failed or was cut off", async () 
   expect(read).toBe("unknown");
 });
 
+it("tells a plugin what the owner answered in another window", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const f = await asking();
+  const mine = f.plugin.agents as AgentsService;
+  const { requestId: no } = await f.call({ to: "ada", amount: 5 });
+  const { requestId: yes } = await f.call({ to: "ada", amount: 6 });
+  /** What a plugin that reads on each notice has. */
+  let read: unknown[] = [];
+  mine.subscribe(() => {
+    read = [mine.pendingRequests().length, mine.approvedRequest(yes)?.state];
+  });
+  const other = createToolRequests(f.storage);
+  await other.ready;
+  await other.answer(no, "denied");
+  await other.approve(yes, shown(other, yes), async () => "paid");
+  await vi.advanceTimersByTimeAsync(6_000);
+  await vi.waitFor(() => expect(read).toEqual([0, "done"]));
+  expect(mine.approvedRequest(no)).toBeUndefined();
+});
+
 it("lets a plugin read a request only while its owner is signed in", async () => {
   const f = await asking();
   const mine = f.plugin.agents as AgentsService;

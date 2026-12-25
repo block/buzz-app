@@ -448,10 +448,10 @@ export function ChannelsPage({
 function LiveNewMessage(
   props: Omit<
     React.ComponentProps<typeof NewMessage>,
-    "channels" | "onOpenProfile"
+    "channels" | "channelsReady" | "onOpenProfile"
   >,
 ) {
-  const { channels } = useChannelList(props.session.channels);
+  const { channels, status, coverage } = useChannelList(props.session.channels);
   return (
     <ConversationHost
       host={props.host}
@@ -464,6 +464,8 @@ function LiveNewMessage(
         <NewMessage
           {...props}
           channels={channels}
+          // A partial roster's omissions are not evidence a channel is gone.
+          channelsReady={status === "ready" && coverage !== "partial"}
           onOpenProfile={(target) => onOpenLink(target)}
         />
       )}

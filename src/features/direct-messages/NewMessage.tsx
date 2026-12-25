@@ -5,6 +5,7 @@ import { AvatarStack } from "../../shared/design-system/ui/AvatarStack";
 import { agentUnavailable } from "../agents/choices";
 import { avatarMedia } from "../../shared/avatar-source";
 import { useChannelWindow } from "../relay/react";
+import { useListedChannel } from "../relay/listed-channel";
 import type { ChannelSummary, Profile } from "../relay/contracts";
 import { sameDirectMessage } from "../relay/direct-message-policy";
 import {
@@ -49,21 +50,26 @@ import {
   type MentionDraft,
 } from "../messages/mention-draft";
 import {
+  NEW_MESSAGE_CHANNEL,
   NEW_MESSAGE_DRAFT,
   NEW_MESSAGE_DRAFT_FOR,
+  NEW_MESSAGE_DRAFT_FOR_CHANNEL,
   clearView,
+  newMessageChannelDraftKeyFor,
   newMessageDraftKeyFor,
   readView,
   writeView,
 } from "../../shared/view-state";
 import type { MessageIntent } from "../channel-navigation/routes";
+import { validChannelKey } from "../channel-navigation/new-message-route";
 import { Button } from "../../shared/design-system/ui/Button";
 import {
   useVerifiedNames,
   withVerifiedNames,
 } from "../profiles/useVerifiedNames";
 import { abbreviatedPublicKey } from "../../shared/identity/public-key";
-import { RecipientPicker } from "./RecipientPicker";
+import { RecipientPicker, type RecipientChannel } from "./RecipientPicker";
+import { postableChannel, recipientChannel } from "./channel-targets";
 import { recipientView, type Recipient } from "./usePeople";
 import { usePassThroughUntilDrafted } from "../messages/draft-visit";
 import type { PageNavigation } from "../navigation/service";
@@ -74,34 +80,68 @@ const recoveryKey = "direct-message:new";
 const STALE_KEPT = "direct-message:stale-kept";
 const DRAFT_NOT_KEPT =
   "Your draft couldn’t be kept for its recipients. Try again.";
-const noRoom = (people: readonly Recipient[]) =>
-  `Your unsent message to ${people.map((person) => person.name).join(", ")} doesn’t fit in your newer draft to them. Remove some of that draft’s files or text, then send again.`;
+const noRoom = (people: readonly Recipient[], channel?: RecipientChannel) =>
+  `Your unsent message to ${channel ? `#${channel.name}` : people.map((person) => person.name).join(", ")} doesn’t fit in your newer draft to them. Remove some of that draft’s files or text, then send again.`;
 const FILES_RETURNED =
   "Files from the message that wasn’t sent are back in this draft. Check them, then send again.";
-/** Where the draft to `people` is kept, shown or not. A draft to nobody yet,
- * which only earlier builds saved, keeps the page's former single key. */
-const draftKeyFor = ([first, ...rest]: readonly Recipient[]) =>
-  first
-    ? newMessageDraftKeyFor([
-        first.pubkey,
-        ...rest.map((person) => person.pubkey),
-      ])
-    : NEW_MESSAGE_DRAFT;
+/** Where the draft to a channel, or to `people`, is kept, shown or not. A draft
+ * to nobody yet, written before anyone is chosen, keeps the page's single
+ * unaddressed key, which earlier builds also used. */
+const draftKeyFor = (
+  [first, ...rest]: readonly Recipient[],
+  channel?: RecipientChannel,
+) =>
+  channel
+    ? newMessageChannelDraftKeyFor(channel.id)
+    : first
+      ? newMessageDraftKeyFor([
+          first.pubkey,
+          ...rest.map((person) => person.pubkey),
+        ])
+      : NEW_MESSAGE_DRAFT;
 
 type Pending = {
   id: string;
   channelId: string;
   workspace?: string;
   starred?: true;
+  /** Set when the message was sent to a channel rather than to people. */
+  channel?: RecipientChannel;
   recipients: string;
   draft: MentionDraft;
   attachments: readonly (readonly string[])[];
 };
-const keyFor = (people: readonly Recipient[]) =>
-  people
-    .map((person) => person.pubkey)
-    .sort()
-    .join(":");
+const keyFor = (people: readonly Recipient[], channel?: RecipientChannel) =>
+  channel
+    ? `channel:${channel.id}`
+    : people
+        .map((person) => person.pubkey)
+        .sort()
+        .join(":");
+/** The facts a channel pick keeps, if `value` holds them. */
+function validChannel(value: unknown): RecipientChannel | undefined {
+  const item = value as Partial<RecipientChannel> | null | undefined;
+  return item &&
+    typeof item.id === "string" &&
+    validChannelKey(item.id) &&
+    typeof item.name === "string"
+    ? {
+        id: item.id,
+        name: item.name.slice(0, 500),
+        ...(item.private === true ? { private: true } : {}),
+      }
+    : undefined;
+}
+/** A saved channel, kept as a list of at most one like the saved people, so
+ * an emptied To is told from one never saved. */
+function savedChannel(
+  scope: string,
+  key: string,
+  fallback?: RecipientChannel,
+): RecipientChannel | undefined {
+  const saved = readView<unknown>(scope, key, fallback ? [fallback] : []);
+  return Array.isArray(saved) ? validChannel(saved[0]) : undefined;
+}
 function savedRecipients(scope: string, viewer?: string) {
   return validRecipients(
     readView<unknown>(scope, "direct-message:recipients", []),
@@ -150,7 +190,10 @@ function validRecipients(saved: unknown, viewer?: string) {
 }
 // Earlier development builds wrote a separate pointer. Keep it confirmation-only;
 // its absence from the journal must never authorize a replacement message.
-function savedLegacy(scope: string, viewer?: string) {
+function savedLegacy(
+  scope: string,
+  viewer?: string,
+): (Pending & { people: Recipient[] }) | undefined {
   const value = readView<Partial<Pending> | null>(
     scope,
     "direct-message:pending",
@@ -176,25 +219,36 @@ function savedLegacy(scope: string, viewer?: string) {
     };
 }
 
-function recovered(operations: readonly OutgoingEvent[], viewer?: string) {
+function recovered(
+  operations: readonly OutgoingEvent[],
+  viewer?: string,
+): (Pending & { people: Recipient[] }) | undefined {
   const item = operations.find((item) => item.recovery?.key === recoveryKey);
   if (!item?.recovery) return undefined;
   const value = JSON.parse(item.recovery.value);
   const people = validRecipients(value.people, viewer);
+  const channel = validChannel(value.channel);
   const channelId = item.event.tags.find(([name]) => name === "h")?.[1];
-  if (item.event.kind !== 9 || !channelId || !people.length)
+  // To holds people or one channel, which is the channel the event is in.
+  if (
+    item.event.kind !== 9 ||
+    !channelId ||
+    (channel ? people.length > 0 || channel.id !== channelId : !people.length)
+  )
     throw new Error("The saved new message could not be restored.");
   return {
     id: item.event.id,
     channelId,
-    ...(typeof value.workspace === "string" &&
-    value.workspace.trim() &&
-    value.workspace.length <= 256
-      ? { workspace: value.workspace }
-      : value.starred === true
-        ? { starred: true as const }
-        : {}),
-    recipients: keyFor(people),
+    ...(channel
+      ? { channel }
+      : typeof value.workspace === "string" &&
+          value.workspace.trim() &&
+          value.workspace.length <= 256
+        ? { workspace: value.workspace }
+        : value.starred === true
+          ? { starred: true as const }
+          : {}),
+    recipients: keyFor(people, channel),
     draft: mentionDraft(value.draft),
     attachments: item.event.tags.filter(([name]) => name === "imeta"),
     people,
@@ -206,12 +260,14 @@ const refused = (item: OutgoingEvent | undefined) =>
   !!item &&
   tooOldToRetry({ delivery: item.delivery, deliveryError: item.error });
 
-/** Recipient-first conversation that can open directly or send through the durable outbox. */
+/** A new message to people or one channel, written before or after choosing
+ * them, sent through the durable outbox. */
 export function NewMessage({
   session,
   scope,
   extensions,
   channels,
+  channelsReady = false,
   onPreparing,
   host,
   onOpenThread,
@@ -233,6 +289,9 @@ export function NewMessage({
   visit?: PageNavigation | undefined;
   extensions?: ConversationExtensions | undefined;
   channels: readonly ChannelSummary[];
+  /** Whether `channels` is the complete list (ready, not a partial roster),
+   * so a channel it lacks is gone. */
+  channelsReady?: boolean | undefined;
   host: ConversationHostServices;
   onPreparing?(pubkeys: readonly string[]): void;
   onOpenThread(
@@ -252,17 +311,38 @@ export function NewMessage({
   const [recipients, setRecipients] = useState(() =>
     savedRecipients(scope, session.viewer),
   );
+  // To holds people or one channel, never both: choosing a channel makes it
+  // the single target.
+  const [channel, setChannel] = useState(() =>
+    recipients.length ? undefined : savedChannel(scope, NEW_MESSAGE_CHANNEL),
+  );
   // Whom the shown draft is for, which names where it is kept: its To, or
   // while To is emptied to replace someone, the recipients it last had.
   const [draftFor, setDraftFor] = useState(() =>
-    recipients.length
+    recipients.length || channel
       ? recipients
       : validRecipients(
           readView<unknown>(scope, NEW_MESSAGE_DRAFT_FOR, []),
           session.viewer,
         ),
   );
-  const draftKey = draftKeyFor(draftFor);
+  const [draftForChannel, setDraftForChannel] = useState(() =>
+    recipients.length || draftFor.length
+      ? undefined
+      : (channel ?? savedChannel(scope, NEW_MESSAGE_DRAFT_FOR_CHANNEL)),
+  );
+  const draftKey = draftKeyFor(draftFor, draftForChannel);
+  // Whether anyone, or a channel, is chosen to send to.
+  const addressedTo = recipients.length > 0 || !!channel;
+  // A channel this visit was opened for, still being looked up: until it is
+  // taken, To may still show whoever came before, so nothing is sent.
+  const lookingUpChannel = !!intent?.channel && untaken(scope, intent);
+  // Choosing in To while a draft's channel is still looked up is the choice:
+  // the lookup no longer addresses the page, so it can't take over later.
+  function takeChoice() {
+    if (lookingUpChannel && intent)
+      writeView(scope, "direct-message:addressed-at", intent.at);
+  }
   const shownKey = useRef(draftKey);
   shownKey.current = draftKey;
   const draftEdited = usePassThroughUntilDrafted(
@@ -297,12 +377,45 @@ export function NewMessage({
       ),
     [recipients, verified, profiles, session.profiles],
   );
-  const recipientNames = named.map((person) => person.name).join(", ");
+  const recipientNames = channel
+    ? `#${channel.name}`
+    : named.map((person) => person.name).join(", ");
+  // Channels To offers: those you can post in now.
+  const options = useMemo(
+    () => channels.filter(postableChannel).map(recipientChannel),
+    [channels],
+  );
+  // Who a draft may mention: the chosen people, or a chosen channel's members.
+  const channelMembers = useListedChannel(
+    session.channels,
+    channel?.id,
+    (item) => item?.members,
+  );
+  // Names for the first of them, so the mention list is not left empty.
+  useEffect(() => {
+    if (!channelMembers?.length) return;
+    const unknown = channelMembers
+      .filter((pubkey) => !session.profiles.snapshot().has(pubkey))
+      .slice(0, 100);
+    if (unknown.length) void session.profiles.ensure(unknown).catch(() => {});
+  }, [session, channelMembers]);
   // One person in To starts a one-to-one DM with them.
-  const partner = recipients.length === 1 ? recipients[0]?.pubkey : undefined;
+  const partner =
+    !channel && recipients.length === 1 ? recipients[0]?.pubkey : undefined;
   const roster = useMemo(
-    () => ({ recipients, ...(partner ? { partner } : {}) }),
-    [recipients, partner],
+    () => ({
+      recipients: channel
+        ? (channelMembers ?? []).flatMap((pubkey) => {
+            const name =
+              pubkey === session.viewer
+                ? undefined
+                : profiles.get(pubkey)?.name;
+            return name ? [{ pubkey, name }] : [];
+          })
+        : recipients,
+      ...(partner ? { partner } : {}),
+    }),
+    [channel, channelMembers, recipients, partner, profiles, session.viewer],
   );
   // Text still in the To field may be a recipient not chosen yet, so Send
   // waits for it to become one or be cleared.
@@ -364,12 +477,14 @@ export function NewMessage({
   const stale = refused(record);
   const failed = pending && editable(pending.id);
   const locked = !ready || !!busy || (!!pending && !failed);
+  // A message held for delivery keeps its recipients, so its Retry never
+  // waits on a lookup that can't readdress it. One too old to retry does not.
+  const holding = !!pending && !stale;
+  const resolvingChannel = !holding && lookingUpChannel;
   const keeping = { session, scope, channel: draftChannel };
   // Attaching saves no text, so files alone get a record of their own, or
   // Drafts & sent would not list the draft.
-  const addressed = draftFor.length > 0;
   useEffect(() => {
-    if (!addressed) return;
     const keep = () => {
       if (
         keptFiles(
@@ -382,7 +497,7 @@ export function NewMessage({
     };
     keep();
     return subscribeAttachmentDraftCounts(session, keep);
-  }, [session, scope, draftChannel, draftKey, addressed]);
+  }, [session, scope, draftChannel, draftKey]);
   // Once per sent message: this page and another mount can both see it
   // acknowledged, and a second pass would clear the draft that returned.
   const retired = useRef<string | undefined>(undefined);
@@ -394,7 +509,9 @@ export function NewMessage({
       retiring.current = undefined;
       draftEdited(undefined);
       setRecipients([]);
+      setChannel(undefined);
       setDraftFor([]);
+      setDraftForChannel(undefined);
       // The page opens on a new message, never on the one sent.
       setRestoredDraft(undefined);
       setDraftRevision((revision) => revision + 1);
@@ -424,7 +541,13 @@ export function NewMessage({
         if (!active) return;
         // Earlier builds kept the page's one draft under a single key; it
         // moves once to its recipients, unless they have a draft already.
-        const legacyFor = savedRecipients(scope, session.viewer);
+        // From this build that key holds the draft to nobody yet and the page
+        // names whom each draft is for, so only a legacy build's state moves
+        // (as drafts.ts newMessageRecipients reads it).
+        const legacyFor =
+          readView<unknown>(scope, NEW_MESSAGE_DRAFT_FOR, null) === null
+            ? savedRecipients(scope, session.viewer)
+            : [];
         if (legacyFor.length)
           try {
             moveDraft(
@@ -450,26 +573,45 @@ export function NewMessage({
                 session.viewer,
               )
             : saved.people;
-          const owner = people.length
-            ? people
-            : validRecipients(
-                readView(scope, NEW_MESSAGE_DRAFT_FOR, saved.people),
-                session.viewer,
-              );
+          const to = people.length
+            ? undefined
+            : failed
+              ? savedChannel(scope, NEW_MESSAGE_CHANNEL, saved.channel)
+              : saved.channel;
+          const owner =
+            people.length || to
+              ? people
+              : validRecipients(
+                  readView(scope, NEW_MESSAGE_DRAFT_FOR, saved.people),
+                  session.viewer,
+                );
+          const ownerChannel =
+            people.length || owner.length
+              ? undefined
+              : (to ??
+                savedChannel(
+                  scope,
+                  NEW_MESSAGE_DRAFT_FOR_CHANNEL,
+                  saved.channel,
+                ));
           setRecipients(people);
+          setChannel(to);
           setDraftFor(owner);
+          setDraftForChannel(ownerChannel);
           // Once the page has moved on from a stale send, its message is the
           // draft to its own recipients, never to whoever is in To now. Once
           // it is in that draft, deleting the draft deletes it too.
           const unsaved =
             stale &&
-            (keyFor(owner) !== saved.recipients ||
+            (keyFor(owner, ownerChannel) !== saved.recipients ||
               readView(scope, STALE_KEPT, "") === saved.id)
               ? ""
               : saved.draft;
           setRestoredDraft(
             failed
-              ? mentionDraft(readView(scope, draftKeyFor(owner), unsaved))
+              ? mentionDraft(
+                  readView(scope, draftKeyFor(owner, ownerChannel), unsaved),
+                )
               : saved.draft,
           );
         }
@@ -516,8 +658,8 @@ export function NewMessage({
   function staleDraft() {
     if (!stale || !pending || readView(scope, STALE_KEPT, "") === pending.id)
       return;
-    const { id, people, attachments, draft } = pending;
-    const own = draftKeyFor(people);
+    const { id, people, channel, attachments, draft } = pending;
+    const own = draftKeyFor(people, channel);
     const joined = joinDrafts(draft, mentionDraft(readView(scope, own, "")));
     const files = keptFiles(keeping, own);
     const missing = imetaAttachments(attachments).filter(
@@ -531,7 +673,7 @@ export function NewMessage({
       saveDraft(keeping, own, text);
       if (!writeView(scope, STALE_KEPT, id)) throw new Error(DRAFT_NOT_KEPT);
     };
-    return { own, people, joined, missing, fits, keep };
+    return { own, people, channel, joined, missing, fits, keep };
   }
   const staleShown = useRef("");
   // biome-ignore lint/correctness/useExhaustiveDependencies: Once each time a draft is shown while a send too old to retry still holds its message.
@@ -553,24 +695,34 @@ export function NewMessage({
       /* The send still holds it. */
     }
   }, [ready, busy, stale, pending?.id, draftKey]);
-  // Each draft is kept under its recipients, listed in Drafts & sent, and the
-  // page shows the one to the people in To. Choosing someone to message, or
-  // to start a new message, shows their draft, or an empty one. Editing To
-  // shows the new recipients' draft too, or when they have none, takes the
-  // shown draft to them, so a wrong recipient can be replaced. While To is
-  // emptied to do that, the draft stays where it is. A draft to nobody yet,
-  // which only earlier builds kept, goes to whoever is chosen first unless
-  // they have their own, and otherwise returns with a new message.
-  function change(people: Recipient[], chosen = false) {
+  // Each draft is kept under its recipients, or its channel, and listed in
+  // Drafts & sent, and the page shows the one to whom To holds. A draft
+  // written before anyone is chosen is kept under no recipient, and goes to
+  // whoever is chosen first, unless they have their own. Choosing someone to
+  // message, or to start a new message, shows their draft, or an empty one.
+  // Editing To shows the new recipients' draft too, or when they have none,
+  // takes the shown draft to them, so a wrong recipient can be replaced.
+  // While To is emptied to do that, the draft stays where it is. A new
+  // message returns to the draft to nobody yet.
+  function change(
+    people: Recipient[],
+    chosen = false,
+    to?: RecipientChannel | undefined,
+  ) {
     if (locked || attempt.current) return;
-    const next = people.length || chosen ? people : draftFor;
-    const to = draftKeyFor(next);
-    if (to !== draftKey) {
+    const emptied = !people.length && !to && !chosen;
+    const next = emptied ? draftFor : people;
+    const nextChannel = emptied ? draftForChannel : to;
+    const key = draftKeyFor(next, nextChannel);
+    if (key !== draftKey) {
       try {
         const kept = staleDraft();
         if (kept?.fits) kept.keep();
-        if (!written(keeping, to) && (!chosen || !draftFor.length))
-          moveDraft(keeping, draftKey, to);
+        if (
+          !written(keeping, key) &&
+          (!chosen || (!draftFor.length && !draftForChannel))
+        )
+          moveDraft(keeping, draftKey, key);
       } catch {
         setError(DRAFT_NOT_KEPT);
         return;
@@ -582,15 +734,33 @@ export function NewMessage({
       setComposerFocus(0);
     }
     setDraftFor(next);
+    setDraftForChannel(nextChannel);
     setRecipients(people);
+    setChannel(to);
     writeView(scope, "direct-message:recipients", people.map(recipientView));
     writeView(scope, NEW_MESSAGE_DRAFT_FOR, next.map(recipientView));
+    writeView(scope, NEW_MESSAGE_CHANNEL, to ? [to] : []);
+    writeView(
+      scope,
+      NEW_MESSAGE_DRAFT_FOR_CHANNEL,
+      nextChannel ? [nextChannel] : [],
+    );
     setError("");
     setUploadFailed(false);
   }
-  // Opened from a person, or a draft in Drafts & sent, the page shows the
-  // draft to those people, as if they were chosen in To. Only a choice newer than the last one taken addresses
-  // it, so returning to a visit (Back, reload, closing Settings) keeps the
+  // The channel a choice names, once the list has it.
+  const intended = intent?.channel
+    ? channels.find((item) => item.id === intent.channel)
+    : undefined;
+  // A cached or still-loading summary may yet settle into a postable channel.
+  const intendedSettled =
+    !!intended &&
+    !intended.metadataPending &&
+    !intended.pending &&
+    !intended.cached;
+  // Opened from a person, a channel, or a draft in Drafts & sent, the page
+  // shows the draft to them, as if they were chosen in To. Only a choice
+  // newer than the last one taken addresses it, so returning to a visit (Back, reload, closing Settings) keeps the
   // recipients chosen since, and choosing someone again addresses it anew. A
   // message held for delivery, even a failed one, keeps its recipients, so a
   // retry never reaches someone new; one too old to retry does not. A choice
@@ -600,10 +770,39 @@ export function NewMessage({
   // biome-ignore lint/correctness/useExhaustiveDependencies: Each choice addresses the draft once, after its restore and any send under way.
   useEffect(() => {
     if (!ready || !intent || busy || !untaken(scope, intent)) return;
+    // A channel not listed yet is waited for, not skipped, until the list is
+    // complete. Meanwhile Send is held, so it never reaches whoever the page
+    // was addressed to before.
+    if (intent.channel && !intendedSettled && !channelsReady) {
+      // While it is looked up, To and the message box leave whoever came
+      // before: their draft stays theirs, and no later choice can move it.
+      if (
+        !holding &&
+        (recipients.length > 0 || channel || draftFor.length || draftForChannel)
+      )
+        change([], true);
+      return;
+    }
     writeView(scope, "direct-message:addressed-at", intent.at);
+    if (intent.channel) {
+      if (holding) return;
+      // A channel that is gone or read-only is no target. To is emptied, so
+      // Send waits for an explicit choice; the channel's draft stays under
+      // its own key, in Drafts & sent.
+      if (!intended || !postableChannel(intended)) {
+        change([], true);
+        setError(
+          `${intended ? `You can’t post in #${intended.name} right now.` : "That channel isn’t available to you."} Its draft is kept in Drafts & sent. Choose a person or channel in To to send.`,
+        );
+        return;
+      }
+      change([], true, recipientChannel(intended));
+      focusComposer();
+      return;
+    }
     const to = intent.to.filter((key) => key !== session.viewer);
     // A new message is a choice of nobody yet; only yourself is no choice.
-    if ((pending && !stale) || (intent.to.length && !to.length)) return;
+    if (holding || (intent.to.length && !to.length)) return;
     const profiles = session.profiles.snapshot();
     void session.profiles.ensure(to).catch(() => {});
     change(
@@ -618,7 +817,16 @@ export function NewMessage({
       true,
     );
     if (to.length) focusComposer();
-  }, [ready, busy, intent?.to.join(), intent?.at]);
+  }, [
+    ready,
+    busy,
+    intent?.to.join(),
+    intent?.channel,
+    intent?.at,
+    !!intended,
+    intendedSettled,
+    channelsReady,
+  ]);
   async function send(
     draft: MentionDraft,
     files?: AttachmentDraft,
@@ -628,9 +836,10 @@ export function NewMessage({
     if (
       attempt.current ||
       !ready ||
-      !recipients.length ||
+      !addressedTo ||
+      resolvingChannel ||
       (!content.trim() && !files?.snapshot().length && !pending) ||
-      !session.directMessages.available
+      (!channel && !session.directMessages.available)
     )
       return;
     const controller = new AbortController();
@@ -642,7 +851,7 @@ export function NewMessage({
     );
     setError("");
     setUploadFailed(false);
-    const key = keyFor(recipients);
+    const key = keyFor(recipients, channel);
     let current: Pending | undefined = pending;
     let preparingFiles = !!files;
     try {
@@ -680,7 +889,8 @@ export function NewMessage({
         if (refused(record)) {
           // Until the new message is queued, its draft is the only copy.
           const kept = staleDraft();
-          if (kept && !kept.fits) throw new Error(noRoom(kept.people));
+          if (kept && !kept.fits)
+            throw new Error(noRoom(kept.people, kept.channel));
           const own = kept?.own === draftKey;
           kept?.keep(own ? savedDraft(draft) : undefined);
           if (own && kept.missing.length) throw new Error(FILES_RETURNED);
@@ -697,39 +907,84 @@ export function NewMessage({
       }
       if (!current) {
         validateAgents();
-        // Anyone named outside the DM is a reference, as in a DM.
-        const members = new Set([
-          session.viewer,
-          ...recipients.map((person) => person.pubkey),
-        ]);
         const tagged = draft.recipients.map((person) => person.pubkey);
-        const mentions = tagged.filter((key) => members.has(key));
+        // Anyone named outside the destination is a reference, not a mention:
+        // someone tagged in a saved draft may have left the channel since.
+        const channelMembers = () => {
+          const list = session.channels
+            .list()
+            .channels.find((item) => item.id === channel?.id)?.members;
+          // A list without the viewer isn't loaded yet.
+          return list?.includes(session.viewer ?? "")
+            ? new Set(list)
+            : undefined;
+        };
+        let members = channel
+          ? channelMembers()
+          : new Set([
+              session.viewer,
+              ...recipients.map((person) => person.pubkey),
+            ]);
+        if (channel && members && tagged.some((key) => !members?.has(key))) {
+          // The held list can be from before someone rejoined, so only a fresh
+          // one takes a mention away. Without it everyone stays a mention,
+          // which delivery checks: no notification is dropped on a guess.
+          const fresh = await session.channels
+            .refreshRoster?.(channel.id, {
+              consistency: "strong",
+              signal: controller.signal,
+            })
+            .catch(() => false);
+          controller.signal.throwIfAborted();
+          members = fresh ? channelMembers() : undefined;
+        }
+        const mentions = members
+          ? tagged.filter((key) => members.has(key))
+          : tagged;
         // Names typed with `@.` are references too, unless also tagged.
         const references = [
           ...new Set([
-            ...tagged.filter((key) => !members.has(key)),
+            ...tagged.filter((key) => !mentions.includes(key)),
             ...(draft.quiet ?? [])
               .map((person) => person.pubkey)
               .filter((key) => !mentions.includes(key)),
           ]),
         ];
-        // Before the DM is opened, so a refused send leaves nothing behind.
+        // Before a DM is opened, so a refused send leaves nothing behind.
         if (references.length > MAX_QUIET) throw new Error(QUIET_LIMIT);
-        onPreparing?.(recipients.map((person) => person.pubkey));
-        // The relay picks the DM of these people, which can differ from the
-        // one shown, and named agents join it with its history. The message
-        // goes where the relay says now: someone may have joined the DM it
-        // gave an earlier attempt, so every new message asks again.
-        const id = await session.directMessages.open(
-          recipients.map((person) => person.pubkey),
-          controller.signal,
-          true,
-        );
-        controller.signal.throwIfAborted();
-        validateAgents();
+        let id: string;
+        if (channel) {
+          // The channel can change while the page is open.
+          if (
+            !session.channels
+              .list()
+              .channels.some(
+                (item) => item.id === channel.id && postableChannel(item),
+              )
+          )
+            throw new Error(
+              "You can no longer post in this channel. Choose another destination.",
+            );
+          id = channel.id;
+        } else {
+          onPreparing?.(recipients.map((person) => person.pubkey));
+          // The relay picks the DM of these people, which can differ from the
+          // one shown, and named agents join it with its history. The message
+          // goes where the relay says now: someone may have joined the DM it
+          // gave an earlier attempt, so every new message asks again.
+          id = await session.directMessages.open(
+            recipients.map((person) => person.pubkey),
+            controller.signal,
+            true,
+          );
+          controller.signal.throwIfAborted();
+          validateAgents();
+        }
         const messageId = sendWithOwnerMentions(
           session,
-          explicitRecipientIds?.filter((key) => members.has(key)),
+          members
+            ? explicitRecipientIds?.filter((key) => members.has(key))
+            : explicitRecipientIds,
           () =>
             signMessageTokens(
               [],
@@ -744,8 +999,10 @@ export function NewMessage({
                     value: JSON.stringify({
                       people: recipients.map(recipientView),
                       draft,
-                      ...(workspace ? { workspace } : {}),
-                      ...(starred ? { starred } : {}),
+                      // Placement files a DM this page starts, never a channel.
+                      ...(channel ? { channel } : {}),
+                      ...(workspace && !channel ? { workspace } : {}),
+                      ...(starred && !channel ? { starred } : {}),
                     }),
                   },
                   references,
@@ -756,8 +1013,9 @@ export function NewMessage({
         current = {
           id: messageId,
           channelId: id,
-          ...(workspace ? { workspace } : {}),
-          ...(starred ? { starred: true as const } : {}),
+          ...(channel ? { channel } : {}),
+          ...(workspace && !channel ? { workspace } : {}),
+          ...(starred && !channel ? { starred: true as const } : {}),
           recipients: key,
           draft,
           attachments,
@@ -788,6 +1046,8 @@ export function NewMessage({
         "direct-message:pending",
         "direct-message:recipients",
         NEW_MESSAGE_DRAFT_FOR,
+        NEW_MESSAGE_CHANNEL,
+        NEW_MESSAGE_DRAFT_FOR_CHANNEL,
       );
       await outbox?.acknowledge(current.id);
       if (controller.signal.aborted) return;
@@ -810,7 +1070,7 @@ export function NewMessage({
     }
   }
   const existing = useMemo(() => {
-    if (!recipients.length || !session.viewer) return undefined;
+    if (channel || !recipients.length || !session.viewer) return undefined;
     const agents = new Set(
       recipients
         .filter((person) => person.isAgent)
@@ -847,7 +1107,7 @@ export function NewMessage({
         match = channel;
     }
     return match;
-  }, [channels, recipients, session.viewer, profiles]);
+  }, [channels, channel, recipients, session.viewer, profiles]);
   // Agents named for an existing DM of these people join it, with its history.
   const joining = existing
     ? named.filter((person) => !existing.members?.includes(person.pubkey))
@@ -864,7 +1124,17 @@ export function NewMessage({
         selected={recipients}
         labels={named}
         disabled={locked}
-        onChange={change}
+        onChange={(people) => {
+          takeChoice();
+          change(people);
+        }}
+        channelOptions={options}
+        channelsOnSearch
+        selectedChannel={channel}
+        onChannelChange={(picked) => {
+          takeChoice();
+          change([], false, picked);
+        }}
         initiallyOpen={!addressing}
         onComplete={focusComposer}
         onTyped={setTyped}
@@ -911,6 +1181,15 @@ export function NewMessage({
             earlier messages.
           </p>
         )}
+        {!addressedTo && !typed && !error && (
+          <p role="status">Choose a person or channel in To to send.</p>
+        )}
+        {resolvingChannel && !error && (
+          <p role="status">
+            Finding the channel for this draft… To write to someone else
+            instead, choose a person or channel in To.
+          </p>
+        )}
         {busy && (
           <p role="status">
             {busy === "uploading" ? "Uploading files…" : "Sending message…"}
@@ -924,7 +1203,7 @@ export function NewMessage({
             an error, then send again.
           </p>
         )}
-        {!session.directMessages.available && (
+        {!channel && !session.directMessages.available && (
           <p role="status">
             Starting direct messages is unavailable on this connection.
           </p>
@@ -937,9 +1216,11 @@ export function NewMessage({
             Retry send
           </Button>
         )}
-        {stale && !busy && pending?.recipients === keyFor(recipients) && (
-          <p role="status">{TOO_OLD_TO_RETRY}</p>
-        )}
+        {stale &&
+          !busy &&
+          pending?.recipients === keyFor(recipients, channel) && (
+            <p role="status">{TOO_OLD_TO_RETRY}</p>
+          )}
         {error && !(stale && error === record?.error) && (
           <div role="alert">
             <p>{error}</p>
@@ -967,7 +1248,6 @@ export function NewMessage({
           channelName={recipientNames || "new message"}
           label={recipientNames ? `Message ${recipientNames}` : "New message"}
           placeholder={recipientNames ? undefined : ""}
-          disabled={!recipients.length}
           submission={{
             draftKey,
             attachments: true,
@@ -978,9 +1258,10 @@ export function NewMessage({
             disabled:
               !ready ||
               !!busy ||
-              !recipients.length ||
+              !addressedTo ||
+              resolvingChannel ||
               typed ||
-              !session.directMessages.available,
+              (!channel && !session.directMessages.available),
             submit: (
               draft,
               files,

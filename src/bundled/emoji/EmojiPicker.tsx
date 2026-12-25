@@ -2,6 +2,8 @@ import { createShortcutBindings } from "../../features/shortcuts/preferences";
 import { matches } from "../../features/shortcuts/bindings";
 import type { GifShortcut } from "./gif-shortcut";
 import { useConversationPresentation } from "../../features/conversation/ConversationPresentation";
+import { ContributionBoundary } from "../../features/conversation/ContributionBoundary";
+import type { WorkflowCapability } from "../../features/workflows/types";
 import { Tabs } from "../../shared/design-system/ui/Tabs";
 import { Button } from "../../shared/design-system/ui/Button";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
@@ -14,6 +16,8 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  lazy,
+  Suspense,
 } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -44,6 +48,7 @@ const NO_ADD_EMOJI = {
   snapshot: () => undefined,
   subscribe: () => () => {},
 };
+const WorkflowReactions = lazy(() => import("./WorkflowReactions"));
 
 // Picker-sized glyphs in control-sized cells, resolved from the tokens so
 // text-size preferences scale them. Fallbacks are their 1rem values.
@@ -104,6 +109,7 @@ export function EmojiPicker({
   disabled,
   insert,
   reaction = false,
+  workflowContext,
   gifRequests = relayGifRequests,
   externalTrigger,
   startOn = "emoji",
@@ -118,6 +124,9 @@ export function EmojiPicker({
   /** Return false when the choice is rejected or must not count as a use. */
   insert(value: string): unknown;
   reaction?: boolean;
+  workflowContext?:
+    | { channelId: string; capability: WorkflowCapability }
+    | undefined;
   gifRequests?: GifRequests | undefined;
   /** The tab it opens on, as the GIF shortcut opens it on GIFs. */
   startOn?: "emoji" | "gifs";
@@ -453,11 +462,37 @@ export function EmojiPicker({
     openAddEmoji?.();
   }
   const emojiContent = (
-    <div className={styles.emojiMart}>
-      <div ref={setHost} tabIndex={-1} />
-      {addEmojiAction}
-      {skinToneAction}
-    </div>
+    <>
+      {reaction && workflowContext && (
+        <ContributionBoundary
+          fallback={
+            <p className={styles.emojiStatus}>
+              Workflow reactions unavailable. Close and reopen the picker to
+              retry.
+            </p>
+          }
+        >
+          <Suspense fallback={null}>
+            <WorkflowReactions
+              key={`${scope}:${workflowContext.channelId}`}
+              {...workflowContext}
+              session={session}
+              disabled={disabled}
+              choose={(value) => {
+                onInsert.current(value);
+                accepted.current = true;
+                setOpen(false);
+              }}
+            />
+          </Suspense>
+        </ContributionBoundary>
+      )}
+      <div className={styles.emojiMart}>
+        <div ref={setHost} tabIndex={-1} />
+        {addEmojiAction}
+        {skinToneAction}
+      </div>
+    </>
   );
   const gifContent = community && (
     <GifPicker

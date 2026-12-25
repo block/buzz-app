@@ -46,6 +46,7 @@ export function NavigationItem({
   trailing,
   selected = false,
   highlighted = false,
+  unread = false,
   inset = false,
   variant = "row",
   multiline = false,
@@ -57,6 +58,8 @@ export function NavigationItem({
   selected?: boolean;
   /** Transient picker focus; persistent navigation selection stays separate. */
   highlighted?: boolean;
+  /** Tints the row to mark unread activity; hover, picker focus and selection draw over it. */
+  unread?: boolean;
   inset?: boolean;
   /** `avatar` is an identity tile: its label stays the accessible name only. */
   variant?: "row" | "pill" | "option" | "search" | "text" | "avatar";
@@ -73,6 +76,7 @@ export function NavigationItem({
       className="navigation-item"
       data-selected={selected || undefined}
       data-highlighted={highlighted || undefined}
+      data-unread={unread || undefined}
       data-inset={inset || undefined}
       aria-current={props["aria-current"] ?? (selected ? "page" : undefined)}
     >

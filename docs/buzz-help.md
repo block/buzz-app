@@ -522,7 +522,9 @@ if that desktop app is up and running.
 - **Activity** collects your mentions, DMs, chat replies and reactions.
   Each conversation shows its latest message and who sent its other unread
   messages. Right-click one to mark it read or unread, or to follow or
-  unfollow its thread.
+  unfollow its thread. Unread conversations show a dot; to make them stand out
+  more, set **Settings → Appearance → Unread in Activity** to **Highlight**,
+  which also tints their rows in your accent color.
   **Mute** on a conversation silences everything but mentions.
 - **Mark as unread** on a message keeps it unread while you stay in the
   conversation. When read state comes from the relay, its channel or thread

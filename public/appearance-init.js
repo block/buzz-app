@@ -82,6 +82,14 @@
     /* Default picture size remains usable without storage. */
   }
   document.documentElement.dataset.messageAvatarSize = avatarSize;
+  let unreadActivity = "dot";
+  try {
+    if (localStorage.getItem("buzz-unread-activity.v1") === "highlight")
+      unreadActivity = "highlight";
+  } catch {
+    /* The unread dot remains usable without storage. */
+  }
+  document.documentElement.dataset.unreadActivity = unreadActivity;
   let scale = 1;
   try {
     const value = Number(localStorage.getItem("buzz-font-scale.v1"));

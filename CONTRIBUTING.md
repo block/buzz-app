@@ -106,9 +106,16 @@ write tests for implementation details or for how the UI looks.
 
 ## Get it reviewed
 
-Try the change in the app yourself before you ask for review. When CI is green
-and you're happy with it, mark the PR ready for review. Visual changes in the app
-should include a screenshot, and bigger behavioral changes a video!
+Try the change in the app before asking for review. For a bug fix, include
+the steps to reproduce it, the expected behavior, and the platform or browser
+you tested. For a visual change, add before-and-after screenshots to the PR
+description, or a short video for a larger change. Show the affected states,
+including narrow windows or both themes when relevant. The
+[browser testing guide](docs/browser-testing.md) shows how to record a fixture.
+
+Follow the [design guide](src/shared/design-system/DESIGN.md) for UI changes.
+Run `just design` to preview shared components and tokens in both themes.
+When CI is green and you're happy with the change, mark the PR ready for review.
 
 ## More detail
 

@@ -88,6 +88,7 @@ export function currentActivity(
   threadRootId?: string,
   includeThreads = true,
   channelThreadRoots?: ReadonlySet<string>,
+  requireKnownScope = false,
 ): ReadonlyMap<string, CurrentActivity> {
   const agents = new Map<string, CurrentActivity>();
   const add = (agent: string, root: string | null | undefined) => {
@@ -133,6 +134,7 @@ export function currentActivity(
       const turn = transcript.find((turn) => turn.turnId === evidence.turnId);
       if (
         turn?.endedAt ||
+        (requireKnownScope && turn?.threadRootId === undefined) ||
         (threadRootId
           ? turn?.threadRootId !== threadRootId
           : !includeThreads && !!turn?.threadRootId)

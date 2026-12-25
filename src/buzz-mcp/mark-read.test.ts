@@ -247,10 +247,8 @@ it("reads only the answered message, in its conversation and in Activity", async
       ],
     },
   ]);
-  // Reading it again still leaves the other replies unread.
-  await expect(h.mark(target.id, answer.id)).resolves.toBe(
-    '{"status":"conversation_unread"}',
-  );
+  // An already-read message is a success.
+  await expect(h.mark(target.id, answer.id)).resolves.toBe('{"status":"read"}');
 
   // The owner's own mark on a message wins, even one made while it loads.
   const { unread } = h.session;
@@ -421,7 +419,7 @@ it("keeps a reply marked unread on another device", async () => {
 });
 
 it.each(["thread", "mention", "dm", "solo"] as const)(
-  "reports a still-unread %s row after reading its only unread message",
+  "marks only the message read when the %s row stays unread",
   async (kind) => {
     const relay = scriptedRelay();
     const owner = keypair();
@@ -465,6 +463,6 @@ it.each(["thread", "mention", "dm", "solo"] as const)(
     ]);
     expect(h.unread(target.id)).toBe(false);
     expect(h.activity()).toHaveLength(1);
-    expect(result).toBe('{"status":"conversation_unread"}');
+    expect(result).toBe('{"status":"read"}');
   },
 );

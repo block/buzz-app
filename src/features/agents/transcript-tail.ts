@@ -5,8 +5,10 @@ import type { HostFilePage } from "../host/service";
 
 /** Fall back to the whole-file path when more than one page was appended. */
 const PAGE = 8 << 20;
+/** The largest file the host's verified page reads cover (256 MiB). */
+export const VERIFIED_READ_LIMIT = 256 * 1024 * 1024;
 
-type Tail<S> = Readonly<{ end: number; hash: string; state: S }>;
+export type Tail<S> = Readonly<{ end: number; hash: string; state: S }>;
 
 export type TranscriptTails<S> = Map<string, { tail?: Tail<S> }>;
 
@@ -17,6 +19,11 @@ type GrowingFile<S> = Readonly<{
     hash: string,
   ) => Promise<HostFilePage>;
   readWhole: () => Promise<Uint8Array>;
+  /** Fallback when `readWhole` throws (e.g. over the 50 MiB whole-file cap):
+   * reads the file in one pass and may return a verified checkpoint. */
+  readLarge?: (
+    error: unknown,
+  ) => Promise<Readonly<{ result: S; tail?: Tail<S> }>>;
   limit: number;
   unread: () => S;
   /** The reader owns the complete prefix state. A preview of the unfinished
@@ -25,7 +32,7 @@ type GrowingFile<S> = Readonly<{
 }>;
 
 // Only a BOM at the very beginning of the file is ignored.
-const decode = (bytes: Uint8Array, at: number) =>
+export const decode = (bytes: Uint8Array, at: number) =>
   new TextDecoder("utf-8", { ignoreBOM: at > 0 }).decode(bytes);
 
 async function hashPrefix(bytes: Uint8Array, end: number) {
@@ -35,6 +42,24 @@ async function hashPrefix(bytes: Uint8Array, end: number) {
       : bytes.slice(0, end);
   const hash = await crypto.subtle.digest("SHA-256", prefix);
   return bytesToHex(new Uint8Array(hash));
+}
+
+async function readAppend<S>(
+  readPage: NonNullable<GrowingFile<S>["readPage"]>,
+  tail: Tail<S>,
+) {
+  const read = () => readPage(tail.end, tail.end + PAGE, tail.hash);
+  return read()
+    .catch((error) => {
+      // An append landed while the host was reading: recheck the prefix once.
+      if (
+        error instanceof Error &&
+        error.message === "Transcript changed during its read"
+      )
+        return read();
+      throw error;
+    })
+    .catch(() => undefined);
 }
 
 export async function readGrowing<S>(
@@ -47,10 +72,7 @@ export async function readGrowing<S>(
   stops.set(key, entry);
   try {
     const page =
-      tail &&
-      (await file
-        .readPage?.(tail.end, tail.end + PAGE, tail.hash)
-        .catch(() => undefined));
+      tail && file.readPage && (await readAppend(file.readPage, tail));
     const append =
       tail &&
       page?.prefixSha256 &&
@@ -58,7 +80,15 @@ export async function readGrowing<S>(
       page.size === tail.end + page.bytes.length
         ? page
         : undefined;
-    const bytes = append?.bytes ?? (await file.readWhole());
+    let bytes: Uint8Array;
+    try {
+      bytes = append?.bytes ?? (await file.readWhole());
+    } catch (error) {
+      if (!file.readLarge) throw error;
+      const large = await file.readLarge(error);
+      if (large.tail && stops.get(key) === entry) entry.tail = large.tail;
+      return large.result;
+    }
     const start = append && tail ? tail.end : 0;
     const end = bytes.lastIndexOf(10) + 1;
     const state = append && tail ? tail.state : file.unread();

@@ -74,6 +74,14 @@
     /* Default spacing remains usable without storage. */
   }
   document.documentElement.dataset.messageDensity = density;
+  let emojiSize = "default";
+  try {
+    if (localStorage.getItem("buzz-emoji-size.v1") === "large")
+      emojiSize = "large";
+  } catch {
+    /* Default emoji remain usable without storage. */
+  }
+  document.documentElement.dataset.emojiSize = emojiSize;
   let avatarSize = "small";
   try {
     const value = localStorage.getItem("buzz-message-avatar-size.v1");

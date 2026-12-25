@@ -44,6 +44,7 @@ mod enterprise_adapter_url;
 #[path = "enterprise_auth_build.rs"]
 mod enterprise_auth_build;
 mod enterprise_relay_url;
+mod file_drops;
 mod host_command;
 mod host_files;
 mod host_forward;
@@ -961,6 +962,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         subject_lift::media_lift_subject_supported,
         clipboard::clipboard_write_text,
         clipboard::clipboard_read_pasted_image,
+        file_drops::offer_dropped_files,
         media_stream_base,
         get_os_idle_seconds,
         system_clock::system_hour_cycle,
@@ -1606,6 +1608,7 @@ pub fn run() {
     };
     let app = builder
         .manage(clipboard::Clipboard::default())
+        .manage(file_drops::FileDrops::default())
         .manage(update_channels::compiled_config())
         .manage(mesh_compute::identity(identity.clone()))
         .manage(MeshHost::default())

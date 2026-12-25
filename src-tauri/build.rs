@@ -219,6 +219,7 @@ fn main() {
             "media_lift_subject_supported",
             "clipboard_write_text",
             "clipboard_read_pasted_image",
+            "offer_dropped_files",
             "draft_diagnostics_save",
             "web_inspector",
             "get_build_identity",

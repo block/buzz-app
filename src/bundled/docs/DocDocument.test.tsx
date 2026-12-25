@@ -21,6 +21,7 @@ import { docTools } from "./tools";
 import type { DocsWorkspace } from "./workspace";
 import { DocDocument } from "./DocDocument";
 import { DocMarkdown } from "./DocMarkdown";
+import type { DocumentView } from "./working-route";
 
 composerDOMFixture();
 
@@ -302,7 +303,7 @@ it("auto-saves after idle and skips unchanged content", async () => {
   expect(f.save).toHaveBeenCalledOnce();
 });
 
-it("waits for idle throughout continuous typing and composition", async () => {
+it("waits for idle throughout continuous typing, composition, and the link dialog", async () => {
   const f = await fixture();
   for (let index = 0; index < 12; index++) {
     f.change(`Plan ${index}`);
@@ -314,12 +315,63 @@ it("waits for idle throughout continuous typing and composition", async () => {
   await advance(15_000);
   expect(f.save).not.toHaveBeenCalled();
   fireEvent.compositionEnd(f.title);
+  await advance(1000);
+  expect(f.save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /^Link$/ }));
+  expect(screen.getByRole("dialog", { name: "Add link" })).toBeVisible();
+  await advance(15_000);
+  expect(f.save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await advance(1499);
   expect(f.save).not.toHaveBeenCalled();
   await advance(1);
   await saved(f.save);
   expect(f.save).toHaveBeenCalledOnce();
   expect(f.save.mock.calls[0]?.[1].title).toBe("Composing");
+});
+
+it("clears an unopenable link dialog route so autosave still runs", async () => {
+  const f = await workspaceFixture();
+  const doc = f.seed("Code doc", "```ts\nconst x = 1;\n```");
+  const save = vi.spyOn(f.workspace, "save");
+  const views: DocumentView[] = [];
+  function Host() {
+    const [view, setView] = useState<DocumentView>({
+      edit: true,
+      dialog: "link",
+    });
+    return (
+      <DocDocument
+        address={doc}
+        workspace={f.workspace}
+        view={view}
+        onViewChange={(next) => {
+          views.push(next);
+          setView(next);
+        }}
+        onOpen={vi.fn()}
+      />
+    );
+  }
+  render(
+    <StrictMode>
+      <Host />
+    </StrictMode>,
+  );
+  const title = await screen.findByRole("textbox", { name: "Title" });
+  await waitFor(() => {
+    expect(title).toHaveValue("Code doc");
+    expect(title).toBeEnabled();
+  });
+  expect(screen.queryByRole("dialog", { name: "Add link" })).toBeNull();
+  expect(views.at(-1)?.dialog).toBeUndefined();
+
+  vi.useFakeTimers();
+  fireEvent.change(title, { target: { value: "Updated code doc" } });
+  await advance(1500);
+  await saved(save);
+  expect(save).toHaveBeenCalledOnce();
+  expect(save.mock.calls[0]?.[1].title).toBe("Updated code doc");
 });
 
 it("saves a trimmed title once while preserving the text in the active field", async () => {

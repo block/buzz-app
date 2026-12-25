@@ -116,6 +116,11 @@ export async function callAddedTool(
     approved?: true;
   }>,
 ) {
+  // Only the run after a Yes carries out a request.
+  if (context.request !== undefined && !approved) {
+    const { request: _, ...rest } = context;
+    context = rest;
+  }
   const own = ownTool(tool);
   if (own.askOwner && !approved) return askOwner(client, context, tool, args);
   const {

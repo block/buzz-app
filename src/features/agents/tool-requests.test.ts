@@ -1288,6 +1288,12 @@ it("asks the owner also when a plugin calls the tool it finds among the added on
   await f.review.approve(requestId, shown(f.review, requestId));
   expect(f.pay).toHaveBeenCalledOnce();
   expect(f.pay.mock.calls[0]?.[2]).toEqual(args);
+
+  // No caller can name an approved request as the one it carries out.
+  const small = { ...args, amount: 1 };
+  await found.call(f.client, { channel, request: requestId }, small);
+  expect(f.pay.mock.lastCall?.[2]).toEqual(small);
+  expect(f.pay.mock.lastCall?.[1].request).toBeUndefined();
 });
 
 it("shows and answers a request only while its owner is signed in", async () => {

@@ -745,19 +745,25 @@ it.each([false, true])(
       f.navigate(target);
     });
     expect(screen.getAllByRole("button", { name: "New chat" })).toHaveLength(2);
-    await user.click(
-      screen.getByRole("button", {
-        name: combined ? "New options" : "New chat or workspace",
-      }),
-    );
-    await user.click(await screen.findByRole("menuitem", { name: "New chat" }));
+    if (combined) {
+      await user.click(
+        screen.getByRole("button", { name: "Continue writing" }),
+      );
+    } else {
+      await user.click(
+        screen.getByRole("button", { name: "New chat or workspace" }),
+      );
+      await user.click(
+        await screen.findByRole("menuitem", { name: "New chat" }),
+      );
+    }
     expect(f.open).toHaveBeenLastCalledWith(target);
     expect(readView(scope, "solo:project:work:settings", null)).toEqual(
       settings,
     );
     await user.click(screen.getByRole("button", { name: /^Planning/ }));
     const choices = screen.getAllByRole("button", {
-      name: "New chat in Work",
+      name: combined ? "New Solo chat in Work" : "New chat in Work",
     });
     const create =
       choices.find((choice) => choice.textContent === "New chat") ?? choices[0];
@@ -778,12 +784,13 @@ it.each([false, true])(
       f.navigate(unfiled);
     });
     await user.click(screen.getByRole("button", { name: /^Planning/ }));
-    const row = screen.getByRole("button", { name: "New chat" });
+    const inventory = () => within(screen.getByRole("navigation"));
+    const row = inventory().getByRole("button", { name: "New chat" });
     expect(row).toHaveAccessibleDescription("Unsent draft");
     expect(row).not.toHaveAttribute("aria-current");
     act(() => f.sidebar(false));
     act(() => f.sidebar(true));
-    await user.click(screen.getByRole("button", { name: "New chat" }));
+    await user.click(inventory().getByRole("button", { name: "New chat" }));
     expect(f.open).toHaveBeenLastCalledWith(unfiled);
     await user.click(screen.getByRole("button", { name: /^Planning/ }));
     const files = attachmentDraft(
@@ -799,10 +806,10 @@ it.each([false, true])(
       writeView(scope, "solo:new-draft", "");
     });
     expect(
-      screen.getByRole("button", { name: "New chat" }),
+      inventory().getByRole("button", { name: "New chat" }),
     ).toBeInTheDocument();
     act(() => files.clear());
-    expect(screen.queryByRole("button", { name: "New chat" })).toBeNull();
+    expect(inventory().queryByRole("button", { name: "New chat" })).toBeNull();
   },
 );
 

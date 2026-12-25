@@ -1,3 +1,4 @@
+import { ShareButton } from "./ShareButton";
 import type { Conversation } from "../../features/conversation/service";
 import { prepareSoloMove } from "../../features/channel-navigation/solo-navigation";
 import { useSoloNavigation } from "../../features/channel-navigation/solo-navigation-react";
@@ -155,6 +156,10 @@ export function SoloToolbar({
               signal={signal}
             />
           )}
+          <ShareButton
+            channel={channel}
+            open={() => setSharing({ visit: signal })}
+          />
           {children}
         </>
       )}
@@ -231,6 +236,7 @@ export function SoloToolbar({
           session={session}
           channelId={channel.id}
           navigator={navigator}
+          enableThreads={onConvert && (() => onConvert(actionsTrigger.current))}
           signal={sharing.visit}
           trigger={actionsTrigger}
           close={() => setSharing(undefined)}

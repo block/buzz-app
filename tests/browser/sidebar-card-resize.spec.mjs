@@ -44,6 +44,8 @@ test("shrinking the last card at the end of the list moves only its edge", async
   const from = await center(grip);
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
+  // Start slowly inside the auto-scroll band at the bottom of the list.
+  await page.mouse.move(from.x, from.y - 15, { steps: 10 });
   await page.mouse.move(from.x, from.y - 120, { steps: 8 });
   await expect
     .poll(async () => (await center(grip)).y)
@@ -65,6 +67,23 @@ test("shrinking the last card at the end of the list moves only its edge", async
       ),
     )
     .toBe("");
+
+  // Grow from the bottom, then reverse without losing the scroll already made.
+  await list(page).evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  const bottom = await scrollTop(page);
+  const edge = await center(grip);
+  await page.mouse.move(edge.x, edge.y);
+  await page.mouse.down();
+  await page.mouse.move(edge.x, edge.y + 10);
+  await expect.poll(() => scrollTop(page)).toBeGreaterThan(bottom + 30);
+  await page.mouse.move(edge.x, edge.y - 60, { steps: 8 });
+  await expect
+    .poll(async () => (await center(grip)).y)
+    .toBeCloseTo(edge.y - 60, -1);
+  expect(await scrollTop(page)).toBeGreaterThan(bottom + 30);
+  await page.mouse.up();
 });
 
 test("dragging a card's grip past the list's bottom edge scrolls and keeps growing it", async ({

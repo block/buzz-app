@@ -48,7 +48,12 @@ export type ComposerSession = Pick<
     Partial<
       Pick<
         RelaySession["channels"],
-        "subscribeWindow" | "window" | "subscribeLatestOwn" | "latestOwn"
+        | "subscribeWindow"
+        | "window"
+        | "channelIdentity"
+        | "membership"
+        | "subscribeLatestOwn"
+        | "latestOwn"
       >
     >;
   profiles: RelaySession["profiles"];

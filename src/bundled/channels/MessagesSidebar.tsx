@@ -9,7 +9,6 @@ import type { SidebarContextProps } from "../../features/sidebar/contracts";
 import {
   useCallback,
   useMemo,
-  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -126,18 +125,13 @@ function ScopedSidebar({
   );
   const inventory =
     !!session && (connection.status === "ready" || !!connection.cached);
-  const floatingAction = useRef<HTMLDivElement>(null);
-  const footer = props.creationAction && (
-    <div
-      ref={floatingAction}
-      className={styles.sidebarCreation}
-      data-sidebar-floating-action=""
-    >
-      {props.creationAction}
-    </div>
-  );
   const header = (
     <>
+      {props.creationAction && (
+        <div className={styles.sidebarCreation} data-sidebar-creation="">
+          {props.creationAction}
+        </div>
+      )}
       {restriction && props.sidebarScope && (
         <div className={styles.sidebarControls}>
           <div className={styles.sidebarScope}>
@@ -243,7 +237,6 @@ function ScopedSidebar({
                         cards
                         label="Sidebar"
                         header={header}
-                        footer={footer}
                         {...frame}
                         launchPending={
                           committedSlots?.generation === slotGeneration
@@ -277,7 +270,6 @@ function ScopedSidebar({
                           adjustScrollAnchor={sidebar.adjustScrollAnchor}
                           captureScrollAnchor={sidebar.captureScrollAnchor}
                           dmPreviews={dmPreviews}
-                          floatingAction={footer ? floatingAction : undefined}
                         >
                           {teamContent}
                           {slots
@@ -315,7 +307,6 @@ function ScopedSidebar({
           cards
           label="Sidebar"
           header={header}
-          footer={footer}
           launchPending={
             connection.status === "connecting" ? "required" : undefined
           }

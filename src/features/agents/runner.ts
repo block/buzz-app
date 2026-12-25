@@ -5557,7 +5557,8 @@ export class AgentRunners {
         channel?.channelType !== "solo" &&
         channel?.channelType !== "dm";
     const soloChat =
-      channel?.channelType === "solo" &&
+      !!channel &&
+      this.host.ownChat(agent, channel) &&
       !channel.cached &&
       !channel.pending &&
       !channel.metadataPending;
@@ -5617,8 +5618,7 @@ export class AgentRunners {
     );
     if (
       !soloChat &&
-      channel?.channelType === "solo" &&
-      channel.pending &&
+      channel?.pending &&
       !channel.cached &&
       !channel.metadataPending
     ) {
@@ -5628,7 +5628,8 @@ export class AgentRunners {
           () => {
             const confirmed = this.host.channel(agent, event);
             if (
-              confirmed?.channelType === "solo" &&
+              confirmed &&
+              this.host.ownChat(agent, confirmed) &&
               !confirmed.cached &&
               !confirmed.metadataPending
             )

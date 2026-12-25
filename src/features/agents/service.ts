@@ -257,6 +257,7 @@ import {
   type RelayEvent,
 } from "../relay/events";
 import { relayPartition } from "../relay/partition";
+import { FLAT_CHAT_LABEL, personalChat } from "../solo/labels";
 import { threadReference } from "../relay/thread-reference";
 import { reactionTarget } from "../relay/reaction-target";
 import { agentSender as classedAsAgent } from "../relay/quiet-agents";
@@ -333,7 +334,7 @@ import {
   type Unfinished,
 } from "./store";
 import { isHuddleRoom } from "../huddle/lifecycle";
-import { flatChannel, soloChat } from "./solo-chat";
+import { flatChannel, newChat, soloChat } from "./solo-chat";
 import {
   addWritten,
   agentSender,
@@ -1324,8 +1325,29 @@ export class AgentsService extends Service implements Agents {
         : recovered
           ? "page"
           : undefined,
-      placeMention: (agent, channel, event, signal) =>
-        this.mentionPlacements.place(agent.key, channel, event, signal),
+      placeMention: async (agent, channel, event, signal) => {
+        const answer = await this.mentionPlacements.place(
+          agent.key,
+          channel,
+          event,
+          signal,
+        );
+        if (answer.placement || threadReference(event)) return answer;
+        const snapshot = this.relay(agent.key)?.snapshot();
+        if (
+          snapshot?.status === "ready" &&
+          snapshot.viewer === agent.owner &&
+          !snapshot.cached
+        ) {
+          const chat = snapshot.session.channels.get?.(channel);
+          if (
+            personalChat(chat, snapshot.session) ||
+            (!chat?.metadataCached && chat?.labels?.includes(FLAT_CHAT_LABEL))
+          )
+            return { ...answer, placement: { topLevel: true } };
+        }
+        return answer;
+      },
       mentionContext: (agent, channel, event) =>
         this.contextForMention(agent, channel, event),
       routeConversation: (
@@ -2070,6 +2092,11 @@ export class AgentsService extends Service implements Agents {
         ),
       flatChannel: (agent, channel) =>
         flatChannel(this.relay(agent.key), agent, channel),
+      ownChat: (agent, channel) => {
+        if (channel?.channelType === "solo") return true;
+        const session = this.connectionOf(agent)?.session;
+        return !!session && personalChat(channel, session);
+      },
       remembered: (key, slug, body) => this.coreMemory.wrote(key, slug, body),
       attentionFired: (key, object, wake) => {
         void attentionWakes(this.storage, key).activity(object, {
@@ -6153,6 +6180,8 @@ export class AgentsService extends Service implements Agents {
         ? undefined
         : this.conversationFolder(agent.key, conversation);
     const canvas = reads?.canvas?.bind(reads);
+    const ownChat =
+      solo || newChat(this.relay(agent.key), agent.owner, place.channelId);
     return {
       member: agent.key,
       plugins: this.turnInstructions(agent),
@@ -6176,9 +6205,9 @@ export class AgentsService extends Service implements Agents {
           ? { ownFolder: carried.workspace }
           : {}),
       },
-      solo,
+      ownChat,
       elsewhere: worksElsewhere(folder, sections),
-      ...(solo && canvas
+      ...(ownChat && canvas
         ? { canvas: () => canvas(place.channelId, agent.owner) }
         : {}),
       // The copy its turns start from: the host's, read once when none is kept.

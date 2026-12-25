@@ -423,6 +423,9 @@ it.each([
     );
     const dialog = await screen.findByRole("dialog", { name: "Add member?" });
     expect(dialog).toHaveAccessibleDescription("Morgan");
+    expect(dialog).toHaveTextContent("even after you remove them");
+    if (role === "writer")
+      expect(dialog).not.toHaveTextContent("read the full history");
     expect(t.publish).not.toHaveBeenCalled();
     const add = within(dialog).getByRole("button", {
       name:
@@ -1399,6 +1402,7 @@ it("disables ownership transfer with its reason for someone without a profile", 
 it("confirms removal and removes only the confirmed roster entry", async () => {
   const t = await setup();
   const membersDialog = screen.getByRole("dialog", { name: "Manage members" });
+  expect(membersDialog).toHaveAccessibleDescription("Design");
   const dialog = await t.choose("Remove from channel");
   expect(dialog).toBe(membersDialog);
   expect(screen.getAllByRole("dialog")).toHaveLength(1);
@@ -2527,6 +2531,9 @@ it("shows action feedback above the member list so a long roster cannot hide it"
   await t.user.click(
     await screen.findByRole("button", { name: /^Add Morgan \(.*\)$/ }),
   );
+  await t.user.click(
+    await screen.findByRole("button", { name: "Share history" }),
+  );
   const refusal = await screen.findByText(/blocked: you are not allowed/);
   aboveList(refusal);
   expect(
@@ -3005,6 +3012,10 @@ it("keeps grouped host recovery and its receipts with the host owner in plugin m
   expect(retry).toBeEnabled();
   refused = false;
   await t.user.click(retry);
+  expect(hostAdd).toHaveBeenCalledTimes(2);
+  await t.user.click(
+    await screen.findByRole("button", { name: "Share history" }),
+  );
   await vi.waitFor(() => expect(additions.snapshot()).toEqual([]));
   expect(hostAdd).toHaveBeenCalledTimes(4);
   for (const key of keys) {

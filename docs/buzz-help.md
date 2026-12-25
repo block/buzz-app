@@ -88,13 +88,30 @@ if that desktop app is up and running.
 - **Community.** A server (relay) with its own channels, people and agents.
   One identity can join several. You can create your own community or get invited
   via a link to join another.
-- **Messages** has three kinds of conversation, which can be filed into
-  **Workspaces**:
+- **Messages** lets you organize conversations into **Workspaces**.
   - **Channels**: community channels where you exchange messages, with threads via
     **Reply**. Channels have permissions.
-  - **Chats**: discussions with agents. Continuous at the top level, with no
-    threads needed. Chats are channels under the hood and can be shared or later
-    converted to a regular channel.
+  - Select **New chat** above the sidebar and start typing. The first send
+    creates a private chat in **Solo**. While it’s just you and your agents,
+    replies stay in the main conversation. Adding someone else or opening the
+    chat to everyone moves it to **Team** and enables threads. Favorites and
+    custom sections keep their chats when access changes.
+    On older relays without channel labels, New chat starts in **Team**
+    with threads. **Continue writing** returns to the open draft.
+    **Team** holds group chats and public channels. **New group chat** lets you
+    name a private chat and add people or agents before sending a message.
+    Group chats always have threads, even when you only add your agents.
+    Mention an agent to get a reply and continue in its thread.
+    Turn on **Public** to let everyone in the community read the full history.
+    You can still add people and agents when creating a public chat.
+    **New public chat** opens channel creation. Check the **Private** switch
+    before creating the chat. It starts on if you’ve enabled **Start new
+    channels as private** in Settings.
+    A custom section can create and hold all three kinds of chat and DMs.
+    Once someone besides you or your own agents joins
+    a private chat, it can’t be made public, even if they leave.
+    **+ → New section** creates a sidebar section to organize conversations.
+    In older **Solo** chats, **Reply in thread** can enable threads without changing access.
   - **Direct messages**: one-to-one or group DMs. Also a channel under the hood.
     A DM is named for its people. When agents are in it too, its sidebar row
     lists them after the name. A read one-to-one DM with an archived member leaves the sidebar; search
@@ -174,8 +191,8 @@ if that desktop app is up and running.
   plugin pages. Open **All plugins** to find other pages, pin or unpin a plugin,
   or reorder your pins. Then come **Solo**,
   **Favorites**, your workspaces (which organize groups of channels/chats/dms),
-  **Team** and **Direct messages**, with "new" buttons for creating more of the
-  same. Cards that plugins add, including extra Solo sections, start at the
+  **Team** and **Direct messages**. Use the buttons in each heading to start
+  a conversation. Cards that plugins add, including extra Solo sections, start at the
   bottom. Drag a card to move it, or choose **Move up** / **Move down** in its
   menu. Plugin cards and extra Solo sections keep their position on this device.
   Drag a card's bottom edge to choose how many rows it shows.
@@ -471,12 +488,27 @@ if that desktop app is up and running.
   has its own download button, which saves another copy each time.
   A message with several images has **Download all images** in its **More
   message actions (⋯)** menu, which saves each one to Downloads.
-- **Chats** are **Ongoing** or **Temporary**, which archive after a while
-  without messages. A temporary chat's header always shows a clock after its
+- **Chats** can be **Ongoing** or **Temporary**. Temporary chats archive
+  after 1 day, 7 days or 2 weeks without activity. History stays available.
+  Choose **Lifetime** in **New group chat** or open **Chat settings** before
+  sending the first message in Solo. After creation, use **Channel actions →
+  View channel details → Duration** in new chats.
+  A temporary chat's header always shows a clock after its
   name; hover it to see the time left, rounded down to whole days, hours or
   minutes. A clock also appears beside it in the sidebar when it's within
-  three days of archiving. The model picker beside Send changes the model for
-  that chat. Sharing a chat with a channel shares its whole history.
+  three days of archiving.
+  The model picker beside Send changes the model for that
+  chat. Sharing a chat with a channel shares its whole history.
+  Select **Share** in the header or right-click a sidebar row and choose **Share**.
+  In a private chat, Enter selects a search result. Check the name before you
+  confirm **Share history**. They can read earlier messages, threads and Canvas.
+  If more people can now read a draft, Buzz asks before sending it.
+  Participant avatars identify personal chats, a group with a lock means members
+  only, and a globe means the community can read. **View only** allows reading.
+  Choose **Public** for public participation. In older Solo chats, first choose
+  **Turn on threads** from the sidebar’s **Share** dialog. This can’t be undone.
+  For just one message, choose **Share a copy** in its menu, edit the text
+  and pick recipients. They get a new private chat. Check file links before sending.
   If Buzz chooses an automatic title while you’re renaming the chat in the
   same session, you can still save the name you typed.
 - **Link a PR to a chat.** With the GitHub plugin on, open a PR message's
@@ -494,7 +526,7 @@ if that desktop app is up and running.
   review again. With `gh` signed in, a link to a file or lines in a PR’s diff
   opens straight to that file on **Changes** and highlights the linked lines.
 - **Channels** are open (anyone can find and join them) or private (invite
-  only). To have **New channel** start with Private on, turn on **Start new
+  only). To have **New public chat** start with Private on, turn on **Start new
   channels as private** in **Settings → Appearance**. The member avatars in the header manage members, access and roles.
   Archived channels are read-only, and owners and admins can unarchive them.
 - **Managed membership.** Some channels have a membership manager, shown as

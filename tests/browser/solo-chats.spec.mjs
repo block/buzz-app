@@ -4,6 +4,16 @@ import { generateSecretKey, verifyEvent } from "nostr-tools";
 import { newChat, openPage, sendOnlyTo } from "./navigation.mjs";
 
 const id = "33333333-3333-4333-8333-333333333333";
+async function openThreads(page) {
+  await expect(
+    page.getByRole("menuitem", { name: "Convert to channel" }),
+  ).toHaveCount(0);
+  await page.getByRole("menuitem", { name: "Share", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "Share access" })
+    .getByRole("button", { name: "Turn on threads" })
+    .click();
+}
 const destination = "55555555-5555-4555-8555-555555555555";
 const other = "44444444-4444-4444-8444-444444444444";
 // Real pointer/keyboard menu behavior, dialog focus and pane geometry require a browser.
@@ -62,7 +72,7 @@ test("chat row menus open Share with the chat's people and restore focus", async
   });
   await expect(lifecycleReady).toBeVisible();
   const actions = await menu.getByRole("menuitem").allTextContents();
-  expect(actions).toContain("Share access");
+  expect(actions).toContain("Share");
   await page.keyboard.press("Escape");
   await expect(
     page.getByRole("heading", { name: "New chat", exact: true }),
@@ -77,9 +87,7 @@ test("chat row menus open Share with the chat's people and restore focus", async
   await row.focus();
   await row.press("Shift+F10");
   await expect(menu).toBeVisible();
-  await menu
-    .getByRole("menuitem", { name: "Share access", exact: true })
-    .click();
+  await menu.getByRole("menuitem", { name: "Share", exact: true }).click();
   const dialog = page.getByRole("dialog", {
     name: "Share access",
     exact: true,
@@ -104,7 +112,7 @@ test("chat row menus open Share with the chat's people and restore focus", async
 
 test.describe("Berd-style Solo project organization", () => {
   test.use({ soloAgentNames: ["Owned Honey"] });
-  // Native editor identity and focus after menu dismissal require the real app.
+  // Native editor identity and focus after resuming a draft require the real app.
   test("New focuses its open draft and the saved row returns after leaving", async ({
     page,
     app,
@@ -114,10 +122,19 @@ test.describe("Berd-style Solo project organization", () => {
     const editor = page.locator('[data-new-chat-prompt] [role="textbox"]');
     await editor.fill("Keep this unsent idea");
     const original = await editor.elementHandle();
-    await page
-      .getByRole("button", { name: "New options", exact: true })
-      .click();
-    await page.getByRole("menuitem", { name: "New chat", exact: true }).click();
+    const options = page.getByRole("button", {
+      name: "New options",
+      exact: true,
+    });
+    await options.press("Enter");
+    await expect(page.getByRole("menu")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(options).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(
+      page.getByRole("button", { name: "Continue writing" }),
+    ).toBeFocused();
+    await page.keyboard.press("Enter");
     await expect(editor).toBeFocused();
     expect(
       await editor.evaluate((node, before) => node === before, original),
@@ -435,9 +452,7 @@ test("Share opens View only and posts a link without promoting or moving the Sol
   const history = page.getByText(`primary ${id} message 0`, { exact: false });
   await expect(history).toBeVisible();
   await row.click({ button: "right" });
-  await page
-    .getByRole("menuitem", { name: "Share access", exact: true })
-    .click();
+  await page.getByRole("menuitem", { name: "Share", exact: true }).click();
   const dialog = page.getByRole("dialog", {
     name: "Share access",
     exact: true,
@@ -623,9 +638,7 @@ test("Share opens View only and posts a link without promoting or moving the Sol
   // Reopen the same app surface immediately after sharing, without reloading
   // the page. The new access edit must use the confirmed View only snapshot.
   await row.click({ button: "right" });
-  await page
-    .getByRole("menuitem", { name: "Share access", exact: true })
-    .click();
+  await page.getByRole("menuitem", { name: "Share", exact: true }).click();
   const access = dialog.getByRole("combobox", { name: "General access" });
   await expect(access).toBeEnabled();
   await expect(access).toHaveText("View only");
@@ -663,11 +676,9 @@ test("explicit conversion moves the same conversation from Solo to Messages and 
   ).toBeVisible();
   await row.focus();
   await row.press("Shift+F10");
-  await page
-    .getByRole("menuitem", { name: "Convert to channel", exact: true })
-    .click();
+  await openThreads(page);
   const dialog = page.getByRole("dialog", {
-    name: "Convert to channel",
+    name: "Turn on threads",
     exact: true,
   });
   const access = dialog.getByRole("combobox", { name: "General access" });
@@ -681,7 +692,7 @@ test("explicit conversion moves the same conversation from Solo to Messages and 
     "Anyone in the community can participate.",
   );
   const convert = dialog.getByRole("button", {
-    name: "Convert to channel",
+    name: "Turn on threads",
     exact: true,
   });
   await expect(convert).toBeEnabled();
@@ -716,9 +727,7 @@ test("explicit conversion moves the same conversation from Solo to Messages and 
     await page
       .getByRole("button", { name: "Chat actions", exact: true })
       .click();
-    await page
-      .getByRole("menuitem", { name: "Convert to channel", exact: true })
-      .click();
+    await openThreads(page);
     await expect(access).toBeEnabled();
     await expect(access).toHaveText("Private");
     await access.click();
@@ -759,9 +768,7 @@ test("explicit conversion moves the same conversation from Solo to Messages and 
   await page.evaluate(() => localStorage.setItem("buzz-font-scale.v1", "1"));
   await page.reload();
   await page.getByRole("button", { name: "Chat actions", exact: true }).click();
-  await page
-    .getByRole("menuitem", { name: "Convert to channel", exact: true })
-    .click();
+  await openThreads(page);
   await expect(access).toBeEnabled();
   await access.click();
   await publicChoice.click();
@@ -770,7 +777,7 @@ test("explicit conversion moves the same conversation from Solo to Messages and 
   await convert.click();
   await expect(dialog).not.toBeVisible();
   await expect(
-    page.getByText("Converted to channel.", { exact: true }),
+    page.getByText("Threads enabled.", { exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Channel actions" }),
@@ -794,7 +801,7 @@ test("explicit conversion moves the same conversation from Solo to Messages and 
     ["name", "Alpha"],
     ["about", ""],
     ["visibility", "open"],
-    ["t", ""],
+    ["t", "buzz.chat.flat"],
   ]);
   // An unfiled chat has no project assignment to remove.
   expect(
@@ -857,13 +864,12 @@ test("View-only Solo conversion preserves access and restores focus after its ch
       scope: { viewer: app.viewer, communityOrigin: "https://primary.example" },
     }),
   ).toEqual({ status: "opened" });
-  // Conversion lives in the chat's actions menu, not the access dialog.
   const trigger = page.getByRole("button", {
     name: "Chat actions",
     exact: true,
   });
-  const convert = page.getByRole("menuitem", { name: "Convert to channel" });
-  const dialog = page.getByRole("dialog", { name: "Convert to channel" });
+
+  const dialog = page.getByRole("dialog", { name: "Turn on threads" });
   for (const { mode, width, scale } of [
     { mode: "dark", width: 1440, scale: 1 },
     { mode: "light", width: 1440, scale: 1 },
@@ -885,9 +891,9 @@ test("View-only Solo conversion preserves access and restores focus after its ch
       String(scale),
     );
     await trigger.click();
-    await convert.click();
+    await openThreads(page);
     await expect(
-      dialog.getByRole("button", { name: "Convert to channel" }),
+      dialog.getByRole("button", { name: "Turn on threads" }),
     ).toBeEnabled();
     const access = dialog.getByRole("combobox", { name: "General access" });
     await expect(access).toHaveText("View only");
@@ -902,7 +908,7 @@ test("View-only Solo conversion preserves access and restores focus after its ch
       dialog.getByText(retainedWarning, { exact: true }),
     ).toBeInViewport({ ratio: 1 });
     await expect(
-      dialog.getByRole("button", { name: "Convert to channel", exact: true }),
+      dialog.getByRole("button", { name: "Turn on threads", exact: true }),
     ).toBeInViewport({ ratio: 1 });
     await access.click();
     await page.getByRole("option", { name: "View only", exact: true }).click();
@@ -959,8 +965,8 @@ test("View-only Solo conversion preserves access and restores focus after its ch
   await page.evaluate(() => localStorage.setItem("buzz-font-scale.v1", "1"));
   await page.reload();
   await trigger.press("Enter");
-  await convert.click();
-  const confirm = dialog.getByRole("button", { name: "Convert to channel" });
+  await openThreads(page);
+  const confirm = dialog.getByRole("button", { name: "Turn on threads" });
   await expect(confirm).toBeEnabled();
   await expect(
     dialog.getByRole("combobox", { name: "General access" }),
@@ -969,7 +975,7 @@ test("View-only Solo conversion preserves access and restores focus after its ch
   await confirm.press("Enter");
   await expect(dialog).not.toBeVisible();
   await expect(
-    page.getByText("Converted to channel.", { exact: true }),
+    page.getByText("Threads enabled.", { exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
@@ -983,7 +989,7 @@ test("View-only Solo conversion preserves access and restores focus after its ch
     ["h", id],
     ["name", "Alpha"],
     ["about", ""],
-    ["t", ""],
+    ["t", "buzz.chat.flat"],
   ]);
 });
 

@@ -22,6 +22,7 @@ import {
   FixedDirectMessage,
   knownAgent,
 } from "./mention-admission";
+import { rememberPrivateHistory } from "../solo/private-history";
 import { undoAgentAdd } from "./agent-add-undo";
 import { canAddMembers } from "../channel-members/members";
 import { channelText } from "../channels/channel-icon";
@@ -90,6 +91,8 @@ function joinsOnSend(
 export type OutsideDecision = {
   /** Keys sent as references. */
   references: readonly string[];
+  /** Of those, whom the membership authority was asked to add. */
+  requested?: readonly string[];
   /** Offers Undo for the agents this send added, once its message is out. */
   announce(messageId: string, threadRootId: string): void;
   /** The message never went out: names the agents it added, without Undo. */
@@ -144,7 +147,7 @@ export function useOutsideMentions({
   const isPrivate = useListedChannel(
     session.channels,
     channelId,
-    (channel) => !!channel?.private,
+    (channel) => !!channel?.private || channel?.visibility === "private",
   );
   useSyncExternalStore(
     session.agentChoices.subscribe,
@@ -195,6 +198,10 @@ export function useOutsideMentions({
   const relay = undoSession(session);
   const undoable = !!relay && !dm;
   const own = members && canAdd ? ownAgents(session) : undefined;
+  function outsideReader(key: string, agents: ReadonlySet<string> | undefined) {
+    const owner = session.profiles.owner?.(key);
+    return owner ? owner !== session.viewer : !agents?.has(key);
+  }
   // The owner's agents from other communities are brought in at send, where
   // that can add them.
   const elsewhere = new Set(
@@ -367,6 +374,16 @@ export function useOutsideMentions({
       const result = results[index];
       return result?.status === "fulfilled" && result.value === "requested";
     });
+    if (
+      (channel.private || channel.visibility === "private") &&
+      join.some(
+        (person) =>
+          !failed.includes(person) &&
+          !requested.includes(person) &&
+          outsideReader(person.pubkey, mine),
+      )
+    )
+      rememberPrivateHistory(session.scope, channelId);
     const added = granted.filter(
       (person) => !failed.includes(person) && !requested.includes(person),
     );
@@ -412,6 +429,7 @@ export function useOutsideMentions({
     setChoice({ channelId, keys: none_ });
     return {
       references: [...references, ...requested.map((person) => person.pubkey)],
+      requested: requested.map((person) => person.pubkey),
       announce: announceAdded,
       release,
     };
@@ -496,7 +514,10 @@ export function useOutsideMentions({
                   ) : isPrivate ? (
                     <span className={styles.warning}>
                       {" "}
-                      This channel is private, so they'll see its full history.
+                      This channel is private, so they'll see its full history,
+                      including every thread and the Canvas.
+                      {outsideReader(person.pubkey, own) &&
+                        " You won’t be able to make it Public or View only, even after removal."}
                     </span>
                   ) : null}
                 </>
@@ -504,6 +525,13 @@ export function useOutsideMentions({
                 <>
                   <strong>{person.name}</strong> isn't in this {place} and won't
                   be notified.
+                  {isPrivate && !dm && (
+                    <span className={styles.warning}>
+                      {" "}
+                      Adding them shares the whole chat, including every thread
+                      and the Canvas.
+                    </span>
+                  )}
                 </>
               ) : (
                 <>

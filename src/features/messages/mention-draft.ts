@@ -89,6 +89,8 @@ export type PendingMention = Readonly<{
   end: number;
 }>;
 export type MentionDraft = {
+  /** Local only. An empty list means unknown. Older drafts omitted even public access. */
+  privateReaders?: readonly string[] | "public";
   text: string;
   forward?: ForwardReference | null;
   /** Chat links staged above the editor; serialized with the caption. */
@@ -181,6 +183,11 @@ export function mentionDraft(value: unknown): MentionDraft {
     : record.sessionCards;
   return {
     text,
+    ...(record.privateReaders === "public" ||
+    (Array.isArray(record.privateReaders) &&
+      record.privateReaders.every((key) => typeof key === "string"))
+      ? { privateReaders: record.privateReaders }
+      : {}),
     ...("forward" in record
       ? { forward: forwardReference(record.forward) ?? null }
       : {}),

@@ -2070,11 +2070,11 @@ it.each(["Laptop", "Team", "Favorites"])(
           }),
         );
         fireEvent.click(
-          await screen.findByRole("menuitem", { name: "New channel" }),
+          await screen.findByRole("menuitem", { name: "New public chat" }),
         );
       } else {
         fireEvent.click(
-          within(header).getByRole("button", { name: "Create channel" }),
+          within(header).getByRole("button", { name: "New public chat" }),
         );
       }
       const destination = screen.queryByRole("combobox", {
@@ -2126,7 +2126,7 @@ it.each(["Laptop", "Team", "Favorites"])(
 );
 
 it.each([
-  ["New chat", { kind: "solo-draft", starred: true }],
+  ["New Solo chat", { kind: "solo-draft", starred: true }],
   ["New DM", { kind: "new-message", starred: true, at: expect.any(Number) }],
 ])("%s from Favorites starts it in Favorites", async (item, params) => {
   const preferences = createSidebarPreferencesStore({
@@ -3221,12 +3221,53 @@ it("a sidebar remount does not resubmit or redirect pending work", async () => {
   expect(h.navigator.open).not.toHaveBeenCalled();
 });
 
-// The actual mounted caller owns the Solo/Team visibility boundary.
-it("keeps owned and unfiled shared Solo chats out of Team without removing access", async () => {
+it("moves a New chat when ownership proof arrives or is lost without a profile edit", async () => {
+  const h = fixture();
+  const me = h.session.viewer;
+  const agent = "b".repeat(64);
+  let owner: string | undefined;
+  const observers = new Set<() => void>();
+  const ensure = vi.fn(async () => {});
+  h.session.profiles = {
+    ...h.session.profiles,
+    ensure,
+    owner: (key) => (key === agent ? owner : undefined),
+    subscribe: (changed) => {
+      observers.add(changed);
+      return () => observers.delete(changed);
+    },
+  };
+  h.publish("beta", {
+    channelType: "stream",
+    labels: ["buzz.chat"],
+    creator: me,
+    visibility: "private",
+    members: [me, agent],
+  });
+  render(h.view("alpha"));
+  const home = () =>
+    screen
+      .getByRole("button", { name: "beta" })
+      .closest("[data-sidebar-section]")
+      ?.getAttribute("data-sidebar-section");
+  await waitFor(() => expect(home()).toBe("channels"));
+  expect(ensure).toHaveBeenCalledWith([agent], "background");
+  for (const value of [me, undefined]) {
+    act(() => {
+      owner = value;
+      for (const changed of observers) changed();
+    });
+    await waitFor(() => expect(home()).toBe(value ? "solo" : "channels"));
+  }
+  expect(ensure).toHaveBeenCalledTimes(1);
+});
+
+it("moves an unfiled personal chat to Team when a person joins", async () => {
   const h = fixture();
   h.publish("beta", {
     channelType: "solo",
-    private: true,
+    visibility: "private",
+    members: ["a".repeat(64)],
     creator: "a".repeat(64),
   });
   render(h.view("alpha", undefined, true));
@@ -3241,14 +3282,11 @@ it("keeps owned and unfiled shared Solo chats out of Team without removing acces
   expect(team).not.toContainElement(
     screen.getByRole("button", { name: "beta" }),
   );
-  h.publish("beta", { creator: "b".repeat(64) });
-  expect(solo).toContainElement(screen.getByRole("button", { name: "beta" }));
-  expect(team).not.toContainElement(
+  h.publish("beta", { members: ["a".repeat(64), "b".repeat(64)] });
+  expect(team).toContainElement(screen.getByRole("button", { name: "beta" }));
+  expect(solo).not.toContainElement(
     screen.getByRole("button", { name: "beta" }),
   );
-  expect(
-    h.session.channels.list().channels.find((channel) => channel.id === "beta"),
-  ).toMatchObject({ channelType: "solo", creator: "b".repeat(64) });
   expect(h.navigator.open).not.toHaveBeenCalled();
 });
 
@@ -3394,7 +3432,7 @@ it("moves a saved group from its menu, rolls back a failed save, and retries it"
 });
 
 it.each(["star", "section", "unfiled"])(
-  "lists a shared chat with the viewer's chats, never under Team (%s)",
+  "files a shared chat under Team unless explicitly placed (%s)",
   async (placement) => {
     const data = {
       sections: [{ id: "work", name: "Work", order: 0 }],
@@ -3428,12 +3466,12 @@ it.each(["star", "section", "unfiled"])(
         ? "starred"
         : placement === "section"
           ? "group:work"
-          : "solo",
+          : "channels",
     );
   },
 );
 
-it("opening a shared chat lists it once, with the viewer's chats", async () => {
+it("opening a shared chat lists it once under Team", async () => {
   const h = fixture();
   h.publish("beta", {
     channelType: "solo",
@@ -3447,7 +3485,7 @@ it("opening a shared chat lists it once, with the viewer's chats", async () => {
   expect(rows).toHaveLength(1);
   expect(rows[0]?.closest("[data-sidebar-section]")).toHaveAttribute(
     "data-sidebar-section",
-    "solo",
+    "channels",
   );
 });
 it("promotes exactly the Bestie DM, restores prior local removal, and releases it on replacement, deletion and plugin disable", async () => {

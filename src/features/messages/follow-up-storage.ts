@@ -15,6 +15,9 @@ import { messageTokenTags } from "./message-tokens";
 import { teamMentionTags, type TeamMention } from "../relay/team-mentions";
 
 export type FollowUpMessage = {
+  /** Who could read the chat when this was queued. Absent on messages
+   * earlier releases queued: their audience is unknown. */
+  privateReaders?: readonly string[] | "public";
   channelId: string;
   forward?: ForwardReference;
   text: string;
@@ -251,6 +254,9 @@ function valid(value: unknown): value is SavedFollowUp {
     (v.held === undefined || v.held === true || v.held === "sending") &&
     Number.isFinite(v.createdAt) &&
     strings(v.recipients) &&
+    (v.privateReaders === undefined ||
+      v.privateReaders === "public" ||
+      strings(v.privateReaders)) &&
     (v.explicitRecipientIds === undefined ||
       (strings(v.explicitRecipientIds) &&
         v.explicitRecipientIds.length <= 32 &&

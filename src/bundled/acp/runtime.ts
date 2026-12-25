@@ -67,7 +67,7 @@ import {
   existingFolder,
   startingFolder,
 } from "../../features/agents/conversation-folders";
-import { soloChat } from "../../features/agents/solo-chat";
+import { newChat, soloChat } from "../../features/agents/solo-chat";
 import { sessionPrompts } from "../../features/agents/session-prompts";
 import { localStore, type AgentStore } from "../../features/agents/store";
 import type { Host } from "../../features/host/service";
@@ -466,6 +466,8 @@ export class AcpRuntime {
     synced,
     wakeText,
     current,
+    place: placed,
+    placement = placed,
   }: Delivery) {
     const settings = config(raw);
     // Unaddressed watches and timers come as standalone turns (`runOnce`).
@@ -540,7 +542,13 @@ export class AcpRuntime {
       signal,
       agent.pubkey,
     );
-    const topLevel = solo || wake?.topLevel === true;
+    const ownChat =
+      solo || newChat(this.relay(agent.key), agent.owner, channel);
+    // The host answers a personal chat's own messages at its top level. ACP
+    // opens threads at the mention's own root, wherever it was placed.
+    const topLevel =
+      solo ||
+      (wake ? wake.topLevel === true : !!placement && "topLevel" in placement);
     if (wake && !wakeLands(wake, topLevel)) return ignored?.();
     const place = this.place(agent.key, event, channel, topLevel);
     // A live or opening session keeps the conversation it was opened for,
@@ -609,7 +617,7 @@ export class AcpRuntime {
           key,
           from,
           unpaid,
-          solo,
+          ownChat,
           resumed,
           pinned,
         );
@@ -647,7 +655,7 @@ export class AcpRuntime {
       ...(effort ? { effort } : {}),
       // A pick runs on its own level; a synced one is checked.
       ...(synced?.effort && !model && !effort ? { kept: synced.effort } : {}),
-      ...(topLevel && named ? { named } : {}),
+      ...(ownChat && named ? { named } : {}),
       activityScope: topLevel ? channel : place.root,
       ...(step ? { step } : {}),
       ...(acknowledged ? { acknowledged } : {}),
@@ -828,7 +836,7 @@ export class AcpRuntime {
     key: string,
     from: Mark,
     owed: readonly string[] = [],
-    solo = topLevel,
+    ownChat = topLevel,
     resumed = false,
     pinned?: Snap,
   ) {
@@ -843,9 +851,9 @@ export class AcpRuntime {
     // The conversation it was admitted to, not the scope as it is now.
     const scope: Scope = key === channelId ? "channel" : "thread";
     const fresh = from.at === FRESH.at;
-    // Read alongside the conversation: only a Solo chat's Canvas is handed over.
+    // Read alongside the conversation: only the owner's chats hand over a Canvas.
     const owner = this.agents.get(self)?.handle?.owner;
-    const reading = solo
+    const reading = ownChat
       ? readProject(
           session && owner
             ? () =>

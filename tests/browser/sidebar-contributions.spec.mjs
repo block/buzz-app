@@ -825,15 +825,15 @@ appTest.describe("independent workspace controls", () => {
         solo.getByRole("button", { name: "Ordinary chat", exact: true }),
       ).toBeVisible();
 
-      // Create a workspace via New options -> New workspace and verify openWorkspace routing.
+      // Create a workspace via New options -> New section and verify openWorkspace routing.
       await page
         .getByRole("button", { name: "New options", exact: true })
         .click();
       await page
-        .getByRole("menuitem", { name: "New workspace", exact: true })
+        .getByRole("menuitem", { name: "New section", exact: true })
         .click();
       const dialog = page.getByRole("dialog", {
-        name: "New workspace",
+        name: "New section",
         exact: true,
       });
       await dialog
@@ -1958,7 +1958,7 @@ appTest.describe("Solo header accessories", () => {
       const newDoc = workMenu.getByRole("menuitem", { name: "New doc" });
       await expect(newDoc).toBeVisible();
       await expect(
-        workMenu.getByRole("menuitem", { name: "New chat" }),
+        workMenu.getByRole("menuitem", { name: "New Solo chat" }),
       ).toBeVisible();
       // Start Escape inside the menu. A pointer click can leave focus outside it.
       await newDoc.focus();
@@ -2103,7 +2103,7 @@ appTest.describe("Solo header accessories", () => {
       await expect(actions.locator("..")).toHaveCSS("opacity", "1");
       await actions.click();
       await page
-        .getByRole("menuitem", { name: "New channel", exact: true })
+        .getByRole("menuitem", { name: "New public chat", exact: true })
         .click();
       const dialog = page.getByRole("dialog", {
         name: "Create a channel in Work",
@@ -2638,7 +2638,7 @@ appTest.describe("Focus", () => {
       );
       await page.keyboard.press(`${modifier}+n`);
       await expect(
-        page.getByRole("menuitem", { name: "New chat", exact: true }),
+        page.getByRole("menuitem", { name: "New DM", exact: true }),
       ).toBeVisible();
     },
   );

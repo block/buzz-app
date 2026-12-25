@@ -172,6 +172,7 @@ function fixture({
     id,
     name: "Planning",
     channelType: type,
+    visibility: preview ? "public" : "private",
     ...(!preview && { private: true as const }),
     creator: ownedBy ?? (placed ? viewer.pubkey : agent),
     members: [viewer.pubkey, agent, ...people],
@@ -1367,6 +1368,7 @@ it.each([
       const text = withAgent ? "@Teammate @Scout hi" : "@Teammate hi";
       writeView(f.scope, `draft:${id}`, {
         text,
+        privateReaders: [f.scope.slice(-64), agent, person],
         recipients: [
           { pubkey: person, name: "Teammate", start: 0, end: 9 },
           ...(withAgent
@@ -1768,9 +1770,8 @@ it("offers the header's chat actions from the sidebar row, plus inline Rename", 
   expect(chat.actions).toEqual([
     "Chat settings",
     "Move to",
-    "Share access",
+    "Share",
     "Copy link",
-    "Convert to channel",
     "Archive chat",
     "Delete chat",
   ]);

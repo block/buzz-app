@@ -7,6 +7,7 @@ import {
   placeContributedSidebarCards,
   sidebarDropRowKinds,
   sidebarSections,
+  sidebarPlacement,
 } from "./sidebar-sections";
 
 it("keeps contributed order stable and lets saved preferences lead", () => {
@@ -484,4 +485,57 @@ it("keeps the Plugins section when only Solo chats show", () => {
       true,
     ).map((section) => section.key),
   ).toEqual([SIDEBAR_PAGES_SECTION, "solo"]);
+});
+
+it("follows access changes without overriding a workspace or Favorites", () => {
+  const chat = row("chat", {
+    channelType: "stream",
+    labels: ["buzz.chat"],
+    creator: "me",
+    visibility: "private",
+    members: ["me", "agent"],
+  });
+  const session = {
+    viewer: "me",
+    profiles: { owner: (key: string) => (key === "agent" ? "me" : undefined) },
+    agentChoices: { snapshot: () => ({ identities: [] }) },
+  } as unknown as NonNullable<Parameters<typeof sidebarPlacement>[1]>;
+  const home = (channel: ChannelSummary) => sidebarPlacement(channel, session);
+  expect(home(chat)).toBe("solo");
+  expect(home({ ...chat, members: ["me", "agent", "person"] })).toBe(
+    "channels",
+  );
+  expect(home({ ...chat, labels: [] })).toBe("channels");
+  // It stays put while a reconnect checks its access again.
+  for (const stale of [
+    { cached: true },
+    { metadataCached: true },
+    { metadataPending: true },
+  ] as const)
+    expect(home({ ...chat, ...stale })).toBe("solo");
+  const shared = { ...chat, visibility: "public" as const };
+  expect(home(shared)).toBe("channels");
+  for (const item of [chat, shared]) {
+    const cards = sidebarSections(
+      [item, { ...item, id: "star" }],
+      {
+        sections: [{ id: "work", name: "Work", order: 0 }],
+        assignments: { chat: "work" },
+        muted: [],
+        starred: ["star"],
+      },
+      undefined,
+      false,
+      undefined,
+      undefined,
+      false,
+      home,
+    );
+    expect(
+      cards.flatMap(({ key, rows }) => rows.map((row) => [key, row.id])),
+    ).toEqual([
+      ["starred", "star"],
+      ["group:work", "chat"],
+    ]);
+  }
 });

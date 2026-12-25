@@ -1,3 +1,4 @@
+import { ShareButton } from "./ShareButton";
 import { viewerMember } from "../../features/relay/membership";
 import { splitPartition } from "../../features/relay/partition";
 import { useChannelHistoryFocus } from "./useChannelHistoryFocus";
@@ -4250,6 +4251,9 @@ function ChannelWorkspace({
                       actions={
                         <>
                           {drawer.launchers}
+                          {current && (
+                            <ShareButton channel={current} open={openMembers} />
+                          )}
                           {channelHeaderMenu(settingsTrigger)}
                           {current &&
                             hasChannelPanel &&

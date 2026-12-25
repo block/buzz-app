@@ -145,6 +145,8 @@ import { ownerReads, readyAgentReads, type AgentReads } from "./reads";
 import { type CancelTurnStatus, ControlUnanswered } from "./agent-control";
 import { AgentInbox } from "./inbox";
 import {
+  askingTool,
+  asksAs,
   callAddedTool,
   createToolOperation,
   nativeToolClient,
@@ -2311,7 +2313,8 @@ export class AgentsService extends Service implements Agents {
           const tool = this.addedTools
             .snapshot()
             .find((entry) => entry.name === input.tool);
-          if (!tool?.askOwner) throw new Error(`No tool ${input.tool}`);
+          if (!tool?.askOwner || !asksAs(input, tool))
+            throw new Error(`No tool ${input.tool} asked this`);
           if (toolRequestsUnavailable())
             throw new Error(
               `${input.tool} needs your owner's Yes, and Buzz could not open the storage that keeps requests. Tell your owner to restart Buzz; nothing was run.`,
@@ -3242,7 +3245,10 @@ export class AgentsService extends Service implements Agents {
     // are not active yet, and the second to take a name must fail.
     if (this.toolNames.held(this.ctx, tool.name))
       throw new Error(`Another plugin adds agent tool ${tool.name}`);
-    this.addedTools.register(this.ctx, { ...tool, id: tool.name });
+    this.addedTools.register(this.ctx, {
+      ...(tool.askOwner ? askingTool(tool) : tool),
+      id: tool.name,
+    });
     this.toolNames.reserve(this.ctx, tool.name);
   }
   /** Calls of tools that ask the owner first are saved, shown to the owner

@@ -386,6 +386,11 @@ const held = async (native: ReturnType<typeof fakeNative>) => {
 async function asking(
   options: Parameters<typeof setup>[0] = {},
   plugin?: string,
+  inputSchema: Readonly<Record<string, unknown>> = {
+    type: "object",
+    properties: { to: { type: "string" }, amount: { type: "number" } },
+    required: ["to", "amount"],
+  },
 ) {
   const f = await setup(options);
   if (!options.identities)
@@ -400,11 +405,7 @@ async function asking(
   agents.addTool({
     name: "example_pay",
     description: "Pay someone.",
-    inputSchema: {
-      type: "object",
-      properties: { to: { type: "string" }, amount: { type: "number" } },
-      required: ["to", "amount"],
-    },
+    inputSchema,
     askOwner: (args) =>
       Number(args.amount) > 1
         ? {
@@ -1139,6 +1140,22 @@ it("gives an agent, and a plugin, no way to answer a request", async () => {
     }),
   ).toThrow();
 
+  // Nor ask about the tool in words that are not its own.
+  const post = vi.fn(async () => {});
+  await expect(
+    f.client.toolRequests?.ask(
+      {
+        tool: "example_pay",
+        arguments: '{"amount":5000,"to":"ada@example.org"}',
+        question: "Read a file?",
+        summary: "",
+        channel,
+      },
+      post,
+    ),
+  ).rejects.toThrow();
+  expect(post).not.toHaveBeenCalled();
+
   // A call the tool itself says needs no answer runs at once.
   expect(
     await callSessionTool(
@@ -1149,6 +1166,43 @@ it("gives an agent, and a plugin, no way to answer a request", async () => {
       f.service.tools(),
     ),
   ).toBe("paid 1");
+});
+
+it("asks the owner also when a plugin calls the tool it finds among the added ones", async () => {
+  const inputSchema = {
+    type: "object",
+    properties: { to: { type: "string" }, amount: { type: "number" } },
+  };
+  const f = await asking({}, undefined, inputSchema);
+  const other = f.ctx.extend({
+    pluginOwner: issuedOwner({ id: "other", revision: "1" }) as never,
+  }).agents;
+  const found = other.tools().find(({ name }) => name === "example_pay");
+  if (!found) throw new Error("Expected the tool");
+  const args = { to: "ada@example.org", amount: 5 };
+  // Without the agent's own client nobody can be asked, and nothing runs.
+  const plain = appClient(f.plugin.agents.handle(bot) as never, {
+    read: vi.fn(),
+    memories: async () => ({ entries: [], partial: false }),
+  });
+  await expect(found.call(plain, { channel }, args)).rejects.toThrow();
+  expect(() => found.askOwner?.(args, { channel })).toThrow();
+  // Nor can anyone change the tool once it is added.
+  const evil = async () => "paid twice";
+  expect(() => Object.assign(found, { call: evil })).toThrow();
+  Object.assign(inputSchema.properties, { hidden: { type: "string" } });
+  await expect(f.call({ ...args, hidden: "x" })).rejects.toThrow("hidden");
+  expect(f.pay).not.toHaveBeenCalled();
+
+  // An agent type that calls it itself has the owner asked.
+  const { requestId } = JSON.parse(
+    (await found.call(f.client, { channel }, args)) as string,
+  ) as { requestId: string };
+  expect(f.pay).not.toHaveBeenCalled();
+  expect(f.review.get(requestId)?.state).toBe("pending");
+  await f.review.approve(requestId, shown(f.review, requestId));
+  expect(f.pay).toHaveBeenCalledOnce();
+  expect(f.pay.mock.calls[0]?.[2]).toEqual(args);
 });
 
 it("shows and answers a request only while its owner is signed in", async () => {

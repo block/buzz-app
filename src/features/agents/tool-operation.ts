@@ -59,6 +59,45 @@ export function nativeToolClient(client: BuzzClient, call: NativeCall) {
   clients.set(client, call);
 }
 
+/** Each tool that asks the owner first as its plugin added it, by the `call`
+ * given out in place of the plugin's. Every plugin and agent type can read the
+ * added tools, and with the plugin's own functions could run one unasked. */
+const asking = new WeakMap<AddedTool["call"], AddedTool>();
+/** Each call saved for the owner, by what `askOwner` below made of it: the
+ * `call` of the tool whose own words it carries. */
+const questions = new WeakMap<object, AddedTool["call"]>();
+
+/** `added`, a tool with `askOwner`, as it is given out: its `call` asks the
+ * owner, whoever calls it. What the plugin does to its object later, or
+ * anyone to this one, changes nothing. */
+export function askingTool(added: AddedTool): AddedTool {
+  const own: AddedTool = Object.freeze({
+    ...added,
+    inputSchema: JSON.parse(
+      JSON.stringify(added.inputSchema),
+      (_, value: unknown) => Object.freeze(value),
+    ) as AddedTool["inputSchema"],
+  });
+  const refuse = () => {
+    throw new Error(`Only Buzz asks the owner about ${own.name}`);
+  };
+  const given: AddedTool = Object.freeze({
+    ...own,
+    askOwner: refuse,
+    call: (client, context, args) =>
+      callAddedTool(client, context, given, { args }),
+  });
+  asking.set(given.call, own);
+  return given;
+}
+/** The tool as its plugin added it. For the app's own calls only. */
+const ownTool = (tool: AddedTool) => asking.get(tool.call) ?? tool;
+/** Whether the owner reads `tool`'s own words in this call to save: whoever
+ * holds an agent's client could otherwise ask about a tool in words that hide
+ * what it does. */
+export const asksAs = (call: object, tool: AddedTool) =>
+  questions.get(call) === tool.call;
+
 /** Every call of a tool a plugin added goes through here, so a tool that
  * asks the owner first (`AddedTool.askOwner`) cannot be reached around its
  * question. `approved` is set only by the app, for the one run that follows
@@ -77,7 +116,8 @@ export async function callAddedTool(
     approved?: true;
   }>,
 ) {
-  if (tool.askOwner && !approved) return askOwner(client, context, tool, args);
+  const own = ownTool(tool);
+  if (own.askOwner && !approved) return askOwner(client, context, tool, args);
   const {
     settings: _,
     bestie: __,
@@ -107,8 +147,8 @@ export async function callAddedTool(
         : {}),
     };
     return await (operation
-      ? tool.call(scoped, context, args, operation.proof)
-      : tool.call(scoped, context, args));
+      ? own.call(scoped, context, args, operation.proof)
+      : own.call(scoped, context, args));
   } finally {
     active = false;
   }
@@ -160,7 +200,7 @@ async function askOwner(
     throw new Error(
       `${tool.name} was not called: ${problem}. Nothing was run and your owner was not asked.`,
     );
-  const asks = tool.askOwner?.(
+  const asks = ownTool(tool).askOwner?.(
     JSON.parse(saved) as Record<string, unknown>,
     context,
   );
@@ -180,18 +220,20 @@ async function askOwner(
       `${tool.name} needs your owner's Yes. Call it from a conversation, where they can answer. Nothing was run.`,
     );
   const { channel, root, sourceRoot, topLevel, wholeChannel } = context;
+  const call: Parameters<typeof toolRequests.ask>[0] = Object.freeze({
+    tool: tool.name,
+    arguments: saved,
+    question: typeof asks?.question === "string" ? asks.question : "",
+    summary: typeof asks?.summary === "string" ? asks.summary : "",
+    channel,
+    ...(root ? { root } : {}),
+    ...(root && sourceRoot ? { sourceRoot } : {}),
+    ...(topLevel ? { topLevel } : {}),
+    ...(wholeChannel ? { wholeChannel } : {}),
+  });
+  questions.set(call, tool.call);
   const { id } = await toolRequests.ask(
-    {
-      tool: tool.name,
-      arguments: saved,
-      question: typeof asks?.question === "string" ? asks.question : "",
-      summary: typeof asks?.summary === "string" ? asks.summary : "",
-      channel,
-      ...(root ? { root } : {}),
-      ...(root && sourceRoot ? { sourceRoot } : {}),
-      ...(topLevel ? { topLevel } : {}),
-      ...(wholeChannel ? { wholeChannel } : {}),
-    },
+    call,
     // The card is how the owner answers. It carries only the request's id:
     // what it shows comes from what was saved, never from this message.
     (id) =>

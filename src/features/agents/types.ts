@@ -1954,7 +1954,8 @@ export type Agents = {
   readonly messageDelivery?: AgentMessageDelivery | undefined;
   /** A provider keeps the resolver and shares only its operation descriptor. */
   createToolOperation(id: string): AgentToolProvider;
-  /** The tools active plugins add now. A name is only ever one plugin's. */
+  /** The tools active plugins add now. A name is only ever one plugin's.
+   * The `call` of one with `askOwner` asks the owner, whoever calls it. */
   tools(): readonly AddedTool[];
   /** Adds standing instructions to every turn of the agents this copy of the
    * app runs, or of those `when` accepts, while the plugin is on. Each turn

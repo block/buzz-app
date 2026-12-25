@@ -2201,6 +2201,9 @@ if (ctx.agents.toolRequests === true)
   ask in one its owner is in.
 - A call outside a conversation is refused. `askOwner` cannot be combined with
   `hosted` or `operation`.
+- Other plugins and agent types can read your tool through `ctx.agents.tools()`.
+  Its `call` there goes through `askOwner` too. The client and context of such a
+  call are what its caller says, so decide from the arguments.
 - Older hosts ignore `askOwner` and would run the tool unasked, so add the tool
   only where `ctx.agents.toolRequests === true`.
 

@@ -46,10 +46,17 @@ function sampleEvent(
   const body = payload as {
     event?: { event_type?: unknown };
     action?: unknown;
+    type?: unknown;
   } | null;
   if (provider === "pagerduty") {
     const type = body?.event?.event_type;
     if (typeof type === "string") return { provider, type };
+  }
+  if (provider === "linear") {
+    // The gateway names an event for the resource type and the action.
+    const { type, action } = body ?? {};
+    if (typeof type === "string" && typeof action === "string")
+      return { provider, type: `${type.toLowerCase()}.${action}` };
   }
   if (provider === "internal") return { provider, type: "webhook" };
   if (provider === "github") {

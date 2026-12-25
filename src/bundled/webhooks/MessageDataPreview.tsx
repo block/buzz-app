@@ -3,8 +3,11 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { Field } from "../../shared/design-system/ui/Field";
 import { InlineHeader } from "../../shared/design-system/ui/Header";
 import { Input } from "../../shared/design-system/ui/Input";
+import { Select } from "../../shared/design-system/ui/Select";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
 import { CardPreview } from "./Cards";
+import { choices } from "./FilterEditor";
+import { LINEAR_SAMPLES } from "./linear";
 import type { PreviewInput, PreviewResult } from "./preview";
 import styles from "./Webhooks.module.css";
 
@@ -26,6 +29,7 @@ function samplePayload(provider: string) {
         },
       },
     };
+  if (provider === "linear") return LINEAR_SAMPLES[0]?.payload ?? {};
   if (provider === "github")
     return {
       action: "opened",
@@ -136,6 +140,21 @@ export function MessageDataPreview({
           >
             <Input value={githubEvent} onValueChange={setGithubEvent} />
           </Field>
+        )}
+        {editing && provider === "linear" && (
+          <Select
+            label="Sample event"
+            variant="field"
+            value=""
+            groups={choices([
+              ["", "Choose an event…"],
+              ...LINEAR_SAMPLES.map(({ id, label }) => [id, label] as const),
+            ])}
+            onValueChange={(id) => {
+              const found = LINEAR_SAMPLES.find((entry) => entry.id === id);
+              if (found) setSample(JSON.stringify(found.payload, null, 2));
+            }}
+          />
         )}
         {editing && (
           <Field

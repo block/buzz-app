@@ -2476,7 +2476,7 @@ function ThreadMessages({
       ),
     [rows, snapshot.target, rootId],
   );
-  const viewerAvailable = !localOnly && !!onOpenMediaReview;
+  const viewerAvailable = !localOnly && !!onOpenMediaReview && !!rootId;
   const inline =
     snapshot.root?.attachments.filter((item) => item.kind === "video")
       .length === 1;

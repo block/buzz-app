@@ -2,7 +2,7 @@ import { getEventHash } from "nostr-tools";
 import type { RelayReader } from "../relay/reader";
 import { retryRead } from "../relay/read-retry";
 import type { ReadTransport } from "../relay/transport";
-import { newer, type RelayEvent } from "../relay/events";
+import { newer, signedAsRequested, type RelayEvent } from "../relay/events";
 import {
   currentStateFilters,
   decidedFrom,
@@ -328,11 +328,7 @@ export function createMemberAdministration({
           const signed = await writer.sign(structuredClone(template), signal);
           signal.throwIfAborted();
           if (
-            signed.pubkey !== viewer ||
-            signed.kind !== template.kind ||
-            signed.created_at !== template.created_at ||
-            signed.content !== template.content ||
-            JSON.stringify(signed.tags) !== JSON.stringify(template.tags) ||
+            !signedAsRequested(signed, template, viewer) ||
             getEventHash(signed) !== signed.id
           )
             throw new Error("Signer changed the member administration command");

@@ -1136,6 +1136,10 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   font-weight: var(--type-weight-normal);
 }
 
+.dmAgentArchived {
+  text-decoration: line-through;
+}
+
 .dmCount {
   display: grid;
   width: 1.375rem;

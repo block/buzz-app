@@ -205,7 +205,13 @@ import {
 } from "../../features/channel-navigation/ChannelNavigationState";
 import { splitPartition } from "../../features/relay/partition";
 import styles from "./Channels.module.css";
-import { dmIdentity } from "../../features/identity-names/participant-order";
+import {
+  dmDisambiguatingAgents,
+  dmIdentity,
+  dmUnnamedAgents,
+  type DmDisambiguatingAgent,
+} from "../../features/identity-names/participant-order";
+import { useIdentityNames } from "../../features/identity-names/react";
 import {
   setSidebarSortModifier,
   useSidebarSortModifiers,
@@ -907,11 +913,11 @@ export function ChannelInventory({
   );
   const lifecycleFocus = useRef<string | undefined>(undefined);
   const lifecycleTrigger = useRef<HTMLElement | undefined>(undefined);
-  const {
-    channels,
-    profiles: dmProfiles,
-    dmAgents,
-  } = useChannelLabels(list.channels, queries.profiles, queries.names);
+  const { channels, profiles: dmProfiles } = useChannelLabels(
+    list.channels,
+    queries.profiles,
+    queries.names,
+  );
   const unreadDmPreviews = useMemo(
     () => unreadPreviews(channels, dmProfiles, queries.media),
     [channels, dmProfiles, queries.media],
@@ -972,15 +978,23 @@ export function ChannelInventory({
     queries.live.subscribe,
     () => queries.live.snapshot().status === "connected",
   );
+  const resolveDmName = useIdentityNames(queries.names);
+  const hiddenDmIds = useMemo(
+    () => new Set([...hiddenDms.hiddenIds, ...visibilityHidden]),
+    [hiddenDms.hiddenIds, visibilityHidden],
+  );
   const archiveDemand =
     list.status === "ready" &&
     channels.some(
       (channel) =>
         channel.channelType === "dm" &&
-        channel.participants?.length === 1 &&
-        channel.participants[0] !== viewer &&
         !channel.metadataPending &&
-        !channel.huddle,
+        !channel.huddle &&
+        ((channel.participants?.length === 1 &&
+          channel.participants[0] !== viewer) ||
+          (!hiddenDmIds.has(channel.id) &&
+            dmUnnamedAgents(channel.participants ?? [], dmProfiles).length >
+              0)),
     );
   const archived = useArchivedKeys(queries, archiveDemand && archiveConnected);
   const archivedKeys = useMemo(() => new Set(archived), [archived]);
@@ -1040,6 +1054,20 @@ export function ChannelInventory({
       queries.unread,
     ],
   );
+  const dmAgents = useMemo(
+    () =>
+      dmDisambiguatingAgents(
+        sidebarChannels.filter(
+          (channel) =>
+            channel.channelType === "dm" && !hiddenDmIds.has(channel.id),
+        ),
+        dmProfiles,
+        (id) => archivedKeys.has(id),
+        resolveDmName,
+        { onlyCollisions: false },
+      ),
+    [sidebarChannels, hiddenDmIds, dmProfiles, archivedKeys, resolveDmName],
+  );
   const currentDraft =
     target.kind === "page" && target.pluginId === "buzz.channels"
       ? soloDraft(target.route?.params)
@@ -1091,7 +1119,7 @@ export function ChannelInventory({
       sidebarSections(
         sidebarChannels,
         preferences.data,
-        new Set([...hiddenDms.hiddenIds, ...visibilityHidden]),
+        hiddenDmIds,
         chatsOnly,
         new Set<string>(JSON.parse(activeDraftSections)),
         regions.managed,
@@ -1101,8 +1129,7 @@ export function ChannelInventory({
       hasPages,
       sidebarChannels,
       preferences.data,
-      hiddenDms.hiddenIds,
-      visibilityHidden,
+      hiddenDmIds,
       chatsOnly,
       activeDraftSections,
       regions.managed,
@@ -3003,7 +3030,7 @@ export function ChannelInventory({
   // Each card gets only what it shows: the state of its own rows, so a commit
   // that changes one card leaves the others to skip it.
   const steadySections = useSteadySections(shownSections);
-  const steadyDmAgents = useSteady(dmAgents, sameEntries);
+  const steadyDmAgents = useSteady(dmAgents, sameDmAgents);
   const heldIds = new Set([movedId, actingOn, lifecycleDialog?.channel.id]);
   const keptIds = new Set([
     ...heldIds,
@@ -3932,9 +3959,24 @@ function useSteady<T>(value: T, same: (a: T, b: T) => boolean) {
     kept.current = value;
   return kept.current;
 }
-const sameEntries = <K, V>(a: ReadonlyMap<K, V>, b: ReadonlyMap<K, V>) =>
+const sameDmAgents = (
+  a: ReadonlyMap<string, readonly DmDisambiguatingAgent[]>,
+  b: ReadonlyMap<string, readonly DmDisambiguatingAgent[]>,
+) =>
   a.size === b.size &&
-  [...a].every(([key, value]) => b.has(key) && Object.is(b.get(key), value));
+  [...a].every(([key, agents]) => {
+    const other = b.get(key);
+    return (
+      !!other &&
+      other.length === agents.length &&
+      agents.every(
+        (agent, index) =>
+          other[index]?.id === agent.id &&
+          other[index]?.name === agent.name &&
+          other[index]?.archived === agent.archived,
+      )
+    );
+  });
 const sameItems = (a: unknown, b: unknown) =>
   Object.is(a, b) ||
   (Array.isArray(a) &&
@@ -4084,7 +4126,7 @@ const TeamSectionCard = memo(function TeamSectionCard({
   rowMenuTriggered: boolean;
   contextPresentId: string | undefined;
   rowContributions: readonly RegisteredSidebarRows[];
-  dmAgents: ReadonlyMap<string, string>;
+  dmAgents: ReadonlyMap<string, readonly DmDisambiguatingAgent[]>;
   dmProfiles: ReturnType<typeof useChannelLabels>["profiles"];
   chatIcon: CardItemProps["chatIcon"] | undefined;
   managed: ReadonlySet<string>;

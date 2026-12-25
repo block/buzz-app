@@ -17,6 +17,26 @@ export function UnreadIndicatorSettings({
   const state = useSyncExternalStore(indicator.subscribe, indicator.snapshot);
   const [checking, checkPermission] = usePermissionCheck(indicator.refresh);
   if (!indicator.available) return null;
+  if (indicator.tray)
+    return (
+      <div className="space-y-3">
+        <InlineHeader title="Tray icon unread dot" />
+        <SettingsGroup>
+          <SwitchPreferenceRow
+            label="Show a dot for other unread messages"
+            description="The dot marks unread Activity. This adds everything else."
+            checked={state.unreadDot}
+            onCheckedChange={indicator.setUnreadDot}
+          />
+        </SettingsGroup>
+        {active && state.error && (
+          <ToastNotice
+            title="Tray icon dot unavailable"
+            description={state.error}
+          />
+        )}
+      </div>
+    );
   return (
     <div className="space-y-3">
       <InlineHeader title="Dock unread badge" />

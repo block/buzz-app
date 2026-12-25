@@ -485,14 +485,14 @@ it("macOS admits a 129th request and retires the oldest native callback", async 
 });
 
 it.each(["Win32", "Linux x86_64"])(
-  "%s has no Dock IPC or Settings and keeps existing banners",
+  "%s marks unread on the tray icon, without Dock IPC or Settings, and keeps existing banners",
   async (platform) => {
     vi.stubGlobal("navigator", { platform });
     // What the macOS bridge would answer on a first run, were it consulted.
     sdk.bannerPermission.mockResolvedValue("default");
     const { service, submit, ctx } = setup(storage(), () => true);
     await service.indicator.refresh();
-    expect(service.indicator.available).toBe(false);
+    expect(service.indicator.tray).toBe(true);
     expect(
       renderToStaticMarkup(
         createElement(NotificationSettings, { notifications: service }),
@@ -511,8 +511,15 @@ it.each(["Win32", "Linux x86_64"])(
     expect(sdk.show).toHaveBeenCalledOnce();
     expect(sdk.bannerPermission).not.toHaveBeenCalled();
     expect(sdk.bannerRequest).not.toHaveBeenCalled();
+    expect(sdk.indicator).toHaveBeenLastCalledWith({
+      unread: true,
+      label: null,
+    });
     await ctx.fiber.dispose();
-    expect(sdk.indicator).not.toHaveBeenCalled();
+    expect(sdk.indicator).toHaveBeenLastCalledWith({
+      unread: false,
+      label: null,
+    });
     expect(sdk.permission).not.toHaveBeenCalled();
   },
 );

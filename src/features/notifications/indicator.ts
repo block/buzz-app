@@ -19,6 +19,8 @@ function readDot(storage: DotStorage | undefined) {
 }
 
 export interface IndicatorPlatform {
+  /** The Windows and Linux tray icon: one dot, no count and no permission. */
+  tray?: boolean;
   permission(request: boolean): Promise<IndicatorPermission>;
   set(label: string | null): Promise<void>;
   /** Opens the System Settings pane that holds the Dock badge switch. */
@@ -26,7 +28,14 @@ export interface IndicatorPlatform {
 }
 export function indicatorPlatform(): IndicatorPlatform | undefined {
   const os = globalThis.navigator?.platform ?? "";
-  if (!isTauri() || !/Mac/i.test(os)) return;
+  if (!isTauri()) return;
+  if (!/Mac/i.test(os))
+    return {
+      tray: true,
+      permission: async () => "enabled",
+      set: (label) =>
+        invoke("unread_indicator_set", { unread: label !== null, label: null }),
+    };
   return {
     permission: (request) => invoke("dock_permission", { request }),
     set: (label) =>
@@ -136,6 +145,7 @@ export function createUnreadIndicator(
   }
   return {
     available: !!platform,
+    tray: !!platform?.tray,
     snapshot: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener);

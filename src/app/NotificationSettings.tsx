@@ -6,6 +6,11 @@ import { Button } from "../shared/design-system/ui/Button";
 import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
 import { Select } from "../shared/design-system/ui/Select";
 import { UnreadIndicatorSettings } from "./UnreadIndicatorSettings";
+import {
+  closeToTrayAvailable,
+  closeToTrayPreference,
+  useCloseToTrayRefused,
+} from "../features/notifications/close-to-tray";
 import { usePermissionCheck } from "./usePermissionCheck";
 import {
   useCallback,
@@ -87,10 +92,19 @@ function AlertSoundRow({
 export function NotificationSettings({
   notifications,
   active = true,
+  closeToTray = closeToTrayAvailable(),
 }: {
   notifications: NotificationsService;
   active?: boolean;
+  /** Only the Windows and Linux apps close to a tray icon. */
+  closeToTray?: boolean;
 }) {
+  const keepRunning = closeToTrayPreference.usePreference();
+  const keepRunningUnsaved = closeToTrayPreference.useSaveError();
+  const keepRunningRefused = useCloseToTrayRefused();
+  const keepRunningProblem = keepRunningRefused
+    ? "Buzz couldn’t apply this choice. Try again."
+    : keepRunningUnsaved;
   const state = useSyncExternalStore(
     notifications.subscribe,
     notifications.snapshot,
@@ -295,12 +309,38 @@ export function NotificationSettings({
                 )}
               </div>
             )}
+            {closeToTray && (
+              <SwitchPreferenceRow
+                label="Keep Buzz running when its window is closed"
+                description="Alerts keep arriving and agents keep working. Reopen or quit Buzz from its tray icon."
+                checked={keepRunning}
+                onCheckedChange={closeToTrayPreference.set}
+              />
+            )}
           </SettingsGroup>
         </section>
         <UnreadIndicatorSettings
           indicator={notifications.indicator}
           active={active}
         />
+        {active && closeToTray && keepRunningProblem && (
+          <ToastNotice
+            title={
+              keepRunningRefused
+                ? "Closing the window may not do what you chose"
+                : "Window closing choice wasn’t saved"
+            }
+            description={keepRunningProblem}
+          >
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => closeToTrayPreference.set(keepRunning)}
+            >
+              Retry window closing choice
+            </Button>
+          </ToastNotice>
+        )}
         {active && state.preferencesError && (
           <ToastNotice
             title="Notification choices weren’t saved"

@@ -166,3 +166,19 @@ it("says why Yes cannot run now, keeps No, and offers Yes once it can", async ()
   expect(screen.getByRole("button", { name: /^Yes/ })).toBeEnabled();
   expect(screen.queryByText(/example_send is off/)).toBeNull();
 });
+
+it("says why a request may be missing while saved ones cannot be read", async () => {
+  const f = await saved();
+  render(
+    <ToolRequestCard
+      review={{
+        ...f.review,
+        get: () => undefined,
+        blocked: () => "Restart Buzz",
+      }}
+      message={f.message(agent, "")}
+    />,
+  );
+  expect(screen.getByText("Restart Buzz.")).toBeVisible();
+  expect(screen.queryByText(/not on this device/)).toBeNull();
+});

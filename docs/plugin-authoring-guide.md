@@ -2194,6 +2194,8 @@ if (ctx.agents.toolRequests === true)
   fine in arguments. The joiners U+200C and U+200D pass only inside a joined
   emoji (U+200D) or between two letters of Arabic or an Indic script. An agent
   holds at most 16 open requests, and one expires after 7 days.
+- While Buzz can't open its agent storage, a call that asks is refused and no
+  open request can be answered, until Buzz is restarted.
 - A call outside a conversation is refused. `askOwner` cannot be combined with
   `hosted` or `operation`.
 - Older hosts ignore `askOwner` and would run the tool unasked, so add the tool

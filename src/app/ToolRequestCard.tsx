@@ -49,7 +49,7 @@ export function ToolRequestCard({
   const held = useSyncExternalStore(review.subscribe, () => review.get(id));
   // Changes apart from the request, as when its agent finishes starting.
   const blocked = useSyncExternalStore(review.subscribe, () =>
-    held?.state === "pending" ? review.blocked(held) : undefined,
+    !held || held.state === "pending" ? review.blocked(held) : undefined,
   );
   const [working, setWorking] = useState(false);
   const [changing, setChanging] = useState(false);
@@ -76,7 +76,7 @@ export function ToolRequestCard({
         <div className={styles.text}>
           <span>{message.content}</span>
           <span className="text-secondary">
-            This request is not on this device.
+            {(!held && blocked) || "This request is not on this device"}.
           </span>
         </div>
       </section>

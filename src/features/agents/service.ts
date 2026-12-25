@@ -860,7 +860,15 @@ const toolRequestHostOf = (service: object) => {
   if (!host) throw new Error("This agents service has no tool requests");
   return host;
 };
+/** Why no request can be answered now. Without native storage this window
+ * can't know what was already answered there. */
+const toolRequestsUnavailable = () =>
+  usingAgentStorageFallback()
+    ? "Buzz could not open its agent storage, so this can't be answered now. Restart Buzz"
+    : undefined;
 function toolRequestBlocked(service: object, request: ToolRequest) {
+  const unavailable = toolRequestsUnavailable();
+  if (unavailable) return unavailable;
   const host = toolRequestHostOf(service);
   if (request.owner !== host.viewer())
     return "Only the agent's owner answers this request";
@@ -1066,6 +1074,7 @@ async function checkedToolRequest(
  * answer where it asked, until a turn takes it: an agent that is busy, or
  * not running, hears it later. */
 function settleToolRequests(service: object) {
+  if (toolRequestsUnavailable()) return;
   const store = toolRequestsOf(service);
   const host = toolRequestHostOf(service);
   for (const request of store.interrupted())
@@ -1492,7 +1501,7 @@ export class AgentsService extends Service implements Agents {
       createContributions<AgentAvatarSource>(ctx);
     this.attentionControls = createContributions<{ id: string }>(ctx);
     this.addedTools = createContributions<AddedTool & { id: string }>(ctx);
-    toolRequestStores.set(this, createToolRequests(store));
+    toolRequestStores.set(this, createToolRequests(executionStorage(store)));
     toolRequestHosts.set(this, {
       viewer: () => this.communities.snapshot().viewer,
       // From `tools`, which also gives each its message queue.
@@ -2303,6 +2312,10 @@ export class AgentsService extends Service implements Agents {
             .snapshot()
             .find((entry) => entry.name === input.tool);
           if (!tool?.askOwner) throw new Error(`No tool ${input.tool}`);
+          if (toolRequestsUnavailable())
+            throw new Error(
+              `${input.tool} needs your owner's Yes, and Buzz could not open the storage that keeps requests. Tell your owner to restart Buzz; nothing was run.`,
+            );
           const request = await toolRequestsOf(this).ask(
             {
               ...input,
@@ -3255,8 +3268,10 @@ export class AgentsService extends Service implements Agents {
         };
       },
       refresh: store.refresh,
-      /** Why Yes cannot run the request now; undefined when it can. */
-      blocked: (request: ToolRequest) => toolRequestBlocked(this, request),
+      /** Why Yes cannot run the request now; undefined when it can. Without
+       * a request, why one that isn't here may be missing. */
+      blocked: (request?: ToolRequest) =>
+        request ? toolRequestBlocked(this, request) : toolRequestsUnavailable(),
       /** `shown` is the `requestHash` of exactly what the owner read. */
       approve: async (id: string, shown: string) => {
         let held: ReturnType<AgentRunners["holdCall"]>;
@@ -10324,11 +10339,15 @@ export class AgentsService extends Service implements Agents {
         void this.change(key, () => null).catch((error) =>
           console.warn(`Agent ${key} settings were not removed`, error),
         );
-      void toolRequestsOf(this)
-        .forget((key) => !live.has(key) && !this.reclaiming.has(key))
-        .catch((error) =>
-          console.warn("Deleted agents' tool requests were not removed", error),
-        );
+      if (!toolRequestsUnavailable())
+        void toolRequestsOf(this)
+          .forget((key) => !live.has(key) && !this.reclaiming.has(key))
+          .catch((error) =>
+            console.warn(
+              "Deleted agents' tool requests were not removed",
+              error,
+            ),
+          );
       // Nor do change requests, which would hold review slots unseen.
       this.updates = this.updates.filter((request) => live.has(request.agent));
       // A deleted agent leaves its teams; the teams stay.

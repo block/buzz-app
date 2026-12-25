@@ -7,7 +7,11 @@ import {
 } from "./state";
 import { StaleWrite, storeMemo, WAKES_PREFIX } from "./store";
 import { memoryStorage } from "./test-fakes";
-import { createToolRequests, requestHash } from "./tool-requests";
+import {
+  createToolRequests,
+  requestHash,
+  TOOL_REQUEST_PREFIX,
+} from "./tool-requests";
 import { SyncedTeams, teamSources } from "./team-config";
 import { TeamMoves } from "./team-migration";
 
@@ -265,11 +269,12 @@ it.each([{ moved: true }, { moved: false }])(
     await fallback.answer(refused.id, "denied");
 
     // Older copies of requests that agent storage has the answers to: one
-    // that ran, and one the app stopped in.
+    // that ran, one the app stopped in, and one with only its answer left.
     const native = files(moved ? { [MOVED_KEY]: "1" } : {});
     const ran = await ask(fallback);
     const cut = await ask(fallback);
-    for (const { id } of [ran, cut])
+    const removed = await ask(fallback);
+    for (const { id } of [ran, cut, removed])
       for (const [key, value] of Object.entries(await local.scan("")))
         if (key.endsWith(id)) native.saved.set(key, value);
     const answering = createToolRequests(
@@ -291,6 +296,8 @@ it.each([{ moved: true }, { moved: false }])(
     await vi.waitFor(() =>
       expect(answering.get(cut.id)?.state).toBe("approved"),
     );
+    await answering.answer(removed.id, "denied");
+    native.saved.delete(TOOL_REQUEST_PREFIX + removed.id);
     const before = Object.fromEntries(native.saved);
 
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -306,7 +313,7 @@ it.each([{ moved: true }, { moved: false }])(
       result: "paid",
     });
     const run = vi.fn(async () => "paid twice");
-    for (const request of [refused, ran, cut])
+    for (const request of [refused, ran, cut, removed])
       await expect(
         next.approve(request.id, requestHash(request), run),
       ).rejects.toThrow();

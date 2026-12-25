@@ -10,6 +10,7 @@ import type { AgentConfigStore, Subject } from "./agent-config";
 import type { MessageDeliveryRow } from "./message-delivery";
 import * as messageStorage from "./message-delivery-storage";
 import { agentRestartControls, type AgentsService } from "./service";
+import { loadAgentStorage } from "./state";
 import type { AgentIdentity } from "./native";
 import { echo, setup } from "./service-setup";
 import { bot, channel, type fakeNative, viewer } from "./service-testing";
@@ -1312,6 +1313,55 @@ it("tells the agent an answer its owner gave in another window", async () => {
   await vi.advanceTimersByTimeAsync(20_000);
   expect(f.review.get(requestId)).toBe(drawn);
   expect(f.run).toHaveBeenCalledTimes(2);
+});
+
+it("answers, asks and changes nothing while native agent storage is unavailable", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  // Copies an earlier start left: native storage may hold their answers.
+  const local = memoryStorage();
+  const earlier = createToolRequests(local);
+  const waiting = await earlier.ask(asked, posted);
+  const cut = await earlier.ask({ ...asked, arguments: "1" }, posted);
+  const untold = await earlier.ask({ ...asked, arguments: "2" }, posted);
+  void earlier.approve(cut.id, requestHash(cut), () => new Promise(() => {}));
+  await vi.waitFor(() => expect(earlier.get(cut.id)?.state).toBe("approved"));
+  await earlier.answer(untold.id, "denied");
+
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const storage = await loadAgentStorage(local, {
+    load: async () => {
+      throw new Error("denied");
+    },
+    set: async () => {},
+  });
+  error.mockRestore();
+  const f = await asking({ storage, identities: [echo] });
+  vi.stubGlobal("isTauri", true);
+  const saved = await local.scan(TOOL_REQUEST_PREFIX);
+  const { review } = f;
+  await vi.waitFor(() => expect(review.get(waiting.id)).toBeDefined());
+  expect(review.blocked(waiting)).toMatch(/storage.*Restart Buzz/);
+  // Also for a request that only native storage holds.
+  expect(review.blocked()).toMatch(/storage.*Restart Buzz/);
+  await expect(
+    review.approve(waiting.id, requestHash(waiting)),
+  ).rejects.toThrow(/storage.*Restart Buzz/);
+  await expect(f.call({ to: "ada", amount: 7 })).rejects.toThrow(
+    /storage.*restart Buzz/,
+  );
+  // Nor does a No count, which native storage may hold a Yes against.
+  const started = reviewOf((await setup({ storage, identities: [echo] })).ctx);
+  await vi.waitFor(() => expect(started.get(waiting.id)).toBeDefined());
+  await expect(started.answer(waiting.id, "denied")).rejects.toThrow(
+    "Native agent storage is unavailable",
+  );
+  await vi.advanceTimersByTimeAsync(11_000);
+  expect(f.pay).not.toHaveBeenCalled();
+  expect(review.get(waiting.id)?.state).toBe("pending");
+  expect(await local.scan(TOOL_REQUEST_PREFIX)).toEqual(saved);
 });
 
 it("does not run a request whose tool is gone or belongs to another plugin", async () => {

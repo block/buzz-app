@@ -34,6 +34,9 @@ export const QUESTION_MAX = 120;
 export const SUMMARY_MAX = 200;
 export const ARGUMENTS_MAX = 4000;
 export const NOTE_MAX = 500;
+/** The longest request saved, as JSON. Its words and arguments have limits of
+ * their own; this one also covers the names and ids around them. */
+const REQUEST_MAX = 16_000;
 /** As plugin requests are: few at once for each agent. */
 const PENDING_MAX = 16;
 /** How long an unanswered request can still be answered. */
@@ -46,14 +49,15 @@ const FORGOTTEN_MS = 30 * 86_400_000;
  * time up to the most. */
 const TELL_AGAIN_MS = 60_000;
 const TELL_AGAIN_MAX_MS = 3_600_000;
-/** The longest result saved for the agent. */
+/** The longest result, or error, saved for the agent. */
 const RESULT_MAX = 256 * 1024;
 /** How many whole replies are held in memory. */
 const REPLIES_MAX = 16;
 
 /** How an approved call that answered with `reply` is saved. */
 function doneWith(reply: Reply): ToolRequestOutcome {
-  const text = typeof reply === "string" ? reply : (reply.text ?? "");
+  // As text, whatever a plugin answered with.
+  const text = String(typeof reply === "string" ? reply : (reply.text ?? ""));
   const kept =
     text.length > RESULT_MAX
       ? `(The result was too long to keep: ${text.length} characters.)`
@@ -66,6 +70,18 @@ function doneWith(reply: Reply): ToolRequestOutcome {
     status: "done",
     result: [...(kept ? [kept] : []), ...image].join("\n"),
     partial: true,
+  };
+}
+
+/** How an approved call that threw `error` is saved. */
+function failedWith(error: unknown): ToolRequestOutcome {
+  const text = String(error instanceof Error ? error.message : error);
+  return {
+    status: "failed",
+    error:
+      text.length > RESULT_MAX
+        ? `${text.slice(0, RESULT_MAX).replace(/[\ud800-\udbff]$/, "")}\n(The rest of this error was left out. It had ${text.length} characters.)`
+        : text,
   };
 }
 
@@ -383,6 +399,10 @@ export function createToolRequests(
   /** The last answers that are not saved whole, by request, oldest first.
    * Agent storage is for small records, so a restart loses them. */
   const replies = new Map<string, Reply>();
+  /** Requests whose last change, or removal, could not be saved. It is tried
+   * again with each `refresh`, so what is saved comes to say what the card and
+   * the agent were told. */
+  const unsaved = new Set<string>();
   const listeners = new Set<() => void>();
   let list: readonly ToolRequest[] = freezeArray([]);
   const notify = () => {
@@ -401,6 +421,7 @@ export function createToolRequests(
     put(next.id, next);
     notify();
     let kept: ToolRequest | undefined;
+    let failed = false;
     await store
       .set(
         TOOL_REQUEST_PREFIX + next.id,
@@ -422,12 +443,44 @@ export function createToolRequests(
         },
       )
       .catch((error: unknown) => {
-        if (!kept) console.warn("A tool request could not be saved", error);
+        if (kept) return;
+        failed = true;
+        console.warn("A tool request could not be saved", error);
       });
+    if (failed) unsaved.add(next.id);
+    else unsaved.delete(next.id);
     if (!kept) return next;
     put(next.id, kept);
     notify();
     return kept;
+  }
+  /** Saves with its answer how request `id`'s call ended. Only the program
+   * that ran it does: another may have taken the agent and be ending this
+   * request as cut off. */
+  const saveOutcome = (id: string, outcome: ToolRequestOutcome) =>
+    store
+      .set(ANSWER_PREFIX + id, "", (saved) => {
+        const answer = answerOf(saved ?? undefined);
+        return !!answer && JSON.stringify({ ...answer, outcome });
+      })
+      .catch((error: unknown) =>
+        console.warn("A tool's result could not be saved", error),
+      );
+  /** Saves again what could not be saved. */
+  async function saveAgain() {
+    for (const id of [...unsaved]) {
+      if (busy.has(id)) continue;
+      const outcome = requests.get(id)?.outcome;
+      if (outcome && outcome.status !== "unknown")
+        await saveOutcome(id, outcome);
+      const request = requests.get(id);
+      if (request) await save(request);
+      else
+        await store.set(TOOL_REQUEST_PREFIX + id, null).then(
+          () => unsaved.delete(id),
+          () => {},
+        );
+    }
   }
   /** Reads what is saved, by this program or another that runs this
    * machine's agents, and notifies when that changes a copy here. A request
@@ -447,6 +500,8 @@ export function createToolRequests(
     for (const value of Object.values(saved)) {
       const stored = parsed(value);
       if (!stored || newer(stored.id)) continue;
+      // Taken back here, though not yet removed.
+      if (unsaved.has(stored.id) && !requests.has(stored.id)) continue;
       const request = answered(
         stored,
         answerOf(answers[ANSWER_PREFIX + stored.id]),
@@ -529,6 +584,7 @@ export function createToolRequests(
     },
     async refresh(options?: AgentScanOptions) {
       await loaded;
+      await saveAgain();
       await read(options);
     },
     /** Saves a call for the owner and has `post` publish its card. The same
@@ -589,6 +645,10 @@ export function createToolRequests(
           askedAt: now(),
           state: "pending",
         });
+      if (JSON.stringify(request).length > REQUEST_MAX)
+        throw new Error(
+          `${input.tool} needs your owner's Yes, but the names and ids of this call are too long to save. Nothing was run.`,
+        );
       const { id } = request;
       let step = "saving";
       busy.add(id);
@@ -610,7 +670,9 @@ export function createToolRequests(
           // posted is taken back instead of waiting where nobody sees it.
           put(id, undefined);
           notify();
-          await store.set(TOOL_REQUEST_PREFIX + id, null).catch(() => {});
+          await store
+            .set(TOOL_REQUEST_PREFIX + id, null)
+            .catch(() => unsaved.add(id));
           throw new Error(
             `${input.tool} needs your owner's Yes, and ${step} the request failed: ${error instanceof Error ? error.message : String(error)}. Nothing was run; call it again.`,
           );
@@ -681,21 +743,10 @@ export function createToolRequests(
             if (oldest && replies.size > REPLIES_MAX) replies.delete(oldest);
           }
         } catch (error) {
-          outcome = {
-            status: "failed",
-            error: error instanceof Error ? error.message : String(error),
-          };
+          outcome = failedWith(error);
         }
-        // First with the answer, which only this program writes: another may
-        // have taken the agent and be ending this request as cut off.
-        await store
-          .set(ANSWER_PREFIX + id, "", (saved) => {
-            const answer = answerOf(saved ?? undefined);
-            return !!answer && JSON.stringify({ ...answer, outcome });
-          })
-          .catch((error: unknown) =>
-            console.warn("A tool's result could not be saved", error),
-          );
+        // First with the answer, which only this program writes.
+        await saveOutcome(id, outcome);
         return await save({ ...approved, outcome });
       } finally {
         busy.delete(id);

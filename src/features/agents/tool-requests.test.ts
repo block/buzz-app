@@ -249,6 +249,70 @@ it("keeps an open request across a restart, and never reruns one that was cut of
   expect(again).toHaveBeenCalledOnce();
 });
 
+it("saves how a call ended whatever its size, also when a save fails first", async () => {
+  // As the native store: no value over 4 MiB, and here none while it is full.
+  let full = false;
+  const storage = memoryStorage();
+  const { setItem, removeItem } = storage;
+  const guard = (value: string) => {
+    if (full || Buffer.byteLength(value) > 4 * 1024 * 1024)
+      throw new Error("not saved");
+  };
+  storage.setItem = (key, value) => {
+    guard(value);
+    setItem(key, value);
+  };
+  storage.removeItem = (key) => {
+    guard("");
+    removeItem(key);
+  };
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const requests = createToolRequests(storage);
+  const ends = [
+    async () => {
+      throw new Error(`card declined ${"\u0000€".repeat(2_500_000)}`);
+    },
+    async () => {
+      full = true;
+      return "paid";
+    },
+  ];
+  for (const [index, run] of ends.entries()) {
+    const { id } = await requests.ask(
+      { ...asked, arguments: `{"amount":${index}}` },
+      posted,
+    );
+    const { outcome } = await requests.approve(id, shown(requests, id), run);
+    full = false;
+    await requests.refresh();
+    // After a restart it reads as the card and the agent were told.
+    const after = createToolRequests(storage);
+    await after.ready;
+    expect(after.interrupted()).toEqual([]);
+    expect(after.get(id)?.outcome).toEqual(outcome);
+    expect(outcome?.status).toBe(index ? "done" : "failed");
+    const saved = after.get(id);
+    const told = saved && toolRequestAnswer(saved, false);
+    expect(told).toContain(index ? "paid" : "card declined");
+  }
+  // Names and ids count too, and nothing is then left waiting.
+  await expect(
+    requests.ask({ ...asked, name: "W".repeat(20_000) }, posted),
+  ).rejects.toThrow();
+  // A request taken back while nothing can be removed does not come back.
+  await expect(
+    requests.ask(asked, async () => {
+      full = true;
+      throw new Error("relay is down");
+    }),
+  ).rejects.toThrow("relay is down");
+  full = false;
+  await requests.refresh();
+  const later = createToolRequests(storage);
+  await later.ready;
+  expect(later.snapshot().some(({ state }) => state === "pending")).toBe(false);
+});
+
 it("keeps a call's result when another program ends the call as cut off meanwhile", async () => {
   const { disk, open } = sharedFiles();
   const runs = createToolRequests(open());

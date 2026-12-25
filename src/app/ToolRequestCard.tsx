@@ -106,7 +106,7 @@ export function ToolRequestCard({
         <strong>{request.question}</strong>
         {request.summary && <span>{request.summary}</span>}
         <span className="text-secondary">
-          {request.name} asks to run {request.tool} with:
+          {visible(request.name)} asks to run {request.tool} with:
         </span>
       </div>
       <pre className={styles.arguments}>

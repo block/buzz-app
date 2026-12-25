@@ -278,8 +278,16 @@ import {
   type MissingFolderFallback,
 } from "./turn-folder-fallback";
 import { INVOCATION_INTENT_VERSION } from "../relay/contracts";
-import { parseSlug, type AttentionObject, type TimerState } from "./attention";
-import type { ClassifierAvailability } from "./attention-objects";
+import {
+  PartialAttentionSave,
+  parseSlug,
+  type AttentionObject,
+  type TimerState,
+} from "./attention";
+import {
+  applyAttentionEdit,
+  type ClassifierAvailability,
+} from "./attention-objects";
 import { excerpt, mentionFacts, type ClassifierContext } from "./classifier";
 import type { Decisions, DecisionProviderStatus } from "../decisions/service";
 import {
@@ -516,10 +524,25 @@ const ownRecord = (
 /** `record` with the owner's `change` to its settings; throws when the
  * change is not valid for it. */
 function changed(record: AgentRecord, change: AgentChange): AgentRecord {
+  const applied = new Set<string>();
   for (const [slug, expected] of Object.entries(
     change.attentionExpected ?? {},
   )) {
-    if (JSON.stringify(record.attention[slug]) !== JSON.stringify(expected))
+    const current = record.attention[slug];
+    if (
+      change.retryAttention &&
+      !record.skipped?.[slug] &&
+      change.attention?.[slug] !== undefined &&
+      JSON.stringify(current?.value ?? null) ===
+        JSON.stringify(change.attention[slug])
+    ) {
+      applied.add(slug);
+      continue;
+    }
+    if (
+      record.skipped?.[slug] ||
+      JSON.stringify(current ?? null) !== JSON.stringify(expected)
+    )
       throw new Error("Attention changed. Review it and try again.");
   }
   let next = record;
@@ -528,14 +551,20 @@ function changed(record: AgentRecord, change: AgentChange): AgentRecord {
     const { attentionEnabled: _, ...rest } = next;
     next = change.attentionEnabled ? { ...rest, attentionEnabled: true } : rest;
   }
-  for (const [slug, value] of Object.entries(change.attention ?? {}))
-    next = setAttention(
-      next,
-      slug,
-      value,
-      undefined,
-      change.restart?.includes(slug) ? "restart" : undefined,
-    );
+  for (const [slug, value] of Object.entries(change.attention ?? {})) {
+    if (applied.has(slug)) continue;
+    const restart = change.restart?.includes(slug);
+    next =
+      !restart && change.attentionExpected?.[slug]
+        ? applyAttentionEdit(next, slug, value)
+        : setAttention(
+            next,
+            slug,
+            value,
+            undefined,
+            restart ? "restart" : undefined,
+          );
+  }
   for (const [slug, { enabled, expected }] of Object.entries(
     change.watchEnabled ?? {},
   )) {
@@ -8489,6 +8518,7 @@ export class AgentsService extends Service implements Agents {
     const shown = this.relayAttention.get(key)?.relay.current()?.heads;
     this.changing.set(key, (this.changing.get(key) ?? 0) + 1);
     return this.queued(key, async () => {
+      let published = false;
       try {
         let base = this.records[key];
         const onRelay = !!writer && base?.attentionStorage === "relay";
@@ -8566,7 +8596,16 @@ export class AgentsService extends Service implements Agents {
           }
           const changes = next ? attentionChanges(base, next) : [];
           const replaced = await publishChanges(
-            relay.io,
+            writer === "owner" && changes.length > 1
+              ? {
+                  read: relay.io.read,
+                  send: async (event) => {
+                    const result = await relay.io.send(event);
+                    if (result.status !== "refused") published = true;
+                    return result;
+                  },
+                }
+              : relay.io,
             set,
             changes,
             source && recordRemoval,
@@ -8611,6 +8650,13 @@ export class AgentsService extends Service implements Agents {
         saved?.(committed);
         this.update();
         return committed;
+      } catch (error) {
+        if (published)
+          throw new PartialAttentionSave(
+            error instanceof Error ? error.message : String(error),
+            { cause: error },
+          );
+        throw error;
       } finally {
         const left = (this.changing.get(key) ?? 1) - 1;
         if (left) this.changing.set(key, left);

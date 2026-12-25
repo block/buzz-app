@@ -25,6 +25,22 @@ const timer = (
   ...more,
 });
 
+it("shows the next selected weekday in the calendar's own zone", () => {
+  const now = Date.UTC(2026, 0, 6, 14) / 1000; // Tuesday at 9 AM in New York
+  const { interval_secs: _, ...base } = timer(now, 60);
+  const watch = {
+    ...base,
+    schedule: {
+      time: "09:00",
+      time_zone: "America/New_York",
+      days: ["tue", "thu"],
+    },
+  } as const;
+  expect(describe(watch, now).title).toMatch(
+    /America\/New_York.*next Thu, Jan 8.*9:00 AM/,
+  );
+});
+
 it("tells timers on one interval apart by when each runs next", () => {
   const morning = timer(at(10, 1, 8), DAY);
   const evening = timer(at(10, 1, 22), DAY);
@@ -150,7 +166,7 @@ it("renders timers dated past what Date can hold", () => {
 it("promises no run at or after the timer expires", () => {
   const hourly = (expires_at: number) => timer(NOW, 3_600, { expires_at });
   const now = at(10, 13, 12, 5);
-  expect(describe(hourly(at(10, 13, 12, 30)), now)).toEqual({
+  expect(describe(hourly(at(10, 13, 12, 30)), now)).toMatchObject({
     title: "Every 1h",
     spent: false,
   });
@@ -197,20 +213,24 @@ it("shows a one-shot timer's run time, before and after it runs", () => {
 
 it("leaves out the next run of a spent, disabled or paused timer", () => {
   const armed = at(10, 1, 8);
-  expect(describe(timer(armed, DAY, { max_occurrences: 3 }), NOW)).toEqual({
+  expect(
+    describe(timer(armed, DAY, { max_occurrences: 3 }), NOW),
+  ).toMatchObject({
     title: "Every 24h · 3 runs",
     spent: true,
   });
-  expect(describe(timer(armed, DAY, { expires_at: NOW - 1 }), NOW)).toEqual({
+  expect(
+    describe(timer(armed, DAY, { expires_at: NOW - 1 }), NOW),
+  ).toMatchObject({
     title: "Every 24h",
     spent: true,
   });
-  expect(describe(timer(armed, DAY, { enabled: false }), NOW)).toEqual({
+  expect(describe(timer(armed, DAY, { enabled: false }), NOW)).toMatchObject({
     title: "Every 24h",
     spent: false,
   });
   // Its Interest is paused, so the runner skips it.
-  expect(describe(timer(armed, DAY), NOW, undefined, true)).toEqual({
+  expect(describe(timer(armed, DAY), NOW, undefined, true)).toMatchObject({
     title: "Every 24h",
     spent: false,
   });

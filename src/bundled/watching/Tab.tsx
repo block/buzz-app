@@ -24,6 +24,7 @@ import { title, heading, type Channel } from "./presentation";
 import { problem, useAction } from "./actions";
 import { AttentionSonar } from "./AttentionSonar";
 import { AttentionEmptyState } from "./AttentionEmptyState";
+import { AttentionEditor, type EditTarget } from "./AttentionEditor";
 import { createWatchComponents } from "./WatchRow";
 export { heading, describe } from "./presentation";
 import "./AttentionPage.css";
@@ -53,6 +54,7 @@ function createAttentionComponents({
   const noChannels: { channels: readonly Channel[] } = { channels: [] };
   const emptyChannels = () => noChannels;
   function InterestStatus({
+    trigger,
     agent,
     slug,
     label,
@@ -63,9 +65,9 @@ function createAttentionComponents({
     slug: string;
     label: string;
     hasWatches: boolean;
+    trigger: React.RefObject<HTMLButtonElement | null>;
     returnFocus: React.RefObject<HTMLElement | null>;
   }) {
-    const trigger = React.useRef<HTMLButtonElement>(null);
     const cancel = React.useRef<HTMLButtonElement>(null);
     const popup = React.useRef<HTMLDivElement>(null);
     const [confirming, setConfirming] = React.useState(false);
@@ -109,7 +111,7 @@ function createAttentionComponents({
         )
           returnFocus.current?.focus();
       },
-      [returnFocus],
+      [returnFocus, trigger],
     );
     return (
       <>
@@ -207,6 +209,7 @@ function createAttentionComponents({
   }
   function Interest({
     object,
+    edit,
     subscriptions,
     agent,
     name,
@@ -217,6 +220,7 @@ function createAttentionComponents({
     readOnly,
   }: {
     object: Agent["attention"][string];
+    edit(target: EditTarget): void;
     subscriptions: readonly WatchObject[];
     agent: Agent;
     name(id: string): string;
@@ -226,6 +230,7 @@ function createAttentionComponents({
     returnFocus: React.RefObject<HTMLElement | null>;
     readOnly: boolean;
   }) {
+    const status = React.useRef<HTMLButtonElement>(null);
     const id = object.slug.slice("interest/".length);
     const interest = object.value;
     const instructions =
@@ -244,7 +249,20 @@ function createAttentionComponents({
           aria-label={`Interest ${label}`}
         >
           <div className="attention-interest-head">
-            <h4 className="text-label">{label}</h4>
+            <div className="flex min-w-0 items-center gap-2">
+              <h4 className="text-label wrap-anywhere">{label}</h4>{" "}
+              {!readOnly && interest.type === "interest" && (
+                <Button
+                  {...button}
+                  aria-label={`Edit Attention for ${label}`}
+                  onClick={(event) =>
+                    edit({ object, trigger: event.currentTarget, label })
+                  }
+                >
+                  Edit
+                </Button>
+              )}
+            </div>
             {readOnly ? (
               <div className="attention-actions">
                 <StaticStatus
@@ -253,6 +271,7 @@ function createAttentionComponents({
               </div>
             ) : (
               <InterestStatus
+                trigger={status}
                 agent={agent}
                 slug={object.slug}
                 label={label}
@@ -298,14 +317,14 @@ function createAttentionComponents({
                 find={find}
                 scope={scope}
                 session={session}
-                returnFocus={returnFocus}
+                returnFocus={status}
                 readOnly={readOnly}
               />
             ))}
           </ul>
-          <h5 className="attention-section-label text-caption text-subtle">
-            Instructions
-          </h5>
+          <div className="attention-section-label flex items-center justify-between">
+            <h5 className="text-caption text-subtle">Instructions</h5>
+          </div>
           <Instructions instructions={instructions} />
         </section>
       </SettingsGroup>
@@ -330,6 +349,17 @@ function createAttentionComponents({
     const action = useAction();
     const find = (id: string) => channels.find((channel) => channel.id === id);
     const name = (id: string) => find(id)?.name ?? `Channel ${id.slice(0, 8)}`;
+    const [editing, edit] = React.useState<EditTarget>();
+    const create = !readOnly && (
+      <Button
+        size="sm"
+        onClick={(event) =>
+          edit({ trigger: event.currentTarget, label: "New Attention" })
+        }
+      >
+        New Attention
+      </Button>
+    );
     const { interests, watches, orphans } = attentionOf(agent.attention);
     const skipped = Object.values(agent.skipped ?? {});
     const empty =
@@ -339,6 +369,15 @@ function createAttentionComponents({
       !skipped.length;
     return (
       <div className="attention-agent">
+        {!readOnly && editing && (
+          <AttentionEditor
+            target={editing}
+            agent={agent}
+            agents={agents}
+            close={() => edit(undefined)}
+            fallback={returnFocus}
+          />
+        )}
         <SettingsGroup layout="cards">
           <section
             className="attention-setting"
@@ -361,6 +400,7 @@ function createAttentionComponents({
             />
           </section>
         </SettingsGroup>
+        {!empty && create && <div className="flex justify-end">{create}</div>}
         {agent.attentionProblem && (
           <p role="status" className="text-body-sm text-subtle">
             {agent.attentionProblem}
@@ -389,6 +429,7 @@ function createAttentionComponents({
         ))}
         {interests.map((object) => (
           <Interest
+            edit={edit}
             key={object.slug}
             object={object}
             agent={agent}
@@ -436,6 +477,7 @@ function createAttentionComponents({
         )}
         {empty && (
           <AttentionEmptyState
+            action={create}
             name={agent.name}
             picture={agent.picture}
             community={agent.relay || undefined}
@@ -618,6 +660,7 @@ function createAttentionComponents({
                 />
               ) : (
                 <AgentPanel
+                  key={agent.key}
                   agent={agent}
                   returnFocus={page}
                   channels={channels}

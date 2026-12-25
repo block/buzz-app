@@ -1073,9 +1073,19 @@ records. Docs does not migrate Canvas or the separate Shared notes format.
 
 Ask an agent to keep an eye on something, such as "tell me when CI finishes on
 this PR." The agent's **Attention** tab lists what it's following, and you can
-pause or delete each item there. Every wake-up costs model tokens. Agents see
-how often each watch woke them in the last 7 days, and, while **Usage** is on,
-the cost of the turns it ran on its own.
+pause or delete each item there. For local agents, choose **New Attention**
+and enter a name and instructions. Choose **Add schedule**, then **Create**.
+Choose **Edit** beside an existing title to change instructions and add,
+move, or remove schedules together. Removing the last schedule keeps the
+card and its other triggers. Custom timer prompts still accompany the
+current instructions at each wake. Choose **Every day**, **Selected days**, or **At an interval**.
+You can switch from every 30 minutes to 9 AM daily and back. Changing an
+existing interval keeps the pending wake. Switching to an interval starts a
+new countdown. Check the preview before saving. Your edits keep the timer’s
+pause state, run count, and activity history.
+Every wake-up costs model tokens. Agents see how often each watch woke them in
+the last 7 days, and, while **Usage** is on, the cost of the turns it ran on
+its own.
 An agent watching a pull request hears about a failed check without waiting for
 the others to finish, and once more when they have. Checks can finish before the
 rest are listed, so when they finished only moments ago the agent hears that CI

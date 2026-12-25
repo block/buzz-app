@@ -1,3 +1,5 @@
+import { PartialAttentionSave } from "./attention";
+import { wakePrompt } from "../agent-harness/wakes";
 import { createHuddleVoices } from "../huddle/voice";
 import {
   createInstallSchedule,
@@ -1460,6 +1462,115 @@ it("sets a watch's target enabled value without changing its configuration", asy
     watchEnabled: { "watch/channel": { enabled: false, expected: paused } },
   });
   expect(service.find(bot)?.attention["watch/channel"]).toBe(paused);
+});
+
+it("keeps timer activity and progress when the owner edits one schedule", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 0, 6, 12) });
+  try {
+    const { service, storage } = await setup();
+    await service.create({ type: "example/echo", name: "Echo" });
+    const now = nowSeconds();
+    const base = {
+      type: "timer" as const,
+      interest_id: "default",
+      enabled: true,
+      prompt: "Check",
+      armed_at: now - 3 * 86400,
+      max_occurrences: null,
+      expires_at: null,
+    };
+    const daily = { ...base, schedule: { time: "17:00", time_zone: "UTC" } };
+    const interval = { ...base, interval_secs: 86400 };
+    await service.save(bot, {
+      attention: { "watch/daily": daily, "watch/poll": interval },
+    });
+    const records = (
+      service as unknown as { records: Record<string, AgentRecord> }
+    ).records;
+    const record = records[bot];
+    const calendar = record?.attention["watch/daily"];
+    const poll = record?.attention["watch/poll"];
+    if (!record || !calendar || !poll) throw new Error("Missing timers");
+    const history = {
+      "watch/daily": { lastWokeAt: now - 19 * 3600 },
+      "watch/poll": { lastWokeAt: now },
+    };
+    records[bot] = { ...record, attentionHistory: history };
+    const pending = record.timers?.["watch/poll"];
+    await service.save(bot, {
+      attentionExpected: { "watch/daily": calendar },
+      attention: {
+        "watch/daily": {
+          ...daily,
+          schedule: { ...daily.schedule, time: "18:00" },
+        },
+      },
+    });
+    const edited = service.find(bot);
+    expect(edited?.attention["watch/poll"]).toEqual(poll);
+    expect(edited?.timers["watch/poll"]).toEqual(pending);
+    expect(edited?.timers["watch/daily"]).toMatchObject({
+      used: 3,
+      nextDue: now + 6 * 3600,
+    });
+    expect(edited?.attentionHistory).toEqual(history);
+    await service.save(bot, {
+      attentionExpected: { "watch/poll": poll },
+      attention: { "watch/poll": { ...interval, interval_secs: 1800 } },
+    });
+    expect(service.find(bot)?.attention["watch/daily"]).toEqual(
+      edited?.attention["watch/daily"],
+    );
+    expect(service.find(bot)?.timers).toEqual(edited?.timers);
+    expect(service.find(bot)?.attentionHistory).toEqual(history);
+
+    // Changing cadence in either direction replaces the pending wake only.
+    const current = service.find(bot)?.attention["watch/poll"];
+    if (!current) throw new Error("Missing interval");
+    await service.save(bot, {
+      attentionExpected: { "watch/poll": current },
+      attention: {
+        "watch/poll": {
+          ...daily,
+          schedule: { time: "09:00", time_zone: "America/New_York" },
+        },
+      },
+    });
+    const converted = service.find(bot);
+    expect(converted?.timers["watch/poll"]).toMatchObject({
+      used: 3,
+      nextDue: now + 2 * 3600,
+    });
+    expect(converted?.attentionHistory).toEqual(history);
+    expect(readRecords(storage)[bot]?.timers).toEqual(converted?.timers);
+    expect(readRecords(storage)[bot]?.attention["watch/poll"]).toEqual(
+      converted?.attention["watch/poll"],
+    );
+    const expected = converted?.attention["watch/poll"];
+    if (!expected) throw new Error("Missing calendar timer");
+    await service.save(bot, {
+      attentionExpected: { "watch/poll": expected },
+      attention: { "watch/poll": { ...interval, interval_secs: 1800 } },
+    });
+    const restored = service.find(bot);
+    expect(restored?.timers["watch/poll"]).toMatchObject({
+      used: 3,
+      nextDue: now + 1800,
+    });
+    expect(restored?.timers["watch/daily"]).toEqual(
+      edited?.timers["watch/daily"],
+    );
+    expect(restored?.attentionHistory).toEqual(history);
+    expect(restored?.attention["interest/default"]).toEqual(
+      record.attention["interest/default"],
+    );
+    expect(readRecords(storage)[bot]?.attention["watch/poll"]).toEqual(
+      restored?.attention["watch/poll"],
+    );
+    expect(readRecords(storage)[bot]?.timers).toEqual(restored?.timers);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("requires rearming a paused timer after its deadline passes", async () => {
@@ -25651,6 +25762,7 @@ it("fails an agent's attention write that agent storage could not save, and keep
  * community holds its attention channel, with the records `seed` puts there. */
 async function relayAttentionSetup(
   options: {
+    rejectOwnerWrite?: number;
     synced?: boolean;
     enabled?: boolean;
     /** Continues the device record and progress saved there, its attention
@@ -25727,6 +25839,13 @@ async function relayAttentionSetup(
           sign: async (template: object) =>
             signedBy(generateSecretKey())(template),
           publish: async (event: RelayEvent) => {
+            if (options.rejectOwnerWrite === ownerWrites.length + 1) {
+              delete options.rejectOwnerWrite;
+              throw new PublishRejected(
+                "conflict",
+                "conflict: interrupted publication",
+              );
+            }
             ownerWrites.push(event);
             try {
               accept(event);
@@ -39027,4 +39146,142 @@ it("derives RegisteredAgentType.agentEnv only from an issued pluginOwner grant",
   expect(byKey.get("example.granted/custom")?.agentEnv).toBe(true);
   expect(byKey.get("example.plain/custom")?.agentEnv).toBeUndefined();
   expect(byKey.get("example.forged/custom")?.agentEnv).toBeUndefined();
+});
+
+it("saves one Attention card and delivers its current instructions", async () => {
+  const { service, storage } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  const timer = {
+    type: "timer" as const,
+    interest_id: "default",
+    prompt: "Also inspect logs.",
+    enabled: true,
+    armed_at: nowSeconds(),
+    interval_secs: 1800,
+    max_occurrences: null,
+    expires_at: null,
+  };
+  await service.save(bot, {
+    attention: { "watch/move": timer, "watch/remove": timer },
+  });
+  const before = service.find(bot)?.attention;
+  const parent = before?.["interest/default"],
+    move = before?.["watch/move"],
+    remove = before?.["watch/remove"];
+  if (parent?.value.type !== "interest" || !move || !remove)
+    throw new Error("missing card");
+  const updated = { ...parent.value, instructions: "Report failures only." };
+  const added = {
+    ...timer,
+    prompt: "Follow the current Interest instructions.",
+  };
+  const batch = {
+    attentionExpected: {
+      "interest/default": parent,
+      "watch/move": move,
+      "watch/remove": remove,
+      "watch/add": null,
+    },
+    attention: {
+      "watch/remove": null,
+      "interest/default": updated,
+      "watch/move": { ...timer, interval_secs: 3600 },
+      "watch/add": added,
+    },
+  };
+  await service.save(bot, batch);
+  const saved = readRecords(storage)[bot]?.attention;
+  expect(saved?.["watch/channel"]).toEqual(before?.["watch/channel"]);
+  expect(saved?.["watch/remove"]).toBeUndefined();
+  expect(saved?.["watch/move"]?.value).toEqual(batch.attention["watch/move"]);
+  expect(saved?.["watch/add"]?.value).toEqual(added);
+  const handle = {
+    attention: {
+      show: async (slug: string) => ({ object: saved?.[slug]?.value }),
+    },
+  } as unknown as AgentHandle;
+  for (const [id, t] of [
+    ["move", timer],
+    ["add", added],
+  ] as const) {
+    const text = await wakePrompt(
+      handle,
+      { type: "timer", slug: `watch/${id}`, timer: t, spent: false },
+      id,
+      () => true,
+      { standalone: true },
+    );
+    expect(text).toContain(updated.instructions);
+    expect(text).toContain(t.prompt);
+  }
+  await expect(service.save(bot, batch)).rejects.toThrow(/changed/);
+  await service.save(bot, {
+    attention: { "watch/add": null, "watch/move": null },
+  });
+  expect(
+    readRecords(storage)[bot]?.attention["interest/default"]?.value,
+  ).toEqual(updated);
+});
+
+it("retries the fourth relay publication without losing timer activity or publishing a record twice", async () => {
+  const f = await relayAttentionSetup({ rejectOwnerWrite: 4 });
+  const timer = {
+    type: "timer" as const,
+    interest_id: "release",
+    prompt: "Check",
+    enabled: true,
+    armed_at: nowSeconds(),
+    interval_secs: 1800,
+    max_occurrences: null,
+    expires_at: null,
+  };
+  const card = { type: "interest" as const, instructions: "Check releases" };
+  await f.seed("interest/release", card);
+  for (const slug of ["watch/move", "watch/remove", "watch/sibling"])
+    await f.seed(slug, timer);
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attention["watch/sibling"]).toBeDefined(),
+  );
+  const records = (
+    f.service as unknown as { records: Record<string, AgentRecord> }
+  ).records;
+  const record = records[bot];
+  if (!record) throw new Error("Missing relay record");
+  const history = { "watch/move": { lastWokeAt: nowSeconds() - 1 } };
+  records[bot] = { ...record, attentionHistory: history };
+  const batch = {
+    attentionExpected: { ...record.attention, "watch/znew": null },
+    attention: {
+      "watch/remove": null,
+      "interest/release": { ...card, instructions: "Report failures" },
+      "watch/move": { ...timer, interval_secs: 3600 },
+      "watch/znew": timer,
+    },
+  };
+  await expect(f.service.save(bot, batch)).rejects.toBeInstanceOf(
+    PartialAttentionSave,
+  );
+  expect(f.ownerWrites).toHaveLength(3);
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attention["watch/move"]?.value).toEqual(
+      batch.attention["watch/move"],
+    ),
+  );
+  expect(f.service.find(bot)?.attentionHistory).toEqual(history);
+  await f.service.save(bot, { ...batch, retryAttention: true });
+  expect(f.ownerWrites).toHaveLength(4);
+  expect(
+    new Set(
+      f.ownerWrites.map(
+        (event) => event.tags.find((tag) => tag[0] === "d")?.[1],
+      ),
+    ).size,
+  ).toBe(4);
+  const result = f.service.find(bot);
+  expect(result?.attentionHistory).toEqual(history);
+  expect(result?.attention["watch/znew"]?.value).toEqual(timer);
+  expect(result?.attention["watch/sibling"]).toEqual(
+    record.attention["watch/sibling"],
+  );
+  expect(result?.timers["watch/move"]).toEqual(record.timers?.["watch/move"]);
 });

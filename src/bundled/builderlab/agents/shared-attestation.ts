@@ -1,0 +1,53 @@
+/** Beekeeper's answer to attesting a shared agent that it hasn't finished. */
+export const SHARED_AGENT_NOT_READY =
+  "The shared agent isn't ready yet. Try again in a moment.";
+const NOT_ADMITTED =
+  "This community hasn't admitted Builderlab yet. Ask a community admin to admit Builderlab's agent owner key, then try again.";
+const refusals = new Map<unknown, string>([
+  [
+    18,
+    "Only members of this community can create a shared agent here. Join it, then try again.",
+  ],
+  [
+    "ATTEST_AGENT_STATUS_NOT_COMMUNITY_MEMBER",
+    "Only members of this community can create a shared agent here. Join it, then try again.",
+  ],
+  // The community admits only its members and no admin has admitted the
+  // provider's agent owner key, which every shared agent here needs. That's an
+  // admin's choice to make; the agent resumes once they have.
+  [19, NOT_ADMITTED],
+  ["ATTEST_AGENT_STATUS_OWNER_KEY_NOT_ADMITTED", NOT_ADMITTED],
+]);
+const REFUSED =
+  "This community refused to set up the shared agent. Delete it and ask a community admin for help.";
+const GONE = "This agent no longer exists. Delete it and create a new one.";
+const UNFINISHED = "The provider couldn't set up this shared agent. Try again.";
+
+/** Raised for an attestation that ended without activating the agent.
+ * `terminal` says a retry can't recover its registration. */
+export class SharedAttestationError extends Error {
+  constructor(
+    message: string,
+    readonly terminal = false,
+  ) {
+    super(message);
+  }
+}
+
+/** Reads Beekeeper's attestation of a shared agent. Returns when it is ACTIVE;
+ * the groups it was granted to are the relay's to say, not Beekeeper's. */
+export function readSharedAttestation(attested: Record<string, unknown>) {
+  const { status } = attested;
+  if (status === 1 || status === "ATTEST_AGENT_STATUS_ACTIVE") return;
+  if (
+    status === 17 ||
+    status === "ATTEST_AGENT_STATUS_BOUND_PENDING_ACTIVATION"
+  )
+    throw new SharedAttestationError(SHARED_AGENT_NOT_READY);
+  if (status === 3 || status === "ATTEST_AGENT_STATUS_AGENT_NOT_FOUND")
+    throw new SharedAttestationError(GONE, true);
+  // The relay refused Beekeeper outright, for a reason no retry changes.
+  if (status === 11 || status === "ATTEST_AGENT_STATUS_INVALID_AUTHORIZATION")
+    throw new SharedAttestationError(REFUSED, true);
+  throw new SharedAttestationError(refusals.get(status) ?? UNFINISHED);
+}

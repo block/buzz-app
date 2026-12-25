@@ -236,6 +236,21 @@ it("lists the authenticated account through the configured native host", async (
     body: JSON.stringify({ include_instructions: true }),
   });
 });
+it.each([
+  [{ can_delete: false }, { canDelete: false }],
+  [{ can_delete: true }, {}],
+  [{}, {}],
+])(
+  "reads whether the owner can delete an agent from %j",
+  async (field, read) => {
+    const h = await fixture();
+    vi.mocked(h.host.request).mockResolvedValueOnce(
+      response({ status: 1, agents: [{ ...row, ...field }] }),
+    );
+    const [listed] = await h.client.list(h.signal);
+    expect(listed?.canDelete).toBe((read as { canDelete?: false }).canDelete);
+  },
+);
 it.each([{}, { agents: [] }])(
   "accepts an empty protobuf list %j",
   async (value) => {
@@ -704,6 +719,70 @@ it("registers with a saved UUID and submits the supplied owner proof", async () 
       }),
     }),
   );
+});
+it("registers a shared agent in its community, apart from the owner's own agent of that name", async () => {
+  const h = await fixture();
+  const registered = response({
+    status: 1,
+    agent_id: row.agent_id,
+    agent_pubkey: row.agent_pubkey,
+  });
+  vi.mocked(h.host.request).mockResolvedValue(registered);
+  await h.client.register("Helper", h.signal, h.retain);
+  const agent = await h.client.register(
+    "Helper",
+    h.signal,
+    h.retain,
+    undefined,
+    "wss://community.example.org",
+  );
+  expect(agent.shared).toBe(true);
+  const [own, shared] = vi
+    .mocked(h.host.request)
+    .mock.calls.map(([input]) => JSON.parse(input.body ?? "{}"));
+  expect(shared).toEqual({
+    agent_name: "Helper",
+    idempotency_key: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    runtime: "AGENT_RUNTIME_KGOOSE",
+    shared: true,
+    community: "community.example.org",
+  });
+  expect(shared.idempotency_key).not.toBe(own.idempotency_key);
+});
+it("attests a shared agent with only its key", async () => {
+  const h = await fixture();
+  vi.mocked(h.host.request)
+    .mockResolvedValueOnce(bound())
+    .mockResolvedValueOnce(response({ status: "ATTEST_AGENT_STATUS_ACTIVE" }));
+  await h.client.activateShared(row.agent_pubkey, h.signal);
+  expect(h.host.request).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      url: expect.stringContaining("/attest-agent"),
+      body: JSON.stringify({ agent_pubkey: row.agent_pubkey }),
+    }),
+  );
+});
+it.each([
+  [
+    "not a community member",
+    response({ status: "ATTEST_AGENT_STATUS_NOT_COMMUNITY_MEMBER" }),
+    /Only members of this community/,
+  ],
+  [
+    "in a community that hasn't admitted Builderlab",
+    response({ status: "ATTEST_AGENT_STATUS_OWNER_KEY_NOT_ADMITTED" }),
+    /hasn't admitted Builderlab yet/,
+  ],
+  ["bound but still activating", response({ status: 17 }), /isn't ready yet/],
+  ["still being set up (HTTP 503)", response({}, 503), /isn't ready yet/],
+])("explains a shared agent that is %s", async (_case, reply, message) => {
+  const h = await fixture();
+  vi.mocked(h.host.request)
+    .mockResolvedValueOnce(bound())
+    .mockResolvedValue(reply);
+  await expect(
+    h.client.activateShared(row.agent_pubkey, h.signal),
+  ).rejects.toThrow(message);
 });
 it("registers with a picture and replays it unchanged", async () => {
   const h = await fixture();

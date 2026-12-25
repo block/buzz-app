@@ -1,4 +1,8 @@
 import { transientStatus } from "../../../features/relay/errors";
+import {
+  readSharedAttestation,
+  SHARED_AGENT_NOT_READY,
+} from "./shared-attestation";
 import { terminalOutcome } from "../../../features/agents/observer";
 import { retryRead } from "../../../features/relay/read-retry";
 import { invoke } from "@tauri-apps/api/core";
@@ -34,6 +38,11 @@ export type RemoteAgent = Readonly<{
   pubkey: string;
   status: "Active" | "Unattested" | "Revoked" | "Unknown";
   createdAt?: number;
+  /** One its owner shares with groups, rather than keeps for themself. */
+  shared?: true;
+  /** False for a shared agent its caller manages but didn't register: the
+   * server refuses their Delete. Absent from older servers, which allow it. */
+  canDelete?: false;
   instructions?: string;
   modelId?: string;
   reasoningEffort?: string;
@@ -420,7 +429,30 @@ export function createAgentClient(
         }). Retry setup in Agents.`,
       );
   }
+  /** Has Beekeeper finish the shared agent. It is the agent's owner, so it
+   * signs the grants to the agent's groups itself and the creator signs
+   * nothing. Resolves once the agent is ACTIVE; a 503 says the setup is still
+   * going. Whether the relay holds the grants is for the caller to read. */
+  async function activateShared(pubkey: string, signal: AbortSignal) {
+    await link(signal);
+    let attested: Record<string, unknown>;
+    try {
+      attested = await request(
+        "attest-agent",
+        { agent_pubkey: pubkey },
+        signal,
+      );
+    } catch (error) {
+      if (error instanceof Error && "status" in error && error.status === 503)
+        throw Object.assign(new Error(SHARED_AGENT_NOT_READY), {
+          status: 503,
+        });
+      throw error;
+    }
+    readSharedAttestation(attested);
+  }
   return {
+    activateShared,
     /** Reads only terminal outcomes for exact tasks in the owner's agent session. */
     async turnStatus(
       sessionId: string,
@@ -738,6 +770,8 @@ export function createAgentClient(
         intent: RegistrationIntent,
       ) => void,
       picture?: string,
+      /** The `wss://` community of a shared agent, which Beekeeper owns. */
+      shared?: string,
     ): Promise<RemoteAgent & Readonly<{ picture?: string }>> {
       signal.throwIfAborted();
       const agentName = name.trim();
@@ -746,11 +780,13 @@ export function createAgentClient(
       const { account } = credential;
       // The server this account is on, read with it.
       check(credential, signal);
+      const sharedHost = shared ? communityHost(shared) : undefined;
       const intent = registrationIntent(
         sessionTarget(session),
         account.subject,
         agentName,
         picture,
+        sharedHost,
       );
       let result: Record<string, unknown>;
       try {
@@ -760,6 +796,13 @@ export function createAgentClient(
             agent_name: agentName,
             ...(intent.picture ? { agent_picture_url: intent.picture } : {}),
             idempotency_key: intent.key,
+            ...(sharedHost
+              ? {
+                  runtime: "AGENT_RUNTIME_KGOOSE",
+                  shared: true,
+                  community: sharedHost,
+                }
+              : {}),
           },
           signal,
         );
@@ -813,6 +856,7 @@ export function createAgentClient(
         name: agentName,
         pubkey: result.agent_pubkey,
         status: "Unattested",
+        ...(sharedHost ? { shared: true as const } : {}),
       };
       // Hosted provisioning keeps replay until Agents has durably saved setup.
       check(credential, signal);
@@ -823,10 +867,15 @@ export function createAgentClient(
         ...(intent.picture ? { picture: intent.picture } : {}),
       };
     },
-    async list(signal: AbortSignal): Promise<readonly RemoteAgent[]> {
+    /** The account's agents. A read that only needs who can do what can leave
+     * out the instructions, which are most of the response. */
+    async list(
+      signal: AbortSignal,
+      options: Readonly<{ instructions?: boolean }> = {},
+    ): Promise<readonly RemoteAgent[]> {
       const result = await readRequest(
         "list-agents",
-        { include_instructions: true },
+        { include_instructions: options.instructions !== false },
         signal,
       );
       if (![1, "SUCCESS"].includes(resultStatus(result.status)))
@@ -856,6 +905,8 @@ export function createAgentClient(
           pubkey: row.agent_pubkey,
           status: agentStatus(row.status),
           ...(createdAt === undefined ? {} : { createdAt }),
+          ...(row.shared === true ? { shared: true as const } : {}),
+          ...(row.can_delete === false ? { canDelete: false as const } : {}),
           instructions: row.agent_instructions ?? "",
           ...(typeof row.model_id === "string"
             ? { modelId: row.model_id }

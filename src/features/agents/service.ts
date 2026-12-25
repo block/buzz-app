@@ -394,6 +394,7 @@ import type {
   AgentInstructionBlock,
   AgentInstructionBlocks,
   AgentReadout,
+  DeletionCheck,
   Agents,
   AgentsSnapshot,
   AgentType,
@@ -4324,9 +4325,12 @@ export class AgentsService extends Service implements Agents {
       if (picture && !listed)
         console.warn(`Agent ${name.trim()} picture is not an HTTPS image URL`);
       const binding = this.selectedBinding();
+      const shared = remote.asksShared?.(config) === true;
       const pending = this.unfinished.find(
         (setup) =>
           setup.type === type &&
+          // A shared setup is never finished as the owner's own, or back.
+          !!setup.shared === shared &&
           setup.name === name.trim() &&
           setup.relay === wssOf(binding.origin) &&
           setup.owner === binding.viewer,
@@ -4793,7 +4797,11 @@ export class AgentsService extends Service implements Agents {
   ) {
     const binding = this.selectedBinding();
     const community = wssOf(binding.origin);
-    const { pubkey, picture: made } = await remote.provision({
+    const {
+      pubkey,
+      picture: made,
+      shared,
+    } = await remote.provision({
       name,
       ...(picture ? { picture } : {}),
       community,
@@ -4822,6 +4830,7 @@ export class AgentsService extends Service implements Agents {
         relay: community,
         owner: binding.viewer,
         ...(made ? { picture: made } : {}),
+        ...(shared ? { shared: true as const } : {}),
         ...(config !== undefined ? { config } : {}),
       },
     ]);
@@ -4842,17 +4851,27 @@ export class AgentsService extends Service implements Agents {
     const binding = this.bindingOf(setup);
     if (!origin || !binding) throw new Error("Connect to its community first");
     const { signal } = binding.controller;
-    const auth = await this.authorize(pubkey, signal);
-    if (auth[1] !== setup.owner)
-      throw new Error("Sign in as the agent's owner to finish its setup");
-    await remote.activate({
+    const { config } = setup;
+    const input = {
       pubkey,
       name: setup.name,
       community: setup.relay,
-      auth,
-      ...(setup.config !== undefined ? { config: setup.config } : {}),
+      ...(config !== undefined ? { config } : {}),
       signal,
-    });
+    };
+    // Shared setups are kept apart (`SHARED_UNFINISHED_KEY`), so this is
+    // known before anything is signed.
+    if (setup.shared) {
+      // The provider owns it: nothing of its creator's is signed.
+      if (!remote.activateShared)
+        throw new Error("That agent type can't make shared agents");
+      await remote.activateShared(input);
+    } else {
+      const auth = await this.authorize(pubkey, signal);
+      if (auth[1] !== setup.owner)
+        throw new Error("Sign in as the agent's owner to finish its setup");
+      await remote.activate({ ...input, auth });
+    }
     // Live at its provider, it no longer offers what a failed Delete did.
     this.strand(binding.scope, pubkey);
     const { picture } = setup;
@@ -6593,6 +6612,34 @@ export class AgentsService extends Service implements Agents {
     return agent && !agent.unfinished && provider && binding
       ? { agent, provider, binding }
       : undefined;
+  }
+  deletion(key: AgentKey): DeletionCheck | undefined {
+    const agent = this.find(key);
+    if (agent?.place !== "hosted") return undefined;
+    const remote = this.types().find(
+      (entry) => entry.key === agent.type,
+    )?.remote;
+    const canDelete = remote?.canDelete;
+    if (!remote || !canDelete) return undefined;
+    return {
+      ask: async (signal) => {
+        try {
+          const answer = await canDelete.call(remote, {
+            pubkey: agent.pubkey,
+            community: agent.relay,
+            signal,
+          });
+          return answer !== false;
+        } catch (error) {
+          // A stale answer is dropped, not turned into "can delete".
+          if (error instanceof Error && error.name === "AbortError")
+            throw error;
+          return true;
+        }
+      },
+      watch: (listener) =>
+        remote.canDeleteChanges?.(agent.pubkey, listener) ?? (() => {}),
+    };
   }
   /** A hosted agent shown now, finished or not, and its provider when its
    * type is installed: an unfinished setup's may not be. */

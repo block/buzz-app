@@ -566,6 +566,9 @@ export async function connectNativeTransport(
   const directMessageAgents =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("buzz-dm-agents");
+  const directMessageConversion =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes("buzz-dm-convert");
   const searchFrom =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("buzz-search-from");
@@ -768,7 +771,9 @@ export async function connectNativeTransport(
       "channel-lifecycle",
       validateLifecycleTemplate,
     ),
-    channelDetails: commandWriter("channel-details", validateDetailsTemplate),
+    channelDetails: commandWriter("channel-details", (event) =>
+      validateDetailsTemplate(event, transport.viewer),
+    ),
     memberAdministration: {
       ...memberAdministrationWriter,
       ...(soloMemberRoleUpdates
@@ -1283,6 +1288,9 @@ export async function connectNativeTransport(
     ...(membershipAuthority ? { membershipAuthority: true as const } : {}),
     ...(searchSort ? { searchSort: true as const } : {}),
     ...(directMessageAgents ? { directMessageAgents: true as const } : {}),
+    ...(directMessageConversion
+      ? { directMessageConversion: true as const }
+      : {}),
     ...(searchFrom ? { searchFrom: true as const } : {}),
     ...(artifactSync ? { artifactSync: true as const } : {}),
     verifiedProfiles: verifiedProfileAuthority(info),

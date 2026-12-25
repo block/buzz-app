@@ -1,4 +1,4 @@
-import type { EventTemplate } from "nostr-tools";
+import { verifyEvent, type Event, type EventTemplate } from "nostr-tools";
 import type { RelayEvent } from "./events.ts";
 import type { ChannelSummary } from "./contracts.ts";
 import {
@@ -245,6 +245,178 @@ export function detailsTemplate(
   };
 }
 
+/** What the converter did, before the channel's name. One wording for the
+ * notice's own text and the line newer builds show in its place. */
+export const CONVERSION_TEXT =
+  "changed this conversation to a private channel: ";
+/** What converting changes for the people already here. The same sentence
+ * closes the notice, the line shown in its place, and the dialog's warning. */
+export const CONVERSION_WARNING =
+  "Anyone added later can see all past messages.";
+/** Longest notice text the relay stores with a conversion, in UTF-8 bytes.
+ * Any valid channel name fits with room to spare. */
+const NOTICE_BYTES = 2048;
+
+/** The converter's ordinary message that explains a group DM becoming a
+ * channel. It is signed first and travels inside the conversion command, so
+ * the relay stores both or neither. Builds that know the `conversion` tag
+ * show it as a quiet line; older ones show this text under the converter. */
+export function conversionNoticeTemplate(
+  id: string,
+  name: string,
+): EventTemplate {
+  return {
+    kind: 9,
+    created_at: Math.floor(Date.now() / 1000),
+    content: `I ${CONVERSION_TEXT}${name}. ${CONVERSION_WARNING}`,
+    tags: [
+      ["h", lifecycleChannelId(id)],
+      ["conversion", name],
+    ],
+  };
+}
+
+/** What a stored conversion of `channel` proves: the notice its signer wrote
+ * for it, and the channel's name. The relay stores a conversion only after
+ * its own checks, on a group DM alone, so this reads just what ties the
+ * command to its notice and takes every form the relay admits: the notice's
+ * two tags in either order, the last `name`, and any other tag on the
+ * command. Undefined when the event proves nothing. */
+export function storedConversion(
+  event: RelayEvent,
+  channel: string,
+): { notice: string; name: string } | undefined {
+  const tagged = (key: string) => event.tags.filter((tag) => tag[0] === key);
+  const refs = tagged("e");
+  const name = tagged("name").at(-1)?.[1];
+  if (
+    !convertsDirectMessage(event) ||
+    !name ||
+    refs.length !== 1 ||
+    refs[0]?.length !== 2 ||
+    !tagged("h").some((tag) => tag[1] === channel)
+  )
+    return undefined;
+  try {
+    const notice = JSON.parse(event.content);
+    const tags: unknown = notice?.tags;
+    if (
+      notice?.kind !== 9 ||
+      notice.id !== refs[0][1] ||
+      notice.pubkey !== event.pubkey ||
+      !Array.isArray(tags) ||
+      tags.length !== 2 ||
+      !tags.every((tag) => Array.isArray(tag) && tag.length === 2) ||
+      !tags.some((tag) => tag[0] === "h" && tag[1] === channel) ||
+      !tags.some((tag) => tag[0] === "conversion" && tag[1] === name) ||
+      // Both are their signer's own: no altered text.
+      !verifyEvent({ ...notice }) ||
+      !verifyEvent({ ...event })
+    )
+      return undefined;
+    return { notice: notice.id, name };
+  } catch {
+    return undefined;
+  }
+}
+
+/** The signed notice a conversion command this app sends carries in its
+ * content: a plain message in the same channel, validly signed, by `signer`
+ * when given, naming the same channel name and nothing else. Throws when it
+ * is anything more. */
+export function embeddedConversionNotice(
+  event: Pick<EventTemplate, "content" | "tags">,
+  signer?: string,
+): Event {
+  let notice: Event;
+  try {
+    notice = JSON.parse(event.content);
+  } catch {
+    throw new Error("Invalid channel details command.");
+  }
+  // What this app sends, in the order it sends it. A stored conversion is
+  // read by `storedConversion`, which takes whatever the relay admits.
+  const one = (key: string) =>
+    event.tags.filter((tag) => tag[0] === key).length === 1
+      ? event.tags.find((tag) => tag[0] === key)?.[1]
+      : undefined;
+  const hex = (value: unknown, length: number) =>
+    typeof value === "string" &&
+    value.length === length &&
+    /^[0-9a-f]+$/.test(value);
+  if (
+    typeof notice !== "object" ||
+    notice === null ||
+    Object.keys(notice).sort().join() !==
+      "content,created_at,id,kind,pubkey,sig,tags" ||
+    notice.kind !== 9 ||
+    !hex(notice.id, 64) ||
+    !hex(notice.pubkey, 64) ||
+    !hex(notice.sig, 128) ||
+    (signer !== undefined && notice.pubkey !== signer) ||
+    !Number.isSafeInteger(notice.created_at) ||
+    notice.created_at < 0 ||
+    typeof notice.content !== "string" ||
+    !notice.content ||
+    new TextEncoder().encode(notice.content).length > NOTICE_BYTES ||
+    JSON.stringify(notice.tags) !==
+      JSON.stringify([
+        ["h", one("h")],
+        ["conversion", one("name")],
+      ]) ||
+    one("e") !== notice.id ||
+    // The id and signature are the notice's own: no altered text.
+    !verifyEvent({ ...notice })
+  )
+    throw new Error("Invalid channel details command.");
+  return notice;
+}
+
+/** A group DM becomes a private channel in place. The relay admits only these
+ * tags, from a person in the DM, and never the reverse. `notice` is the
+ * converter's signed explanation; the relay stores it with the conversion. */
+export function directMessageConversionTemplate(
+  id: string,
+  name: string,
+  notice: Event,
+): EventTemplate {
+  validateDetailsDraft({ name, description: "", visibility: "private" });
+  return {
+    kind: 9002,
+    created_at: Math.floor(Date.now() / 1000),
+    content: JSON.stringify({
+      id: notice.id,
+      pubkey: notice.pubkey,
+      created_at: notice.created_at,
+      kind: notice.kind,
+      tags: notice.tags,
+      content: notice.content,
+      sig: notice.sig,
+    }),
+    tags: [
+      ["h", lifecycleChannelId(id)],
+      ["name", name],
+      ["about", ""],
+      ["channel_type", "stream"],
+      ["e", notice.id],
+    ],
+  };
+}
+
+/** The `["channel_type","stream"]` of a conversion command; absent otherwise. */
+export function convertsDirectMessage(event: {
+  kind: number;
+  tags: readonly (readonly string[])[];
+}) {
+  const tags = event.tags.filter(([key]) => key === "channel_type");
+  return (
+    event.kind === 9002 &&
+    tags.length === 1 &&
+    tags[0]?.length === 2 &&
+    tags[0][1] === "stream"
+  );
+}
+
 /** The `t` tags that end a full details command: one `["t", ""]` clears the
  * set, otherwise 1–8 distinct labels. */
 function detailsLabels(tags: readonly (readonly string[])[]): string[] {
@@ -302,11 +474,16 @@ function parseDetailsTtl(value: string | undefined): number | undefined {
   return Number(value);
 }
 
-/** Separate from lifecycle and outbox admission. Admits only explicit open/private visibility. */
-export function validateDetailsTemplate(event: EventTemplate): void {
+/** Separate from lifecycle and outbox admission. Admits only explicit open/private visibility.
+ * `signer` is who signs, or signed, the command: a conversion carries only
+ * that person's own notice. */
+export function validateDetailsTemplate(
+  event: EventTemplate,
+  signer?: string,
+): void {
   if (
     event?.kind !== 9002 ||
-    event.content !== "" ||
+    typeof event.content !== "string" ||
     !Number.isSafeInteger(event.created_at) ||
     event.created_at < 0 ||
     !Array.isArray(event.tags) ||
@@ -319,7 +496,32 @@ export function validateDetailsTemplate(event: EventTemplate): void {
     ) ||
     !["h", "name", "about"].every(
       (key, index) => event.tags[index]?.[0] === key,
-    ) ||
+    )
+  )
+    throw new Error("Invalid channel details command.");
+  if (event.tags.some(([key]) => key === "channel_type")) {
+    // A conversion carries nothing but the new name and type, and the
+    // signed notice that explains it.
+    if (
+      event.tags.length !== 5 ||
+      event.tags[2]?.[1] !== "" ||
+      event.tags[3]?.[0] !== "channel_type" ||
+      event.tags[3]?.[1] !== "stream" ||
+      event.tags[4]?.[0] !== "e"
+    )
+      throw new Error("Invalid channel details command.");
+    embeddedConversionNotice(event, signer);
+    lifecycleChannelId(event.tags[0]?.[1] ?? "");
+    validateDetailsDraft({
+      name: event.tags[1]?.[1] ?? "",
+      description: "",
+      visibility: "private",
+    });
+    return;
+  }
+  // Only a conversion has content: its notice.
+  if (event.content !== "") throw new Error("Invalid channel details command.");
+  if (
     ![
       [],
       ["visibility"],

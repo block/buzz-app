@@ -1956,7 +1956,10 @@ export function createRelaySession(
   const details = createChannelDetails({
     reader: transport && !options.cachedOnly ? requests.reader : undefined,
     writer: transport?.channelDetails,
+    // Signed, never queued: the conversion carries it to the relay.
+    messages: writer?.kinds && !writer.kinds.includes(9) ? undefined : writer,
     labels: transport?.channelIdentity === true,
+    directMessageConversion: transport?.directMessageConversion === true,
     viewer: transport?.viewer ?? "",
     relayAuthor: transport?.relayAuthor ?? "",
     rosterAuthors,
@@ -1964,6 +1967,18 @@ export function createRelaySession(
     canAccess: (id) => !closed && channels.canParticipate(id),
     acceptDiscovery: (events) => channels.acceptDiscovery(events),
   });
+  // Channels are listed: a proof refused for want of access can be read now.
+  let listed = false;
+  stopActivityQuiet.push(
+    channels.queries.subscribeList(
+      () => {
+        if (listed || channels.queries.list().status !== "ready") return;
+        listed = true;
+        details.retryConversionProofs();
+      },
+      { traffic: false },
+    ),
+  );
   const lifecycle = createChannelLifecycle({
     reader: transport && !options.cachedOnly ? requests.reader : undefined,
     writer: transport?.channelLifecycle,
@@ -4724,6 +4739,34 @@ export function createRelaySession(
         ? verifiedRelayedAgent(sent, profiles.queries)
         : scopedRelayedAgent(quietAgents, profiles.queries, sent);
     },
+    /** Whether a message tagged as a conversion's notice, in a conversation
+     * still listed as a DM, is one: the stored conversion names this message
+     * and channel and has its signer. A found one means the change to a
+     * channel was missed, so the conversation's details are read again. A
+     * failed, late or empty lookup is false: the message alerts as any other. */
+    async conversionNotice(message: IncomingMessage) {
+      const listedDm = () =>
+        channels.queries
+          .list()
+          .channels.find((item) => item.id === message.channelId)
+          ?.channelType === "dm";
+      if (closed || !message.conversion || !listedDm()) return false;
+      try {
+        const proof = await details.capability.conversionProof?.(
+          message.channelId,
+          message.messageId,
+          AbortSignal.any([lifetime.signal, AbortSignal.timeout(4000)]),
+        );
+        if (closed || proof?.by !== message.authorId) return false;
+      } catch {
+        return false;
+      }
+      if (listedDm())
+        void details.capability
+          .listConverted?.(message.channelId, lifetime.signal)
+          .catch(() => {});
+      return true;
+    },
     /** For the viewer's relay that unread kept as its agent's counted
      * mention: `wait` while the agent's ownership is unresolved, `lost` once
      * it no longer verifies as the viewer's agent. Otherwise undefined. */
@@ -6469,6 +6512,8 @@ export function createRelaySession(
       // The relay's list reads `since` on every reconnect: a resumed
       // stream's replay never reaches its rows.
       relayBinding?.reconnect();
+      // Unproven conversion lines were waiting for the relay to answer.
+      details.retryConversionProofs();
       // Only while this same connection is still up.
       if (generation === liveGeneration && memoryConnected)
         void (continuous ? reminders?.resume() : reminders?.recover());
@@ -6757,6 +6802,10 @@ export function createRelaySession(
                     : {}),
                   ...(event.pubkey === transport.viewer
                     ? { own: true as const }
+                    : {}),
+                  ...(event.kind === 9 &&
+                  event.tags.some(([key]) => key === "conversion")
+                    ? { conversion: true as const }
                     : {}),
                 };
               })(),

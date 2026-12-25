@@ -592,6 +592,14 @@ export function foldMessages(
         ? safeMessageUrl(mediaTargets[0]?.[1] ?? "")
         : undefined;
     const pluginRequest = pluginRequestId(event);
+    const conversions =
+      event.kind === 9
+        ? event.tags.filter(([name]) => name === "conversion")
+        : [];
+    const conversionTag =
+      conversions.length === 1 && conversions[0]?.length === 2
+        ? conversions[0]
+        : undefined;
     const summary = parseSummary(summaries.get(event.id));
     const pending = includeReplies
       ? []
@@ -685,6 +693,8 @@ export function foldMessages(
             : {};
         })(),
         ...(pluginRequest ? { pluginRequest: { id: pluginRequest } } : {}),
+        // The name is read from the stored conversion, not this tag.
+        ...(conversionTag?.[1] ? { conversion: {} } : {}),
         ...(() => {
           const source = edits[0] ?? event;
           if (source.pubkey !== event.pubkey) return {};

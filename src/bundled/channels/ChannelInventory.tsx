@@ -12,7 +12,10 @@ import { SoloChatMenuItems } from "./SoloChatMenu";
 import { MoveToSubmenu } from "./MoveToSubmenu";
 import { SoloChatName } from "./SoloChatName";
 import { ChannelMembersDialog } from "./ChannelMembersDialog";
-import { ConvertToChannel } from "../../features/solo/ConvertToChannel";
+import {
+  ConvertToChannel,
+  canConvertToChannel,
+} from "../../features/solo/ConvertToChannel";
 import { useChatConversions } from "../../features/solo/conversion";
 import { canEditLifetime } from "../../features/solo/Lifetime";
 import { TeamSidebarSections, TeamSidebarSection } from "./TeamSidebarSource";
@@ -144,6 +147,7 @@ import {
   BellSlashIcon,
   PlusIcon,
   XIcon,
+  HashArrowInIcon,
 } from "../../shared/design-system/icons";
 import { ChannelReadMenuItem } from "./ChannelReadMenuItem";
 import { ChannelCopyLinkMenuItem } from "./ChannelCopyLinkMenuItem";
@@ -1244,6 +1248,8 @@ export function ChannelInventory({
     channel: ChannelSummary;
     kind: "share" | "convert" | "settings";
     visit: AbortSignal;
+    /** Opened from a menu outside the sidebar, which takes focus back. */
+    returnFocus?: (() => void) | undefined;
   }>();
   const [renamingChat, setRenamingChat] = useState<string>();
   const renameFocus = useRef<{ id: string; from: Element | null } | undefined>(
@@ -1266,11 +1272,12 @@ export function ChannelInventory({
   const openChatTool = (
     channel: ChannelSummary,
     kind: NonNullable<typeof chatTool>["kind"],
+    returnFocus?: () => void,
   ) => {
     const visit = navigator.snapshot().attempt.signal;
     requestAnimationFrame(() => {
       if (mounted.current && !visit.aborted)
-        setChatTool({ channel, kind, visit });
+        setChatTool({ channel, kind, visit, returnFocus });
     });
   };
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
@@ -2287,6 +2294,22 @@ export function ChannelInventory({
         communityOrigin={splitPartition(queries.scope)?.communityOrigin}
       />,
     );
+    if (channel.channelType === "dm" && canConvertToChannel(queries, channel))
+      actions.push(
+        <MenuItem
+          key="convert"
+          disabled={surface?.pending ?? readWrite?.pending ?? false}
+          onClick={() => {
+            surface?.close(() => false);
+            openChatTool(channel, "convert", surface?.focus);
+          }}
+        >
+          <MenuIcon>
+            <HashArrowInIcon size={14} />
+          </MenuIcon>
+          Convert to channel
+        </MenuItem>,
+      );
     if (includeRowOnly && !channel.archived) {
       actions.push(
         <ChannelLifecycleMenu
@@ -3678,7 +3701,12 @@ export function ChannelInventory({
             signal={chatTool.visit}
             onConverted={() => select(chatTool.channel.id)}
             close={() => setChatTool(undefined)}
-            finalFocus={() => rowMenuFinalFocus(chatTool.channel.id)}
+            finalFocus={() => {
+              if (!chatTool.returnFocus)
+                return rowMenuFinalFocus(chatTool.channel.id);
+              chatTool.returnFocus();
+              return false;
+            }}
           />
         )}
         {workspaceSettings && (

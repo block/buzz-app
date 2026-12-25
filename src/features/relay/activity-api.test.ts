@@ -376,4 +376,22 @@ test("parseActivityRow and activityRowWire preserve read_through.id when present
   expect(parsed && parseActivityRow(activityRowWire(parsed))?.readThrough).toBe(
     root,
   );
+
+  // `unread_from_person` is optional (absent on pre-cutover relays) and round-trips.
+  expect(parseActivityRow(base)?.unreadFromPerson).toBeUndefined();
+  expect(
+    parseActivityRow({ ...base, unread_from_person: "yes" })?.unreadFromPerson,
+  ).toBeUndefined();
+  const agentOnly = parseActivityRow({
+    ...base,
+    unread: true,
+    unread_from_person: false,
+  });
+  expect(agentOnly?.unreadFromPerson).toBe(false);
+  expect(
+    agentOnly && parseActivityRow(activityRowWire(agentOnly))?.unreadFromPerson,
+  ).toBe(false);
+  const plain = parseActivityRow(base);
+  expect(plain).toBeDefined();
+  expect(plain && "unread_from_person" in activityRowWire(plain)).toBe(false);
 });

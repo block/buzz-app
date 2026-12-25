@@ -350,6 +350,8 @@ if that desktop app is up and running.
   **Find on screen** and text selection cover only the part currently rendered.
 - **Thread replies.** Select **Also send to channel** above the toolbar when
   writing a direct reply to show it in the channel as well as in the thread.
+- **Solo chat actions.** Right-click the name in a Solo chat’s header to open
+  the same menu as the **…** button.
 - **Minimize a message.** On your own top-level channel message, choose
   **… → Minimize** to show it as a thread title for everyone. Choose
   **… → Show in full** on the title to restore the message.

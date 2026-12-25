@@ -1342,7 +1342,8 @@ function Composer({
     const chat = channel ?? listed?.get?.(channelId);
     return !!chat && ownNewChat(chat, session.viewer);
   });
-  const stickyPicks = ownSoloConversation || newChat;
+  // A forward's note to that chat offers no model controls.
+  const stickyPicks = ownSoloConversation || (newChat && !submission);
   const stickyPicksKey =
     submission?.modelPicksKey ?? soloModelPicksKey(channelId);
   // A remount reuses the picks another composer confirmed, so Send needs no

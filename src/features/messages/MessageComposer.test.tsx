@@ -7965,6 +7965,27 @@ it("keeps model and effort in your New chat across turns and reopening", async (
   expect(reopened.messages.send.mock.calls[0]?.at(-1)).toEqual(picked);
 });
 
+it("submits a forward's note to your New chat with a saved model", async () => {
+  writeView("scope", "solo:model-picks:channel", {
+    [first.pubkey]: { model: "deep", type: "test/agent" },
+  });
+  const { mountChat, write } = soloModelPreferenceHarness(undefined, true);
+  const submit = vi.fn();
+  const h = mountChat("channel", {
+    submission: {
+      draftKey: "forward:note",
+      locked: false,
+      disabled: false,
+      submit,
+    },
+  });
+  await write(h, "Note");
+  await choicesLoaded();
+  h.submit();
+  await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 it("sends and restores model and effort per Solo chat and agent", async () => {
   const { mountChat, write, openPicker, modelButton, send } =
     soloModelPreferenceHarness();

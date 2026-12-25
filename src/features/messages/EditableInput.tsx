@@ -2319,11 +2319,12 @@ export function EditableInput({
       })(editor.state, (tr) => editor.dispatch(closeHistory(tr)));
       editor.focus();
     };
-    /** `range` narrows the selection for a paste that leaves mentions out. */
-    const linkEdit = (range?: {
-      from: number;
-      to: number;
-    }): ComposerLinkEdit | null => {
+    /** `range` narrows the selection for a paste that leaves mentions out;
+     * `at` edits that link instead of the one at the selection. */
+    const linkEdit = (
+      range?: { from: number; to: number },
+      at?: Node,
+    ): ComposerLinkEdit | null => {
       if (
         !editable() ||
         composing.current ||
@@ -2339,6 +2340,21 @@ export function EditableInput({
       if (!range && editor.state.selection instanceof AllSelection) {
         from = Selection.atStart(doc).from;
         to = Selection.atEnd(doc).to;
+      }
+      if (at) {
+        // The node's whole range, so a link right after another isn't read
+        // as the earlier link at their shared edge.
+        if (!editor.dom.contains(at)) return null;
+        try {
+          from = editor.posAtDOM(at, 0);
+          const node = doc.nodeAt(from);
+          to =
+            node?.isInline && node.isAtom
+              ? from + node.nodeSize
+              : Math.max(from, editor.posAtDOM(at, at.childNodes.length));
+        } catch {
+          return null;
+        }
       }
       if (doc.resolve(from).parent.type.spec.code) return null;
       const link = composerSchema.marks.link;
@@ -2521,7 +2537,7 @@ export function EditableInput({
         remove: () => commit(text),
       };
     };
-    const editLink = () => linkEdit();
+    const editLink = (at?: Node) => linkEdit(undefined, at);
     /** The selection without mentions and spaces at its edges, so a URL pasted
      * over "@Honey notes" links only "notes". Undefined when no mention sits at
      * an edge; an empty range when nothing but mentions and spaces is selected. */

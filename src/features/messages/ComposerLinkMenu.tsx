@@ -4,6 +4,7 @@ import {
   ArrowUpRightIcon,
   BrowserIcon,
   CopyIcon,
+  PencilSimpleIcon,
 } from "../../shared/design-system/icons";
 import {
   MenuIcon,
@@ -76,6 +77,7 @@ export function ComposerLinkMenu({
   communityOrigin,
   canOpenLink,
   onOpenLink,
+  onEditLink,
   children,
 }: {
   active: boolean;
@@ -85,6 +87,8 @@ export function ComposerLinkMenu({
   communityOrigin?: string | undefined;
   canOpenLink?: ((url: string) => boolean) | undefined;
   onOpenLink?: ((url: string) => boolean) | undefined;
+  /** Opens the link dialog for the link element; false when it can't. */
+  onEditLink?: ((link: Element) => boolean) | undefined;
   children: ReactNode;
 }) {
   const [target, setTarget] = useState<
@@ -93,7 +97,7 @@ export function ComposerLinkMenu({
     }
   >();
   const [open, setOpen] = useState(false);
-  const opening = useRef<"link" | RegisteredPanel>(undefined);
+  const opening = useRef<"link" | "edit" | RegisteredPanel>(undefined);
   const beforePress = useRef<{
     link: Element;
     range: Range;
@@ -221,6 +225,16 @@ export function ComposerLinkMenu({
             setTarget(undefined);
             const requested = opening.current;
             opening.current = undefined;
+            if (requested === "edit") {
+              const input = editor.current;
+              // A link that can no longer be edited returns focus to the draft.
+              if (
+                input &&
+                !(input.contains(target.link) && onEditLink?.(target.link))
+              )
+                input.focus({ preventScroll: true });
+              return;
+            }
             if (
               !requested ||
               (requested !== "link" &&
@@ -269,6 +283,18 @@ export function ComposerLinkMenu({
                 </MenuIcon>
                 Open in browser
               </MenuLinkItem>
+            )}
+            {onEditLink && (
+              <MenuItem
+                onClick={() => {
+                  opening.current = "edit";
+                }}
+              >
+                <MenuIcon>
+                  <PencilSimpleIcon size={16} />
+                </MenuIcon>
+                Edit link
+              </MenuItem>
             )}
             <MenuItem
               onClick={async () => {

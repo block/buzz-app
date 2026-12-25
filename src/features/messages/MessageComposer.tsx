@@ -6439,6 +6439,15 @@ function Composer({
               panels={extensions?.linkPanels}
               communityOrigin={splitPartition(scope)?.communityOrigin}
               canOpenLink={canOpenLink}
+              onEditLink={
+                editingDisabled
+                  ? undefined
+                  : (link) => {
+                      const edit = input.current?.editLink(link);
+                      if (edit) setLinkEdit(edit);
+                      return !!edit;
+                    }
+              }
               onOpenLink={
                 onOpenLink && threadRootId
                   ? (target) =>

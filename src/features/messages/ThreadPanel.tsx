@@ -139,6 +139,11 @@ import {
   useThreadVirtualizer,
 } from "./thread-virtualizer/use-thread-virtualizer";
 
+export type MediaBranch = {
+  subthreadId: string;
+  sourceThreadId: string | undefined;
+};
+
 export type ThreadPanelProps = {
   intro?: ReactNode;
   body?: ConversationWorkspaceProps["body"];
@@ -223,6 +228,7 @@ export type ThreadPanelProps = {
     seconds: number,
     hasComments?: boolean,
     attachments?: ChannelMessage["attachments"],
+    branch?: MediaBranch,
   ): void;
   canOpenLink?: ((target: string) => boolean) | undefined;
 };
@@ -2464,9 +2470,10 @@ function ThreadMessages({
         seconds,
         hasMediaComments,
         attachments,
+        ...(subthreadId ? [{ subthreadId, sourceThreadId }] : []),
       );
     },
-    [rootId, onOpenMediaReview, hasMediaComments],
+    [rootId, onOpenMediaReview, hasMediaComments, subthreadId, sourceThreadId],
   );
   // Without a selected viewer, bare timecodes need one unambiguous video.
   const videoUrls = new Set(

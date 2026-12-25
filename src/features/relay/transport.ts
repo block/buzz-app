@@ -56,23 +56,18 @@ import {
 } from "./read-state-snapshot";
 import type { AgentLibraryReader } from "../agents/library";
 import type { CancelTurn } from "../agents/agent-control";
-import {
-  projectSidebarPreferences,
-  projectWorkspaceGroups,
-  encodeLegacyWorkspaceEnvelope,
-  type SidebarAssignmentMutator,
-  type SidebarSectionOrderMutator,
-  type SidebarSectionRenameMutator,
-  type SidebarSectionEdit,
-  type SidebarSectionRemovalMutator,
-  type SidebarStarMutator,
-  type SidebarSortMutator,
-  type SidebarFilterMutator,
-  type SidebarDecoder,
-  type SidebarMuteMutator,
-  type SidebarPreferences,
-  type SidebarGroups,
+import type {
+  SidebarAssignmentMutator,
+  SidebarSectionOrderMutator,
+  SidebarSectionRenameMutator,
+  SidebarSectionRemovalMutator,
+  SidebarStarMutator,
+  SidebarSortMutator,
+  SidebarFilterMutator,
+  SidebarDecoder,
+  SidebarMuteMutator,
 } from "./sidebar-preferences";
+import { sidebarHost } from "./native-sidebar";
 import { createHostAdmission } from "./host-admission";
 import { communityDestination, relayOrigin } from "../communities/destination";
 import {
@@ -726,11 +721,7 @@ export async function connectBrokerTransport(
     live?: boolean;
     presence?: boolean;
     sidebarPreferences?: boolean;
-    sidebarWorkspaceMigration?: boolean;
-    sidebarSortWrites?: boolean;
-    sidebarFilterWrites?: boolean;
     channelActivity?: boolean;
-    sidebarMuteWrites?: boolean;
     channelKit?: boolean;
     channelIdentity?: boolean;
     membershipAuthority?: boolean;
@@ -741,11 +732,6 @@ export async function connectBrokerTransport(
     artifactSync?: boolean;
     artifactSummaries?: boolean;
     artifactFrameBytes?: number;
-    sidebarPreferenceWrites?: boolean;
-    sidebarSectionRemoval?: boolean;
-    sidebarSectionOrder?: boolean;
-    sidebarSectionRename?: boolean;
-    sidebarStarWrites?: boolean;
     agentLibrary?: boolean;
     agentMemories?: boolean;
     agentLogProof?: boolean;
@@ -854,6 +840,81 @@ export async function connectBrokerTransport(
       return acceptPublish(response, event.id);
     },
   });
+  const query: ReadTransport["query"] = (
+    filters,
+    signal,
+    requestId = "read",
+    priority = "foreground",
+  ) =>
+    measureQuery(endpoint, priority, async (sized) => {
+      const result = await fetch(`${endpoint}/query`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(filters),
+        signal: signal ?? null,
+      });
+      if (!result.ok) throw await relayReadError(result);
+      recordServerTiming(result, profiling, requestId);
+      return profiling.measureAsync("read.verify", requestId, async () =>
+        parseEvents(
+          parseJsonResponse(sized(await result.text())),
+          verify,
+          signal,
+        ),
+      );
+    });
+  const writer = session.writeKinds
+    ? {
+        kinds: session.writeKinds,
+        sign,
+        publish,
+      }
+    : undefined;
+  const sidebar = session.sidebarPreferences
+    ? sidebarHost(
+        {
+          viewer,
+          query,
+          ...(writer ? { writer } : {}),
+          ...(session.relayUrl ? { scope: session.relayUrl } : {}),
+          ...(relayHttpUrl ? { relayHttpUrl } : {}),
+        },
+        {
+          async decode(events, signal) {
+            const result = await fetch(`${endpoint}/sidebar-decode`, {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(events),
+              signal,
+            });
+            if (!result.ok)
+              // A 5xx is the host being unavailable; a 4xx rejects these events.
+              throw new ReadError(
+                result.status >= 500 ? "unavailable" : "invalid-response",
+                `Local decoder failed (HTTP ${result.status})`,
+                result.status,
+              );
+            return result.json();
+          },
+          async sign(coordinate, payload, createdAt, signal) {
+            const result = await fetch(`${endpoint}/sidebar-sign`, {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ coordinate, payload, createdAt }),
+              signal,
+            });
+            if (!result.ok)
+              throw new Error((await readApiFailure(result)).error);
+            return eventDto(await result.json());
+          },
+        },
+      )
+    : undefined;
   const scheduledSends = parseScheduledSendLimits(session.scheduledSends);
   return {
     profiling,
@@ -1126,43 +1187,20 @@ export async function connectBrokerTransport(
           },
         }
       : {}),
-    ...(session.sidebarPreferences
-      ? {
-          async decodeSidebarPreferences(
-            events: readonly RelayEvent[],
-            signal: AbortSignal,
-            legacy?: SidebarGroups,
-          ): Promise<SidebarPreferences> {
-            const result = await fetch(`${endpoint}/sidebar-preferences`, {
-              method: "POST",
-              credentials: "same-origin",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(
-                legacy
-                  ? { events, legacy: encodeLegacyWorkspaceEnvelope(legacy) }
-                  : events,
-              ),
-              signal,
-            });
-            if (!result.ok)
-              // A 5xx is the host being unavailable; a 4xx rejects these events.
-              throw new ReadError(
-                result.status >= 500 ? "unavailable" : "invalid-response",
-                `Local decoder failed (HTTP ${result.status})`,
-                result.status,
-              );
-            return result.json();
-          },
-        }
+    ...(sidebar
+      ? writer
+        ? sidebar
+        : {
+            decodeSidebarPreferences: sidebar.decodeSidebarPreferences,
+            workspaceMigration: sidebar.workspaceMigration,
+            readMainAgent: sidebar.readMainAgent,
+          }
       : {}),
     ...(session.channelIdentity === true
       ? { channelIdentity: true as const }
       : {}),
     ...(session.membershipAuthority === true
       ? { membershipAuthority: true as const }
-      : {}),
-    ...(session.sidebarWorkspaceMigration
-      ? { workspaceMigration: true as const }
       : {}),
     ...(session.searchSort === true ? { searchSort: true as const } : {}),
     ...(session.directMessageAgents === true
@@ -1379,104 +1417,6 @@ export async function connectBrokerTransport(
           },
         }
       : {}),
-    ...(session.sidebarSortWrites
-      ? {
-          async writeSidebarSort(group, mode, sectionIds, signal) {
-            const result = await fetch(`${endpoint}/sidebar-sort`, {
-              method: "POST",
-              credentials: "same-origin",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ group, mode, sectionIds }),
-              signal,
-            });
-            if (!result.ok) {
-              const failure = await readApiFailure(result);
-              throw new Error(failure.error);
-            }
-            const value = (await result.json()) as { groups?: unknown };
-            return (
-              projectSidebarPreferences(
-                undefined,
-                undefined,
-                undefined,
-                {
-                  version: 1,
-                  groups: value.groups,
-                },
-                sectionIds,
-              ).sort ?? {}
-            );
-          },
-        }
-      : {}),
-    ...(session.sidebarFilterWrites
-      ? {
-          async writeSidebarFilter(
-            group,
-            mode,
-            sectionIds,
-            signal,
-            activeWindowSeconds,
-          ) {
-            const result = await fetch(`${endpoint}/sidebar-filter`, {
-              method: "POST",
-              credentials: "same-origin",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                group,
-                mode,
-                sectionIds,
-                activeWindowSeconds,
-              }),
-              signal,
-            });
-            if (!result.ok) {
-              const failure = await readApiFailure(result);
-              throw new Error(failure.error);
-            }
-            const value = (await result.json()) as {
-              groups?: unknown;
-              activeWindowSeconds?: unknown;
-            };
-            const projected = projectSidebarPreferences(
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              sectionIds,
-              {
-                version: 1,
-                groups: value.groups,
-                activeWindowSeconds: value.activeWindowSeconds,
-              },
-            );
-            return {
-              filters: projected.filters ?? {},
-              activeWindowSeconds: projected.activeWindowSeconds ?? {},
-            };
-          },
-        }
-      : {}),
-    ...(session.sidebarMuteWrites
-      ? {
-          async writeSidebarMute(intent, signal) {
-            const result = await fetch(`${endpoint}/sidebar-mute`, {
-              method: "POST",
-              credentials: "same-origin",
-              headers: publicationHeaders(),
-              body: JSON.stringify(intent),
-              signal,
-            });
-            if (!result.ok)
-              throw new Error((await readApiFailure(result)).error);
-            return projectSidebarPreferences(
-              undefined,
-              undefined,
-              await result.json(),
-            ).muted;
-          },
-        }
-      : {}),
     ...(session.channelDetails === true
       ? { channelDetails: routeWriter("channel-details") }
       : {}),
@@ -1496,147 +1436,7 @@ export async function connectBrokerTransport(
     ...(session.identityArchives === true
       ? { identityArchive: routeWriter("identity-archive") }
       : {}),
-    ...(session.sidebarSectionRemoval
-      ? {
-          async removeSidebarSection(
-            sectionId: string,
-            signal: AbortSignal,
-            legacy?: SidebarGroups,
-          ) {
-            const response = await fetch(
-              `${endpoint}/sidebar-section-removal`,
-              {
-                method: "POST",
-                credentials: "same-origin",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(
-                  legacy
-                    ? {
-                        intent: { sectionId },
-                        legacy: encodeLegacyWorkspaceEnvelope(legacy),
-                      }
-                    : { sectionId },
-                ),
-                signal,
-              },
-            );
-            if (!response.ok)
-              throw new Error((await readApiFailure(response)).error);
-            return projectWorkspaceGroups({
-              version: 1,
-              ...(await response.json()),
-            });
-          },
-        }
-      : {}),
-    ...(session.sidebarSectionRename
-      ? {
-          async renameSidebarSection(
-            intent: SidebarSectionEdit & Readonly<{ sectionId: string }>,
-            signal: AbortSignal,
-            legacy?: SidebarGroups,
-          ) {
-            const response = await fetch(`${endpoint}/sidebar-section-rename`, {
-              method: "POST",
-              credentials: "same-origin",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(
-                legacy
-                  ? { intent, legacy: encodeLegacyWorkspaceEnvelope(legacy) }
-                  : intent,
-              ),
-              signal,
-            });
-            if (!response.ok)
-              throw new Error((await readApiFailure(response)).error);
-            return projectWorkspaceGroups({
-              version: 1,
-              ...(await response.json()),
-            });
-          },
-        }
-      : {}),
-    ...(session.sidebarSectionOrder
-      ? {
-          async writeSidebarSectionOrder(
-            sectionIds: readonly string[],
-            signal: AbortSignal,
-            legacy?: SidebarGroups,
-          ) {
-            const response = await fetch(`${endpoint}/sidebar-section-order`, {
-              method: "POST",
-              credentials: "same-origin",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(
-                legacy
-                  ? {
-                      intent: { sectionIds },
-                      legacy: encodeLegacyWorkspaceEnvelope(legacy),
-                    }
-                  : { sectionIds },
-              ),
-              signal,
-            });
-            if (!response.ok)
-              throw new Error((await readApiFailure(response)).error);
-            return projectWorkspaceGroups({
-              version: 1,
-              ...(await response.json()),
-            });
-          },
-        }
-      : {}),
-    ...(session.sidebarPreferenceWrites
-      ? {
-          async writeSidebarAssignment(intent, signal, legacy) {
-            const result = await fetch(`${endpoint}/sidebar-assignment`, {
-              method: "POST",
-              credentials: "same-origin",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(
-                legacy
-                  ? { intent, legacy: encodeLegacyWorkspaceEnvelope(legacy) }
-                  : intent,
-              ),
-              signal,
-            });
-            if (!result.ok) {
-              const failure = await readApiFailure(result);
-              throw new Error(failure.error);
-            }
-            return projectWorkspaceGroups({
-              version: 1,
-              ...(await result.json()),
-            });
-          },
-        }
-      : {}),
-    ...(session.sidebarStarWrites
-      ? {
-          async writeSidebarStar(intent, signal) {
-            const result = await fetch(`${endpoint}/sidebar-star`, {
-              method: "POST",
-              credentials: "same-origin",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(intent),
-              signal,
-            });
-            if (!result.ok)
-              throw new Error((await readApiFailure(result)).error);
-            return projectSidebarPreferences(undefined, await result.json())
-              .starred;
-          },
-        }
-      : {}),
-    ...(session.writeKinds
-      ? {
-          writer: {
-            kinds: session.writeKinds,
-            sign,
-            publish,
-          },
-        }
-      : {}),
+    ...(writer ? { writer } : {}),
     // Artifact saves are the viewer's own kind 45010 events, signed and
     // published through the ordinary routes, which admit that kind and leave
     // write permission to the relay. The broker checks the signed frame.
@@ -1729,27 +1529,7 @@ export async function connectBrokerTransport(
         session.relayUrl,
         size,
       ),
-    query: (filters, signal, requestId = "read", priority = "foreground") =>
-      measureQuery(endpoint, priority, async (sized) => {
-        const result = await fetch(`${endpoint}/query`, {
-          method: "POST",
-          credentials: "same-origin",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(filters),
-          signal: signal ?? null,
-        });
-        if (!result.ok) throw await relayReadError(result);
-        recordServerTiming(result, profiling, requestId);
-        return profiling.measureAsync("read.verify", requestId, async () =>
-          parseEvents(
-            parseJsonResponse(sized(await result.text())),
-            verify,
-            signal,
-          ),
-        );
-      }),
+    query,
   };
 }
 

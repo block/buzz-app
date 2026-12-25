@@ -2167,6 +2167,9 @@ if (ctx.agents.toolRequests === true)
   and `context` holds the conversation as the call named it, without `session`.
 - An answer that still waits for a busy agent when the app stops, or whose turn
   could not start, is told later.
+- Before a Yes counts, Buzz confirms that this copy still runs the agent. If
+  another copy runs it, or that can't be confirmed, `call` does not run and the
+  request stays open.
 - `call` has no timeout, and automatic updates wait for it as they do for a
   working agent. The agent's type cannot change meanwhile either, so limit
   your own waits. `client.signal` aborts when the agent is deleted or stops running in this copy of Buzz, your plugin is

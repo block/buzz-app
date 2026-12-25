@@ -794,6 +794,54 @@ it.each([
   },
 );
 
+it("runs an approved call only once this copy is confirmed to hold the agent", async () => {
+  const f = await asking();
+  const { requestId } = await f.call({ to: "ada", amount: 5 });
+  const yes = () => f.review.approve(requestId, shown(f.review, requestId));
+  let confirm = (_: boolean) => {};
+  f.native.claim.mockClear();
+  f.native.claim.mockImplementationOnce(
+    () => new Promise((resolve) => (confirm = resolve)),
+  );
+  const run = yes();
+  await vi.waitFor(() => expect(f.native.claim).toHaveBeenCalled());
+  await expect(yes()).rejects.toThrow("being answered");
+  expect(f.pay).not.toHaveBeenCalled();
+  // Not answered yet either: a restart now leaves it open.
+  const saved = createToolRequests(f.storage);
+  await saved.ready;
+  expect(saved.get(requestId)?.state).toBe("pending");
+  confirm(true);
+  await expect(run).resolves.toMatchObject({ outcome: { status: "done" } });
+  expect(f.pay).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["another copy holds the agent", "Another copy of Buzz"],
+  ["that cannot be read", "could not confirm"],
+  ["nothing answers", "could not confirm"],
+])("leaves a request open on a Yes when %s", async (when, says) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const f = await asking();
+  const { requestId } = await f.call({ to: "ada", amount: 5 });
+  f.native.claim.mockImplementation(async () => {
+    if (when === "nothing answers") return new Promise<boolean>(() => {});
+    if (when === "that cannot be read") throw new Error("No hosting");
+    return false;
+  });
+  const refused = expect(
+    f.review.approve(requestId, shown(f.review, requestId)),
+  ).rejects.toThrow(says);
+  await vi.advanceTimersByTimeAsync(11_000);
+  await refused;
+  expect(f.pay).not.toHaveBeenCalled();
+  expect(f.review.get(requestId)?.state).toBe("pending");
+  // The owner can still answer it.
+  await f.review.answer(requestId, "denied");
+  expect(f.review.get(requestId)?.state).toBe("denied");
+});
+
 it("lets another copy take the agent once a call ends, also after a claim that failed", async () => {
   const f = await asking();
   const { requestId } = await f.call({ to: "ada@example.org", amount: 5 });
@@ -898,6 +946,7 @@ it("refuses an approved call that the agent's protection forbids by the time of 
   const identities: AgentIdentity[] = [echo];
   const f = await asking({ identities, protection: true });
   let allowed = false;
+  let meanwhile = () => {};
   const checked: unknown[] = [];
   f.plugin.agentProtection.register({
     processProtection: { readOnlyPaths: [], hiddenPaths: [] },
@@ -906,6 +955,7 @@ it("refuses an approved call that the agent's protection forbids by the time of 
       let text = "";
       for await (const part of evidence.read()) text += part;
       checked.push([kind, JSON.parse(session).channel, JSON.parse(text)]);
+      meanwhile();
       return allowed;
     },
   });
@@ -939,6 +989,21 @@ it("refuses an approved call that the agent's protection forbids by the time of 
     text: expect.stringMatching(refusal),
   });
   allowed = true;
+  // Another copy takes the agent while the check runs.
+  meanwhile = () => void f.native.claim.mockResolvedValue(false);
+  await expect(
+    f.review.approve(second, shown(f.review, second)),
+  ).rejects.toThrow("Another copy of Buzz");
+  expect(f.pay).not.toHaveBeenCalled();
+  expect(f.review.get(second)?.state).toBe("pending");
+  meanwhile = () => {};
+  f.native.claim.mockResolvedValue(true);
+  f.connect(false);
+  f.connect(true);
+  await vi.waitFor(() => {
+    const request = f.review.get(second);
+    expect(request && f.review.blocked(request)).toBeUndefined();
+  });
   await f.review.approve(second, shown(f.review, second));
   expect(f.pay).toHaveBeenCalledOnce();
 });

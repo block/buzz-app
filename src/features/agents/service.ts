@@ -963,20 +963,17 @@ async function runToolRequest(
     ended.abort();
   }
 }
-/** `runToolRequest`, with the agent's protection checking the call as saved
- * before it runs, and what the tool returned or threw before the agent hears
- * it, as `callSessionTool` does for an ordinary call. A call the check
- * refuses is not made, and a result it refuses is not saved either. */
-async function checkedToolRequest(
+/** Asks the agent's protection about a request: why it refuses `action`;
+ * undefined when it doesn't. */
+function toolRequestCheck(
   service: object,
   request: ToolRequest,
   running: AbortSignal,
-): Promise<Reply | undefined> {
+) {
   const protection = () =>
     toolRequestHostOf(service).protection(request.agent as AgentKey);
   const before = protection();
-  /** Why the agent's protection refuses `action`; undefined when it doesn't. */
-  const refusal = async (
+  return async (
     action: Readonly<{
       kind: "tool" | "tool-result";
       content: unknown;
@@ -995,16 +992,57 @@ async function checkedToolRequest(
       return error instanceof Error ? error.message : String(error);
     }
   };
-  // The policy may have changed since the agent asked.
+}
+/** What a Yes waits for before it counts: this copy is confirmed to hold the
+ * agent, and the agent's protection checks the call as saved, since the policy
+ * may have changed after the agent asked. Gives why the protection refuses it.
+ * Throws, and the request stays open, when anything else keeps it from running
+ * or can't be told. */
+async function confirmToolRequest(
+  service: object,
+  request: ToolRequest,
+  held: NonNullable<ReturnType<AgentRunners["holdCall"]>>,
+) {
+  const confirm = async () => {
+    const holds = await held.confirm();
+    const why =
+      holds === false
+        ? `Another copy of Buzz runs ${request.name} now`
+        : holds === undefined
+          ? `Buzz could not confirm that it still runs ${request.name}`
+          : (toolRequestBlocked(service, request) ??
+            (held.signal.aborted
+              ? `${request.name} changed in the meantime`
+              : undefined));
+    if (why)
+      throw new Error(
+        `${why}. Nothing was run, and the request is still open. Try again`,
+      );
+  };
+  await confirm();
   const args = JSON.parse(request.arguments) as Record<string, unknown>;
-  const forbidden = await refusal({
+  const forbidden = await toolRequestCheck(
+    service,
+    request,
+    held.signal,
+  )({
     kind: "tool",
     content: { title: request.tool, arguments: args },
     ...(typeof args.command === "string" ? { command: args.command } : {}),
   });
-  // An agent lost meanwhile ended the check too: the run then says so.
-  if (forbidden !== undefined && !running.aborted)
-    throw new Error(`The tool was not called: ${forbidden}`);
+  // The check can take minutes, in which another copy may take the agent.
+  await confirm();
+  return forbidden;
+}
+/** `runToolRequest`, with the agent's protection checking what the tool
+ * returned or threw before the agent hears it, as `callSessionTool` does for
+ * an ordinary call. What it refuses is not saved either. */
+async function checkedToolRequest(
+  service: object,
+  request: ToolRequest,
+  running: AbortSignal,
+): Promise<Reply | undefined> {
+  const refusal = toolRequestCheck(service, request, running);
   let result: Reply | undefined;
   try {
     result = await runToolRequest(service, request, running);
@@ -3222,16 +3260,20 @@ export class AgentsService extends Service implements Agents {
       /** `shown` is the `requestHash` of exactly what the owner read. */
       approve: async (id: string, shown: string) => {
         let held: ReturnType<AgentRunners["holdCall"]>;
+        let forbidden: string | undefined;
         try {
           const done = await store.approve(
             id,
             shown,
-            async (request) =>
-              held && checkedToolRequest(this, request, held.signal),
-            (request) => {
+            async (request) => {
+              if (forbidden !== undefined)
+                throw new Error(`The tool was not called: ${forbidden}`);
+              return held && checkedToolRequest(this, request, held.signal);
+            },
+            async (request) => {
               const blocked = toolRequestBlocked(this, request);
               if (blocked) throw new Error(blocked);
-              // Held from the claim until the outcome is saved and the agent's
+              // Held from the click until the outcome is saved and the agent's
               // wake is queued, which counts as work itself.
               held = toolRequestHostOf(this).hold(
                 request.agent as AgentKey,
@@ -3241,6 +3283,7 @@ export class AgentsService extends Service implements Agents {
                 throw new Error(
                   "Buzz is installing an update. Nothing was run. Answer again after it",
                 );
+              forbidden = await confirmToolRequest(this, request, held);
             },
           );
           settleToolRequests(this);

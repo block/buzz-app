@@ -52,6 +52,7 @@ import {
   type ReadFilter,
   type RelayEvent,
 } from "../relay/events";
+import { withTimeout } from "../../plugins/timeout";
 import { wake, wakePrompt } from "../agent-harness/wakes";
 import {
   type PluginTrigger,
@@ -1287,17 +1288,21 @@ export class AgentRunners {
   /** Counts a call of `plugin`'s tool that the agent's owner approved, which
    * runs outside any turn, as work until `release`, and keeps the agent from
    * other copies of the app. `signal` aborts once this copy no longer runs the
-   * agent (`stopCalls`). Undefined while starts are held. */
+   * agent (`stopCalls`). `confirm` asks the native claim whether this copy
+   * holds the agent, with its protection as it is here: undefined when that
+   * is not known in time. Undefined while starts are held. */
   holdCall(key: AgentKey, plugin: string) {
     const runner = this.runners.get(key);
     if (!runner || this.startHolds > 0) return;
     const call = { runner, plugin, stop: new AbortController() };
     this.calls.add(call);
     this.noteWorking();
-    // Asks now whether another copy took the agent, not at the next tick.
-    void this.drain(runner);
     return {
       signal: call.stop.signal,
+      confirm: () =>
+        withTimeout(this.claim(runner), "The claim was not answered").catch(
+          () => undefined,
+        ),
       release: () => {
         this.calls.delete(call);
         this.noteWorking();

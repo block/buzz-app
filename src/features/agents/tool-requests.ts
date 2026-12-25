@@ -482,8 +482,9 @@ export function createToolRequests(
   const open = (id: string) => {
     const request = requests.get(id);
     if (!request) throw new Error("No such request on this device");
-    if (request.state !== "pending" || busy.has(id))
+    if (request.state !== "pending")
       throw new Error("This request was already answered");
+    if (busy.has(id)) throw new Error("This request is being answered");
     if (toolRequestExpired(request, now()))
       throw new Error("This request has expired");
     return request;
@@ -641,7 +642,7 @@ export function createToolRequests(
      * `run` with the request as saved, at most once for all time, and saves
      * how it ended: unknown when `run` was cut off, and so has no result. One
      * saved otherwise than it was shown is refused and stays open, for the
-     * owner to read again. `prepare` runs before the request is claimed and
+     * owner to read again. `prepare` ends before the request is claimed and
      * throws while the tool cannot run now; the request then stays open. Once
      * claimed, a request is never run again, whatever happens to this call or
      * the app. */
@@ -649,7 +650,7 @@ export function createToolRequests(
       id: string,
       shown: string,
       run: (request: ToolRequest) => Promise<Reply | undefined>,
-      prepare: (request: ToolRequest) => void = () => {},
+      prepare: (request: ToolRequest) => Promise<void> = async () => {},
     ) {
       await loaded;
       open(id);
@@ -665,9 +666,9 @@ export function createToolRequests(
           "This request is not what was shown. Nothing was run. Read it again before you answer",
         );
       }
-      prepare(request);
       busy.add(id);
       try {
+        await prepare(request);
         const approved = await save(await claim(request, "approved"));
         let outcome: ToolRequestOutcome;
         try {

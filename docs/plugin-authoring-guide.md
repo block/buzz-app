@@ -1823,6 +1823,15 @@ clipped. Buzz still owns corner clipping, the vertical height limit and
 scroll, drag-to-reorder, and the padded titled Retry fallback when the body
 throws. An older host ignores `padding` and draws default padding.
 
+`resizable: true` gives a titled card the grip and **See all** row of Buzz's
+own sections, instead of scrolling a tall body inside the card. Check
+`sidebarSections.resizableCards === true` before relying on it; an older host
+ignores it and scrolls. Render every row with `Row`: the host counts those,
+shows as many as the person chose, and remembers that per community on the
+device. **See all** opens the body on a page over the whole sidebar, and the
+card's body unmounts while it shows there, so keep state that must survive
+outside the component. A card without a header can't be resizable.
+
 `register` is a shorthand for a card whose body lists `rows` with `Row`.
 
 The optional `sidebarRows` service changes how the sidebar draws and orders

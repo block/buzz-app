@@ -3232,6 +3232,12 @@ export class AgentsService extends Service implements Agents {
       throw new Error(
         "askOwner is a function, on a tool that is neither hosted nor an operation's",
       );
+    // A request is kept, shown and run under its plugin's id, so only an owner
+    // the runtime issued counts, not an id any scope can claim.
+    if (tool.askOwner && !isIssuedOwner(this.ctx.pluginOwner))
+      throw new Error(
+        "A tool that asks the owner must be added by an installed plugin",
+      );
     // Reserved from registration, not activation: plugins starting together
     // are not active yet, and the second to take a name must fail.
     if (this.toolNames.held(this.ctx, tool.name))

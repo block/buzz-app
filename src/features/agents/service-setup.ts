@@ -1,3 +1,4 @@
+import { issuedOwner } from "../../plugins/provenance";
 import { createLocalAgentActivity } from "./local-activity";
 import { Context } from "@deepseek-ai/cordis";
 import { expect, vi } from "vitest";
@@ -157,11 +158,13 @@ export async function setup({
     binding,
     deviceSettings,
   );
-  const example = Object.freeze({
-    id: "example",
-    revision,
-    agentPromptSections: promptSections,
-  });
+  const example = issuedOwner(
+    Object.freeze({
+      id: "example",
+      revision,
+      agentPromptSections: promptSections,
+    }),
+  );
   owners.set(example.id, example);
   const plugin = ctx.extend({ pluginOwner: example });
   const run =

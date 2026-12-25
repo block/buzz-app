@@ -3,7 +3,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { appClient } from "../../buzz-mcp/app-client";
 import type { BuzzClient, Context } from "../../buzz-mcp/client";
 import { callSessionTool } from "../../buzz-mcp/session-tools";
-import { bundledOwner } from "../../plugins/provenance";
+import { bundledOwner, issuedOwner } from "../../plugins/provenance";
 import { threadReference } from "../relay/thread-reference";
 import type { RelayEvent } from "../relay/events";
 import type { AgentConfigStore, Subject } from "./agent-config";
@@ -393,7 +393,9 @@ async function asking(
   await held(f.native);
   const pay = vi.fn(async (_client, _context, args) => `paid ${args.amount}`);
   const { agents } = plugin
-    ? f.ctx.extend({ pluginOwner: { id: plugin, revision: "1" } as never })
+    ? f.ctx.extend({
+        pluginOwner: issuedOwner({ id: plugin, revision: "1" }) as never,
+      })
     : f.plugin;
   agents.addTool({
     name: "example_pay",
@@ -1125,6 +1127,17 @@ it("gives an agent, and a plugin, no way to answer a request", async () => {
   ).toThrow();
   expect(f.pay).not.toHaveBeenCalled();
   expect(f.review.get(requestId)?.state).toBe("pending");
+
+  // Nor add a tool that asks as another plugin, whose name it can only claim.
+  expect(() =>
+    agents({ ...f.plugin.pluginOwner }).addTool({
+      name: "example_refund",
+      description: "Pay back.",
+      inputSchema: { type: "object" },
+      askOwner: () => ({ question: "Pay back?" }),
+      call: async () => "paid back",
+    }),
+  ).toThrow();
 
   // A call the tool itself says needs no answer runs at once.
   expect(

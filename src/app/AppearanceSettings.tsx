@@ -1,5 +1,10 @@
 import { Select } from "../shared/design-system/ui/Select";
 import { ACCENTS, accentButtonStyle } from "../shared/theme/accent";
+import {
+  FONT_FAMILIES,
+  FONT_FAMILY_LABELS,
+  isFontFamily,
+} from "../shared/theme/font-family";
 
 import { IconButton } from "../shared/design-system/ui/IconButton";
 import {
@@ -171,6 +176,8 @@ export function AppearanceSettings({
     messageWidthError,
     fontScale,
     fontError,
+    fontFamily,
+    fontFamilyError,
     accent,
     accentError,
     contrast,
@@ -259,6 +266,29 @@ export function AppearanceSettings({
                   />
                 )}
               </fieldset>
+            }
+          />
+          <PreferenceRow
+            title="Font"
+            subtitle="Code keeps its monospace font."
+            trailing={
+              <Select
+                variant="compact"
+                label="Font"
+                value={fontFamily}
+                groups={[
+                  {
+                    label: "Font",
+                    options: FONT_FAMILIES.map((value) => ({
+                      value,
+                      label: FONT_FAMILY_LABELS[value],
+                    })),
+                  },
+                ]}
+                onValueChange={(value) => {
+                  if (isFontFamily(value)) appearance.setFontFamily(value);
+                }}
+              />
             }
           />
           <PreferenceRow
@@ -934,6 +964,17 @@ export function AppearanceSettings({
               onClick={() => appearance.setFontScale(fontScale)}
             >
               Retry saving interface size
+            </Button>
+          </ToastNotice>
+        )}
+        {active && fontFamilyError && (
+          <ToastNotice title="Font wasn’t saved" description={fontFamilyError}>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => appearance.setFontFamily(fontFamily)}
+            >
+              Retry saving font
             </Button>
           </ToastNotice>
         )}

@@ -1,11 +1,12 @@
 import type { Agents } from "../agents/service";
 import type { RelayData, RelaySnapshot } from "../relay/service";
 import type { RelaySession } from "../relay/session";
-import { dmVoiceAgent } from "./dm-agent";
+import { remoteVoiceParents } from "./dm-agent";
 import { huddleRoom } from "./lifecycle";
 import type { EventData } from "../relay/events";
 import { recentHuddles } from "./discovery";
 import type { HuddleSnapshot, Huddles } from "./service";
+import type { VoiceCallSnapshot } from "./voice";
 
 const idle: HuddleSnapshot = { phase: "idle", muted: false, participants: [] };
 
@@ -80,23 +81,21 @@ function ownerAdmissions(
 }
 
 /** A phone can supply the owner's audio while this desktop hosts their agent.
- * Only an eligible DM peer explicitly added to the room can receive a seat.
+ * Only an eligible agent explicitly added to the room can receive a seat.
  * The native connection independently verifies membership and owner presence. */
-export function remoteDmVoiceCalls(relay: RelayData, agents: Agents) {
+export function remoteVoiceCalls(relay: RelayData, agents: Agents) {
   let connection: RelaySnapshot | undefined;
   let view: ReturnType<RelaySession["observe"]> | undefined;
-  let stopView: (() => void) | undefined;
+  let parents: ReturnType<typeof remoteVoiceParents> = [];
   let stopChannels: (() => void) | undefined;
   let stopChoices: (() => void) | undefined;
-  let filterKey = "";
-  let snapshot = idle;
-  let selectedAgent: string | undefined;
+  let snapshot: VoiceCallSnapshot = idle;
   let admissions: string[] = [];
   let epoch = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
   const listeners = new Set<() => void>();
-  function publish(next: HuddleSnapshot) {
+  function publish(next: VoiceCallSnapshot) {
     if (JSON.stringify(next) === JSON.stringify(snapshot)) return;
     snapshot = next;
     for (const listener of listeners) listener();
@@ -104,41 +103,40 @@ export function remoteDmVoiceCalls(relay: RelayData, agents: Agents) {
   function refresh() {
     clearTimeout(timer);
     const current = connection;
-    const events = view?.snapshot().events ?? [];
     if (
       !current?.scope ||
-      !current.viewer ||
       !current.origin ||
+      !current.viewer ||
       current.status !== "ready" ||
       current.cached
     ) {
-      selectedAgent = undefined;
+      admissions = [];
       publish(idle);
       return;
     }
     const { scope, viewer, origin } = current;
     const now = Date.now() / 1000;
-    const future = events
-      .filter(
-        (event) =>
+    let deadline: number | undefined;
+    const parentIds = new Set(parents.map(({ parent }) => parent.id));
+    const eventsByParent = new Map<string, EventData[]>();
+    for (const event of view?.snapshot().events ?? []) {
+      for (const [tag, id] of event.tags) {
+        if (tag !== "h" || !id || !parentIds.has(id)) continue;
+        if (
           event.kind === 48100 &&
           event.created_at > now &&
-          event.created_at <= now + 30,
-      )
-      .map((event) => event.created_at);
-    let deadline = future.length ? Math.min(...future) : undefined;
-    const calls = current.session.channels
-      .list()
-      .channels.flatMap((parent) => {
-        const destination = {
-          scope: scope,
-          viewer: viewer,
-          relayUrl: origin,
-          channelId: parent.id,
-          channelName: parent.name,
-        };
-        const agent = dmVoiceAgent(current, destination, agents, parent);
-        if (agent?.type !== "buzz.codex/codex") return [];
+          event.created_at <= now + 30
+        )
+          deadline = Math.min(deadline ?? Infinity, event.created_at);
+        const events = eventsByParent.get(id);
+        if (events) events.push(event);
+        else eventsByParent.set(id, [event]);
+      }
+    }
+    const calls = parents
+      .flatMap(({ parent, voiceAgents }) => {
+        const events = eventsByParent.get(parent.id);
+        if (!events) return [];
         return recentHuddles(
           events,
           parent.id,
@@ -153,15 +151,7 @@ export function remoteDmVoiceCalls(relay: RelayData, agents: Agents) {
             viewer,
           );
           if (!admissions.length) return [];
-          return [
-            {
-              room,
-              destination,
-              participants: [viewer],
-              admissions,
-              agent: agent.pubkey,
-            },
-          ];
+          return [{ room, parent, admissions, voiceAgents }];
         });
       })
       .sort(
@@ -171,25 +161,29 @@ export function remoteDmVoiceCalls(relay: RelayData, agents: Agents) {
       );
     const call = calls[0];
     if (!call) {
-      selectedAgent = undefined;
       admissions = [];
       publish(idle);
     } else {
       if (
         snapshot.room !== call.room.id ||
-        selectedAgent !== call.agent ||
         !call.admissions.some((id) => admissions.includes(id))
       )
         epoch++;
-      selectedAgent = call.agent;
       admissions = call.admissions;
       publish({
         phase: "connected",
-        id: `remote:${call.room.id}:${call.agent}:${epoch}`,
+        id: `remote:${call.room.id}:${epoch}`,
         room: call.room.id,
-        destination: call.destination,
-        participants: call.participants,
+        destination: {
+          scope,
+          viewer,
+          relayUrl: origin,
+          channelId: call.parent.id,
+          channelName: call.parent.name,
+        },
+        participants: [viewer],
         muted: false,
+        remoteVoiceAgents: call.voiceAgents,
       });
       deadline = Math.min(deadline ?? Infinity, call.room.startedAt + 3600);
     }
@@ -200,46 +194,17 @@ export function remoteDmVoiceCalls(relay: RelayData, agents: Agents) {
   function watch() {
     const current = connection;
     if (!current || disposed) return;
-    const ids = current.session.channels
-      .list()
-      .channels.filter(
-        (channel) =>
-          current.scope &&
-          current.viewer &&
-          current.origin &&
-          dmVoiceAgent(
-            current,
-            {
-              scope: current.scope,
-              viewer: current.viewer,
-              relayUrl: current.origin,
-              channelId: channel.id,
-              channelName: channel.name,
-            },
-            agents,
-            channel,
-          )?.type === "buzz.codex/codex",
-      )
-      .map((channel) => channel.id)
-      .sort();
-    const key = ids.join(":");
-    if (key !== filterKey) {
-      filterKey = key;
-      stopView?.();
-      view?.dispose();
-      view = undefined;
-      if (ids.length && current.status === "ready" && !current.cached) {
-        view = current.session.observe([
-          {
-            kinds: [48100, 48101, 48102, 48103],
-            "#h": ids,
-            since: Math.floor(Date.now() / 1000) - 3600,
-            limit: 500,
-          },
-        ]);
-        stopView = view.subscribe(refresh);
-        void view.refresh();
-      }
+    parents = remoteVoiceParents(current, agents);
+    if (!view && parents.length && current.viewer) {
+      // Keep call evidence across list changes. All joins establish the
+      // generation, and the owner's admissions get their own catch-up budget.
+      const since = Math.floor(Date.now() / 1000) - 3600;
+      view = current.session.observe([
+        { kinds: [48100, 48101, 48102, 48103], since, limit: 500 },
+        { kinds: [48101, 48102], "#p": [current.viewer], since, limit: 500 },
+      ]);
+      view.subscribe(refresh);
+      void view.refresh();
     }
     refresh();
   }
@@ -247,6 +212,8 @@ export function remoteDmVoiceCalls(relay: RelayData, agents: Agents) {
     const next = relay.snapshot();
     if (
       connection?.session === next.session &&
+      connection.scope === next.scope &&
+      connection.viewer === next.viewer &&
       connection.status === next.status &&
       connection.cached === next.cached
     ) {
@@ -256,13 +223,13 @@ export function remoteDmVoiceCalls(relay: RelayData, agents: Agents) {
     }
     stopChannels?.();
     stopChoices?.();
-    stopView?.();
     view?.dispose();
     view = undefined;
-    filterKey = "";
     connection = next;
     publish(idle);
-    stopChannels = next.session.channels.subscribeList(watch);
+    stopChannels = next.session.channels.subscribeList(watch, {
+      traffic: false,
+    });
     stopChoices = next.session.agentChoices.subscribe(watch);
     next.session.agentChoices.ensure(false, true);
     watch();
@@ -272,7 +239,6 @@ export function remoteDmVoiceCalls(relay: RelayData, agents: Agents) {
   connect();
   return {
     snapshot: () => snapshot,
-    voiceAgent: () => selectedAgent,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {
@@ -286,7 +252,6 @@ export function remoteDmVoiceCalls(relay: RelayData, agents: Agents) {
       stopAgents();
       stopChannels?.();
       stopChoices?.();
-      stopView?.();
       view?.dispose();
       publish(idle);
       listeners.clear();
@@ -295,15 +260,17 @@ export function remoteDmVoiceCalls(relay: RelayData, agents: Agents) {
 }
 
 /** One seat owner arbitrates local and phone calls, preserving native exclusivity. */
-export function withRemoteDmVoiceCalls(
+export function withRemoteVoiceCalls(
   huddles: Huddles,
-  remote: ReturnType<typeof remoteDmVoiceCalls>,
+  remote: ReturnType<typeof remoteVoiceCalls>,
 ) {
   return {
-    snapshot: () =>
-      ["connecting", "connected", "leaving"].includes(huddles.snapshot().phase)
-        ? huddles.snapshot()
-        : remote.snapshot(),
+    snapshot: () => {
+      const local = huddles.snapshot();
+      return ["connecting", "connected", "leaving"].includes(local.phase)
+        ? local
+        : remote.snapshot();
+    },
     subscribe(listener: () => void) {
       const local = huddles.subscribe(listener),
         other = remote.subscribe(listener);
@@ -312,10 +279,6 @@ export function withRemoteDmVoiceCalls(
         other();
       };
     },
-    voiceAgent: () =>
-      ["connecting", "connected", "leaving"].includes(huddles.snapshot().phase)
-        ? undefined
-        : remote.voiceAgent(),
     voiceListening: huddles.voiceListening,
     voiceThinking: huddles.voiceThinking,
   };

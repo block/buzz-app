@@ -854,6 +854,10 @@ voice. An agent hears whatever your microphone picks up, including people near
 you, and audio sent just before someone leaves can be credited to whoever takes
 their place.
 
+When you join a Solo chat Huddle from your phone, an invited Codex agent can
+keep talking after you leave the call on your computer. Keep the desktop app
+and the agent running. The agent must belong to both the Solo chat and the Huddle.
+
 On macOS 14 or later, pressing the stem of AirPods or Beats mutes and unmutes
 the huddle like the mute button, and both play the system's mute sounds. The
 stem works when the huddle uses the system's default microphone.

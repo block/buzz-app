@@ -1,6 +1,6 @@
 import {
-  remoteDmVoiceCalls,
-  withRemoteDmVoiceCalls,
+  remoteVoiceCalls,
+  withRemoteVoiceCalls,
 } from "../../features/huddle/remote-dm-voice";
 import { dmVoiceAgent } from "../../features/huddle/dm-agent";
 import { createHuddleVoices } from "../../features/huddle/voice";
@@ -36,9 +36,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
     (connection, destination) =>
       dmVoiceAgent(connection, destination, ctx.agents)?.pubkey,
   );
-  const remoteVoices = remoteDmVoiceCalls(ctx.relay, ctx.agents);
+  const remoteVoices = remoteVoiceCalls(ctx.relay, ctx.agents);
   const stopVoices = createHuddleVoices(
-    withRemoteDmVoiceCalls(huddles, remoteVoices),
+    withRemoteVoiceCalls(huddles, remoteVoices),
     ctx.agents,
     ctx.relay,
     nativeHuddles,

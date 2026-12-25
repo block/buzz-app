@@ -1,24 +1,28 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { Agent, Agents } from "../agents/service";
 import type { RelayData, RelaySnapshot } from "../relay/service";
-import type { EventData } from "../relay/events";
-import { remoteDmVoiceCalls, withRemoteDmVoiceCalls } from "./remote-dm-voice";
+import type { ChannelSummary } from "../relay/contracts";
+import type { EventData, ReadFilter } from "../relay/events";
+import { matchesEvent } from "../relay/projection";
+import { remoteVoiceCalls, withRemoteVoiceCalls } from "./remote-dm-voice";
 import { createHuddleVoices } from "./voice";
 import type { Huddles, HuddleSnapshot } from "./service";
 import type { HuddleBridge, HuddleUpdate } from "./bridge";
 
 const owner = "a".repeat(64),
   peer = "b".repeat(64),
-  authority = "c".repeat(64);
+  authority = "c".repeat(64),
+  otherPeer = "0".repeat(64);
 const parent = "00000000-0000-4000-8000-000000000001",
   room = "00000000-0000-4000-8000-000000000002";
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
   for (const stop of cleanups.splice(0).reverse()) await stop();
 });
-function fixture() {
+function fixture(channelType: "dm" | "solo" = "dm") {
   const channels = new Set<() => void>(),
-    views = new Set<() => void>(),
+    choiceListeners = new Set<() => void>(),
+    views = new Set<(event: EventData) => void>(),
     connections = new Set<() => void>(),
     local = new Set<() => void>();
   const subscribe = (set: Set<() => void>) => (fn: () => void) => {
@@ -50,13 +54,15 @@ function fixture() {
       ["p", member],
     ],
   });
-  let events = [event(48100, owner, now - 2)];
-  const others: { id: string; name: string }[] = [];
-  const dm = {
+  let recent = [event(48100, owner, now - 2)];
+  const others: ChannelSummary[] = [];
+  const chat = {
     id: parent,
     name: "Codex",
-    channelType: "dm",
-    members: [owner, peer],
+    channelType,
+    archived: false,
+    members: channelType === "solo" ? [owner, otherPeer, peer] : [owner, peer],
+    viewerMembership: { pubkey: owner, joined: true },
   };
   const backing = {
     id: room,
@@ -77,18 +83,41 @@ function fixture() {
   const input = vi.fn(),
     close = vi.fn();
   const voice = vi.fn(async () => ({ input, close }));
+  const running =
+    channelType === "solo"
+      ? [{ ...agent, pubkey: otherPeer, key: otherPeer }, agent]
+      : [agent];
+  const selectable = new Set(running.map(({ pubkey }) => pubkey));
   const agents = {
-    snapshot: () => ({ status: "ready", running: [agent] }),
+    snapshot: () => ({ status: "ready", running }),
     subscribe: subscribe(channels),
-    types: () => [{ key: agent.type, voice }],
+    types: () => [
+      { key: "buzz.codex/codex", voice },
+      { key: "buzz.claude/claude", voice },
+    ],
     reserveVoice: () => () => {},
   } as unknown as Agents;
-  const view = {
-    snapshot: () => ({ events, status: "ready" }),
-    subscribe: subscribe(views),
-    refresh: vi.fn(async () => {}),
-    dispose: vi.fn(),
-  };
+  function observe(filters: readonly ReadFilter[]) {
+    const matches = (event: EventData) =>
+      filters.some((filter) => matchesEvent(event, filter));
+    let events = recent.filter(matches);
+    const listeners = new Set<() => void>();
+    const receive = (event: EventData) => {
+      if (!matches(event)) return;
+      events = [...events, event];
+      for (const listener of listeners) listener();
+    };
+    views.add(receive);
+    return {
+      snapshot: () => ({ events, status: "ready" }),
+      subscribe: subscribe(listeners),
+      refresh: async () => {},
+      dispose() {
+        views.delete(receive);
+        listeners.clear();
+      },
+    };
+  }
   let connection = {
     status: "ready",
     scope: "scope",
@@ -97,16 +126,18 @@ function fixture() {
     session: {
       viewer: owner,
       relayAuthor: authority,
-      observe: vi.fn(() => view),
+      observe,
       channels: {
-        list: vi.fn(() => ({ channels: [dm, backing, ...others] })),
-        get: (id: string) => (id === room ? backing : dm),
+        list: vi.fn(() => ({ channels: [chat, backing, ...others] })),
+        get: (id: string) => (id === room ? backing : chat),
         resolve: vi.fn(async () => {}),
         subscribeList: subscribe(channels),
       },
       agentChoices: {
-        snapshot: () => ({ selectable: [{ pubkey: peer }] }),
-        subscribe: subscribe(channels),
+        snapshot: () => ({
+          selectable: [...selectable].map((pubkey) => ({ pubkey })),
+        }),
+        subscribe: subscribe(choiceListeners),
         ensure: vi.fn(),
       },
     },
@@ -126,7 +157,7 @@ function fixture() {
     voiceListening: vi.fn(),
     voiceThinking: vi.fn(),
   } as unknown as Huddles;
-  const remote = remoteDmVoiceCalls(relay, agents);
+  const remote = remoteVoiceCalls(relay, agents);
   cleanups.push(() => remote.dispose());
   let receive: ((event: HuddleUpdate) => void) | undefined;
   const bridge: HuddleBridge = {
@@ -141,7 +172,7 @@ function fixture() {
   };
   const report = vi.fn();
   const stop = createHuddleVoices(
-    withRemoteDmVoiceCalls(huddles, remote),
+    withRemoteVoiceCalls(huddles, remote),
     agents,
     relay,
     bridge,
@@ -158,8 +189,13 @@ function fixture() {
     resolve: connection.session.channels.resolve as ReturnType<typeof vi.fn>,
     list: connection.session.channels.list as ReturnType<typeof vi.fn>,
     others,
+    chat,
     backing,
     agent,
+    running,
+    evictRecent() {
+      recent = [];
+    },
     emit(
       kind: number,
       author = authority,
@@ -168,21 +204,36 @@ function fixture() {
       admission = "phone",
       generation = "1",
     ) {
-      events = [
-        ...events,
-        event(kind, author, at, member, admission, generation),
-      ];
-      for (const f of views) f();
+      const next = event(kind, author, at, member, admission, generation);
+      recent = [...recent, next];
+      for (const receive of views) receive(next);
     },
     notify() {
       for (const f of [...channels]) f();
+    },
+    removeChoice(pubkey: string) {
+      selectable.delete(pubkey);
+      for (const f of choiceListeners) f();
     },
     disconnect() {
       connection = { ...connection, status: "disconnected" } as RelaySnapshot;
       for (const f of connections) f();
     },
     local(phase: HuddleSnapshot["phase"]) {
-      localCall = { ...localCall, phase };
+      localCall = {
+        phase,
+        id: "desktop",
+        room,
+        destination: {
+          scope: "scope",
+          viewer: owner,
+          relayUrl: "https://example.org",
+          channelId: parent,
+          channelName: chat.name,
+        },
+        muted: false,
+        participants: phase === "connected" ? [owner, peer] : [],
+      };
       for (const f of local) f();
     },
     audio(sender: string) {
@@ -192,24 +243,72 @@ function fixture() {
     stop,
   };
 }
-it("seats a phone caller's Codex peer without opening a desktop human call, and stops on leave", async () => {
-  const f = fixture();
-  expect(f.bridge.open).not.toHaveBeenCalled();
-  f.emit(48101);
+it.each(["dm", "solo"] as const)(
+  "seats only the invited Codex agent for a phone call in a %s, and stops on leave",
+  async (type) => {
+    const f = fixture(type);
+    expect(f.bridge.open).not.toHaveBeenCalled();
+    f.emit(48101);
+    await vi.waitFor(() => expect(f.voice).toHaveBeenCalledOnce());
+    expect(f.bridge.open).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ channelId: parent, viewer: owner }),
+      room,
+      expect.any(Function),
+      peer,
+    );
+    f.audio("stranger");
+    f.audio(owner);
+    expect(f.input).toHaveBeenCalledExactlyOnceWith([0]);
+    f.emit(48102, authority, f.now + 1);
+    await vi.waitFor(() => expect(f.close).toHaveBeenCalledOnce());
+  },
+);
+
+it("seats the Solo agent again when the desktop leaves and the phone stays", async () => {
+  const f = fixture("solo");
+  f.local("connected");
   await vi.waitFor(() => expect(f.voice).toHaveBeenCalledOnce());
-  expect(f.bridge.open).toHaveBeenCalledWith(
-    expect.any(String),
-    expect.objectContaining({ channelId: parent, viewer: owner }),
-    room,
-    expect.any(Function),
-    peer,
-  );
-  f.audio("stranger");
+  f.emit(48101, authority, f.now, owner, "desktop");
+  f.emit(48101, authority, f.now, owner, "phone");
+  f.local("leaving");
+  f.emit(48102, authority, f.now, owner, "desktop");
+  f.local("idle");
+  await vi.waitFor(() => expect(f.voice).toHaveBeenCalledTimes(2));
+  expect(f.close).toHaveBeenCalledOnce();
   f.audio(owner);
   expect(f.input).toHaveBeenCalledExactlyOnceWith([0]);
-  f.emit(48102, authority, f.now + 1);
-  await vi.waitFor(() => expect(f.close).toHaveBeenCalledOnce());
+  f.removeChoice(peer);
+  await vi.waitFor(() => expect(f.close).toHaveBeenCalledTimes(2));
+  expect(f.bridge.open).toHaveBeenCalledTimes(2);
 });
+
+it("keeps the invited Solo agent seated when another eligible agent joins", async () => {
+  const f = fixture("solo");
+  f.emit(48101);
+  await vi.waitFor(() => expect(f.voice).toHaveBeenCalledOnce());
+  f.backing.members.push(otherPeer);
+  f.notify();
+  f.audio(owner);
+  expect(f.input).toHaveBeenCalledExactlyOnceWith([0]);
+  expect(f.bridge.open).toHaveBeenCalledOnce();
+  f.emit(48102);
+  await vi.waitFor(() => expect(f.close).toHaveBeenCalledOnce());
+
+  // The runtime inventory can arrive in either order on a new call.
+  f.running.reverse();
+  f.emit(48101, authority, f.now + 1, owner, "new-phone");
+  await vi.waitFor(() =>
+    expect(f.bridge.open).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.objectContaining({ channelId: parent }),
+      room,
+      expect.any(Function),
+      otherPeer,
+    ),
+  );
+});
+
 it.each([
   "forged",
   "other-owner",
@@ -217,20 +316,29 @@ it.each([
   "wrong-parent",
   "protected",
   "unsupported",
+  "archived-solo",
+  "former-solo-member",
+  "out-of-parent",
 ])("does not seat %s", async (reason) => {
-  const f = fixture();
+  const f = fixture(reason === "other-owner" ? "dm" : "solo");
   if (reason === "not-in-room") f.backing.members = [owner];
   if (reason === "wrong-parent") f.backing.parentChannelId = "other";
   if (reason === "protected") Object.assign(f.agent, { protection: {} });
   if (reason === "unsupported")
     Object.assign(f.agent, { type: "buzz.claude/claude" });
+  if (reason === "archived-solo") f.chat.archived = true;
+  if (reason === "former-solo-member") f.chat.viewerMembership.joined = false;
+  if (reason === "out-of-parent") f.chat.members = [owner, otherPeer];
+  if (reason === "protected" || reason === "unsupported")
+    f.chat.members = [owner, peer];
+  f.notify();
   f.emit(
     48101,
     reason === "forged" ? owner : authority,
     f.now,
     reason === "other-owner" ? peer : owner,
   );
-  if (reason === "not-in-room" || reason === "wrong-parent") {
+  if (["not-in-room", "wrong-parent", "out-of-parent"].includes(reason)) {
     await vi.waitFor(() =>
       expect(f.resolve.mock.settledResults[0]?.type).toBe("fulfilled"),
     );
@@ -302,4 +410,23 @@ it("checks each channel once per change instead of searching the list again", as
   f.list.mockClear();
   f.notify();
   expect(f.list.mock.calls.length).toBeLessThan(10);
+});
+
+it("keeps a live Solo seat when the parent list changes after call evidence ages out of the shared cache", async () => {
+  const f = fixture("solo");
+  f.emit(48101);
+  await vi.waitFor(() => expect(f.voice).toHaveBeenCalledOnce());
+  f.evictRecent();
+  f.others.push({
+    id: "00000000-0000-4000-8000-000000000003",
+    name: "New Solo",
+    channelType: "solo",
+    members: [owner, peer],
+  });
+  f.notify();
+  f.audio(owner);
+  expect(f.input).toHaveBeenCalledExactlyOnceWith([0]);
+  expect(f.bridge.open).toHaveBeenCalledOnce();
+  f.emit(48102);
+  await vi.waitFor(() => expect(f.close).toHaveBeenCalledOnce());
 });

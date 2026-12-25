@@ -7,7 +7,12 @@ import type { createInviteIntent } from "../communities/invite-intent";
 import { parseInviteLink, type InviteLink } from "../communities/invite-link";
 import { communityDestination } from "../communities/destination";
 import type { ClientSnapshot } from "../communities/service";
-import { agentCardTarget, parseBuzzLink, settingsTarget } from "./buzz-links";
+import {
+  agentCardTarget,
+  buzzLinkTarget,
+  parseBuzzLink,
+  settingsTarget,
+} from "./buzz-links";
 import { newMessageTarget } from "../channel-navigation/new-message-route";
 import { entityTarget } from "../repos/routes";
 import type { Navigation, OpenFailure, OpenResult } from "./controller";
@@ -63,7 +68,8 @@ const buzzLink = (url: unknown) =>
 
 /** Decide what one OS URL means for the signed-in client. The OS ingress accepts
  * the Buzz link forms, `buzz://message?channel=&id=[&thread=]` and
- * `buzz://channel/<id>`, which carry no community and so bind to the selected one.
+ * `buzz://channel/<id>`, which bind to the community their `relay=` names, else to
+ * the selected one.
  * A bound target still passes the usual viewer, membership and channel checks;
  * nothing here grants access. */
 export function deepLinkStep(
@@ -83,7 +89,15 @@ export function deepLinkStep(
         }),
       };
     if (link.format === "settings") return { open: settingsTarget(link) };
-    if (!client.viewer || !client.selected) return { fail: "unavailable" };
+    if (!client.viewer) return { fail: "unavailable" };
+    if (link.format === "elsewhere") {
+      const open = buzzLinkTarget(url, {
+        viewer: client.viewer,
+        communityOrigin: link.communityOrigin,
+      });
+      return open ? { open } : { fail: "invalid-target" };
+    }
+    if (!client.selected) return { fail: "unavailable" };
     if (link.format === "removed")
       return {
         open: {
@@ -162,6 +176,8 @@ export function bindDeepLinks(
         invite: InviteLink | null;
         authorization: ExternalAuthorization | null;
         plugin: boolean;
+        /** Opens in whichever community is selected, so a change denies it. */
+        bindsSelection: boolean;
         /** Names no destination, so no account or community binds it. */
         invalid: boolean;
         /** Read before the client was first ready: it launched the app. */
@@ -218,8 +234,7 @@ export function bindDeepLinks(
     if (
       !incoming.plugin &&
       ((incoming.viewer && incoming.viewer !== client.viewer) ||
-        (!incoming.invite &&
-          !incoming.authorization &&
+        (incoming.bindsSelection &&
           incoming.selected &&
           incoming.selected !== client.selected))
     ) {
@@ -272,8 +287,7 @@ export function bindDeepLinks(
       !held.invalid &&
       !held.plugin &&
       ((held.viewer && held.viewer !== client.viewer) ||
-        (!held.invite &&
-          !held.authorization &&
+        (held.bindsSelection &&
           held.selected &&
           held.selected !== client.selected))
     ) {
@@ -332,7 +346,8 @@ export function bindDeepLinks(
           requestSignIn();
           continue;
         }
-        const plugin = parseBuzzLink(url)?.format === "plugin-install";
+        const format = parseBuzzLink(url)?.format;
+        const plugin = format === "plugin-install";
         if (epoch !== clientEpoch && !plugin) continue;
         const client = communities.snapshot();
         const invite = parseInviteLink(url);
@@ -342,6 +357,7 @@ export function bindDeepLinks(
           invite,
           authorization,
           plugin,
+          bindsSelection: !invite && !authorization && format !== "elsewhere",
           invalid: !invite && !authorization && !buzzLink(url),
           launch,
           viewer: client.viewer,
@@ -363,8 +379,7 @@ export function bindDeepLinks(
       (client.viewer && client.viewer !== next.viewer) ||
       (client.selected &&
         client.selected !== next.selected &&
-        !held?.invite &&
-        !held?.authorization)
+        (held?.bindsSelection ?? true))
     )
       clientEpoch++;
     client = next;

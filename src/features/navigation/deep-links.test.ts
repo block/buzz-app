@@ -103,6 +103,33 @@ it("binds message and channel links to the selected community and viewer", () =>
     },
   });
 });
+it("opens a held link in the community it names, whichever is selected", async () => {
+  const named = `${messageLink}&relay=${encodeURIComponent("wss://elsewhere.example")}`;
+  const open = `open:${JSON.stringify({
+    version: 1,
+    kind: "conversation",
+    scope: { viewer, communityOrigin: elsewhere },
+    channelId: "general",
+    messageId: message,
+    threadRootId: root,
+    messageLink: true,
+  })}`;
+  // Personal space selects no community.
+  const personal = harness({ status: "ready", viewer, selected: null }, [
+    named,
+  ]);
+  await settle();
+  expect(personal.log).toEqual([open]);
+  personal.stop();
+  // The selection moves while the client is still loading.
+  const t = harness({ status: "loading", viewer, selected: origin }, [named]);
+  await settle();
+  t.become({ selected: "https://third.example" });
+  t.become({ status: "ready" });
+  await settle();
+  expect(t.log).toEqual([open]);
+  t.stop();
+});
 it("fails as unavailable without a selected community or identity, never inventing one", () => {
   expect(
     deepLinkStep("buzz://channel/general", { viewer, selected: null }),

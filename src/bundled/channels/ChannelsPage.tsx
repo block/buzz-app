@@ -3143,15 +3143,20 @@ function ChannelWorkspace({
         // Internal panel targets also use buzz:. Only routable links belong
         // to the navigator; registered panels handle the remaining targets.
         if (target) {
+          // Another community's channel can share this one's ID.
+          const here =
+            target.kind === "conversation" &&
+            target.scope.communityOrigin === communityOrigin;
           const opensAnotherChannel =
-            target.kind === "conversation" && target.channelId !== current?.id;
+            target.kind === "conversation" &&
+            !(here && target.channelId === current?.id);
           // A link to a thread of another conversation reads it over this
           // one, so the reader stays where they are, or selects the tab that
           // already shows it. Anything else goes to its conversation.
           const shown = navigator.snapshot().entry.target;
           if (
+            here &&
             opensAnotherChannel &&
-            target.kind === "conversation" &&
             target.messageId &&
             shown.kind === "conversation" &&
             shown.channelId === current?.id

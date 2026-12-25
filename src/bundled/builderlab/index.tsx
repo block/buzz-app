@@ -23,8 +23,10 @@ import {
   nativeBuilderlab,
   sessionTarget,
   signInAgain,
+  type BuilderlabSession,
 } from "./session";
-import { createAgentClient } from "./agents/client";
+import { createAgentClient, type AgentClient } from "./agents/client";
+import { createHostedTools } from "./agents/hosted-tools";
 import { startTurnStatusRecovery } from "./agents/turn-status";
 import { RemoteAgents } from "./agents/RemoteAgents";
 import { builderlabType } from "./adapter-type";
@@ -216,6 +218,18 @@ export const apply: PluginModule["apply"] = (ctx) => {
         </div>
       );
     };
+    // `agents` follows the community in view. A hosted call and its messages
+    // belong to the agent's community, so each uses that community's sign-in.
+    const toolClients = new WeakMap<BuilderlabSession, AgentClient>();
+    const hostedTools = createHostedTools((community) => {
+      const pinned = sessions ? sessions.forCommunity(community) : session;
+      let client = toolClients.get(pinned);
+      if (!client) {
+        client = createAgentClient(pinned, undefined, linkOutcomes);
+        toolClients.set(pinned, client);
+      }
+      return client;
+    });
     ctx.agents.register({
       ...builderlabType(
         agents,
@@ -223,6 +237,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         ctx.relay,
         openIdentity,
         openSettings,
+        hostedTools.remote,
       ),
       // Settings manages the build's sign-in, so it can explain only that
       // sign-in's refusals; a community's own server gets no action.
@@ -246,6 +261,15 @@ export const apply: PluginModule["apply"] = (ctx) => {
       },
     });
     ctx.effect(() => () => stopProvider());
+    if (loginAvailable)
+      ctx.effect(() =>
+        hostedTools.start({
+          agents: ctx.agents,
+          relay: ctx.relay,
+          session: agentSession,
+          type: "block.builderlab/builderlab",
+        }),
+      );
     // Native validation stays in place; the dev transport uses a public
     // revision. Each community's decisions use its own sign-in server's
     // session.

@@ -42,6 +42,14 @@
           "entry": "bin/codex",
           "envFolders": ["CODEX_HOME"]
         }
+      },
+      {
+        "id": "codex-thought-bridge",
+        "program": "node",
+        "bundled": true,
+        "args": ["src/bundled/codex/thought-activity.mjs"],
+        "agentCredential": true,
+        "agentEnv": true
       }
     ]
   }

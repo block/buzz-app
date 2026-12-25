@@ -10,10 +10,22 @@ export type AudioSettingsState = {
   error?: string | undefined;
 };
 
+type DeviceKind = "input" | "output";
+const deviceKey = (kind: DeviceKind) => `buzz.huddle.${kind}.v1`;
+
+export function preferredDevice(kind: DeviceKind) {
+  try {
+    return localStorage.getItem(deviceKey(kind)) ?? "";
+  } catch {
+    return "";
+  }
+}
+
 /** Device state belongs to the live audio session, shared by both Huddle views. */
 export function createAudioSettings(
   input: (id: string) => Promise<void>,
-  output: ((id: string) => Promise<void>) | undefined,
+  output: ((id: string, restoring?: boolean) => Promise<void>) | undefined,
+  initialInput = "",
 ) {
   const media = navigator.mediaDevices;
   let closed = false;
@@ -21,7 +33,7 @@ export function createAudioSettings(
   let state: AudioSettingsState = {
     inputs: [],
     outputs: [],
-    input: "",
+    input: initialInput,
     output: "",
     outputSupported: !!output,
     loading: true,
@@ -76,7 +88,17 @@ export function createAudioSettings(
       };
     },
     refresh,
-    async select(kind: "input" | "output", id: string) {
+    async restoreOutput() {
+      const id = preferredDevice("output");
+      if (!id || !output || closed) return;
+      try {
+        await output(id, true);
+        update({ output: id });
+      } catch {
+        // Keep system playback and try the preferred speakers next call.
+      }
+    },
+    async select(kind: DeviceKind, id: string) {
       if (closed || state.busy) return;
       const change = kind === "input" ? input : output;
       const choices = kind === "input" ? state.inputs : state.outputs;
@@ -90,6 +112,13 @@ export function createAudioSettings(
       update({ busy: true, error: undefined });
       try {
         await change(id);
+        if (closed) return;
+        try {
+          if (id) localStorage.setItem(deviceKey(kind), id);
+          else localStorage.removeItem(deviceKey(kind));
+        } catch {
+          // Storage is optional; the device already switched for this call.
+        }
         update({ [kind]: id });
       } catch {
         update({
@@ -106,4 +135,7 @@ export function createAudioSettings(
     },
   };
 }
-export type HuddleAudioSettings = ReturnType<typeof createAudioSettings>;
+export type HuddleAudioSettings = Omit<
+  ReturnType<typeof createAudioSettings>,
+  "restoreOutput"
+>;

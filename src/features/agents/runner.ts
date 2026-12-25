@@ -7146,9 +7146,15 @@ export class AgentRunners {
     this.claimed(runner, false);
     const { pubkey } = runner.member;
     await this.custodied(pubkey, async () => {
-      // It stays held while the agent runs here in another community.
+      // It stays held while the agent, or a call its owner approved, runs
+      // here in another community: that call goes on without its community or
+      // a claim that was answered.
       for (const other of this.runners.values())
-        if (other.member.pubkey === pubkey && this.runs(other.key)) return;
+        if (
+          other.member.pubkey === pubkey &&
+          (this.runs(other.key) || this.calling(other))
+        )
+          return;
       const custody = this.custodyLosses.get(pubkey) ?? 0;
       this.letGo(pubkey);
       // A reminder save that passed its custody check lands, or fails,

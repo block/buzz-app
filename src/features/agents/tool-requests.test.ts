@@ -666,8 +666,14 @@ it("changes its agent's type, or restarts it, only once an approved call has end
     ),
   });
   await expect(app.agents.restartAgent(bot)).rejects.toThrow(refusal);
-  // Another device changes the agent's type meanwhile.
+  // Another device changes the agent's type meanwhile, also while this copy
+  // cannot read whether it still holds the agent.
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  f.native.claim.mockRejectedValue(new Error("Could not read agent hosting"));
+  f.connect(false);
+  await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+  f.connect(true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
   const { configStore } = f.service as unknown as {
     configStore: AgentConfigStore;
   };
@@ -688,11 +694,13 @@ it("changes its agent's type, or restarts it, only once an approved call has end
       generateSecretKey(),
     ) as RelayEvent,
   });
-  await vi.waitFor(() =>
-    expect(String(warn.mock.calls[0]?.[1])).toContain(refusal),
-  );
+  await vi.waitFor(() => expect(warn.mock.calls.join()).toContain(refusal));
   expect(f.native.setType).not.toHaveBeenCalled();
   expect(f.pay.mock.calls[0]?.[0].signal.aborted).toBe(false);
+  f.native.claim.mockResolvedValue(true);
+  f.connect(false);
+  f.connect(true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
   finish("paid");
   await expect(run).resolves.toMatchObject({ outcome: { status: "done" } });
   // Then it takes the type, and hears the result as an agent of that type.
@@ -803,6 +811,33 @@ it("lets another copy take the agent once a call ends, also after a claim that f
   await vi.waitFor(() => expect(f.native.release).toHaveBeenCalledWith(bot));
 });
 
+it("keeps the agent for an approved call when another of its communities goes away", async () => {
+  const f = await asking();
+  f.select(f.second.origin);
+  await vi.waitFor(() => expect(f.service.joinable()).toHaveLength(1));
+  await f.service.join(bot);
+  f.select("https://relay.example.test");
+  const { requestId } = await f.call({ to: "ada@example.org", amount: 5 });
+  let finish = (_: string) => {};
+  f.pay.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+  const run = f.review.approve(requestId, shown(f.review, requestId));
+  await vi.waitFor(() => expect(f.pay).toHaveBeenCalledOnce());
+  // Whether this copy still holds the agent cannot be read where it runs.
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  f.native.claim.mockRejectedValue(new Error("Could not read agent hosting"));
+  f.plugin.agents.wake(bot, { channel, text: "Anything new?" });
+  await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+  f.second.connect(false);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(f.pay.mock.calls[0]?.[0].signal.aborted).toBe(false);
+  expect(f.native.release).not.toHaveBeenCalled();
+  finish("paid");
+  await expect(run).resolves.toMatchObject({ outcome: { status: "done" } });
+  // Once it ended, nothing keeps the agent here.
+  f.connect(false);
+  await vi.waitFor(() => expect(f.native.release).toHaveBeenCalledWith(bot));
+});
+
 it("gives the agent an approved call's image, or a result too long to save, as an ordinary call would", async () => {
   const f = await asking();
   const image = { data: "aW1hZ2U=", type: "image/png", text: "The receipt" };
@@ -870,7 +905,7 @@ it.each(["result", "error"])(
         let text = "";
         for await (const part of evidence.read()) text += part;
         checked.push([kind, JSON.parse(session).channel, JSON.parse(text)]);
-        return !text.includes("card 4242");
+        return !text.includes("card sesame");
       },
     });
     const ids: string[] = [];
@@ -885,13 +920,13 @@ it.each(["result", "error"])(
     const hides = async (id: string) => {
       const { outcome } = await f.review.approve(id, shown(f.review, id));
       expect(outcome?.status).toBe("done");
-      expect(JSON.stringify(outcome)).not.toContain("4242");
+      expect(JSON.stringify(outcome)).not.toContain("sesame");
     };
     // One whose protection was turned on while its call ran.
     f.pay.mockImplementationOnce(async () => {
       identities[0] = protectedAgent;
       await f.service.refresh();
-      return "paid with card 4242";
+      return "paid with card sesame";
     });
     await hides(early);
     await vi.waitFor(() => {
@@ -899,7 +934,7 @@ it.each(["result", "error"])(
       expect(request && f.review.blocked(request)).toBeUndefined();
     });
     f.pay.mockImplementation(async (_client, _context, { amount }) => {
-      const text = amount === 6 ? "paid in cash" : "paid with card 4242";
+      const text = amount === 6 ? "paid in cash" : "paid with card sesame";
       if (amount === 7) {
         if (kind === "error") identities.length = 0;
         else identities[0] = { ...protectedAgent, deleted: true };
@@ -916,7 +951,7 @@ it.each(["result", "error"])(
     for (const id of [first, second])
       await f.review.approve(id, shown(f.review, id));
     expect(checked).toEqual([
-      ["tool-result", channel, wrap("paid with card 4242")],
+      ["tool-result", channel, wrap("paid with card sesame")],
       ["tool-result", channel, wrap("paid in cash")],
     ]);
     // The owner still reads that it ran, and how it ended.
@@ -924,12 +959,12 @@ it.each(["result", "error"])(
       expect(f.review.get(id)?.outcome?.status).toBe(
         kind === "error" ? "failed" : "done",
       );
-    expect(JSON.stringify(f.review.get(first))).not.toContain("4242");
+    expect(JSON.stringify(f.review.get(first))).not.toContain("sesame");
     await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(4));
     const told = f.run.mock.calls
       .slice(2)
       .map(([{ trigger }]) => JSON.stringify(trigger));
-    expect(told.join()).not.toContain("4242");
+    expect(told.join()).not.toContain("sesame");
     expect(told[0]).toContain("denied by its protection policy");
     expect(told[1]).toContain("paid in cash");
     // What the check refused is not held for the agent either.

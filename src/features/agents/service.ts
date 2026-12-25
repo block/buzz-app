@@ -7267,9 +7267,12 @@ export class AgentsService extends Service implements Agents {
         await retire();
         await this.applyType(identity, type, plan.adopted);
       });
-    // The copy that runs it holds its runners while its type changes.
+    // The copy that runs it holds its runners while its type changes. So
+    // does one where it is still answering, or running an approved call,
+    // while its community is away: the change waits for that.
     void (
-      runnersOf(this).runs(identity.key)
+      runnersOf(this).runs(identity.key) ||
+      runnersOf(this).answering(identity.key)
         ? runnersOf(this).retype(identity.key, identity.name, exclusive)
         : exclusive()
     ).catch(failed);

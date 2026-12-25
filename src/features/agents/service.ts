@@ -3347,7 +3347,7 @@ export class AgentsService extends Service implements Agents {
    * owner who is signed in. */
   readonly approvedRequests = true as const;
   approvedRequest(id: string) {
-    const plugin = this.ctx.pluginOwner?.id;
+    const plugin = this.issuedPlugin();
     return plugin === undefined
       ? undefined
       : toolRequestsOf(this).approvedFor(
@@ -3357,13 +3357,19 @@ export class AgentsService extends Service implements Agents {
         );
   }
   pendingRequests() {
-    const plugin = this.ctx.pluginOwner?.id;
+    const plugin = this.issuedPlugin();
     return plugin === undefined
       ? NONE_PENDING
       : toolRequestsOf(this).pendingFor(
           plugin,
           this.communities.snapshot().viewer,
         );
+  }
+  /** The calling plugin's id, on the owner the runtime issued it: any scope
+   * can claim another plugin's. */
+  private issuedPlugin() {
+    const owner = this.ctx.pluginOwner;
+    return isIssuedOwner(owner) ? owner?.id : undefined;
   }
   createToolOperation(id: string): AgentToolProvider {
     const ctx = this.ctx;

@@ -1395,7 +1395,7 @@ it("lets the plugin whose tool it is read a request, and no other plugin", async
   const f = await asking();
   const mine = f.plugin.agents as AgentsService;
   const other = f.ctx.extend({
-    pluginOwner: Object.freeze({ id: "other", revision: "1" }) as never,
+    pluginOwner: issuedOwner({ id: "other", revision: "1" }) as never,
   }).agents as AgentsService;
   expect(mine.approvedRequests).toBe(true);
   expect(mine.pendingRequests()).toEqual([]);
@@ -1421,6 +1421,11 @@ it("lets the plugin whose tool it is read a request, and no other plugin", async
   expect(Object.isFrozen(waiting[0]?.args)).toBe(true);
   expect(mine.approvedRequest(id)).toBeUndefined();
   expect(other.pendingRequests()).toEqual([]);
+  // Nor one that only claims this plugin's id, in a context of its own.
+  const posing = f.ctx.extend({
+    pluginOwner: Object.freeze({ ...f.plugin.pluginOwner }) as never,
+  }).agents as AgentsService;
+  expect(posing.pendingRequests()).toEqual([]);
 
   const states = new Set<unknown>();
   mine.subscribe(() => states.add(mine.approvedRequest(id)?.state));
@@ -1442,6 +1447,7 @@ it("lets the plugin whose tool it is read a request, and no other plugin", async
   expect(mine.approvedRequest(id)).toEqual({ ...read, state: "done" });
   expect(mine.pendingRequests()).toEqual([]);
   expect(other.approvedRequest(id)).toBeUndefined();
+  expect(posing.approvedRequest(id)).toBeUndefined();
 
   const { requestId: no } = await f.call({ ...args, amount: 6 });
   await f.review.answer(no, "denied");

@@ -40,7 +40,7 @@ import { eventDto } from "../../features/relay/events";
 import { keypair, signed } from "../../features/relay/testing";
 import type { RelayData } from "../../features/relay/service";
 import { fakeSpawn, flush, gated } from "./goose-testing";
-import { REQUEST_TIMEOUT_MS } from "./goose";
+import { REQUEST_TIMEOUT_MS, type Choice } from "./goose";
 import { setGooseSubagentsPreference } from "./subagents-preference";
 import { openVoice, VOICE_STOP_TIMEOUT_MS } from "./voice";
 vi.mock("../../features/agents/mcp-servers", async (importOriginal) => ({
@@ -157,6 +157,8 @@ function setup(
     provider?: string;
     /** goose's own default provider. */
     defaultProvider?: () => Promise<string | undefined>;
+    /** Repairs an inherited model its provider no longer offers. */
+    resolveDefault?: (choice: Choice) => Promise<Choice>;
     /** What agents on Recommended run on. */
     recommended?: RecommendedRun;
     /** Extension keys goose's own config lists. */
@@ -314,6 +316,8 @@ function setup(
     options.recommended,
     options.forwarding,
     options.defaultProvider,
+    undefined,
+    options.resolveDefault,
   );
   const published: { kind: number; content: string; tags: string[][] }[] = [];
   const agent = {
@@ -2853,6 +2857,77 @@ describe("GooseRuntime", () => {
       expect(fake.geese[0]?.opened[0]?._meta).not.toHaveProperty("provider");
       expect(fake.geese[0]?.configured).toEqual([]);
     });
+  });
+
+  it("repairs an inherited model before a turn, without replacing an explicit one", async () => {
+    let available = "available-model";
+    const resolveDefault = vi.fn(async (choice: Choice) => ({
+      ...choice,
+      model: available,
+      effort: "",
+    }));
+    const { agent, deliver, fake, runtime } = setup({ resolveDefault });
+    runtime.sync([
+      {
+        ...agent,
+        config: { ...DEFAULT_CONFIG, scope: "thread" },
+      } as unknown as Agent,
+    ]);
+    const first = message("1", "@Gander hi");
+    const reply = (id: string, text: string) =>
+      message(id, text, {
+        tags: [
+          ["h", channel],
+          ["e", first.id, "", "reply"],
+          ["p", self],
+        ],
+      });
+    await deliver(first);
+    await flush(100);
+    expect(resolveDefault).toHaveBeenCalledOnce();
+    expect(fake.geese[0]?.configured).toEqual([
+      "session-1 model=available-model",
+    ]);
+
+    available = "available-model-next";
+    await deliver(reply("2", "@Gander next"));
+    await flush(100);
+    expect(
+      fake.geese[0]?.configured.some((choice) =>
+        choice.endsWith(" model=available-model-next"),
+      ),
+    ).toBe(true);
+    const repairedSession = fake.geese[0]?.turns.at(-1)?.sessionId;
+    expect(resolveDefault).toHaveBeenCalledTimes(2);
+
+    // An ordinary sync of the same inherited settings must not reopen it.
+    runtime.sync([
+      {
+        ...agent,
+        config: { ...DEFAULT_CONFIG, scope: "thread" },
+      } as unknown as Agent,
+    ]);
+    await deliver(reply("3", "@Gander unchanged"));
+    await flush(100);
+    expect(fake.geese[0]?.turns.at(-1)?.sessionId).toBe(repairedSession);
+    expect(resolveDefault).toHaveBeenCalledTimes(3);
+
+    runtime.sync([
+      {
+        ...agent,
+        config: { ...DEFAULT_CONFIG, model: "chosen-model", scope: "thread" },
+      } as unknown as Agent,
+    ]);
+    await deliver(reply("4", "@Gander explicit"), {
+      config: { ...DEFAULT_CONFIG, model: "chosen-model" },
+    });
+    await flush(100);
+    expect(resolveDefault).toHaveBeenCalledTimes(3);
+    expect(
+      fake.geese[0]?.configured.some((choice) =>
+        choice.endsWith(" model=chosen-model"),
+      ),
+    ).toBe(true);
   });
 
   it("runs a mention on the agent's thinking level", async () => {

@@ -317,6 +317,8 @@ const strictMcp = (
 
 export class GooseRuntime {
   private readonly agents = new Map<string, Entry>();
+  /** The synced settings beneath an inherited model repaired for this entry. */
+  private readonly inheritedModels = new WeakMap<Entry, Config>();
   readonly voiceSettings: GooseVoiceSettings;
   private readonly voiceSeats = new Set<AbortController>();
   /** Agents whose process still has the previous voice switch, each with
@@ -372,6 +374,10 @@ export class GooseRuntime {
     private readonly conversationReads?: (
       key: AgentKey,
     ) => AgentReads | undefined,
+    /** Repairs an inherited model its provider no longer offers. */
+    private readonly resolveDefault: (
+      choice: Choice,
+    ) => Promise<Choice> = async (choice) => choice,
   ) {
     const desktop =
       host.spawn && host.resolveDirectory
@@ -594,13 +600,50 @@ export class GooseRuntime {
   private settings(raw: unknown) {
     return running(raw, this.recommended?.current());
   }
-  /** Finds what agents on Recommended run on before `raw`'s first run. */
-  private async follow(raw: unknown) {
-    if (!this.recommended || !onRecommended(raw)) return;
-    // Only the first waits; a later retry, after nothing was offered, runs
-    // alongside.
-    const finding = this.recommended.find();
-    if (this.recommended.current() === undefined) await finding;
+  /** Finds what agents on Recommended run on before `raw`'s first run, and
+   * repairs only an inherited model its provider no longer offers. */
+  private async follow(raw: unknown): Promise<Config> {
+    if (this.recommended && onRecommended(raw)) {
+      // Only the first waits; a later retry, after nothing was offered, runs
+      // alongside.
+      const finding = this.recommended.find();
+      if (this.recommended.current() === undefined) await finding;
+    }
+    const settings = this.settings(raw);
+    if (settings.model.trim()) return settings;
+    const resolved = await this.resolveDefault(settings).catch(
+      (error: unknown) => {
+        console.warn("Goose could not check its inherited model", error);
+        return settings;
+      },
+    );
+    return {
+      ...settings,
+      provider: resolved.provider,
+      model: resolved.model,
+      effort: resolved.effort ?? "",
+    };
+  }
+
+  /** Applies a repaired inherited model without replacing settings synced
+   * since this delivery was queued. An explicit synced model always wins;
+   * another fallback can replace an earlier one. */
+  private resolvedEntry(agent: AgentKey, settings: Config, inherited: Config) {
+    const entry = this.entry(agent, inherited);
+    const base = this.inheritedModels.get(entry) ?? entry.config;
+    if (!settings.model.trim() || base.model.trim()) return entry;
+    const next = {
+      ...base,
+      provider: settings.provider,
+      model: settings.model,
+      effort: settings.effort,
+    };
+    if (JSON.stringify(entry.config) !== JSON.stringify(next)) {
+      this.inheritedModels.set(entry, base);
+      entry.config = next;
+      entry.sessions.reconfigure();
+    }
+    return entry;
   }
 
   /** `sessions` with, for each a standalone turn started, the key it ran
@@ -698,8 +741,15 @@ export class GooseRuntime {
   /** Reopen inherited sessions on their next idle turn after Goose defaults save. */
   defaultsChanged() {
     this.defaultsRevision++;
-    for (const entry of this.agents.values())
-      if (!entry.config.provider.trim()) entry.sessions.reconfigure();
+    for (const entry of this.agents.values()) {
+      const inherited = this.inheritedModels.get(entry);
+      if (inherited) {
+        entry.config = inherited;
+        this.inheritedModels.delete(entry);
+      }
+      if (inherited || !entry.config.provider.trim())
+        entry.sessions.reconfigure();
+    }
   }
 
   /** Close idle unprotected sessions right away when the device Goose
@@ -772,13 +822,17 @@ export class GooseRuntime {
         const created = this.entry(agent.key, next);
         created.name = agent.name;
         created.protected = !!agent.protection;
-      } else if (
-        JSON.stringify(entry.config) !== JSON.stringify(next) ||
-        entry.name !== agent.name
-      ) {
-        entry.config = next;
-        entry.name = agent.name;
-        entry.sessions.reconfigure();
+      } else {
+        const inherited = this.inheritedModels.get(entry) ?? entry.config;
+        if (
+          JSON.stringify(inherited) !== JSON.stringify(next) ||
+          entry.name !== agent.name
+        ) {
+          this.inheritedModels.delete(entry);
+          entry.config = next;
+          entry.name = agent.name;
+          entry.sessions.reconfigure();
+        }
       }
     }
     this.notify();
@@ -1012,10 +1066,10 @@ export class GooseRuntime {
         (accepted, deferred) => this.admitDelivery(accepted, true, deferred),
       );
     // Found only for a delivery it takes, so nothing it drops starts goose.
-    await this.follow(raw);
-    const entry = this.entry(agent.key, this.settings(raw));
+    const settings = await this.follow(raw);
+    const entry = this.resolvedEntry(agent.key, settings, this.settings(raw));
     if (
-      (this.settings(raw).scope !== "community" &&
+      (settings.scope !== "community" &&
         !entry.policies.has(COMMUNITY_SESSION)) ||
       !entry.handle
     ) {
@@ -1068,7 +1122,7 @@ export class GooseRuntime {
       const wakePrompt = wake ? ((await wakeText?.()) ?? wake.text) : undefined;
       const turn = await this.turn(
         entry,
-        this.settings(raw).scope,
+        settings.scope,
         agent,
         event,
         channel,
@@ -1106,9 +1160,7 @@ export class GooseRuntime {
       };
     };
     const prepared =
-      this.settings(raw).scope === "community"
-        ? undefined
-        : await prompt(false);
+      settings.scope === "community" ? undefined : await prompt(false);
     const key = prepared?.key ?? COMMUNITY_SESSION;
     if (!gateway)
       await rememberCommunitySource(this.agentStore, agent.key, key, channel);
@@ -1398,8 +1450,8 @@ export class GooseRuntime {
     reserved = false,
     answered = () => {},
   ): Promise<TurnResult> {
-    const settings = this.settings(delivery.config);
-    if (settings.scope === "community" && !reserved)
+    const scope = this.settings(delivery.config).scope;
+    if (scope === "community" && !reserved)
       return this.controls.wake(
         `${delivery.agent.key}/${COMMUNITY_SESSION}`,
         signal,
@@ -1407,8 +1459,12 @@ export class GooseRuntime {
           this.standalone({ delivery, key, signal, prompt }, true, answered),
       );
     const { agent, team } = delivery;
-    await this.follow(delivery.config);
-    const entry = this.entry(agent.key, this.settings(delivery.config));
+    const settings = await this.follow(delivery.config);
+    const entry = this.resolvedEntry(
+      agent.key,
+      settings,
+      this.settings(delivery.config),
+    );
     if (settings.scope !== "community" && !reserved)
       return standaloneTurn(
         entry.policies,

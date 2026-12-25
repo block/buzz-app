@@ -1095,7 +1095,7 @@ dependencies = [
 [[package]]
 name = "buzz-audio-client"
 version = "0.1.0"
-source = "git+https://github.com/block/buzz.git?rev=b396029f6fa824f315979078b14361af408257ed#b396029f6fa824f315979078b14361af408257ed"
+source = "git+https://github.com/block/buzz.git?rev=82f594193b9c3bd485b5ca884335c0b30203a6c7#82f594193b9c3bd485b5ca884335c0b30203a6c7"
 dependencies = [
  "futures-util",
  "neteq",

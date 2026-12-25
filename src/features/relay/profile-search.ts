@@ -5,6 +5,7 @@ import { newer, type RelayEvent } from "./events";
 import { foldProfiles } from "./profiles";
 import type { RelayReader } from "./reader";
 import {
+  verifiedProfile,
   verifiedProfileSubject,
   type VerifiedProfileAuthority,
 } from "./verified-profile";
@@ -25,6 +26,42 @@ export type ProfileSearchOptions = {
   signal: AbortSignal;
   priority?: "foreground" | "background";
 };
+
+/** /profiles/search ranks people with any equal name before prefix-only
+ * matches. Names determine how far to page, never who owns the username. */
+function pastExactNames(
+  username: string,
+  events: readonly RelayEvent[],
+  people: ReadonlyMap<string, RelayEvent | undefined>,
+) {
+  const equal = (value: unknown) =>
+    typeof value === "string" && value.trim().toLowerCase() === username;
+  const exact = new Set<string>();
+  for (const event of events) {
+    if (event.kind !== 0) continue;
+    try {
+      const profile = JSON.parse(event.content);
+      if (equal(profile?.name) || equal(profile?.display_name))
+        exact.add(event.pubkey);
+    } catch {
+      // Invalid kind:0 JSON contributes no searchable names.
+    }
+  }
+  for (const [pubkey, head] of people) {
+    if (exact.has(pubkey)) continue;
+    if (
+      !head?.tags.some(
+        ([name, value]) =>
+          (name === "username" ||
+            name === "display_name" ||
+            name === "full_name") &&
+          equal(value),
+      )
+    )
+      return true;
+  }
+  return false;
+}
 
 /** How long a relay's 404 or 405 keeps searches on NIP-50 before the endpoint
  * is tried again. A relay upgraded while the app runs is used within this time. */
@@ -62,18 +99,25 @@ export function createProfileSearch(
     string,
     { authority: VerifiedProfileAuthority; at: number; head?: RelayEvent }
   >();
-  /** Keeps the page's answers, and returns each found person's head. */
-  function keep(events: readonly RelayEvent[]) {
+  function heads(
+    events: readonly RelayEvent[],
+    current: VerifiedProfileAuthority,
+  ) {
     const page = new Map<string, RelayEvent | undefined>();
-    const current = authority();
-    if (!current?.searchable) return page;
-    const at = now();
     for (const event of events) {
       if (event.kind === 0 && !page.has(event.pubkey))
         page.set(event.pubkey, undefined);
       const subject = verifiedProfileSubject(event, current);
       if (subject) page.set(subject, newer(page.get(subject), event));
     }
+    return page;
+  }
+  /** Keeps the page's answers, and returns each found person's head. */
+  function keep(events: readonly RelayEvent[]) {
+    const current = authority();
+    if (!current?.searchable) return new Map<string, RelayEvent | undefined>();
+    const page = heads(events, current);
+    const at = now();
     for (const [pubkey, head] of page) {
       answers.delete(pubkey);
       answers.set(pubkey, {
@@ -191,7 +235,53 @@ export function createProfileSearch(
     );
     return events.filter((event) => event.kind === 0);
   }
+  /** A username link needs exactly one current verified holder. The broad
+   * kind:0 fallback cannot find everyone by their verified username. */
+  async function uniqueVerifiedUsername(
+    username: string,
+    signal: AbortSignal,
+    isArchived: (pubkey: string) => boolean = () => false,
+  ) {
+    const current = authority();
+    if (!current?.searchable || !fallback.searchProfiles)
+      throw new Error("Verified profile search is unavailable.");
+    // Large kind:0 profiles can overflow the reader's byte budget. Split
+    // the 100-person lookup across four pages and count people, not events.
+    const limit = 25;
+    const seen = new Set<string>();
+    const matches: string[] = [];
+    for (let page = 1; page <= PROFILE_SEARCH_MAX / limit; page++) {
+      const events = await fallback.searchProfiles(username, limit, page, {
+        signal,
+        priority: "foreground",
+        fresh: true,
+      });
+      signal.throwIfAborted();
+      if (authority() !== current)
+        throw new Error("The verified profile authority changed.");
+      const people = heads(events, current);
+      if (people.size > limit) return;
+      for (const [pubkey, head] of people) {
+        // Overlapping pages may have skipped another holder.
+        if (seen.has(pubkey))
+          throw new Error("Profile search results changed between pages.");
+        seen.add(pubkey);
+        if (
+          !head ||
+          verifiedProfile(head, current, true)?.username !== username
+        )
+          continue;
+        matches.push(pubkey);
+      }
+      if (people.size < limit || pastExactNames(username, events, people)) {
+        // Use one archive snapshot for all pages, even if it changed mid-read.
+        const active = matches.filter((key) => !isArchived(key));
+        return active.length === 1 ? active[0] : undefined;
+      }
+    }
+  }
   return Object.assign(searchProfiles, {
+    uniqueVerifiedUsername,
     verifiedHeads,
     take,
     answered,

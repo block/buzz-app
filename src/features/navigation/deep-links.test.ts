@@ -5,7 +5,9 @@ import type { ClientSnapshot } from "../communities/service";
 import {
   bindDeepLinks,
   createDeepLinkShell,
+  createRejectedLinks,
   deepLinkStep,
+  type DeepLinkHost,
   type DeepLinkShell,
 } from "./deep-links";
 import type { OpenTarget } from "./targets";
@@ -152,7 +154,11 @@ it("rejects non-string shell payloads the same way", () => {
 });
 
 type Client = Pick<ClientSnapshot, "status" | "viewer" | "selected">;
-function harness(initial: Client, pending: string[] = []) {
+function harness(
+  initial: Client,
+  pending: string[] = [],
+  resolveUsernameMessage?: DeepLinkHost["resolveUsernameMessage"],
+) {
   const queue = [...pending];
   const watchers = new Set<() => void>();
   const take = vi.fn(async (): Promise<readonly string[]> => queue.splice(0));
@@ -171,7 +177,10 @@ function harness(initial: Client, pending: string[] = []) {
   let inboxStatus: "loading" | "on" | "off" = "on";
   const inboxListeners = new Set<() => void>();
   const controller = createNavigationController(createMemoryHistory());
+  const rejectedLinks = createRejectedLinks();
   const host = {
+    supersedeOpening: controller.supersedeOpening,
+    onGuardedDeparture: controller.onGuardedDeparture,
     navigation: {
       ...controller.navigation,
       open: vi.fn(
@@ -191,6 +200,7 @@ function harness(initial: Client, pending: string[] = []) {
     }),
     rejected: vi.fn(() => {
       log.push("rejected");
+      rejectedLinks.reject();
     }),
     inbox: {
       status: vi.fn((): "loading" | "on" | "off" => inboxStatus),
@@ -201,8 +211,9 @@ function harness(initial: Client, pending: string[] = []) {
         };
       },
     },
-    accepted: vi.fn(),
+    accepted: vi.fn(() => rejectedLinks.clear()),
     authorize: vi.fn(),
+    ...(resolveUsernameMessage && { resolveUsernameMessage }),
   };
   const stop = bindDeepLinks(
     host,
@@ -220,6 +231,7 @@ function harness(initial: Client, pending: string[] = []) {
   return {
     controller,
     host,
+    rejectedLinks,
     take,
     log,
     stop() {
@@ -244,10 +256,222 @@ function harness(initial: Client, pending: string[] = []) {
 const inboxOn = { status: () => "on" as const, subscribe: () => () => {} };
 const ready: Client = { status: "ready", viewer, selected: origin };
 const loading: Client = { status: "loading", selected: null };
+const authorizationLink = `buzz://mcp-authorize?${new URLSearchParams({ version: "1", client: "Test app", callback: "http://127.0.0.1:1234/buzz/authorize", state: "A".repeat(43), scope: "read post", code_challenge: "A".repeat(43), code_challenge_method: "S256" })}`;
+
+const usernameLink = `buzz://dm/open?username=Avery&relay=wss%3A%2F%2Felsewhere.example`;
+const usernameDm = {
+  version: 1,
+  kind: "conversation",
+  scope: { viewer, communityOrigin: elsewhere },
+  channelId: "avery-dm",
+} as const;
+
+it.each([
+  "buzz://dm/open?username=av&relay=wss%3A%2F%2Frelay.example",
+  "buzz://dm/open?username=avery%40example.org&relay=wss%3A%2F%2Frelay.example",
+  "buzz://dm/open?username=avery&relay=wss%3A%2F%2Frelay.example%2Fpath",
+  `${usernameLink}&username=another`,
+  `${usernameLink}&relay=wss%3A%2F%2Frelay.example`,
+  "buzz://dm/open?username=avery",
+])("rejects malformed username links at desktop ingress: %s", async (link) => {
+  const t = harness(ready, [link], async () => ({ open: usernameDm }));
+  try {
+    const home = t.host.navigation.snapshot().entry;
+    await vi.waitFor(() => expect(t.rejectedLinks.snapshot()).toBeDefined());
+    expect(t.host.navigation.snapshot().entry).toEqual(home);
+  } finally {
+    t.stop();
+  }
+});
+
+it.each([
+  "a new link",
+  "a malformed link",
+  "a consent request",
+  "a user visit",
+  "a community change",
+  "a viewer change",
+])("cancels a pending username lookup on %s", async (reason) => {
+  let signal: AbortSignal | undefined;
+  let complete: (() => void) | undefined;
+  const t = harness(ready, [usernameLink], async (_link, _viewer, active) => {
+    signal = active;
+    // A response can race cancellation. It must not open even if the read
+    // has already returned its target.
+    return new Promise((resolve) => {
+      complete = () => resolve({ open: usernameDm });
+    });
+  });
+  try {
+    await vi.waitFor(() => expect(signal).toBeDefined());
+    if (reason === "a new link") t.arrive("buzz://channel/general");
+    if (reason === "a malformed link") t.arrive("buzz://dm/open?username=av");
+    if (reason === "a consent request") t.arrive(authorizationLink);
+    if (reason === "a user visit")
+      await t.host.navigation.open({ version: 1, kind: "settings" });
+    if (reason === "a community change") t.become({ selected: elsewhere });
+    if (reason === "a viewer change") t.become({ viewer: root });
+    await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+    complete?.();
+    await settle();
+    expect(t.host.navigation.snapshot().entry.target).not.toEqual(usernameDm);
+    if (reason === "a community change")
+      expect(t.host.navigation.snapshot().ingress).toBeFalsy();
+    if (reason === "a malformed link")
+      expect(t.rejectedLinks.snapshot()).toBeDefined();
+    if (reason === "a malformed link" || reason === "a consent request") {
+      expect(t.host.navigation.snapshot()).toMatchObject({
+        status: "opened",
+        entry: { target: { kind: "home" } },
+        canGoBack: false,
+      });
+    }
+  } finally {
+    t.stop();
+  }
+});
+
+it("keeps Try again for the named community when selection changes after failure or during retry", async () => {
+  const t = harness(
+    ready,
+    [usernameLink],
+    async (_link, _viewer, _signal, retry) =>
+      retry ? { open: usernameDm } : { fail: "unavailable" },
+  );
+  const nav = t.host.navigation;
+  try {
+    await vi.waitFor(() => expect(nav.snapshot().retryable).toBe(true));
+    t.become({ selected: elsewhere });
+    expect(nav.snapshot()).toMatchObject({
+      reason: "unavailable",
+      retryable: true,
+    });
+    const pending = nav.retry();
+    t.become({ selected: origin });
+    await expect(pending).resolves.toMatchObject({ status: "cancelled" });
+    await expect(nav.retry()).resolves.toMatchObject({ status: "opened" });
+    expect(nav.snapshot().entry.target).toEqual(usernameDm);
+  } finally {
+    t.stop();
+  }
+});
+
+function pendingUsernameLookup() {
+  let finishLookup!: () => void;
+  const t = harness(
+    ready,
+    [],
+    () =>
+      new Promise<{ open: OpenTarget }>((resolve) => {
+        finishLookup = () => resolve({ open: usernameDm });
+      }),
+  );
+  return {
+    ...t,
+    async beginLookup() {
+      t.arrive(usernameLink);
+      await vi.waitFor(() => expect(finishLookup).toBeDefined());
+      return finishLookup;
+    },
+  };
+}
+
+it.each(["open", "back"])(
+  "keeps the newer %s destination when a username lookup finishes during Settings discard",
+  async (action) => {
+    const t = pendingUsernameLookup();
+    const nav = t.controller.navigation;
+    try {
+      await t.host.navigation.open({ version: 1, kind: "settings" });
+      let decide!: (proceed: boolean) => void;
+      t.controller.guardDeparture((_next, decision) => {
+        decide = decision;
+        return true;
+      });
+      const finishLookup = await t.beginLookup();
+      const home = { version: 1, kind: "home" } as const;
+      if (action === "open") void nav.open(home);
+      else nav.back();
+      finishLookup();
+      await settle();
+      expect(nav.snapshot().entry.target.kind).toBe("settings");
+      decide(true);
+      expect(nav.snapshot().entry.target).toEqual(home);
+    } finally {
+      t.stop();
+    }
+  },
+);
+
+it("supersedes a pending community switch while resolving a newer username link", async () => {
+  const t = pendingUsernameLookup();
+  const nav = t.controller.navigation;
+  try {
+    await settle();
+    const earlier = nav.open({
+      ...usernameDm,
+      scope: { viewer, communityOrigin: "https://previous.example.org" },
+      channelId: "general",
+    });
+    const previous = nav.snapshot();
+    const finishLookup = await t.beginLookup();
+    // The shell checks this signal before applying the visit's selection.
+    expect(previous.attempt.signal.aborted).toBe(true);
+    await expect(earlier).resolves.toEqual({ status: "superseded" });
+    expect(nav.snapshot().entry).toEqual(previous.entry);
+    finishLookup();
+    await vi.waitFor(() =>
+      expect(nav.snapshot().entry.target).toEqual(usernameDm),
+    );
+    nav.back();
+    expect(nav.snapshot().entry).toEqual(previous.entry);
+  } finally {
+    t.stop();
+  }
+});
+
+it("prefers a new OS link even when an earlier username lookup finishes first", async () => {
+  let finishLookup!: (result: { open: OpenTarget }) => void;
+  let deliver!: (urls: readonly string[]) => void;
+  const t = harness(
+    ready,
+    [usernameLink],
+    () =>
+      new Promise<{ open: OpenTarget }>((done) => {
+        finishLookup = done;
+      }),
+  );
+  try {
+    await vi.waitFor(() => expect(finishLookup).toBeDefined());
+    const home = t.host.navigation.snapshot().entry;
+    t.take.mockImplementationOnce(
+      () =>
+        new Promise<readonly string[]>((done) => {
+          deliver = done;
+        }),
+    );
+    t.arrive();
+    await vi.waitFor(() => expect(deliver).toBeDefined());
+    finishLookup({ open: usernameDm });
+    await settle();
+    expect(t.host.navigation.snapshot().entry).toEqual(home);
+    deliver(["buzz://channel/general"]);
+    await vi.waitFor(() =>
+      expect(t.host.navigation.snapshot().entry.target).toMatchObject({
+        kind: "conversation",
+        channelId: "general",
+      }),
+    );
+    // Back must skip the superseded DM and return directly to the original visit.
+    t.host.navigation.back();
+    expect(t.host.navigation.snapshot().entry).toEqual(home);
+  } finally {
+    t.stop();
+  }
+});
 
 it("holds external authorization through startup without adding handshake data to navigation", async () => {
-  const link = `buzz://mcp-authorize?${new URLSearchParams({ version: "1", client: "Test app", callback: "http://127.0.0.1:1234/buzz/authorize", state: "A".repeat(43), scope: "read post", code_challenge: "A".repeat(43), code_challenge_method: "S256" })}`;
-  const t = harness(loading, [link]);
+  const t = harness(loading, [authorizationLink]);
   try {
     await vi.waitFor(() => expect(t.take).toHaveBeenCalled());
     expect(t.host.authorize).not.toHaveBeenCalled();
@@ -1096,7 +1320,7 @@ it("reports a failing shell read without throwing and can drain on the next ping
   await vi.waitFor(() => expect(t.log).toEqual([channelOpen]));
   t.stop();
 });
-it.each(["navigation", "viewer", "selected"] as const)(
+it.each(["navigation", "guarded navigation", "viewer", "selected"] as const)(
   "discards a shell read completed after newer %s intent",
   async (change) => {
     const t = harness(ready);
@@ -1111,10 +1335,17 @@ it.each(["navigation", "viewer", "selected"] as const)(
       );
       t.arrive(messageLink);
       await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+      let discard: ((proceed: boolean) => void) | undefined;
       try {
         if (change === "navigation")
           await t.host.navigation.open({ version: 1, kind: "home" });
-        else
+        else if (change === "guarded navigation") {
+          t.controller.guardDeparture((_next, decide) => {
+            discard = decide;
+            return true;
+          });
+          void t.controller.navigation.open({ version: 1, kind: "settings" });
+        } else
           t.become({
             [change]: change === "viewer" ? "f".repeat(64) : elsewhere,
           });
@@ -1125,6 +1356,11 @@ it.each(["navigation", "viewer", "selected"] as const)(
       t.take.mockResolvedValueOnce([]);
       t.arrive();
       await vi.waitFor(() => expect(t.take).toHaveBeenCalledTimes(3));
+      if (change === "guarded navigation") {
+        discard?.(true);
+        expect(t.host.navigation.snapshot().entry.target.kind).toBe("settings");
+        return;
+      }
       expect(t.host.navigation.snapshot().entry.target).toEqual({
         version: 1,
         kind: "home",

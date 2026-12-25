@@ -56,6 +56,22 @@ export function createDirectMessages(
 ) {
   const available = !!transport?.openDirectMessage && !!outbox?.supports(9);
   const opened = new Set<(id: string) => void>();
+  // The directory shares reads across callers. Stop waiting on cancellation
+  // without cancelling a profile another caller still needs. A missing
+  // profile or a failed read is still best effort.
+  function warmProfiles(keys: readonly string[], signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (!profiles) return;
+    return new Promise<void>((resolve, reject) => {
+      const abort = () => reject(signal.reason);
+      const done = () => {
+        signal.removeEventListener("abort", abort);
+        resolve();
+      };
+      signal.addEventListener("abort", abort, { once: true });
+      profiles.ensure(keys, "foreground").then(done, done);
+    });
+  }
   /** `error`, or, for an agent's add-policy refusal, what to show with the
    * agent and its verified owner named, so the person knows whom to ask. A
    * failed read still refuses, without that name. */
@@ -70,14 +86,14 @@ export function createDirectMessages(
         profile && !profile.nameIsFallback ? profile.name : undefined;
       return names ? names.resolve(key, name) : name;
     };
-    await profiles?.ensure([refusal.agent], "foreground").catch(() => {});
+    await warmProfiles([refusal.agent], signal);
     signal.throwIfAborted();
     const head = profiles?.event?.(refusal.agent);
     const owner =
       refusal.policy === "owner_only" && head && hasEventProof(head)
         ? await attestedOwner(head)
         : undefined;
-    if (owner) await profiles?.ensure([owner], "foreground").catch(() => {});
+    if (owner) await warmProfiles([owner], signal);
     signal.throwIfAborted();
     return new Error(
       agentPolicyMessage(
@@ -333,8 +349,7 @@ export function createDirectMessages(
       // cache empty, so load the partner before the first message is sent.
       // A failed read still opens the DM: it only loses the wake tag, as
       // before this read existed.
-      if (pubkeys.length === 1)
-        await profiles?.ensure(pubkeys, "foreground").catch(() => {});
+      if (pubkeys.length === 1) await warmProfiles(pubkeys, active);
       active.throwIfAborted();
       for (const listener of [...opened]) listener(id);
       return id;

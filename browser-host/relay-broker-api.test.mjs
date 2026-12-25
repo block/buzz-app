@@ -2378,7 +2378,7 @@ test("agent profile saves publish owner-signed listings through the broker outbo
     expect(published).toMatchObject({
       kind: 30177,
       pubkey: transport.viewer,
-      content: JSON.stringify(record.content),
+      content: JSON.stringify(record.prior.content),
     });
     expect(JSON.parse(published.content)).toEqual({
       name: entry.name,

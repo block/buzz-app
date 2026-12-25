@@ -20,7 +20,8 @@ import {
   followUpStorage,
   type FollowUpMessage,
 } from "./follow-up-storage";
-import { messageTokenTags } from "./message-tokens";
+import { messageTokenTags, tokensTextDigest } from "./message-tokens";
+import { readView, writeView } from "../../shared/view-state";
 
 const secret = new Uint8Array(32).fill(7);
 const viewer = getPublicKey(secret);
@@ -365,7 +366,7 @@ it("sends a queued message from a newer build with the chips this build knows", 
     id: "/example/repos/notes",
     label: "notes",
   };
-  const newer = { kind: "plugin", id: "plan", label: "Plan", owner: "o" };
+  const newer = { kind: "poll", id: "plan", label: "Plan", owner: "o" };
   followUpStorage(scope).save({
     ...message,
     id: "newer-tokens",
@@ -2790,6 +2791,166 @@ it("edits durable text in place and publishes that text from another window", as
   second.queue.sendNow(id);
   await vi.waitFor(() => expect(second.send).toHaveBeenCalledOnce());
   expect(second.send.mock.calls[0]?.[1]).toBe("Updated queued request");
+});
+
+it("saves only the chips an edit kept, and ignores chips an older build's edit left behind", async () => {
+  const folder = {
+    kind: "folder" as const,
+    id: "/example/repos/notes",
+    label: "notes",
+  };
+  const plan = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Launch plan",
+    owner: "example/plans",
+    items: [{ id: "i", text: "Hidden notes" }],
+  };
+  const first = fixture();
+  const id = first.enqueue({
+    ...structuredClone(message),
+    text: `${folder.id} Launch plan`,
+    tokens: [folder, plan],
+  });
+  // Another window loaded the message before the edits.
+  const second = fixture();
+  cleanup.push(first.queue.subscribe(() => {}));
+  cleanup.push(second.queue.subscribe(() => {}));
+  await first.queue.edit(id).save(`${folder.id} only`, [folder]);
+  window.dispatchEvent(new StorageEvent("storage"));
+  expect(followUpStorage(scope).load()[0]?.tokens).toEqual([folder]);
+  // An edit the message could no longer send with its chips is refused.
+  const long = first.queue.edit(id);
+  await expect(
+    long.save(`${folder.id} ${"x".repeat(40_000)}`, [folder]),
+  ).rejects.toThrow("too large to send together");
+  long.cancel();
+  // Chips another window removed without changing the text stay removed.
+  const stale = first.queue.edit(id);
+  await second.queue.edit(id).save(`${folder.id} only`);
+  await expect(stale.save(`${folder.id} only`, [folder])).rejects.toThrow(
+    "changed in another window",
+  );
+  stale.cancel();
+  window.dispatchEvent(new StorageEvent("storage"));
+  await first.queue.edit(id).save(`${folder.id} again`, [folder]);
+  expect(followUpStorage(scope).load()[0]?.tokens).toEqual([folder]);
+  // An older build edits the text and keeps every other field, chips too.
+  const key = `follow-up:${id}`;
+  const saved = readView<Record<string, unknown>>(scope, key, {});
+  writeView(scope, key, { ...saved, text: "nothing left" });
+  expect(followUpStorage(scope).load()[0]).not.toHaveProperty("tokens");
+  second.queue.sendNow(id);
+  await vi.waitFor(() => expect(second.publish).toHaveBeenCalledOnce());
+  const [event] = second.publish.mock.calls[0] as unknown as [
+    { tags: string[][] },
+  ];
+  expect(event.tags.some(([name]) => name === "buzz-tokens-v1")).toBe(false);
+});
+
+it("sends a queued message's team and plugin chip together, also after an edit", async () => {
+  const plan = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Launch plan",
+    owner: "example/plans",
+    items: [{ id: "i", text: "Ship" }],
+  };
+  const member = "a".repeat(64);
+  const f = fixture();
+  const id = f.enqueue({
+    ...structuredClone(message),
+    text: "@Crew review",
+    recipients: [member],
+    tokens: [plan],
+    teams: [{ name: "Crew", members: [member] }],
+  });
+  cleanup.push(f.queue.subscribe(() => {}));
+  await f.queue.edit(id).save("@Crew review now", [plan]);
+  f.queue.sendNow(id);
+  await vi.waitFor(() => expect(f.publish).toHaveBeenCalledOnce());
+  const [event] = f.publish.mock.calls[0] as unknown as [{ tags: string[][] }];
+  expect(
+    event.tags.filter(([name]) => /^buzz(-tokens|:team)/.test(name ?? "")),
+  ).toEqual([
+    ["buzz-tokens-v1", JSON.stringify([plan])],
+    ["buzz-tokens-text", tokensTextDigest("@Crew review now")],
+    ["buzz:team", "Crew", member],
+  ]);
+});
+
+it("loads a queued message whose chips fit only the limit older builds wrote with", () => {
+  // Quotes double when the tag is escaped into the signed event.
+  const plans = ["a", "b"].map((id) => ({
+    kind: "plugin" as const,
+    id,
+    label: `Plan ${id}`,
+    owner: "example/plans",
+    items: [{ id: "i", text: '"'.repeat(3_900) }],
+  }));
+  const id = "older-large";
+  writeView(scope, `follow-up:${id}`, {
+    ...structuredClone(message),
+    text: "Ship Plan a and Plan b",
+    tokens: plans,
+    id,
+    createdAt: 1,
+  });
+  expect(followUpStorage(scope).load()[0]?.tokens).toEqual(plans);
+  // It can't send with them, but it can still be edited or removed.
+  expect(() => messageTokenTags(plans)).toThrow("too large");
+});
+
+it("keeps the chips of a queued message an older build saved", () => {
+  const plan = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Launch plan",
+    owner: "example/plans",
+    items: [{ id: "i", text: "Hidden notes" }],
+  };
+  const id = "older";
+  writeView(scope, `follow-up:${id}`, {
+    ...structuredClone(message),
+    text: "Ship the Launch plan",
+    tokens: [plan],
+    id,
+    createdAt: 1,
+  });
+  expect(followUpStorage(scope).load()[0]?.tokens).toEqual([plan]);
+});
+
+it("keeps a held row's chips bound to its text", () => {
+  const plan = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Launch plan",
+    owner: "example/plans",
+    items: [{ id: "i", text: "Hidden notes" }],
+  };
+  const id = fixture().enqueue({
+    ...structuredClone(message),
+    text: "Ship the Launch plan",
+    tokens: [plan],
+  });
+  const storage = followUpStorage(scope);
+  const key = `follow-up:${id}`;
+  const digest = readView<Record<string, unknown>>(scope, key, {}).tokensText;
+  expect(digest).toEqual(expect.any(String));
+  // Holding and sending a row keep the fingerprint of the text it was saved with.
+  storage.hold(id);
+  storage.sending(id, true);
+  storage.sending(id, false);
+  expect(readView<Record<string, unknown>>(scope, key, {})).toMatchObject({
+    held: true,
+    tokensText: digest,
+  });
+  expect(storage.load()[0]).toMatchObject({ held: true, tokens: [plan] });
+  // An older build edits the held row's text: the chips no longer match it.
+  const saved = readView<Record<string, unknown>>(scope, key, {});
+  writeView(scope, key, { ...saved, text: "nothing left" });
+  expect(storage.load()[0]).toMatchObject({ held: true, text: "nothing left" });
+  expect(storage.load()[0]).not.toHaveProperty("tokens");
 });
 
 it("keeps the original text after cancelling and rejects a stale edit", async () => {

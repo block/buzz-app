@@ -3,7 +3,11 @@ import { composerSchema, projectComposerDocument } from "./composer-document";
 import { composerTokenText, type ComposerToken } from "./composer-token";
 import { draftMessage } from "./draft-message";
 import type { MentionDraft } from "./mention-draft";
-import { MESSAGE_TOKENS_TAG } from "./message-tokens";
+import {
+  MESSAGE_TOKENS_TAG,
+  MESSAGE_TOKENS_TEXT_TAG,
+  tokensTextDigest,
+} from "./message-tokens";
 import { QUIET_LIMIT } from "./quiet-mentions";
 
 const honey = "a".repeat(64);
@@ -41,8 +45,49 @@ it("gives a draft's body, who it notifies, who it only names and its skill tags"
     text: "@Honey use $review for @Ada",
     mentions: [honey],
     references: [ada],
-    tags: [[MESSAGE_TOKENS_TAG, JSON.stringify([skill])]],
+    tags: [
+      [MESSAGE_TOKENS_TAG, JSON.stringify([skill])],
+      [
+        MESSAGE_TOKENS_TEXT_TAG,
+        tokensTextDigest("@Honey use $review for @Ada"),
+      ],
+    ],
   });
+});
+
+it("signs a draft's plugin chips beside its skill chips, bound to its text", () => {
+  const { document } = projectComposerDocument(
+    composerSchema.nodes.doc.create(
+      null,
+      composerSchema.nodes.paragraph.create(null, [
+        composerSchema.text("Use "),
+        composerSchema.nodes.token.create({
+          source: composerTokenText(skill),
+          semantic: skill,
+        }),
+        composerSchema.text(" "),
+      ]),
+    ),
+  ).draft;
+  const plan: ComposerToken = {
+    kind: "plugin",
+    id: "plan",
+    label: "Plan",
+    owner: "example.plans",
+    items: [{ id: "step", text: "Write the tests" }],
+  };
+  const message = draftMessage({
+    text: "Use $review ",
+    recipients: [],
+    document,
+    chips: [plan],
+  } as MentionDraft);
+
+  expect(message.text).toBe("Use $review");
+  expect(message.tags).toEqual([
+    [MESSAGE_TOKENS_TAG, JSON.stringify([skill, plan])],
+    [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest("Use $review")],
+  ]);
 });
 
 it("counts a name both tagged and quiet as a mention", () => {

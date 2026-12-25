@@ -26,7 +26,11 @@ import type {
 import type { RelayData } from "../../src/features/relay/service";
 import { ModelPicker } from "../../src/features/agents/ModelPicker";
 import { PanelSubview } from "../../src/features/panels/PanelSubview";
-import { FolderOpenIcon } from "../../src/shared/design-system/icons";
+import {
+  ChatCircleIcon,
+  FolderOpenIcon,
+  NoteIcon,
+} from "../../src/shared/design-system/icons";
 import { Dialog } from "../../src/shared/design-system/ui/Dialog";
 import { Button } from "../../src/shared/design-system/ui/Button";
 import type { SidebarCardBodyProps } from "../../src/features/channel-navigation/sidebar-sections-service";
@@ -256,6 +260,166 @@ function MessageDestinationDraft({ companion }: Pick<PageProps, "companion">) {
   );
 }
 
+// A plugin that owns chips in the draft: attach, revise and remove a plan.
+const chipsFixture: BundledPlugin = {
+  manifest: { id: "fixture.chips", name: "Plan chips", apiVersion: 1 },
+  enabledByDefault: false,
+  module: {
+    inject: ["conversation"],
+    apply(ctx) {
+      // Removals the host reports, for the spec to read.
+      const removed: string[] = [];
+      (globalThis as { planItemsRemoved?: string[] }).planItemsRemoved =
+        removed;
+      ctx.conversation.registerAccessory({
+        id: "plans",
+        title: "Plans",
+        chip: {
+          icon: () => <NoteIcon size={14} />,
+          renderItem: ({ item }) => <span data-plan-item>{item.text}</span>,
+          onRemoveItem: (_chip, itemId) => {
+            removed.push(itemId);
+          },
+        },
+        // A compact control at the row's end, clear of the chip popover
+        // that opens upward from the draft.
+        component: ({ chips }) =>
+          chips ? (
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                style={{ width: "auto", padding: "2px 10px" }}
+                onClick={() =>
+                  chips.list.some((chip) => chip.id === "launch")
+                    ? chips.update({
+                        id: "launch",
+                        label: "Launch plan v2",
+                        items: [
+                          { id: "ship", text: "Ship the revised launch plan" },
+                          { id: "notify", text: "Notify partners on Monday" },
+                          { id: "docs", text: "Publish the release notes" },
+                        ],
+                      })
+                    : chips.insert({
+                        id: "launch",
+                        label: "Launch plan",
+                        items: [{ id: "ship", text: "Ship the launch plan" }],
+                      })
+                }
+              >
+                {chips.list.length ? "Revise plan" : "Attach plan"}
+              </button>
+            </div>
+          ) : null,
+      });
+      // Review comments, as a document-review plugin would attach them: each
+      // row draws its quoted passage and the note on it, and its text carries
+      // the same, plainly, for readers without the plugin.
+      const comments = [
+        {
+          id: "c1",
+          line: 12,
+          quote: "We ship the redesign to everyone on Monday.",
+          note: "Can we stage this behind a flag first?",
+        },
+        {
+          id: "c2",
+          line: 31,
+          quote: "Support has the new macros ready.",
+          note: "Link the macros doc here.",
+        },
+        {
+          id: "c3",
+          line: 48,
+          quote: "Rollback takes about an hour.",
+          note: "That feels long. Do we have a faster path?",
+        },
+      ];
+      // A checklist long enough to scroll its list.
+      ctx.conversation.registerAccessory({
+        id: "checklist",
+        title: "Checklist",
+        chip: {},
+        component: ({ chips }) =>
+          chips ? (
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                style={{ width: "auto", padding: "2px 10px" }}
+                disabled={chips.list.length > 0}
+                onClick={() =>
+                  chips.insert({
+                    id: "launch-checklist",
+                    label: "Checklist",
+                    items: Array.from({ length: 24 }, (_, index) => ({
+                      id: `step-${index + 1}`,
+                      text: `Step ${index + 1}`,
+                    })),
+                  })
+                }
+              >
+                Attach checklist
+              </button>
+            </div>
+          ) : null,
+      });
+      ctx.conversation.registerAccessory({
+        id: "comments",
+        title: "Comments",
+        chip: {
+          icon: () => <ChatCircleIcon size={14} />,
+          renderItem: ({ item }) => {
+            const [first = "", ...rest] = item.text.split("\n");
+            const quote = first.replace(/^> /, "");
+            const line = comments.find((each) => each.id === item.id)?.line;
+            return (
+              <div data-comment-item style={{ display: "grid", gap: 2 }}>
+                <span style={{ fontSize: 12, opacity: 0.6 }}>
+                  {line ? `Line ${line}` : "Comment"}
+                </span>
+                <span
+                  style={{
+                    borderLeft: "2px solid currentColor",
+                    paddingLeft: 8,
+                    opacity: 0.65,
+                    fontStyle: "italic",
+                  }}
+                >
+                  {quote}
+                </span>
+                <span>{rest.join("\n")}</span>
+              </div>
+            );
+          },
+        },
+        component: ({ chips }) => {
+          return chips ? (
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                style={{ width: "auto", padding: "2px 10px" }}
+                disabled={chips.list.length > 0}
+                onClick={() =>
+                  chips.insert({
+                    id: "review",
+                    label: "Comments",
+                    items: comments.map(({ id, quote, note }) => ({
+                      id,
+                      text: `> ${quote}\n${note}`,
+                    })),
+                  })
+                }
+              >
+                Attach comments
+              </button>
+            </div>
+          ) : null;
+        },
+      });
+    },
+  },
+};
+
 // A page that claims message links; with offerThreadOpens it is also offered
 // the threads the reader opens.
 function messageLinkFixture(
@@ -333,6 +497,7 @@ export const fixturePlugins: readonly BundledPlugin[] = [
       },
     },
   },
+  chipsFixture,
   messageLinkFixture("fixture.message-link", "Message link fixture", true),
   messageLinkFixture(
     "fixture.message-link-only",

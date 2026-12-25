@@ -284,6 +284,50 @@ it("sends chips of different keys sharing a name as `@Name (<hex>)`, others bare
   ).toBe(`@Honey (${"a".repeat(64)}) \`@Honey\``);
 });
 
+it("keeps a saved draft's row of plugin chips, each once, and counts it as content", () => {
+  const plan = {
+    kind: "plugin",
+    id: "plan",
+    label: "Plan",
+    owner: "example/plans",
+    items: [{ id: "i", text: "Ship" }],
+  };
+  const read = mentionDraft({
+    text: "",
+    recipients: [],
+    chips: [
+      plan,
+      { ...plan, label: "Again" },
+      { kind: "folder", id: "/a", label: "a" },
+      { ...plan, id: "bad", owner: "" },
+    ],
+  });
+  expect(read.chips).toEqual([plan]);
+  expect(hasDraftContent(read)).toBe(true);
+  expect(addressingOnly({ ...read, recipients: [] })).toBe(false);
+  expect(
+    mentionDraft({ text: "", recipients: [], chips: [] }),
+  ).not.toHaveProperty("chips");
+});
+
+it("a plugin chip keeps a draft whose only tags are suggested, through a save", () => {
+  const plan = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Plan",
+    owner: "test/fixture",
+  };
+  const draft = mentionDraft({
+    text: "@Honey ",
+    recipients: [{ ...first, automatic: true }],
+    chips: [plan],
+  });
+  const saved = savedDraft(draft);
+  expect(saved).toMatchObject({ text: "@Honey ", recipients: [] });
+  expect(authoredDraft(saved)).toBe(true);
+  expect(mentionDraft(JSON.parse(JSON.stringify(saved)))).toEqual(draft);
+});
+
 it("a team chip saves each member once, restores as one chip, and an older build reads member chips", () => {
   const members = Array.from({ length: 32 }, (_, i) => ({
     pubkey: i.toString(16).padStart(2, "0").repeat(32),

@@ -10,6 +10,7 @@ import { clearView, readView, writeView } from "../../shared/view-state";
 import type { RelaySession } from "../relay/session";
 import type { ComposerRecipientSet } from "../conversation/contracts";
 import { followUpQueue } from "./follow-up-queue";
+import { chipsFit, draftHasContent } from "./draft-content";
 import {
   composerSchema,
   projectComposerDocument,
@@ -209,20 +210,17 @@ export function MainComposer({
   );
 }
 
-const untouched = (draft: MentionDraft) =>
-  !draft.text.trim() &&
-  !draft.recipients.length &&
-  !draft.quiet?.length &&
-  !draft.chatCards?.length &&
-  !draft.gifs?.length &&
-  !draft.forward;
+const untouched = (draft: MentionDraft) => !draftHasContent(draft);
 
 /** Moves held text, and any agents picked for it, into the confirmed target's
  * draft. Of the held composer's own suggestions, only `members` go along. A
  * saved draft keeps its content and formatting, and the held text follows it
  * after an empty line. The held text is removed only after the draft has it,
- * so a repeated call adds nothing and a failed write loses nothing. Returns
- * whether the held slot no longer needs a carry. */
+ * so a repeated call adds nothing and a failed write loses nothing. Plugin
+ * chips from both join the draft's row, each once; when they can't go together,
+ * as when two share an id but differ or they wouldn't fit one message, the
+ * text, chips and picked agents of both stay as they are. Returns whether the
+ * held slot no longer needs a carry. */
 export function carryHeldDraft(
   scope: string,
   from: string,
@@ -237,6 +235,20 @@ export function carryHeldDraft(
   // Even a draft emptied by hand owns its recipients. Only what a send left
   // behind permits the held composer's automatic suggestions.
   const authored = authoredDraft(savedValue);
+  // Worked out before anything is written, so a merge the chips refuse leaves
+  // the target's picked agents alone too.
+  let next: MentionDraft | undefined;
+  if (!untouched(held)) {
+    const previous = authored ? saved : mentionDraft("");
+    const incoming = withoutSuggestions(
+      held,
+      (key) => !authored && (!members || members.includes(key)),
+    );
+    if (!untouched(incoming)) {
+      next = untouched(previous) ? incoming : append(previous, incoming);
+      if (!next) return false;
+    }
+  }
   // The target's own pick wins. An empty pick only set the held agents aside,
   // which says nothing about a draft the target already has.
   const agents = readView<unknown>(scope, draftAgentsKey(from), null);
@@ -248,22 +260,7 @@ export function carryHeldDraft(
     !writeView(scope, draftAgentsKey(to), agents)
   )
     return false;
-  if (!untouched(held)) {
-    const previous = authored ? saved : mentionDraft("");
-    const incoming = withoutSuggestions(
-      held,
-      (key) => !authored && (!members || members.includes(key)),
-    );
-    if (
-      !untouched(incoming) &&
-      !writeView(
-        scope,
-        to,
-        savedDraft(untouched(previous) ? incoming : append(previous, incoming)),
-      )
-    )
-      return false;
-  }
+  if (next && !writeView(scope, to, savedDraft(next))) return false;
   try {
     clearView(scope, from, draftAgentsKey(from));
   } catch {
@@ -295,7 +292,10 @@ function withoutSuggestions(
   return { ...rest, ...draft };
 }
 
-function append(saved: MentionDraft, held: MentionDraft): MentionDraft {
+function append(
+  saved: MentionDraft,
+  held: MentionDraft,
+): MentionDraft | undefined {
   const first = readComposerDocument(saved, [
     ...saved.recipients,
     ...(saved.quiet ?? []),
@@ -310,12 +310,14 @@ function append(saved: MentionDraft, held: MentionDraft): MentionDraft {
       .addToEnd(composerSchema.nodes.paragraph.create())
       .append(second.content),
   );
-  const merged = projectComposerDocument(doc).draft;
+  const projected = projectComposerDocument(doc).draft;
   // Together they can be longer than a saved document may be, which leaves only
   // the text to open. Older builds find no one in a team's name there, so name
   // each member instead.
-  const { pending: _pending, ...draft } = readComposerSnapshot(merged.document)
-    ? merged
+  const { pending: _pending, ...draft } = readComposerSnapshot(
+    projected.document,
+  )
+    ? projected
     : projectComposerDocument(splitTeams(doc)).draft;
   const chatCards = [
     ...new Set([...(saved.chatCards ?? []), ...(held.chatCards ?? [])]),
@@ -325,10 +327,24 @@ function append(saved: MentionDraft, held: MentionDraft): MentionDraft {
     MAX_DRAFT_GIFS,
   );
   const forward = saved.forward ?? held.forward;
-  return {
+  const kept = (saved.chips ?? []).map((chip) => JSON.stringify(chip));
+  const chips = [
+    ...(saved.chips ?? []),
+    ...(held.chips ?? []).filter(
+      (chip) => !kept.includes(JSON.stringify(chip)),
+    ),
+  ];
+  const merged: MentionDraft = {
     ...draft,
     ...(chatCards.length ? { chatCards } : {}),
     ...(gifs.length ? { gifs } : {}),
     ...(forward ? { forward } : {}),
+    ...(chips.length ? { chips } : {}),
   };
+  if (!chips.length) return merged;
+  // Two plugin chips with one id but different items can't both go, nor can
+  // more chips than the tag holds or fits beside the text.
+  const ids = chips.map((chip) => JSON.stringify([chip.owner, chip.id]));
+  if (new Set(ids).size !== ids.length) return undefined;
+  return chipsFit(merged) ? merged : undefined;
 }

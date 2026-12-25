@@ -33,7 +33,7 @@ const quoted = (paths: readonly string[]) =>
     .join(", ");
 
 export async function referencedFolders(
-  event: Pick<EventData, "pubkey" | "tags">,
+  event: Pick<EventData, "pubkey" | "tags" | "content">,
   owner: string | undefined,
   scope: string | undefined,
   list = (path: string) =>
@@ -43,7 +43,7 @@ export async function referencedFolders(
   if (relayedSource(owner, event)) return NONE;
   let ids: string[];
   try {
-    ids = readMessageTokens(event.tags)
+    ids = readMessageTokens(event)
       .filter((token) => token.kind === "folder")
       .map((token) => token.id);
   } catch {
@@ -76,7 +76,7 @@ export async function referencedFolders(
  * with `/` chips; empty when there are none. It names each SKILL.md; the
  * agent reads the file itself. */
 export function referencedSkills(
-  event: Pick<EventData, "pubkey" | "tags">,
+  event: Pick<EventData, "pubkey" | "tags" | "content">,
   owner: string | undefined,
   agent: string,
 ) {
@@ -84,7 +84,7 @@ export function referencedSkills(
     return "";
   let paths: string[];
   try {
-    paths = readMessageTokens(event.tags)
+    paths = readMessageTokens(event)
       .filter((token) => token.kind === "skill" && token.target === agent)
       .map((token) => token.id);
   } catch {

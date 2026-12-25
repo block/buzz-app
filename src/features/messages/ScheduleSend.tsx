@@ -318,6 +318,7 @@ export function ScheduleSend({
   channelId,
   rootId,
   disabled,
+  unavailable,
   onSchedule,
   submenu,
   onPickerChange,
@@ -327,6 +328,8 @@ export function ScheduleSend({
   rootId?: string;
   /** Scheduling the current draft is not possible right now. */
   disabled: boolean;
+  /** Why this draft can't be scheduled at all, shown on the control. */
+  unavailable?: string | undefined;
   onSchedule(at: number): void;
   /** Draws a row of an enclosing menu that opens the presets beside it,
    * instead of a toolbar button. The date and time picker then opens from
@@ -408,11 +411,13 @@ export function ScheduleSend({
   // draft can sit idle for hours.
   const [openedAt, setOpenedAt] = useState(() => new Date());
   const presets = schedulePresets(openedAt, limits.maxAhead);
-  const blocked = !limits.accepting
-    ? "Scheduling is turned off in this community right now."
-    : full
-      ? `You have the most scheduled messages this community allows (${limits.maxPending}).`
-      : undefined;
+  const blocked = unavailable
+    ? unavailable
+    : !limits.accepting
+      ? "Scheduling is turned off in this community right now."
+      : full
+        ? `You have the most scheduled messages this community allows (${limits.maxPending}).`
+        : undefined;
   const cannotSchedule = disabled || !!blocked;
   const choices = (
     <>

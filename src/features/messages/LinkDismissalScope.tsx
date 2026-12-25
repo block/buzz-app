@@ -133,6 +133,7 @@ function Dismissable({
           };
         };
         if (own) {
+          // The message's chips stay, as the rewrite keeps their labels.
           const { content, attachmentSourceId } = rewrite();
           session.messages.edit(id, content, attachmentSourceId);
         } else await session.messages.editOwnedAgent(id, rewrite);

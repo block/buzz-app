@@ -4,6 +4,12 @@
 import { TEAM_MENTION_TAG } from "../relay/team-mentions";
 import { CONTEXT_TAG } from "../relay/context-size";
 import type { EventData } from "../relay/events";
+import {
+  chipsBound,
+  readMessageTokens,
+  MESSAGE_TOKENS_TAG,
+  MESSAGE_TOKENS_TEXT_TAG,
+} from "../messages/message-tokens";
 import { relayedFromClaim } from "../relay/relayed-from";
 
 /** JSON with `<` and `>` escaped, so no text in it opens or closes a section. */
@@ -158,6 +164,20 @@ export const eventBody = (
     names?: ((pubkey: string) => AuthorNames | undefined) | undefined;
   }>,
 ) => {
+  // Chips an older build's edit left behind no longer describe the text, and
+  // chips no reader can parse describe nothing, so the agent sees neither,
+  // as readers draw neither.
+  const stale =
+    !!event.tags &&
+    (!chipsBound(event) ||
+      (() => {
+        try {
+          readMessageTokens(event);
+          return false;
+        } catch {
+          return true;
+        }
+      })());
   const shown = Object.fromEntries(
     Object.entries(event)
       .filter(([key]) => key !== "sig")
@@ -165,7 +185,14 @@ export const eventBody = (
         key,
         key === "tags"
           ? (value as EventData["tags"]).filter(
-              ([name]) => name !== "h" && !TRANSPORT_TAGS.has(name ?? ""),
+              ([name]) =>
+                name !== "h" &&
+                !TRANSPORT_TAGS.has(name ?? "") &&
+                !(
+                  stale &&
+                  (name === MESSAGE_TOKENS_TAG ||
+                    name === MESSAGE_TOKENS_TEXT_TAG)
+                ),
             )
           : value,
       ]),

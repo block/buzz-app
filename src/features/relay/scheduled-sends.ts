@@ -6,6 +6,11 @@ import type { EventTemplate } from "nostr-tools";
 import type { ReadFilter, RelayEvent } from "./events";
 import type { OwnFilter, OwnSink } from "./live";
 import { PublishRejected } from "./outbox";
+import {
+  MESSAGE_TOKENS_TAG,
+  MESSAGE_TOKENS_TEXT_TAG,
+  withoutChipContext,
+} from "../messages/message-tokens";
 import { retryRead } from "./read-retry";
 import { viewRevision, writeView } from "../../shared/view-state";
 import {
@@ -117,11 +122,14 @@ export type ScheduledSends = Readonly<{
   ): Promise<string>;
   /** Replace the message with an unsigned kind:9 template for the same
    * conversation, keeping its send time. `files` are the urls of the
-   * attachments it keeps; without them, it keeps every one. */
+   * attachments it keeps; without them, it keeps every one. `chipTag` is
+   * the message's chip tag when the edit opened ("" for none); the edit
+   * refuses if another device changed it since. */
   edit(
     id: string,
     template: Omit<EventTemplate, "created_at">,
     files?: readonly string[],
+    chipTag?: string,
   ): Promise<void>;
   reschedule(id: string, at: number): Promise<void>;
   sendNow(id: string): Promise<void>;
@@ -1456,11 +1464,15 @@ export function createScheduledSends(options: {
           `You can have up to ${currentLimits.maxPending} scheduled messages.`,
         );
       const id = randomD();
-      const message = await sign({ ...template, created_at: at });
+      const message = await sign({
+        ...template,
+        tags: withoutChipContext(template.tags),
+        created_at: at,
+      });
       await write(id, { d: id, generation: 1, createdAt: now(), message });
       return id;
     },
-    edit: (id, template, files) =>
+    edit: (id, template, files, chipTag) =>
       replace(id, async (current) => {
         if (template.kind !== 9)
           throw new Error("Only messages can be scheduled.");
@@ -1474,11 +1486,24 @@ export function createScheduledSends(options: {
           ]);
         if (!current.message || where(template) !== where(current.message))
           throw new Error("An edit can't move a scheduled message.");
+        // Chips can change on another device without changing the text the
+        // edit shows, so a save over them would quietly undo that change.
+        if (
+          chipTag !== undefined &&
+          (tag(current.message, MESSAGE_TOKENS_TAG) ?? "") !== chipTag
+        )
+          throw new Error(
+            "This message's chips changed on another device. Close the edit and open it again.",
+          );
         // As a message edit keeps its source's metadata, it keeps the tags it
         // was scheduled with (recipients, attachments, routing): only its
-        // custom emoji follow the new text, a removed file goes and an added
-        // file joins.
-        const emoji = (value: readonly string[]) => value[0] === "emoji";
+        // custom emoji and chips follow the new text, a removed file goes and
+        // an added file joins. The editor signs the chips the edit kept, so a
+        // removed chip's context never sends.
+        const followsText = (value: readonly string[]) =>
+          value[0] === "emoji" ||
+          value[0] === MESSAGE_TOKENS_TAG ||
+          value[0] === MESSAGE_TOKENS_TEXT_TAG;
         const removed = (value: readonly string[]) =>
           !!files &&
           value[0] === "imeta" &&
@@ -1498,9 +1523,11 @@ export function createScheduledSends(options: {
             ...template,
             tags: [
               ...current.message.tags.filter(
-                (value) => !emoji(value) && !removed(value),
+                (value) => !followsText(value) && !removed(value),
               ),
-              ...template.tags.filter((value) => emoji(value) || added(value)),
+              ...withoutChipContext(template.tags).filter(
+                (value) => followsText(value) || added(value),
+              ),
             ],
           },
         );

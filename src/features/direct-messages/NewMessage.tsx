@@ -39,7 +39,7 @@ import {
 } from "../messages/attachment-draft";
 import { MessageComposer } from "../messages/MessageComposer";
 import { TOO_OLD_TO_RETRY, tooOldToRetry } from "../messages/delivery";
-import { signMessageTokens } from "../messages/message-tokens";
+import { chipsFit } from "../messages/draft-content";
 import {
   draftTeams,
   hasDraftContent,
@@ -64,6 +64,11 @@ import {
 } from "../profiles/useVerifiedNames";
 import { abbreviatedPublicKey } from "../../shared/identity/public-key";
 import { RecipientPicker } from "./RecipientPicker";
+import {
+  draftTokens,
+  messageTokenTags,
+  signMessageTokens,
+} from "../messages/message-tokens";
 import { recipientView, type Recipient } from "./usePeople";
 import { usePassThroughUntilDrafted } from "../messages/draft-visit";
 import type { PageNavigation } from "../navigation/service";
@@ -75,9 +80,11 @@ const STALE_KEPT = "direct-message:stale-kept";
 const DRAFT_NOT_KEPT =
   "Your draft couldn’t be kept for its recipients. Try again.";
 const noRoom = (people: readonly Recipient[]) =>
-  `Your unsent message to ${people.map((person) => person.name).join(", ")} doesn’t fit in your newer draft to them. Remove some of that draft’s files or text, then send again.`;
+  `Your unsent message to ${people.map((person) => person.name).join(", ")} doesn’t fit in your newer draft to them. Remove some of that draft’s files, chips or text, then send again.`;
 const FILES_RETURNED =
   "Files from the message that wasn’t sent are back in this draft. Check them, then send again.";
+const MESSAGE_RETURNED =
+  "The message that wasn’t sent is back in this draft. Check it, then send again.";
 /** Where the draft to `people` is kept, shown or not. A draft to nobody yet,
  * which only earlier builds saved, keeps the page's former single key. */
 const draftKeyFor = ([first, ...rest]: readonly Recipient[]) =>
@@ -513,27 +520,33 @@ export function NewMessage({
   // draft save failed, while the saved draft may hold a newer edit. Once per
   // send, before it can be edited or released, its own recipients' draft gets
   // everything in both. Until they fit in one draft, the send keeps its part.
-  function staleDraft() {
+  // `shown` is that draft as the page has it, when storage may be behind;
+  // `whole` once it already shows both, so what was removed since stays out.
+  function staleDraft(shown?: MentionDraft, whole = false) {
     if (!stale || !pending || readView(scope, STALE_KEPT, "") === pending.id)
       return;
     const { id, people, attachments, draft } = pending;
     const own = draftKeyFor(people);
-    const joined = joinDrafts(draft, mentionDraft(readView(scope, own, "")));
+    const newer = shown ?? mentionDraft(readView(scope, own, ""));
+    const joined = whole ? newer : joinDrafts(draft, newer);
     const files = keptFiles(keeping, own);
     const missing = imetaAttachments(attachments).filter(
       ({ url }) => !files.snapshot().some((file) => file.uploaded?.url === url),
     );
+    const chips = chipsFit(joined);
     const fits =
+      chips &&
       files.snapshot().length + missing.length <= MAX_ATTACHMENT_FILES &&
       mentionDraft(joined).text === joined.text;
-    const keep = (text = joined) => {
+    const keep = () => {
       for (const upload of missing) files.addUploaded(upload);
-      saveDraft(keeping, own, text);
+      saveDraft(keeping, own, joined);
       if (!writeView(scope, STALE_KEPT, id)) throw new Error(DRAFT_NOT_KEPT);
     };
-    return { own, people, joined, missing, fits, keep };
+    return { own, people, newer, joined, missing, chips, fits, keep };
   }
   const staleShown = useRef("");
+  const newerShown = useRef("");
   // biome-ignore lint/correctness/useExhaustiveDependencies: Once each time a draft is shown while a send too old to retry still holds its message.
   useEffect(() => {
     if (!ready || busy) return;
@@ -541,6 +554,16 @@ export function NewMessage({
     const shown = `${pending?.id} ${draftKey}`;
     // Not again after a refused Send, which would undo edits made since.
     if (!kept || staleShown.current === shown) return;
+    // A composer drops chips past the limit, so it shows the newer draft alone
+    // until Send finds that both fit. A page that retried the send still shows
+    // the old message, which an edit would save over the newer draft.
+    if (!kept.chips) {
+      if (kept.own !== draftKey || newerShown.current === shown) return;
+      newerShown.current = shown;
+      setRestoredDraft(kept.newer);
+      setDraftRevision((revision) => revision + 1);
+      return;
+    }
     staleShown.current = shown;
     // Shown even if it can't be saved; leaving it or its send then tries again.
     if (kept.own === draftKey) {
@@ -679,11 +702,24 @@ export function NewMessage({
         validateAgents();
         if (refused(record)) {
           // Until the new message is queued, its draft is the only copy.
-          const kept = staleDraft();
+          const shown = `${current.id} ${draftKey}`;
+          const own = !!pending && draftKeyFor(pending.people) === draftKey;
+          // Not shown yet, as its chips and the newer draft's didn't fit.
+          const unseen = own && staleShown.current !== shown;
+          const kept = staleDraft(
+            own ? savedDraft(draft) : undefined,
+            own && !unseen,
+          );
           if (kept && !kept.fits) throw new Error(noRoom(kept.people));
-          const own = kept?.own === draftKey;
-          kept?.keep(own ? savedDraft(draft) : undefined);
-          if (own && kept.missing.length) throw new Error(FILES_RETURNED);
+          if (kept && unseen) {
+            kept.keep();
+            staleShown.current = shown;
+            setRestoredDraft(kept.joined);
+            setDraftRevision((revision) => revision + 1);
+            throw new Error(MESSAGE_RETURNED);
+          }
+          kept?.keep();
+          if (own && kept?.missing.length) throw new Error(FILES_RETURNED);
           saveDraft(keeping, draftKey, savedDraft(draft));
         }
         await outbox?.dismiss(
@@ -715,6 +751,8 @@ export function NewMessage({
         ];
         // Before the DM is opened, so a refused send leaves nothing behind.
         if (references.length > MAX_QUIET) throw new Error(QUIET_LIMIT);
+        // Refuse a message too large to send before the DM is opened for it.
+        messageTokenTags(draftTokens(draft), content, draftTeams(draft));
         onPreparing?.(recipients.map((person) => person.pubkey));
         // The relay picks the DM of these people, which can differ from the
         // one shown, and named agents join it with its history. The message
@@ -732,7 +770,7 @@ export function NewMessage({
           explicitRecipientIds?.filter((key) => members.has(key)),
           () =>
             signMessageTokens(
-              [],
+              draftTokens(draft),
               () =>
                 session.messages.send(
                   id,

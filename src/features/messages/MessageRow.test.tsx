@@ -30,6 +30,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { messageTokenTags, tokensTextDigest } from "./message-tokens";
 import { PREVIEW_REST_MS } from "../../shared/design-system/ui/hoverIntent";
 import { MessageAttachments } from "./MessageAttachments";
 import { messageCopyText } from "./message-copy";
@@ -3405,6 +3406,82 @@ it.each(
     }
   },
 );
+
+it("shows a forward's own chips before its note, outside the quoted message", async () => {
+  const snapshot = {
+    id: "a".repeat(64),
+    channelId: "source",
+    authorId: "b".repeat(64),
+    authorName: "Author",
+    createdAt: 1,
+    content: "The original",
+  };
+  const body = forwardBody(snapshot, "See Plan");
+  const plan = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Plan",
+    owner: "example/plans",
+    items: [{ id: "i", text: "Ship it" }],
+  };
+  const [folded] = foldMessages("channel", keypair().pubkey, [
+    message(keypair(), "channel", body, 2, [
+      forwardTag(snapshot),
+      ...messageTokenTags([plan]),
+      ["buzz-tokens-text", tokensTextDigest(body)],
+    ]),
+  ]);
+  if (!folded) throw new Error("missing forward");
+  const view = renderMessage({ row: folded });
+  try {
+    const chip = screen.getByRole("button", { name: "Plan" });
+    expect(
+      within(
+        screen.getByRole("group", { name: /^Forwarded message from/ }),
+      ).queryByRole("button", { name: "Plan" }),
+    ).toBeNull();
+    await userEvent.click(chip);
+    expect(
+      await screen.findByRole("dialog", { name: "Plan" }),
+    ).toHaveTextContent("Ship it");
+  } finally {
+    view.unmount();
+  }
+});
+
+it("draws a message's chips in a row before its text, read-only, whatever the text says", async () => {
+  const body = "Ship it today";
+  const plan = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Plan",
+    owner: "example/plans",
+    items: [{ id: "i", text: "Write the docs" }],
+  };
+  const [folded] = foldMessages("channel", keypair().pubkey, [
+    message(keypair(), "channel", body, 2, [
+      ...messageTokenTags([plan]),
+      ["buzz-tokens-text", tokensTextDigest(body)],
+    ]),
+  ]);
+  if (!folded) throw new Error("missing message");
+  const view = renderMessage({ row: folded });
+  try {
+    const chip = screen.getByRole("button", { name: "Plan" });
+    const text = screen.getByText(body);
+    // Before the text, and never inside it.
+    expect(text).not.toContainElement(chip);
+    expect(
+      chip.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await userEvent.click(chip);
+    const list = await screen.findByRole("dialog", { name: "Plan" });
+    expect(list).toHaveTextContent("Write the docs");
+    expect(within(list).queryByRole("button", { name: /^Remove/ })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
 
 it("forwards replied agents and the stopped request to response accessories", () => {
   const subscribe = () => () => {};

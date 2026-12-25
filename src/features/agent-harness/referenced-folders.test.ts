@@ -16,6 +16,7 @@ const listed = {
 const chip = (id: string) => ({ kind: "folder" as const, id, label: "notes" });
 const event = (pubkey: string, ...ids: string[]) => ({
   pubkey,
+  content: "",
   tags: [["h", "chat"], ...messageTokenTags(ids.map(chip))],
 });
 
@@ -67,11 +68,16 @@ it("grants only folders the owner referenced that their repositories folder list
 it("grants nothing without chips, for malformed chips, or when the listing fails", async () => {
   const list = vi.fn(async () => [listed]);
   expect(
-    await referencedFolders({ pubkey: owner, tags: [] }, owner, scope, list),
+    await referencedFolders(
+      { pubkey: owner, content: "", tags: [] },
+      owner,
+      scope,
+      list,
+    ),
   ).toEqual({ section: "", directories: [] });
   expect(
     await referencedFolders(
-      { pubkey: owner, tags: [["buzz-tokens-v1", "{bad"]] },
+      { pubkey: owner, content: "", tags: [["buzz-tokens-v1", "{bad"]] },
       owner,
       scope,
       list,
@@ -152,6 +158,7 @@ it("names only skills the owner chose for this agent, quoted", () => {
   });
   const signed = (pubkey: string, ...tokens: ReturnType<typeof skill>[]) => ({
     pubkey,
+    content: "",
     tags: [["h", "chat"], ...messageTokenTags(tokens)],
   });
   const section = referencedSkills(
@@ -182,7 +189,7 @@ it("names only skills the owner chose for this agent, quoted", () => {
   );
   expect(
     referencedSkills(
-      { pubkey: owner, tags: [["buzz-tokens-v1", "{bad"]] },
+      { pubkey: owner, content: "", tags: [["buzz-tokens-v1", "{bad"]] },
       owner,
       agent,
     ),

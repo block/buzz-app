@@ -152,6 +152,9 @@ export type ComposerInputElement = HTMLDivElement & {
     token: ComposerToken,
     range: { start: number; end: number },
   ): boolean;
+  /** Whether the draft, with `row` as its plugin chips in place of those
+   * it has now, stays within every chip limit. */
+  chipsFit(row: readonly ComposerToken[]): boolean;
   toggleFormat(format: ComposerFormat): void;
   insertLineBreak(kind?: "paragraph" | "hard"): boolean;
   /** Turn an emoticon such as `:D` that ends right at the caret into its

@@ -49,9 +49,18 @@ import { keypair, profile, signed } from "../relay/testing";
 import { eventDto } from "../relay/events";
 import { NewMessage } from "./NewMessage";
 import { readView, writeView } from "../../shared/view-state";
-import { signedMessageTokenTags } from "../messages/message-tokens";
 import { QUIET_LIMIT } from "../messages/quiet-mentions";
 import { mentionDraft } from "../messages/mention-draft";
+import {
+  MESSAGE_TOKENS_TAG,
+  MESSAGE_TOKENS_TEXT_TAG,
+  signedMessageTokenTags,
+  tokensTextDigest,
+} from "../messages/message-tokens";
+import {
+  projectComposerDocument,
+  readComposerDocument,
+} from "../messages/composer-document";
 import { createAgentChoices } from "../agents/choices";
 import type { LocalAgentsSnapshot } from "../agents/local";
 
@@ -1331,7 +1340,7 @@ it("sends a team picked in New message as its members' names and one tag", async
   let signed: string[][] = [];
   const deliver = t.messages.send.getMockImplementation();
   t.messages.send.mockImplementation((...args) => {
-    signed = signedMessageTokenTags();
+    signed = signedMessageTokenTags("");
     return deliver?.(...args) ?? "";
   });
   t.mount(undefined, first.pubkey);
@@ -1440,6 +1449,59 @@ async function bundledMentionExtensions() {
     completions: { snapshot: () => completions, subscribe: () => () => {} },
   } as unknown as ConversationExtensions;
 }
+
+it("signs a draft's chips into the first message of a new DM", async () => {
+  const t = setup();
+  const [first] = people;
+  if (!first) throw new Error("No people");
+  const chip = { kind: "folder", id: "/repo", label: "@repo" };
+  // The relay writer reads the chips the draft is signing as it sends.
+  let signed: string[][] = [];
+  t.messages.send.mockImplementation((_to, content) => {
+    signed = signedMessageTokenTags(content);
+    return "e".repeat(64);
+  });
+  const own = projectComposerDocument(
+    readComposerDocument(mentionDraft({ text: "Fix ", recipients: [] }), []),
+  ).draft;
+  const doc = own.document?.content as {
+    content: { content: unknown[] }[];
+  };
+  const [paragraph] = doc.content;
+  if (!paragraph) throw new Error("No paragraph");
+  writeView(scope, `direct-message:draft:${first.pubkey}`, {
+    ...own,
+    document: {
+      version: 1,
+      content: {
+        ...doc,
+        content: [
+          {
+            ...paragraph,
+            content: [
+              ...paragraph.content,
+              { type: "token", attrs: { source: "/repo", semantic: chip } },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  t.mount(undefined, first.pubkey);
+  expect(
+    await screen.findByRole("img", { name: "Folder @repo" }),
+  ).toBeVisible();
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  expect(t.messages.send.mock.calls[0]?.[1]).toBe("Fix /repo");
+  expect(signed).toEqual([
+    [MESSAGE_TOKENS_TAG, JSON.stringify([chip])],
+    [
+      MESSAGE_TOKENS_TEXT_TAG,
+      tokensTextDigest(t.messages.send.mock.calls.at(-1)?.[1] ?? ""),
+    ],
+  ]);
+});
 
 it("keeps a draft for whom it was while its recipient is replaced", async () => {
   const t = setup();

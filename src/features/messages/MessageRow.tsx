@@ -138,6 +138,7 @@ import { DeliveryNotice } from "./DeliveryNotice";
 import { useReferenceDirectory } from "./ReferenceText";
 import { withoutRelayNotice } from "../relay/relayed-from";
 import { EditedMarker, MessageMarkdown } from "./MessageMarkdown";
+import { MessageChips } from "./ComposerPluginChip";
 import { type DetailsState, DetailsMessage } from "./DetailsMessage";
 import {
   attachmentCards,
@@ -1300,6 +1301,8 @@ function MessageRowContent({
     bodyContent ??
     (row.forward ? (
       <>
+        {/* The sender's chips go first, outside the quoted message. */}
+        <MessageChips row={row} registry={extensions?.accessories} />
         {forwardProjection?.note.content && (
           <MessageMarkdown
             directory={directory}
@@ -1407,22 +1410,26 @@ function MessageRowContent({
         }
       />
     ) : (
-      <LinkDismissalScope row={shown} session={session}>
-        <MessageMarkdown
-          directory={directory}
-          session={references}
-          scope={scope}
-          communityOrigin={communityOrigin}
-          row={displayRow}
-          extensions={extensions}
-          media={media}
-          onOpenLink={openLink}
-          canOpenLink={canOpenLink}
-          participantProfiles={participantProfiles}
-          largeEmoji={emojiOnly}
-          edited={editedInBody && displayRow.edited}
-        />
-      </LinkDismissalScope>
+      <>
+        {/* The message's plugin chips, before its text. */}
+        <MessageChips row={row} registry={extensions?.accessories} />
+        <LinkDismissalScope row={shown} session={session}>
+          <MessageMarkdown
+            directory={directory}
+            session={references}
+            scope={scope}
+            communityOrigin={communityOrigin}
+            row={displayRow}
+            extensions={extensions}
+            media={media}
+            onOpenLink={openLink}
+            canOpenLink={canOpenLink}
+            participantProfiles={participantProfiles}
+            largeEmoji={emojiOnly}
+            edited={editedInBody && displayRow.edited}
+          />
+        </LinkDismissalScope>
+      </>
     ));
   // Nested thread replies keep a smaller avatar; every other row follows the
   // profile picture size from Appearance.

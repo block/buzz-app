@@ -641,6 +641,42 @@ export async function connectNativeTransport(
         validateMemberAdministrationTemplate(event, transport.viewer ?? "");
     },
   );
+  const nativeGit = async (
+    command: "relay_project_git" | "relay_git_bundle",
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+    onDispatch?: () => void,
+  ) => {
+    signal.throwIfAborted();
+    const response = await admitSignedRequest(
+      origin,
+      transport.viewer,
+      async () => {
+        // Admission stays held until native code has stopped and reaped Git.
+        const id = crypto.randomUUID();
+        const cancel = () => {
+          invoke("relay_project_git_cancel", { id }).catch(() => {});
+        };
+        signal.addEventListener("abort", cancel, { once: true });
+        if (signal.aborted) cancel();
+        try {
+          onDispatch?.();
+          return nativeResponse(
+            await invoke<{
+              status: number;
+              headers: Record<string, string>;
+              body: string;
+            }>(command, { community: origin, id, ...args }),
+          );
+        } finally {
+          signal.removeEventListener("abort", cancel);
+        }
+      },
+      signal,
+    );
+    signal.throwIfAborted();
+    return response;
+  };
   // Capabilities describe implemented host operations, not everything this key can sign.
   return {
     ...transport,
@@ -734,35 +770,47 @@ export async function connectNativeTransport(
       signal.throwIfAborted();
       return response;
     }),
-    projectGit: repoGitHost(async (read, signal) => {
-      const response = await admitSignedRequest(
-        origin,
-        transport.viewer,
-        async () => {
-          // Admission stays held until native code has stopped and reaped Git.
-          const id = crypto.randomUUID();
-          const cancel = () => {
-            invoke("relay_project_git_cancel", { id }).catch(() => {});
-          };
-          signal.addEventListener("abort", cancel, { once: true });
-          if (signal.aborted) cancel();
-          try {
-            return nativeResponse(
-              await invoke<{
-                status: number;
-                headers: Record<string, string>;
-                body: string;
-              }>("relay_project_git", { community: origin, id, read }),
-            );
-          } finally {
-            signal.removeEventListener("abort", cancel);
-          }
-        },
-        signal,
-      );
-      signal.throwIfAborted();
-      return response;
-    }),
+    projectGit: repoGitHost((read, signal) =>
+      nativeGit("relay_project_git", { read }, signal),
+    ),
+    async gitBundle(input, transfer, signal) {
+      const repository = communityGitRepository(origin, input);
+      if (!repository) throw new Error("Invalid Git repository");
+      let pushMayHaveLanded = false;
+      try {
+        const response = await nativeGit(
+          "relay_git_bundle",
+          { repository, transfer },
+          signal,
+          () => {
+            pushMayHaveLanded = transfer.op === "push";
+          },
+        );
+        if (pushMayHaveLanded && response.status === 400) {
+          pushMayHaveLanded = false;
+          throw Object.assign(new Error("Invalid Git bundle"), {
+            code: "invalid_bundle",
+          });
+        }
+        if (!response.ok) throw new Error("Git bundle transfer failed");
+        const result: unknown = await response.json();
+        if (
+          result !== null &&
+          (pushMayHaveLanded || typeof result !== "string")
+        )
+          throw new Error("Invalid Git bundle response");
+        return result;
+      } catch (error) {
+        if (!pushMayHaveLanded) throw error;
+        // Git can lose the response after the remote has already advanced.
+        throw Object.assign(
+          new Error(
+            "Write result could not be confirmed. Fetch main before retrying.",
+          ),
+          { code: "push_unconfirmed" },
+        );
+      }
+    },
     archiveAuthority: author,
     channelLifecycle: commandWriter(
       "channel-lifecycle",

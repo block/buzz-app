@@ -47,7 +47,7 @@ pub(crate) use upload_spool::Spools;
 mod media_stream;
 pub(crate) use media_stream::{media_stream_base, MediaStream};
 mod project_git;
-pub(crate) use project_git::{relay_project_git, relay_project_git_cancel};
+pub(crate) use project_git::{relay_git_bundle, relay_project_git, relay_project_git_cancel};
 mod validation;
 use validation::validate_event;
 type Result<T> = std::result::Result<T, String>;
@@ -717,9 +717,10 @@ fn read_cancels() -> &'static Uploads {
     CANCELS.get_or_init(|| Uploads::with_limit(4096))
 }
 
-/// Reads belong to the page that started them.
+/// Relay reads and Git operations belong to the page that started them.
 pub(crate) fn cancel_reads() {
     read_cancels().cancel_all();
+    project_git::cancels().cancel_all();
 }
 
 /// Releases a registered read however it ends, including when its future is dropped.

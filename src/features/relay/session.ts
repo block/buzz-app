@@ -4375,6 +4375,7 @@ export function createRelaySession(
   function ownsMessages(messages: object): boolean {
     return messages === session.messages;
   }
+  const gitBundle = transport?.gitBundle;
   const readArtifactSummaries = transport?.artifactSummaries;
   const session = Object.freeze({
     lifetimeSignal: lifetime.signal,
@@ -4416,6 +4417,14 @@ export function createRelaySession(
     workflowAuthority: transport?.archiveAuthority,
     authorizeAgentLog: transport?.authorizeAgentLog,
     authorizeGit: transport?.authorizeGit,
+    gitBundle: gitBundle
+      ? (((repository, transfer, signal) =>
+          gitBundle(
+            repository,
+            transfer,
+            AbortSignal.any([signal, lifetime.signal]),
+          )) satisfies NonNullable<ReadTransport["gitBundle"]>)
+      : undefined,
     scope: readScope,
     gifs: transport ? communityGifs(readScope) : undefined,
     ownerMentions:

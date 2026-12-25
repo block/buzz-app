@@ -892,6 +892,55 @@ it("holds a whole reply for the agent that asked, until a restart", async () => 
   expect(requests.reply(bot, id)).toBeUndefined();
 });
 
+it("refuses an approved call that the agent's protection forbids by the time of the Yes", async () => {
+  const identities: AgentIdentity[] = [echo];
+  const f = await asking({ identities, protection: true });
+  let allowed = false;
+  const checked: unknown[] = [];
+  f.plugin.agentProtection.register({
+    processProtection: { readOnlyPaths: [], hiddenPaths: [] },
+    phases: () => ({ context: false, tool: true, "tool-result": false }),
+    checkEvidence: async ({ kind, session }, evidence) => {
+      let text = "";
+      for await (const part of evidence.read()) text += part;
+      checked.push([kind, JSON.parse(session).channel, JSON.parse(text)]);
+      return allowed;
+    },
+  });
+  const args = { to: "ada", amount: 5 };
+  const { requestId: first } = await f.call(args);
+  const { requestId: second } = await f.call({ ...args, amount: 6 });
+  // The owner turns protection on while the requests wait.
+  identities[0] = {
+    ...echo,
+    protection: { provider: "example", policy: {} },
+    protectionRevision: 1,
+  };
+  await f.service.refresh();
+  await vi.waitFor(() => {
+    const request = f.review.get(first);
+    expect(request && f.review.blocked(request)).toBeUndefined();
+  });
+  const { outcome } = await f.review.approve(first, shown(f.review, first));
+  expect(f.pay).not.toHaveBeenCalled();
+  expect(checked).toEqual([
+    ["tool", channel, { title: "example_pay", arguments: args }],
+  ]);
+  // Both the owner's card and the agent say that nothing ran, and why.
+  const refusal = /was not called.*denied by its protection policy/;
+  expect(outcome).toMatchObject({
+    status: "failed",
+    error: expect.stringMatching(refusal),
+  });
+  await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+  expect(f.run.mock.calls[1]?.[0].trigger).toMatchObject({
+    text: expect.stringMatching(refusal),
+  });
+  allowed = true;
+  await f.review.approve(second, shown(f.review, second));
+  expect(f.pay).toHaveBeenCalledOnce();
+});
+
 it.each(["result", "error"])(
   "checks an approved call's %s with the agent's protection before the agent hears it",
   async (kind) => {

@@ -962,9 +962,10 @@ async function runToolRequest(
     ended.abort();
   }
 }
-/** `runToolRequest`, with what the tool returned or threw checked by the
- * agent's protection before the agent hears it, as `callSessionTool` does for
- * an ordinary call. What the check refuses is not saved either. */
+/** `runToolRequest`, with the agent's protection checking the call as saved
+ * before it runs, and what the tool returned or threw before the agent hears
+ * it, as `callSessionTool` does for an ordinary call. A call the check
+ * refuses is not made, and a result it refuses is not saved either. */
 async function checkedToolRequest(
   service: object,
   request: ToolRequest,
@@ -973,17 +974,19 @@ async function checkedToolRequest(
   const protection = () =>
     toolRequestHostOf(service).protection(request.agent as AgentKey);
   const before = protection();
-  /** Why the agent may not read `content`; undefined when it may. */
-  const refusal = async (content: unknown) => {
+  /** Why the agent's protection refuses `action`; undefined when it doesn't. */
+  const refusal = async (
+    action: Readonly<{
+      kind: "tool" | "tool-result";
+      content: unknown;
+      command?: string;
+    }>,
+  ) => {
     try {
       // As it is now, since it may have changed while the tool ran; as it was
       // for an agent that is no longer listed.
       await (protection() ?? before)?.check(
-        {
-          kind: "tool-result",
-          session: JSON.stringify(requestContext(request)),
-          content,
-        },
+        { ...action, session: JSON.stringify(requestContext(request)) },
         running,
       );
       return undefined;
@@ -991,18 +994,31 @@ async function checkedToolRequest(
       return error instanceof Error ? error.message : String(error);
     }
   };
+  // The policy may have changed since the agent asked.
+  const args = JSON.parse(request.arguments) as Record<string, unknown>;
+  const forbidden = await refusal({
+    kind: "tool",
+    content: { title: request.tool, arguments: args },
+    ...(typeof args.command === "string" ? { command: args.command } : {}),
+  });
+  // An agent lost meanwhile ended the check too: the run then says so.
+  if (forbidden !== undefined && !running.aborted)
+    throw new Error(`The tool was not called: ${forbidden}`);
   let result: Reply | undefined;
   try {
     result = await runToolRequest(service, request, running);
   } catch (error) {
     const refused = await refusal({
-      error: error instanceof Error ? error.message : String(error),
+      kind: "tool-result",
+      content: {
+        error: error instanceof Error ? error.message : String(error),
+      },
     });
     if (refused === undefined) throw error;
     throw new Error(`Its error message was withheld: ${refused}`);
   }
   if (result === undefined) return undefined;
-  const refused = await refusal(result);
+  const refused = await refusal({ kind: "tool-result", content: result });
   return refused === undefined ? result : `Withheld: ${refused}`;
 }
 /** Ends as unknown each approved request whose run this program is not in,

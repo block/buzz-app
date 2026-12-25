@@ -915,6 +915,10 @@ fn bundled_manifests_for(gateway: Option<&gateway::Native>) -> Vec<Manifest> {
         ))
         .expect("plugin development manifest"),
         serde_json::from_str(include_str!(
+            "../../../src/bundled/apple-speech/manifest.json"
+        ))
+        .expect("apple speech manifest"),
+        serde_json::from_str(include_str!(
             "../../../src/bundled/performance-diagnostics/manifest.json"
         ))
         .expect("performance diagnostics manifest"),
@@ -954,6 +958,7 @@ fn enabled_by_default(id: &str) -> bool {
             | "buzz.profiles"
             | "buzz.links"
             | "buzz.voice-notes"
+            | "buzz.apple-speech"
             | "buzz.huddles"
             | "buzz.github"
             | "buzz.bestie"

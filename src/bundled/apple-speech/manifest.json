@@ -1,0 +1,10 @@
+{
+  "id": "buzz.apple-speech",
+  "name": "Apple on-device speech",
+  "apiVersion": 1,
+  "description": "Speech to text on your Mac with Apple's on-device speech recognition. Audio never leaves your Mac.",
+  "discovery": {
+    "category": "messaging",
+    "tags": ["speech"]
+  }
+}

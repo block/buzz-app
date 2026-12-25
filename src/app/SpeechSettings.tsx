@@ -1,6 +1,9 @@
 import { useState, useSyncExternalStore } from "react";
 import { SettingsSectionLink } from "../features/navigation/SettingsSectionLink";
-import type { SpeechService } from "../features/speech/service";
+import {
+  isLocalSpeechProvider,
+  type SpeechService,
+} from "../features/speech/service";
 import { useDictation } from "../features/speech/use-dictation";
 import { OwnedContribution } from "../plugins/OwnedContribution";
 import { Button } from "../shared/design-system/ui/Button";
@@ -26,7 +29,8 @@ export function SpeechSettings({
     | "statusOf"
     | "listen"
   >;
-  /** The selected community's relay URL, which a try bills. */
+  /** The selected community's relay URL, which a try with a hosted
+   * provider bills. */
   community?: string | undefined;
   active(): boolean;
   onSection?: ((section: string) => void) | undefined;
@@ -46,23 +50,31 @@ export function SpeechSettings({
     speech.providers,
     speech.providers,
   );
-  const shown = providers.find((provider) => provider.key === backend);
   const choose = (key: string) => {
     if (active()) speech.setBackend(key);
   };
   const [heard, setHeard] = useState("");
   const [problem, setProblem] = useState("");
+  /** The provider the running try started with. */
+  const [trying, setTrying] = useState<string>();
   const dictation = useDictation(speech, {
     onText: setHeard,
     onEnd: setHeard,
     onError: (_, message) => setProblem(message),
   });
   const listening = dictation.state !== "idle";
+  // A try keeps its provider even when another becomes the default meanwhile,
+  // so the card shows the one that receives the audio.
+  const selected = listening ? (trying ?? backend) : backend;
+  const shown = providers.find((provider) => provider.key === selected);
+  /** A hosted provider bills a community; a local one needs none. */
+  const needsCommunity = !community && !(shown && isLocalSpeechProvider(shown));
   const tryIt = () => {
     if (!active()) return;
     if (listening) return dictation.stop();
     setHeard("");
     setProblem("");
+    setTrying(backend);
     dictation.start(community ? { community } : {});
   };
   return (
@@ -99,7 +111,7 @@ export function SpeechSettings({
             >
               <RadioGroup
                 aria-label="Speech provider"
-                value={backend ?? ""}
+                value={selected ?? ""}
                 onValueChange={choose}
                 // The listen keeps its provider, so the choice waits for Stop.
                 disabled={listening}
@@ -150,13 +162,13 @@ export function SpeechSettings({
                 !listening &&
                 (status === "unavailable" ||
                   status === "needs-setup" ||
-                  !community)
+                  needsCommunity)
               }
               onClick={tryIt}
             >
               {listening ? "Stop" : "Start listening"}
             </Button>
-            {!community && (
+            {needsCommunity && (
               <p className="m-0 text-body-sm text-secondary">
                 Select a community to try speech to text. It bills that
                 community.

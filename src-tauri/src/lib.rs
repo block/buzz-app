@@ -1102,6 +1102,10 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         agent_state::app_agent_state_set_if,
         decisions::decide,
         speech::speech_connect,
+        speech::apple::apple_speech_status,
+        speech::apple::apple_speech_start,
+        speech::apple::apple_speech_finish,
+        speech::apple::apple_speech_cancel,
         title_bar_double_click,
         notification_show,
         #[cfg(target_os = "macos")]
@@ -1682,6 +1686,7 @@ pub fn run() {
                 relay::cancel_reads();
                 // Processes belong to the page that started them.
                 webview.state::<Huddles>().stop_all();
+                speech::apple::cancel_all();
                 input_mute::release();
                 webview.state::<federated_identity::access::Registrations>().clear();
                 webview.state::<federated_identity::socket::Sockets>().clear();

@@ -262,6 +262,10 @@ fn native_command_permissions_isolate_webviews() {
         "app_agent_state_set_if",
         "decide",
         "speech_connect",
+        "apple_speech_status",
+        "apple_speech_start",
+        "apple_speech_finish",
+        "apple_speech_cancel",
         "title_bar_double_click",
         "notification_show",
         #[cfg(target_os = "macos")]

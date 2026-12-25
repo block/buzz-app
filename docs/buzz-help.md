@@ -350,6 +350,8 @@ if that desktop app is up and running.
   **Find on screen** and text selection cover only the part currently rendered.
 - **Thread replies.** Select **Also send to channel** above the toolbar when
   writing a direct reply to show it in the channel as well as in the thread.
+  Ask an agent, in a request or a standing instruction, to also send its reply
+  to the channel and it can do the same. Agents don't do this on their own.
 - **Minimize a message.** On your own top-level channel message, choose
   **… → Minimize** to show it as a thread title for everyone. Choose
   **… → Show in full** on the title to restore the message.

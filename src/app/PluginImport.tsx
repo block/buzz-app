@@ -790,7 +790,12 @@ export function PluginImport({
         }
       }
       if (next?.candidates.length === 1 && next.candidates[0])
-        observe?.(next.candidates[0], null, next.candidates[0]);
+        observe?.(
+          next.candidates[0],
+          null,
+          next.candidates[0],
+          next.commit?.toLowerCase(),
+        );
       lastQueuedUpdateFailure.current = undefined;
       setError(null);
       setPreview(next);
@@ -1487,6 +1492,7 @@ export function PluginImport({
                         candidate,
                         null,
                         candidate,
+                        preview.commit?.toLowerCase(),
                       );
                     setReviewExisting(
                       new Map(

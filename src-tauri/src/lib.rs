@@ -145,7 +145,7 @@ mod test_executable;
 use buzzodz_plugins::{
     imports::{
         check_saved_folder, prepare_folder, prepare_saved_folder, prepare_upload, Candidate,
-        FolderUpload, PreparedImport, Preview, ReviewedUrlUpdate,
+        FolderUpload, PreparedImport, Preview, ReviewedGitUpdate, ReviewedUrlUpdate,
     },
     Catalog, InstallationResult, Manager,
 };
@@ -464,13 +464,23 @@ async fn plugin_import_git(
     commit: Option<String>,
     path: Option<String>,
     follow: Option<bool>,
+    reviewed_update: Option<ReviewedGitUpdate>,
 ) -> Result<Option<Preview>, String> {
     let follow = follow == Some(true);
     required_commit(commit.as_deref(), follow)?;
+    if reviewed_update.is_some() && (check_only == Some(true) || commit.is_none()) {
+        return Err("A reviewed Git update needs the reviewed commit".into());
+    }
+    let review = reviewed_update
+        .map(|review| manager.0.clone().map(|m| (m, review)))
+        .transpose()?;
     if let Some(path) = &path {
         buzzodz_plugins::imports::repository_folder(path)?;
     }
     let repository = buzzodz_plugins::imports::repository_url(&repository)?;
+    if let Some((_, review)) = &review {
+        review.check_repository(&repository)?;
+    }
     let url = url::Url::parse(&repository).map_err(|_| "Invalid repository")?;
     let community = url.origin().ascii_serialization();
     let is_community = relay::git_repository(&community, &repository).is_ok();
@@ -536,6 +546,10 @@ async fn plugin_import_git(
                 retired,
                 &access,
             )
+            .and_then(|prepared| match review {
+                Some((manager, review)) => prepared.review_git_update(&manager, review),
+                None => Ok(prepared),
+            })
             .map(Some)
         })
         .await
@@ -1932,6 +1946,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             ))
             .err()
             .unwrap()
@@ -1953,6 +1968,7 @@ mod tests {
                 commit.map(Into::into),
                 None,
                 Some(follow),
+                None,
             ))
             .err()
             .unwrap()
@@ -1969,6 +1985,7 @@ mod tests {
                 Some(check_only),
                 None,
                 Some(path.into()),
+                None,
                 None,
             ))
             .err()

@@ -55,6 +55,12 @@ import {
 } from "../../features/channel-navigation/solo-navigation";
 import { eligibleSolo } from "../../features/solo/labels";
 import { WorkspaceSettings } from "../../features/solo/WorkspaceSettings";
+import { PortalContainer } from "../../shared/design-system/ui/portal-container";
+import {
+  sideWindowMount,
+  sideWindowPick,
+} from "../../features/popout/side-window";
+import { isElement } from "../../shared/dom-realm";
 import {
   resetNewChatProject,
   soloDraftInput,
@@ -282,6 +288,16 @@ const emptySidebarSections: SidebarSections = {
 };
 
 /** Channel data, actions and notices; the primary sidebar owns their framing. */
+/** The side window's page while it shows this row, so the row's menus and dialogs open there. */
+function rowLayerContainer(channelId: string, sectionKey: string) {
+  const mount = sideWindowMount.snapshot();
+  return mount?.querySelector(
+    `[data-channel-row-context="${CSS.escape(channelId)}"][data-channel-row-section="${CSS.escape(sectionKey)}"]`,
+  )
+    ? mount.ownerDocument.body
+    : null;
+}
+
 /** Where focus goes when a conversation's row is gone from its card: the
  * card's last row still showing, which sat above it, or its heading when the
  * card is collapsed or shows none. Undefined once the card itself is gone. */
@@ -1244,6 +1260,7 @@ export function ChannelInventory({
     channel: ChannelSummary;
     kind: "share" | "convert" | "settings";
     visit: AbortSignal;
+    container: HTMLElement | null;
   }>();
   const [renamingChat, setRenamingChat] = useState<string>();
   const renameFocus = useRef<{ id: string; from: Element | null } | undefined>(
@@ -1265,12 +1282,14 @@ export function ChannelInventory({
   }, []);
   const openChatTool = (
     channel: ChannelSummary,
+    sectionKey: string,
     kind: NonNullable<typeof chatTool>["kind"],
   ) => {
     const visit = navigator.snapshot().attempt.signal;
+    const container = rowLayerContainer(channel.id, sectionKey);
     requestAnimationFrame(() => {
       if (mounted.current && !visit.aborted)
-        setChatTool({ channel, kind, visit });
+        setChatTool({ channel, kind, visit, container });
     });
   };
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
@@ -1319,9 +1338,18 @@ export function ChannelInventory({
     name: string;
     icon?: string | undefined;
     trigger: RefObject<HTMLButtonElement | null>;
+    container: HTMLElement | null;
   }>();
-  const newChat = (placement: Pick<SoloDraft, "project" | "starred"> = {}) => {
+  const newChat = (
+    placement: Pick<SoloDraft, "project" | "starred"> = {},
+    origin?: Element,
+  ) => {
     if (relay.snapshot().session !== queries) return;
+    // A card drawn in the side window starts its chat there.
+    if (origin && origin.ownerDocument !== document) {
+      sideWindowPick.openDraft(placement);
+      return;
+    }
     const current = navigator.snapshot().entry.target;
     const destination = resumeSoloDraftTarget(scope, current, placement);
     if (destination === current) {
@@ -2102,9 +2130,9 @@ export function ChannelInventory({
           session={queries}
           channel={channel}
           includeChannelControls={false}
-          onSettings={() => openChatTool(channel, "settings")}
-          onShare={() => openChatTool(channel, "share")}
-          onConvert={() => openChatTool(channel, "convert")}
+          onSettings={() => openChatTool(channel, sectionKey, "settings")}
+          onShare={() => openChatTool(channel, sectionKey, "share")}
+          onConvert={() => openChatTool(channel, sectionKey, "convert")}
           onRename={
             canEditLifetime(queries, channel)
               ? options && "onRename" in options
@@ -2435,10 +2463,9 @@ export function ChannelInventory({
   }
   const openContextForTarget = useCallback(
     (target: EventTarget | null) => {
-      const element =
-        target instanceof Element
-          ? target.closest<HTMLElement>("[data-channel-row-context]")
-          : null;
+      const element = isElement(target)
+        ? target.closest<HTMLElement>("[data-channel-row-context]")
+        : null;
       if (!element) return false;
       const channelId = element.dataset.channelRowContext;
       const sectionKey = element.dataset.channelRowSection;
@@ -2453,22 +2480,34 @@ export function ChannelInventory({
     [shownSections, openRowMenu],
   );
   const lastActionsMenu = useRef<
-    { channelId: string; label: string; content: ReactNode } | undefined
+    | {
+        channelId: string;
+        label: string;
+        content: ReactNode;
+        container: HTMLElement | null;
+      }
+    | undefined
   >(undefined);
+  const actionsContainer =
+    actionsChannel && actionsRowMenu
+      ? rowLayerContainer(actionsChannel.id, actionsRowMenu.sectionKey)
+      : null;
   useLayoutEffect(() => {
     if (actionsChannel && actionsMenuContent !== undefined) {
       lastActionsMenu.current = {
         channelId: actionsChannel.id,
         label: `Actions for ${actionsChannel.name}`,
         content: actionsMenuContent,
+        container: actionsContainer,
       };
     }
-  }, [actionsChannel, actionsMenuContent]);
+  }, [actionsChannel, actionsMenuContent, actionsContainer]);
   const activeActionsMenu = actionsChannel
     ? {
         channelId: actionsChannel.id,
         label: `Actions for ${actionsChannel.name}`,
         content: actionsMenuContent,
+        container: actionsContainer,
       }
     : lastActionsMenu.current;
   const activeContextMenu =
@@ -2888,7 +2927,7 @@ export function ChannelInventory({
       } catch (error) {
         report(error);
       }
-    } else if (action === "chat") newChat(placement);
+    } else if (action === "chat") newChat(placement, trigger);
     else if (action === "channel") {
       createChannelTrigger.current = trigger;
       setCreateChannelSection(
@@ -2955,11 +2994,18 @@ export function ChannelInventory({
     openSettings: (key, name, icon, trigger) =>
       requestAnimationFrame(() => {
         if (mounted.current)
-          setWorkspaceSettings({ id: key.slice(6), name, icon, trigger });
+          setWorkspaceSettings({
+            id: key.slice(6),
+            name,
+            icon,
+            trigger,
+            // Opens in the side window when its menu was there.
+            container: trigger.current?.ownerDocument.body ?? null,
+          });
       }),
     notify,
     chooseNew,
-    newChat: () => newChat(),
+    newChat: (origin) => newChat({}, origin),
     openDraft: (key, id) => {
       const draft = sectionDrafts(key).find((item) => item.id === id);
       if (draft) void navigator.open(draft.destination);
@@ -3578,8 +3624,7 @@ export function ChannelInventory({
           open={actionsMenuOpen}
           triggerId={actionsMenuOpen ? actionsRowMenu.triggerId : null}
           onOpenChange={(open, details) => {
-            const trigger =
-              details.trigger instanceof HTMLElement ? details.trigger : null;
+            const trigger = isElement(details.trigger) ? details.trigger : null;
             if (open && trigger) {
               const sectionKey = trigger.dataset.rowActionSection;
               const channelId = trigger.dataset.rowActionChannel;
@@ -3604,18 +3649,22 @@ export function ChannelInventory({
             }
           }}
         >
-          <MenuPopup
-            side="right"
-            align="start"
-            aria-label={activeActionsMenu?.label}
-            finalFocus={() =>
-              activeActionsMenu
-                ? rowMenuFinalFocus(activeActionsMenu.channelId)
-                : false
-            }
+          <PortalContainer.Provider
+            value={activeActionsMenu?.container ?? null}
           >
-            {activeActionsMenu?.content}
-          </MenuPopup>
+            <MenuPopup
+              side="right"
+              align="start"
+              aria-label={activeActionsMenu?.label}
+              finalFocus={() =>
+                activeActionsMenu
+                  ? rowMenuFinalFocus(activeActionsMenu.channelId)
+                  : false
+              }
+            >
+              {activeActionsMenu?.content}
+            </MenuPopup>
+          </PortalContainer.Provider>
         </MenuRoot>
       </>
     ),
@@ -3636,60 +3685,69 @@ export function ChannelInventory({
             />
           </MenuRoot>
         )}
-        {chatTool?.kind === "settings" && (
-          <WorkspaceSettings
-            key={chatTool.channel.id}
-            session={queries}
-            scope={scope}
-            signal={chatTool.visit}
-            target={{
-              kind: "chat",
-              id: chatTool.channel.id,
-              name: chatTool.channel.name,
-            }}
-            close={() => setChatTool(undefined)}
-            finalFocus={() => rowMenuFinalFocus(chatTool.channel.id)}
-          />
-        )}
-        {chatTool?.kind === "share" && (
-          <ChannelMembersDialog
-            key={chatTool.channel.id}
-            session={queries}
-            channelId={chatTool.channel.id}
-            navigator={navigator}
-            signal={chatTool.visit}
-            trigger={{
-              get current() {
-                return (
-                  activeChannelRows(sidebar.list.current).find(
-                    (row) => row.dataset.channelId === chatTool.channel.id,
-                  ) ?? null
-                );
-              },
-            }}
-            close={() => setChatTool(undefined)}
-          />
-        )}
-        {chatTool?.kind === "convert" && (
-          <ConvertToChannel
-            key={chatTool.channel.id}
-            session={queries}
-            id={chatTool.channel.id}
-            signal={chatTool.visit}
-            onConverted={() => select(chatTool.channel.id)}
-            close={() => setChatTool(undefined)}
-            finalFocus={() => rowMenuFinalFocus(chatTool.channel.id)}
-          />
-        )}
+        <PortalContainer.Provider value={chatTool?.container ?? null}>
+          {chatTool?.kind === "settings" && (
+            <WorkspaceSettings
+              key={chatTool.channel.id}
+              session={queries}
+              scope={scope}
+              signal={chatTool.visit}
+              target={{
+                kind: "chat",
+                id: chatTool.channel.id,
+                name: chatTool.channel.name,
+              }}
+              close={() => setChatTool(undefined)}
+              finalFocus={() => rowMenuFinalFocus(chatTool.channel.id)}
+            />
+          )}
+          {chatTool?.kind === "share" && (
+            <ChannelMembersDialog
+              key={chatTool.channel.id}
+              session={queries}
+              channelId={chatTool.channel.id}
+              navigator={navigator}
+              signal={chatTool.visit}
+              trigger={{
+                get current() {
+                  return (
+                    activeChannelRows(sidebar.list.current).find(
+                      (row) => row.dataset.channelId === chatTool.channel.id,
+                    ) ?? null
+                  );
+                },
+              }}
+              close={() => setChatTool(undefined)}
+            />
+          )}
+          {chatTool?.kind === "convert" && (
+            <ConvertToChannel
+              key={chatTool.channel.id}
+              session={queries}
+              id={chatTool.channel.id}
+              signal={chatTool.visit}
+              onConverted={() => select(chatTool.channel.id)}
+              close={() => setChatTool(undefined)}
+              finalFocus={() => rowMenuFinalFocus(chatTool.channel.id)}
+            />
+          )}
+        </PortalContainer.Provider>
         {workspaceSettings && (
-          <WorkspaceSettings
-            key={workspaceSettings.id}
-            session={queries}
-            scope={scope}
-            target={{ kind: "project", ...workspaceSettings }}
-            close={() => setWorkspaceSettings(undefined)}
-            finalFocus={workspaceSettings.trigger}
-          />
+          <PortalContainer.Provider value={workspaceSettings.container}>
+            <WorkspaceSettings
+              key={workspaceSettings.id}
+              session={queries}
+              scope={scope}
+              target={{
+                kind: "project",
+                id: workspaceSettings.id,
+                name: workspaceSettings.name,
+                icon: workspaceSettings.icon,
+              }}
+              close={() => setWorkspaceSettings(undefined)}
+              finalFocus={workspaceSettings.trigger}
+            />
+          </PortalContainer.Provider>
         )}
         {creatingSection && (
           <NewWorkspace
@@ -3850,10 +3908,9 @@ function SectionRowContextMenu({
           }
         }}
         onTouchStart={(event) => {
-          const element =
-            event.target instanceof Element
-              ? event.target.closest<HTMLElement>("[data-channel-row-context]")
-              : null;
+          const element = isElement(event.target)
+            ? event.target.closest<HTMLElement>("[data-channel-row-context]")
+            : null;
           if (!element) {
             lastTarget.current = null;
             event.preventBaseUIHandler();
@@ -3909,7 +3966,7 @@ type TeamCardHost = {
     action: string,
     trigger: HTMLButtonElement,
   ): void;
-  newChat(): void;
+  newChat(origin?: Element): void;
   openDraft(key: string, id: string): void;
   newMessage(): void;
   createChannel(trigger: HTMLButtonElement): void;
@@ -4212,7 +4269,7 @@ const TeamSectionCard = memo(function TeamSectionCard({
             aria-label="New Solo chat"
             title="New chat"
             icon={<PlusIcon size={15} strokeWidth={2.5} />}
-            onClick={() => host.current.newChat()}
+            onClick={(event) => host.current.newChat(event.currentTarget)}
           />
         ) : null
       }

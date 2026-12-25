@@ -121,6 +121,7 @@ import {
 } from "../decisions/service";
 import {
   CATCH_UP_PREFIX,
+  catchUpKey,
   MENTIONS,
   PRIVATE_MENTIONS,
   readCheckpoints,
@@ -196,6 +197,7 @@ import {
   sibling,
   steps,
   viewer,
+  page,
 } from "./service-testing";
 import { ControlUnanswered } from "./agent-control";
 import {
@@ -14392,21 +14394,24 @@ it("catches a kind 9 watch up on what it missed, oldest first in batches, and no
     expect(heard(first.run)).toEqual(
       Array.from({ length: 70 }, (_, i) => `m${i}`),
     );
-    // Pages of 16 newest first, down to an empty one that ends the window.
+    // Newest first, down to an empty page that ends the window.
     const reads = catchUpReads(first.session);
-    expect(reads).toHaveLength(6);
+    expect(reads).toHaveLength(2);
+    for (const [filters, options] of vi.mocked(first.session.readRemote).mock
+      .calls)
+      if (reads.includes(filters[0] as ReadFilter))
+        expect(options).toMatchObject({ deadlineMs: 30_000 });
     expect(reads[0]).toEqual({
       kinds: [9],
       "#h": [channel],
       since: start + 1,
       until: start + 200,
-      limit: 16,
+      limit: 128,
     });
     expect(reads[1]).toMatchObject({
-      until: start + 154,
+      until: start + 100,
       before_id: expect.any(String),
     });
-    expect(reads[5]).toMatchObject({ until: start + 100 });
     first.connect(false);
     // Started again a minute later, it reads only what came after.
     vi.setSystemTime((start + 260) * 1000);
@@ -19166,6 +19171,195 @@ it("does not give again after a relaunch a live message dated before the last ti
   expect(heard(next.run)).toEqual([]);
 });
 
+it("saves progress that found nothing once a minute, and what it gives at once", async () => {
+  vi.useFakeTimers({ now: 1_700_000_000_000 });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const storage = memoryStorage();
+  const save = vi.spyOn(storage, "set");
+  const saves = () =>
+    save.mock.calls.flatMap(([key]) =>
+      key.startsWith(CATCH_UP_PREFIX) ? [key] : [],
+    );
+  const first = await setup({
+    storage,
+    identities: [echo, { ...echo, pubkey: sibling }],
+  });
+  // The watch's kind is not heard live, so both it and the mentions are read
+  // again every 30 seconds.
+  await first.service.save(bot, {
+    attentionEnabled: true,
+    attention: {
+      "watch/channel": null,
+      "watch/quiet": { ...chat["watch/chat"], kinds: [40007] },
+    },
+  });
+  await vi.advanceTimersByTimeAsync(60_000);
+  save.mockClear();
+  await vi.advanceTimersByTimeAsync(5 * 60_000);
+  const idle = saves();
+  expect(new Set(idle).size).toBe(2);
+  for (const key of new Set(idle))
+    expect(idle.filter((saved) => saved === key).length).toBeLessThanOrEqual(5);
+  // One found is saved as it is given, for its agent alone.
+  first.history.push(
+    eventDto(
+      signed(author, {
+        kind: 40007,
+        content: "found",
+        created_at: nowSeconds(),
+        tags: [["h", channel]],
+      }),
+    ),
+  );
+  for (let i = 0; i < 40 && !heard(first.run).length; i++) {
+    save.mockClear();
+    await vi.advanceTimersByTimeAsync(1_000);
+  }
+  expect(heard(first.run)).toEqual(["found"]);
+  expect(new Set(saves())).toEqual(new Set([catchUpKey(bot)]));
+  await vi.advanceTimersByTimeAsync(20_000);
+  // Killed before the next save of all: nothing is given twice.
+  const left = memoryStorage();
+  for (const key of storage.keys()) left.setItem(key, storage.get(key) ?? "");
+  await first.ctx.fiber.dispose();
+  const second = await setup({
+    storage: left,
+    identities: [echo, { ...echo, pubkey: sibling }],
+    history: first.history,
+  });
+  onTestFinished(() => second.ctx.fiber.dispose());
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(second.run).not.toHaveBeenCalled();
+});
+
+it("saves a watch's progress at once when it goes off, and then once a minute", async () => {
+  vi.useFakeTimers({ now: 1_700_000_000_000 });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const storage = memoryStorage();
+  const { service } = await setup({ storage, identities: [echo] });
+  await service.save(bot, {
+    attentionEnabled: true,
+    attention: { ...chat, "watch/channel": null },
+  });
+  await vi.advanceTimersByTimeAsync(60_000);
+  const save = vi.spyOn(storage, "set");
+  const saves = () =>
+    save.mock.calls.filter(([key]) => key === catchUpKey(bot)).length;
+  await vi.advanceTimersByTimeAsync(10_000);
+  save.mockClear();
+  await service.save(bot, {
+    attention: { "watch/chat": { ...chat["watch/chat"], enabled: false } },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(saves()).toBe(1);
+  expect(
+    readCheckpoints(storage)[streamKey(bot, "watch/chat", channel)],
+  ).toEqual({ through: nowSeconds() });
+  // Each update in a new second moves it, but the save waits.
+  save.mockClear();
+  for (let i = 0; i < 20; i++) {
+    await vi.advanceTimersByTimeAsync(1_000);
+    await service.save(bot, { name: `Echo ${i}` });
+  }
+  expect(saves()).toBeLessThanOrEqual(1);
+});
+
+it("saves when a watch was last seen off on its own community's reconnect only", async () => {
+  vi.useFakeTimers({ now: 1_700_000_000_000 });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const storage = memoryStorage();
+  // An agent in each community, both with their watch off.
+  const { service, recover, second } = await setup({
+    storage,
+    identities: [
+      echo,
+      { ...echo, pubkey: sibling, relay: "wss://other.example.test" },
+    ],
+  });
+  for (const key of [bot, sibling])
+    await service.save(key, {
+      attentionEnabled: true,
+      attention: {
+        "watch/channel": null,
+        "watch/chat": { ...chat["watch/chat"], enabled: false },
+      },
+    });
+  // Just after a save of all.
+  await vi.advanceTimersByTimeAsync(70_000);
+  const save = vi.spyOn(storage, "set");
+  const saves = () => {
+    const keys = save.mock.calls.map(([key]) => key);
+    save.mockClear();
+    return keys.filter((key) => key.startsWith(CATCH_UP_PREFIX));
+  };
+  for (const [reconnect, key] of [
+    [second.recover, catchUpKey(sibling)],
+    [recover, catchUpKey(bot)],
+  ] as const) {
+    await vi.advanceTimersByTimeAsync(2_000);
+    saves();
+    reconnect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves()).toEqual([key]);
+  }
+});
+
+it("catches many agents up over a slow relay with no read timing out in the queue", async () => {
+  vi.useFakeTimers({ now: 1_700_000_000_000 });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const author = keypair();
+  const agents = Array.from({ length: 10 }, (_, i) =>
+    i.toString(16).padStart(64, "0"),
+  );
+  const { service, session, confirm, history, live, run } = await setup({
+    identities: agents.map((pubkey) => ({ ...echo, pubkey })),
+  });
+  confirm(channel, [viewer, author.pubkey, ...agents]);
+  for (const pubkey of agents)
+    await service.save(pubkey, {
+      attentionEnabled: true,
+      attention: { ...chat, "watch/channel": null },
+    });
+  await vi.advanceTimersByTimeAsync(60_000);
+  // A page that found something takes 16 seconds, as a large one can.
+  const { reader } = createRelayReader({
+    viewer,
+    relayAuthor: other,
+    media: () => undefined,
+    query: async (filters: readonly ReadFilter[]) => {
+      const events = page(history, filters[0] as ReadFilter);
+      await new Promise((resolve) =>
+        setTimeout(resolve, events.length ? 16_000 : 100),
+      );
+      return events;
+    },
+  });
+  const failed: unknown[] = [];
+  vi.mocked(session.readRemote).mockImplementation((filters, options) => {
+    const read = reader.read(filters, options);
+    read.catch((error) => failed.push(error));
+    return read;
+  });
+  live({ status: "retrying" });
+  history.push(eventDto(message(author, channel, "missed", nowSeconds() + 1)));
+  await vi.advanceTimersByTimeAsync(60_000);
+  run.mockClear();
+  live({ status: "connected" });
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(failed).toEqual([]);
+  expect(new Set(run.mock.calls.map(([{ agent }]) => agent.pubkey))).toEqual(
+    new Set(agents),
+  );
+});
+
 it.each(["relaunch", "cancel"])(
   "refuses service wakes and preserves live relay delivery during a held restart (%s)",
   async (outcome) => {
@@ -19192,10 +19386,10 @@ it.each(["relaunch", "cancel"])(
     const sentAt = nowSeconds();
     const prior = posted("already heard", sentAt);
     first.emit({ channelId: channel, events: [prior] });
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(heard(first.run)).toEqual(["already heard"]);
     const watch = streamKey(bot, "watch/chat", channel);
-    expect(readCheckpoints(open())[watch]).toEqual({ through: nowSeconds() });
+    expect(readCheckpoints(open())[watch]?.through).toBeGreaterThan(sentAt);
 
     const release = await agentRestartControls(first.service).holdForRestart();
     assert.exists(release);
@@ -19760,9 +19954,8 @@ it.each([
       await vi.advanceTimersByTimeAsync(20_000);
       await settle();
       // Ticks do not pass over it: it is read up to the connect, no further.
-      expect(
-        watchCheckpoints(storage).map(({ read, through }) => read ?? through),
-      ).toEqual([now + 1]);
+      const [saved] = watchCheckpoints(storage);
+      expect(saved?.read ?? saved?.through).toBeLessThanOrEqual(now + 1);
       expect(heard(run)).toEqual([]);
       // A read a little behind now gives it, with no reconnect.
       await vi.advanceTimersByTimeAsync(30_000);
@@ -20380,7 +20573,7 @@ it("waits for a confirmed roster before catching up, saving no progress past wha
     await vi.advanceTimersByTimeAsync(5_000);
     // The window is read once, whole, and then waits on the roster.
     const reads = catchUpReads(session).length;
-    expect(reads).toBe(20);
+    expect(reads).toBe(4);
     expect(run).not.toHaveBeenCalled();
     const saved = () => Object.values(readCheckpoints(storage));
     expect(saved().some((checkpoint) => checkpoint.after)).toBe(false);
@@ -21292,7 +21485,7 @@ it("wakes nothing from the time no plugin showed its attention", async () => {
 });
 
 it("wakes nothing from the time its watch was off, also when it is turned on after a restart", async () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.useFakeTimers({ now: 1_700_000_000_000 });
   try {
     const start = nowSeconds();
     const storage = memoryStorage();
@@ -21301,31 +21494,34 @@ it("wakes nothing from the time its watch was off, also when it is turned on aft
       attentionEnabled: true,
       attention: { ...chat, "watch/channel": null },
     });
-    await settle();
+    await vi.advanceTimersByTimeAsync(0);
     await first.service.save(bot, {
       attention: { "watch/chat": { ...chat["watch/chat"], enabled: false } },
     });
     first.history.push(posted("while off", start + 10));
-    // Still off a while later, then the app quits.
-    vi.setSystemTime((start + 20) * 1000);
+    // Still off at a reconnect just after a tick, then the app is killed.
+    await vi.advanceTimersByTimeAsync(20_200);
+    expect(nowSeconds()).toBe(start + 20);
     first.recover();
-    await settle();
-    first.connect(false);
+    await vi.advanceTimersByTimeAsync(0);
+    const left = memoryStorage();
+    for (const key of storage.keys()) left.setItem(key, storage.get(key) ?? "");
+    await first.ctx.fiber.dispose();
     // Turned on again elsewhere while this copy was closed.
-    const saved = storage.getItem(`buzz.agent.v1:${bot}`) ?? "";
+    const saved = left.getItem(`buzz.agent.v1:${bot}`) ?? "";
     expect(saved).toContain('"enabled":false');
-    storage.setItem(
+    left.setItem(
       `buzz.agent.v1:${bot}`,
       saved.replace('"enabled":false', '"enabled":true'),
     );
     vi.setSystemTime((start + 60) * 1000);
     const second = await setup({
-      storage,
+      storage: left,
       identities: [echo],
       history: [...first.history, posted("after", start + 30)],
     });
-    await vi.waitFor(() => expect(second.run).toHaveBeenCalledTimes(1));
-    await settle();
+    onTestFinished(() => second.ctx.fiber.dispose());
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(heard(second.run)).toEqual(["after"]);
   } finally {
     vi.useRealTimers();

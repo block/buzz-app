@@ -135,7 +135,7 @@ Each line is the main call. Read the types for every field.
 | `notices` (optional) | A notice on any page, with up to three buttons | `await ctx.reflect.get("notices")?.show({ title, description?, actions? }, { signal? })` resolves with the picked action's `id`, or `undefined` if dismissed or aborted. Proceed only on an allow `id`. Pass a tool call's `client.signal` to ask the owner before it runs. |
 | `deviceSettings` (optional) | Buzz's own preferences on this device: appearance, clock, names, conversations | `const settings: DeviceSettings \| undefined = ctx.reflect.get("deviceSettings")`, with `DeviceSettings` from `@buzz/author`; `settings?.list()` gives each `{ key, description, schema, value, saved }`; `settings.get(key)`; `settings.set(key, value)` needs `host.deviceSettingWrites: true` in the manifest, takes exactly a schema value, and throws otherwise; reading and subscribing need no grant; `ctx.effect(() => settings.subscribe(listener))` calls `listener()` on any change, including from Settings and other windows, and the effect stops it with the plugin. These are the settings agents change with `settings_set`; change them only when the person asks. Omit `deviceSettingWrites` rather than set it to `false`: a host that doesn't know the key refuses the manifest. The grant tells the owner at install and gates `set`; it is a disclosure and review gate, not a sandbox, since plugins run in the app's JavaScript. It guards against other plugins only as far as they can't reach a granted plugin's scope. A plugin that provides an agent type can also change these settings through its agents' `settings_set`, without the grant. |
 | `githubPulls` (optional) | Pull request states the bundled GitHub plugin holds | Take it with `ctx.inject(["githubPulls"], …)` so you start without it and rebind when GitHub is turned off and on. `prState(url, { details? })` gives what `github_pr_state` would answer, from what the app already read, or `undefined`; `subscribe(listener)` calls back when any held state changes. Neither reads GitHub. `watch(url, listener)` keeps a pull request read while you show it, as a link in a message is, and returns the release; call it when the pull request leaves the screen. Every watch ends when GitHub is turned off. Check that `watch` exists first; older hosts lack it. `addManualChecks(names)` names checks that stay pending until a person acts, such as an approval gate or a contributor agreement. Give each check run's `name` or commit status's `context` exactly, without the workflow GitHub's pages can put in front (`review-gate`, not `CI / review-gate`). Agents' pull request watches then report CI without waiting for them, and still don't call the pull request ready to merge. It returns the release, so wrap it: `scope.effect(() => scope.githubPulls.addManualChecks(["review-gate"]))`. Check that `addManualChecks` exists first; on older hosts those watches wait for every check. |
-| `ui` (optional) | The host's own controls | `Button`, `Input`, `Field`, `Switch`, `Dialog`; on newer hosts `Menu` (check `ui.Menu`), and with `ui.Select` also `Avatar`, `Badge`, `CountBadge`, `Tabs`, `Tooltip`, `PreviewCard`, `Checkbox`, `RadioGroup`, `SettingsGroup`, `SettingsGroupExpand`, `PreferenceRow`, `EmptyState` and `LoadingRegion`; with `ui.Accordion` also `AlertDialog`, `Popover`, `SearchField`, `AvatarStack`, `IconButton`, `SplitButton`, `ValueChip`, `KeyboardShortcut`, `PanelHeader` (for a page, not a panel) and `SwitchPreferenceRow`; with `ui.MessageListRow` also Buzz's composite views: `MessageListRow` (a message in a list, as Activity draws it), `NavigationItem`, `IdentityRow`, `UserStatus` (a person's status by `pubkey`, read from the current community) and `RelativeTime`. For in-page navigation use `Tabs variant="navigation"`, or `NavigationItem` rows with `selected` on the current one. `Menu` takes `items` (`label`, `onSelect`, `tone: "destructive"`, `disabled`), a `label` or `aria-label`, `icon` and `align`. An icon-only `Menu` or `Popover` trigger shows its name as the host's tooltip. Pass `tooltip` (a string or element, such as the name and what it does) to show that instead, rather than wrapping the control in your own `Tooltip`: the host hides the trigger's tooltip while the popup is open and gives it to screen readers. `tooltip: false` shows none. Older hosts show the name. When `ui.menuItemKinds === true`, items may also set `description` or a `kind`; see [Menu items](#menu-items). `SplitButton` takes the same `items`. Props are in `PluginUi` in the author types; values of the wrong type fall back to the default. Fall back to plain elements when a control is missing. On hosts with `ui.toast`, `Button` also takes `size: "xs"`, `variant: "outline-subtle"` and `shape` (`capsule` or `control`), and `IconButton` takes `size: "xs"`; older hosts draw the defaults. `ui.toast({ message, tone?, action?: { label, onClick }, duration? })` shows a host toast, such as one with Undo, and returns a function that closes it, or `undefined` when nothing showed. |
+| `ui` (optional) | The host's own controls | `Button`, `Input`, `Field`, `Switch`, `Dialog`; on newer hosts `Menu` (check `ui.Menu`), and with `ui.Select` also `Avatar`, `Badge`, `CountBadge`, `Tabs`, `Tooltip`, `PreviewCard`, `Checkbox`, `RadioGroup`, `SettingsGroup`, `SettingsGroupExpand`, `PreferenceRow`, `EmptyState` and `LoadingRegion`; with `ui.Accordion` also `AlertDialog`, `Popover`, `SearchField`, `AvatarStack`, `IconButton`, `SplitButton`, `ValueChip`, `KeyboardShortcut`, `PanelHeader` (for a page, not a panel) and `SwitchPreferenceRow`; with `ui.MessageListRow` also Buzz's composite views: `MessageListRow` (a message in a list, as Activity draws it), `NavigationItem`, `IdentityRow`, `UserStatus` (a person's status by `pubkey`, read from the current community) and `RelativeTime`. In the macOS app also `ScriptFrame`, which [runs a script in its own frame](#scripts-in-their-own-frame). For in-page navigation use `Tabs variant="navigation"`, or `NavigationItem` rows with `selected` on the current one. `Menu` takes `items` (`label`, `onSelect`, `tone: "destructive"`, `disabled`), a `label` or `aria-label`, `icon` and `align`. An icon-only `Menu` or `Popover` trigger shows its name as the host's tooltip. Pass `tooltip` (a string or element, such as the name and what it does) to show that instead, rather than wrapping the control in your own `Tooltip`: the host hides the trigger's tooltip while the popup is open and gives it to screen readers. `tooltip: false` shows none. Older hosts show the name. When `ui.menuItemKinds === true`, items may also set `description` or a `kind`; see [Menu items](#menu-items). `SplitButton` takes the same `items`. Props are in `PluginUi` in the author types; values of the wrong type fall back to the default. Fall back to plain elements when a control is missing. On hosts with `ui.toast`, `Button` also takes `size: "xs"`, `variant: "outline-subtle"` and `shape` (`capsule` or `control`), and `IconButton` takes `size: "xs"`; older hosts draw the defaults. `ui.toast({ message, tone?, action?: { label, onClick }, duration? })` shows a host toast, such as one with Undo, and returns a function that closes it, or `undefined` when nothing showed. |
 | `host` | Commands, HTTPS, processes, files | Needs `manifest.host`, below |
 
 Keymap scopes see keys first, in capture phase, newest scope first; return
@@ -1405,6 +1405,79 @@ Handle failures as follows:
 - **CSP refusal or rejected mount:** remove the iframe and restore the preview. For `securitypolicyviolation`, require `disposition === "enforce"`, `effectiveDirective === "frame-src"`, and a blocked URI and policy identifying a block of the relay. Open the original link once for a pending attempt, and retire the attempt when it mounts or ends (including when the reader opens the link manually).
 - **Missing or unreachable relay page:** `buzz-embed:ready` never arrives and the handshake stays unanswered; keep a preview visible until `buzz-embed:mounted`.
 - **Failure after `mounted`:** the relay confirms insertion only and sends no further load status (a provider may show its own error, or a network failure or blocked cross-origin redirect can leave the frame empty), so keep the original link usable.
+
+## Scripts in their own frame
+
+`ui.ScriptFrame` runs a script that arrives as text, such as a chart a person
+wrote or picked, in a frame apart from Buzz's page. Only the macOS app has it:
+read `ctx.reflect.get("ui")?.ScriptFrame`, and when it is absent, say so or use
+your own fallback. The other desktop hosts can't tell which frame asks for a
+navigation or a native message. It needs macOS 26.2 or later: on an older one the
+control is there, but every frame ends as `unavailable`.
+
+```jsx
+<ScriptFrame
+  title="Release chart"
+  code={source}
+  interactive
+  onConnect={(port) => {
+    port.onmessage = ({ data }) => {
+      if (data?.type === "select" && known.has(data.id)) select(data.id);
+    };
+    port.postMessage({ type: "rows", rows });
+  }}
+  onFailure={(reason) => setFailure(reason)}
+/>
+```
+
+- `code` is the body of a function that gets `port`. It starts with an empty
+  document, so send everything it needs: libraries inside `code`, data and theme
+  colors through the port. Host styles, tokens and components don't reach it.
+- Images load only from `data:` addresses, so put their bytes in `code` or send
+  them through the port. An image with a web address doesn't load.
+- Buzz blocks the frame's network requests, storage, desktop commands, nested
+  frames, popups, forms and navigation. `history.back`, `forward`, `go`, `pushState` and
+  `replaceState`, and `navigation`, don't exist there, because the frame shares
+  the history of Buzz's page. A `#fragment` link or `location.hash` can still
+  add entries to that history, with no limit on how many. Each is one more
+  press of Back, and can remove the frame as one that left its page, so scroll
+  with `scrollIntoView` instead. Nor do `document.open`, `write` and `writeln`,
+  and a right-click on what `code` draws opens no menu.
+- Treat every message on the port as a stranger's input: accept known types,
+  look IDs up in your own current data, and never act on an address or command
+  the frame supplies. Frames on the page can also post to each other's windows,
+  so `code` should listen on `port` and not on `window`.
+- The frame gets no presses, scrolling, keys or focus unless you pass
+  `interactive`. Without it, screen readers skip the frame too, so say what it
+  shows in text of your own. Changing it starts a new frame and closes the port,
+  so set it from the start if you can.
+- In an `interactive` frame, once a person presses something, `code` can take
+  the keyboard focus at any time, and gets what they type until they move it
+  back. Right after a press it can also:
+  - replace the clipboard, so copy buttons work. It can't read the clipboard,
+    or write it without a press.
+  - open the system's file or folder picker. It gets the name, size and date of
+    each file the person chooses, or of every file in a chosen folder. Reading a
+    `File` or any `Blob` fails in the frame, but `code` can send the file through
+    the port, and your plugin can read it.
+- A person can also drag a link or a `draggable` element out of an `interactive`
+  frame into another app, with the address `code` gave it. Buzz itself takes no
+  drops from the frame.
+- `code` can play sound and speak with `speechSynthesis` without a press, in any
+  frame.
+- A frame opened while Buzz starts waits until those blocks are in place.
+- `onFailure` gets `unavailable` (the frame can't start, or didn't within 10
+  seconds), `script` (`code` threw as it first ran) or `left` (the frame left
+  its page, or tried to). The host removes the frame and shows nothing, so draw
+  your own message.
+- The frame shares Buzz's process. A script that never yields blocks the app,
+  and the host can't stop it.
+- New `code`, a change of `interactive`, or unmounting the control ends the
+  frame and closes the port.
+  Keep outside it whatever should survive.
+- Moving the control within the page, as React can when a keyed list is
+  re-sorted, loads the frame again, so it ends as `left`. Order such a list with
+  CSS, or mount the control again with a new `key`.
 
 ## UI
 

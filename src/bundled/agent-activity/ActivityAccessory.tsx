@@ -82,6 +82,7 @@ import styles from "./ActivityAccessory.module.css";
 import messageStyles from "../../features/messages/Messages.module.css";
 import { avatarMedia } from "../../shared/avatar-source";
 import { AgentResponsePreview } from "../../features/messages/AgentResponsePreview";
+import { useResponseSpeakers } from "../../features/messages/response-boundaries";
 import {
   AgentOwnerHint,
   RemoteAgentHint,
@@ -555,6 +556,7 @@ function MessageWork(
   );
   const handedClaims = handed.map((entry) => claim(entry, true));
   const primary = bubble[0];
+  useResponseSpeakers(bubble);
   const compact = bubble.every(settledOutcome);
   const view = primary && (
     <section

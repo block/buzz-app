@@ -51,13 +51,21 @@ export type InboxItem = Readonly<{
   /** The same conversation projected from explicit mention evidence only. */
   mention?: InboxItem | undefined;
   thread: boolean;
+  /** The row's thread is explicitly unfollowed: Activity leaves it out of
+   * Threads, while `thread` still opens it as one. */
+  unfollowed?: true;
   unreadCount: number;
   manual: boolean;
   /** A session's top-level timeline row: its explicit read is one
    * `markTimelineRead` over `messageIds`, and `readThrough` is empty. */
   timeline?: true;
   /** Explicit prefixes; a thread prefix never acknowledges its top-level root. */
-  readThrough: readonly Readonly<{ target: ReadTarget; messageId: string }>[];
+  readThrough: readonly Readonly<{
+    target: ReadTarget;
+    messageId: string;
+    /** The whole Activity item also reads its quiet reminder. Mentions does not. */
+    wholeItem?: true;
+  }>[];
 }>;
 /** Whether a conversation counts as unread in Activity. */
 export const hasUnread = (item: InboxItem) =>

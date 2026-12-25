@@ -1,5 +1,5 @@
 import { test, expect } from "vitest";
-import { mkdtemp, writeFile, symlink, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, symlink, rm, copyFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,12 +33,15 @@ test("generated author package exposes shared messages, captured-read Undo, host
       join(dir, "consumer.ts"),
       `
 import { createElement } from "react";
-import type { ChannelCreationErrorCode, ChannelCreationNames, Context, DocumentEditorProps, DocumentEditorHandle, DocumentEditorSelection, ChannelMembersDialogProps, ChannelGeneralAccessProps, GeneralAccessPolicy, MemberChange, Delivery, HarnessConversation, McpHandler, StandaloneTurn, TurnResult, DecisionResult, Host, HostRequestOnceOptions, AddedTool, AddedToolContext, AddedToolReply, BuzzClient, Media, HostByteUpload, HostByteRequest, HostByteResponse, HostBytePostRequest, HostBytePostResponse, HostSavedBytes, WebhookGatewayError, PluginManifest, NamingPolicy, PageNavigation, PageReloadHandler, PagePreviewProps, PageSidebarProps, SidebarCardBodyProps, SidebarCardContribution, SidebarSectionContribution, SidebarSections, SidebarRowContribution, SidebarRowMenuGroup, SidebarRowMenuItem, SidebarRows, SoloNavigation, SoloRegionBinding, ReadMutationResult, UnreadCapability, Backdrops, PluginUi, OutgoingMessage, SendGate, ComposerDefault, DetailsPolicy, DetailsPolicyContext, ConversationKind, Seen, Notices, NotificationDockBadge, DeviceSettings, SettingState } from "@buzz/author";
+import type { ChannelCreationErrorCode, ChannelCreationNames, Context, DocumentEditorProps, DocumentEditorHandle, DocumentEditorSelection, ChannelMembersDialogProps, ChannelGeneralAccessProps, GeneralAccessPolicy, MemberChange, Delivery, HarnessConversation, McpHandler, StandaloneTurn, TurnResult, DecisionResult, Host, HostRequestOnceOptions, AddedTool, AddedToolContext, AddedToolReply, BuzzClient, Media, HostByteUpload, HostByteRequest, HostByteResponse, HostBytePostRequest, HostBytePostResponse, HostSavedBytes, HostRetrieveFileRequest, HostRetrievedFile, WebhookGatewayError, PluginManifest, NamingPolicy, PageNavigation, PageReloadHandler, PagePreviewProps, PageSidebarProps, SidebarCardBodyProps, SidebarCardContribution, SidebarSectionContribution, SidebarSections, SidebarRowContribution, SidebarRowMenuGroup, SidebarRowMenuItem, SidebarRows, SoloNavigation, SoloRegionBinding, ReadMutationResult, UnreadCapability, Backdrops, PluginUi, OutgoingMessage, SendGate, ComposerDefault, ComposerRecipientSet, DetailsPolicy, DetailsPolicyContext, ConversationKind, Seen, Notices, NotificationDockBadge, DeviceSettings, SettingState } from "@buzz/author";
+import type { WorkflowPageViews } from "@buzz/author";
+import type { NavigationToolbar, OutgoingTitlePolicy, MinimizationPolicy, MinimizedMessageContext, MinimizedMessagePresentation } from "@buzz/author";
 export const manifest: PluginManifest = {
   id: "example.plugin", name: "Example", apiVersion: 1,
   host: {
     commands: [{ id: "status", program: "example-cli", args: ["status"], maxOutputBytes: 65536 }],
     networkOrigins: ["https://api.example.com"],
+    processes: [{ id: "agent", program: "example-agent", agentEnv: true }],
     managedFiles: true,
     publicImages: true,
     publicPages: true,
@@ -100,18 +103,52 @@ export function apply(ctx: Context) {
     memberActions: { canAdd: true, pending: false, async change(change: MemberChange, signal: AbortSignal) { void [change.expectedRole, signal.aborted]; } },
     accessSettings: createElement(ctx.conversation.ui.GeneralAccess, general), shareLink: "buzz://plugin?id=example.plugin" };
   createElement(ctx.conversation.ui.MembersDialog, picker);
-  // @ts-expect-error The deprecated icon may be absent; callers must check it first.
-  createElement(ctx.conversation.ui.SubtaskIcon, { size: 13 });
   const KindBadge = ({ className }: { className?: string }) => createElement("svg", { className, viewBox: "0 0 24 24", "aria-hidden": true });
   // @ts-expect-error Older hosts may not support gutter contributions.
   ctx.conversation.registerGutterMark({ id: "review", title: "Review", matches: () => true, badge: KindBadge });
   ctx.conversation.registerGutterMark?.({ id: "review", title: "Review", matches: () => true, badge: KindBadge });
+  const supported: true | undefined = ctx.conversation.minimizedMessages;
+  const minimized: MinimizedMessagePresentation = {
+    eligible: (message, context: MinimizedMessageContext) => !!(message.threadTitle || context.threadRoot?.threadTitle),
+    title: message => message.content,
+    badge: ({ message }) => createElement("span", null, message.replyCount),
+    open: message => !!message.edited,
+    subscribe: () => () => {},
+  };
+  if (supported) ctx.conversation.registerMessage({ id: "status", title: "Status", matches: () => true, minimized, component: () => null });
+  const minimization: MinimizationPolicy = {
+    id: "highlight", keepExpanded: ({ viewer, message, layout }) => viewer === message.authorId && layout === "timeline",
+    subscribe: () => () => {},
+  };
+  // @ts-expect-error Older hosts omit minimization policies.
+  ctx.conversation.registerMinimizationPolicy(minimization);
+  ctx.conversation.registerMinimizationPolicy?.(minimization);
+  ctx.conversation.registerGutterMark?.({ id: "count", title: "Count", matches: () => true, badge: ({ message }) => createElement("span", null, message?.replyCount) });
+  const title: OutgoingTitlePolicy = {
+    id: "updates",
+    requestTitle: ({ channelId, recipients }) => channelId === "updates" && !recipients.length,
+  };
+  // @ts-expect-error Older hosts omit outgoing title policies.
+  ctx.conversation.registerOutgoingTitlePolicy(title);
+  ctx.conversation.registerOutgoingTitlePolicy?.(title);
+  // @ts-expect-error A title policy must decide synchronously.
+  ctx.conversation.registerOutgoingTitlePolicy?.({ id: "late", requestTitle: async () => true });
+  // @ts-expect-error A policy cannot rewrite a message.
+  ctx.conversation.registerOutgoingTitlePolicy?.({ id: "rewrite", requestTitle: () => ({ text: "changed" }) });
   const gate: SendGate = { id: "later", hold: (message: OutgoingMessage) => message.text === "Later" };
   ctx.conversation.registerSendGate(gate);
   const detailsPolicy: DetailsPolicy = { id: "solo", title: "Solo", opensByDefault: (_message, context: DetailsPolicyContext) => { const kind: ConversationKind | undefined = context.conversationKind; return kind === "solo" && !context.isLatest ? true : undefined; } };
   ctx.conversation.registerDetailsPolicy(detailsPolicy);
   const composerDefault: ComposerDefault = { id: "owner", recipient: (channelId: string) => (channelId === "record" ? "a".repeat(64) : undefined), subscribe: () => () => {} };
   ctx.conversation.registerComposerDefault(composerDefault);
+  if (ctx.conversation.composerRecipientSets === true) {
+    ctx.conversation.registerComposerDefault({ id: "contacts", recipient: () => ["a".repeat(64)], subscribe: () => () => {} });
+    ctx.conversation.registerComposerDefault({ id: "handoff", recipient: () => ({ source: "latest-message" }), subscribe: () => () => {} });
+  }
+  if (ctx.conversation.workspaceSlots?.composerRecipientSets === true && ctx.conversation.latestMessageLookup?.thread === true) {
+    const workspaceDefault: ComposerRecipientSet = { source: "latest-message" };
+    void workspaceDefault;
+  }
   const held: OutgoingMessage = { channelId: "record", text: "Later", recipients: [], references: [], attachments: [], picks: {} };
   const sent: Promise<string> = ctx.conversation.publish(ctx.relay.snapshot().session, held);
   void sent;
@@ -158,6 +195,15 @@ export function apply(ctx: Context) {
     subscribe: () => () => {},
   };
   ctx.notifications.dockBadge(dockBadge);
+  const sounds = ctx.notifications.soundNames();
+  const removeSound: () => void = ctx.notifications.soundSelector({
+    id: "conversation-sound",
+    select: ({ target, category }) => target.kind === "conversation" && category === "mention" ? "ping" : undefined,
+  });
+  const stopPreview: () => void = ctx.notifications.previewSound(sounds[0]);
+  void [removeSound, stopPreview];
+  // @ts-expect-error Selectors cannot select silence or an unbundled sound.
+  ctx.notifications.soundSelector({ id: "invalid-sound", select: () => "silent" });
   const unread: UnreadCapability = ctx.relay.snapshot().session.unread;
   const conversations: ReturnType<UnreadCapability["inbox"]> = unread.inbox();
   if (unread.markCapturedMessagesRead) {
@@ -258,6 +304,12 @@ export function apply(ctx: Context) {
       void [saved.path, saved.size, saved.sha256, saved.expiresAt, acknowledged];
     });
   });
+  const retrieval: HostRetrieveFileRequest = { url: "https://api.example.com/report.pdf", maxBytes: 50 * 1024 * 1024, timeoutMs: 120_000 };
+  void host.retrieveFile?.(retrieval).then((result: HostRetrievedFile) => {
+    void [result.status, result.file?.path, result.file?.sha256, result.type, result.location];
+  });
+  // @ts-expect-error File retrieval has no caller headers.
+  host.retrieveFile?.({ ...retrieval, headers: {} });
   void host.webhookGateway?.putIntegration("https://example.com", "id", { provider: "x" }).catch((error: WebhookGatewayError) => {
     void [error.status, error.code];
   });
@@ -333,6 +385,33 @@ export function apply(ctx: Context) {
   };
   const backdrops: Backdrops | undefined = ctx.reflect.get("backdrops");
   backdrops?.register({ id: "glow", component: () => null });
+  const controls: NavigationToolbar | undefined = ctx.reflect.get("navigationToolbar");
+  controls?.register({
+    id: "history",
+    title: "Recently viewed",
+    icon: createElement("svg"),
+    content: ({ close }) => createElement("button", { onClick: close }, "Done"),
+  });
+  const pageViews: WorkflowPageViews | undefined = ctx.reflect.get("workflowPageViews");
+  const removeView = pageViews?.register({
+    id: "calendar",
+    title: "Calendar",
+    pageBadge: () => null,
+    component: ({ items, open, Controls }) =>
+      items.map((item) =>
+        createElement(
+          "div",
+          { key: item.key },
+          createElement("button", { onClick: () => open(item.definition) }, item.name),
+          createElement(Controls, { item, children: ({ toggle, actions, status }) => [status, actions, toggle] }),
+        ),
+      ),
+  });
+  removeView?.();
+  // @ts-expect-error A Workflows page view needs content.
+  pageViews?.register({ id: "empty", title: "Empty" });
+  // @ts-expect-error The host can predate the toolbar contribution point.
+  ctx.navigationToolbar.register({ id: "history", title: "History", icon: createElement("svg"), content: () => null });
   // @ts-expect-error A backdrop must be a React component.
   backdrops?.register({ id: "bad-glow", component: "div" });
   const notices: Notices | undefined = ctx.reflect.get("notices");
@@ -388,7 +467,11 @@ export function apply(ctx: Context) {
   const hostRows: SidebarRows | undefined = ctx.reflect.get("sidebarRows");
   const supportsSortModifiers: true | undefined = hostRows?.sortModifiers;
   const supportsMenuGroups: true | undefined = hostRows?.menuGroups;
-  void [supportsSortModifiers, supportsMenuGroups];
+  const opened: boolean | undefined = hostRows?.openChannelMenu?.(
+    { session: relaySession, channelId: "record" }, document.createElement("button"),
+    { clientX: 24, clientY: 36 },
+  );
+  void [supportsSortModifiers, supportsMenuGroups, opened];
   const exportGroup: readonly SidebarRowMenuGroup[] = [
     { id: "example.export", label: "Export" },
     { id: "formats", label: "Formats" },
@@ -469,8 +552,8 @@ import type { createServices } from "@buzz/author";
       join(dir, "document-consumer.ts"),
       `
 import type { ComponentProps } from "react";
-import type { Agents, Context, Delivery, ImageViewerProps, MarkdownProps, PanelWorkspaceItem, PanelWorkspaceProps, PanelSplit } from "@buzz/author";
-export const inject = ["react", "agents", "conversation", "panels"];
+import type { Agents, Context, ConversationFolderFallback, Delivery, DraftMessage, MentionDraft, HarnessConversation, ImageViewerProps, MarkdownProps, PanelWorkspaceItem, PanelWorkspaceProps, PanelSplit, TurnFolder, TurnFolderErrorCode, TurnResult } from "@buzz/author";
+export const inject = ["react", "agents", "conversation", "host", "panels"];
 export function apply(ctx: Context) {
   const React = ctx.react;
   type TranscriptProps = ComponentProps<NonNullable<Agents["ui"]>["Transcript"]>;
@@ -540,10 +623,32 @@ export function apply(ctx: Context) {
     };
     return React.createElement(Subview, props);
   }
-  async function HarnessCheck(delivery: Delivery) {
+  async function HarnessCheck(delivery: Delivery, conversation: HarnessConversation) {
     await ctx.agents.harness.systemPrompt(delivery, {
       scope: "thread", cwd: "/repo", workspace: "/ws", instructions: "",
     });
+    const probe = ctx.host.probeDirectory;
+    if (probe && ctx.agents.harness.resolveConversationFolder) {
+      const resolved: ConversationFolderFallback | undefined =
+        await ctx.agents.harness.resolveConversationFolder(
+          delivery,
+          conversation,
+          { assigned: "/repo", workspace: "/ws", probe: (path) => probe(path) },
+        );
+      const folder: TurnFolder | undefined = resolved?.folder;
+      void folder?.fallback;
+    }
+    // @ts-expect-error Older hosts omit resolveConversationFolder; feature-detect it.
+    await ctx.agents.harness.resolveConversationFolder(delivery, conversation, {
+      assigned: "/repo", workspace: "/ws", probe: async () => null,
+    });
+    await ctx.agents.harness.reply(delivery.agent, conversation, "Failed", {
+      notifyOwner: true,
+      modelUnavailable: "example-model-1",
+    });
+    const code: TurnFolderErrorCode = "assigned-folder-unavailable";
+    const result: TurnResult = { ok: false, error: "Unavailable", errorCode: code };
+    void result;
   }
   void [Activity, SaveControl, TranscriptSubview, HarnessCheck];
   // @ts-expect-error Agents.ui is optional on older hosts and must be checked.
@@ -592,6 +697,15 @@ export function apply(ctx: Context) {
   const missing: PanelWorkspaceItem = { id: "page", label: "Page" };
   const picture: ImageViewerProps = { src: "https://example.test/a.png", name: "A", onClose: () => {} };
   React.createElement(ctx.conversation.ui.ImageViewer, picture);
+  const written: MentionDraft = { text: "Hello", recipients: [] };
+  const delivered: DraftMessage | undefined = ctx.conversation.ui.draftMessage?.(written);
+  // @ts-expect-error Older hosts omit draftMessage; callers must check it first.
+  ctx.conversation.ui.draftMessage(written);
+  const submission: NonNullable<Parameters<typeof ctx.conversation.ui.Composer>[0]["submission"]> = {
+    draftKey: "example", locked: false, disabled: false, sendButton: false,
+    onDraftRestore: (draft: MentionDraft) => void draft, submit: () => {},
+  };
+  void [delivered, submission];
   const supportsActionHeaderRef: true | undefined = ctx.conversation.ui.Message.supportsActionHeaderRef;
   // @ts-expect-error Older hosts omit supportsActionHeaderRef; callers must check === true.
   const alwaysSupportsActionHeaderRef: true = ctx.conversation.ui.Message.supportsActionHeaderRef;
@@ -628,6 +742,7 @@ import type {
   PluginInstallationArtifactHash,
   PluginInstaller,
   PluginUpdateBatchOutcome,
+  PluginUpdateBatchResult,
   UiContext,
   UiContextSnapshot,
   UrlPluginUpdateOffer,
@@ -639,7 +754,10 @@ type OptionalArtifactHash = {} extends Pick<
   ? true
   : false;
 const artifactHashRemainsOptional: OptionalArtifactHash = true;
-type OptionalUpdateBatch = {} extends Pick<PluginInstaller, "requestUpdateBatch">
+type OptionalUpdateBatch = {} extends Pick<
+  PluginInstaller,
+  "requestUpdateBatch" | "requestUpdateBatchWithResults"
+>
   ? true
   : false;
 const updateBatchRemainsOptional: OptionalUpdateBatch = true;
@@ -664,6 +782,15 @@ export function observePlugin(ctx: Context) {
     // @ts-expect-error The current installation's digest is required too.
     { id: updateOffer.id, url: updateOffer.url, sha256: updateOffer.sha256 },
   ]);
+  const reviewWithResults: Promise<PluginUpdateBatchResult> | undefined =
+    installer?.requestUpdateBatchWithResults?.([updateOffer]);
+  reviewWithResults?.then((result) => {
+    if (result.outcome !== "completed") return;
+    const confirmed: readonly string[] = result.updatedIds;
+    // @ts-expect-error Buzz supplies the confirmed IDs; plugins can't add to them.
+    result.updatedIds.push(updateOffer.id);
+    void confirmed;
+  });
   void [review, updateBatchRemainsOptional];
   if (hash?.status === "available") {
     const sha256: string = hash.sha256;
@@ -721,6 +848,10 @@ export function observePlugin(ctx: Context) {
 }
 `,
     );
+    await copyFile(
+      join(root, "tests/fixtures/file-handoff-consumer/plugin.ts"),
+      join(dir, "file-handoff-consumer.ts"),
+    );
     await writeFile(
       join(dir, "tsconfig.json"),
       JSON.stringify({
@@ -740,6 +871,7 @@ export function observePlugin(ctx: Context) {
           "consumer.ts",
           "plugin-status-consumer.ts",
           "document-consumer.ts",
+          "file-handoff-consumer.ts",
         ],
       }),
     );

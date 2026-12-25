@@ -6,13 +6,13 @@ import {
   memo,
   useCallback,
   useEffect,
-  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactElement,
 } from "react";
+import { releaseAnimation } from "../../shared/design-system/releaseAnimation";
+import { usePrefersReducedMotion } from "../../shared/design-system/usePrefersReducedMotion";
 import styles from "./ChannelSidebarRows.module.css";
 
 // Fast Refresh preserves refs; a replaced module must restart the prepared batch.
@@ -35,15 +35,6 @@ const inTiles = (node: Element | null | undefined) =>
 function motionToken(node: Element, name: string) {
   return getComputedStyle(node).getPropertyValue(name).trim();
 }
-
-const reducedMotionQuery = "(prefers-reduced-motion: reduce)";
-function subscribeReducedMotion(change: () => void) {
-  const media = window.matchMedia?.(reducedMotionQuery);
-  media?.addEventListener("change", change);
-  return () => media?.removeEventListener("change", change);
-}
-const prefersReducedMotion = () =>
-  !!window.matchMedia?.(reducedMotionQuery).matches;
 
 function clearSlide(node: HTMLElement) {
   if (node.style.transform && node.style.transform !== "none")
@@ -85,7 +76,7 @@ function fadeOpacity(
       () => {
         if (cancelled) return;
         node.style.opacity = String(to);
-        animation.cancel();
+        releaseAnimation(animation);
         onDone?.();
       },
       () => {},
@@ -96,7 +87,7 @@ function fadeOpacity(
       if (typeof progress === "number" && Number.isFinite(progress)) {
         node.style.opacity = String(from + (to - from) * progress);
       }
-      animation.cancel();
+      releaseAnimation(animation);
     };
   }
   let frame = 0;
@@ -154,10 +145,7 @@ export const ChannelSidebarRows = memo(function ChannelSidebarRows({
   onDisplayedOrderChange,
 }: ChannelSidebarRowsProps) {
   const { active } = useDndContext();
-  const reducedMotion = useSyncExternalStore(
-    subscribeReducedMotion,
-    prefersReducedMotion,
-  );
+  const reducedMotion = usePrefersReducedMotion();
   const animated = open && !active && !reducedMotion;
   const desired = JSON.stringify(children.map((child) => String(child.key)));
   const [order, setOrder] = useState(desired);
@@ -351,7 +339,14 @@ const ChannelRow = memo(
     const playback = useRef<ReturnType<typeof animate> | null>(null);
     const tilePlayback = useRef<Animation | null>(null);
     const [present, safeToRemove] = usePresence();
-    useImperativeHandle(forwardedRef, () => ref.current as HTMLDivElement);
+    const attachRef = useCallback(
+      (node: HTMLDivElement | null) => {
+        ref.current = node;
+        if (typeof forwardedRef === "function") forwardedRef(node);
+        else if (forwardedRef) forwardedRef.current = node;
+      },
+      [forwardedRef],
+    );
     useEffect(() => {
       const node = ref.current;
       return () => {
@@ -519,10 +514,9 @@ const ChannelRow = memo(
 
     return (
       <div
-        ref={ref}
+        ref={attachRef}
         className={styles.row}
         data-card-row=""
-        inert={!present}
         aria-hidden={!present || undefined}
         data-card-leaving={!present || undefined}
       >

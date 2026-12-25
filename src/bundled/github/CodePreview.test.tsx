@@ -1,11 +1,29 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { PaneShownScope } from "../../features/panels/pane-shown";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { CodeUnpreviewable, type Code, type CodeReader } from "./code";
+import {
+  PROCESS_LIMIT,
+  type HostProcessOptions,
+} from "../../features/host/service";
+import {
+  CodeUnpreviewable,
+  createCodeReader,
+  type Code,
+  type CodeReader,
+} from "./code";
+import { gitHubCli } from "./gh";
 import {
   CodeLinkLabel,
   CodePanel,
   CodeRailCard,
+  codeCardSizes,
   RAIL_LINES,
 } from "./CodePreview";
 
@@ -89,7 +107,7 @@ it("names a file link by its file and lines, and gives a whole file no card", ()
   expect(code.read).not.toHaveBeenCalled();
 });
 
-it("shows a range's first lines with their own numbers in a large card, and opens the file from it", async () => {
+it("shows a range's first lines with their own numbers in a large card, counts the rest, and opens the file from it", async () => {
   const open = vi.fn(() => true);
   const { container } = card(
     `${base}/blob/main/src/a.ts#L12-L30`,
@@ -100,8 +118,18 @@ it("shows a range's first lines with their own numbers in a large card, and open
   expect(await drawnLines(container)).toEqual(
     Array.from({ length: RAIL_LINES }, (_, i) => String(12 + i)),
   );
+  // The code scrolls inside the link, so it opts out of the tab order that
+  // Chromium otherwise gives a scroller.
+  expect(
+    container
+      .querySelector("diffs-container")
+      ?.shadowRoot?.querySelector("code")
+      ?.getAttribute("tabindex"),
+  ).toBe("-1");
   expect(screen.getByText("a.ts:12–30")).toBeTruthy();
   expect(screen.getByText("example-org/sample · main")).toBeTruthy();
+  // The lines cut from the card are counted, in the link's own name.
+  expect(screen.getByRole("link", { name: /\+7 lines/ })).toBeTruthy();
   fireEvent.click(screen.getByRole("link"), { metaKey: true });
   expect(open).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("link"));
@@ -113,12 +141,22 @@ it("shows a range's first lines with their own numbers in a large card, and open
     reader({ ref: "main", path: "src/a.ts", text: "a\n\nb\n" }),
   );
   expect(await drawnLines(blank.container)).toEqual(["1", "2"]);
+  expect(screen.queryByText(/^\+\d+ lines?$/)).toBeNull();
 });
 
-it("names the file, lines and branch in a small card", async () => {
-  card(`${base}/blob/main/src/a.ts#L12-L14`, reader(), "small");
-  expect(await screen.findByText("example-org/sample · main")).toBeTruthy();
-  expect(screen.getByText("a.ts:12–14")).toBeTruthy();
+it("prefers the small card for up to three lines, and shows at most three in it", async () => {
+  const prefer = (hash: string) =>
+    codeCardSizes(`${base}/blob/main/src/a.ts${hash}`).prefer;
+  expect(prefer("#L12")).toBe("small");
+  expect(prefer("#L12-L14")).toBe("small");
+  expect(prefer("#L12-L15")).toBe("large");
+  const one = card(`${base}/blob/main/src/a.ts#L12`, reader(), "small");
+  expect(await drawnLines(one.container)).toEqual(["12"]);
+  expect(screen.getByText("a.ts:12")).toBeTruthy();
+  expect(screen.getByText("example-org/sample · main")).toBeTruthy();
+  cleanup();
+  const many = card(`${base}/blob/main/src/a.ts#L12-L20`, reader(), "small");
+  expect(await drawnLines(many.container)).toEqual(["12", "13", "14"]);
 });
 
 it("shows the whole file in the panel with the linked lines marked", async () => {
@@ -137,6 +175,65 @@ it("shows the whole file in the panel with the linked lines marked", async () =>
   expect(
     screen.getByRole("link", { name: "Open on GitHub" }).getAttribute("href"),
   ).toBe(`${base}/blob/main/src/a.ts#L12-L14`);
+});
+
+it("only lets the code panel ask the host to make room", async () => {
+  let room: AbortSignal | undefined;
+  const spawn = vi.fn(async (_id: string, options?: HostProcessOptions) => {
+    if (!options?.makeRoom) throw PROCESS_LIMIT;
+    room = options.makeRoom.signal;
+    return new Promise<never>(() => {});
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(null, { status: 404 })),
+  );
+  const code = createCodeReader(gitHubCli({ spawn }));
+  const url = `${base}/blob/main/src/a.ts#L1-L3`;
+  card(url, code);
+  expect(
+    await screen.findByText(/Buzz is running as many programs/),
+  ).toBeTruthy();
+  expect(room).toBeUndefined();
+  cleanup();
+
+  const panel = (shown: boolean) => (
+    <PaneShownScope shown={shown}>
+      <CodePanel target={url} close={() => {}} reader={code} />
+    </PaneShownScope>
+  );
+  const view = render(panel(false));
+  expect(
+    await screen.findByText(/Buzz is running as many programs/),
+  ).toBeTruthy();
+  expect(room).toBeUndefined();
+
+  view.rerender(panel(true));
+  await vi.waitFor(() => expect(room?.aborted).toBe(false));
+  view.rerender(panel(false));
+  expect(room?.aborted).toBe(true);
+});
+
+it("keeps the code panel's file when it is hidden and shown again", async () => {
+  // Any second read would replace the file with its failure.
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce({ path: "src/a.ts", ref: "main", text: "const a;" })
+    .mockRejectedValue(new Error("read again"));
+  const panel = (shown: boolean) => (
+    <PaneShownScope shown={shown}>
+      <CodePanel
+        target={`${base}/blob/main/src/a.ts`}
+        close={() => {}}
+        reader={{ read }}
+      />
+    </PaneShownScope>
+  );
+  const view = render(panel(true));
+  expect(await screen.findByTitle("src/a.ts")).toBeTruthy();
+  await act(async () => view.rerender(panel(false)));
+  await act(async () => view.rerender(panel(true)));
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("says when the lines are gone, or why a file can't be read, and drops unpreviewable files from the rail", async () => {

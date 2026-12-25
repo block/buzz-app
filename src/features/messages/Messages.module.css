@@ -34,6 +34,23 @@
   box-shadow: none;
   background: transparent;
 }
+.feed[aria-busy="true"] {
+  visibility: hidden;
+}
+/* Anchor the overlay to the chat column even in a split workspace. Keep it
+   outside the scroller and leave its entire height for measurement. */
+.openingFrame {
+  position: relative;
+  flex: none;
+  height: 0;
+}
+.openingMessages {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  padding: var(--space-8) var(--space-4);
+  pointer-events: none;
+}
 .feed {
   --message-hover-inset: var(--space-panel-inset);
   --timeline-measure: var(--buzz-message-width, 52rem);
@@ -206,7 +223,8 @@
   background: var(--border-standard);
 }
 /* A notice under its day reads as that day's caption, not a new section. */
-[data-membership-row] > .day {
+[data-membership-row] > .day,
+.day:has(+ [data-gutter-run][data-with-notice]) {
   margin-block-end: 0;
 }
 .feed[data-chat-presentation] ol > li:first-child .day {
@@ -596,9 +614,16 @@ html[data-keyboard-navigation] .agentAvatarGroupItem:focus-visible {
 }
 /* Paint 12px artwork at 14px (10.5pt), keeping the capsule's layout box. */
 .reactionGlyph [data-reaction-artwork],
-.reactionGlyph .reactionCustomEmoji,
 .reactionGlyph .reactionPlaceholder {
   scale: calc(7 / 6);
+}
+/* Custom emoji take a real 14px box instead, so their shrunk copy (see
+   useSharpImage) is drawn pixel for pixel rather than scaled up. */
+.reactionGlyph .reactionCustomEmoji {
+  width: 0.875rem;
+  max-width: none;
+  height: 0.875rem;
+  margin: calc(var(--space-half) / -2);
 }
 .reactionPreviewContent {
   display: grid;
@@ -977,7 +1002,7 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   width: min(calc(100% - 2 * var(--space-4)), var(--buzz-message-width, 52rem));
   margin: 0 auto var(--space-4);
   display: flex;
-  flex-shrink: 0;
+  min-height: 0;
   flex-direction: column;
   gap: var(--composer-gap);
   color: var(--text-standard);
@@ -1027,12 +1052,17 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
    and holds the sheets opened from the view's rows, drawn around it. */
 .composerDock {
   --composer-radius: calc(var(--radius-icon-button) + var(--space-1h) + 1px);
-  position: relative;
   z-index: 2;
+}
+.workspaceRequests,
+.composerDock {
+  position: relative;
   box-sizing: border-box;
   min-width: 0;
+  min-height: 0;
   align-self: stretch;
-  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
   width: min(
     calc(100% - var(--timeline-aside-width, 0px) - 2 * var(--space-4)),
     var(--buzz-message-width, 52rem)
@@ -1041,10 +1071,12 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   /* Beside a docked workspace aside, centered in the history's width. */
   inset-inline-start: calc(var(--timeline-aside-width, 0px) / -2);
 }
-:where(html[data-message-density="compact"]) .composerDock {
+:where(html[data-message-density="compact"])
+  :is(.composerDock, .workspaceRequests) {
   width: calc(100% - var(--timeline-aside-width, 0px) - 2 * var(--space-4));
 }
 @media (max-width: 40.625rem) {
+  .workspaceRequests,
   .composerDock {
     width: min(
       calc(100% - 2 * var(--space-3)),
@@ -1052,6 +1084,20 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
     );
     margin: 0 auto var(--space-3);
   }
+}
+.workspaceRequests {
+  flex: none;
+  max-height: 40%;
+  overflow-y: auto;
+  gap: var(--space-2);
+  margin-block: var(--space-2);
+}
+.workspaceRequests:empty {
+  display: none;
+}
+/* Notices above the composer keep their height; the composer gives up its own. */
+.composerDock > :not(.composer) {
+  flex-shrink: 0;
 }
 /* Above a details sheet in its dock, so a reply can be written while
    reading. */
@@ -1105,16 +1151,31 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   flex-direction: column;
   gap: var(--space-2);
   min-width: 0;
-  padding-block-start: var(--space-1);
-  padding-inline-start: var(--space-1);
+  /* Scrolls only when even the shortest editor can't fit beside the toolbar.
+     The scrollport reaches the composer's inner edge, where the attachment
+     strip already scrolls, and keeps room for focus rings at every side. */
+  overflow-y: auto;
+  margin: calc(-1 * var(--space-1h)) calc(-1 * var(--space-1h))
+    calc(-1 * var(--space-1));
+  padding: calc(var(--space-1) + var(--space-1h)) var(--space-1h) var(--space-1)
+    calc(var(--space-1) + var(--space-1h));
 }
 .composerInput {
   @apply text-message;
   box-sizing: border-box;
   position: relative;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
+  /* The editor's own minimum, so the scroller's end padding follows it. */
+  min-height: 1.5rem;
   width: 100%;
   padding-inline: var(--space-1);
+}
+/* In a short panel only the editor gives up height, so the toolbar and any
+   previews or attachments above the text stay in view. */
+.composerContent > :not(.composerInput) {
+  flex-shrink: 0;
 }
 /* A channel draft can grow to half the window. Thread composers share their
    container with the replies, so in a short window they stop at a quarter of
@@ -1151,16 +1212,14 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
 .composerInput:not(:has([data-placeholder])) > .channelPlaceholder {
   display: none;
 }
+/* One row at every width: short of room, tools fold into the toolbar's menu
+ * (see useToolbarFold) rather than wrap, shrink or overlap. */
 .composerActions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: var(--space-2);
   padding-top: var(--space-1);
-}
-.composerActions:has(.composerSendGroup[data-thread-broadcast]) {
-  /* Keep the leading tools together when Send needs its own toolbar line. */
-  --composer-tools-basis: auto;
 }
 .composerToolRow {
   display: contents;
@@ -1168,12 +1227,46 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
 .composerSendGroup {
   display: contents;
 }
-.composerSendGroup[data-thread-broadcast] {
+/* A control's part of the toolbar, which the fold reads and moves into the
+ * menu as one (see useToolbarFold); it adds no box of its own. */
+.foldSlot {
+  display: contents;
+}
+/* A folded tool of an installed plugin: out of sight, focus and the row, but
+ * not `display: none`, so its own shortcut still finds its button there.
+ * `collapse` hides like `hidden`, which it leaves for what the tool hides
+ * itself; see `drawn` in useInstalledTools.ts. */
+.foldSlot[data-fold-parked] {
+  display: block;
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  visibility: collapse;
+}
+.foldSlot > * {
+  flex-shrink: 0;
+}
+/* "Also send to channel" on a line of its own, its box in line with the
+ * draft's text, so it never takes room from the tools or Send. */
+.composerBroadcast {
   display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  max-width: 100%;
-  margin-inline-start: auto;
+  padding-top: var(--space-1);
+  padding-inline: var(--space-2);
+}
+.composerBroadcast[hidden] {
+  display: none;
+}
+/* Lays the toolbar on one line for the length of one read of its natural
+ * width (see useToolbarFold); never painted. */
+.composerActions[data-measuring] {
+  flex-wrap: nowrap;
+  width: max-content;
+}
+.composerActions[data-measuring]
+  :is(.composerLeadingTools, .composerToolRow, .composerSendGroup) {
+  flex-wrap: nowrap;
+  max-width: none;
 }
 .composer[data-chat-presentation] .composerActions {
   flex-direction: column;
@@ -1186,6 +1279,32 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   align-items: center;
   min-width: 0;
   gap: var(--space-2);
+}
+/* The safety net: when all that can fold has and the row still doesn't fit
+ * (what stays fills it), it wraps, with Send at the end of the
+ * last line. */
+.composer:not([data-chat-presentation])
+.composerActions[data-wraps]:not([data-measuring]) {
+  flex-wrap: wrap;
+}
+/* Solo's row keeps Send in line; the tools beside it wrap in what's left. One
+ * agent's name shortens before they do: it wraps by a small basis and grows
+ * back to its own width. */
+.composer[data-chat-presentation]
+  .composerActions[data-wraps]:not([data-measuring])
+  .composerToolRow {
+  align-items: flex-end;
+}
+.composer[data-chat-presentation]
+  .composerActions[data-wraps]:not([data-measuring])
+  .composerLeadingTools:not([data-recipients]) {
+  flex: 1 1 calc(2 * var(--size-control-sm));
+  min-width: 0;
+  max-width: max-content;
+}
+.composerActions[data-wraps]:not([data-measuring])
+  :where(.composerSendGroup > :first-child) {
+  margin-inline-start: auto;
 }
 .backgroundUpload {
   display: flex;
@@ -1431,6 +1550,11 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   scrollbar-gutter: stable;
   scrollbar-width: thin;
 }
+/* Compact actions rise from the row's top edge, not the text, so the original
+   leaves room for them above it rather than under the header. */
+:where(html[data-message-density="compact"]) .threadHistory {
+  padding-top: calc(var(--size-control-sm) + var(--space-1));
+}
 /* Beside a docked workspace aside, as in .feed. */
 [data-aside-docked] .threadHistory {
   padding-inline-end: calc(var(--space-4) + var(--timeline-aside-width));
@@ -1497,6 +1621,23 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
     opacity: 0;
   }
 }
+.threadRoot {
+  display: contents;
+}
+/* A held root takes one loading row; it stays laid out so its height is known. */
+.threadRootHeld {
+  position: relative;
+}
+.threadRootPlaceholder {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+.threadHistoryLimit {
+  margin: 0;
+  padding: var(--space-2);
+}
 .threadHistoryPageStatus {
   display: flex;
   align-items: center;
@@ -1524,6 +1665,18 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   list-style: none;
   margin: 0;
   padding: 0;
+}
+.threadList[data-total-top-level] {
+  position: relative;
+}
+.threadList[data-total-top-level] > [data-owner] {
+  position: absolute;
+  inset-inline: 0;
+}
+/* Absolute owners establish a formatting context. The first unread line's
+   leading margin used to collapse against the header in normal flow. */
+[data-first-owner] > .newMessages:first-child {
+  margin-block-start: 0;
 }
 /* A thread notice keeps its recovery aligned beneath its text. */
 .threadNotice {
@@ -1576,7 +1729,7 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
 .composerLeadingTools {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   max-width: 100%;
   gap: var(--space-half);
   border-radius: var(--radius-control);
@@ -1591,7 +1744,7 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
 }
 .mentionRecipients {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   max-width: 100%;
 }
@@ -1872,6 +2025,10 @@ button.mediaPreview {
   height: 100%;
   object-fit: contain;
   pointer-events: none;
+}
+/* Over the video, but under the badge and count that follow it. */
+.attachmentImagePixels .mediaPoster {
+  z-index: auto;
 }
 /* A still of the frame a player was handed, over its video until the video
    shows that frame itself. */
@@ -2231,7 +2388,7 @@ button.mediaPreview {
   border-radius: var(--radius-control);
   background: var(--affordance-subtle);
 }
-.text[data-single-emoji] img {
+.text[data-single-emoji] :is(img, [data-copy-emoji]) {
   vertical-align: top;
 }
 .text[data-single-emoji] {
@@ -2651,10 +2808,8 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
   > .audienceAvatar:first-child {
   anchor-name: --reply-avatar, --reply-branch-avatar;
 }
-/* What a reply shows beside its avatar, which a hook from the other side
-   stops short of: a message's byline (since the avatar sits top-aligned beside
-   it), a bubble, link preview, or attachment when no byline is shown, or an
-   agents line. The outermost box counts, so agents lines inside a bubble leave
+/* A hook from the opposite side stops at the bubble, preview or attachment
+   beside the avatar. Compact rows use the byline. Nested agents lines leave
    the edge to the bubble. An agents line that is open, or shows its time, spans
    its whole entry.
    A relayed line has no avatar for the hook to turn at, so its open body is
@@ -2674,7 +2829,8 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
   max-width: 100%;
 }
 :where(
-  .replyItem
+  html[data-message-density="compact"]
+    .replyItem
     .messageContent:not(
       [data-message-activity] *,
       .messageBubble *,
@@ -2683,16 +2839,18 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
     )
     > .messageHeader
     > .byline,
-  .replyItem
-    .messageContent:not(:has(> .messageHeader > .byline))
+  html:not([data-message-density="compact"])
+    .replyItem
+    .messageContent
     > :is(.messagePayload, .messageBubble):not(
       [data-message-activity] *,
       .messageBubble *,
       .audienceRow *,
       .relayedRow *
     ),
-  .replyItem
-    .messageContent:not(:has(> .messageHeader > .byline))
+  html:not([data-message-density="compact"])
+    .replyItem
+    .messageContent
     > .messagePayload:not(
       [data-message-activity] *,
       .messageBubble *,
@@ -2700,8 +2858,9 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
       .relayedRow *
     )
     > .messageBubble,
-  .replyItem
-    .messageContent:not(:has(> .messageHeader > .byline))
+  html:not([data-message-density="compact"])
+    .replyItem
+    .messageContent
     > .messagePayload:not(
       [data-message-activity] *,
       .messageBubble *,
@@ -2711,8 +2870,9 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
     )
     > :is([data-link-previews], [data-large-rail], [data-message-attachments])
     > :first-child,
-  .replyItem
-    .messageContent:not(:has(> .messageHeader > .byline))
+  html:not([data-message-density="compact"])
+    .replyItem
+    .messageContent
     > .messagePayload:not(
       [data-message-activity] *,
       .messageBubble *,
@@ -3620,8 +3780,9 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   overflow-wrap: anywhere;
 }
 
-/* Content hugs short messages while rich content can use the available width. */
-.messageBubble {
+/* Both surfaces hug short messages and let rich content use the available width. */
+.messageBubble,
+.raisedBubble {
   position: relative;
   /* Like the Markdown boxes inside it: no WebKit selection fill in the
      bubble's padding or beside short lines, only behind selected text. */
@@ -3639,12 +3800,21 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   font-size: var(--text-body-sm);
   max-width: 100%;
   min-width: 0;
-  margin-top: var(--space-1);
   padding: var(--space-3) var(--message-inline-padding);
   border-radius: var(--message-radius);
   background: var(--surface-message);
   color: var(--text-standard);
   overflow-wrap: anywhere;
+}
+.messageBubble {
+  margin-top: var(--space-1);
+}
+.raisedBubble {
+  /* Back translucent accents with an opaque host surface. */
+  --raised-fill: var(--surface-message-raised);
+  background: linear-gradient(var(--raised-fill), var(--raised-fill))
+    var(--surface-panel);
+  box-shadow: var(--shadow-popover);
 }
 /* Compact is a flat list without a bubble surface; see the flat list rules. */
 :where(html[data-message-density="compact"]) .messageBubble {
@@ -3730,7 +3900,6 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   width: 100%;
 }
 
-/* Keep sent and received avatars top-aligned beside their byline. */
 .messageAvatar {
   -webkit-user-select: none;
   user-select: none;
@@ -3753,6 +3922,52 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
     calc(var(--text-message) * var(--text-message--line-height))
   );
   translate: 0 -50%;
+}
+/* The byline and optional thread attribution each get a row. The avatar
+   shares the last row with the payload, even when either heading wraps.
+   Working previews render their bubble directly, without a payload wrapper. */
+:where(
+  html:not([data-message-density="compact"])
+    .message:not([data-stack-previous])
+    > .messageBody
+) > .messageContent:where(:has(> .messageAvatar)) {
+  --avatar-inset: var(--space-1);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto [body] minmax(
+      calc(var(--size-message-avatar) + var(--avatar-inset)),
+      auto
+    );
+
+  /* Attachment-only messages start with the media or card rail's own gap. */
+  &:has(> .messagePayload > .messageAttachments:first-child) {
+    --avatar-inset: var(--space-half);
+  }
+  /* A large card can follow the empty small rail kept for focus recovery. */
+  &:has(
+      > .messagePayload > [data-sent][data-drawn]:first-child,
+      > .messagePayload
+        > [data-sent]:first-child:not([data-drawn])
+        + [data-large-rail][data-drawn]
+    ) {
+    --avatar-inset: var(--space-2);
+
+    /* The empty rail gains a visible focus target one gap tall. */
+    &:has(
+        > .messagePayload
+          > [data-sent]:first-child:not([data-drawn]):focus-visible
+      ) {
+      --avatar-inset: calc(var(--space-2) + var(--space-2));
+    }
+  }
+
+  & > :is(.messageAvatar, .messagePayload, .messageBubble) {
+    grid-row: body;
+  }
+
+  & > .messageAvatar {
+    top: var(--avatar-inset);
+  }
 }
 .continuationTime {
   @apply text-caption;
@@ -3777,26 +3992,43 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   right: auto;
   left: calc(100% + var(--message-avatar-offset));
 }
-.messageBubble > :is(.text, .plainText) {
+.messageBubble > :is(.text, .plainText),
+.previewBody > :is(.text, .plainText) {
   margin: 0;
 }
+/* Default previews leave clipping to the caller. Collapsible previews
+   keep the document's horizontal scrolling for wide tables. */
+.previewBody .text pre code {
+  max-height: none;
+  overflow: visible;
+}
+.previewBody:not([data-collapsible]) .text table {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: clip;
+}
+.previewBody .spoilerMask {
+  pointer-events: none;
+}
 /* Links take the bubble's paired link ink; mentions keep their own tint. */
-.messageBubble .text a {
+:is(.messageBubble, .raisedBubble) .text a {
   --link-text: var(--message-link);
   --link-hover: transparent;
   --link-focus: currentColor;
   color: var(--message-link);
   background: transparent;
 }
-.messageBubble .text [data-mention-kind] {
+:is(.messageBubble, .raisedBubble) .text [data-mention-kind] {
   font-weight: var(--type-weight-medium);
   padding-inline: var(--space-1h);
 }
 /* An avatar keeps the same inset before it as above and below it. */
-.messageBubble .text [data-mention-kind][data-mention-avatar] {
+:is(.messageBubble, .raisedBubble)
+  .text
+  [data-mention-kind][data-mention-avatar] {
   padding-inline-start: var(--space-half);
 }
-.messageBubble .text :is(pre, .codeBlock, table) {
+:is(.messageBubble, .raisedBubble) .text :is(pre, .codeBlock, table) {
   border-radius: var(--message-inner-radius);
   background: var(--surface-panel);
   color: var(--text-standard);
@@ -3807,6 +4039,8 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   --mention-fill: initial;
   --mention-hover: initial;
   --mention-text: initial;
+  --mention-reference-text: initial;
+  --mention-reference-border: initial;
   --message-icon-subtle: initial;
   --message-icon-success: initial;
   --message-icon-categorical-purple: initial;
@@ -3837,14 +4071,21 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 }
 
 .messageBubble[data-own] {
+  background: var(--surface-message-own);
+}
+.raisedBubble[data-own] {
+  --raised-fill: var(--surface-message-own);
+}
+:is(.messageBubble, .raisedBubble)[data-own] {
   --selection-fill: var(--surface-text-selection-own);
   --selection-text: var(--text-on-selection-own);
   color: var(--text-message-own);
-  background: var(--surface-message-own);
   --message-link: var(--text-message-link-own);
   --mention-fill: var(--affordance-mention-own);
   --mention-hover: var(--affordance-mention-own-hover);
   --mention-text: var(--text-mention-own);
+  --mention-reference-text: var(--text-metadata-own);
+  --mention-reference-border: var(--text-metadata-own);
   /* Only reactions on your bubble take its ink and overlay. Reactions outside
      it, under an emoji-only message, or under a table-only one, keep the panel's. */
   --reaction-surface: var(--affordance-reaction-own);
@@ -3860,7 +4101,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 /* Neutral content and unboxed renderers keep selection paired with their surface. */
 .messageBubble[data-emoji-only],
 .messageBubble[data-unboxed],
-.messageBubble .text :is(code, pre, .codeBlock, table),
+:is(.messageBubble, .raisedBubble) .text :is(code, pre, .codeBlock, table),
 .messageBubble .spoiler[data-revealed="true"] {
   --selection-fill: var(--surface-text-selection);
   --selection-text: var(--text-on-selection);
@@ -3872,10 +4113,10 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   --message-metadata: initial;
 }
 
-.messageBubble[data-own] .text :is(code, pre, .codeBlock) {
+:is(.messageBubble, .raisedBubble)[data-own] .text :is(code, pre, .codeBlock) {
   color: var(--text-standard);
 }
-.messageBubble[data-own] .spoilerMask {
+:is(.messageBubble, .raisedBubble)[data-own] .spoilerMask {
   color: inherit;
 }
 .messageBubble[data-own]
@@ -3893,6 +4134,8 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   --mention-fill: initial;
   --mention-hover: initial;
   --mention-text: initial;
+  --mention-reference-text: initial;
+  --mention-reference-border: initial;
   --message-icon-subtle: initial;
   --message-icon-success: initial;
   --message-icon-categorical-purple: initial;
@@ -4135,10 +4378,10 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   text-wrap-style: auto;
 }
 
-.messageBubble[data-own] .text :is(h1, h2, h3, h4, h5, h6) {
+:is(.messageBubble, .raisedBubble)[data-own] .text :is(h1, h2, h3, h4, h5, h6) {
   color: inherit;
 }
-.messageBubble[data-own] .text th {
+:is(.messageBubble, .raisedBubble)[data-own] .text th {
   color: var(--text-standard);
 }
 
@@ -4595,6 +4838,8 @@ html[data-keyboard-navigation]
   --mention-fill: initial;
   --mention-hover: initial;
   --mention-text: initial;
+  --mention-reference-text: initial;
+  --mention-reference-border: initial;
   --message-icon-subtle: initial;
   --message-icon-success: initial;
   --message-icon-categorical-purple: initial;
@@ -4864,6 +5109,149 @@ html[data-keyboard-navigation] .activityExpansion {
   min-width: 0;
   flex: 1;
   align-self: stretch;
+}
+
+/* One stoppable agent: Stop overlays the bubble's end in both activity views.
+   The dots alone are narrower than Stop, so showing Stop grows the bubble to
+   the right to fit the start inset, the dots and the Stop slot. A wider bubble
+   keeps its size, and its text fades under Stop. */
+.activityBubbleControls:has(> .inlineStop) {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  --inline-stop-room: calc(
+    var(--space-4) +
+    var(--space-5) +
+    var(--space-2) +
+    var(--space-16) +
+    var(--space-8)
+  );
+  min-width: var(--inline-stop-room);
+}
+.activityBubbleControls:has(> .inlineStop) > * {
+  grid-area: 1 / 1;
+}
+/* The fade never reaches the dots, even while the bubble grows. */
+.inlineStopContent {
+  display: flex;
+  min-width: 0;
+  width: 100%;
+  mask-image: linear-gradient(
+    to right,
+    currentColor
+      max(
+        100% -
+        var(--space-16) -
+        var(--space-4),
+        var(--space-5) +
+        var(--space-2)
+      ),
+    transparent
+      max(
+        100% -
+        var(--space-16),
+        var(--space-5) +
+        var(--space-2) +
+        var(--space-4)
+      )
+  );
+}
+/* Out of flow, so a hidden Stop takes no room from a bubble that hugs its
+   content. It sits where the grown bubble ends from the start, so it never
+   covers the dots while the bubble grows under it. */
+.inlineStop {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(
+    max(100%, var(--inline-stop-room)) -
+    var(--space-16) -
+    var(--space-8)
+  );
+  z-index: 1;
+  pointer-events: none;
+  display: flex;
+  justify-content: end;
+  align-items: center;
+  width: calc(var(--space-16) + var(--space-8));
+  padding-inline-end: var(--space-1);
+}
+.inlineStop > :where(button) {
+  pointer-events: auto;
+}
+/* While stopping, the status sits beside Stop instead of under it. */
+.activityBubbleControls[data-stopping]:has(> .inlineStop) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.activityBubbleControls[data-stopping] > .inlineStop {
+  position: static;
+  grid-area: 1 / 2;
+  width: auto;
+  /* Reserve Stop's width while the trigger sets the row height in Compact. */
+  align-self: center;
+  height: 0;
+}
+.activityBubbleControls[data-stopping] .inlineStopContent {
+  mask-image: none;
+}
+/* Pointers reveal Stop on hover. Focus on the bubble reveals it only during
+   keyboard navigation, so focus a click or a focus handoff leaves behind stays
+   quiet. Focus on Stop itself always reveals it, so Enter never acts on a
+   hidden Stop (a canceled press can clear keyboard navigation and leave it). */
+@media (hover: hover) and (pointer: fine) {
+  /* At rest the bubble hugs its content. */
+  .activityBubbleControls:has(> .inlineStop) {
+    min-width: 0;
+  }
+  .inlineStop {
+    opacity: 0;
+  }
+  .inlineStop > :where(button) {
+    pointer-events: none;
+  }
+  /* Not :focus-within: inside :is() or :not() before a descendant, WebKit
+     restyles the whole document on every focus change. */
+  .activityBubbleControls:not(
+    :hover,
+    :has(:focus-visible),
+    :has(> .inlineStop :focus)
+  ) .inlineStopContent,
+  html:not([data-keyboard-navigation])
+    .activityBubbleControls:not(:hover, :has(> .inlineStop :focus))
+    .inlineStopContent {
+    mask-image: none;
+  }
+  .activityBubbleControls:hover:has(> .inlineStop),
+  .activityBubbleControls[data-stopping]:has(> .inlineStop),
+  .activityBubbleControls:has(> .inlineStop :focus),
+  html[data-keyboard-navigation]
+    .activityBubbleControls:has(> .inlineStop):has(:focus-visible) {
+    min-width: var(--inline-stop-room);
+  }
+  .activityBubbleControls:hover > .inlineStop,
+  .activityBubbleControls[data-stopping] > .inlineStop,
+  .activityBubbleControls > .inlineStop:has(:focus),
+  html[data-keyboard-navigation]
+    .activityBubbleControls:has(:focus-visible)
+    > .inlineStop {
+    opacity: 1;
+  }
+  .activityBubbleControls:hover > .inlineStop > :where(button),
+  .activityBubbleControls[data-stopping] > .inlineStop > :where(button),
+  .activityBubbleControls > .inlineStop:has(:focus) > :where(button),
+  html[data-keyboard-navigation]
+    .activityBubbleControls:has(:focus-visible)
+    > .inlineStop
+    > :where(button) {
+    pointer-events: auto;
+  }
+}
+/* The bubble's left edge stays put while it grows to fit Stop. */
+@media (hover: hover) and (pointer: fine) and (
+    prefers-reduced-motion: no-preference
+  ) {
+  .activityBubbleControls:has(> .inlineStop) {
+    transition: min-width var(--duration-fast) var(--ease-state);
+  }
 }
 
 /* Activity interactions paint their shared bubble, never a second pill inside it. */
@@ -5270,7 +5658,7 @@ html[data-keyboard-navigation]
   align-self: stretch;
   min-width: 0;
 }
-.detailsPreview[data-clipped] .detailsClip {
+.detailsPreview[data-expand-on-click] .detailsClip {
   cursor: pointer;
 }
 .detailsClip .text > * {
@@ -5280,7 +5668,16 @@ html[data-keyboard-navigation]
     var(--text-message) *
     var(--text-message--line-height)
   );
-  overflow: hidden;
+  overflow: var(--details-overflow, hidden);
+}
+/* Focusing a clipped link can scroll its block before the preview opens.
+   Clip without creating a scroll container so the brief starts at the top
+   when folded again. Tables still need sideways scrolling. */
+.detailsClip .previewBody {
+  --details-overflow: clip;
+}
+.detailsClip .previewBody .text > table {
+  overflow-x: auto;
 }
 .detailsClip .text > p {
   display: -webkit-box;
@@ -5288,7 +5685,8 @@ html[data-keyboard-navigation]
   -webkit-line-clamp: var(--details-lines);
 }
 /* Past a parse limit, the body is one block of text: its first lines show. */
-.detailsClip > .plainText {
+.detailsClip > .plainText,
+.detailsClip > .previewBody > .plainText {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: var(--details-lines);
@@ -5297,7 +5695,7 @@ html[data-keyboard-navigation]
     var(--text-message) *
     var(--text-message--line-height)
   );
-  overflow: hidden;
+  overflow: var(--details-overflow, hidden);
 }
 .detailsPreview .detailsClip .text > :is(h1, h2, h3, h4, h5, h6) {
   margin-bottom: 0;
@@ -5312,6 +5710,10 @@ html[data-keyboard-navigation]
   + * {
   margin-top: 0;
 }
+/* After a note, peek at the forwarded label. Without a note, the label
+   is the brief and the copy supplies the peek. */
+.detailsClip .previewBody > blockquote:not(:only-child),
+.detailsClip .previewBody > blockquote:only-child > :last-child,
 .detailsClip
   .text
   > :is(
@@ -5320,13 +5722,22 @@ html[data-keyboard-navigation]
   ) {
   max-height: calc(var(--text-message) * var(--text-message--line-height));
   margin-block: var(--space-2) 0;
+  overflow: var(--details-overflow, hidden);
   mask-image: linear-gradient(to bottom, black, transparent);
 }
 .detailsClip
   .text
   > :not(:first-child):not(:first-child + *):not(
     :is(h1, h2, h3, h4, h5, h6):first-child + * + *
-  ) {
+  ),
+/* A note with its own peek already fills the brief. */
+  .detailsClip
+  .previewBody
+  > .text:has(
+    > :first-child:not(:is(h1, h2, h3, h4, h5, h6)) + *,
+    > :is(h1, h2, h3, h4, h5, h6):first-child + * + *
+  )
+  + blockquote {
   display: none;
 }
 .detailsMore {
@@ -5428,16 +5839,16 @@ html[data-keyboard-navigation]
    A seam's overflowing mark must paint and hit-test above adjacent messages.
    Keep the item wrapper transparent to pointers so a divider-led gutter item
    below cannot intercept events over an earlier seam mark, and restore
-   hit-testing on the mark and its expanded tray unless Virtua suppresses list
+   hit-testing on the mark, notice and expanded tray unless Virtua suppresses list
    pointers while scrolling. */
-.feed ol > li:has([data-gutter-run]) {
+:is(.feed, .threadHistory) ol > li:has([data-gutter-run]) {
   z-index: 2;
   pointer-events: none;
 }
-.feed
+:is(.feed, .threadHistory)
   ol:not([style*="pointer-events: none"])
   [data-gutter-run]
-  > :is([data-gutter-side], [data-gutter-tray]) {
+  > :is([data-gutter-side], [data-gutter-tray], [data-gutter-notice]) {
   pointer-events: auto;
 }
 

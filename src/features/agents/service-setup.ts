@@ -47,9 +47,16 @@ export async function setup({
   jev = undefined as ConstructorParameters<typeof TypeSafeKeys>[0] | undefined,
   binding = undefined as ((agent: Agent) => ConfigBinding) | undefined,
   sessionControls = undefined as
-    | Pick<NonNullable<AgentType<Config>["sessionControls"]>, "state" | "run">
+    | (Pick<
+        NonNullable<AgentType<Config>["sessionControls"]>,
+        "state" | "run"
+      > &
+        Partial<
+          Pick<NonNullable<AgentType<Config>["sessionControls"]>, "scope">
+        >)
     | undefined,
   resumes = false,
+  credentialsRenewed = undefined as AgentType<Config>["credentialsRenewed"],
   invocationRouting = false,
   supportsGuardedWake = undefined as AgentType<Config>["supportsGuardedWake"],
   /** Settings the type syncs across devices. */
@@ -230,6 +237,7 @@ export async function setup({
         }
       : {}),
     ...(resumes ? { resumes } : {}),
+    ...(credentialsRenewed ? { credentialsRenewed } : {}),
     ...(syncedSettings ? { syncedSettings } : {}),
     ...(conversationFolders ? { conversationFolders } : {}),
     ...(conversationSections ? { conversationSections } : {}),

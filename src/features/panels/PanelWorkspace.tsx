@@ -16,7 +16,7 @@ import {
 } from "../../shared/design-system/icons";
 import { Tabs, type TabAction } from "../../shared/design-system/ui/Tabs";
 import { PanelHeader } from "../../shared/design-system/ui/PanelHeader";
-import { PaneShownScope } from "./pane-shown";
+import { PaneShownScope, usePanelShown } from "./pane-shown";
 import styles from "./Panels.module.css";
 import type { TabDragHost } from "./useTabDrag";
 
@@ -24,6 +24,7 @@ import type { TabDragHost } from "./useTabDrag";
 export type PanelWorkspaceItem = {
   id: string;
   label: string;
+  labelContent?: ReactNode;
   icon?: ReactNode;
   content: ReactNode;
   /** Increment when an opening returns to this existing tab. */
@@ -57,8 +58,61 @@ const TabHost = createContext<{
   title(owner: string, identity: Identity | undefined): void;
   slots: ReadonlyMap<string, HTMLDivElement>;
 } | null>(null);
+const LocalTabShown = createContext<{
+  selected: string | undefined;
+  workspaceShown: boolean;
+}>({ selected: undefined, workspaceShown: true });
 export function usePanelTabHost() {
   return useContext(TabHost);
+}
+
+const InlineTitle = createContext<((label?: string) => void) | null>(null);
+
+export function useInlinePanelTitle(target: string | undefined) {
+  // A reader survives direct panel-to-panel navigation. Never render the
+  // previous target's name while its layout effect is being cleaned up.
+  const [panelTitle, setPanelTitle] = useState<{
+    target: string;
+    label: string;
+  }>();
+  const namePanel = useCallback(
+    (label?: string) => {
+      setPanelTitle(target && label ? { target, label } : undefined);
+    },
+    [target],
+  );
+  return {
+    label:
+      panelTitle && panelTitle.target === target ? panelTitle.label : undefined,
+    namePanel,
+  };
+}
+
+/** A layer owns its heading, even when rendered inside another tab. */
+export function InlinePanelScope({
+  title,
+  children,
+}: {
+  title: (label?: string) => void;
+  children: ReactNode;
+}) {
+  // Keep the surrounding host available for detail tabs such as transcripts.
+  return <InlineTitle value={title}>{children}</InlineTitle>;
+}
+
+// Built-in panels can name a tab while keeping their own in-body heading
+// and registered sheet label. The plugin hook also names inline readers.
+export function usePluginPanelTitle(
+  ...args: Parameters<typeof usePanelTabTitle>
+) {
+  usePanelTabTitle(...args);
+  const inline = useContext(InlineTitle);
+  const label = args[0];
+  useLayoutEffect(() => {
+    if (!inline) return;
+    inline(label?.trim() || undefined);
+    return () => inline();
+  }, [inline, label]);
 }
 
 export function usePanelTabTitle(
@@ -67,7 +121,8 @@ export function usePanelTabTitle(
   actions?: readonly TabAction[],
 ) {
   const host = usePanelTabHost();
-  const title = host?.title;
+  const inline = useContext(InlineTitle);
+  const title = inline ? undefined : host?.title;
   const owner = host?.owner;
   useLayoutEffect(() => {
     if (!title || !owner) return;
@@ -155,6 +210,7 @@ export function PanelWorkspace({
   drag,
 }: PanelWorkspaceProps) {
   const prefix = useId();
+  const workspaceShown = usePanelShown();
   const panelId = (id: string) => `${prefix}-${id}`;
   const [titles, setTitles] = useState<Record<string, Identity | undefined>>(
     {},
@@ -221,10 +277,12 @@ export function PanelWorkspace({
   const selected = selectedLocal?.id ?? value;
   const tabs = items.flatMap((item) => {
     const title = titles[item.id];
+    const label = title?.label?.trim();
     return [
       {
         ...item,
-        ...title,
+        label: label || item.label,
+        labelContent: label ? undefined : item.labelContent,
         icon: title?.icon ?? item.icon ?? <BrowserIcon size="1rem" />,
         actions: title?.actions
           ? [...title.actions, ...(item.actions ?? [])]
@@ -499,6 +557,8 @@ export function PanelWorkspace({
               items={tabs.map((tab) => ({
                 value: tab.id,
                 label: tab.label,
+                labelContent:
+                  "labelContent" in tab ? tab.labelContent : undefined,
                 icon: tab.icon,
                 panelId: panelId(tab.id),
                 attentionRequest:
@@ -550,54 +610,61 @@ export function PanelWorkspace({
           )
         }
       />
-      <div className={styles.workspaceBody}>
-        {items.map((item) => (
-          <TabScope
-            key={item.id}
-            owner={item.id}
-            activate={activate}
-            title={title}
-            register={register}
-            slots={slots}
-          >
-            <div
-              {...(identityOnly
-                ? { role: "region", "aria-label": item.label }
-                : {
-                    role: "tabpanel",
-                    "aria-labelledby": `${panelId(item.id)}-tab`,
-                  })}
-              id={panelId(item.id)}
-              className={styles.workspacePane}
-              data-covered={selected !== item.id || undefined}
-              data-entering={motion?.enter === item.id || undefined}
-              data-leaving={motion?.leave === item.id || undefined}
-              onAnimationEnd={(event) => {
-                if (
-                  event.target === event.currentTarget &&
-                  motion?.enter === item.id
-                )
-                  setMotion(undefined);
-              }}
-              inert={selected !== item.id}
-              aria-hidden={selected !== item.id || undefined}
+      <LocalTabShown.Provider
+        value={useMemo(
+          () => ({ selected, workspaceShown }),
+          [selected, workspaceShown],
+        )}
+      >
+        <div className={styles.workspaceBody}>
+          {items.map((item) => (
+            <TabScope
+              key={item.id}
+              owner={item.id}
+              activate={activate}
+              title={title}
+              register={register}
+              slots={slots}
             >
-              <PaneShownScope shown={selected === item.id}>
-                {item.content}
-              </PaneShownScope>
-            </div>
-          </TabScope>
-        ))}
-        {owned.map((tab) => (
-          <LocalSlot
-            key={tab.id}
-            id={tab.id}
-            panelId={panelId(tab.id)}
-            selected={selected === tab.id}
-            setSlot={setSlot}
-          />
-        ))}
-      </div>
+              <div
+                {...(identityOnly
+                  ? { role: "region", "aria-label": item.label }
+                  : {
+                      role: "tabpanel",
+                      "aria-labelledby": `${panelId(item.id)}-tab`,
+                    })}
+                id={panelId(item.id)}
+                className={styles.workspacePane}
+                data-covered={selected !== item.id || undefined}
+                data-entering={motion?.enter === item.id || undefined}
+                data-leaving={motion?.leave === item.id || undefined}
+                onAnimationEnd={(event) => {
+                  if (
+                    event.target === event.currentTarget &&
+                    motion?.enter === item.id
+                  )
+                    setMotion(undefined);
+                }}
+                inert={selected !== item.id}
+                aria-hidden={selected !== item.id || undefined}
+              >
+                <PaneShownScope shown={selected === item.id}>
+                  {item.content}
+                </PaneShownScope>
+              </div>
+            </TabScope>
+          ))}
+          {owned.map((tab) => (
+            <LocalSlot
+              key={tab.id}
+              id={tab.id}
+              panelId={panelId(tab.id)}
+              selected={selected === tab.id}
+              setSlot={setSlot}
+            />
+          ))}
+        </div>
+      </LocalTabShown.Provider>
     </div>
   );
 }
@@ -613,7 +680,11 @@ function TabScope({
     () => ({ owner, activate, title, register, slots }),
     [owner, activate, title, register, slots],
   );
-  return <TabHost.Provider value={value}>{children}</TabHost.Provider>;
+  return (
+    <TabHost value={value}>
+      <InlineTitle value={null}>{children}</InlineTitle>
+    </TabHost>
+  );
 }
 function LocalSlot({
   id,
@@ -667,12 +738,16 @@ export function PanelLocalTab({
       close: (options) => onClose.current(options),
     });
   }, [register, owner, id, title]);
+  const { selected, workspaceShown } = useContext(LocalTabShown);
   const slot = host?.slots.get(id);
+  const tabShown = Boolean(workspaceShown && selected === id);
   return slot
     ? createPortal(
-        <section className={styles.tabDetail} aria-label={title}>
-          {children}
-        </section>,
+        <PaneShownScope shown={tabShown} reset>
+          <section className={styles.tabDetail} aria-label={title}>
+            {children}
+          </section>
+        </PaneShownScope>,
         slot,
       )
     : null;

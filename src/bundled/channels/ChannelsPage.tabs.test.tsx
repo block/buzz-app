@@ -96,7 +96,10 @@ function relayQuery(
 }
 const owners: ReturnType<typeof createRelaySession>[] = [];
 const visitSnapshot = { entry: { id: "visit" }, attempt: {} };
-const threadVisitSnapshot = { entry: { id: "thread-visit" }, attempt: {} };
+const threadVisitSnapshot = {
+  entry: { id: "thread-visit", target: { kind: "conversation" } },
+  attempt: {},
+};
 beforeEach(() => {
   // jsdom has no layout/ResizeObserver. Only geometry is substituted; the page,
   // composer, session, tab store and menu interaction are production owners.
@@ -816,6 +819,75 @@ it("restores a panel moved beside the conversation in the channel and thread it 
   expect(await screen.findByText(acts(first, "beta"))).toBeVisible();
   expect(screen.getByRole("textbox", { name: "Message #Alpha" })).toBeVisible();
   expect(shown()).toEqual(moved);
+});
+
+// A linked panel's page with an app tab, whose pane the caller chooses.
+async function appTabPanels() {
+  let asked = 0;
+  const page = await linkPanels({
+    ...linkPanel,
+    // Reopening it forever would hang the test rather than fail it.
+    matches: (target) => {
+      if (++asked > 500) throw new Error("The panel kept reopening");
+      return !!linkPanel.matches?.(target);
+    },
+  });
+  const list: RegisteredPanel = {
+    id: "list",
+    key: "fixture:list",
+    pluginId: "fixture",
+    revision: "1",
+    title: "List",
+    keepOpen: true,
+    matches: (target: string) => target === "list:mine",
+    component: () => <p>List content</p>,
+  };
+  (page.h.panels.snapshot() as RegisteredPanel[]).push(list);
+  const tabs = renderHook(() => useChannelTabState(page.h.session, "alpha"));
+  act(() => {
+    expect(
+      page.h.panels.requestOpen({ channelId: "alpha", target: "list:mine" }),
+    ).toBe(true);
+  });
+  const move = (pane: "main" | "side") =>
+    act(() => tabs.result.current.moveEntry("fixture:list:list:mine", pane));
+  return { ...page, tabs, move };
+}
+
+it.each(["its own link", "its source message"])(
+  "opens a panel from %s beside an app tab in the main pane",
+  async (from) => {
+    const { h, alpha, visit, move } = await appTabPanels();
+    move("main");
+    const source = signed(keypair(), {
+      kind: 9,
+      tags: [["h", "alpha"]],
+      content: "Source message",
+    });
+    h.events.push(source);
+    visit({
+      ...alpha,
+      ...(from === "its source message" && {
+        messageId: source.id,
+        context: "channel",
+      }),
+      detail: { target: first },
+    });
+    expect(
+      await screen.findByText(`${first} in alpha/undefined`),
+    ).toBeVisible();
+    expect(screen.getByRole("tab", { name: "List" })).toBeVisible();
+  },
+);
+
+it("leaves a hidden linked panel hidden when an app tab changes panes", async () => {
+  const { alpha, visit, tabs, move } = await appTabPanels();
+  visit({ ...alpha, detail: { target: first } });
+  await screen.findByText(`${first} in alpha/undefined`);
+  act(() => tabs.result.current.setPaneOpen(false));
+  move("main");
+  expect(tabs.result.current.mainSelected).toBe("fixture:list:list:mine");
+  expect(tabs.result.current.paneOpen).toBe(false);
 });
 
 it("keeps a panel's tab open when a link selects the tab that already shows its thread", async () => {
@@ -2122,6 +2194,112 @@ it("opens another conversation's tab in its channel, but not the current channel
       context: "channel",
     }),
   );
+});
+
+it("retains a pushed profile tab when navigation applies its visit and returns on close", async () => {
+  const host = createNavigationController(createMemoryHistory());
+  const h = await page("stream", host.navigation, true);
+  const initial = h.navigation;
+  if (!initial) throw new Error("Missing navigation");
+  const panel = h.panels.snapshot()[1];
+  if (!panel) throw new Error("Missing profile panel");
+  const agent = `buzz:agent-profile:${"a".repeat(64)}`;
+  const version = `${agent}#version=settings/${"b".repeat(64)}`;
+  Object.assign(panel, {
+    keepOpen: false,
+    addressable: true,
+    matches: (target: string) =>
+      target.startsWith("person:") || target.startsWith(agent),
+    component: Object.assign(
+      ({
+        target,
+        context,
+      }: import("../../features/panels/service").PanelProps) => (
+        <button type="button" onClick={() => context?.push?.("person:lead")}>
+          {target === "person:parent" ? "Open lead" : "Lead profile"}
+        </button>
+      ),
+      { profileHistory: true },
+    ),
+  });
+  const present = () => {
+    const { attempt } = host.navigation.snapshot();
+    h.present({
+      ...initial,
+      entryId: attempt.entry.id,
+      target: attempt.entry.target,
+      signal: attempt.signal,
+      ...(attempt.traversal && { traversal: attempt.traversal }),
+      complete: (result) => host.complete(attempt, result),
+      resolve: (target) => host.resolve(attempt, target),
+    });
+  };
+  act(
+    () =>
+      void host.navigation.open({
+        version: 1,
+        kind: "conversation",
+        scope: { viewer: h.viewer, communityOrigin: "https://relay.test" },
+        channelId: "alpha",
+        detail: { target: "person:parent" },
+      }),
+  );
+  present();
+  await h.user.click(await screen.findByRole("button", { name: "Open lead" }));
+  present();
+  const state = renderHook(() => useChannelTabState(h.session, "alpha"));
+  expect(state.result.current.entries.map((entry) => entry.target)).toEqual([
+    "person:parent",
+    "person:lead",
+  ]);
+  const closes = screen.getAllByRole("button", { name: "Close App tab" });
+  const close = closes[1];
+  if (!close) throw new Error("Missing second tab close button");
+  await h.user.click(close);
+  present();
+  expect(state.result.current.entries.map((entry) => entry.target)).toEqual([
+    "person:parent",
+  ]);
+  expect(
+    await screen.findByRole("button", { name: "Open lead" }),
+  ).toBeVisible();
+
+  const visit = (target: string) => {
+    act(
+      () =>
+        void host.navigation.open({
+          version: 1,
+          kind: "conversation",
+          scope: { viewer: h.viewer, communityOrigin: "https://relay.test" },
+          channelId: "alpha",
+          detail: { target },
+        }),
+    );
+    present();
+  };
+  const versions = `${agent}#versions`;
+  visit(versions);
+  visit(version);
+  expect(state.result.current.entries.map((entry) => entry.target)).toEqual([
+    version,
+  ]);
+  act(() => host.navigation.back());
+  present();
+  expect(state.result.current.entries.map((entry) => entry.target)).toEqual([
+    versions,
+  ]);
+  // Reopen the bare profile from the thread after Back left the version list.
+  const rootId = h.root;
+  if (!rootId) throw new Error("Missing thread");
+  act(() => {
+    expect(
+      h.panels.requestOpen({ channelId: "alpha", rootId, target: agent }),
+    ).toBe(true);
+  });
+  present();
+  expect(state.result.current.entries.map((entry) => entry.target)).toEqual([
+    agent,
+  ]);
 });
 
 it("tells plugins the conversation in view, following side tabs, and opens one beside it", async () => {

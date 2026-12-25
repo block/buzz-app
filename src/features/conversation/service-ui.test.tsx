@@ -2,6 +2,7 @@
 import { Context } from "@deepseek-ai/cordis";
 import "@testing-library/jest-dom/vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -12,7 +13,9 @@ import userEvent from "@testing-library/user-event";
 import { createElement, StrictMode, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PluginRuntime } from "../../plugins/runtime";
+import { setDetailsDisplayPreference } from "../messages/details-preference";
 import { ConversationService } from "./service";
+import type { RelaySession } from "../relay/session";
 import type { ChannelMessage } from "../relay/contracts";
 
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
@@ -162,6 +165,19 @@ it("gives plugins the host image viewer for an image outside any message", async
   );
 });
 
+const message = (id: string, content: string): ChannelMessage => ({
+  id,
+  channelId: "general",
+  authorId: "author",
+  createdAt: 1,
+  content,
+  mentions: [],
+  attachments: [],
+  reactions: [],
+  replyCount: 0,
+  participants: [],
+});
+
 it("draws a message body with plugin renderers and no row chrome", async () => {
   const host = new Context();
   const plugin = {
@@ -175,6 +191,18 @@ it("draws a message body with plugin renderers and no row chrome", async () => {
   };
   const runtime = new PluginRuntime(host, async () => ({
     apply(ctx: Context) {
+      ctx.conversation.registerLink({
+        id: "docs",
+        title: "Docs",
+        matches: (url) => url === "https://example.org/docs",
+        component: () => <button type="button">Plugin docs</button>,
+      });
+      ctx.conversation.registerCodeBlock({
+        id: "diagram",
+        title: "Diagram",
+        matches: (language) => language === "diagram",
+        component: () => <button type="button">Plugin diagram</button>,
+      });
       ctx.conversation.registerInline({
         id: "tada",
         title: "Tada",
@@ -210,22 +238,9 @@ it("draws a message body with plugin renderers and no row chrome", async () => {
   await waitFor(() => expect(conversation.messages.snapshot()).toHaveLength(2));
 
   const opened: string[] = [];
-  const row = (id: string, content: string) =>
-    ({
-      id,
-      channelId: "general",
-      authorId: "author",
-      createdAt: 1,
-      content,
-      mentions: [],
-      attachments: [],
-      reactions: [],
-      replyCount: 0,
-      participants: [],
-    }) as ChannelMessage;
   const body = (content: string) =>
     createElement(conversation.ui.MessageBody, {
-      row: row(content, content),
+      row: message(content, content),
       media: () => undefined,
       onOpenLink: (url) => {
         opened.push(url);
@@ -253,6 +268,549 @@ it("draws a message body with plugin renderers and no row chrome", async () => {
   expect(screen.getByText("Card launch")).toBeInTheDocument();
   render(body("broken:launch"));
   expect(await screen.findByText("broken:launch")).toBeInTheDocument();
+  cleanup();
+
+  const { MessageBubble, MessageBody } = conversation.ui;
+  expect(MessageBody.supportsPreview).toBe(true);
+  if (!MessageBubble) throw new Error("Missing preview surface");
+  const media = vi.fn(() => "https://example.org/image.png");
+  const view = render(
+    <MessageBubble own>
+      <MessageBody
+        preview
+        row={message(
+          "preview",
+          [
+            "card: **tada** [docs](https://example.org/docs)",
+            "||secret [hidden](https://example.org/secret)||",
+            "![image](https://example.org/image.png)",
+            "```diagram\na -> b\n```",
+          ].join("\n\n"),
+        )}
+        media={media}
+        onOpenLink={() => true}
+      />
+    </MessageBubble>,
+  );
+  expect(screen.getByText("tada").tagName).toBe("STRONG");
+  expect(screen.getByText("a -> b").closest("pre")).not.toBeNull();
+  expect(screen.getByRole("link")).toHaveAccessibleName("docs");
+  expect(view.container).not.toHaveTextContent(/secret|hidden|🎉/);
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.queryByRole("img")).toBeNull();
+  expect(media).not.toHaveBeenCalled();
+});
+
+function previewService() {
+  const host = new Context();
+  const open = vi.fn();
+  host.provide("navigation", { open } as never);
+  const runtime = new PluginRuntime(host, async () => ({ apply() {} }));
+  const { MessageBody } = new ConversationService(host).ui;
+  dispose.push(async () => {
+    await runtime.dispose();
+    await host.fiber.dispose();
+  });
+  const preview = (row: ChannelMessage, collapsible?: true) => (
+    <MessageBody
+      preview
+      collapsible={collapsible}
+      row={row}
+      media={() => undefined}
+      onOpenLink={() => false}
+    />
+  );
+  return { MessageBody, open, preview };
+}
+
+it("shows only the brief and keeps a forwarded copy separate from the author's note", () => {
+  const { preview } = previewService();
+  const row = message("one", "Notice\n\n⏱ 1:23 — **Brief**\n\nPrivate details");
+  const view = render(
+    preview({
+      ...row,
+      audience: "details",
+      relayedFrom: { agent: "agent", verified: true, notice: "Notice" },
+    }),
+  );
+  expect(view.container).toHaveTextContent(/^Brief$/);
+  const details = (content: string) =>
+    preview({ ...message("summary", content), audience: "details" });
+  view.rerender(
+    details("[1]: https://example.org\n\nSummary\n\nPrivate details"),
+  );
+  expect(view.container).toHaveTextContent(/^Summary$/);
+  for (const payload of [
+    "[\n\n1, 2]",
+    "[1,\n\n",
+    "[1]: https://example.org\n\n[\n\n1, 2]",
+  ]) {
+    view.rerender(details(payload));
+    expect(view.container).toHaveTextContent(/\S/);
+    expect(view.container).not.toHaveTextContent("[");
+  }
+  view.rerender(
+    preview({
+      ...row,
+      forward: {
+        note: "Read [docs][ref]",
+        snapshot: {
+          ...message("copy", "Original copy\n\n[ref]: https://example.org"),
+          authorName: "Morgan",
+        },
+      },
+    }),
+  );
+  expect(screen.getByText("Original copy")).toBeVisible();
+  expect(screen.getByText("Read [docs][ref]")).toBeVisible();
+  expect(screen.queryByRole("link")).toBeNull();
+  for (const sensitive of [
+    { ...message("diff", "private patch"), diff: { truncated: false } },
+    {
+      ...message("raw", '{"text":"private payload"}'),
+      agentEnvelope: true as const,
+    },
+    message("data", '[0.5, {"private":true}]'),
+    { ...message("ordinary", "private notes"), audience: "agents" as const },
+  ]) {
+    view.rerender(preview(sensitive));
+    expect(view.container).toHaveTextContent(/\S/);
+    expect(view.container).not.toHaveTextContent(/private/i);
+  }
+});
+
+it("expands the complete safe preview and keeps it open only for the same message", async () => {
+  const { MessageBody, preview } = previewService();
+  expect(MessageBody.supportsCollapsiblePreview).toBe(true);
+  const user = userEvent.setup();
+  const row = message(
+    "report",
+    [
+      "Start [reference][ref] " +
+        "word ".repeat(810) +
+        "||" +
+        "secret ".repeat(360) +
+        "||",
+      "- first item\n- last item",
+      "```sh\nfinish\n```",
+      "[ref]: https://example.org/report",
+    ].join("\n\n"),
+  );
+  const view = render(preview(row));
+  expect(view.container).not.toHaveTextContent("Start");
+  // jsdom has no layout. The body only overflows when folded.
+  const observers = new Set<() => void>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private resize: () => void) {}
+      observe() {
+        observers.add(this.resize);
+      }
+      disconnect() {
+        observers.delete(this.resize);
+      }
+    },
+  );
+  const height = vi
+    .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+    .mockReturnValue(500);
+  const visible = vi
+    .spyOn(HTMLElement.prototype, "clientHeight", "get")
+    .mockReturnValue(100);
+  try {
+    view.rerender(preview(row, true));
+    expect(screen.getByRole("link", { name: "reference" })).toHaveAttribute(
+      "href",
+      "https://example.org/report",
+    );
+    const toggle = screen.getByRole("button", { name: "Show more" });
+    await user.click(toggle);
+    view.rerender(preview({ ...row }, true));
+    expect(toggle).toHaveAccessibleName("Show less");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(view.container).not.toHaveTextContent("secret");
+    expect(screen.getByText("last item").closest("li")).not.toBeNull();
+    expect(screen.getByText("finish").closest("pre")).not.toBeNull();
+    visible.mockReturnValue(500);
+    act(() => {
+      for (const resize of observers) resize();
+    });
+    visible.mockReturnValue(100);
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Show more" })).toHaveFocus();
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await user.keyboard(" ");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    view.rerender(preview({ ...row, id: "another" }, true));
+    expect(screen.getByRole("button")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    // In a wider pane, even the folded message fits.
+    await user.click(screen.getByRole("button"));
+    visible.mockReturnValue(500);
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("button")).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+    visible.mockRestore();
+    height.mockRestore();
+  }
+});
+
+it.each(["everyone", "details"] as const)(
+  "keeps a visible link steady on pointer press and expands on keyboard focus (%s)",
+  async (audience) => {
+    const { MessageBody } = previewService();
+    const user = userEvent.setup();
+    const onOpenLink = vi.fn(() => true);
+    // jsdom has no layout. Supply overflow so the ordinary preview folds.
+    const height = vi
+      .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+      .mockReturnValue(500);
+    try {
+      render(
+        <MessageBody
+          preview
+          collapsible
+          row={{
+            ...message("report", "[Read](https://example.org/report)\n\nMore"),
+            ...(audience === "details" && { audience }),
+          }}
+          media={() => undefined}
+          onOpenLink={onOpenLink}
+        />,
+      );
+      const toggle = screen.getByRole("button");
+      const link = screen.getByRole("link");
+      await user.pointer({ target: link, keys: "[MouseLeft>]" });
+      expect(link).toHaveFocus();
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      await user.pointer("[/MouseLeft]");
+      expect(onOpenLink).toHaveBeenCalledWith("https://example.org/report");
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      await user.tab();
+      expect(toggle).toHaveFocus();
+      await user.tab({ shift: true });
+      expect(link).toHaveFocus();
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+    } finally {
+      height.mockRestore();
+    }
+  },
+);
+
+it("keeps details folded until the reader uses the toggle or focuses a clipped link", async () => {
+  setDetailsDisplayPreference("open");
+  const { preview } = previewService();
+  const user = userEvent.setup();
+  const row = {
+    ...message(
+      "report",
+      "Summary\n\n[Report][ref] ||secret||\n\n[ref]: https://example.org/report",
+    ),
+    audience: "details" as const,
+  };
+  const view = render(preview(row, true));
+  const toggle = screen.getByRole("button", { name: "Show more" });
+  const body = document.getElementById(
+    toggle.getAttribute("aria-controls") ?? "",
+  );
+  expect(body).toHaveTextContent("Summary");
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  const clicked = vi.fn();
+  view.container.addEventListener("click", clicked);
+  await user.click(screen.getByText("Summary"));
+  expect(clicked).toHaveBeenCalledOnce();
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await user.click(toggle);
+  expect(toggle).toHaveAccessibleName("Show less");
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const link = screen.getByRole("link", { name: "Report" });
+  expect(body).toContainElement(link);
+  expect(link).toHaveAttribute("href", "https://example.org/report");
+  expect(body).not.toHaveTextContent("secret");
+  await user.keyboard("{Enter}");
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await user.keyboard(" ");
+  view.rerender(preview({ ...row }, true));
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  view.rerender(preview({ ...row, id: "another" }, true));
+  expect(screen.getByRole("button")).toHaveAttribute("aria-expanded", "false");
+  await user.tab();
+  expect(screen.getByRole("link")).toHaveFocus();
+  expect(screen.getByRole("button")).toHaveAttribute("aria-expanded", "true");
+});
+
+it("offers expansion for a single details paragraph only when it overflows", async () => {
+  const { preview } = previewService();
+  const row = {
+    ...message("short", "Just a brief."),
+    audience: "details" as const,
+  };
+  const view = render(preview(row, true));
+  expect(screen.getByText("Just a brief.")).toBeVisible();
+  expect(screen.queryByRole("button")).toBeNull();
+  // jsdom doesn't wrap text. Simulate a paragraph that wraps past the brief.
+  const height = vi
+    .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+    .mockReturnValue(500);
+  try {
+    view.rerender(
+      preview(
+        { ...row, id: "long", content: `${"word ".repeat(900)}end` },
+        true,
+      ),
+    );
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Show more" }));
+    expect(screen.getByRole("button")).toHaveAttribute("aria-expanded", "true");
+    expect(view.container).toHaveTextContent("end");
+  } finally {
+    height.mockRestore();
+  }
+});
+
+it("includes a forwarded copy in expandable details only", async () => {
+  const { preview } = previewService();
+  const row = {
+    ...message("forward", "Forwarded"),
+    audience: "details" as const,
+    forward: {
+      note: "Read this",
+      snapshot: {
+        ...message("copy", "Original **copy** ||secret||"),
+        authorName: "Morgan",
+      },
+    },
+  };
+  const view = render(preview(row));
+  expect(view.container).toHaveTextContent(/^Read this$/);
+  expect(screen.queryByRole("button")).toBeNull();
+  view.rerender(preview(row, true));
+  const toggle = screen.getByRole("button", { name: "Show more" });
+  await userEvent.setup().click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByText("copy").closest("blockquote")).not.toBeNull();
+  expect(view.container).not.toHaveTextContent("secret");
+});
+
+it("checks the complete note and copy before showing a long preview", () => {
+  const { preview } = previewService();
+  const forward = (content: string) => ({
+    ...message("forward", "Forwarded"),
+    forward: {
+      note: "Read this",
+      snapshot: { ...message("copy", content), authorName: "Morgan" },
+    },
+  });
+  const view = render(
+    preview(forward(`${"copied ".repeat(700)}||private|| **end**`), true),
+  );
+  expect(screen.getByText("end").closest("blockquote")).not.toBeNull();
+  expect(view.container).not.toHaveTextContent("private");
+  const payload = `[${" ".repeat(5000)}0.5, {"private":true}]`;
+  for (const row of [
+    message("array", payload),
+    forward(payload),
+    message("object", `<!--${"x".repeat(5000)}-->{"private":true}`),
+    { ...message("details", payload), audience: "details" as const },
+    { ...forward(payload), audience: "details" as const },
+    {
+      ...message("hidden", "private ".repeat(700)),
+      audience: "agents" as const,
+    },
+  ]) {
+    view.rerender(preview(row, true));
+    expect(view.container).not.toHaveTextContent("private");
+    expect(screen.queryByRole("button")).toBeNull();
+  }
+  const brief = "Summary\n\n";
+  const details = (length: number) => ({
+    ...message("limit", brief + "a".repeat(length - brief.length)),
+    audience: "details" as const,
+  });
+  view.rerender(preview(details(4096)));
+  expect(view.container).toHaveTextContent(/^Summary$/);
+  view.rerender(preview(details(4097)));
+  expect(view.container).not.toHaveTextContent("Summary");
+  const copy = `${"a".repeat(32_768 - "Read this".length - 2)}🌱`;
+  view.rerender(preview({ ...forward(copy), audience: "details" }, true));
+  expect(view.container).toHaveTextContent(copy);
+  view.rerender(preview({ ...forward(`${copy}x`), audience: "details" }, true));
+  expect(view.container).toHaveTextContent(/too long/i);
+  expect(view.container).not.toHaveTextContent("Read this");
+});
+
+it("uses a neutral preview for costly Markdown in a message, details or forwarded copy", () => {
+  const { preview } = previewService();
+  // Repeated GFM autolink candidates can take seconds to parse.
+  const long = message("long", `x ${"www.a_".repeat(2_666)}`);
+  for (const row of [
+    long,
+    {
+      ...message("inline", `Brief\n\n${"*a_ ".repeat(1500)}`),
+      audience: "details" as const,
+    },
+    {
+      ...long,
+      audience: "details" as const,
+      content: `Brief\n\n${long.content}`,
+    },
+    {
+      ...message("forward", "Forwarded"),
+      audience: "details" as const,
+      forward: {
+        note: "Read this",
+        snapshot: { ...long, authorName: "Morgan" },
+      },
+    },
+  ]) {
+    const { container } = render(preview(row));
+    expect(container).toHaveTextContent(/\S/);
+    expect(container).not.toHaveTextContent(/www\.a|Brief|Read this/);
+    expect(render(preview(row, true)).container).toHaveTextContent(
+      /too complex/i,
+    );
+  }
+});
+
+it("shares the autolink budget across the note and copy, including after removing images", () => {
+  const { preview } = previewService();
+  const link = (length: number) => "https://example.org/".padEnd(length, "a");
+  const forward = (note: string, content: string) => ({
+    ...message("forward", "Forwarded"),
+    forward: {
+      note,
+      snapshot: { ...message("copy", content), authorName: "Morgan" },
+    },
+  });
+  // Each side fits separately. Removing the image makes one long word.
+  const joined = `${link(2200)}![ ](x)${"b".repeat(2200)}`;
+  for (const row of [
+    message("links", `${link(4000)} ${link(4000)}`),
+    forward(link(3000), link(3000)),
+    forward(joined, "Copy"),
+    forward("Note", joined),
+  ]) {
+    expect(render(preview(row, true)).container).toHaveTextContent(
+      /too complex/i,
+    );
+  }
+  const safe = render(preview(forward(link(2200), link(2200)), true));
+  expect(safe.getAllByRole("link")).toHaveLength(2);
+});
+
+it("opens only locally readable preview links through the caller or session navigation", async () => {
+  const { MessageBody, open } = previewService();
+  const viewer = "a".repeat(64);
+  const list = {
+    status: "ready",
+    channels: [{ id: "general", name: "general", members: [viewer] }],
+  };
+  let revoked = false;
+  const refer = vi.fn();
+  const assistant = "b".repeat(64);
+  const picture = "https://example.org/assistant.png";
+  const media = vi.fn((url: string) =>
+    url === picture ? "/small-avatar.png" : undefined,
+  );
+  const session = {
+    viewer,
+    media: () => undefined,
+    scope: `https://example.org:${viewer}`,
+    channels: {
+      list: () => list,
+      subscribeList: () => () => {},
+      describe: (id: string) => ({
+        state: id === "general" ? "found" : "withheld",
+      }),
+      revoked: () => revoked,
+      refer,
+    },
+  } as unknown as RelaySession;
+  const user = userEvent.setup();
+  const onOpenLink = vi.fn((url: string) => url.endsWith("/docs"));
+  const view = render(
+    <MessageBody
+      preview
+      session={session}
+      participantProfiles={
+        new Map([
+          [
+            viewer,
+            {
+              name: "Morgan",
+              picture:
+                "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
+            },
+          ],
+          [assistant, { name: "Sky", isAgent: true as const, picture }],
+        ])
+      }
+      scope={`https://other.example.org:${viewer}`}
+      row={{
+        ...message(
+          "link",
+          [
+            "Please see [](https://example.org/public) before Friday.",
+            "[1](buzz://channel/general)",
+            "@Morgan and @Sky in #general",
+            "[web](https://example.org/docs)",
+            "[private](https://example.org/open/channel/private)",
+            "[unknown](buzz://unknown)",
+            "[malformed](https://example.org/open/channel/)",
+            "[unsafe](javascript:alert)",
+          ].join(" "),
+        ),
+        // Folding a linked thumbnail leaves its link label empty.
+        attachmentSeams: ["Please see [".length],
+        attachments: [{ url: "https://example.org/i.png", kind: "image" }],
+        mentions: [viewer, assistant],
+      }}
+      media={media}
+      onOpenLink={onOpenLink}
+      canOpenLink={() => false}
+    />,
+  );
+  const channel = screen.getByRole("link", { name: "1" });
+  const web = screen.getByRole("link", { name: "web" });
+  expect(view.container).toHaveTextContent("Please see before Friday.");
+  expect(screen.getByRole("link", { name: "#general" })).toHaveAttribute(
+    "href",
+    "buzz://channel/general",
+  );
+  expect(view.container).toHaveTextContent("Morgan");
+  const avatars = view.container.querySelectorAll("img");
+  expect(avatars).toHaveLength(2);
+  expect(avatars[0]?.getAttribute("src")).toMatch(/^data:image\/gif/);
+  expect(avatars[1]).toHaveAttribute("src", "/small-avatar.png");
+  expect(media).toHaveBeenCalledWith(picture, "small");
+  expect(media.mock.calls.every(([url]) => url === picture)).toBe(true);
+  expect(screen.queryByRole("button")).toBeNull();
+  await user.hover(channel);
+  await user.tab();
+  expect(channel).toHaveFocus();
+  expect(screen.getAllByRole("link")).toHaveLength(3);
+  expect(refer).not.toHaveBeenCalled();
+  expect(onOpenLink).not.toHaveBeenCalled();
+  expect(open).not.toHaveBeenCalled();
+  await user.keyboard("{Enter}");
+  expect(open).toHaveBeenCalledWith(
+    expect.objectContaining({
+      channelId: "general",
+      scope: { communityOrigin: "https://example.org", viewer },
+    }),
+  );
+  expect(fireEvent.click(web)).toBe(false);
+  expect(onOpenLink).toHaveBeenLastCalledWith("https://example.org/docs");
+  expect(fireEvent.click(web, { ctrlKey: true })).toBe(true);
+  revoked = true;
+  expect(fireEvent.click(channel)).toBe(false);
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(onOpenLink).toHaveBeenCalledTimes(2);
 });
 
 function pluginVideo(scope: string) {

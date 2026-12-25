@@ -101,6 +101,7 @@ import {
   MemoryReads,
   READ_TIMEOUT_MS,
   recentNotesSection,
+  recentNotesSectionResult,
 } from "../../features/agent-harness/core-memory";
 import { readAuthorNames } from "../../features/agent-harness/author-names";
 import {
@@ -108,8 +109,12 @@ import {
   worksElsewhere,
 } from "../../features/agent-harness/project";
 import {
+  composeBase,
   placeOf,
   replacedSections,
+  sectionsKey,
+  startedSections,
+  type StartedSections,
   sectionsOf,
 } from "../../features/agent-harness/sections/compose";
 import {
@@ -133,7 +138,10 @@ import {
 import {
   AgentSessions,
   type Attribute,
+  claudeBaseSectionUpdates,
   localSessions,
+  type PromptContext,
+  type PromptContextBase,
   type SavedSession,
   Spare,
 } from "./sessions";
@@ -159,6 +167,7 @@ import {
   type Conversation,
   type SessionsPlace,
 } from "./transcript";
+import { reportRequest } from "./usage";
 import { sessionPrompts } from "../../features/agents/session-prompts";
 import { standaloneSessions } from "../../features/agents/standalone-sessions";
 import {
@@ -251,13 +260,16 @@ type Entry = {
   protected?: boolean;
   sessions: AgentSessions;
   config: Config;
-  /** The team sections of the latest run; a change restarts idle sessions. */
+  /** The team sections of the latest run. */
   team: string;
-  /** The agent's name, for its prompt; a rename restarts idle sessions. */
+  /** The agent's name, for its prompt. */
   name?: string;
-  /** Its `core` memory as its latest turn read it; a change restarts idle
-   * sessions, which resume with their history. */
+  /** Its `core` memory as its latest turn read it. */
   memory?: string | null | undefined;
+  /** Recent notes as its latest turn read them. */
+  notes?: string;
+  /** Whether a recent-notes read has already been attempted for this turn. */
+  notesRead?: boolean;
   /** The latest delivery's handle for tools without a routed turn. */
   handle?: AgentHandle;
   /** Where tools default to, with the active invocation's work handle. */
@@ -312,6 +324,49 @@ const listing = (added: readonly AddedTool[]): Listing => ({
     load === "always"
       ? { ...tool, _meta: { "anthropic/alwaysLoad": true } }
       : tool,
+});
+
+/** Values that can change in the prompt a conversation first saved. */
+const promptContext = (
+  entry: Entry,
+  pubkey: string,
+  team: string,
+  memory: string | null | undefined,
+  notes: string | undefined,
+  base: string,
+  cwd: string,
+  baseParts: StartedSections,
+  baseUpdates: PromptContext["baseUpdates"],
+  repositories: string,
+  instructions: string | undefined,
+): PromptContext => {
+  const values = Object.fromEntries(
+    Object.entries({
+      base: `<base>\n${base}\n</base>`,
+      workspace: `<workspace>\nCurrent working directory: ${cwd}\n</workspace>`,
+      identity: entry.name ? `You are ${entry.name} (pubkey ${pubkey}).` : null,
+      repositories: repositories || null,
+      instructions: instructions ?? "",
+      team,
+      memory,
+      recentNotes: notes,
+    }).filter(([, value]) => value !== undefined),
+  ) as Record<string, string | null>;
+  return {
+    values,
+    fingerprints: Object.fromEntries(
+      Object.entries(values).map(([field, value]) => [
+        field,
+        sectionsKey({ value: JSON.stringify(value) }),
+      ]),
+    ),
+    baseParts,
+    ...(baseUpdates ? { baseUpdates } : {}),
+  };
+};
+const noPromptContext = (): PromptContext => ({
+  fingerprints: {},
+  values: {},
 });
 
 /** How long a session start waits for the agent's recent notes. */
@@ -501,6 +556,9 @@ export class ClaudeRuntime {
   /** A failed turn's error as its report says it, such as where to fix
    * Claude's credentials. */
   explain: (error: string) => string = (error) => error;
+  /** Whether a failed turn's error says Claude was signed out, so the host
+   * keeps the turn to offer once Claude can sign in again. */
+  signedOut: (error: string) => boolean = () => false;
   /** Whether the Usage plugin is on, asked as each one-off turn starts: only
    * then is the turn's key kept with its session, for Usage. */
   usageOn: () => boolean = () => false;
@@ -590,6 +648,12 @@ export class ClaudeRuntime {
       throw new Error("Invalid saved Claude execution session");
     return value as { key: string; intent: "new" | "existing" };
   }
+  /** Keeps a remote runtime's session open across an update of its
+   * execution provider until `work` settles. */
+  private holding<T>(runtime: ClaudeRuntime, work: Promise<T>): Promise<T> {
+    runtime.target?.workingUntil(work);
+    return work;
+  }
   private async connection(
     agent: AgentKey,
     conversation: string,
@@ -663,6 +727,8 @@ export class ClaudeRuntime {
           saved.key,
           this.readyReads,
         );
+        // Its failures say when Claude there was signed out, as here.
+        runtime.signedOut = (error) => this.signedOut(error);
         runtime.subscribe(() => this.notify());
         this.remote.set(key, { agent, conversation, runtime, execution });
         execution.signal.addEventListener(
@@ -1341,7 +1407,7 @@ export class ClaudeRuntime {
           if (!session?.id || session.pending) return;
           signal.throwIfAborted();
           const runtime = await this.connection(agent.key, key, signal);
-          await runtime.session(agent, place, action);
+          await this.holding(runtime, runtime.session(agent, place, action));
         },
       );
     }
@@ -1550,7 +1616,7 @@ export class ClaudeRuntime {
     const replyRoot =
       route?.parent ?? threadReference(event)?.rootId ?? event.id;
     await rememberCommunitySource(this.storage, agent.key, key, channel);
-    const admission = (deferred: boolean) =>
+    const admission = (deferred: boolean, requestSignal?: AbortSignal) =>
       delivery.prepareSession?.(
         {
           source: wake
@@ -1571,6 +1637,7 @@ export class ClaudeRuntime {
           },
         },
         deferred,
+        requestSignal,
       );
 
     let session = delivery.session;
@@ -1605,13 +1672,20 @@ export class ClaudeRuntime {
           const accepted = handover
             ? AbortSignal.any([lifetime, handover])
             : lifetime;
-          await runtime.run({
-            ...delivery,
-            routeConversation: async () => route,
-            ...(session ? { session } : {}),
-            ...(sessionContext ? { sessionContext } : {}),
-            signal: accepted,
-          });
+          await this.holding(
+            runtime,
+            runtime.run({
+              ...delivery,
+              workingUntil: (done) =>
+                delivery.workingUntil(
+                  this.holding(runtime, Promise.resolve(done)),
+                ),
+              routeConversation: async () => route,
+              ...(session ? { session } : {}),
+              ...(sessionContext ? { sessionContext } : {}),
+              signal: accepted,
+            }),
+          );
         },
       );
       if (handoff.deferred && !reserved) {
@@ -1639,6 +1713,11 @@ export class ClaudeRuntime {
         : prior && (same ? prior.handed : prior.settled);
     let delivered!: Promise<Settled>;
     let interrupted = false;
+    const admissionStop = new AbortController();
+    const cancel = () => {
+      interrupted = true;
+      admissionStop.abort(new Error("The owner stopped the request"));
+    };
     let submitted = false;
     // Keep an idle process available until delivery takes over.
     const arriving = entry.sessions.incoming(key);
@@ -1653,7 +1732,15 @@ export class ClaudeRuntime {
           return;
         }
         if (reserved || !deferred) signal.throwIfAborted();
-        const admitted = await admission(deferred);
+        let admitted: Awaited<ReturnType<typeof admission>>;
+        try {
+          admitted = await admission(deferred, admissionStop.signal);
+        } catch (error) {
+          if (!admissionStop.signal.aborted) throw error;
+          await wait;
+          delivered = Promise.resolve({ ok: true, stopped: true });
+          return;
+        }
         session = admitted?.session ?? session;
         sessionContext = admitted?.context ?? sessionContext;
         const turnContext = [sessionContext, route?.turnContext]
@@ -1688,6 +1775,16 @@ export class ClaudeRuntime {
           });
           return {
             contextRoot: turn.contextRoot,
+            promptContext: entry.protected
+              ? undefined
+              : () =>
+                  this.currentContext(
+                    entry,
+                    agent,
+                    turn.promptBase(),
+                    turn.memory,
+                    turn.recentNotes,
+                  ),
             text:
               trigger.type === "mention" && trigger.resumed
                 ? `${text}\n\n${RESUMED_PROMPT}`
@@ -1696,12 +1793,17 @@ export class ClaudeRuntime {
         };
         await wait;
         if (interrupted) {
-          delivered = Promise.resolve({ ok: true });
+          // Stopped before Claude ran it: no proof Claude can sign in.
+          delivered = Promise.resolve({ ok: true, stopped: true });
           return;
         }
-        const { text: prepared, contextRoot } = await prompt(false);
+        const preparedTurn = await prompt(false);
+        let currentPromptContext =
+          preparedTurn.promptContext ?? noPromptContext;
+        const { text: prepared, contextRoot } = preparedTurn;
         if (interrupted) {
-          delivered = Promise.resolve({ ok: true });
+          // Stopped before Claude ran it: no proof Claude can sign in.
+          delivered = Promise.resolve({ ok: true, stopped: true });
           return;
         }
         entry.handle = agent;
@@ -1742,9 +1844,12 @@ export class ClaudeRuntime {
           ...(wake
             ? {
                 refresh: async (fresh = false) => {
+                  const refreshed = await prompt(fresh);
+                  currentPromptContext =
+                    refreshed.promptContext ?? noPromptContext;
                   const text = this.review(
                     entry,
-                    (await prompt(fresh)).text,
+                    refreshed.text,
                     notes,
                     channel,
                     noteRoot,
@@ -1755,21 +1860,20 @@ export class ClaudeRuntime {
               }
             : {}),
           steer: steerPrompt(text),
-          fresh: async () =>
-            [
+          fresh: async () => {
+            const refreshed = await prompt(true);
+            currentPromptContext = refreshed.promptContext ?? noPromptContext;
+            return [
               turnContext,
-              this.review(
-                entry,
-                (await prompt(true)).text,
-                notes,
-                channel,
-                noteRoot,
-                key,
-              ),
+              this.review(entry, refreshed.text, notes, channel, noteRoot, key),
             ]
               .filter(Boolean)
-              .join("\n\n"),
+              .join("\n\n");
+          },
           ...(contextRoot ? { contextRoot } : {}),
+          ...(!entry.protected
+            ? { promptContext: () => currentPromptContext() }
+            : {}),
           activityScope: topLevel ? channel : replyRoot,
           ...(step ? { step } : {}),
           ...(action ? { action } : {}),
@@ -1835,7 +1939,7 @@ export class ClaudeRuntime {
         (!nextEffort || nextEffort === picks.effort),
       picks,
       cancel() {
-        interrupted = true;
+        cancel();
         prior?.cancel();
       },
       handed: handed.catch(() => undefined),
@@ -1854,14 +1958,29 @@ export class ClaudeRuntime {
       this.notify();
     });
     interruptible?.(() => {
-      interrupted = true;
+      cancel();
       return submitted ? entry.sessions.interrupt(key) : Promise.resolve();
     });
     // Deliveries keep their order: a later one waits on this handover, and
     // one with nothing to wait for is handed over before `run` returns.
     if (!wait && !handoff.deferred && !admittedDeferred) await handed;
-    // The turn outlives `run`, which the host is told so it shows it as working.
-    workingUntil(done);
+    // A background task can outlive the turn and still reply, so a draining
+    // remote session stays open until the session is idle.
+    this.target?.workingUntil(
+      done.catch(() => {}).then(() => entry.sessions.idle(key)),
+    );
+    // The turn outlives `run`, which the host is told so it shows it as
+    // working, and whether it failed signed out.
+    workingUntil(
+      done.then((result) =>
+        !result.ok &&
+        [result.error, result.cause].some(
+          (error) => error !== undefined && this.signedOut(error),
+        )
+          ? { ...result, signedOut: true as const }
+          : result,
+      ),
+    );
     this.notify();
     this.watch(done, async (error) => {
       if (error)
@@ -1951,9 +2070,9 @@ export class ClaudeRuntime {
       try {
         signal.throwIfAborted();
         const remote = await this.connection(agent.key, conversation, signal);
-        return await remote.runOnce(
-          { delivery, key, signal, prompt },
-          published,
+        return await this.holding(
+          remote,
+          remote.runOnce({ delivery, key, signal, prompt }, published),
         );
       } finally {
         if (!shared) {
@@ -1982,8 +2101,18 @@ export class ClaudeRuntime {
     }
     const refused = await this.refusal(agent.key, delivery.synced?.effort);
     if (refused) return { ok: false, error: refused };
-    if (settings.scope !== "community")
-      entry.memory = await this.core(agent.key);
+    if (settings.scope !== "community") {
+      const [memory, notes] = await Promise.all([
+        this.core(agent.key),
+        recentNotesSectionResult((slug) =>
+          this.memories(agent.key, slug, AbortSignal.timeout(NOTES_WAIT_MS)),
+        ),
+      ]);
+      entry.memory = memory;
+      entry.notesRead = true;
+      // A one-off run must use its own read, never the last chat's notes.
+      entry.notes = notes ?? "";
+    }
     const done =
       settings.scope === "community"
         ? communityTurn(
@@ -1992,7 +2121,24 @@ export class ClaudeRuntime {
             this.controls,
             `${agent.key}/${COMMUNITY_SESSION}`,
             async (signal) => {
-              entry.memory = await this.core(agent.key);
+              const [memory, notes] = await Promise.all([
+                this.core(agent.key),
+                recentNotesSectionResult((slug) =>
+                  this.memories(
+                    agent.key,
+                    slug,
+                    AbortSignal.timeout(NOTES_WAIT_MS),
+                  ),
+                ),
+              ]);
+              entry.memory = memory;
+              entry.notesRead = true;
+              entry.notes = notes ?? "";
+              const promptBase = await this.promptBase(
+                entry,
+                agent,
+                COMMUNITY_SESSION,
+              );
               const text = await prompt();
               if (text === undefined || !delivery.current())
                 return { ok: true };
@@ -2022,6 +2168,18 @@ export class ClaudeRuntime {
                   0,
                   {
                     current: () => !signal.aborted && delivery.current(),
+                    ...(entry.protected
+                      ? {}
+                      : {
+                          promptContext: () =>
+                            this.currentContext(
+                              entry,
+                              agent,
+                              promptBase(),
+                              memory,
+                              notes,
+                            ),
+                        }),
                     accepted: () =>
                       entry.contexts.set(COMMUNITY_SESSION, {
                         context: {},
@@ -2052,6 +2210,7 @@ export class ClaudeRuntime {
             prompt,
             signal,
             this.attribution(agent.key, delivery.gateway, "standalone", warned),
+            delivery.current,
           );
     this.notify();
     return done.finally(() => this.notify());
@@ -2246,6 +2405,79 @@ export class ClaudeRuntime {
     };
   }
 
+  /** The prompt fields as the settings are when this is called. */
+  private currentContext(
+    entry: Entry,
+    agent: Pick<Agent, "key" | "pubkey">,
+    base: ReturnType<Awaited<ReturnType<ClaudeRuntime["promptBase"]>>>,
+    memory: string | null | undefined,
+    notes: string | undefined,
+  ) {
+    return promptContext(
+      entry,
+      agent.pubkey,
+      entry.team,
+      memory,
+      notes,
+      base.base,
+      base.cwd,
+      base.baseParts,
+      base.baseUpdates,
+      this.repositories(this.reads(agent.key)?.scope),
+      entry.config.instructions,
+    );
+  }
+
+  /** Gives the base prompt and folder a process would launch with, each time
+   * it is asked. It keeps no folder for the conversation: the turn may never
+   * run, and the launch reports one that is gone. */
+  private async promptBase(
+    entry: Entry,
+    agent: Pick<Agent, "key">,
+    key: string,
+  ) {
+    const resolved = async (path: string) => {
+      try {
+        return (
+          (await this.host.resolveDirectory?.(path, { create: false })) ?? path
+        );
+      } catch {
+        return path;
+      }
+    };
+    const assigned = () =>
+      this.reads(agent.key) ? this.folder(agent.key, key) : undefined;
+    const { workspace } = entry.config;
+    const before = assigned();
+    const [folder, home] = before
+      ? await Promise.all([resolved(before), resolved(workspace)])
+      : [];
+    return () => {
+      const now = assigned() ?? before;
+      const cwd = (now === before ? folder : now) || entry.config.workspace;
+      const facts = {
+        scope: entry.config.scope,
+        ...(now
+          ? {
+              ownFolder:
+                (entry.config.workspace === workspace ? home : undefined) ??
+                entry.config.workspace,
+            }
+          : {}),
+        place: placeOf(key),
+      };
+      const choices = sectionsOf(entry.handle, key);
+      const base = composeBase(facts, choices);
+      return {
+        base: base.text,
+        baseParts: startedSections(base.parts),
+        baseUpdates: (previous: PromptContextBase | undefined) =>
+          claudeBaseSectionUpdates(previous, facts, choices),
+        cwd,
+      };
+    };
+  }
+
   /** Where the event's turn goes, and what its prompt needs. */
   private async turn(
     entry: Entry,
@@ -2260,13 +2492,17 @@ export class ClaudeRuntime {
     route?: InvocationSubthread,
   ) {
     const reads = this.reads(agent.key);
-    const [summary, memory] = await Promise.all([
+    const [summary, memory, notes] = await Promise.all([
       reads?.channel(channelId),
       this.core(agent.key),
+      recentNotesSectionResult((slug) =>
+        this.memories(agent.key, slug, AbortSignal.timeout(NOTES_WAIT_MS)),
+      ),
     ]);
-    // Read as each turn starts, so a change made in any conversation restarts
-    // this one's idle session on its next message.
+    // Read as each turn starts; changed fields go with the next user message.
     entry.memory = memory;
+    entry.notesRead = true;
+    if (notes !== undefined) entry.notes = notes;
     const dm = summary?.dm === true;
     const thread = threadReference(event);
     const rootId = route?.root ?? thread?.rootId ?? event.id;
@@ -2379,6 +2615,7 @@ export class ClaudeRuntime {
     ]
       .filter(Boolean)
       .join("\n\n");
+    const promptBase = await this.promptBase(entry, agent, key);
     return {
       key,
       event,
@@ -2399,6 +2636,9 @@ export class ClaudeRuntime {
           : {}),
       context: unseen,
       contextRoot,
+      memory,
+      recentNotes: notes,
+      promptBase,
       total: earlier.length + 1,
       names,
       owner,
@@ -2448,6 +2688,8 @@ export class ClaudeRuntime {
         const client = () =>
           handle &&
           appClient(handle, {
+            attentionSession: conversation,
+            workspaceContext: conversation === COMMUNITY_SESSION ? {} : context,
             // Each message it posts carries its session's context size.
             contextTokens: () => contextTokens,
             // Its PreToolUse hook reviews every tool, Buzz's included.
@@ -2590,18 +2832,24 @@ export class ClaudeRuntime {
           entry.config.effort,
           entry.config.compactAt,
           entry.config.workspace,
-          entry.config.instructions,
-          entry.config.scope,
           mcpOf(entry.config, entry.handle),
           mcpGeneration(pubkeyOf(agent)),
-          entry.team,
-          entry.name,
-          entry.memory,
           addedKey(this.added()),
           this.credentials,
+          ...(entry.protected
+            ? [
+                entry.config.instructions,
+                entry.config.scope,
+                entry.team,
+                entry.name,
+                entry.memory,
+              ]
+            : []),
         ]),
-      // A change gives the session the new prompt at its next turn.
-      sections: (key) => replacedSections(sectionsOf(entry.handle, key)),
+      // Protected agents restart for section changes; protection can change
+      // while an entry is alive, so evaluate it for each comparison.
+      sections: (key) =>
+        entry.protected ? replacedSections(sectionsOf(entry.handle, key)) : "",
       launch: async (key) => {
         const { workspace, instructions, scope } = entry.config;
         const gate = entry.handle?.protection;
@@ -2614,20 +2862,36 @@ export class ClaudeRuntime {
         const resolve = this.host.resolveDirectory?.bind(this.host);
         const folder = assigned && (await existingFolder(resolve, assigned));
         const home = folder && (await resolve?.(workspace));
-        // Notes are read once per process: a new note doesn't restart a
-        // session, and a slow read starts it without them. Core memory is the
-        // copy the fingerprint holds, once a turn has read it.
+        // Reuse the memory and notes read with the turn that starts this
+        // process. A one-off launch reads them here instead.
         const [memory, notes] = await Promise.all([
           "memory" in entry ? entry.memory : this.core(agent),
-          recentNotesSection((slug) =>
-            this.memories(agent, slug, AbortSignal.timeout(NOTES_WAIT_MS)),
-          ),
+          "notes" in entry
+            ? (entry.notes ?? "")
+            : entry.notesRead
+              ? ""
+              : recentNotesSection((slug) =>
+                  this.memories(
+                    agent,
+                    slug,
+                    AbortSignal.timeout(NOTES_WAIT_MS),
+                  ),
+                ),
         ]);
         const shared = key ? entry.directories.get(key) : undefined;
         const directories = home ? [home, ...(shared ?? [])] : shared;
         const cwd = folder || workspace;
         const handle = entry.handle;
         const sections = sectionsOf(handle, key);
+        const repositories = this.repositories(this.reads(agent)?.scope);
+        const facts = {
+          scope,
+          ...(home ? { ownFolder: home } : {}),
+          place: placeOf(key),
+        };
+        const base = composeBase(facts, sections);
+        const baseUpdates = (previous: PromptContextBase | undefined) =>
+          claudeBaseSectionUpdates(previous, facts, sections);
         // Read once: for the names the agent's servers can't take, and for
         // the definitions the process copies.
         // A protected launch reads none.
@@ -2667,12 +2931,16 @@ export class ClaudeRuntime {
             : {}),
           hook: (session, event, input) =>
             this.hook(agent, session, event, input),
+          // What runs on an execution target is not in this computer's usage.
+          ...(!this.target && {
+            onRequest: (message) => reportRequest(agent, message),
+          }),
           tools: tools(cwd),
           systemPrompt: systemPrompt({
             scope,
             cwd,
             ...(home ? { workspace: home } : {}),
-            repositories: this.repositories(this.reads(agent)?.scope),
+            repositories,
             ...(entry.name
               ? { agent: { name: entry.name, pubkey: pubkeyOf(agent) } }
               : {}),
@@ -2683,6 +2951,24 @@ export class ClaudeRuntime {
             sections,
             place: placeOf(key),
           }),
+          ...(!gate
+            ? {
+                promptContext: promptContext(
+                  entry,
+                  pubkeyOf(agent),
+                  entry.team,
+                  memory,
+                  notes,
+                  base.text,
+                  cwd,
+                  startedSections(base.parts),
+                  baseUpdates,
+                  repositories,
+                  // The launched copy: a save since then is still unsent.
+                  instructions,
+                ),
+              }
+            : {}),
         };
       },
     });

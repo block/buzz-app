@@ -39,6 +39,7 @@ import { attachmentDraft } from "../../features/messages/attachment-draft";
 import type { ComposerSession } from "../../features/messages/composer-session";
 import { readView, writeView } from "../../shared/view-state";
 import { splitPartition } from "../../features/relay/partition";
+import { createJoinRequests } from "../../features/relay/channel-join";
 import {
   ChannelsPage,
   type ArchiveShortcut,
@@ -86,6 +87,7 @@ function fixture({
   unloaded = false,
   departed = false,
   ownedBy,
+  temporary,
   archived = false,
   viewerNamed = false,
   others = [],
@@ -122,6 +124,8 @@ function fixture({
   /** The viewer's own profile has loaded too. */
   viewerNamed?: boolean;
   /** Someone other than the viewer or its agent created the chat. */
+  /** A temporary chat whose last message was just now. */
+  temporary?: number;
   ownedBy?: string;
   archived?: boolean;
   /** Other people in the chat besides the viewer and its agent. */
@@ -186,6 +190,11 @@ function fixture({
       ...preview,
     }),
     ...(archived && { archived }),
+    ...(temporary !== undefined && {
+      ttlSeconds: temporary,
+      lastActivityAt: Math.floor(Date.now() / 1000),
+      activityKnown: true as const,
+    }),
     ...(restored && { cached: true as const, readOnly: true as const }),
   };
   const neighbors = others.map((other, index) => ({
@@ -202,7 +211,17 @@ function fixture({
   const listListeners = new Set<() => void>();
   const emitList = () => {
     for (const listener of listListeners) listener();
+    joins.discovered();
   };
+  const joinListeners = new Set<() => void>();
+  const joins = createJoinRequests({
+    run: (channelId, signal, active) => run("join", channelId, signal, active),
+    unconfirmed: () => false,
+    listed: (channelId) => list.channels.some((chat) => chat.id === channelId),
+    notify: () => {
+      for (const listener of joinListeners) listener();
+    },
+  });
   const window = {
     ...owner.session.channels.window(id),
     status: "ready" as const,
@@ -212,7 +231,13 @@ function fixture({
   const send = vi.fn<typeof owner.session.messages.send>(() => "d".repeat(64));
   // Like the relay, settle the roster before the confirmed action resolves.
   const run = vi.fn(
-    async (action: string, _id?: string, _signal?: AbortSignal) => {
+    async (
+      action: string,
+      _id?: string,
+      _signal?: AbortSignal,
+      _active?: () => boolean,
+      // biome-ignore lint/suspicious/noConfusingVoidType: As the lifecycle's run: a finished command returns nothing.
+    ): Promise<void | "requested"> => {
       const { archived: _, ...restored } = channel;
       list = {
         ...list,
@@ -264,6 +289,7 @@ function fixture({
       : people.map((key) => [key, { name: "Teammate" }] as const)),
     ...(viewerNamed ? [[viewer.pubkey, { name: "Viewer" }] as const] : []),
   ]);
+  const unnamed = new Set(viewOnly ? [agent] : []);
   const markRead = vi.fn(async (_channelId: string) => ({}) as never);
   // useSyncExternalStore needs stable snapshots.
   const unreadState = {
@@ -301,6 +327,8 @@ function fixture({
     profiles: {
       ...owner.session.profiles,
       snapshot: () => profiles,
+      // The agent that owns a joined chat has no profile naming the viewer.
+      unnamed: () => unnamed,
       subscribe: () => () => {},
       ensure: () => new Promise<never>(() => {}),
     },
@@ -324,6 +352,18 @@ function fixture({
         canHide: false,
       })),
       run,
+      // The visit's join runs the fixture's `run`, as the notice's click does.
+      joinState: joins.state,
+      join: joins.join,
+      watchJoin: joins.watch,
+      subscribe: (listener: () => void) => {
+        joinListeners.add(listener);
+        const unsubscribe = owner.session.channelLifecycle.subscribe(listener);
+        return () => {
+          joinListeners.delete(listener);
+          unsubscribe();
+        };
+      },
     },
     channelDetails: {
       ...owner.session.channelDetails,
@@ -366,7 +406,7 @@ function fixture({
       },
       get: (channelId: string) =>
         removal?.preview?.id === channelId && !removal.reloading
-          ? removal.preview
+          ? { ...removal.preview }
           : owner.session.channels.get?.(channelId),
     },
     sidebarPreferences: {
@@ -420,7 +460,7 @@ function fixture({
       })),
       delivered: vi.fn(async () => {}),
       refresh: vi.fn(async () => {}),
-      addAgents: vi.fn(async () => {}),
+      addAgents: vi.fn(async (): Promise<readonly string[]> => []),
       refreshMembership: vi.fn(async () =>
         departed ? { ...channel, members: [viewer.pubkey, agent] } : channel,
       ),
@@ -525,8 +565,8 @@ function fixture({
     mountWithToasts: () =>
       (rendered = render(<ToastProvider>{page()}</ToastProvider>)),
     /** The navigator moved this page's visit to `next`. */
-    show(next: OpenTarget) {
-      navigation = { ...navigation, target: next };
+    show(next: OpenTarget, focus?: PageNavigation["focus"]) {
+      navigation = { ...navigation, target: next, ...(focus && { focus }) };
       navigationSnapshot.entry.target = next;
       rendered?.rerender(<ToastProvider>{page()}</ToastProvider>);
     },
@@ -541,6 +581,13 @@ function fixture({
     send,
     scope,
     session,
+    archivePreview() {
+      if (!removal?.preview) return;
+      removal = { ...removal, preview: { ...removal.preview, archived: true } };
+      // Joined roster stays identical; only asOf advances as on discovery commit.
+      list = { ...list, asOf: (list.asOf ?? 0) + 1 };
+      emitList();
+    },
     setArchived(archived: boolean) {
       const next = { ...channel };
       if (archived) next.archived = true;
@@ -606,13 +653,16 @@ function fixture({
       list = { ...list, status: "error", error: "offline" };
       emitList();
     },
-    /** Live roster: the viewer is a member again. */
-    rejoin() {
+    /** Live roster: the viewer is a member again, or as `admitted` says. */
+    rejoin(admitted: Partial<ChannelSummary> = {}) {
       removal = undefined;
       list = {
         ...list,
         asOf: ++reads,
-        channels: [...list.channels.filter((chat) => chat.id !== id), channel],
+        channels: [
+          ...list.channels.filter((chat) => chat.id !== id),
+          { ...channel, ...admitted },
+        ],
       };
       emitList();
     },
@@ -1703,19 +1753,19 @@ it("offers the header's chat actions from the sidebar row, plus inline Rename", 
   const f = fixture();
   f.mountWithSidebar();
   const user = userEvent.setup();
-  const items = async (trigger: string) => {
+  const openMenu = async (trigger: string) => {
     await user.click(await screen.findByRole("button", { name: trigger }));
-    const menu = await screen.findByRole("menu", { name: trigger });
-    await within(menu).findByRole("menuitem", { name: "Delete chat" });
-    const names = within(menu)
-      .getAllByRole("menuitem")
-      .map((item) => item.textContent);
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    return names;
+    const menu = within(await screen.findByRole("menu", { name: trigger }));
+    await menu.findByRole("menuitem", { name: "Delete chat" });
+    return {
+      actions: menu.getAllByRole("menuitem").map((item) => item.textContent),
+      choice: (name: string) => menu.getByRole("menuitemradio", { name }),
+    };
   };
-  const header = await items("Chat actions");
-  expect(header).toEqual([
+  const chat = await openMenu("Chat actions");
+  expect(chat.choice("Compact rows")).toBeChecked();
+  await user.click(chat.choice("Gutter marks"));
+  expect(chat.actions).toEqual([
     "Chat settings",
     "Move to",
     "Share access",
@@ -1724,7 +1774,11 @@ it("offers the header's chat actions from the sidebar row, plus inline Rename", 
     "Archive chat",
     "Delete chat",
   ]);
-  expect(await items("Actions for Planning")).toEqual(["Rename", ...header]);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  const sidebar = await openMenu("Actions for Planning");
+  expect(sidebar.choice("Gutter marks")).toBeChecked();
+  expect(sidebar.actions).toEqual(["Rename", ...chat.actions]);
 });
 
 it("runs the header's own chat actions and returns focus to Chat actions", async () => {
@@ -1856,6 +1910,25 @@ it("names the owner in the header and marks the sidebar row Shared", async () =>
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(header).toHaveFocus();
+});
+
+it("keeps the owner in a temporary shared chat's header hint beside the time left", async () => {
+  const person = "e".repeat(64);
+  const f = fixture({
+    placed: false,
+    ownedBy: person,
+    people: [person],
+    temporary: 3 * 3600,
+  });
+  f.mountWithSidebar();
+  const user = userEvent.setup();
+  const header = await screen.findByRole("button", {
+    name: "Share access to Planning, Teammate’s chat. Archives in 2 hours",
+  });
+  await user.hover(header);
+  expect(await screen.findByRole("tooltip")).toHaveTextContent(
+    "Teammate’s chat · Archives in 2 hours",
+  );
 });
 
 it("keeps Share access in the header when an agent started the chat for one person", async () => {
@@ -2414,6 +2487,72 @@ const joinFromItsPreview = async (f: ReturnType<typeof fixture>) => {
   );
 };
 
+/** Loses a public channel, then asks to join it from its preview with the
+ * keyboard; the channel's authority has yet to decide, so the receipt, which
+ * took focus from Join, is all that changes. */
+async function requestJoinFromItsPreview(f: ReturnType<typeof fixture>) {
+  await screen.findByRole("textbox", { name: "Message Planning" });
+  act(() => f.remove("public"));
+  const preview = await screen.findByRole("region", {
+    name: "Channel preview",
+  });
+  await f.accessSettled();
+  f.run.mockImplementationOnce(async () => "requested" as const);
+  act(() => within(preview).getByRole("button", { name: "Join" }).focus());
+  await userEvent.setup().keyboard("{Enter}");
+  await screen.findByText("Join requested");
+}
+
+it("leaves focus where the reader moved when a requested join is approved after it", async () => {
+  const f = fixture({ type: "stream", canLeave: true });
+  f.mountWithToasts();
+  await withFocusElsewhere(async (elsewhere) => {
+    await requestJoinFromItsPreview(f);
+    act(() => elsewhere.focus());
+    act(() => f.rejoin());
+    await screen.findByRole("textbox", { name: "Message Planning" });
+    expect(elsewhere).toHaveFocus();
+  });
+});
+
+it("hands focus to the composer when a requested join is approved while the receipt holds it", async () => {
+  const f = fixture({ type: "stream", canLeave: true });
+  f.mountWithToasts();
+  await requestJoinFromItsPreview(f);
+  expect(screen.getByText("Join requested")).toHaveFocus();
+  act(() => f.rejoin());
+  await waitFor(() =>
+    expect(
+      screen.getByRole("textbox", { name: "Message Planning" }),
+    ).toHaveFocus(),
+  );
+});
+
+it("leaves the next channel's opening focus alone when the receipt holding focus goes with a navigation", async () => {
+  const other = "22222222-2222-4222-8222-222222222222";
+  const f = fixture({ type: "stream", canLeave: true, others: [other] });
+  f.mountWithToasts();
+  await requestJoinFromItsPreview(f);
+  expect(screen.getByText("Join requested")).toHaveFocus();
+  // An opening that preserves focus, as history and notification clicks do.
+  act(() => f.show(conversationTarget(f.scope, other), "preserve"));
+  await screen.findByRole("textbox", { name: "Message Other 1" });
+  expect(document.activeElement).toBe(document.body);
+});
+
+it("hands focus to the history when a requested join is approved as a guest while the receipt holds it", async () => {
+  const f = fixture({ type: "stream", canLeave: true });
+  f.mountWithToasts();
+  await requestJoinFromItsPreview(f);
+  expect(screen.getByText("Join requested")).toHaveFocus();
+  act(() => f.rejoin({ readOnly: true, viewerRole: "guest" }));
+  const history = screen.getByRole("region", { name: "Channel history" });
+  await waitFor(() =>
+    expect(history.contains(document.activeElement)).toBe(true),
+  );
+  expect(screen.queryByRole("textbox")).toBeNull();
+});
+
 it.each([
   ["joined from its preview", joinFromItsPreview],
   [
@@ -2787,4 +2926,20 @@ it("claims no lost membership of a Solo chat", async () => {
   act(() => f.remove("private"));
   await f.accessSettled();
   expect(screen.queryByText(noLongerMember)).toBeNull();
+});
+
+it("replaces Join with Archived when an open public preview is archived with the joined roster unchanged", async () => {
+  const f = fixture({ type: "stream" });
+  f.mountWithToasts();
+  await screen.findByRole("textbox", { name: "Message Planning" });
+  act(() => f.remove("public"));
+  const join = await screen.findByRole("region", { name: "Channel preview" });
+  expect(join).toHaveTextContent("Join channel to send messages");
+  expect(screen.getByRole("button", { name: /^Join$/ })).toBeVisible();
+
+  act(() => f.archivePreview());
+  expect(
+    await screen.findByRole("region", { name: "Archived channel" }),
+  ).toBeVisible();
+  expect(screen.queryByRole("button", { name: /^Join$/ })).toBeNull();
 });

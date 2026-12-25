@@ -14,6 +14,9 @@
     2
   );
 }
+.run[data-layout="thread"] {
+  --gutter-text-start: calc(var(--size-message-avatar) + var(--space-2));
+}
 .mark {
   position: absolute;
   top: calc(var(--gutter-before, 0px) + var(--gutter-slide, 0px));
@@ -29,6 +32,18 @@
   color: var(--text-subtle);
   cursor: pointer;
   z-index: 2;
+}
+.notice {
+  /* Leave both sides free for two spread faces and a count chip. */
+  margin-inline: calc(var(--gutter-text-start) + var(--space-2));
+}
+.run[data-with-notice] > .mark {
+  top: calc(
+    50% +
+    (var(--gutter-before, 0px) - var(--gutter-after, 0px)) /
+    2 +
+    var(--gutter-slide, 0px)
+  );
 }
 .mark[data-gutter-side="right"] {
   left: auto;
@@ -47,7 +62,8 @@
 .face + .face {
   margin-left: calc(-1 * var(--space-2));
 }
-.mark:hover .face + .face {
+/* Keep the anchor steady as the pointer crosses into the preview. */
+.mark:is(:hover, [data-popup-open]) .face + .face {
   margin-left: calc(-1 * var(--space-1));
 }
 .badge {
@@ -159,7 +175,24 @@
 }
 .tray {
   margin-inline: calc(var(--size-message-avatar) + var(--space-3));
+  min-width: 0;
   padding-block: var(--space-3);
+}
+.tray > * {
+  min-width: 0;
+}
+.run[data-layout="thread"] > .tray {
+  margin-inline: calc(var(--size-message-avatar) + var(--space-2));
+}
+@container messages (max-width: 20rem) {
+  .run:has(> [data-gutter-side="left"]):not(:has(> [data-gutter-side="right"]))
+    > .tray {
+    margin-inline-end: var(--space-2);
+  }
+  .run:has(> [data-gutter-side="right"]):not(:has(> [data-gutter-side="left"]))
+    > .tray {
+    margin-inline-start: var(--space-2);
+  }
 }
 .preview {
   width: min(22rem, var(--available-width, 100vw));
@@ -189,18 +222,62 @@
   height: var(--space-4);
   color: var(--text-subtle);
 }
-.previewTitle {
+.previewName {
+  flex: none;
+  max-width: 7rem;
   overflow: hidden;
   text-overflow: ellipsis;
+  font-weight: var(--type-weight-semibold);
+  color: var(--text-standard);
+}
+.previewSource {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 9rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-subtle);
+}
+.previewTitle {
+  text-align: start;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.previewDot {
+  flex: none;
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: var(--radius-pill);
+}
+.previewDot[data-unread] {
+  background: var(--text-standard);
 }
 .previewTime {
   @apply text-caption;
   flex: none;
   margin-inline-start: auto;
   color: var(--text-subtle);
+  display: grid;
+  justify-items: end;
+}
+/* Leave room for a short count even when the thread is read. Longer
+   labels share the same grid cell so a reveal never moves the dot. */
+.previewDot + .previewTime {
+  min-inline-size: 9ch;
+}
+.previewClock,
+.previewUnread {
+  grid-area: 1 / 1;
+}
+.previewRow:not(:hover, :focus) .previewUnread,
+.previewRow:is(:hover, :focus) .previewClock:not(:only-child) {
+  visibility: hidden;
 }
 
-:where(html[data-message-density="compact"]) .run {
+:where(html[data-message-density="compact"])
+  :is(.run, .run[data-layout="thread"]) {
   --gutter-text-start: calc(var(--size-message-avatar) + var(--space-5));
 }
 
@@ -248,7 +325,11 @@
   flex-direction: column;
   gap: var(--space-half);
   width: max-content;
-  min-width: 15rem;
+  min-width: min(
+    15rem,
+    var(--available-width, 100vw),
+    calc(100vw - var(--space-4))
+  );
   max-width: min(
     27.5rem,
     var(--available-width, 100vw),

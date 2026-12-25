@@ -1807,6 +1807,10 @@ export type TeamPort = Readonly<{
 }>;
 /** An imported agent, and what did not come over with it. */
 export type Ported = Readonly<{ agent: Agent; notes: readonly string[] }>;
+/** What `Agents.create` returns. `attentionUnsaved` is set when it was given
+ * `attention` and could not save the new agent's settings: the agent exists
+ * with its type's defaults, and `save` can set them. */
+export type CreatedAgent = Agent & Readonly<{ attentionUnsaved?: true }>;
 export type NewAgent = Readonly<{
   type: string;
   name: string;
@@ -1815,6 +1819,13 @@ export type NewAgent = Readonly<{
   /** Its starting config, from the type's `Create`; else the type's defaults.
    * Hosted setup retains it until the provider has applied it. */
   config?: unknown;
+  /** Its starting attention, by slug: Interests, watches and timers, in
+   * place of the type's defaults and saved with the agent in one write. An
+   * invalid object rejects before anything is created. Not for a hosted
+   * type, whose attention is its provider's. Feature-detect with
+   * `Agents.createAttention`. If it can't be saved, the agent still exists
+   * and `CreatedAgent.attentionUnsaved` is set. */
+  attention?: Readonly<Record<string, AttentionValue>>;
   /** The community the caller prepared it for, such as where `picture` was
    * uploaded. `create` writes nothing, with `CommunityChanged`, if another
    * one is selected. */
@@ -2200,7 +2211,9 @@ export type Agents = {
   /** Makes an agent of `type` in the selected community: here, or with a
    * hosted type at its provider. A hosted one whose setup then fails is kept
    * as `unfinished`. */
-  create(input: NewAgent): Promise<Agent>;
+  create(input: NewAgent): Promise<CreatedAgent>;
+  /** Set when `create` takes `attention`. */
+  readonly createAttention?: true;
   /** Local, unsaved requests; closing a review discards its request. */
   creationRequests(): readonly AgentCreationRequest[];
   dismissCreation(id: string): void;

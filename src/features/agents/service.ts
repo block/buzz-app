@@ -413,6 +413,7 @@ import type {
   HostedToolCall,
   Models,
   ModelSettings,
+  CreatedAgent,
   NewAgent,
   NoteChange,
   Ported,
@@ -4309,7 +4310,15 @@ export class AgentsService extends Service implements Agents {
     return value;
   };
 
-  async create({ type, name, picture, config, community }: NewAgent) {
+  readonly createAttention = true as const;
+  async create({
+    type,
+    name,
+    picture,
+    config,
+    community,
+    attention: given,
+  }: NewAgent): Promise<CreatedAgent> {
     if (!name.trim()) throw new Error("Name the agent");
     // Checked against the store, not a rendered prop; every write below
     // reads the same selection in this same turn.
@@ -4319,6 +4328,16 @@ export class AgentsService extends Service implements Agents {
     )
       throw new CommunityChanged();
     const remote = this.types().find((entry) => entry.key === type)?.remote;
+    // Its own copy: the caller's can change while the agent's key is made.
+    const attention = given && structuredClone(given);
+    if (attention) {
+      if (remote)
+        throw new Error("A hosted agent's attention is its provider's");
+      // Checked before its key exists, so a refused object creates nothing.
+      let probe = blank("" as AgentKey);
+      for (const [slug, value] of Object.entries(attention))
+        probe = setAttention(probe, slug, value);
+    }
     if (remote) {
       const listed = recordPicture(picture);
       if (picture && !listed)
@@ -4353,7 +4372,7 @@ export class AgentsService extends Service implements Agents {
       async (native, destination, owner) => ({
         agent: await native.create(destination, owner, type, name.trim()),
       }),
-      { config, picture },
+      { config, picture, ...(attention ? { attention } : {}) },
     );
   }
   creationRequests = () => this.requests;
@@ -5207,6 +5226,7 @@ export class AgentsService extends Service implements Agents {
       binding.viewer,
     );
     let record: AgentRecord = { ...settings, pubkey: identity.pubkey };
+    let attentionUnsaved = false;
     try {
       if (made.config !== undefined)
         record = { ...record, config: made.config };
@@ -5228,6 +5248,8 @@ export class AgentsService extends Service implements Agents {
           { cause: error },
         );
       console.warn(`Agent ${identity.name} settings were not saved`, error);
+      record = { ...settings, pubkey: identity.pubkey };
+      attentionUnsaved = !!made.attention;
     }
     // Before the refresh, which publishes its profile with the picture. The
     // agent exists either way; its picture can be set again later.
@@ -5248,7 +5270,10 @@ export class AgentsService extends Service implements Agents {
         member.pubkey === identity.pubkey &&
         member.relay === identity.relay,
     );
-    return this.view(listed ?? shown, record);
+    const agent = this.view(listed ?? shown, record);
+    return attentionUnsaved
+      ? Object.freeze({ ...agent, attentionUnsaved: true as const })
+      : agent;
   }
 
   private selectedOrigin() {

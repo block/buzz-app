@@ -1400,6 +1400,7 @@ it("lets the plugin whose tool it is read a request, and no other plugin", async
   }).agents as AgentsService;
   expect(mine.approvedRequests).toBe(true);
   expect(mine.pendingRequests()).toEqual([]);
+  expect(mine.pendingRequests()).toBe(mine.pendingRequests());
   const heard = vi.fn();
   mine.subscribe(heard);
   const args = { to: "ada@example.org", amount: 5 };

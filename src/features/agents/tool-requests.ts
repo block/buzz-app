@@ -268,6 +268,8 @@ export type PendingToolRequest = Readonly<{
   root?: string;
   askedAt: number;
 }>;
+/** One array for every read that finds nothing, so a store sees no change. */
+export const NONE_PENDING: readonly PendingToolRequest[] = freezeArray([]);
 /** A request's arguments as a copy nothing can change. */
 const argsOf = (request: ToolRequest) =>
   JSON.parse(request.arguments, (_, value: unknown) =>
@@ -823,7 +825,7 @@ export function createToolRequests(
           request.posted &&
           !toolRequestExpired(request, now()),
       );
-      const had = waitingFor.get(plugin) ?? [];
+      const had = waitingFor.get(plugin) ?? NONE_PENDING;
       if (
         had.length === waiting.length &&
         had.every(({ id }, index) => id === waiting[index]?.id)

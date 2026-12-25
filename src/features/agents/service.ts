@@ -154,6 +154,7 @@ import {
 } from "./tool-operation";
 import {
   createToolRequests,
+  NONE_PENDING,
   withoutToolRequests,
   TOOL_REQUEST_REVIEWER,
   toolRequestAnswer,
@@ -3358,7 +3359,7 @@ export class AgentsService extends Service implements Agents {
   pendingRequests() {
     const plugin = this.ctx.pluginOwner?.id;
     return plugin === undefined
-      ? []
+      ? NONE_PENDING
       : toolRequestsOf(this).pendingFor(
           plugin,
           this.communities.snapshot().viewer,

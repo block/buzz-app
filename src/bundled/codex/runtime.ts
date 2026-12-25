@@ -4960,7 +4960,12 @@ export class CodexRuntime {
         signal.throwIfAborted();
         return rpc.request<Started>("thread/start", {
           ...params,
-          dynamicTools: dynamicTools(added),
+          dynamicTools: dynamicTools(
+            added,
+            !!this.target &&
+              settings.scope === "thread" &&
+              !!request.conversation.root,
+          ),
         });
       };
       const resume = (threadId: string) =>
@@ -5754,7 +5759,7 @@ function follow(
  * keeps a deferred tool from the model until its tool search finds it. Every
  * model in Codex's catalog has tool search (supports_search_tool); one
  * without it would not see deferred tools. */
-const dynamicTools = (added: readonly AddedTool[]) => [
+const dynamicTools = (added: readonly AddedTool[], readDocsUpfront = false) => [
   {
     type: "namespace",
     name: "buzz",
@@ -5762,7 +5767,11 @@ const dynamicTools = (added: readonly AddedTool[]) => [
     tools: sessionTools(added).map(({ load, ...tool }) => ({
       type: "function",
       ...tool,
-      ...(load === "search" ? { deferLoading: true } : {}),
+      // A scoped target may use a model without tool search. Make only the
+      // registered reader visible. The native Docs access checks still apply.
+      ...(load === "search" && !(readDocsUpfront && tool.name === "doc_get")
+        ? { deferLoading: true }
+        : {}),
     })),
   },
 ];

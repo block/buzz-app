@@ -15,8 +15,9 @@ import { usePanelHeading } from "../../features/panels/PanelHeading";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
   DocumentEditor,
-  type DocumentEditorHandle,
+  type HostDocumentEditorProps,
 } from "../../features/messages/DocumentEditor";
+import type { DocumentEditorHandle } from "../../features/messages/document-editor-contract";
 import { LIVE_CANVAS_BYTES } from "../../features/channel-templates/canvas-limits";
 import { MAX_MARKDOWN_LENGTH } from "../../features/relay/message-content";
 import { Select } from "../../shared/design-system/ui/Select";
@@ -55,6 +56,7 @@ export function CanvasEditor({
   readOnly = false,
   openLink = () => false,
   codeBlocks,
+  renderCompletions,
 }: {
   canvas: ChannelCanvas;
   profiles: ProfileQueries;
@@ -64,6 +66,7 @@ export function CanvasEditor({
   readOnly?: boolean;
   /** Opens a Buzz link in the app; false lets the link open externally. */
   openLink?: (url: string) => boolean;
+  renderCompletions?: HostDocumentEditorProps["renderCompletions"];
   /** Plugin code-block renderers for the View tab. */
   codeBlocks?: ContributionReader<CodeBlockRenderer> | undefined;
 }) {
@@ -464,6 +467,7 @@ export function CanvasEditor({
                 key={editorRevision}
                 ref={formattedEditor}
                 label="Canvas body"
+                allowProfileLinks
                 tabFocus
                 placeholder="Write your Canvas…"
                 editing={tab === "edit"}
@@ -483,6 +487,7 @@ export function CanvasEditor({
                   updateDraft(content);
                 }}
                 toolbarAction={saveAction}
+                {...(renderCompletions ? { renderCompletions } : {})}
               />
             )}
             {(error || recovering) && (

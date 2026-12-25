@@ -91,7 +91,8 @@ export function MentionCompletion({
   query,
   publish,
   quiet = false,
-}: ComposerCompletionProps & { quiet?: boolean }) {
+  referenceOnly = false,
+}: ComposerCompletionProps & { quiet?: boolean; referenceOnly?: boolean }) {
   // The host remounts this provider on every keystroke. One `@` token in one
   // composer is the chooser lifetime that keeps the last directory page.
   const model = useMentionChoices(
@@ -108,6 +109,7 @@ export function MentionCompletion({
     inviteAgents,
     query.query,
     model,
+    !referenceOnly,
   );
   const selected = useContext(SelectedMentionContext);
   const toolbar = useContext(ToolbarAgentsContext);
@@ -230,7 +232,9 @@ export function MentionCompletion({
           ...choices,
         ].flatMap((c) => [...c.aliases, c.label]),
       ) ||
-      (teams.names.length > 0 && matchesMentionQuery(query.query, teams.names));
+      (!referenceOnly &&
+        teams.names.length > 0 &&
+        matchesMentionQuery(query.query, teams.names));
     // A one-to-one DM's other member gets every message there, and the Solo
     // toolbar's agents every message sent with them picked, so they can't be
     // named quietly; nor can you, or a team.
@@ -248,7 +252,8 @@ export function MentionCompletion({
               !toolbar.includes(recipient.pubkey),
           )
         : choices;
-    const matchingTeams = admitted && !quiet ? teams.choices : [];
+    const matchingTeams =
+      admitted && !quiet && !referenceOnly ? teams.choices : [];
     const membershipMissing =
       !draftRoster && (!inviteAgents || !!channel) && !channel?.members;
     const membershipError = !draftRoster && list.error;
@@ -315,6 +320,7 @@ export function MentionCompletion({
                 .filter(Boolean)
                 .join(" · ") ||
                 undefined));
+          const rowDetail = referenceOnly ? (disabled ?? otherName) : detail;
           return {
             // No one is added or notified, so nothing here can refuse them.
             ...(quiet ? {} : { disabled }),
@@ -325,7 +331,7 @@ export function MentionCompletion({
             id: recipient.pubkey,
             label,
             agent,
-            ...(detail ? { detail } : {}),
+            ...(rowDetail ? { detail: rowDetail } : {}),
             preview: (
               <Avatar
                 alt=""
@@ -406,6 +412,7 @@ export function MentionCompletion({
     // members or roster, offered agents and the directory rows received so
     // far, the same set `spaceId` is decided over. Anything else is prose.
     const undecided =
+      !referenceOnly &&
       admitted &&
       model.spaceId === undefined &&
       (quiet || !teams.blocksSpace) &&
@@ -422,12 +429,14 @@ export function MentionCompletion({
         query.query,
       );
     const withdraw = publish({
-      spaceId: quiet
-        ? matching.find(({ recipient }) => recipient.pubkey === model.spaceId)
-            ?.recipient.pubkey
-        : teams.blocksSpace
+      spaceId:
+        referenceOnly || (!quiet && teams.blocksSpace)
           ? undefined
-          : model.spaceId,
+          : quiet
+            ? matching.find(
+                ({ recipient }) => recipient.pubkey === model.spaceId,
+              )?.recipient.pubkey
+            : model.spaceId,
       ...(undecided
         ? {
             spacePending: {
@@ -534,6 +543,7 @@ export function MentionCompletion({
     community,
     fixed,
     quiet,
+    referenceOnly,
     toolbar,
   ]);
   return null;

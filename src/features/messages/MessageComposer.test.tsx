@@ -3143,6 +3143,7 @@ async function mountUploadComposer(
                               ? [["t", "dm"]]
                               : options.sourcePrivacy === "solo"
                                 ? [
+                                    ["private"],
                                     ["t", "stream"],
                                     ["t", "buzz.solo"],
                                   ]

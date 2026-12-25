@@ -7,6 +7,7 @@ import { MAX_QUIET, quietPeople } from "./quiet-mentions";
 import { profileTarget } from "../profiles/target";
 import {
   memo,
+  useId,
   useMemo,
   useLayoutEffect,
   useRef,
@@ -70,6 +71,7 @@ import { scanMarkdown } from "../relay/message-content";
 import { pastedMentionRanges } from "./pasted-mentions";
 import type {
   AnnotationObservation,
+  ComposerObservation,
   ComposerResource,
 } from "../conversation/contracts";
 import {
@@ -147,6 +149,14 @@ import {
   shownAnnotations,
   type AnnotationMark,
 } from "./composer-annotations";
+import {
+  acceptSuggestion,
+  dismissSuggestion,
+  drawnSuggestion,
+  showSuggestion,
+  suggestionPlugin,
+  type SuggestionMark,
+} from "./composer-suggestion";
 import {
   buzzCopyDocument,
   externalLinkMarkdown,
@@ -652,6 +662,17 @@ export function EditableInput({
     { apply(): boolean; resolve(applied: boolean): void }[]
   >([]);
   const pointing = useRef(false);
+  const suggestionDescriptionId = useId();
+  const [shownSuggestion, setShownSuggestion] = useState<string | undefined>(
+    undefined,
+  );
+  const tabPassThrough = useRef(false);
+  const [keyboardPassThrough, setKeyboardPassThrough] = useState(false);
+  const setTabPassThrough = (value: boolean) => {
+    if (tabPassThrough.current === value) return;
+    tabPassThrough.current = value;
+    setKeyboardPassThrough(value);
+  };
   /** Set while the drag auto-scroll replays a move, which scrolls on its own. */
   const replaying = useRef(false);
   const nativeEditing = useRef(false);
@@ -666,6 +687,9 @@ export function EditableInput({
     settleHeld(): void;
     /** Nests the caret's list item, or outdents it; false outside a list. */
     indent(outdent: boolean): boolean;
+    /** Tab inserts the drawn inline suggestion, Escape hides it; false when
+     * none is drawn. */
+    suggestionKey(key: "Tab" | "Escape"): boolean;
   } | null>(null);
 
   useLayoutEffect(() => {
@@ -785,6 +809,12 @@ export function EditableInput({
     );
     let editor: EditorView;
     let released = false;
+    let shownSuggestionText: string | undefined;
+    const syncShownSuggestion = (text: string | undefined) => {
+      if (shownSuggestionText === text) return;
+      shownSuggestionText = text;
+      setShownSuggestion(text);
+    };
     // Retained by the pending token/history, including mixed inline marks.
     const pastedMentionFragments = new WeakMap<object, Fragment>();
     const literalMention = (token: EditorNode): EditorNode | Fragment => {
@@ -957,6 +987,7 @@ export function EditableInput({
         formats = next.join();
         current.current.onFormatsChange(next);
       }
+      syncShownSuggestion(drawnSuggestion(editor.state)?.text);
       editor.dom.dispatchEvent(new Event("select"));
     };
     // A long paste paints as text first; its chips follow after that paint, so
@@ -1256,7 +1287,8 @@ export function EditableInput({
           if (
             state.doc.childCount === 1 &&
             first?.type === composerSchema.nodes.paragraph &&
-            first.content.size === 0
+            first.content.size === 0 &&
+            !drawnSuggestion(state)
           ) {
             ranges.push(
               Decoration.node(0, first.nodeSize, {
@@ -1294,10 +1326,14 @@ export function EditableInput({
       },
     });
     let observed: { doc: EditorNode; value: AnnotationObservation } | undefined;
+    let suggestionObserved:
+      | { state: EditorState; value: ComposerObservation }
+      | undefined;
     const annotations = annotationPlugin(
       styles.annotation ?? "",
       () => composing.current || !!editor?.composing,
     );
+    const suggestions = suggestionPlugin(styles.suggestion ?? "");
     const state = (doc = initial) => {
       if (endsWithTable(doc))
         doc = doc.copy(doc.content.addToEnd(paragraph.create()));
@@ -1313,6 +1349,7 @@ export function EditableInput({
           keptAgentsSpacePlugin(() => current.current.keepsAgent),
           normalize,
           annotations,
+          suggestions,
           keptAgentsPlugin(
             () => current.current.keepsAgent,
             // A drag narrows once it ends, so its anchor stays put.
@@ -4129,6 +4166,9 @@ export function EditableInput({
             separateHistory = savedSeparateHistory;
             emitted.current = savedDraft;
             editor.updateState(saved);
+            // Its suggester may have retired since; the host shows a current one.
+            const clear = showSuggestion(editor.state, 0, undefined);
+            if (clear) editor.dispatch(clear);
             tokenViews();
             selected();
           };
@@ -4180,6 +4220,49 @@ export function EditableInput({
           const tr = showAnnotations(editor.state, revision, marks);
           if (tr) editor.dispatch(tr);
           return !!tr || !marks.length;
+        },
+      },
+      suggestionObservation: {
+        configurable: true,
+        value: () => {
+          if (
+            view.current !== editor ||
+            !editable() ||
+            composing.current ||
+            editor.composing ||
+            !editor.hasFocus()
+          ) {
+            suggestionObserved = undefined;
+            return null;
+          }
+          const { doc, selection } = editor.state;
+          if (
+            suggestionObserved?.state.doc !== doc ||
+            !suggestionObserved.state.selection.eq(selection)
+          ) {
+            const source = projection();
+            suggestionObserved = {
+              state: editor.state,
+              value: Object.freeze({
+                revision: annotationRevision(doc),
+                text: source.draft.text,
+                start: source.source(selection.from),
+                end: source.source(selection.to),
+              }),
+            };
+          }
+          return suggestionObserved.value;
+        },
+      },
+      showSuggestion: {
+        configurable: true,
+        value: (revision: number, mark: SuggestionMark | undefined) => {
+          if (view.current !== editor) return !mark;
+          if (mark && (!editable() || composing.current || editor.composing))
+            return false;
+          const tr = showSuggestion(editor.state, revision, mark);
+          if (tr) editor.dispatch(tr);
+          return !!tr || !mark;
         },
       },
       replaceAnnotation: {
@@ -4266,6 +4349,30 @@ export function EditableInput({
           composerSchema.nodes.list_item,
         )(editor.state, (tr) => editor.dispatch(closeHistory(tr)));
       },
+      suggestionKey(key) {
+        if (!editable() || composing.current || editor.composing) return false;
+        const handled =
+          key === "Tab"
+            ? acceptSuggestion(editor.state)
+            : dismissSuggestion(editor.state);
+        if (!handled) return false;
+        const before = editor.state.doc;
+        editor.dispatch(handled.tr.scrollIntoView());
+        if (key === "Escape") {
+          handled.mark.dismiss();
+          return true;
+        }
+        // The length limit can refuse the insertion; then the suggestion is
+        // hidden and not reported as accepted.
+        if (editor.state.doc === before) {
+          const hidden = dismissSuggestion(editor.state);
+          if (hidden) editor.dispatch(hidden.tr);
+          return true;
+        }
+        separateHistory = true;
+        handled.mark.accept();
+        return true;
+      },
       sync(next, reset = false) {
         if (!reset) {
           const current = projection().draft;
@@ -4313,6 +4420,7 @@ export function EditableInput({
       api.current = null;
       openAnnotation.current = undefined;
       composing.current = false;
+      syncShownSuggestion(undefined);
       for (const held of heldSettles.current.splice(0)) held.resolve(false);
       // Destroy removes editing attributes. Wait until React detaches the
       // focused node so this does not trigger layout during the commit.
@@ -4402,6 +4510,14 @@ export function EditableInput({
       `table-${key}`,
     );
   });
+  const describedBy =
+    [
+      events["aria-describedby"],
+      shownSuggestion ? suggestionDescriptionId : undefined,
+    ]
+      .filter(Boolean)
+      .join(" ") || undefined;
+
   return (
     <>
       {/* biome-ignore lint/a11y/useSemanticElements: ProseMirror owns this native editing surface. */}
@@ -4412,11 +4528,13 @@ export function EditableInput({
         data-composer-input=""
         aria-multiline="true"
         aria-label={events["aria-label"] ?? placeholder}
+        aria-describedby={describedBy}
         aria-disabled={disabled || undefined}
         tabIndex={disabled ? -1 : 0}
         className={`ProseMirror ${styles.input ?? ""}`}
         onPointerDown={(event) => {
           pointing.current = true;
+          setTabPassThrough(false);
           events.onPointerDown?.(event as never);
         }}
         onPointerUp={(event) => {
@@ -4424,6 +4542,14 @@ export function EditableInput({
           events.onPointerUp?.(event as never);
         }}
         onFocus={(event) => {
+          if (event.target === event.currentTarget) {
+            setTabPassThrough(
+              !pointing.current &&
+                event.currentTarget.ownerDocument.documentElement.hasAttribute(
+                  "data-keyboard-navigation",
+                ),
+            );
+          }
           // Returning by keyboard or a host's focus handoff (such as choosing
           // its tab) resumes the editor's own caret. Mac WebKit can otherwise
           // keep painting the native caret from before the editor was hidden;
@@ -4441,6 +4567,10 @@ export function EditableInput({
           }
           events.onFocus?.(event as never);
         }}
+        onBlur={(event) => {
+          setTabPassThrough(false);
+          events.onBlur?.(event as never);
+        }}
         onKeyDown={(event) => {
           if (
             composing.current ||
@@ -4448,6 +4578,17 @@ export function EditableInput({
             event.nativeEvent.keyCode === 229
           )
             return;
+          const passTabThrough = event.key === "Tab" && tabPassThrough.current;
+          if (
+            event.key !== "Tab" &&
+            event.key !== "Shift" &&
+            event.key !== "Control" &&
+            event.key !== "Alt" &&
+            event.key !== "Meta" &&
+            event.key !== "CapsLock"
+          ) {
+            setTabPassThrough(false);
+          }
           events.onKeyDown?.(event as KeyboardEvent<ComposerInputElement>);
           const apple = isApplePlatform(navigator.platform);
           if (
@@ -4462,7 +4603,21 @@ export function EditableInput({
             openAnnotation.current?.(view.current.state.selection.head)
           )
             event.preventDefault();
-          // After the host, which claims Tab to accept a completion.
+          // After the host, which claims Tab and Escape for a completion
+          // list, and before indenting.
+          if (
+            !event.defaultPrevented &&
+            !passTabThrough &&
+            (event.key === "Tab" || event.key === "Escape") &&
+            !event.altKey &&
+            !event.metaKey &&
+            !event.ctrlKey &&
+            !event.shiftKey &&
+            api.current?.suggestionKey(event.key)
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
           if (
             !event.defaultPrevented &&
             event.key === "Tab" &&
@@ -4501,6 +4656,7 @@ export function EditableInput({
         }}
         onCompositionStart={(event) => {
           composing.current = true;
+          setTabPassThrough(false);
           events.onCompositionStart?.(event as never);
         }}
         onCompositionEnd={(event) => {
@@ -4516,6 +4672,13 @@ export function EditableInput({
           events.onCompositionEnd?.(event as never);
         }}
       />
+      {shownSuggestion && (
+        <span id={suggestionDescriptionId} className="sr-only">
+          {keyboardPassThrough
+            ? `Inline suggestion "${shownSuggestion}". Tab moves focus until another key is pressed, Escape dismisses.`
+            : `Inline suggestion "${shownSuggestion}". Press Tab to insert, Escape to dismiss.`}
+        </span>
+      )}
       {tables}
       {[...imageHosts.current].map(([element, { key, node }]) =>
         createPortal(

@@ -320,11 +320,11 @@ it("tells a subscriber about changes from the registry and from each owner", () 
 it("lets every plugin read and subscribe, and only one that declares host.deviceSettingWrites set", async () => {
   const appearance = createAppearance(window);
   const root = new Context();
-  const provided = provideDeviceSettings(root, deviceSettings(appearance));
   const scopes = new Map<string, CordisContext>();
   const runtime = new PluginRuntime(root, async ({ manifest }) => ({
     apply: (ctx) => void scopes.set(manifest.id, ctx),
   }));
+  const { service: provided } = provideDeviceSettings(root, appearance);
   const plugin = (id: string, host?: PluginInfo["manifest"]["host"]) => ({
     manifest: { id, name: id, apiVersion: 1 as const, ...(host && { host }) },
     source: "external" as const,
@@ -461,4 +461,407 @@ it("lets an agent turn avatar animation off and on, and an open avatar and the S
   page.unmount();
   avatar.unmount();
   appearance.dispose();
+});
+
+it("lists plugins' own settings while they run, under their plugin's ID", async () => {
+  const appearance = createAppearance(window);
+  const root = new Context();
+  const scopes = new Map<string, CordisContext>();
+  const runtime = new PluginRuntime(root, async ({ manifest }) => ({
+    apply: (ctx) => void scopes.set(manifest.id, ctx),
+  }));
+  // A replaced revision stays loaded until this settles.
+  let drained = () => {};
+  runtime.drainReplaced(
+    () =>
+      new Promise<void>((resolve) => {
+        drained = resolve;
+      }),
+  );
+  const { settings } = provideDeviceSettings(root, appearance);
+  const plugin = (id: string, revision = "one") => ({
+    manifest: {
+      id,
+      name: id,
+      apiVersion: 1 as const,
+      ...(id === "example.writer" && { host: { deviceSettingWrites: true } }),
+      ...(id === "example.mover" && { host: { pluginSettingWrites: true } }),
+    },
+    source: "external" as const,
+    enabled: true,
+    revision,
+    previous: null,
+    reloadable: true,
+    error: null,
+  });
+  const ids = [
+    "example.rows-plus",
+    "example.2fa",
+    "appearance",
+    "example.writer",
+    "example.mover",
+  ];
+  runtime.reconcile(ids.map((id) => plugin(id)));
+  await vi.waitFor(() => expect(scopes.size).toBe(5));
+  const service = (id: string) => scopes.get(id)?.reflect.get("deviceSettings");
+  const rows = service("example.rows-plus");
+
+  let compact = false;
+  const listeners = new Set<() => void>();
+  const own = {
+    id: "compact",
+    description: "Compact rows.",
+    schema: { type: "boolean" },
+    read: () => ({ value: compact }),
+    write: (value: unknown) => {
+      if (localStorage.getItem("full") === "yes")
+        throw new Error("Storage is full");
+      compact = value === true;
+      for (const listener of listeners) listener();
+    },
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+  } as const;
+
+  const changed = vi.fn();
+  let stop = settings.subscribe(changed);
+  const unregister = rows.register(own);
+  expect(changed).toHaveBeenCalledTimes(1);
+  expect(settings.get("example.rows_plus.compact")).toMatchObject({
+    value: false,
+    saved: true,
+    schema: { type: "boolean" },
+  });
+  expect(settings.list().at(-1)?.key).toBe("example.rows_plus.compact");
+  // Agents set it through the same registry, and hear the plugin's own
+  // changes.
+  expect(settings.set("example.rows_plus.compact", true).value).toBe(true);
+  expect(changed).toHaveBeenCalledTimes(2);
+  expect(() => settings.set("example.rows_plus.compact", "yes")).toThrow(
+    "true or false",
+  );
+  localStorage.setItem("full", "yes");
+  expect(() => settings.set("example.rows_plus.compact", false)).toThrow(
+    "Storage is full",
+  );
+  localStorage.removeItem("full");
+
+  // Every plugin reads other plugins' settings and changes its own; changing
+  // another plugin's needs host.pluginSettingWrites, and Buzz's needs
+  // host.deviceSettingWrites, as install review says.
+  const writer = service("example.writer");
+  const mover = service("example.mover");
+  const reader = service("example.2fa");
+  expect(reader.get("example.rows_plus.compact").value).toBe(true);
+  expect(reader.list().map((state: { key: string }) => state.key)).toContain(
+    "example.rows_plus.compact",
+  );
+  expect(() => reader.set("example.rows_plus.compact", false)).toThrow(
+    "Declare host.pluginSettingWrites",
+  );
+  expect(() => writer.set("example.rows_plus.compact", false)).toThrow(
+    "Declare host.pluginSettingWrites",
+  );
+  expect(settings.get("example.rows_plus.compact").value).toBe(true);
+  expect(rows.set("example.rows_plus.compact", false).value).toBe(false);
+  expect(mover.set("example.rows_plus.compact", true).value).toBe(true);
+  expect(mover.set("example.rows_plus.compact", false).value).toBe(false);
+  expect(compact).toBe(false);
+  expect(() => mover.set("appearance.mode", "dark")).toThrow(
+    "Declare host.deviceSettingWrites",
+  );
+  expect(writer.set("appearance.mode", "dark").value).toBe("dark");
+
+  // Every plugin ID makes a key, digits leading a segment included.
+  service("example.2fa").register({ ...own, id: "enabled" });
+  expect(settings.get("example.2fa.enabled").value).toBe(compact);
+
+  // Names stay in the plugin's own area, can't be taken twice, and only the
+  // runtime's own owner can register.
+  expect(() => rows.register({ ...own, id: "Bad-Name" })).toThrow(
+    "lowercase letters",
+  );
+  expect(() => rows.register(own)).toThrow("is taken");
+  // Buzz's own areas aren't any plugin's, existing keys or new ones.
+  expect(() => service("appearance").register({ ...own, id: "mode" })).toThrow(
+    "appearance is Buzz's own area",
+  );
+  expect(() => service("appearance").register({ ...own, id: "theme" })).toThrow(
+    "appearance is Buzz's own area",
+  );
+  const scope = scopes.get("example.rows-plus");
+  const forged = scope
+    ?.extend({ pluginOwner: { ...scope.pluginOwner } })
+    .reflect.get("deviceSettings");
+  expect(() => forged.register({ ...own, id: "free" })).toThrow(
+    "Only a plugin",
+  );
+
+  // The definition is checked and copied when it is registered.
+  for (const schema of [
+    undefined,
+    { type: "string" },
+    { type: "string", enum: [] },
+    { type: "integer", minimum: 2, maximum: 1, multipleOf: 1 },
+    {
+      type: "integer",
+      minimum: -2,
+      maximum: Number.MAX_SAFE_INTEGER,
+      multipleOf: 2,
+    },
+    { type: "number" },
+  ])
+    expect(() => rows.register({ ...own, id: "bad", schema })).toThrow(
+      "schema",
+    );
+  expect(() => rows.register({ ...own, id: "bad", read: undefined })).toThrow(
+    "read must be a function",
+  );
+  const options = ["a", "b"];
+  let choice = "a";
+  rows.register({
+    ...own,
+    id: "choice",
+    schema: { type: "string", enum: options },
+    read: () => ({ value: choice }),
+    write: (value: unknown) => {
+      choice = String(value);
+    },
+  });
+  options.push("c");
+  expect(() => settings.set("example.rows_plus.choice", "c")).toThrow(
+    '"a", "b"',
+  );
+  expect(Object.isFrozen(settings.get("example.rows_plus.choice").schema)).toBe(
+    true,
+  );
+
+  // A setting that reads a value outside its schema, or throws, is left out
+  // of the list and the rest, Buzz's own included, still work.
+  const reported = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.stubGlobal("reportError", undefined);
+  choice = "z";
+  rows.register({
+    ...own,
+    id: "broken",
+    read: () => {
+      throw new Error("unreadable");
+    },
+  });
+  const keys = settings.list().map((state) => state.key);
+  expect(keys).toContain("appearance.mode");
+  expect(keys).toContain("example.rows_plus.compact");
+  expect(keys).not.toContain("example.rows_plus.choice");
+  expect(keys).not.toContain("example.rows_plus.broken");
+  expect(() => settings.get("example.rows_plus.choice")).toThrow(
+    "which its schema doesn't allow",
+  );
+  expect(settings.set("appearance.mode", "dark").value).toBe("dark");
+
+  // A source that returns no unsubscribe, or throws from it, can't stop the
+  // others from stopping.
+  rows.register({ ...own, id: "deaf", subscribe: () => undefined });
+  rows.register({
+    ...own,
+    id: "loud",
+    subscribe: () => () => {
+      throw new Error("won't stop");
+    },
+  });
+  // Sources are joined while any subscription is open: close them all.
+  stop();
+  const extra = settings.subscribe(() => {});
+  const before = listeners.size;
+  expect(() => extra()).not.toThrow();
+  expect(listeners.size).toBe(before - 1);
+  stop = settings.subscribe(changed);
+  vi.unstubAllGlobals();
+  reported.mockRestore();
+
+  // Gone once unregistered, and its key free again, even to a subscriber
+  // told of the removal.
+  let again: (() => void) | undefined;
+  const reregister = settings.subscribe(() => {
+    if (
+      again ||
+      settings.list().some(({ key }) => key === "example.rows_plus.compact")
+    )
+      return;
+    again = rows.register(own);
+  });
+  unregister();
+  reregister();
+  expect(again).toBeTypeOf("function");
+  expect(settings.get("example.rows_plus.compact").value).toBe(compact);
+  again?.();
+  expect(() => settings.get("example.rows_plus.compact")).toThrow(
+    "No Buzz setting",
+  );
+  rows.register(own);
+
+  // A new revision registers the same key while the old one drains, and only
+  // the active revision's is listed.
+  runtime.reconcile([
+    plugin("example.rows-plus", "two"),
+    plugin("example.2fa"),
+    plugin("appearance"),
+  ]);
+  await vi.waitFor(() =>
+    expect(scopes.get("example.rows-plus")?.pluginOwner?.revision).toBe("two"),
+  );
+  service("example.rows-plus").register(own);
+  expect(
+    settings
+      .list()
+      .filter((state) => state.key === "example.rows_plus.compact"),
+  ).toHaveLength(1);
+  // The replaced revision still runs, but the setting is its replacement's.
+  const kept = compact;
+  expect(() => rows.set("example.rows_plus.compact", !kept)).toThrow(
+    "This plugin was replaced; the setting was not changed.",
+  );
+  expect(compact).toBe(kept);
+  drained();
+  // A handle the replaced revision kept, such as a leftover timer's, changes
+  // nothing once that revision has stopped.
+  await vi.waitFor(() =>
+    expect(() => rows.set("example.rows_plus.compact", !compact)).toThrow(
+      "This plugin has stopped; the setting was not changed.",
+    ),
+  );
+  expect(
+    service("example.rows-plus").set("example.rows_plus.compact", !compact)
+      .value,
+  ).toBe(compact);
+
+  // Stopping the plugin ends its settings and leaves the others'.
+  runtime.reconcile([plugin("example.2fa"), plugin("appearance")]);
+  await vi.waitFor(() =>
+    expect(() => settings.get("example.rows_plus.compact")).toThrow(
+      "No Buzz setting",
+    ),
+  );
+  expect(settings.get("example.2fa.enabled").value).toBe(compact);
+  stop();
+  await runtime.dispose();
+  await root.fiber.dispose();
+  appearance.dispose();
+});
+
+it("tells a subscriber that subscribes again on each change once per registration", async () => {
+  const appearance = createAppearance(window);
+  const root = new Context();
+  const scopes = new Map<string, CordisContext>();
+  const runtime = new PluginRuntime(root, async ({ manifest }) => ({
+    apply: (ctx) => void scopes.set(manifest.id, ctx),
+  }));
+  const { settings } = provideDeviceSettings(root, appearance);
+  runtime.reconcile([
+    {
+      manifest: { id: "example.rows", name: "Rows", apiVersion: 1 as const },
+      source: "external" as const,
+      enabled: true,
+      revision: "one",
+      previous: null,
+      reloadable: true,
+      error: null,
+    },
+  ]);
+  await vi.waitFor(() => expect(scopes.size).toBe(1));
+  // Rebuilds its subscription whenever it hears a change, as a component
+  // whose effect depends on the settings might. Bounded, so a regression
+  // fails rather than hangs.
+  let heard = 0;
+  let stop = () => {};
+  const onChange = () => {
+    heard += 1;
+    if (heard > 50) return;
+    stop();
+    stop = settings.subscribe(onChange);
+  };
+  stop = settings.subscribe(onChange);
+  scopes
+    .get("example.rows")
+    ?.reflect.get("deviceSettings")
+    .register({
+      id: "compact",
+      description: "Compact rows.",
+      schema: { type: "boolean" },
+      read: () => ({ value: false }),
+      write: () => {},
+      subscribe: () => () => {},
+    });
+  expect(heard).toBe(1);
+  stop();
+});
+
+it("hears the rest when a plugin setting's subscribe throws, and reports it once", async () => {
+  const appearance = createAppearance(window);
+  const root = new Context();
+  const scopes = new Map<string, CordisContext>();
+  const runtime = new PluginRuntime(root, async ({ manifest }) => ({
+    apply: (ctx) => void scopes.set(manifest.id, ctx),
+  }));
+  const { settings } = provideDeviceSettings(root, appearance);
+  runtime.reconcile([
+    {
+      manifest: { id: "example.rows", name: "Rows", apiVersion: 1 as const },
+      source: "external" as const,
+      enabled: true,
+      revision: "one",
+      previous: null,
+      reloadable: true,
+      error: null,
+    },
+  ]);
+  await vi.waitFor(() => expect(scopes.size).toBe(1));
+  const reported = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.stubGlobal("reportError", undefined);
+  const service = scopes.get("example.rows")?.reflect.get("deviceSettings");
+  const base = {
+    description: "A preference.",
+    schema: { type: "boolean" },
+    read: () => ({ value: false }),
+    write: () => {},
+  } as const;
+  service.register({
+    ...base,
+    id: "broken",
+    subscribe: () => {
+      throw new Error("can't listen");
+    },
+  });
+  let value = false;
+  const listeners = new Set<() => void>();
+  service.register({
+    ...base,
+    id: "working",
+    read: () => ({ value }),
+    write: (next: unknown) => {
+      value = next === true;
+      for (const listener of listeners) listener();
+    },
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+  });
+  const heard = vi.fn();
+  let stop = () => {};
+  expect(() => {
+    stop = settings.subscribe(heard);
+  }).not.toThrow();
+  expect(
+    reported.mock.calls.filter(([error]) =>
+      String((error as Error)?.message).includes("can't listen"),
+    ),
+  ).toHaveLength(1);
+  settings.set("example.rows.working", true);
+  expect(heard).toHaveBeenCalledTimes(1);
+  stop();
+  expect(listeners.size).toBe(0);
+  vi.unstubAllGlobals();
+  reported.mockRestore();
 });

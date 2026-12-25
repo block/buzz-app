@@ -932,6 +932,8 @@ fn bundled_manifests_for(gateway: Option<&gateway::Native>) -> Vec<Manifest> {
             "../../../src/bundled/changesets/manifest.json"
         ))
         .expect("changesets manifest"),
+        serde_json::from_str(include_str!("../../../src/bundled/groups/manifest.json"))
+            .expect("groups manifest"),
     ];
     manifests.extend(org_plugins().into_iter().map(|plugin| plugin.manifest));
     manifests
@@ -962,6 +964,7 @@ fn enabled_by_default(id: &str) -> bool {
             | "buzz.scheduled"
             | "buzz.repos"
             | "buzz.agents"
+            | "buzz.groups"
             | "buzz.claude-code"
             | "buzz.codex"
             | "buzz.goose"

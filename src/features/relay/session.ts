@@ -54,7 +54,10 @@ import { createMemberAdministration } from "../channel-members/administration";
 import { createChannelLifecycle } from "./channel-lifecycle";
 import { createChannelDetails } from "./channel-details";
 import { canonicalDetailsName } from "./channel-details-protocol";
-import { channelIdentityUnsupported } from "./channel-labels";
+import {
+  channelIdentityUnsupported,
+  groupsUnsupported,
+} from "./channel-labels";
 import { createWorkflows } from "../workflows/capability";
 import {
   isWorkflowOperation,
@@ -1861,6 +1864,7 @@ export function createRelaySession(
           ...(transport.liveLag !== undefined
             ? { liveLag: transport.liveLag }
             : {}),
+          groups: transport.groups,
           media: (url, size) => transport.media(url, size),
           statuses: {
             image: (author) => {
@@ -1957,6 +1961,7 @@ export function createRelaySession(
     reader: transport && !options.cachedOnly ? requests.reader : undefined,
     writer: transport?.channelDetails,
     labels: transport?.channelIdentity === true,
+    mentionableGroups: transport?.mentionableGroups === true,
     viewer: transport?.viewer ?? "",
     relayAuthor: transport?.relayAuthor ?? "",
     rosterAuthors,
@@ -3868,6 +3873,7 @@ export function createRelaySession(
               {
                 labels: input.labels,
                 system: input.system,
+                group: input.group,
                 migration: input.migration,
               },
             ),
@@ -3891,7 +3897,11 @@ export function createRelaySession(
               throw new Error("Setup is awaiting exact relay confirmation");
           },
           refresh: (id, member, input) =>
-            channelWrites.refresh(id, { member, system: input.system }, false),
+            channelWrites.refresh(
+              id,
+              { member, system: input.system, group: input.group },
+              false,
+            ),
           canvasHead: async (id) => (await channelKit.canvas.read(id))?.id,
           async preflight(input) {
             checkDetails(input);
@@ -4132,10 +4142,14 @@ export function createRelaySession(
       // signed may still be retried below.
       const unsupported =
         (!!input.labels?.length || input.system === true) &&
-        !transport.channelIdentity;
+        !transport.channelIdentity
+          ? channelIdentityUnsupported
+          : input.group === true && !transport.groups
+            ? groupsUnsupported
+            : undefined;
       await writes?.ready;
       if (channelSetup) {
-        if (unsupported) throw channelIdentityUnsupported();
+        if (unsupported) throw unsupported();
         const run = channelSetup.run(input, transport.viewer);
         let opened: string | undefined;
         void run.completion.catch((error) => {
@@ -4164,12 +4178,13 @@ export function createRelaySession(
           ? { labels: freezeArray([...new Set(input.labels)]) }
           : {}),
         ...(input.system ? { system: true as const } : {}),
+        ...(input.group ? { group: true as const } : {}),
         migration: input.migration,
       };
       const signature = JSON.stringify(normalized);
       if (unconfirmed?.signature !== signature) {
         abandon();
-        if (unsupported) throw channelIdentityUnsupported();
+        if (unsupported) throw unsupported();
         const id = crypto.randomUUID();
         unconfirmed = {
           signature,
@@ -4185,6 +4200,7 @@ export function createRelaySession(
             {
               labels: normalized.labels,
               system: normalized.system,
+              group: normalized.group,
               migration: normalized.migration,
             },
           ),
@@ -4200,7 +4216,11 @@ export function createRelaySession(
         );
         await channelWrites.refresh(
           pending.id,
-          { member: transport.viewer, system: pending.input.system },
+          {
+            member: transport.viewer,
+            system: pending.input.system,
+            group: pending.input.group,
+          },
           false,
         );
         await writes?.outbox.dismiss(pending.operation);

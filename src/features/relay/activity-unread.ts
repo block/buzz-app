@@ -1278,6 +1278,7 @@ function relayReading(
 /** Prefix and single-message reads: saved locally first, then sent. */
 function readMarks(
   base: UnreadCapability,
+  rows: RelayRows,
   intents: ActivityIntents,
   send: Send,
   marks: MessageMarks,
@@ -1323,7 +1324,17 @@ function readMarks(
     messageIds: readonly string[],
   ) => {
     const sent = intents.timeline(channelId, messageIds);
+    const reminder = () => {
+      const row = rows.row({ kind: "channel", channelId });
+      return row?.kind === "solo" ? row.unreadFrom : undefined;
+    };
+    const clicked = reminder();
     return async () => {
+      // Any original prefix can clear an earlier mark synced since the click.
+      if (reminder() !== clicked)
+        throw new Error(
+          "The unread message changed. Choose Mark as read again.",
+        );
       const result = await base.markTimelineRead(channelId, messageIds);
       send(sent);
       return result;
@@ -1652,7 +1663,7 @@ export function createActivityUnread({
       marks.leave(visit);
       base.leave(visit);
     },
-    ...readMarks(base, intents, send, marks),
+    ...readMarks(base, rows, intents, send, marks),
     ...rowMarks(
       base,
       rows,

@@ -5,6 +5,7 @@
 // next new conversation, so that starts without a spawn. A one-off turn (a
 // watch or timer wake) gets a new session of its own, which is never saved,
 // resumed or shared.
+import { abortable } from "../../shared/abortable";
 import { steerPrompt } from "./prompt";
 import { coreMemorySection } from "../../features/agent-harness/core-memory";
 import { unframed } from "../../features/agent-harness/plugin-wake";
@@ -1266,18 +1267,6 @@ export class AgentSessions {
   }
 }
 
-/** `work`, or a rejection with `signal`'s reason once it aborts. */
-function abortable<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return work;
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    if (signal.aborted) abort();
-    signal.addEventListener("abort", abort, { once: true });
-    work
-      .then(resolve, reject)
-      .finally(() => signal.removeEventListener("abort", abort));
-  });
-}
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 

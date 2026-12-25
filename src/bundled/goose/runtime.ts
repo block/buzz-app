@@ -148,9 +148,9 @@ import {
 import { forwardedTurn, type GatewayProvider } from "./forwarded";
 import { marked, sessionTags, unforged } from "./transcript";
 import { reportReplies } from "./usage";
+import { abortable } from "../../shared/abortable";
 import {
   absolute,
-  abortable,
   AgentProcess,
   AgentSessions,
   localSessions,

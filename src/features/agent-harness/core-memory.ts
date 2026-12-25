@@ -1,5 +1,6 @@
 // An agent's memory as the harness plugins read it and show it to their
 // agents, through the reads of the agent's community.
+import { abortable } from "../../shared/abortable";
 import type { AgentReads, MemoryListing } from "../agents/reads";
 
 /** How long a shared read may take; each caller can stop waiting sooner. It
@@ -163,15 +164,4 @@ function tail(text: string) {
   let start = bytes.length - NOTE_LIMIT;
   while (((bytes[start] ?? 0) & 0xc0) === 0x80) start += 1;
   return `[older part of this note left out]\n${new TextDecoder().decode(bytes.subarray(start))}`;
-}
-
-/** Stops waiting when `signal` aborts, even if the read itself does not. */
-export function abortable<T>(promise: Promise<T>, signal: AbortSignal) {
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    void promise
-      .then(resolve, reject)
-      .finally(() => signal.removeEventListener("abort", abort));
-  });
 }

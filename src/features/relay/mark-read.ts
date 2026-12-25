@@ -1,7 +1,11 @@
 import { hasEventProof, type ReadFilter } from "./events";
 import { viewerMember } from "./membership";
 import type { RelaySession } from "./session";
-import { isThreadContent, threadChannel } from "./thread-reference";
+import {
+  isThreadContent,
+  threadChannel,
+  threadReference,
+} from "./thread-reference";
 
 const CONTENT = [9, 40002, 40008];
 
@@ -12,7 +16,7 @@ export type MarkReadTarget = Readonly<{
   answeredAt: number;
 }>;
 /** `kept_unread`: the owner marked the message unread themselves. */
-export type MarkReadStatus = "read" | "kept_unread";
+export type MarkReadStatus = "read" | "kept_unread" | "conversation_unread";
 
 /** Marks one message read for `owner` in their own `session`, as Mark as read
  * does but never reading the replies under it. The caller has checked that the
@@ -105,5 +109,18 @@ export async function markOwnerMessageRead(
       { cause },
     );
   }
-  return "read";
+  // A single-message read leaves the relay position alone. Even when this
+  // message is the preview and the only local unread, mark_through could
+  // clear unseen arrivals or a manual flag indistinguishable from unread.
+  // Use the same projected row as the sidebar, including relay-only unreads.
+  checkAccess();
+  const rootId = threadReference(message)?.rootId;
+  const scope = unread.snapshot(
+    rootId
+      ? { kind: "thread", channelId, rootId }
+      : { kind: "channel", channelId },
+  );
+  return scope.manual !== "none" || (scope.row ?? scope).observedCount
+    ? "conversation_unread"
+    : "read";
 }

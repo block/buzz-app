@@ -1,5 +1,5 @@
 // `mark_read`: an agent running here marks one message read for its owner once
-// they have answered it, where it was posted and in Activity.
+// they have answered it.
 import { relayedSource } from "../features/agent-harness/turn-records";
 import { parseBuzzLink } from "../features/navigation/buzz-links";
 import { hasEventProof, type RelayEvent } from "../features/relay/events";
@@ -11,7 +11,7 @@ export const MARK_READ_TOOL: Tool = {
   name: "mark_read",
   title: TOOL_TITLES.mark_read,
   description:
-    "Mark one message read for your owner, where it was posted and in Activity. Other unread messages in its thread stay unread.\nUse after your owner answers something you brought them, or when they ask. You must be able to read its channel and your owner must belong to it. If the status is kept_unread, your owner marked the message unread and it stayed unread. Do not retry.",
+    "Mark one message read for your owner. Other messages stay unchanged.\nUse after your owner answers something you brought them, or when they ask. You must be able to read its channel and your owner must belong to it. conversation_unread means the message was marked read but its conversation still shows unread, even in Activity. kept_unread means your owner marked the message unread and it stayed unread. Do not retry either status.",
   inputSchema: {
     type: "object",
     properties: {

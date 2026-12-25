@@ -58,6 +58,12 @@ export function nativeToolClient(client: BuzzClient, call: NativeCall) {
   clients.set(client, call);
 }
 
+// Neither a plugin tool nor its operation provider gets these owner actions.
+function pluginClient(client: BuzzClient) {
+  const { settings: _, workspaces: __, markRead: ___, ...plugin } = client;
+  return plugin;
+}
+
 export async function callAddedTool(
   client: BuzzClient,
   context: Context,
@@ -70,14 +76,7 @@ export async function callAddedTool(
     operation?: Readonly<{ proof: AgentToolProof; check(): void }>;
   }>,
 ) {
-  const {
-    settings: _,
-    bestie: __,
-    markRead: _markRead,
-    workspaces: ___,
-    queueMessage: ____,
-    ...plugin
-  } = client;
+  const { bestie, queueMessage: _, ...plugin } = pluginClient(client);
   const native = clients.get(client);
   const queue = messageQueues.get(tool);
   const channel = context.channel;
@@ -85,7 +84,7 @@ export async function callAddedTool(
   try {
     const scoped: BuzzClient = {
       ...plugin,
-      ...(operation && __ ? { bestie: __ } : {}),
+      ...(operation && bestie ? { bestie } : {}),
       ...(native && queue && channel
         ? {
             queueMessage: (input) =>
@@ -197,10 +196,8 @@ export async function callToolOperation(
       content: { title: registered.name, arguments: JSON.parse(input) },
     });
     check();
-    // Nor the owner's workspaces: only the agent's own tools file in them.
-    const { settings: _, workspaces: __, ...plugin } = client;
     const authority = Object.freeze({
-      client: Object.freeze(plugin),
+      client: Object.freeze(pluginClient(client)),
       context,
       signal: native.signal,
       viewer: current.viewer,

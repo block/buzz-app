@@ -37966,8 +37966,7 @@ describe("agent gateway gate", () => {
 it("checks a provider operation and admits one exact proposal from a consumer tool", async () => {
   const f = await setup();
   await f.service.create({ type: "example/echo", name: "Worker" });
-  const handle = f.plugin.agents.handle(bot);
-  if (!handle) throw new Error("Expected running agent");
+  const handle = await handleOf(f.run, f.emit);
   const provider = f.plugin.agents.createToolOperation("proposal");
   const other = f.plugin.agents.createToolOperation("other");
   const consumer = f.ctx
@@ -38016,6 +38015,9 @@ it("checks a provider operation and admits one exact proposal from a consumer to
         "No matching",
       );
       authority = provider.resolve(issued, args);
+      expect(client.markRead).toBeDefined();
+      expect(_client).not.toHaveProperty("markRead");
+      expect(authority.client).not.toHaveProperty("markRead");
       expect(authority.client.key).toBe(handle.key);
       expect(authority.client.pubkey).toBe(bot);
       expect(authority.client.owner).toBe(viewer);

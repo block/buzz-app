@@ -8,6 +8,8 @@ import type { AgentHandle } from "../features/agents/service";
 import { appClient } from "./app-client";
 import type { Context } from "./client";
 import {
+  applied,
+  conversationRow,
   memoryStorage,
   scriptedRelay,
   threadRow,
@@ -18,6 +20,7 @@ import {
   type ReadFilter,
   type RelayEvent,
 } from "../features/relay/events";
+import { SOLO_LABEL } from "../features/solo/labels";
 import { hasUnread } from "../features/relay/inbox";
 import { matchesEvent } from "../features/relay/projection";
 import type { ReadStateSigning } from "../features/relay/read-state-host";
@@ -49,6 +52,7 @@ afterEach(() => {
 function setup(
   saved?: { unread: string; load: Promise<void> },
   activityRelay = scriptedRelay(),
+  kind?: "solo" | "dm",
 ) {
   const owner = keypair();
   const agent = keypair();
@@ -116,7 +120,20 @@ function setup(
   for (const id of ["news", "chat"])
     receive([
       roster(relay, id, [owner.pubkey, agent.pubkey], 10),
-      metadata(relay, id, id, 10),
+      metadata(
+        relay,
+        id,
+        id,
+        10,
+        id !== "news" || !kind
+          ? []
+          : kind === "dm"
+            ? [["t", "dm"]]
+            : [
+                ["t", "stream"],
+                ["t", SOLO_LABEL],
+              ],
+      ),
     ]);
   const client = appClient(
     {
@@ -230,8 +247,10 @@ it("reads only the answered message, in its conversation and in Activity", async
       ],
     },
   ]);
-  // Already read is a success.
-  await expect(h.mark(target.id, answer.id)).resolves.toBe('{"status":"read"}');
+  // Reading it again still leaves the other replies unread.
+  await expect(h.mark(target.id, answer.id)).resolves.toBe(
+    '{"status":"conversation_unread"}',
+  );
 
   // The owner's own mark on a message wins, even one made while it loads.
   const { unread } = h.session;
@@ -400,3 +419,47 @@ it("keeps a reply marked unread on another device", async () => {
   );
   expect(h.sent()).toEqual([]);
 });
+
+it.each(["thread", "mention", "dm", "solo"] as const)(
+  "reports a still-unread %s row after reading its only unread message",
+  async (kind) => {
+    const relay = scriptedRelay();
+    const h = setup(
+      undefined,
+      relay,
+      kind === "dm" || kind === "solo" ? kind : undefined,
+    );
+    const root =
+      kind === "thread" || kind === "mention"
+        ? message(h.owner, "news", "root", 20)
+        : undefined;
+    const tags = root ? reply(root.id) : [];
+    if (kind === "mention") tags.push(["p", h.owner.pubkey]);
+    const target = message(h.agent, "news", "question", 21, tags);
+    const answer = message(h.owner, "chat", "yes", 30);
+    const row = root
+      ? threadRow(root.id, "news", { preview: target.id })
+      : conversationRow("news", { kind, preview: target.id });
+    relay.read({
+      rows: [row],
+      totals: totals({ [root ? "thread" : kind]: 1 }),
+      marker: "100.6",
+    });
+    relay.write(applied(1, [row]));
+    await h.session.unread.refresh();
+    await vi.waitFor(() =>
+      expect(h.session.relayActivity?.snapshot().rows.size).toBe(1),
+    );
+    if (root) h.post(root);
+    h.post(target, answer);
+    expect(h.activity()).toEqual([[1, target.id]]);
+    const result = await h.mark(target.id, answer.id);
+    await vi.waitFor(() => expect(h.sent()).toHaveLength(1));
+    expect(h.sent()).toMatchObject([
+      { intents: [{ type: "mark_read", message_id: target.id }] },
+    ]);
+    expect(h.unread(target.id)).toBe(false);
+    expect(h.activity()).toHaveLength(1);
+    expect(result).toBe('{"status":"conversation_unread"}');
+  },
+);

@@ -53,9 +53,9 @@ function setup(
   saved?: { unread: string; load: Promise<void> },
   activityRelay = scriptedRelay(),
   kind?: "solo" | "dm",
+  owner = keypair(),
+  agent = keypair(),
 ) {
-  const owner = keypair();
-  const agent = keypair();
   const relay = keypair();
 
   let journal: ReadJournal | undefined = saved && {
@@ -424,28 +424,33 @@ it.each(["thread", "mention", "dm", "solo"] as const)(
   "reports a still-unread %s row after reading its only unread message",
   async (kind) => {
     const relay = scriptedRelay();
-    const h = setup(
-      undefined,
-      relay,
-      kind === "dm" || kind === "solo" ? kind : undefined,
-    );
+    const owner = keypair();
+    const agent = keypair();
     const root =
       kind === "thread" || kind === "mention"
-        ? message(h.owner, "news", "root", 20)
+        ? message(owner, "news", "root", 20)
         : undefined;
     const tags = root ? reply(root.id) : [];
-    if (kind === "mention") tags.push(["p", h.owner.pubkey]);
-    const target = message(h.agent, "news", "question", 21, tags);
-    const answer = message(h.owner, "chat", "yes", 30);
+    if (kind === "mention") tags.push(["p", owner.pubkey]);
+    const target = message(agent, "news", "question", 21, tags);
+    const answer = message(owner, "chat", "yes", 30);
     const row = root
       ? threadRow(root.id, "news", { preview: target.id })
       : conversationRow("news", { kind, preview: target.id });
+    // Creating the session starts the first Activity read synchronously.
     relay.read({
       rows: [row],
       totals: totals({ [root ? "thread" : kind]: 1 }),
       marker: "100.6",
     });
     relay.write(applied(1, [row]));
+    const h = setup(
+      undefined,
+      relay,
+      kind === "dm" || kind === "solo" ? kind : undefined,
+      owner,
+      agent,
+    );
     await h.session.unread.refresh();
     await vi.waitFor(() =>
       expect(h.session.relayActivity?.snapshot().rows.size).toBe(1),

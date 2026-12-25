@@ -1,3 +1,4 @@
+import { messageEditDraft } from "./message-edit";
 import {
   controlCharacterText,
   isPlainCommandArrow,
@@ -3394,6 +3395,39 @@ export function EditableInput({
           if (apple && paragraphKey(event, named)) return true;
           if (primary && !event.altKey && !event.shiftKey && key === "a")
             return selectAll(editor.state, editor.dispatch);
+          if (
+            primary &&
+            event.shiftKey &&
+            !event.altKey &&
+            key === "f" &&
+            current.current.markdownMode === "chat" &&
+            editable()
+          ) {
+            if (event.repeat) return true;
+            const { draft } = projection();
+            // Markdown alone cannot restore explicit notification recipients.
+            if (draft.recipients.length) return true;
+            const next = messageEditDraft(
+              composerMarkdown(draft),
+              current.current.maxLength,
+              { formatLinks: true },
+            );
+            if (!next.document) return true;
+            const doc = readComposerDocument(
+              next,
+              current.current.decorationsFor(next),
+            );
+            if (doc.eq(editor.state.doc)) return true;
+            const tr = editor.state.tr.replaceWith(
+              0,
+              editor.state.doc.content.size,
+              doc.content,
+            );
+            tr.setSelection(Selection.atEnd(tr.doc));
+            editor.dispatch(closeHistory(tr).scrollIntoView());
+            separateHistory = true;
+            return true;
+          }
           const pressed = (binding: ComposerFormatBinding) =>
             (key === binding.key ||
               event.code === `Digit${binding.key}` ||

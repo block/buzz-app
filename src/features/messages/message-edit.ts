@@ -103,6 +103,7 @@ export function validateMessageEdit(
 export function messageEditDraft(
   content: string,
   maxLength: number,
+  { formatLinks = false } = {},
 ): MentionDraft {
   // The timeline pairs only the spoiler delimiters the author wrote, never
   // escaped pipes, so those are marked before the parse.
@@ -122,7 +123,7 @@ export function messageEditDraft(
   };
   const shape = timelineShape(content);
   if (shape === undefined) return mentionDraft(content);
-  const draft = documentEditorDraft(content, false, "chat");
+  const draft = documentEditorDraft(content, false, "chat", formatLinks);
   const sent = composerMarkdown(draft);
   return draft.text.trim() &&
     sent.length <= maxLength &&

@@ -409,6 +409,9 @@ if that desktop app is up and running.
   plugin offers a panel action, it appears below **Copy link**. Attach files by
   pasting or dragging them in. Audio files (WAV, MP3, FLAC, M4A and others)
   convert to AAC `.m4a` and play inline; the original file isn't kept.
+  Press **⌘⇧F** (Ctrl+Shift+F on Windows and Linux) to format Markdown in
+  the whole draft, including pasted text. Undo restores the source. Drafts
+  with notification recipients stay unchanged.
   Markdown formats as you type. Backspace on an empty last line of a quote
   makes it a plain line. Editing a sent, queued or scheduled message opens it
   formatted the same way; headings, tables and task lists stay as Markdown.

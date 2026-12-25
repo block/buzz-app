@@ -3,16 +3,19 @@ use std::collections::HashMap;
 use tauri::{LogicalSize, Manager, PhysicalPosition, PhysicalRect, PhysicalSize, Runtime, Window};
 use tauri_plugin_window_state::{AppHandleExt, Builder, StateFlags, WindowExt};
 
+const STATE_FLAGS: StateFlags = StateFlags::SIZE
+    .union(StateFlags::POSITION)
+    .union(StateFlags::MAXIMIZED)
+    .union(StateFlags::FULLSCREEN);
+
+/// Wait for a move or resize burst to settle before writing window state to disk.
+const SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
+
 pub(crate) fn builder() -> Builder {
     Builder::default()
         // Closing on macOS hides the window. Never persist that hidden state or
         // platform-owned decorations; a fresh launch must remain reachable.
-        .with_state_flags(
-            StateFlags::SIZE
-                | StateFlags::POSITION
-                | StateFlags::MAXIMIZED
-                | StateFlags::FULLSCREEN,
-        )
+        .with_state_flags(STATE_FLAGS)
         .with_filter(|label| label == "main")
         // Restore geometry and validate reachability before entering a saved mode.
         .skip_initial_state("main")
@@ -52,10 +55,8 @@ pub(crate) fn onboarding_preserve_window<R: Runtime>(
     if target.exists() {
         return Ok(());
     }
-    app.save_window_state(
-        StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED | StateFlags::FULLSCREEN,
-    )
-    .map_err(|e| e.to_string())?;
+    app.save_window_state(STATE_FLAGS)
+        .map_err(|e| e.to_string())?;
     save_scale(app);
     let bytes = std::fs::read(dir.join(app.filename())).map_err(|e| e.to_string())?;
     preserve_intro_geometry(&target, &bytes)?;
@@ -81,10 +82,41 @@ struct Kept {
 
 /// `restoring` mirrors the plugin's restore lock, held while `restore_state`
 /// runs: the plugin ignores Moved and Resized meanwhile.
-#[derive(Default)]
 struct KeptScale {
     kept: std::sync::Mutex<Kept>,
     restoring: std::sync::atomic::AtomicBool,
+    save_generation: std::sync::atomic::AtomicU64,
+    pending_save: std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    #[cfg(test)]
+    save_debounce_ms: std::sync::atomic::AtomicU64,
+}
+
+impl Default for KeptScale {
+    fn default() -> Self {
+        Self {
+            kept: std::sync::Mutex::default(),
+            restoring: std::sync::atomic::AtomicBool::new(false),
+            save_generation: std::sync::atomic::AtomicU64::new(0),
+            pending_save: std::sync::Mutex::default(),
+            #[cfg(test)]
+            save_debounce_ms: std::sync::atomic::AtomicU64::new(SAVE_DEBOUNCE.as_millis() as u64),
+        }
+    }
+}
+
+impl KeptScale {
+    #[cfg(test)]
+    fn save_debounce(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(
+            self.save_debounce_ms
+                .load(std::sync::atomic::Ordering::SeqCst),
+        )
+    }
+
+    #[cfg(not(test))]
+    fn save_debounce(&self) -> std::time::Duration {
+        SAVE_DEBOUNCE
+    }
 }
 
 fn kept_scale<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::State<'_, KeptScale> {
@@ -145,7 +177,8 @@ impl Kept {
     }
 }
 
-/// Follows the plugin's cache: call it for each main-window event.
+/// Follows the plugin's cache and persists window geometry so restarts or
+/// crashes that skip `RunEvent::Exit` still keep the last window dimensions.
 pub(crate) fn window_event<R: Runtime>(window: &Window<R>, event: &tauri::WindowEvent) {
     let update = match event {
         tauri::WindowEvent::Moved(_) => Update::Moved,
@@ -153,10 +186,22 @@ pub(crate) fn window_event<R: Runtime>(window: &Window<R>, event: &tauri::Window
         tauri::WindowEvent::CloseRequested { .. } => Update::Saved,
         _ => return,
     };
-    follow(window, update);
+    on_update(window, update);
 }
 
-fn follow<R: Runtime>(window: &Window<R>, update: Update) {
+fn on_update<R: Runtime>(window: &Window<R>, update: Update) {
+    let Some(frame) = follow(window, update) else {
+        return;
+    };
+    let app = window.app_handle();
+    if matches!(update, Update::Saved) {
+        persist(app);
+    } else if !frame.minimized {
+        schedule_save(app);
+    }
+}
+
+fn follow<R: Runtime>(window: &Window<R>, update: Update) -> Option<Frame> {
     let read = || -> tauri::Result<Frame> {
         // tauri#5812: on Resized, the plugin treats an undecorated or fixed-size
         // macOS window as never maximized.
@@ -170,21 +215,74 @@ fn follow<R: Runtime>(window: &Window<R>, update: Update) {
         })
     };
     if window.label() != "main" {
-        return;
+        return None;
     }
     let kept = kept_scale(window.app_handle());
     let restoring = kept.restoring.load(std::sync::atomic::Ordering::SeqCst);
     if restoring && matches!(update, Update::Moved | Update::Resized) {
+        return None;
+    }
+    let frame = read().ok()?;
+    kept.kept.lock().unwrap().apply(update, frame);
+    Some(frame)
+}
+
+fn persist<R: Runtime>(app: &tauri::AppHandle<R>) {
+    cancel_pending_save(app);
+    if let Err(error) = app.save_window_state(STATE_FLAGS) {
+        eprintln!("Could not save Buzz window state: {error}");
         return;
     }
-    if let Ok(frame) = read() {
-        kept.kept.lock().unwrap().apply(update, frame);
+    write_saved_scale(app);
+}
+
+fn schedule_save<R: Runtime>(app: &tauri::AppHandle<R>) {
+    let kept = kept_scale(app);
+    let mut pending = kept.pending_save.lock().unwrap();
+    let generation = kept
+        .save_generation
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        + 1;
+    let delay = kept.save_debounce();
+    let app = app.clone();
+    let task = tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(delay).await;
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let kept = kept_scale(&handle);
+            if kept
+                .save_generation
+                .load(std::sync::atomic::Ordering::SeqCst)
+                != generation
+            {
+                return;
+            }
+            persist(&handle);
+        });
+    });
+    if let Some(previous) = pending.replace(task) {
+        previous.abort();
+    }
+}
+
+fn cancel_pending_save<R: Runtime>(app: &tauri::AppHandle<R>) {
+    let kept = kept_scale(app);
+    let mut pending = kept.pending_save.lock().unwrap();
+    kept.save_generation
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if let Some(task) = pending.take() {
+        task.abort();
     }
 }
 
 /// Record the scales beside a save of the plugin's file (Exit or onboarding),
 /// after the plugin's save has updated its cache.
 pub(crate) fn save_scale<R: Runtime>(app: &tauri::AppHandle<R>) {
+    cancel_pending_save(app);
+    write_saved_scale(app);
+}
+
+fn write_saved_scale<R: Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
         follow(&window.as_ref().window(), Update::Saved);
     }
@@ -294,7 +392,7 @@ fn preserve_intro_geometry(target: &std::path::Path, bytes: &[u8]) -> Result<(),
 
 pub(crate) fn restore<R: Runtime>(window: &Window<R>) -> tauri::Result<()> {
     // Read the scale file before restore's own resizes update the kept scales.
-    kept_scale(window.app_handle());
+    let kept = kept_scale(window.app_handle());
     let dir = window.app_handle().path().app_config_dir()?;
     let filename = window.app_handle().filename();
     if let Some((saved, scales)) = restore_input(&dir, &filename, window.label(), true) {
@@ -315,7 +413,6 @@ pub(crate) fn restore<R: Runtime>(window: &Window<R>) -> tauri::Result<()> {
             eprintln!("Could not restore Buzz window geometry: {error}");
         }
     }
-    let kept = kept_scale(window.app_handle());
     kept.restoring
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let result = window.restore_state(StateFlags::MAXIMIZED | StateFlags::FULLSCREEN);
@@ -1295,7 +1392,7 @@ mod tests {
     }
 
     #[test]
-    fn window_events_update_the_kept_scales_and_only_saves_write_them() {
+    fn window_events_update_the_kept_scales_and_persist_on_exit() {
         let (dir, app) = fixture();
         let path = dir.path().join(super::SCALE);
         let live = dir.path().join(tauri_plugin_window_state::DEFAULT_FILENAME);
@@ -1316,33 +1413,145 @@ mod tests {
         };
         let (main, other) = (window("main"), window("other"));
         let scales = || *app.state::<super::KeptScale>().kept.lock().unwrap();
+        let has_pending = || {
+            app.state::<super::KeptScale>()
+                .pending_save
+                .lock()
+                .unwrap()
+                .is_some()
+        };
         // The kept scales start from the file, as the plugin's cache does.
         super::restore(&main).unwrap();
         assert_eq!(scales(), kept(2.0, 2.0, 2.0));
+        assert!(!has_pending());
         // MockRuntime's windows are normal, at 1x.
         let moved = tauri::WindowEvent::Moved(tauri::PhysicalPosition::new(2212, -200));
         let resized = tauri::WindowEvent::Resized(tauri::PhysicalSize::new(2400, 1500));
         super::window_event(&other, &moved);
         super::window_event(&main, &tauri::WindowEvent::Focused(true));
         assert_eq!(scales(), kept(2.0, 2.0, 2.0));
-        super::window_event(&main, &moved);
-        assert_eq!(scales(), kept(2.0, 1.0, 2.0));
-        super::window_event(&main, &resized);
-        assert_eq!(scales(), kept(1.0, 1.0, 2.0));
-        // While the plugin's restore holds its lock, it ignores Moved and
-        // Resized, and so does Buzz.
+        assert!(!has_pending());
+        // While restore holds its lock, Moved and Resized are ignored and do not save.
         let restoring = &app.state::<super::KeptScale>().restoring;
         restoring.store(true, std::sync::atomic::Ordering::SeqCst);
         super::window_event(&main, &moved);
         super::window_event(&main, &resized);
         restoring.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(scales(), kept(2.0, 2.0, 2.0));
+        assert!(!has_pending());
+        super::window_event(&main, &moved);
+        assert_eq!(scales(), kept(2.0, 1.0, 2.0));
+        super::window_event(&main, &resized);
         assert_eq!(scales(), kept(1.0, 1.0, 2.0));
-        // Events only update the cache, like the plugin's: a crash or Force
-        // Quit before Exit leaves the old geometry on disk, and the old scale.
-        assert_eq!(std::fs::read(&path).unwrap(), disk);
-        // Exit: the plugin saves, then Buzz writes the scales of that save.
+        assert!(has_pending());
+        // Exit: the plugin saves, then Buzz cancels any pending debounce and writes the paired scales.
         plugin.on_event(app.handle(), &tauri::RunEvent::Exit);
         super::save_scale(app.handle());
+        assert!(!has_pending());
+        let saved = super::saved_geometry(&std::fs::read(&live).unwrap(), "main").unwrap();
+        assert_eq!(
+            super::saved_scale(&std::fs::read(&path).unwrap(), "main"),
+            Some(super::SavedScale {
+                scale: 1.0,
+                position: Some(1.0),
+                prev: Some(2.0),
+                geometry: Some(saved.pairing()),
+            })
+        );
+    }
+
+    #[test]
+    fn move_and_resize_persist_geometry_and_scale_without_exit() {
+        let (dir, app) = fixture();
+        let path = dir.path().join(super::SCALE);
+        let live = dir.path().join(tauri_plugin_window_state::DEFAULT_FILENAME);
+        let state = saved_state(200, 66, 2400, 1500);
+        std::fs::write(&live, serde_json::to_vec(&state).unwrap()).unwrap();
+        let disk = bound(&state, json!({"scale": 2.0}));
+        std::fs::write(&path, &disk).unwrap();
+        let mut plugin = super::builder().build();
+        plugin.initialize(app.handle(), Value::Null).unwrap();
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap()
+            .as_ref()
+            .window();
+        plugin.window_created(main.clone());
+        super::restore(&main).unwrap();
+        app.state::<super::KeptScale>()
+            .save_debounce_ms
+            .store(20, std::sync::atomic::Ordering::SeqCst);
+
+        // Move and resize events settle and persist both files without RunEvent::Exit.
+        super::window_event(
+            &main,
+            &tauri::WindowEvent::Moved(tauri::PhysicalPosition::new(2212, -200)),
+        );
+        super::window_event(
+            &main,
+            &tauri::WindowEvent::Resized(tauri::PhysicalSize::new(2400, 1500)),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let persisted = loop {
+            if let (Ok(live_bytes), Ok(scale_bytes)) = (std::fs::read(&live), std::fs::read(&path))
+            {
+                if let (Some(saved), Some(scale)) = (
+                    super::saved_geometry(&live_bytes, "main"),
+                    super::saved_scale(&scale_bytes, "main"),
+                ) {
+                    if scale.scale == 1.0 && scale.geometry == Some(saved.pairing()) {
+                        break (saved, scale);
+                    }
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "debounced window state save did not flush"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!((persisted.0.width, persisted.0.height), (2400, 1500));
+        assert_eq!(persisted.1.position, Some(1.0));
+        assert_eq!(persisted.1.prev, Some(2.0));
+    }
+
+    #[test]
+    fn close_requested_persists_geometry_and_scale_immediately() {
+        let (dir, app) = fixture();
+        let path = dir.path().join(super::SCALE);
+        let live = dir.path().join(tauri_plugin_window_state::DEFAULT_FILENAME);
+        let state = saved_state(200, 66, 2400, 1500);
+        std::fs::write(&live, serde_json::to_vec(&state).unwrap()).unwrap();
+        std::fs::write(&path, bound(&state, json!({"scale": 2.0}))).unwrap();
+        let mut plugin = super::builder().build();
+        plugin.initialize(app.handle(), Value::Null).unwrap();
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap()
+            .as_ref()
+            .window();
+        plugin.window_created(main.clone());
+        super::restore(&main).unwrap();
+
+        super::window_event(
+            &main,
+            &tauri::WindowEvent::Moved(tauri::PhysicalPosition::new(2212, -200)),
+        );
+        assert!(app
+            .state::<super::KeptScale>()
+            .pending_save
+            .lock()
+            .unwrap()
+            .is_some());
+
+        // Closing the window persists immediately and cancels the debounced timer.
+        super::on_update(&main, super::Update::Saved);
+        assert!(app
+            .state::<super::KeptScale>()
+            .pending_save
+            .lock()
+            .unwrap()
+            .is_none());
         let saved = super::saved_geometry(&std::fs::read(&live).unwrap(), "main").unwrap();
         assert_eq!(
             super::saved_scale(&std::fs::read(&path).unwrap(), "main"),

@@ -186,6 +186,20 @@ it("places every turn by one rule, and gives a harness the event in that place",
     channel: "chan",
     topLevel: true,
   });
+  // A DM answers top-level mentions at the top level, while thread replies stay
+  // in their thread and explicit plugin placement still wins.
+  expect(placeOf(mention, "chan", false, undefined, true)).toEqual({
+    channel: "chan",
+    topLevel: true,
+  });
+  expect(placeOf(reply, "chan", false, undefined, true)).toEqual({
+    channel: "chan",
+    root: earlier,
+  });
+  expect(placeOf(mention, "chan", false, { root: earlier }, true)).toEqual({
+    channel: "chan",
+    root: earlier,
+  });
   // Wakes: where they say, or nowhere.
   expect(placeOf(wake, "chan", false)).toBeUndefined();
   expect(placeOf({ ...wake, root: earlier }, "chan", false)).toEqual({
@@ -221,6 +235,17 @@ it("places every turn by one rule, and gives a harness the event in that place",
     place: { channel: "chan", topLevel: true },
     topLevel: true,
     event,
+  });
+  // Without a host place, DM mentions still follow the same rule.
+  expect(turnOf(mention, {}, "chan", false, true)).toEqual({
+    place: { channel: "chan", topLevel: true },
+    topLevel: true,
+    event,
+  });
+  expect(turnOf(reply, {}, "chan", false, true)).toEqual({
+    place: { channel: "chan", root: earlier },
+    topLevel: false,
+    event: reply.event,
   });
   // Its native place keeps the mention as it is.
   expect(turnOf(reply, {}, "chan", false)?.event).toBe(reply.event);

@@ -32,11 +32,7 @@ export async function soloChat(
   return channel?.channelType === "solo";
 }
 
-/** Whether the agent's turn in `channelId` posts flat, as in a Solo chat, for
- * a community that knows the channel's kind now: one reconnecting, or still
- * listing its channels, leaves it undefined for the harness, which waits for
- * it. The session is signed in as the agent's owner or the agent itself. */
-export function flatChannel(
+function liveChannelType(
   relay: RelayData | undefined,
   agent: Readonly<{ owner: string; pubkey: string }>,
   channelId: string,
@@ -49,9 +45,34 @@ export function flatChannel(
   )
     return undefined;
   const { channels } = snapshot.session;
-  const kind = (
+  return (
     channels.get?.(channelId) ??
     channels.list().channels.find(({ id }) => id === channelId)
   )?.channelType;
+}
+
+/** Whether the agent's turn in `channelId` posts flat, as in a Solo chat, for
+ * a community that knows the channel's kind now: one reconnecting, or still
+ * listing its channels, leaves it undefined for the harness, which waits for
+ * it. The session is signed in as the agent's owner or the agent itself. */
+export function flatChannel(
+  relay: RelayData | undefined,
+  agent: Readonly<{ owner: string; pubkey: string }>,
+  channelId: string,
+) {
+  const kind = liveChannelType(relay, agent, channelId);
   return kind ? kind === "solo" : undefined;
+}
+
+/** Whether `channelId` is a DM, for a community that knows the channel's kind
+ * now: one reconnecting, or still listing its channels, leaves it undefined
+ * for the harness, which waits for it. The session is signed in as the
+ * agent's owner or the agent itself. */
+export function dmChannel(
+  relay: RelayData | undefined,
+  agent: Readonly<{ owner: string; pubkey: string }>,
+  channelId: string,
+) {
+  const kind = liveChannelType(relay, agent, channelId);
+  return kind ? kind === "dm" : undefined;
 }

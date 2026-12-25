@@ -248,8 +248,9 @@ export type ChannelMessage = Readonly<{
   replyParentId?: string | undefined;
   /** A signed reply marked to appear in the channel timeline. */
   channelBroadcast?: true;
-  /** Exact signed media target for a timecoded reply. */
-  mediaTargetUrl?: string | undefined;
+  /** Exact signed media target. Null marks invalid or conflicting tags.
+   * Only absent tags allow legacy seeking. */
+  mediaTargetUrl?: string | null | undefined;
   sentFromThread?:
     | Readonly<{ rootId: string; excerpt?: string | undefined }>
     | undefined;

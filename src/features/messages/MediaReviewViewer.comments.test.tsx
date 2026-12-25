@@ -779,6 +779,48 @@ it("keeps thread timestamps noninteractive when a reply video conflicts with a r
   expect(openReview).not.toHaveBeenCalled();
 });
 
+it("opens the tagged reply video even when the root has another video", async () => {
+  const { user, openReview, attachmentOwner, attachment } = await setupReview({
+    kind: "video",
+    fromThread: true,
+    attachmentInReply: true,
+    extraRootTags: [
+      ["imeta", "url https://fixture.test/other.mp4", "m video/mp4"],
+    ],
+    replies: (viewer, root) => [
+      message(viewer, "one", "⏱ 0:12 — Second clip", 4, [
+        ["e", root.id, "", "reply"],
+        ["buzz:media", "https://fixture.test/video.mp4"],
+      ]),
+    ],
+  });
+  await user.click(await screen.findByRole("button", { name: "0:12" }));
+  expect(openReview).toHaveBeenCalledExactlyOnceWith(
+    attachmentOwner.id,
+    expect.objectContaining(attachment),
+    9,
+    true,
+  );
+});
+
+it.each(["https://fixture.test/gone.mp4", "invalid"])(
+  "does not redirect %s to the only remaining video",
+  async (url) => {
+    await setupReview({
+      kind: "video",
+      fromThread: true,
+      replies: (viewer, root) => [
+        message(viewer, "one", "⏱ 0:12 — Removed clip", 3, [
+          ["e", root.id, "", "reply"],
+          ["buzz:media", url],
+        ]),
+      ],
+    });
+    expect(await screen.findByText("Removed clip")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "0:12" })).toBeNull();
+  },
+);
+
 it("keeps root-parented legacy timecodes visible across a reply-video gallery", async () => {
   const { user } = await setupReview({
     kind: "video",

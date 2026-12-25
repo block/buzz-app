@@ -82,6 +82,7 @@ import {
 import { useProfileGeneration, useRowProfiles } from "../relay/react";
 import { diffPreview, rowProfileIds } from "../relay/membership";
 import { plainText } from "../markdown/plain-text";
+import { mediaTimeTargets, parseMediaTimeReply } from "./media-timecode";
 import { createMediaSeek, type MediaSeek } from "./collapsed-media";
 import type { DetailsState } from "./DetailsMessage";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
@@ -2468,44 +2469,63 @@ function ThreadMessages({
     },
     [rootId, onOpenMediaReview, hasMediaComments],
   );
-  // Without a selected viewer, bare timecodes need one unambiguous video.
-  const videoUrls = new Set(
-    [snapshot.root, snapshot.target, ...snapshot.replies].flatMap(
-      (row) =>
-        row?.attachments
-          .filter((item) => item.kind === "video")
-          .map((item) => item.url) ?? [],
-    ),
+  const targetFor = useMemo(
+    () =>
+      mediaTimeTargets(
+        snapshot.target ? [...rows, snapshot.target] : rows,
+        rootId,
+      ),
+    [rows, snapshot.target, rootId],
   );
-  const videoOwner =
-    videoUrls.size === 1
-      ? [snapshot.root, snapshot.target, ...snapshot.replies].find((row) =>
-          row?.attachments.some((item) => item.kind === "video"),
-        )
-      : undefined;
-  const videoAttachment = videoOwner?.attachments.find(
-    (item) => item.kind === "video",
-  );
-  const canSeekVideo =
-    !!videoAttachment && (videoOwner?.id === rootId || !!onOpenMediaReview);
-  const handleMediaTime = useCallback(
-    (seconds: number) => {
-      if (!videoOwner || !videoAttachment) return;
-      if (onOpenMediaReview) {
-        // Open the connected video at the comment, including root attachments.
-        openRootMedia(videoOwner.id, videoAttachment, Math.max(0, seconds - 3));
-        return;
+  const viewerAvailable = !localOnly && !!onOpenMediaReview && !!rootId;
+  const inline =
+    snapshot.root?.attachments.filter((item) => item.kind === "video")
+      .length === 1;
+  // A reply can outlive its video's owner. Resolve again on click against
+  // the committed thread, without changing callbacks on every arrival.
+  const currentTarget = useRef(targetFor);
+  useLayoutEffect(() => {
+    currentTarget.current = targetFor;
+  }, [targetFor]);
+  const seekHandler = useMemo(() => {
+    const handlers = new WeakMap<ChannelMessage, (seconds: number) => void>();
+    return (comment: ChannelMessage) => {
+      let seek = handlers.get(comment);
+      if (!seek) {
+        seek = (seconds: number) => {
+          const target = currentTarget.current(comment);
+          if (!target) return;
+          const { owner, attachment } = target;
+          if (viewerAvailable)
+            openRootMedia(owner.id, attachment, Math.max(0, seconds - 3));
+          else if (inline && owner.id === rootId)
+            setMediaSeek((current) =>
+              createMediaSeek(
+                scope,
+                owner,
+                seconds,
+                (current?.request ?? 0) + 1,
+              ),
+            );
+        };
+        handlers.set(comment, seek);
       }
-      setMediaSeek((current) =>
-        createMediaSeek(
-          scope,
-          videoOwner,
-          seconds,
-          (current?.request ?? 0) + 1,
-        ),
-      );
+      return seek;
+    };
+  }, [viewerAvailable, openRootMedia, inline, rootId, scope]);
+  const seekFor = useCallback(
+    (comment: ChannelMessage) => {
+      const target = targetFor(comment);
+      if (
+        !target ||
+        comment.diff ||
+        !parseMediaTimeReply(comment.forward?.note ?? comment.content)
+      )
+        return;
+      if (!viewerAvailable && (!inline || target.owner.id !== rootId)) return;
+      return seekHandler(comment);
     },
-    [scope, videoOwner, videoAttachment, onOpenMediaReview, openRootMedia],
+    [targetFor, viewerAvailable, inline, rootId, seekHandler],
   );
   useLayoutEffect(() => {
     incomingRelays.current.clear();
@@ -2912,6 +2932,7 @@ function ThreadMessages({
       ) => {
         const recordedActivity = presentation.byRow.get(entry.id);
         const requestId = presentation.replyRequests.get(entry.id);
+        const onMediaTime = seekFor(entry);
         return (
           <MessageRow
             localOnly={localOnly}
@@ -2966,7 +2987,7 @@ function ThreadMessages({
             detailsState={detailsState}
             latest={!inside && entry.id === lastMessage?.id}
             conversationKind={conversationKind}
-            {...(canSeekVideo ? { onMediaTime: handleMediaTime } : {})}
+            {...(onMediaTime ? { onMediaTime } : {})}
             {...(!localOnly && onOpenMediaReview && rootId
               ? { onOpenMediaReview: openRootMedia }
               : {})}
@@ -3183,8 +3204,7 @@ function ThreadMessages({
       detailsState,
       lastMessage?.id,
       conversationKind,
-      canSeekVideo,
-      handleMediaTime,
+      seekFor,
       onOpenMediaReview,
       rootId,
       openRootMedia,

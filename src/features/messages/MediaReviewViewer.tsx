@@ -54,7 +54,7 @@ import {
   useActivityHistorySnapshot,
   useStableRowActivity,
 } from "./activity-presentation";
-import { parseMediaTimeReply } from "./media-timecode";
+import { mediaTimeTargets, parseMediaTimeReply } from "./media-timecode";
 import { VideoReviewReactions } from "./VideoReviewReactions";
 import styles from "./Messages.module.css";
 import { MediaReviewFrame } from "./MediaReviewFrame";
@@ -355,22 +355,14 @@ function ReviewShell({
   const attachmentOwner = editMessages.find((row) =>
     row.attachments.some((item) => item.url === attachment.url),
   );
-  const videoCount = mediaAttachments.filter(
-    (item) => item.kind === "video",
-  ).length;
-  const ownerId = attachmentOwner?.id;
-  // Stable across playback ticks, so the comment list below can skip them.
+  const targetFor = useMemo(
+    () => mediaTimeTargets(editMessages, rootId),
+    [editMessages, rootId],
+  );
   const timecodeApplies = useCallback(
-    (row: ChannelMessage) => {
-      if (row.mediaTargetUrl) return row.mediaTargetUrl === attachment.url;
-      if (videoCount === 1) return true;
-      // Older timed replies were always rooted at the thread, so their exact
-      // gallery target cannot be recovered. Preserve their previous broad
-      // visibility instead of hiding them from reply-owned videos.
-      if (row.replyParentId === rootId) return true;
-      return row.replyParentId === ownerId;
-    },
-    [attachment.url, videoCount, rootId, ownerId],
+    (row: ChannelMessage) =>
+      targetFor(row, attachment.url)?.attachment.url === attachment.url,
+    [targetFor, attachment.url],
   );
   const markers = timecodesSeekable
     ? replies.flatMap((row) => {

@@ -4,6 +4,7 @@ import type { PageNavigation } from "../../features/navigation/service";
 import {
   coversWorkspace,
   type NavigationScope,
+  type OpenTarget,
 } from "../../features/navigation/targets";
 import type { FocusSource, FocusedConversation } from "./conversation-focus";
 import { type ConversationTab, rootOfTab, tabPane } from "./useChannelTabState";
@@ -49,6 +50,7 @@ export function focusedConversation(
   currentId: string | undefined,
   tabs: Tabs,
   pane: "main" | "side",
+  inline?: Pick<FocusedConversation, "channelId" | "threadId">,
 ): FocusedConversation | undefined {
   const side = tabs.tabs.find(
     (tab) => tab.id === tabs.selected && tabPane(tab) === "side",
@@ -59,6 +61,7 @@ export function focusedConversation(
     (tab) => tab.id === tabs.mainSelected && tabPane(tab) === "main",
   );
   if (main) return inView(scope, main, "main");
+  if (inline) return { scope, pane: "main", ...inline };
   return currentId ? { scope, channelId: currentId, pane: "main" } : undefined;
 }
 
@@ -98,9 +101,14 @@ export function useConversationFocus(
   currentId: string | undefined,
   tabs: Tabs,
   page?: PageFocus,
+  inline?: Readonly<{
+    shown?: Pick<FocusedConversation, "channelId" | "threadId"> | undefined;
+    /** A replacement address for the sheet already in view. */
+    continues?(target: OpenTarget): boolean;
+  }>,
 ) {
-  const latest = useRef({ navigation, scope, currentId, tabs, page });
-  latest.current = { navigation, scope, currentId, tabs, page };
+  const latest = useRef({ navigation, scope, currentId, tabs, page, inline });
+  latest.current = { navigation, scope, currentId, tabs, page, inline };
   const pane = useRef<"main" | "side">("main");
   const handle = useRef<ReturnType<FocusPublisher>>(undefined);
   useLayoutEffect(() => {
@@ -109,21 +117,43 @@ export function useConversationFocus(
       // A retained page whose visit ended, or that Settings or a join
       // dialog covers, is not in view.
       focus: () => {
-        const { navigation, scope, currentId, tabs, page } = latest.current;
+        const { navigation, scope, currentId, tabs, page, inline } =
+          latest.current;
         // Only a page told when its visit ends can know it is in view.
+        const visit = navigator.snapshot();
+        const target = visit.entry.target;
+        // Projecting or committing an inline link rebinds the visit's signal.
+        // The rendered Channels conversation stays in view across that handoff.
+        const sameConversation =
+          !page &&
+          !visit.ingress &&
+          visit.status !== "failed" &&
+          navigation?.entryId === visit.entry.id &&
+          target.kind === "conversation" &&
+          target.channelId === currentId;
         return scope &&
           !(page && !navigation) &&
-          !navigation?.signal.aborted &&
-          !coversWorkspace(navigator.snapshot().entry.target)
+          (!navigation?.signal.aborted ||
+            sameConversation ||
+            (inline?.shown && inline.continues?.(target))) &&
+          !coversWorkspace(target)
           ? page
             ? focusedPageConversation(scope, tabs, pane.current, page.available)
-            : focusedConversation(scope, currentId, tabs, pane.current)
+            : focusedConversation(
+                scope,
+                currentId,
+                tabs,
+                pane.current,
+                inline?.shown,
+              )
           : undefined;
       },
       openInSide: (channelId) => {
         if (latest.current.page || !source.focus()) return false;
-        const { currentId, tabs } = latest.current;
-        if (channelId === currentId) {
+        const { currentId, tabs, inline } = latest.current;
+        // The base channel is already available in main unless an inline
+        // thread is there or about to reveal. In that case select a side tab.
+        if (channelId === currentId && !inline) {
           pane.current = "main";
           // A thread moved to main covers the conversation; show it instead.
           if (tabs.mainSelected) tabs.selectMain(undefined);

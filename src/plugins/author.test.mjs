@@ -32,6 +32,7 @@ test("generated author package exposes shared messages, captured-read Undo, host
     await writeFile(
       join(dir, "consumer.ts"),
       `
+import type { FormattedBinding } from "@buzz/author";
 import { createElement } from "react";
 import type { ChannelCreationErrorCode, ChannelCreationNames, Context, DocumentEditorProps, DocumentEditorHandle, DocumentEditorSelection, ChannelMembersDialogProps, ChannelGeneralAccessProps, GeneralAccessPolicy, MemberChange, Delivery, HarnessConversation, McpHandler, StandaloneTurn, TurnResult, DecisionResult, Host, HostRequestOnceOptions, AddedTool, AddedToolContext, AddedToolReply, BuzzClient, Media, HostByteUpload, HostByteRequest, HostByteResponse, HostBytePostRequest, HostBytePostResponse, HostSavedBytes, HostRetrieveFileRequest, HostRetrievedFile, WebhookGatewayError, PluginManifest, NamingPolicy, PageNavigation, PageReloadHandler, PagePreviewProps, PageSidebarProps, SidebarCardBodyProps, SidebarCardContribution, SidebarSectionContribution, SidebarSections, SidebarRowContribution, SidebarRowMenuGroup, SidebarRowMenuItem, SidebarRows, SoloNavigation, SoloRegionBinding, ReadMutationResult, UnreadCapability, Backdrops, PluginUi, OutgoingMessage, SendGate, ComposerDefault, ComposerRecipientSet, DetailsPolicy, DetailsPolicyContext, ConversationKind, Seen, Notices, NotificationDockBadge, DeviceSettings, SettingState } from "@buzz/author";
 import type { WorkflowPageViews } from "@buzz/author";
@@ -60,6 +61,20 @@ export function apply(ctx: Context) {
   const settings: DeviceSettings | undefined = ctx.reflect.get("deviceSettings");
   const mode: SettingState | undefined = settings?.get("appearance.mode");
   void mode?.schema.type;
+  ctx.shortcuts.register({
+    id: "picker", title: "Picker", binding: { key: "k", mod: true },
+    run(event) {
+      const trigger: KeyboardEvent | undefined = event;
+      void trigger?.metaKey;
+    },
+  });
+  const hint: FormattedBinding | undefined = ctx.shortcuts.hint?.("picker");
+  const parts: readonly string[] | undefined = hint?.parts;
+  const stopBindings: (() => void) | undefined = ctx.shortcuts.subscribeBindings?.(() => {
+    void ctx.shortcuts.hint?.("picker")?.label;
+  });
+  stopBindings?.();
+  void parts;
   const stopReload: (() => void) | undefined = ctx.shortcuts.onReload?.(async () => {});
   stopReload?.();
   // @ts-expect-error Reload observers receive no context or event payload.

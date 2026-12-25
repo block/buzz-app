@@ -1137,16 +1137,6 @@ function ChannelWorkspace({
     navigator,
     cached,
   );
-  useConversationFocus(
-    focus,
-    navigation,
-    navigator,
-    viewer && scope.endsWith(`:${viewer}`)
-      ? { viewer, communityOrigin: scope.slice(0, -(viewer.length + 1)) }
-      : undefined,
-    composingMessage ? undefined : currentId,
-    tabState,
-  );
   const { settings, setSettings } = tabState;
   useEffect(() => {
     if (!currentId || composingMessage || draft) return;
@@ -2651,6 +2641,58 @@ function ChannelWorkspace({
           addressed?.inlineMessage,
         )
       : undefined;
+  // Keep the sheet and its focus identity when a reply address becomes its root.
+  const resolvedInline = useRef<{
+    channelId: string;
+    root: string;
+    key: string;
+    target: string;
+  }>(undefined);
+  const canonical = resolvedInline.current;
+  const inlineKey =
+    canonical &&
+    canonical.root === inlineThread &&
+    canonical.channelId === inlineChannelId
+      ? canonical.key
+      : inlineThread;
+  const [shownInline, setShownInline] = useState<{
+    channelId: string;
+    sheetKey: string;
+    threadId?: string;
+  }>();
+  useConversationFocus(
+    focus,
+    navigation,
+    navigator,
+    viewer && scope.endsWith(`:${viewer}`)
+      ? { viewer, communityOrigin: scope.slice(0, -(viewer.length + 1)) }
+      : undefined,
+    composingMessage ? undefined : currentId,
+    tabState,
+    undefined,
+    !composingMessage && inlineThread && inlineChannelId
+      ? {
+          shown:
+            shownInline?.channelId === inlineChannelId &&
+            shownInline.sheetKey === inlineKey
+              ? {
+                  channelId: inlineChannelId,
+                  ...(shownInline.threadId && {
+                    threadId: shownInline.threadId,
+                  }),
+                }
+              : undefined,
+          continues: (target) => {
+            const resolved = resolvedInline.current;
+            return (
+              resolved?.channelId === inlineChannelId &&
+              resolved.key === inlineKey &&
+              resolved.target === targetKey(target)
+            );
+          },
+        }
+      : undefined,
+  );
   // The inline reader owns this link's acknowledgement while it verifies the
   // reply and root. The channel timeline cannot settle the visit ahead of it.
   const inlineLinkNavigation =
@@ -2716,17 +2758,20 @@ function ChannelWorkspace({
     );
     if (dismissal) dismissInline(dismissal);
   };
-  // The sheet stays mounted while its address moves from the link's message
-  // to the root it read, so the thread isn't read or drawn again.
-  const resolvedInline = useRef<{ root: string; key: string }>(undefined);
   const resolveInlineRoot = (from: string, root: string) => {
     const entry = navigator?.snapshot().entry;
     const tab = inlineChannelId
       ? threadTab(tabState.tabs, inlineChannelId, root)
       : undefined;
     const dismissal = canonicalInline(entry?.target, from, root, !!tab);
-    if (!entry || !dismissal) return;
-    resolvedInline.current = { root, key: from };
+    if (!entry || !dismissal || !inlineChannelId) return;
+    if (!tab)
+      resolvedInline.current = {
+        channelId: inlineChannelId,
+        root,
+        key: from,
+        target: targetKey(dismissal.fallback),
+      };
     // A tab already shows the thread: it is selected, at the message the
     // link named. Another conversation's tab has no visit to select it, so
     // it is kept over the selection the conversation's own visit restores.
@@ -3890,11 +3935,8 @@ function ChannelWorkspace({
         )}
       {inlineThread && current && (
         <InlineThreadSheet
-          key={
-            resolvedInline.current?.root === inlineThread
-              ? resolvedInline.current.key
-              : inlineThread
-          }
+          key={inlineKey}
+          focusKey={inlineKey ?? inlineThread}
           session={queries}
           channelId={inlineChannelId ?? current.id}
           channel={linkedInlineThread ? inlineView?.channel : current}
@@ -3939,6 +3981,7 @@ function ChannelWorkspace({
           close={() => closeInline(inlineThread)}
           moveToTab={() => moveInlineToTab(inlineThread)}
           onResolvedRoot={(root) => resolveInlineRoot(inlineThread, root)}
+          onShownThreadChange={setShownInline}
         />
       )}
       {current && <LayerReader channelId={current.id} />}

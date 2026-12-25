@@ -5524,11 +5524,11 @@ export class AgentsService extends Service implements Agents {
       })
     )
       throw new Error(problem);
-    const saved = await live.save(
-      agent,
-      config,
-      only ? { [only]: base[only] } : base,
-    );
+    // A settings side can stay bound without its harness schema so a retype
+    // can publish to it. An ordinary edit must not revise that side.
+    const writableBase = { ...base };
+    for (const side of SIDES) if (!applies(side)) delete writableBase[side];
+    const saved = await live.save(agent, config, writableBase);
     for (const side of SIDES) {
       const result = saved[side];
       if (result?.status === "saved") onRevision?.(side, result.head.id);

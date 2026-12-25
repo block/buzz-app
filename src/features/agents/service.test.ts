@@ -81,8 +81,13 @@ import {
   forgetDefaultAgent,
 } from "../solo/default-agent";
 import { AgentConfigStore, type Subject } from "./agent-config";
-import { artifactTemplate } from "./agent-config-artifacts";
-import { type ConfigAgent, fields } from "./community-config";
+import {
+  artifactD,
+  artifactTemplate,
+  type SnapshotRead,
+} from "./agent-config-artifacts";
+import { agentConfigs, type ConfigAgent, fields } from "./community-config";
+import { createConfigWriter } from "./config-writes";
 import type { Mode } from "./agent-start";
 import { channelTemplates } from "../channel-templates/local";
 import { eventDto, type ReadFilter, type RelayEvent } from "../relay/events";
@@ -7445,6 +7450,145 @@ describe("an agent in several communities", () => {
     });
     const awayOf = (f: { service: AgentsService }) =>
       f.service.snapshot().running.find((agent) => agent.key === away);
+
+    it("edits instructions without revising settings of an unavailable harness", async () => {
+      const storage = memoryStorage();
+      const persisted = new AgentConfigStore(storage);
+      const type = "unavailable/harness";
+      const key = generateSecretKey();
+      const heads = new Map<string, RelayEvent>();
+      const tag = (event: RelayEvent, name: string) =>
+        event.tags.find(([nameOf]) => nameOf === name)?.[1];
+      const sign = (template: Parameters<typeof finalizeEvent>[0]) =>
+        finalizeEvent(template, key) as RelayEvent;
+      const makeHead = async (subject: Subject, body: object) => {
+        const d = await artifactD(subject.type, subject.channel);
+        const event = sign(
+          artifactTemplate({
+            channel: subject.channel,
+            type: subject.type,
+            d,
+            op: "create",
+            title: "Config",
+            content: JSON.stringify(body),
+          }),
+        );
+        heads.set(d, event);
+        persisted.markBound(subject);
+        persisted.applyRead(subject, persisted.capture(subject), {
+          kind: "head",
+          event,
+        });
+        return event;
+      };
+      const oldSettings = await makeHead(settings(home), {
+        version: 1,
+        agentType: type,
+        settings: { model: "" },
+        modelRoute: "auto-balanced",
+      });
+      const oldInstructions = await makeHead(instructions(home), {
+        version: 1,
+        text: "Old instructions",
+      });
+      const signal = new AbortController().signal;
+      const read: SnapshotRead = async ([filter]) => {
+        const event = heads.get(filter?.["#d"]?.[0] ?? "");
+        return event ? [event] : [];
+      };
+      const room = { id: settings(home).channel, archived: false, members: [] };
+      let refuseSettings = false;
+      coordinators.make = (community, store, notify) => {
+        if (community !== home) return null;
+        return agentConfigs({
+          channels: {
+            ensure: async () => room,
+            find: async () => room,
+            archive: async () => {},
+            addMember: async () => ({ status: "confirmed" }),
+            teams: async () => [],
+            owns: async () => true,
+          } as never,
+          sync: { bind: async () => {}, unbind: () => {}, dispose: () => {} },
+          writer: createConfigWriter({
+            store,
+            read,
+            owner: viewer,
+            maxEventBytes: 512 * 1024,
+            signal,
+            online: () => true,
+            writer: {
+              sign: async (template) => sign(template),
+              publish: async (event) => {
+                const d = tag(event, "d") ?? "";
+                if (refuseSettings && d === tag(oldSettings, "d"))
+                  throw new PublishRejected(
+                    "no",
+                    "restricted: Settings publication refused",
+                  );
+                if (tag(event, "prev") !== heads.get(d)?.id)
+                  throw new PublishRejected("conflict", "conflict: stale prev");
+                heads.set(d, event);
+              },
+            },
+          }),
+          read,
+          store,
+          teams: new SyncedTeams(storage),
+          owner: viewer,
+          community,
+          signal,
+          online: () => true,
+          changed: notify ?? (() => {}),
+        });
+      };
+      const f = await setup({ storage, identities: [{ ...echo, type }] });
+      await vi.waitFor(() =>
+        expect(f.service.configHistory(bot)?.sides).toHaveLength(2),
+      );
+      await f.service.save(bot, {
+        config: { instructions: "Edited instructions" },
+        base: { settings: oldSettings.id, instructions: oldInstructions.id },
+      });
+      expect(
+        JSON.parse(
+          heads.get(tag(oldInstructions, "d") ?? "")?.content ?? "null",
+        ),
+      ).toMatchObject({ text: "Edited instructions" });
+      expect(heads.get(tag(oldSettings, "d") ?? "")?.id).toBe(oldSettings.id);
+      expect(f.service.find(bot)?.type).toBe(type);
+
+      f.ctx
+        .extend({
+          pluginOwner: Object.freeze({ id: "other", revision: "one" }),
+        })
+        .agents.register({
+          id: "relay",
+          title: "Relay",
+          defaults: () => ({ config: {} }),
+          syncedSettings: { schema: {}, withSynced: (config) => config },
+          run: vi.fn(),
+        });
+      refuseSettings = true;
+      await expect(f.service.retype(bot, "other/relay")).rejects.toThrow(
+        /^restricted: Settings publication refused$/,
+      );
+      expect(f.service.find(bot)?.type).toBe(type);
+      expect(heads.get(tag(oldSettings, "d") ?? "")?.id).toBe(oldSettings.id);
+      refuseSettings = false;
+      const editedInstructions = heads.get(tag(oldInstructions, "d") ?? "");
+      await f.service.retype(bot, "other/relay");
+      expect(f.service.find(bot)?.type).toBe("other/relay");
+      expect(heads.get(tag(oldInstructions, "d") ?? "")?.id).toBe(
+        editedInstructions?.id,
+      );
+      const published = heads.get(tag(oldSettings, "d") ?? "");
+      expect(published && tag(published, "prev")).toBe(oldSettings.id);
+      expect(JSON.parse(published?.content ?? "null")).toMatchObject({
+        agentType: "other/relay",
+        settings: {},
+      });
+    });
 
     it("binds its config channel only in its home community", async () => {
       const c = channels("home synced");

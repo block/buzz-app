@@ -1655,6 +1655,102 @@ it("hears someone else's mention as its watches hear their untagged message, and
   );
 });
 
+it("starts a narrowed agent's turn only for its owner and the agents they name", async () => {
+  const { service, run, emit } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  const unnamed = "9".repeat(64);
+  await service.save(bot, { direction: { agents: [sibling] } });
+  expect(service.find(bot)?.direction).toEqual({ agents: [sibling] });
+  const tagged = (id: string, pubkey: string, tags: string[][] = []) =>
+    event(id, { pubkey, tags: [["h", channel], ["p", bot], ...tags] });
+  const auth = ["auth", viewer, "", "f".repeat(128)];
+  emit({
+    events: [
+      tagged("named", sibling, [auth]),
+      tagged("unnamed", unnamed, [auth]),
+      tagged("stranger", other),
+      tagged("workflow", other, [
+        ["buzz:workflow", "true"],
+        ["buzz:workflow-owner", viewer],
+        ["buzz:workflow-mention", bot],
+      ]),
+      // A one-to-one DM needs no mention, but still its owner.
+      event("dm", { pubkey: other, tags: [["h", dm]] }),
+      tagged("mine", viewer),
+    ],
+    channelId: channel,
+  });
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+  await settle();
+  expect(run).toHaveBeenCalledTimes(2);
+  expect(
+    run.mock.calls.map(([{ trigger, agent }]) => [
+      trigger.type,
+      trigger.type === "mention" && trigger.event.id.replace(/0+$/, ""),
+      agent.direction,
+    ]),
+  ).toEqual(
+    expect.arrayContaining([
+      ["mention", "named", { agents: [sibling] }],
+      ["mention", "mine", { agents: [sibling] }],
+    ]),
+  );
+  // Widened again, the owner's other agents direct it as before.
+  await service.save(bot, { direction: null });
+  emit({ events: [tagged("later", unnamed, [auth])], channelId: channel });
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3));
+});
+
+it("keeps who directs an agent out of its record, for every program that runs it", async () => {
+  const { disk, open } = sharedFiles();
+  const start = async (identities = [echo]) => {
+    const fixture = await setup({ storage: open(), identities });
+    onTestFinished(() => fixture.ctx.fiber.dispose());
+    return fixture;
+  };
+  const runs = await start();
+  const edits = await start();
+  await edits.service.save(bot, { direction: { agents: [] } });
+  // The program that runs it was already started.
+  const auth = ["auth", viewer, "", "f".repeat(128)];
+  runs.emit({
+    events: [
+      event("sibling", { pubkey: sibling, tags: [["p", bot], auth] }),
+      event("mine", { pubkey: viewer, tags: [["p", bot]] }),
+    ],
+  });
+  await vi.waitFor(() => expect(runs.run).toHaveBeenCalledTimes(1));
+  await settle();
+  expect(
+    runs.run.mock.calls.map(
+      ([{ trigger }]) =>
+        trigger.type === "mention" && trigger.event.pubkey === viewer,
+    ),
+  ).toEqual([true]);
+  // No plugin reaches it in agent storage.
+  const [key] = [...disk.keys()].filter((name) => name.includes("direction"));
+  if (!key) throw new Error("Expected a saved direction");
+  const { storage } = runs.plugin.agents;
+  expect(storage.keys()).not.toContain(key);
+  expect(storage.get(key)).toBeNull();
+  await expect(storage.read(key)).resolves.toBeNull();
+  await expect(storage.scan(key)).resolves.toEqual({});
+  await expect(storage.set(key, null)).rejects.toThrow();
+  await expect(storage.add(key, "{}")).rejects.toThrow();
+  // A build that doesn't know the setting saves the agent's record whole.
+  disk.set(
+    recordKey(bot),
+    recordText({ pubkey: bot, config: { reply: "Older" }, attention: {} }),
+  );
+  expect((await start()).service.find(bot)?.direction).toEqual({ agents: [] });
+  // One that can't be read leaves only the owner, not everyone.
+  disk.set(key, JSON.stringify({ agents: [sibling, "not a key"] }));
+  expect((await start()).service.find(bot)?.direction).toEqual({ agents: [] });
+  // Deleted by such a build, it goes at the next start.
+  await start([{ ...echo, deleted: true }]);
+  await vi.waitFor(() => expect(disk.has(key)).toBe(false));
+});
+
 it("records an event wake without a body in place of the history a watch kept before", async () => {
   const { service, emit } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });
@@ -4010,6 +4106,17 @@ it("wakes on a reply in a thread it started only by a mention or a watch", async
   await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3));
   // Both queued before either ran; mentions go first.
   expect(run.mock.calls.slice(1).map(([{ trigger }]) => trigger.type)).toEqual([
+    "mention",
+    "watch",
+  ]);
+  // Also another agent's, which waits to read who directs this one.
+  const auth = ["auth", viewer, "", "f".repeat(128)];
+  emit({ events: [reply("watched2", { content: "deploy", tags: [DEPLOY] })] });
+  emit({
+    events: [reply("asked", { pubkey: sibling, tags: [["p", bot], auth] })],
+  });
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(5));
+  expect(run.mock.calls.slice(3).map(([{ trigger }]) => trigger.type)).toEqual([
     "mention",
     "watch",
   ]);
@@ -7221,6 +7328,60 @@ describe("an agent in several communities", () => {
     const { agent } = await service.join(bot);
     return { ...ready, agent };
   }
+
+  it("lets the owner's other agents direct it again in each once Only me is off", async () => {
+    const storage = memoryStorage();
+    const { service, native, ctx, run, second } = await joined({ storage });
+    const asked = (id: string) => ({
+      events: [
+        event(id, {
+          pubkey: sibling,
+          tags: [
+            ["h", channel],
+            ["p", bot],
+            ["auth", viewer, "", "f".repeat(128)],
+          ],
+        }),
+      ],
+      channelId: channel,
+    });
+    await service.save(bot, { direction: { agents: [] } });
+    // Shown as in the second community, which is selected.
+    expect(service.find(bot)).toMatchObject({
+      key: away,
+      direction: { agents: [] },
+    });
+    second.emit(asked("1"));
+    await settle();
+    expect(run).not.toHaveBeenCalled();
+    // Saves the settings of its membership there.
+    await service.save(away, {
+      attention: {
+        "interest/builds": { type: "interest", instructions: "Check builds." },
+        "watch/hourly": {
+          type: "timer",
+          interest_id: "builds",
+          enabled: true,
+          prompt: "Check the builds.",
+          interval_secs: 3600,
+          armed_at: 1,
+          max_occurrences: null,
+          expires_at: null,
+        },
+      },
+    });
+    await service.save(bot, { direction: null });
+    const identities = [...(await native.list())];
+    await ctx.fiber.dispose();
+    const next = await setup({ storage, identities });
+    next.emit(asked("2"));
+    next.second.emit(asked("3"));
+    await vi.waitFor(() =>
+      expect(
+        next.run.mock.calls.map(([{ agent }]) => agent.key).sort(),
+      ).toEqual([bot, away]),
+    );
+  });
 
   it.each([
     ["GIF", "gif", 0],

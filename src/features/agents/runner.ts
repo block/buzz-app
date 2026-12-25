@@ -42,7 +42,11 @@ import type {
   StepOrigin,
   WorkOutcome,
 } from "./local-activity";
-import { mayDirect, type MentionRefusal } from "./owner-attestation";
+import {
+  mayDirect,
+  type Direction,
+  type MentionRefusal,
+} from "./owner-attestation";
 import { isTurnFolderErrorCode, TurnFolderError } from "./turn-folder-fallback";
 import type { MentionPlacement } from "./mention-placement";
 import { actualTurnNotes } from "./mention-context";
@@ -586,6 +590,9 @@ type Runner = {
    * when a run starts instead. */
   readonly queues: Record<Lane, Job[]>;
   running: boolean;
+  /** The latest read of who directs the agent that a mention's turn waits
+   * for, while it is under way. */
+  directing?: Promise<unknown> | undefined;
   /** Each lane's runs in the current minute. */
   readonly rates: Record<Lane, { windowStart: number; admitted: number }>;
   /** Watches catching up now, whose live events wait in `waiting` until they
@@ -927,6 +934,9 @@ export type RunnerHost = RunnerHandleHost & {
   ): Promise<((signal: AbortSignal) => Promise<RoutedPick>) | undefined>;
   /** What its next run starts with, from this device's storage only. */
   start(agent: Agent): Start<unknown> | Promise<Start<unknown>>;
+  /** Who directs the agent as saved now, which another program on this
+   * computer may have changed since `agent` was read. */
+  direction?(agent: Agent): Promise<Agent["direction"]>;
   prepareSession?(
     agent: Agent,
     type: RegisteredAgentType,
@@ -3805,7 +3815,7 @@ export class AgentRunners {
                   (!!agent &&
                     !!this.readAddressable.get(event) &&
                     (this.takesAsMention(agent, event) ||
-                      (event.kind === 9 && this.host.dm(agent, event))))),
+                      this.takesDm(agent, event)))),
             );
             let skipped = window.skipped;
             for (let index = 0; index < events.length; ) {
@@ -4494,9 +4504,8 @@ export class AgentRunners {
     // mention.
     if (
       addressable &&
-      event.kind === 9 &&
       event.pubkey !== agent.pubkey &&
-      this.host.dm(agent, event)
+      this.takesDm(agent, event)
     )
       return { triggers: [{ type: "mention", event }] };
     // An addressed event the owner's app hears for the owner never reaches a
@@ -4578,12 +4587,28 @@ export class AgentRunners {
   }
   /** Whether a tagged chat event goes to the agent's mention path: one that
    * may be its owner's (`mayDirect`), or in a DM its owner can't read, which
-   * no watch hears. */
+   * no watch hears. An agent whose owner narrowed who directs it takes only
+   * theirs, wherever it is. */
   private takesAsMention(agent: Agent, event: RelayEvent) {
     return (
-      mayDirect(event, agent.owner, agent.pubkey, (pubkey) =>
-        this.host.profile?.(agent, pubkey),
-      ) || !!this.host.ownerHidden?.(agent, event)
+      mayDirect(
+        event,
+        agent.owner,
+        agent.pubkey,
+        (pubkey) => this.host.profile?.(agent, pubkey),
+        agent.direction,
+      ) ||
+      (!agent.direction && !!this.host.ownerHidden?.(agent, event))
+    );
+  }
+  /** Whether a message in a one-to-one DM starts a turn: anyone's, which the
+   * harness then checks, but for an agent whose owner narrowed who directs
+   * it, only theirs. */
+  private takesDm(agent: Agent, event: RelayEvent) {
+    return (
+      event.kind === 9 &&
+      this.host.dm(agent, event) &&
+      (!agent.direction || this.takesAsMention(agent, event))
     );
   }
   /** The job as it should run now, or undefined when it should not run: a
@@ -5962,6 +5987,33 @@ export class AgentRunners {
     };
     const completion = Promise.resolve().then(async () => {
       this.assertProtected(agent, type, handle);
+      const directs = (event: RelayEvent, direction: Direction) =>
+        this.takesAsMention({ ...agent, direction }, event);
+      // Its owner always directs it, so their message waits for no read.
+      if (
+        trigger.type === "mention" &&
+        !directs(trigger.event, { agents: [] })
+      ) {
+        const read = this.host.direction?.(agent);
+        runner.directing = read;
+        let direction: Agent["direction"];
+        try {
+          direction = await read;
+        } finally {
+          if (runner.directing === read) runner.directing = undefined;
+        }
+        signal.throwIfAborted();
+        // Narrowed since it was heard: ignored, as the harness ignores it.
+        if (direction && !directs(trigger.event, direction)) {
+          woke();
+          job.work?.remove();
+          return;
+        }
+      } else if (runner.directing) {
+        // Started after that mention, so it goes to the harness after it too.
+        await runner.directing.catch(() => {});
+        signal.throwIfAborted();
+      }
       if (
         trigger.type === "mention" &&
         !(type.invocationRouting && this.host.routeConversation)

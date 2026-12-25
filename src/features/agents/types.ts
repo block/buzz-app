@@ -108,7 +108,7 @@ import type {
   PortableAgents,
   PortSource,
 } from "./native";
-import type { MentionRefusal } from "./owner-attestation";
+import type { Direction, MentionRefusal } from "./owner-attestation";
 import type { AgentKey } from "./membership";
 import type { AgentStore } from "./state";
 import type { AgentRecord, SharedChannels, SkippedObject, Team } from "./store";
@@ -155,6 +155,9 @@ export type Agent<Config = unknown> = Readonly<{
   deleting?: true;
   protection?: ProtectionBinding;
   protectionRevision?: number;
+  /** Set when its owner narrowed who directs it to themself and the agents
+   * named here; this device's, the same in each of its communities. */
+  direction?: Direction;
   /** Saved execution selection for this membership on this device. */
   executionBinding?: AgentExecutionBinding;
   attention: Readonly<Record<string, AttentionObject>>;
@@ -189,6 +192,9 @@ export type AgentChange<Config = unknown> = Readonly<{
   /** An HTTPS image URL; `null` or empty removes the picture. */
   picture?: string | null;
   config?: Config;
+  /** Who directs it besides its owner: only the named agents of theirs, or
+   * `null` for every agent and workflow of theirs, as before. */
+  direction?: Direction | null | undefined;
   /** @deprecated A no-op: Attention runs for every agent while a plugin
    * shows it. Still stored, but nothing reads it. */
   attentionEnabled?: boolean;
@@ -643,6 +649,9 @@ export type AgentHandle = Readonly<{
   relay: string;
   name: string;
   owner: string;
+  /** Set when its owner narrowed who directs it; pass it to
+   * `mentionAuthority` or `fromOwner` with the owner. */
+  direction?: Direction;
   /** Waits while its community reloads in place, until ready again; at once
    * otherwise. Resolves when the reload fails too, so the call fails as on
    * any reconnect. With `gateway`, for a gateway turn, it then waits for
@@ -2195,7 +2204,8 @@ export type Agents = {
   /** Where agent types keep what they save for an agent, such as its
    * sessions. Every program that runs this machine's agents shares it, so
    * keep each agent's state under its own `key`, which is its membership's
-   * in one community. A write is saved only once its promise settles. */
+   * in one community. A write is saved only once its promise settles. Who
+   * directs an agent is not in it. */
   readonly storage: AgentStore;
   /** Makes an agent of `type` in the selected community: here, or with a
    * hosted type at its provider. A hosted one whose setup then fails is kept

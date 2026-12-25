@@ -1547,6 +1547,7 @@ export class ClaudeRuntime {
         trigger.event,
         agent.owner,
         workflowOf(reads, agent.pubkey),
+        agent.direction,
       );
       if (authority !== "owner") return ignored?.(authority);
     }

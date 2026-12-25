@@ -573,7 +573,7 @@ it.each(["guest", "member"] as const)(
     await user.click(audience);
     await user.click(await screen.findByRole("option", { name: "Private" }));
     expect(screen.getByRole("alertdialog")).toHaveAccessibleDescription(
-      `Only chat members will have access.${role === "guest" ? " People who joined while it was View only are members and keep reading until you remove them in People." : ""}`,
+      `Only chat members will have access.${role === "guest" ? " People who joined while it was View only are members and keep reading until you remove them in People." : ""} You won’t be able to reopen it, even if you remove its other members.`,
     );
     expect(t.published).toEqual([]);
     await user.click(screen.getByRole("button", { name: "Change access" }));
@@ -636,7 +636,7 @@ it.each(["guest", "member"] as const)(
       expect(
         await screen.findByRole("alertdialog"),
       ).toHaveAccessibleDescription(
-        "Only chat members will have access. People who joined while it was View only are members and keep reading until you remove them in People.",
+        "Only chat members will have access. People who joined while it was View only are members and keep reading until you remove them in People. You won’t be able to reopen it, even if you remove its other members.",
       );
       await act(async () => {
         reject(new Error("Roles unavailable"));
@@ -648,7 +648,7 @@ it.each(["guest", "member"] as const)(
       expect(
         await screen.findByRole("alertdialog"),
       ).toHaveAccessibleDescription(
-        "Only chat members will have access. People who joined while it was View only are members and keep reading until you remove them in People.",
+        "Only chat members will have access. People who joined while it was View only are members and keep reading until you remove them in People. You won’t be able to reopen it, even if you remove its other members.",
       );
       await user.keyboard("{Escape}");
       expect(t.published).toEqual([]);
@@ -1425,7 +1425,8 @@ it("shows Shared on cold render from verified members and cached human evidence 
 });
 
 it("offers matching people and channels as labelled results without public keys", async () => {
-  const t = fixture(true);
+  // Another person is in the chat only after it was shared as View only.
+  const t = fixture(true, { visibility: "public", joinRole: "guest" });
   const planningPerson = keypair();
   t.addProfile(planningPerson, "Planning Person");
   t.members.set(source, [t.viewer.pubkey, t.aria.pubkey]);
@@ -1598,4 +1599,30 @@ it("Back never walks history behind a pending Share, and the dialog still closes
     controller.dispose();
     await ctx.fiber.dispose();
   }
+});
+
+it("closes opening once Manage members loads a person member's profile", async () => {
+  const t = fixture(true);
+  t.setSourceMembers([t.viewer.pubkey, t.aria.pubkey]);
+  await t.ready();
+  t.mount();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Access" }));
+  const audience = await screen.findByRole("combobox", {
+    name: "General access",
+  });
+  await waitFor(() => expect(audience).toBeEnabled());
+  await waitFor(async () => {
+    await user.click(audience);
+    const option = await screen.findByRole("option", { name: "View only" });
+    await user.keyboard("{Escape}");
+    expect(option).toHaveAttribute("aria-disabled", "true");
+  });
+  await user.click(audience);
+  expect(
+    await screen.findByRole("option", { name: "View only" }),
+  ).toHaveAccessibleDescription(
+    "Has other members. Create a new channel instead.",
+  );
+  expect(t.published).toEqual([]);
 });

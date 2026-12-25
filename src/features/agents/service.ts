@@ -2316,6 +2316,15 @@ export class AgentsService extends Service implements Agents {
             throw new Error(
               `${input.tool} needs your owner's Yes, and Buzz could not open the storage that keeps requests. Tell your owner to restart Buzz; nothing was run.`,
             );
+          // The card is where the owner answers, so they must be able to
+          // read the conversation it is posted in.
+          const readable = this.ownerCanRead(agent, input.channel);
+          if (!readable)
+            throw new Error(
+              readable === false
+                ? `${input.tool} needs your owner's Yes, and your owner can't read this conversation, so they were not asked. Call it from a conversation your owner is in; nothing was run.`
+                : `${input.tool} needs your owner's Yes, and Buzz could not confirm yet that your owner can read this conversation, so they were not asked. Try again in a minute, or call it from another conversation your owner is in; nothing was run.`,
+            );
           const request = await toolRequestsOf(this).ask(
             {
               ...input,
@@ -11209,6 +11218,22 @@ export class AgentsService extends Service implements Agents {
       !summary.hidden &&
       summary.channelType !== "dm"
     );
+  }
+  /** Whether the agent's owner may read `channel`; undefined while that isn't
+   * known. */
+  private ownerCanRead(agent: Agent, channel: string): boolean | undefined {
+    if (!this.known(agent, channel)) return undefined;
+    const event = { tags: [["h", channel]] };
+    const summary = this.channelOf(agent, event);
+    const own = summary?.viewerMembership;
+    // The owner's own list outranks a roster that still names them.
+    if (
+      own?.pubkey === agent.owner &&
+      !own.joined &&
+      summary?.visibility !== "public"
+    )
+      return false;
+    return this.reads({ ...agent, pubkey: agent.owner }, event);
   }
   /** Whether the event's channel is a DM of exactly the agent and one other,
    * by the same roster. A group DM, or one whose roster is unknown, is not. */

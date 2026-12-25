@@ -9,11 +9,23 @@ import type { RelayEvent } from "../relay/events";
 import type { AgentConfigStore, Subject } from "./agent-config";
 import type { MessageDeliveryRow } from "./message-delivery";
 import * as messageStorage from "./message-delivery-storage";
-import { agentRestartControls, type AgentsService } from "./service";
+import {
+  agentRestartControls,
+  type AgentsService,
+  connectAgent,
+} from "./service";
 import { loadAgentStorage } from "./state";
 import type { AgentIdentity } from "./native";
 import { echo, setup } from "./service-setup";
-import { bot, channel, type fakeNative, viewer } from "./service-testing";
+import {
+  bot,
+  channel,
+  type fakeNative,
+  fakeRelay,
+  other,
+  plaza,
+  viewer,
+} from "./service-testing";
 import { memoryStorage, sharedFiles } from "./test-fakes";
 import {
   createToolRequests,
@@ -1362,6 +1374,62 @@ it("answers, asks and changes nothing while native agent storage is unavailable"
   expect(f.pay).not.toHaveBeenCalled();
   expect(review.get(waiting.id)?.state).toBe("pending");
   expect(await local.scan(TOOL_REQUEST_PREFIX)).toEqual(saved);
+});
+
+it("asks only in a conversation the agent's owner can read", async () => {
+  const f = await asking();
+  const requests = createToolRequests(f.storage);
+  const refused = async (id: string, why: RegExp) => {
+    const cards = f.native.publish.mock.calls.length;
+    await expect(
+      f.call({ to: "ada", amount: 5 }, { channel: id }),
+    ).rejects.toThrow(why);
+    expect(f.native.publish).toHaveBeenCalledTimes(cards);
+    await requests.refresh();
+    expect(requests.snapshot().filter((r) => r.channel === id)).toEqual([]);
+  };
+  const hidden = /owner can't read this conversation.*not asked/;
+  // A DM only the agent is in, which the owner's own list lacks.
+  await refused("agents-dm", hidden);
+  f.confirm("team", [bot, other]);
+  await refused("team", hidden);
+  // The owner was removed, though the roster still names them.
+  const { get } = f.session.channels;
+  Object.assign(f.session.channels, {
+    get: (id: string) =>
+      id === "left"
+        ? {
+            id,
+            name: id,
+            members: [viewer, bot],
+            viewerMembership: { pubkey: viewer, joined: false },
+          }
+        : get?.(id),
+  });
+  await refused("left", hidden);
+  // Known only from disk: the owner may have left since.
+  await refused("saved", /could not confirm.*not asked/);
+  // A public one is open to the owner, who need not be in it.
+  await f.call({ to: "ada", amount: 5 }, { channel: plaza });
+
+  // An agent connected as itself has channels its owner is not in.
+  const fake = fakeRelay("https://relay.example.test");
+  fake.signIn(bot);
+  const { session, scope } = fake.relay.snapshot();
+  connectAgent(
+    f.service,
+    { key: bot, owner: viewer, pubkey: bot },
+    {
+      session,
+      scope: scope ?? "",
+      relay: fake.relay,
+      origin: "https://relay.example.test",
+    },
+  );
+  fake.confirm("team", [bot, other]);
+  await refused("team", hidden);
+  fake.confirm("team", [bot, other, viewer]);
+  await f.call({ to: "ada", amount: 5 }, { channel: "team" });
 });
 
 it("does not run a request whose tool is gone or belongs to another plugin", async () => {

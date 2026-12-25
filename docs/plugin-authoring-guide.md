@@ -2196,6 +2196,9 @@ if (ctx.agents.toolRequests === true)
   holds at most 16 open requests, and one expires after 7 days.
 - While Buzz can't open its agent storage, a call that asks is refused and no
   open request can be answered, until Buzz is restarted.
+- A call from a conversation the owner can't read, or can't be confirmed to
+  read, is refused before anything is saved or posted, and the agent is told to
+  ask in one its owner is in.
 - A call outside a conversation is refused. `askOwner` cannot be combined with
   `hosted` or `operation`.
 - Older hosts ignore `askOwner` and would run the tool unasked, so add the tool

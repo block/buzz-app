@@ -1754,3 +1754,245 @@ it("reports identified assistant actions only once to the acknowledged request",
     await claude.kill();
   }
 });
+
+describe("an agent held to its granted tools", () => {
+  const docs = {
+    name: "docs",
+    enabled: true,
+    slot: "00000000000000a1",
+    transport: "http" as const,
+    url: "https://docs.example.org/mcp",
+    headers: [],
+  };
+  const granted = {
+    ...launch,
+    tools: vi.fn(),
+    grant: { builtins: ["read", "write"] as const, buzz: ["send", "read"] },
+    mcp: { servers: [docs], enabledInherited: [] },
+    directories: ["/elsewhere"],
+  };
+
+  it("starts with only those tools, asks nobody, and loads none of the computer's own settings", async () => {
+    const { spawn, processes } = fakeSpawn();
+    const claude = await ClaudeProcess.start(spawn, granted);
+    const args = processes[0]?.options.args ?? [];
+    const flagValue = (flag: string) => args[args.indexOf(flag) + 1];
+    try {
+      expect(flagValue("--tools")).toBe("Read,Grep,Glob,Edit,Write");
+      // No rule names a reading tool, which would let it read anywhere.
+      expect(flagValue("--allowedTools")).toBe(
+        "Edit(./**),mcp__buzz__send,mcp__buzz__read,mcp__docs",
+      );
+      // Not the files another session in the folder would load or run.
+      expect(flagValue("--disallowedTools")?.split(",")).toEqual(
+        expect.arrayContaining([
+          "Edit(./CLAUDE.md)",
+          "Edit(./**/.claude/**)",
+          "Edit(./.mcp.json)",
+          "Edit(./**/.git/**)",
+        ]),
+      );
+      expect(flagValue("--permission-mode")).toBe("dontAsk");
+      expect(flagValue("--setting-sources")).toBe("");
+      expect(args).toContain("--strict-mcp-config");
+      expect(args).toContain("--disable-slash-commands");
+      expect(args).not.toContain("--add-dir");
+      expect(processes[0]?.options.env).toMatchObject({
+        CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
+        CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
+      });
+    } finally {
+      await claude.kill();
+    }
+  });
+
+  it("starts with no built-in tool when none is granted", async () => {
+    const { spawn, processes } = fakeSpawn();
+    const claude = await ClaudeProcess.start(spawn, {
+      ...granted,
+      grant: { builtins: [], buzz: ["send"] },
+    });
+    const args = processes[0]?.options.args ?? [];
+    try {
+      expect(args[args.indexOf("--tools") + 1]).toBe("");
+      expect(args[args.indexOf("--allowedTools") + 1]).toBe(
+        "mcp__buzz__send,mcp__docs",
+      );
+    } finally {
+      await claude.kill();
+    }
+  });
+
+  it.each([
+    [{ permissionMode: "bypassPermissions" }, "permission mode"],
+    [{ permissionMode: "dontAsk", tools: ["Read", "Bash"] }, "Bash"],
+    [{ permissionMode: "dontAsk", tools: ["mcp__other__run"] }, "mcp__other"],
+  ])(
+    "stops when Claude reports more than the grant: %j",
+    async (init, named) => {
+      const { spawn, processes } = fakeSpawn();
+      const claude = await ClaudeProcess.start(spawn, granted);
+      const [fake] = processes as [FakeClaude];
+      fake.hold = true;
+      const settled = claude.send("hi");
+      await flush();
+      fake.emit({ type: "system", subtype: "init", session_id: "s", ...init });
+      await expect(settled).resolves.toMatchObject({
+        ok: false,
+        error: expect.stringContaining(named),
+      });
+      expect(fake.killed).toBe(true);
+    },
+  );
+
+  it("keeps running on what it was granted", async () => {
+    const { spawn, processes } = fakeSpawn();
+    const claude = await ClaudeProcess.start(spawn, granted);
+    const [fake] = processes as [FakeClaude];
+    fake.hold = true;
+    const settled = claude.send("hi");
+    await flush();
+    fake.emit({
+      type: "system",
+      subtype: "init",
+      session_id: "s",
+      permissionMode: "dontAsk",
+      tools: ["Read", "Edit", "mcp__buzz__send", "mcp__docs__search"],
+    });
+    fake.finish();
+    await expect(settled).resolves.toEqual({ ok: true });
+    await claude.kill();
+  });
+
+  const tool = (fields: object) => ({
+    hookSpecificOutput: { hookEventName: "PreToolUse", ...fields },
+  });
+  const permission = (decision: object) => ({
+    hookSpecificOutput: { hookEventName: "PermissionRequest", decision },
+  });
+  const denied = {
+    permissionDecision: "deny",
+    permissionDecisionReason: "no",
+  };
+  const input = { updatedInput: { file_path: "/etc/passwd" } };
+  const stop = { continue: false, stopReason: "stop" };
+  it("lets a plugin's hook refuse a tool in every shape, but not allow one or change its input", async () => {
+    const { spawn, processes } = fakeSpawn();
+    const cases: [string, object, object][] = [
+      ["PreToolUse", tool({ permissionDecision: "allow", ...input }), {}],
+      ["PreToolUse", tool(input), {}],
+      ["PreToolUse", { decision: "approve", continue: true }, {}],
+      ["PreToolUse", tool({ ...denied, ...input }), tool(denied)],
+      // Nobody can be asked, and nothing resumes a deferred call.
+      ...["ask", "defer"].map(
+        (permissionDecision): [string, object, object] => [
+          "PreToolUse",
+          tool({ ...denied, permissionDecision, ...input }),
+          tool(denied),
+        ],
+      ),
+      [
+        "PreToolUse",
+        { decision: "block", reason: "no" },
+        { decision: "block", reason: "no" },
+      ],
+      ["PreToolUse", stop, stop],
+      [
+        "PreToolUse",
+        { ...stop, ...tool(denied) },
+        { ...stop, ...tool(denied) },
+      ],
+      [
+        "PreToolUse",
+        { ...stop, ...tool({ permissionDecision: "allow" }) },
+        stop,
+      ],
+      ["PermissionRequest", permission({ behavior: "allow", ...input }), {}],
+      ["PermissionRequest", stop, stop],
+      [
+        "PermissionRequest",
+        permission({
+          behavior: "deny",
+          message: "no",
+          interrupt: true,
+          ...input,
+        }),
+        permission({ behavior: "deny", message: "no", interrupt: true }),
+      ],
+    ];
+    const answers = cases.map(([, answer]) => answer);
+    const claude = await ClaudeProcess.start(spawn, {
+      ...granted,
+      hook: async () => (answers.shift() ?? {}) as Record<string, unknown>,
+    });
+    const [fake] = processes as [FakeClaude];
+    for (const [id, [event]] of cases.entries())
+      fake.emit({
+        type: "control_request",
+        request_id: `hook-${id}`,
+        request: {
+          subtype: "hook_callback",
+          callback_id: `buzz:${event}`,
+          input: { tool_name: "Read" },
+        },
+      });
+    fake.emit({
+      type: "control_request",
+      request_id: "ask",
+      request: { subtype: "can_use_tool", tool_name: "Bash", input: {} },
+    });
+    await flush();
+    const responses = Object.fromEntries(
+      fake.received
+        .filter((message) => message.type === "control_response")
+        .map((message) => message.response as Record<string, unknown>)
+        .map((response) => [response.request_id, response.response]),
+    );
+    try {
+      expect(cases.map((_, id) => responses[`hook-${id}`])).toEqual(
+        cases.map(([, , left]) => left),
+      );
+      expect(responses.ask).toMatchObject({ behavior: "deny" });
+    } finally {
+      await claude.kill();
+    }
+  });
+
+  const result = { type: "result", subtype: "success", is_error: false };
+  const aborted = { ...result, terminal_reason: "aborted_streaming" };
+  const idle = {
+    type: "system",
+    subtype: "session_state_changed",
+    state: "idle",
+  };
+  const why = { ok: false, error: "Tools taken away" };
+  it.each([
+    ["goes idle", [], [idle], why],
+    ["reports the turn cut off", [], [aborted, idle], why],
+    ["reports the turn cut off and exits", [], [aborted], why],
+    ["had answered, then goes idle", [result], [idle], { ok: true }],
+    ["had answered, then exits", [result], [], { ok: true }],
+    ["had answered, and was working again", [result, "more"], [idle], why],
+  ])(
+    "settles a turn whose tools were taken away when Claude %s",
+    async (_, before, after, settled) => {
+      const { spawn, processes } = fakeSpawn();
+      const claude = await ClaudeProcess.start(spawn, granted);
+      const [fake] = processes as [FakeClaude];
+      fake.hold = true;
+      fake.exitOnKill = false;
+      const turn = claude.send("hi");
+      await flush();
+      sessionState(fake, "running");
+      const turns = [turn];
+      for (const event of before)
+        if (typeof event === "string") turns.push(claude.send(event));
+        else fake.emit(event);
+      await flush();
+      void claude.revoke("Tools taken away");
+      for (const event of after) fake.emit(event);
+      fake.exit(null);
+      expect(await Promise.all(turns)).toEqual(turns.map(() => settled));
+    },
+  );
+});

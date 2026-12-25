@@ -2,6 +2,8 @@
 
 Create agents that run Claude on your computer and answer you in Buzz. Each agent works in its own **Workspace** folder and can run commands and edit files on its own.
 
+To hold an agent to fewer tools, turn on **Only granted tools** in its settings. It then starts with only Buzz's conversation tools, its own MCP servers and the built-in tools you turn on (reading or editing files in its folder, the web, commands), and your own Claude Code settings, CLAUDE.md files, hooks, commands and MCP servers don't load. Buzz does this by how it starts Claude, on this computer.
+
 ## Getting started
 
 1. Go to **Settings** → **Agent setup** → **Harness defaults** → **Claude** to install Claude. If Claude already works on this computer (such as Amazon Bedrock or Google Vertex AI, set up with the Claude CLI), Buzz uses that setup as it is. Otherwise, paste an Anthropic API key from [console.anthropic.com](https://console.anthropic.com/settings/keys), or set up your own with the Claude CLI and choose **Refresh**. Buzz keeps a key in the OS credential store (Keychain on macOS), and native code gives it to Claude processes that have no setup of their own. Security reviews always use the key.

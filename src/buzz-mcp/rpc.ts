@@ -25,6 +25,8 @@ type Message = Readonly<{
 export type Listing = Readonly<{
   instructions?: string;
   tool?: (tool: SessionTool) => object;
+  /** The only tools it lists and runs; absent for all of them. */
+  only?: (name: string) => boolean;
 }>;
 
 /** Answers `input`, listing the session's Buzz tools and the `added` ones
@@ -62,9 +64,10 @@ export async function respond(
         tools: sessionTools(added)
           .filter(
             ({ name }) =>
-              !client ||
-              ((client.settings || !isSettingsTool(name)) &&
-                (client.bestie || !isBestieTool(name))),
+              (!listing.only || listing.only(name)) &&
+              (!client ||
+                ((client.settings || !isSettingsTool(name)) &&
+                  (client.bestie || !isBestieTool(name)))),
           )
           .map(listing.tool ?? (({ load: _, ...tool }) => tool)),
       });
@@ -76,6 +79,8 @@ export async function respond(
         // on its defaults, such as the current channel.
         if (typeof args !== "object" || args === null || Array.isArray(args))
           throw new Error("arguments must be an object.");
+        if (listing.only && !listing.only(name))
+          throw new Error(`${name} is not a tool this agent was granted.`);
         const reply = await callSessionTool(
           source,
           context,

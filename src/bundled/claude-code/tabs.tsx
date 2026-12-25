@@ -98,6 +98,7 @@ import {
   useSettingsDraft,
   type SettingGroup,
 } from "./settings-draft";
+import { grantLabel, ToolGrant } from "./ToolGrant";
 
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -1545,6 +1546,7 @@ export function createTabs({
         return config.compactAt
           ? `${Number(config.compactAt) / 1000}K tokens`
           : "Harness default";
+      if (group === "tools") return grantLabel(config);
       return config[group];
     };
     const conflict = (group: SettingGroup) =>
@@ -1807,6 +1809,16 @@ export function createTabs({
                     scope: sessionScope(value),
                   })
                 }
+              />
+            </div>
+            <div className="grid gap-2">
+              {conflict("tools")}
+              <ToolGrant
+                value={draft}
+                disabled={saving}
+                protectedAgent={!!agent.protection}
+                remote={remote}
+                onChange={setDraft}
               />
             </div>
           </>

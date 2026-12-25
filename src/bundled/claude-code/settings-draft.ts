@@ -8,6 +8,7 @@ const groups = {
   workspace: ["workspace"],
   scope: ["scope"],
   compactAt: ["compactAt"],
+  tools: ["tools"],
 } as const;
 export type SettingGroup = keyof typeof groups;
 export const settingLabels: Record<SettingGroup, string> = {
@@ -16,6 +17,7 @@ export const settingLabels: Record<SettingGroup, string> = {
   workspace: "Workspace",
   scope: "Session scope",
   compactAt: "Auto-compact at",
+  tools: "Tools",
 };
 const names = Object.keys(groups) as SettingGroup[];
 const same = (a: Config, b: Config, group: SettingGroup) =>

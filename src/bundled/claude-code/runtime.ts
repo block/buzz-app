@@ -43,6 +43,7 @@ import { type Listing, respond } from "../../buzz-mcp/rpc";
 import {
   type AddedTool,
   addedKey,
+  CONVERSATION_TOOLS,
   sessionHint,
   turnNote,
   isFinalMessage,
@@ -95,6 +96,7 @@ import type { ChannelLabel } from "../../features/channels/channel-icon";
 import { threadReference } from "../../features/relay/thread-reference";
 import { turnChannel, turnOf } from "../../features/agent-harness/plugin-wake";
 import type { ClaudeModel, Settled, Spawn, ToolServer } from "./claude";
+import { grantOf, NARROWED, narrowed, NO_TARGET } from "./grant";
 import { type ClaudeNative, until } from "./native";
 import { appClient, readFile, relayKeyOf } from "../../buzz-mcp/app-client";
 import {
@@ -208,6 +210,10 @@ export type Config = Readonly<{
   compactAt?: string;
   /** On Recommended, whose model and thinking level runs replace these. */
   preset?: typeof PRESET;
+  /** Set for an agent held to the tools its owner granted: the built-in
+   * tools granted, as `grantOf` reads them. Unset, it has every tool. This
+   * device's only, so no synced revision can lift it. */
+  tools?: string;
 }>;
 export const DEFAULT_CONFIG: Config = Object.freeze({
   model: "",
@@ -318,13 +324,25 @@ const where = ({ workspace, model, effort, ...config }: Config) => {
 /** How Claude lists the session tools: in full up front only those marked
  * `alwaysLoad`, and the rest by name until its tool search loads them, with
  * the server's instructions saying what they are. */
-const listing = (added: readonly AddedTool[]): Listing => ({
-  instructions: sessionHint(added),
-  tool: ({ load, ...tool }) =>
-    load === "always"
-      ? { ...tool, _meta: { "anthropic/alwaysLoad": true } }
-      : tool,
-});
+const listing = (added: readonly AddedTool[], granted = false): Listing =>
+  granted
+    ? {
+        // It has no tool search, so its few tools are listed in full, and
+        // no plugin's tool is among them.
+        instructions: "Read and answer in Buzz as this agent.",
+        tool: ({ load: _, ...tool }) => ({
+          ...tool,
+          _meta: { "anthropic/alwaysLoad": true },
+        }),
+        only: (name) => CONVERSATION_TOOLS.includes(name),
+      }
+    : {
+        instructions: sessionHint(added),
+        tool: ({ load, ...tool }) =>
+          load === "always"
+            ? { ...tool, _meta: { "anthropic/alwaysLoad": true } }
+            : tool,
+      };
 
 /** Values that can change in the prompt a conversation first saved. */
 const promptContext = (
@@ -813,8 +831,9 @@ export class ClaudeRuntime {
   }
 
   /** Brings the runtime in line with this type's agents: changed settings
-   * restart idle sessions, removed agents stop, and a spare waits while any
-   * agent is here. */
+   * restart idle sessions, a tool taken away stops working ones too, removed
+   * agents stop, and a spare waits while any agent that could use it is
+   * here. */
   private readonly retirements = new Map<string, Promise<void>>();
   async retire(pubkey: string) {
     this.controls.interrupt(`${pubkey}/${COMMUNITY_SESSION}`, true);
@@ -883,9 +902,11 @@ export class ClaudeRuntime {
         JSON.stringify(entry.config) !== JSON.stringify(next) ||
         entry.name !== agent.name
       ) {
+        // A protected agent's tools are its policy's.
+        const less = !entry.protected && narrowed(entry.config, next);
         entry.config = next;
         entry.name = agent.name;
-        entry.sessions.reconfigure();
+        entry.sessions.reconfigure(less ? NARROWED : undefined);
       }
     }
     for (const remote of this.remote.values())
@@ -895,6 +916,8 @@ export class ClaudeRuntime {
         .filter(
           (agent) =>
             !agent.protection &&
+            // It never takes a spare, which has every tool.
+            !grantOf(this.resolveConfig(agent.config)) &&
             !this.target &&
             !(this.bound(agent.key) || this.confirmedRemote.has(agent.key)),
         )
@@ -2677,10 +2700,13 @@ export class ClaudeRuntime {
       referenced: new Map(),
     };
     // Each process reads files where it was started, and keeps the tool list
-    // it was given, until it is replaced.
+    // it was given, until it is replaced. One started under a protection
+    // policy has that policy's tools, whatever grant is saved.
     const tools =
-      (cwd: string): ToolServer =>
+      (cwd: string, gated: boolean): ToolServer =>
       async (conversation, message, signal, check, contextTokens) => {
+        // Read at each call, so a grant saved while it runs holds at once.
+        const granted = () => !gated && !!grantOf(entry.config);
         const toolContext = conversation
           ? entry.contexts.get(conversation)
           : undefined;
@@ -2711,17 +2737,25 @@ export class ClaudeRuntime {
             signingAuthority: relayKeyOf(this.reads(agent)),
             searchFrom: this.reads(agent)?.searchFrom?.(),
             read: (path) =>
-              this.target
-                ? this.target.readFile(path, { cwd })
-                : handle.protection
-                  ? readFile(
-                      this.spawn,
-                      cwd,
-                      path,
-                      undefined,
-                      handle.protection.processProtection,
-                    )
-                  : this.native.readFile(path, cwd),
+              // Its Buzz tools take no file: one would be read outside the
+              // folder its file tools are held to.
+              granted()
+                ? Promise.reject(
+                    new Error(
+                      "This agent's granted tools can't read files for Buzz. Send the text itself.",
+                    ),
+                  )
+                : this.target
+                  ? this.target.readFile(path, { cwd })
+                  : handle.protection
+                    ? readFile(
+                        this.spawn,
+                        cwd,
+                        path,
+                        undefined,
+                        handle.protection.processProtection,
+                      )
+                    : this.native.readFile(path, cwd),
             memories: (slug, strong) =>
               this.memories(agent, slug, undefined, strong),
             remembered: () => this.forget(agent),
@@ -2736,7 +2770,7 @@ export class ClaudeRuntime {
           context,
           message,
           this.added(),
-          listing(this.added()),
+          listing(this.added(), granted()),
         );
         const call = message as {
           method?: string;
@@ -2763,6 +2797,7 @@ export class ClaudeRuntime {
             spare: {
               take: async (where: Parameters<Spare["take"]>[0]) =>
                 (await hasOwnEnv(agent)) === false &&
+                !grantOf(entry.config) &&
                 !mcpOf(entry.config, entry.handle)
                   ? this.spare.take(where)
                   : undefined,
@@ -2832,6 +2867,7 @@ export class ClaudeRuntime {
           entry.config.effort,
           entry.config.compactAt,
           entry.config.workspace,
+          entry.config.tools,
           mcpOf(entry.config, entry.handle),
           mcpGeneration(pubkeyOf(agent)),
           addedKey(this.added()),
@@ -2856,6 +2892,8 @@ export class ClaudeRuntime {
         if (entry.protected && !gate)
           throw new Error("The protected agent has no live policy binding");
         gate?.assertAvailable();
+        const grant = gate ? undefined : grantOf(entry.config);
+        if (grant && this.target) throw new Error(NO_TARGET);
         // A conversation given its own folder starts there, never in the
         // workspace, which stays within reach as an absolute path.
         const assigned = await this.startFolder(agent, key);
@@ -2917,6 +2955,9 @@ export class ClaudeRuntime {
               }
             : {}),
           ...(!this.target && directories ? { directories } : {}),
+          ...(grant
+            ? { grant: { builtins: grant, buzz: CONVERSATION_TOOLS } }
+            : {}),
           ...(handle
             ? { agent: { pubkey: handle.pubkey, relay: handle.relay } }
             : {}),
@@ -2935,7 +2976,7 @@ export class ClaudeRuntime {
           ...(!this.target && {
             onRequest: (message) => reportRequest(agent, message),
           }),
-          tools: tools(cwd),
+          tools: tools(cwd, !!gate),
           systemPrompt: systemPrompt({
             scope,
             cwd,

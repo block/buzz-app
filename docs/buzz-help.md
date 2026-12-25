@@ -721,6 +721,20 @@ if that desktop app is up and running.
   the agent's MCP servers pause until you reset them or go back to your
   revision in History.
   Protected agents and security reviews run no MCP servers but Buzz's own.
+- **Settings → Agent details → Only granted tools** holds a local Claude Code
+  agent, on this computer, to Buzz's conversation tools, the MCP servers
+  switched on for it, and what you turn on: **Read files**, **Edit files**,
+  **Use the web** or **Run commands** (a shell isn't held to its folder). Your
+  own Claude Code settings, CLAUDE.md files, hooks and commands don't load for
+  it. Give one that edits files a folder of its own, since other agents there
+  act on what it writes. It can still message your other agents, which use
+  their own tools. Turning the setting on, or taking a tool or MCP server away,
+  stops what the agent is working on when you save. In a conversation a reply
+  says so, and you can **Retry** with the tools left; a timer's run shows
+  **Delivery uncertain** and isn't repeated. A tool you add waits for the
+  current work to finish. While an agent is protected, its protection decides
+  its tools instead. An agent on an execution target can't use the setting and
+  doesn't start there while it is on. An older Buzz ignores the setting.
 - The servers in a harness's own config, such as `~/.codex/config.toml`,
   Claude Code's `~/.claude.json` (its own servers and those it keeps for a
   folder) and the servers of the plugins your own settings enable, or goose's

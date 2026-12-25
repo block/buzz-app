@@ -372,7 +372,9 @@ for (const [width, scale] of [
       ).toBeVisible();
       await page.keyboard.press("Escape");
       // A pointer traveling from the preview must also be able to reach the
-      // button on its side while the row is hovered.
+      // button on its side while the row is hovered. The move up to the text
+      // hovers the row only once the pointer rests there, which hoverMessage
+      // waits for.
       await hoverMessage(target);
       await page.mouse.move(
         media.left + media.width / 2,

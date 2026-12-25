@@ -1426,8 +1426,15 @@ it("keeps kind-0 enrichment retryable after a verified-only profile loads", asyn
     await tick();
     expect(directory.queries.snapshot().get(alice.pubkey)?.name).toBe("Alice");
     fail = false;
-    await directory.ensure([alice.pubkey]);
+    read.mockResolvedValueOnce([]);
+    await directory.ensure([alice.pubkey], "background");
     expect(read).toHaveBeenCalledTimes(2);
+    // A verified name survives an empty kind-0 lookup until a later refresh.
+    await directory.ensure([alice.pubkey], "background");
+    expect(read).toHaveBeenCalledTimes(2);
+    await directory.reconnect();
+    await directory.ensure([alice.pubkey], "background");
+    expect(read).toHaveBeenCalledTimes(3);
     expect(directory.queries.snapshot().get(alice.pubkey)).toMatchObject({
       name: "Alice",
       about: "About Alice",

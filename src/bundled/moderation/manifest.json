@@ -2,6 +2,6 @@
   "id": "buzz.moderation",
   "name": "Membership",
   "apiVersion": 1,
-  "description": "Invite people and manage their access and roles.",
+  "description": "Invite people, manage their access and roles, and set the community icon.",
   "discovery": { "category": "people-communities", "tags": ["people"] }
 }

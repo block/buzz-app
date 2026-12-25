@@ -7,6 +7,9 @@ import { readEventBody } from "../agent-harness/turn-records";
 import { terminalOutcome } from "./observer";
 import { freshTurnTriggers, turnTriggerIds } from "./turn-triggers";
 
+/** The most recent conversations an Activity tab lists. */
+export const CONVERSATION_LIMIT = 30;
+
 type Source = Readonly<{
   id: string;
   agent: string;

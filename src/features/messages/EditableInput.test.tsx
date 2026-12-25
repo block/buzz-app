@@ -4303,6 +4303,30 @@ it("answers a held extension false when the composition committed name character
   expect(h.input).toHaveValue("@mira Examples");
   expect(h.draft().pending).toEqual([{ id, name: "mira", start: 0, end: 5 }]);
 });
+it("leaves the IME's selected clause alone while converting at the start of a new line", async () => {
+  const h = mount("First\n");
+  const line = h.input.querySelector("p");
+  if (!line) throw new Error("No paragraph");
+  fireEvent.compositionStart(h.input);
+  // WebKit composes after a trailing line break in a text node of its own.
+  const composed = document.createTextNode("漢字");
+  await act(async () => {
+    line.querySelector("br")?.replaceWith(composed);
+    document.getSelection()?.collapse(composed, 2);
+  });
+  expect(h.input).toHaveValue("First\n漢字");
+  // Converting selects the clause. Moving that selection, even to the same
+  // place in the line above's text node, makes WebKit cancel the composition.
+  act(() => {
+    document.getSelection()?.setBaseAndExtent(composed, 0, composed, 2);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  const selection = document.getSelection();
+  expect(selection?.anchorNode).toBe(composed);
+  expect(selection?.anchorOffset).toBe(0);
+  expect(selection?.focusNode).toBe(composed);
+  expect(selection?.focusOffset).toBe(2);
+});
 it("returns a pending chip to its typed query when a name character is typed right after it", async () => {
   const h = mount("@mira");
   let id = "";

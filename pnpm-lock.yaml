@@ -187,6 +187,7 @@ patchedDependencies:
   '@dnd-kit/core@6.3.1': 5574bf49bcc2d7dedd0b2b177d78447eaefecccddd2097929a7a6ecb42450623
   micromark@4.0.2: db8e765247c7bd10f315e187e975a5d75e1b3611f6973ead879da307bd1535a1
   motion-dom@15.0.2: 1ed9d4220b2d65aa9fc2b4b50884df0463d45819a42ca25db6a96d6d74b99a4d
+  prosemirror-view@1.44.3: ddeb15782103b227236dc8c77a5272819faf20aef84c217c5f8594a6cc3b1c5b
   sonner@2.0.8: 455654aade96162c166ca7e270d1049700a37346961c62b41d68a5cced1c5d29
   virtua@0.56.0: 2dac5856b4162c05e1f9844149c8b329cd5969213a4f2ed9880b6a267a6a95d6
 
@@ -346,7 +347,7 @@ importers:
         version: 1.4.4
       prosemirror-view:
         specifier: 1.44.3
-        version: 1.44.3
+        version: 1.44.3(patch_hash=ddeb15782103b227236dc8c77a5272819faf20aef84c217c5f8594a6cc3b1c5b)
       react:
         specifier: 19.3.1
         version: 19.3.1
@@ -4893,7 +4894,7 @@ snapshots:
     dependencies:
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.12.1
-      prosemirror-view: 1.44.3
+      prosemirror-view: 1.44.3(patch_hash=ddeb15782103b227236dc8c77a5272819faf20aef84c217c5f8594a6cc3b1c5b)
       rope-sequence: 1.3.4
 
   prosemirror-model@1.25.13:
@@ -4910,13 +4911,13 @@ snapshots:
     dependencies:
       prosemirror-model: 1.25.13
       prosemirror-transform: 1.12.1
-      prosemirror-view: 1.44.3
+      prosemirror-view: 1.44.3(patch_hash=ddeb15782103b227236dc8c77a5272819faf20aef84c217c5f8594a6cc3b1c5b)
 
   prosemirror-transform@1.12.1:
     dependencies:
       prosemirror-model: 1.25.13
 
-  prosemirror-view@1.44.3:
+  prosemirror-view@1.44.3(patch_hash=ddeb15782103b227236dc8c77a5272819faf20aef84c217c5f8594a6cc3b1c5b):
     dependencies:
       prosemirror-model: 1.25.13
       prosemirror-state: 1.4.4

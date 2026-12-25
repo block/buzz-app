@@ -1,0 +1,43 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 92c83e9b34d6ff45e9f6571bc5e2b8f59ecfa3dc..483f25e1d4ee4e6aeb04a38fdb8e369add4bba5d 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -56,14 +56,14 @@ function scanFor(node, off, targetNode, targetOff, dir) {
+     if (node == targetNode && off == targetOff) return true;
+     if (off == (dir < 0 ? 0 : nodeSize(node))) {
+       var parent = node.parentNode;
+-      if (!parent || !isElt(parent) || hasNodeDesc(node) || atomElements.test(node.nodeName) || node.contentEditable == "false") return false;
++      if (!parent || !isElt(parent) || isElt(node) && hasNodeDesc(node) || atomElements.test(node.nodeName) || node.contentEditable == "false") return false;
+       off = domIndex(node) + (dir < 0 ? 0 : 1);
+       node = parent;
+     } else if (isElt(node)) {
+       var child = node.childNodes[off + (dir < 0 ? -1 : 0)];
+       if (isElt(child) && child.contentEditable == "false") {
+         if ((_a = child.pmViewDesc) === null || _a === void 0 ? void 0 : _a.ignoreForSelection) off += dir;else return false;
+-      } else if (hasNodeDesc(child) || atomElements.test(child.nodeName)) {
++      } else if (isElt(child) && hasNodeDesc(child) || atomElements.test(child.nodeName)) {
+         return false;
+       } else {
+         node = child;
+diff --git a/dist/index.js b/dist/index.js
+index c6d4a1810a0087fd3c3e57572c8b09fdd277cd9a..5b1fb7fc37c2093e0ca748fe6c4417cbb136c0e5 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -41,7 +41,7 @@ function scanFor(node, off, targetNode, targetOff, dir) {
+             return true;
+         if (off == (dir < 0 ? 0 : nodeSize(node))) {
+             let parent = node.parentNode;
+-            if (!parent || !isElt(parent) || hasNodeDesc(node) || atomElements.test(node.nodeName) ||
++            if (!parent || !isElt(parent) || isElt(node) && hasNodeDesc(node) || atomElements.test(node.nodeName) ||
+                 node.contentEditable == "false")
+                 return false;
+             off = domIndex(node) + (dir < 0 ? 0 : 1);
+@@ -55,7 +55,7 @@ function scanFor(node, off, targetNode, targetOff, dir) {
+                 else
+                     return false;
+             }
+-            else if (hasNodeDesc(child) || atomElements.test(child.nodeName)) {
++            else if (isElt(child) && hasNodeDesc(child) || atomElements.test(child.nodeName)) {
+                 return false;
+             }
+             else {

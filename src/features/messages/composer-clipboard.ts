@@ -832,7 +832,9 @@ function boundaryIsBlock(
   return false;
 }
 
-/** Shared text normalization for external links and mention protection. */
+/** External clipboard HTML without its non-content, hidden or scripted
+ * markup, and with Slack's paragraph breaks and emoji as the text its plain
+ * flavor shows. Shared by link, rich-format and mention-protection paths. */
 function externalClipboardBody(html: string, plain?: string) {
   const body = new DOMParser().parseFromString(
     /<(?:html|head|body)\b/i.test(html) ? html : `<body>${html}</body>`,
@@ -877,6 +879,425 @@ function externalClipboardBody(html: string, plain?: string) {
     }
   }
   return { body, hadProtectedMarkup };
+}
+
+const externalMarks: Record<string, string> = {
+  STRONG: "strong",
+  B: "strong",
+  EM: "em",
+  I: "em",
+  S: "s",
+  DEL: "s",
+  STRIKE: "s",
+  CODE: "code",
+};
+const externalBlocks =
+  /^(P|UL|OL|LI|BLOCKQUOTE|TABLE|THEAD|TBODY|TFOOT|TR|TD|TH)$/;
+const externalLayout =
+  /^(DIV|SECTION|ARTICLE|HEADER|FOOTER|MAIN|ASIDE|NAV|DL|DT|DD|FIGCAPTION)$/;
+
+/** Whether an element's inline style makes it bold, or `undefined` when it
+ * states no weight. */
+function styleBold(element: Element): boolean | undefined {
+  const weight = /(?:^|;)\s*font-weight\s*:\s*([^;!]+)/i
+    .exec(element.getAttribute("style") ?? "")?.[1]
+    ?.trim()
+    .toLowerCase();
+  return weight
+    ? weight === "bold" || weight === "bolder" || Number(weight) >= 600
+    : undefined;
+}
+
+/** Marks text whose own style sets a normal weight inside bold text, so the
+ * bold around it splits; removed once the copy is built. */
+const normalWeight = "data-normal-weight";
+
+/** `nodes` in bold, except text a normal-weight style takes back out: the bold
+ * splits around it, as the source showed. */
+function boldRuns(html: Document, nodes: Node[]): Node[] {
+  const out: Node[] = [];
+  let run: Node[] = [];
+  const flush = () => {
+    if (run.some((node) => node.textContent?.trim())) {
+      const strong = html.createElement("strong");
+      strong.append(...run);
+      out.push(strong);
+    } else out.push(...run);
+    run = [];
+  };
+  for (const node of nodes) {
+    if (
+      node instanceof Element &&
+      (node.hasAttribute(normalWeight) ||
+        node.querySelector(`[${normalWeight}]`))
+    ) {
+      flush();
+      if (!node.hasAttribute(normalWeight))
+        node.replaceChildren(...boldRuns(html, [...node.childNodes]));
+      out.push(node);
+    } else run.push(node);
+  }
+  flush();
+  return out;
+}
+
+/** The marks an element's inline style states, as Google Docs and other web
+ * editors write them; `null` for a bold tag whose style cancels it, as the
+ * wrapper Docs puts around a whole copy does. */
+function styleMarks(element: Element): string[] | null {
+  const style = element.getAttribute("style") ?? "";
+  const bold = styleBold(element);
+  if (/^(B|STRONG)$/.test(element.tagName) && bold === false) return null;
+  const marks: string[] = [];
+  if (bold) marks.push("strong");
+  if (/(?:^|;)\s*font-style\s*:\s*italic/i.test(style)) marks.push("em");
+  if (/(?:^|;)\s*text-decoration(?:-line)?\s*:[^;]*line-through/i.test(style))
+    marks.push("s");
+  return marks;
+}
+
+/** One external node as the semantic HTML this app copies. */
+function externalSemantic(node: Node, mode: ComposerMarkdownMode): Node[] {
+  const html = node.ownerDocument;
+  if (!html) return [];
+  if (node.nodeType === Node.TEXT_NODE)
+    return [html.createTextNode((node as Text).data)];
+  if (!(node instanceof Element)) return [];
+  const tag = node.tagName.toUpperCase();
+  if (tag === "BR") return [html.createElement("br")];
+  if (tag === "PRE") {
+    // Code is its visible text, a line break included, without links or marks.
+    const lines = node.cloneNode(true) as Element;
+    for (const br of lines.querySelectorAll("br")) br.replaceWith("\n");
+    const pre = html.createElement("pre");
+    const code = html.createElement("code");
+    code.textContent = `${(lines.textContent ?? "").replace(/\n$/, "")}\n`;
+    pre.append(code);
+    return [pre];
+  }
+  let children = [...node.childNodes].flatMap((child) =>
+    externalSemantic(child, mode),
+  );
+  const element = (name: string) => {
+    const created = html.createElement(name);
+    created.append(...children);
+    return created;
+  };
+  const wrap = (mark: string) => {
+    children = mark === "strong" ? boldRuns(html, children) : [element(mark)];
+  };
+  // A block's own style marks its text, as a paragraph styled bold in Docs.
+  const styleText = () => {
+    if (!node.textContent?.trim() || node.querySelector(externalBlockChild))
+      return;
+    for (const mark of styleMarks(node) ?? []) wrap(mark);
+  };
+  if (/^H[1-6]$/.test(tag)) {
+    // Chat has no headings; a heading reads as its bold line.
+    if (mode === "document") return [element(tag.toLowerCase())];
+    wrap("strong");
+    return [element("p")];
+  }
+  if (externalBlocks.test(tag)) {
+    if (!/^(UL|OL)$/.test(tag)) styleText();
+    const block = element(tag.toLowerCase());
+    const start = Number(node.getAttribute("start"));
+    if (tag === "OL" && Number.isInteger(start) && start > 1)
+      block.setAttribute("start", String(start));
+    return [block];
+  }
+  if (externalLayout.test(tag)) {
+    styleText();
+    return [element("div")];
+  }
+  if (tag === "A") {
+    const href = safeLinkUrl(node.getAttribute("href") ?? "");
+    if (href && node.textContent?.trim()) {
+      // A link's label is source text here, so marks over its whole label
+      // move outside it: <a><b>x</b></a> reads as <b><a>x</a></b> does.
+      const outer: string[] = [];
+      for (
+        let only = children.length === 1 ? children[0] : undefined;
+        only instanceof Element && /^(STRONG|EM|S)$/.test(only.tagName);
+        only = children.length === 1 ? children[0] : undefined
+      ) {
+        outer.push(only.tagName.toLowerCase());
+        children = [...only.childNodes];
+      }
+      const anchor = element("a");
+      anchor.setAttribute("href", href);
+      children = [anchor];
+      for (const mark of outer.reverse()) children = [element(mark)];
+    }
+  }
+  if (!node.textContent?.trim()) return children;
+  const marks = styleMarks(node);
+  if (marks === null) return children;
+  const own = externalMarks[tag];
+  for (const mark of own ? [own, ...marks] : marks) wrap(mark);
+  // A normal weight inside bold text takes its text back out of the bold.
+  if (!own && styleBold(node) === false) {
+    const span = html.createElement("span");
+    span.setAttribute(normalWeight, "");
+    span.append(...children);
+    return [span];
+  }
+  return children;
+}
+
+const externalBlockChild =
+  "p, div, ul, ol, li, blockquote, pre, table, h1, h2, h3, h4, h5, h6";
+const bulletMarker = /[-*+\u2022\u25cf\u25cb\u25e6\u25aa\u00b7][ \t]+/y;
+const orderedMarker = /(\d+|[a-z]{1,4})[.)][ \t]+/iy;
+
+function romanNumeral(value: number): string {
+  const numerals: [number, string][] = [
+    [1000, "m"],
+    [900, "cm"],
+    [500, "d"],
+    [400, "cd"],
+    [100, "c"],
+    [90, "xc"],
+    [50, "l"],
+    [40, "xl"],
+    [10, "x"],
+    [9, "ix"],
+    [5, "v"],
+    [4, "iv"],
+    [1, "i"],
+  ];
+  let out = "";
+  for (const [size, numeral] of numerals)
+    while (value >= size) {
+      out += numeral;
+      value -= size;
+    }
+  return out;
+}
+
+function alphaLabel(value: number): string {
+  let out = "";
+  for (let rest = value; rest > 0; rest = Math.floor((rest - 1) / 26))
+    out = String.fromCharCode(97 + ((rest - 1) % 26)) + out;
+  return out;
+}
+
+/** Where a list item's marker ends in the plain text at `at`, or undefined
+ * when none is there. A bullet list accepts only bullet markers; an ordered
+ * list accepts only its own item's number, letter or numeral, so a word like
+ * "Dr." is never taken for a marker. */
+function listMarkerEnd(
+  item: Element | undefined,
+  text: string,
+  at: number,
+): number | undefined {
+  const list = item?.parentElement;
+  if (item && list?.tagName === "OL") {
+    orderedMarker.lastIndex = at;
+    const label = orderedMarker.exec(text)?.[1]?.toLowerCase();
+    if (!label) return;
+    const start = Number.parseInt(list.getAttribute("start") ?? "1", 10);
+    const index =
+      (Number.isFinite(start) ? start : 1) +
+      [...list.children]
+        .filter((child) => child.tagName === "LI")
+        .indexOf(item);
+    const matches = /^\d+$/.test(label)
+      ? Number(label) === index
+      : label === alphaLabel(index) || label === romanNumeral(index);
+    return matches ? orderedMarker.lastIndex : undefined;
+  }
+  bulletMarker.lastIndex = at;
+  return bulletMarker.test(text) ? bulletMarker.lastIndex : undefined;
+}
+
+type CopyMark = {
+  kind: "block" | "item" | "open" | "close";
+  element?: Element;
+};
+type CopyWord = { gap: string; marks: CopyMark[]; word: string };
+
+/** The rebuilt copy's words, each with the whitespace and structure before it. */
+function copyWords(copy: Element): CopyWord[] {
+  const words: CopyWord[] = [];
+  let current: CopyWord = { gap: "", marks: [], word: "" };
+  const emit = () => {
+    if (!current.word) return;
+    words.push(current);
+    current = { gap: "", marks: [], word: "" };
+  };
+  const mark = (value: CopyMark) => {
+    emit();
+    current.marks.push(value);
+  };
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      for (const character of (node as Text).data) {
+        if (/\s/.test(character)) {
+          emit();
+          current.gap += character;
+        } else current.word += character;
+      }
+      return;
+    }
+    if (!(node instanceof Element)) return;
+    if (node.tagName === "BR") {
+      emit();
+      current.gap += "\n";
+      return;
+    }
+    const block = /^(P|DIV|LI|UL|OL|BLOCKQUOTE|PRE|TR|TD|TH|H[1-6])$/.test(
+      node.tagName,
+    );
+    if (
+      node.tagName === "PRE" ||
+      (node.parentElement === copy && /^(P|DIV|TABLE)$/.test(node.tagName))
+    )
+      mark({ kind: "open", element: node });
+    if (block) mark({ kind: "block" });
+    if (node.tagName === "LI") mark({ kind: "item", element: node });
+    for (const child of node.childNodes) walk(child);
+    if (block) mark({ kind: "block" });
+    if (node.tagName === "PRE") mark({ kind: "close" });
+  };
+  for (const child of copy.childNodes) walk(child);
+  emit();
+  if (current.marks.length) words.push(current);
+  return words;
+}
+
+const newlines = (value: string) => value.split("\n").length - 1;
+
+/** Whether the rebuilt copy shows the plain flavor's text: its words in order,
+ * with the same word and line breaks inside each block, a list marker only
+ * before a list item's first word, and each code block exactly as the plain
+ * text has it there. Where the plain text has a blank line between two
+ * paragraphs, or beside a table, chat keeps it as an empty paragraph. */
+function showsPlain(
+  copy: Element,
+  plain: string,
+  mode: ComposerMarkdownMode,
+): boolean {
+  const text = plain.replace(/\r\n?/g, "\n");
+  let cursor = 0;
+  let wordEnd = 0;
+  let first = true;
+  let code: { element: Element; from?: number } | undefined;
+  const blank: Element[] = [];
+  // A code block is the plain text from its first line's start to its last
+  // word, exactly.
+  const closeCode = () => {
+    if (!code) return true;
+    const value = (code.element.textContent ?? "")
+      .replace(/^\n+/, "")
+      .trimEnd();
+    const shown = code.from === undefined ? "" : text.slice(code.from, wordEnd);
+    code = undefined;
+    return shown === value;
+  };
+  for (const { gap, marks, word } of copyWords(copy)) {
+    let paragraph: Element | undefined;
+    for (const { kind, element } of marks) {
+      if (kind === "close" && !closeCode()) return false;
+      if (kind === "open" && element?.tagName === "PRE") code = { element };
+      else if (kind === "open") paragraph = element;
+    }
+    if (!word) break;
+    const start = cursor;
+    while (cursor < text.length && /\s/.test(text[cursor] ?? "")) cursor++;
+    const between = text.slice(start, cursor);
+    // Words the copy separates are separate in the plain text, and back;
+    // within a block, so are its line breaks.
+    if (!first && !between) return false;
+    if (!first && !marks.length && newlines(between) !== newlines(gap))
+      return false;
+    const previous = paragraph?.previousElementSibling;
+    if (
+      paragraph &&
+      mode === "chat" &&
+      previous &&
+      /^(P|DIV|TABLE)$/.test(previous.tagName) &&
+      /\n[ \t]*\n/.test(between)
+    )
+      blank.push(paragraph);
+    const item = marks.find((mark) => mark.kind === "item");
+    if (item) {
+      const line = text.lastIndexOf("\n", cursor - 1) + 1;
+      const end = text.slice(line, cursor).trim()
+        ? undefined
+        : listMarkerEnd(item.element, text, cursor);
+      if (end !== undefined) cursor = end;
+    }
+    if (code && code.from === undefined)
+      code.from = text.lastIndexOf("\n", cursor - 1) + 1;
+    if (!text.startsWith(word, cursor)) return false;
+    const after = text[cursor + word.length];
+    if (after !== undefined && !/\s/.test(after)) return false;
+    cursor += word.length;
+    wordEnd = cursor;
+    first = false;
+  }
+  if (!closeCode() || text.slice(cursor).trim()) return false;
+  for (const element of blank)
+    element.before(copy.ownerDocument.createElement("p"));
+  return true;
+}
+
+/** A layout wrapper that holds only blocks, as a web page's `<div>` around
+ * its paragraphs, gives way to them, so the paragraphs and the blank lines
+ * between them read as they would unwrapped. */
+function unwrapLayout(copy: Element) {
+  for (;;) {
+    const wrapper = [...copy.children].find(
+      (child) =>
+        child.tagName === "DIV" &&
+        child.children.length > 0 &&
+        [...child.childNodes].every((node) =>
+          node instanceof Element
+            ? /^(P|DIV|UL|OL|BLOCKQUOTE|PRE|TABLE|H[1-6])$/.test(node.tagName)
+            : !node.textContent?.trim(),
+        ),
+    );
+    if (!wrapper) return;
+    wrapper.replaceWith(...wrapper.childNodes);
+  }
+}
+
+const externalFormatting =
+  "strong, em, s, code, blockquote, pre, ul, ol, h1, h2, h3, h4, h5, h6";
+
+/** Rich text copied from another app (Slack, Google Docs, a web page) as the
+ * editor document this app's own copy of it would be: emphasis, inline code,
+ * code blocks, quotes, lists and web links. Attributes, styling and identity
+ * metadata never survive. Undefined when the copy adds no formatting to its
+ * links, or its words differ from the plain flavor's, so that paste keeps
+ * its plain-text path. */
+export function externalCopyDocument(
+  html: string,
+  plain?: string,
+  mode: ComposerMarkdownMode = "chat",
+  renderImages = false,
+): EditorNode | undefined {
+  if (!html || html.includes("data-buzz-copy")) return;
+  const { body, hadProtectedMarkup } = externalClipboardBody(html, plain);
+  // The mention guard: a handle beside code, quote or link markup pastes as
+  // literal text, so no rich formatting is imported for it.
+  if (
+    hadProtectedMarkup &&
+    pastedHandles(plain ?? body.textContent ?? "").length
+  )
+    return;
+  const copy = body.ownerDocument.createElement("div");
+  copy.setAttribute("data-buzz-copy", "composer");
+  copy.append(
+    ...[...body.childNodes].flatMap((child) => externalSemantic(child, mode)),
+  );
+  for (const span of copy.querySelectorAll(`[${normalWeight}]`))
+    span.replaceWith(...span.childNodes);
+  unwrapLayout(copy);
+  if (!copy.querySelector(externalFormatting)) return;
+  if (plain !== undefined && !showsPlain(copy, plain, mode)) return;
+  return buzzCopyDocument(copy.outerHTML, mode, renderImages);
 }
 
 type TableGrid = (HTMLTableCellElement | undefined)[][];

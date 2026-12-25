@@ -149,6 +149,7 @@ import {
 } from "./composer-annotations";
 import {
   buzzCopyDocument,
+  externalCopyDocument,
   externalLinkMarkdown,
   externalTableMarkdown,
   composerClipboard,
@@ -3728,7 +3729,8 @@ export function EditableInput({
               current.current.onSemanticPaste?.(event.clipboardData)
             )
               return true;
-            // Code takes visible text verbatim; prose preserves copied web links.
+            // Code takes visible text verbatim; prose preserves copied web links
+            // and, from other apps, their emphasis, code, quotes and lists.
             const html = event.clipboardData?.getData("text/html") ?? "";
             if (
               current.current.preservePlainTextLineBreaks &&
@@ -3740,7 +3742,7 @@ export function EditableInput({
             }
             const hasPlain =
               !!plain || event.clipboardData?.types?.includes("text/plain");
-            const copy = code
+            const own = code
               ? undefined
               : buzzCopyDocument(
                   html,
@@ -3749,18 +3751,42 @@ export function EditableInput({
                   !current.current.quietAsLinks,
                   pastedTeam,
                 );
+            // A copied table pastes as a Markdown table, ahead of other
+            // formatting from another app.
+            const copiedTableMarkdown =
+              code || own
+                ? undefined
+                : externalTableMarkdown(
+                    html,
+                    hasPlain ? plain : undefined,
+                    current.current.maxLength,
+                  );
+            const rich =
+              code || own || copiedTableMarkdown
+                ? undefined
+                : externalCopyDocument(
+                    html,
+                    hasPlain ? plain : undefined,
+                    current.current.markdownMode,
+                    !!current.current.images,
+                  );
+            const copy = own ?? rich;
             // Unformatted prose takes the text path: it inherits the caret's
             // marks and the link spacing below. Structure pastes as nodes.
             const paragraph = copy?.childCount === 1 ? copy.firstChild : null;
-            const prose =
+            const plainProse =
               paragraph?.type === composerSchema.nodes.paragraph &&
               paragraph.childCount <= 1 &&
               (paragraph.firstChild?.isText ?? true) &&
-              !paragraph.firstChild?.marks.length
-                ? paragraph.textContent
-                : copy && markdownAsTyped() && !hasTags(copy)
-                  ? flattenedSource(copy)
-                  : undefined;
+              !paragraph.firstChild?.marks.length;
+            const prose = plainProse
+              ? paragraph.textContent
+              : copy && markdownAsTyped() && !hasTags(copy)
+                ? flattenedSource(copy)
+                : undefined;
+            // Another app's formatting flattened to Markdown is optional too:
+            // when its source is too long, the copied plain text can still fit.
+            const flattenedRich = !!rich && !plainProse && prose !== undefined;
             const { $from, $to } = editor.state.selection;
             if (
               current.current.markdownMode === "document" &&
@@ -3780,28 +3806,28 @@ export function EditableInput({
             if (copy && prose === undefined) {
               // Only the pasted content is offered: an item-start paste lands
               // after the item's text, whose display-only links stay so.
-              const inserted = insertDocument(copy);
+              // Another app's formatting is optional: when its Markdown alone
+              // is too long, the paste continues as text.
+              const inserted = insertDocument(
+                copy,
+                rich ? () => {} : undefined,
+              );
               if (inserted) {
                 const after = projection();
                 promoteRecipients(
                   after.source(inserted.from),
                   after.source(inserted.to),
+                  rich ? { html, plain } : undefined,
                 );
               }
-              return true;
+              if (inserted || !rich) return true;
             }
             const source = projection(),
               start = source.source(editor.state.selection.from),
               end = source.source(editor.state.selection.to);
             const copiedPlain = hasPlain ? plain : undefined;
             const convertsHtml = !code && prose === undefined;
-            const tableMarkdown =
-              convertsHtml &&
-              externalTableMarkdown(
-                html,
-                copiedPlain,
-                current.current.maxLength,
-              );
+            const tableMarkdown = convertsHtml && copiedTableMarkdown;
             const table = tableMarkdown
               ? ownBlockSource(tableMarkdown)
               : undefined;
@@ -3811,7 +3837,7 @@ export function EditableInput({
             const text = (!code && (prose ?? external)) || plain || "";
             if (!text) return true;
             const fallbackPlain =
-              external && hasPlain && plain && external !== plain
+              (external || flattenedRich) && hasPlain && plain && text !== plain
                 ? plain
                 : undefined;
             // A bare URL pasted over selected text links the selection, as other
@@ -3922,7 +3948,7 @@ export function EditableInput({
               promoteRecipients(
                 start,
                 inserted,
-                !copy && html
+                !own && html
                   ? { html, plain: hasPlain ? plain : value }
                   : undefined,
               );

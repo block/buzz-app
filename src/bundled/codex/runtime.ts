@@ -88,7 +88,12 @@ import { startWithJoinedRoom } from "../../features/host/process-room";
 import { isRetryableRead } from "../../features/relay/read-retry";
 import { threadReference } from "../../features/relay/thread-reference";
 import type { ChannelLabel } from "../../features/channels/channel-icon";
-import { appClient, readFile, relayKeyOf } from "../../buzz-mcp/app-client";
+import { appClient, readFile } from "../../buzz-mcp/app-client";
+import { failureTags } from "../../features/agents/failure-words";
+import {
+  CommunityTools,
+  replyTags,
+} from "../../features/agent-harness/community-tools";
 import { readAuthorNames } from "../../features/agent-harness/author-names";
 import {
   project,
@@ -100,10 +105,7 @@ import {
   referencedSkills,
 } from "../../features/agent-harness/referenced-folders";
 import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
-import {
-  abortable as readUntilAborted,
-  MemoryReads,
-} from "../../features/agent-harness/core-memory";
+import { abortable as readUntilAborted } from "../../features/agent-harness/core-memory";
 import { SessionControls } from "../../features/agent-harness/session-control";
 import type {
   SessionPlace,
@@ -789,7 +791,7 @@ export class CodexRuntime {
     AgentKey,
     { key: string; ready: Promise<Models> }
   >();
-  private memoryReads = new MemoryReads();
+  private readonly community = new CommunityTools((key) => this.reads(key));
   /** A failed turn's notice as the thread reads it, such as where to sign
    * Codex in again. */
   explain: (notice: string) => string = (notice) => notice;
@@ -4256,16 +4258,15 @@ export class CodexRuntime {
       kind: 9,
       content: this.explain(content),
       tags: [
-        ["h", request.conversation.channelId],
-        ...(request.replyRoot !== undefined
-          ? [
-              ...(request.sourceRoot
-                ? [["e", request.sourceRoot, "", "root"]]
-                : []),
-              ["e", request.replyRoot, "", "reply"],
-            ]
-          : []),
+        ...(request.replyRoot === undefined
+          ? replyTags(request.conversation.channelId)
+          : replyTags(
+              request.conversation.channelId,
+              request.replyRoot,
+              request.sourceRoot,
+            )),
         ["p", request.agent.owner],
+        ...failureTags(content),
       ],
     });
   }
@@ -4363,9 +4364,7 @@ export class CodexRuntime {
             includeTurns: true,
           });
         },
-        relayAuthor: this.reads(agent.key)?.relayAuthor?.(),
-        signingAuthority: relayKeyOf(this.reads(agent.key)),
-        searchFrom: this.reads(agent.key)?.searchFrom?.(),
+        ...this.community.options(agent.key),
         read: (path) =>
           this.target
             ? this.target.readFile(path, { cwd: turn.workspace })
@@ -4382,10 +4381,6 @@ export class CodexRuntime {
           const listing = await this.memories(owner, signal, slug, strong);
           check();
           return listing;
-        },
-        remembered: () => {
-          const reads = this.reads(agent.key);
-          if (reads) this.memoryReads.forget(reads.connection, agent.pubkey);
         },
       });
     // A watch or timer turn has no default destination.
@@ -4469,18 +4464,15 @@ export class CodexRuntime {
     slug?: string,
     strong?: boolean,
   ) {
-    const { key, pubkey } = request.agent;
+    const { key } = request.agent;
     const reads = this.reads(key);
     if (reads?.scope !== request.scope)
       throw new Error("Buzz is not connected to this community");
     const { connection } = reads;
-    const listing = await this.memoryReads.read(
-      reads,
-      pubkey,
-      signal,
-      slug,
+    const listing = await this.community.memories(key, slug, {
       strong,
-    );
+      stop: signal,
+    });
     signal.throwIfAborted();
     const current = this.reads(key);
     if (current?.scope !== request.scope || current.connection !== connection)

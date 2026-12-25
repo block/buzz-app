@@ -4,6 +4,7 @@
 import { TEAM_MENTION_TAG } from "../relay/team-mentions";
 import { CONTEXT_TAG } from "../relay/context-size";
 import type { EventData } from "../relay/events";
+import { messageAuthor } from "../relay/fold";
 import { relayedFromClaim } from "../relay/relayed-from";
 
 /** JSON with `<` and `>` escaped, so no text in it opens or closes a section. */
@@ -144,6 +145,37 @@ export const contentFields = (
     ...(fit.length ? { tags: fit } : {}),
     ...(fit.length < readable.length ? { tags_omitted: true } : {}),
   };
+};
+
+/** A message as its conversation shows it now, with the edit it shows. */
+export type ContextMessage = EventData & Readonly<{ edit?: Revision }>;
+
+/** An earlier message's record, in a turn's context. */
+export const contextRecord = (
+  message: ContextMessage,
+  {
+    owner,
+    names,
+    signingAuthority,
+  }: Readonly<{
+    owner?: string | undefined;
+    names?: ((pubkey: string) => AuthorNames | undefined) | undefined;
+    signingAuthority?: string | undefined;
+  }>,
+  root?: string,
+) => {
+  const pubkey = messageAuthor(message, signingAuthority);
+  return withNames(
+    {
+      id: message.id,
+      pubkey,
+      // Who wrote the text shown: its edit's claim, else the original's.
+      ...relayedField(relayedSource(owner, message.edit, message), names),
+      created_at: message.created_at,
+      ...contentFields(message.content, message.tags, root),
+    },
+    names?.(pubkey),
+  );
 };
 
 /** The event a turn is for; its content is what it asks of the agent. Its

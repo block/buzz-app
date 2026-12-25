@@ -13,10 +13,12 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Agent, AgentViewProps } from "../../features/agents/service";
+import type { RelayData } from "../../features/relay/service";
 import { approve, approved, type Config, DEFAULT_CONFIG } from "./config";
 import { READY } from "./harness";
 import { launchKey, modelCache } from "./models";
 import { AcpRuntime } from "./runtime";
+import { localSessions } from "./sessions";
 import { type Conversation, createTabs, type TabsRuntime } from "./tabs";
 
 afterEach(() => {
@@ -28,6 +30,8 @@ function fakeRuntime(over: Partial<TabsRuntime> = {}): TabsRuntime {
   return {
     subscribe: () => () => {},
     conversations: () => [],
+    readableRows: (_, rows) => [...rows],
+    subscribeChannels: () => () => {},
     replays: () => undefined,
     transcript: async () => undefined,
     ...over,
@@ -345,6 +349,65 @@ it("lists conversations and says when the harness can't replay them", async () =
     screen.getByText("This harness can't replay its transcripts."),
   ).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Transcript" })).toBeNull();
+});
+
+it("shows a conversation once the community lists its channel, and leaves out one the owner can't read", () => {
+  let status = "connecting";
+  let channels: { id: string }[] = [];
+  const listeners = {
+    relay: new Set<() => void>(),
+    list: new Set<() => void>(),
+  };
+  const subscribe = (to: Set<() => void>) => (listener: () => void) => {
+    to.add(listener);
+    return () => to.delete(listener);
+  };
+  const session = {
+    channels: {
+      list: () => ({ channels }),
+      subscribeList: subscribe(listeners.list),
+    },
+  };
+  const relay = {
+    snapshot: () => ({ status, session, viewer: "owner" }),
+    subscribe: subscribe(listeners.relay),
+  } as unknown as RelayData;
+  const saved = localSessions(localStorage, "p1");
+  saved.set("c1", { at: 1, id: "s1" });
+  saved.set("c2", { at: 1, id: "s2" });
+  const { HistoryTab } = createTabs({
+    check: vi.fn(),
+    cache: modelCache(localStorage),
+    runtime: new AcpRuntime(
+      {} as never,
+      () => relay,
+      {} as never,
+      undefined,
+      undefined,
+      localStorage,
+    ),
+  });
+  const { unmount } = render(
+    <HistoryTab
+      agent={{ key: "p1", pubkey: "p1", config: start } as Agent<Config>}
+      save={async () => {}}
+    />,
+  );
+  const tell = (to: Set<() => void>) =>
+    act(() => {
+      for (const listener of [...to]) listener();
+    });
+  status = "ready";
+  tell(listeners.relay);
+  expect(
+    screen.getByText("No conversations on this device yet."),
+  ).toBeVisible();
+  channels = [{ id: "c1" }];
+  tell(listeners.list);
+  expect(screen.getByText(/c1 · channel/)).toBeInTheDocument();
+  expect(screen.queryByText(/c2 · channel/)).toBeNull();
+  unmount();
+  expect(listeners.relay.size + listeners.list.size).toBe(0);
 });
 
 it("reads an open transcript again when its session's work ends", async () => {

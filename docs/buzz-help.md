@@ -178,7 +178,9 @@ if that desktop app is up and running.
   menu. Plugin cards and extra Solo sections keep their position on this device.
   Drag a card's bottom edge to choose how many rows it shows.
 - **Search**: the top bar (⌘K or ⌘T; Ctrl elsewhere). ⌘F searches the current
-  conversation. ⌘/ lists shortcuts. In results, **People** lists each person
+  conversation. In the message composer, ⌘K or ⌘⇧U opens **Add link** at the
+  cursor or on selected text when rich formatting is available. Use ⌘T to
+  search while composing. ⌘/ lists shortcuts. In results, **People** lists each person
   once: choosing them opens your DM, or a new message to them. People you
   already message come first, showing when the last message was, or an unread
   one.

@@ -26771,3 +26771,51 @@ describe("clearing a draft back to the agents Buzz tagged", () => {
     ]);
   });
 });
+
+it.each([
+  { shortcut: "⌘K", draft: "See  today", start: 4, end: 4 },
+  { shortcut: "⌘⇧U", draft: "", start: 0, end: 0 },
+  { shortcut: "Ctrl+K", draft: "   ", start: 0, end: 3 },
+  { shortcut: "Ctrl+K", draft: "docs", start: 0, end: 4 },
+])(
+  "opens Add link with $shortcut in draft '$draft'",
+  ({ shortcut, draft, start, end }) => {
+    const mac = shortcut.startsWith("⌘");
+    const platform = vi
+      .spyOn(navigator, "platform", "get")
+      .mockReturnValue(mac ? "MacIntel" : "Win32");
+    try {
+      const h = mount();
+      if (draft) h.fill(draft);
+      const editor = h.input();
+      act(() => {
+        editor.focus();
+        editor.setSelectionRange(start, end);
+      });
+      const secondary = shortcut === "⌘⇧U";
+      fireEvent.keyDown(editor, {
+        key: secondary ? "u" : "k",
+        metaKey: mac,
+        ctrlKey: !mac,
+        shiftKey: secondary,
+      });
+      expect(screen.getByRole("dialog", { name: "Add link" })).toBeVisible();
+      const label = screen.getByRole("textbox", { name: "Text" });
+      expect(label).toHaveValue(draft.slice(start, end));
+      fireEvent.change(label, { target: { value: "notes" } });
+      fireEvent.change(screen.getByRole("textbox", { name: "URL" }), {
+        target: { value: "https://example.com/notes" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(editor).toHaveValue(
+        `${draft.slice(0, start)}notes${draft.slice(end)}`,
+      );
+      expect(editor.querySelector("a")).toHaveAttribute(
+        "href",
+        "https://example.com/notes",
+      );
+    } finally {
+      platform.mockRestore();
+    }
+  },
+);

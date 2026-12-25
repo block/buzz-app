@@ -943,3 +943,11 @@ it("pastes office text with an image sidecar into document mode", () => {
   expect(input.value).toBe(plain);
   expect(h.change).toHaveBeenLastCalledWith(plain);
 });
+
+it("leaves the secondary link shortcut unhandled at a document caret", () => {
+  const h = mount({}, { initialValue: "See notes" });
+  act(() => h.ref.current?.focusEnd());
+  const input = screen.getByRole("textbox", { name: "Document body" });
+  fireEvent.keyDown(input, { key: "u", ctrlKey: true, shiftKey: true });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});

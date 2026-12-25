@@ -4,6 +4,13 @@
 // of the device, community and storage comes through its RunnerHost, so the
 // desktop app and a standalone host run agents with the same code.
 
+import type { Context as BuzzToolContext } from "../../buzz-mcp/client";
+import {
+  runAttentionPrototype,
+  type AttentionPrototype,
+} from "./attention-runner-prototype";
+import { composeBase } from "../agent-harness/sections/compose";
+import { ownerInstructions } from "../agent-harness/plugin-instructions";
 import { interestPaused } from "./attention";
 import type { RemovalSource } from "./attention-spend";
 import {
@@ -52,7 +59,7 @@ import {
   type ReadFilter,
   type RelayEvent,
 } from "../relay/events";
-import { wake, wakePrompt } from "../agent-harness/wakes";
+import { turnFailed, wake, wakePrompt } from "../agent-harness/wakes";
 import {
   type PluginTrigger,
   type ConversationWake,
@@ -467,7 +474,9 @@ type SourceTrigger = Extract<Trigger, { type: "source" }>;
 /** Mentions and watch work queue and are rate limited apart; a plugin's wake
  * goes with mentions. */
 type Lane = "mention" | "watch";
-const addressed = (trigger: Trigger) =>
+const addressed = (
+  trigger: Trigger,
+): trigger is Extract<Trigger, { type: "mention" | "plugin" | "attention" }> =>
   trigger.type === "mention" ||
   trigger.type === "plugin" ||
   trigger.type === "attention";
@@ -756,6 +765,7 @@ export type RunnerMember = Readonly<{
 /** What the runner needs of its host. Each agent it names is a membership,
  * by its key. */
 export type RunnerHost = RunnerHandleHost & {
+  attentionPrototype?: AttentionPrototype;
   startupRecovery?: "page" | "restart" | undefined;
   /** Session controls refresh when this copy gains or loses native custody. */
   ownershipChanged?(): void;
@@ -5876,17 +5886,23 @@ export class AgentRunners {
       lifetime,
       AbortSignal.timeout(type.timeoutMs ?? 60_000),
     ]);
-    const anchor = conversationWake(job.trigger, "");
+    const trigger = job.trigger;
+    const prototype = !addressed(trigger)
+      ? this.host.attentionPrototype
+      : undefined;
+    const anchor = conversationWake(trigger, "");
     this.showWork(runner, job, anchor);
     const handle = this.handleFor(runner, agent, true, job.work, lifetime);
-    const destination = !addressed(job.trigger) ? anchor : undefined;
+    const destination = !addressed(trigger) ? anchor : undefined;
+    // A restricted wake uses the anchor for Activity and delivery only.
     const working = this.working(
       runner,
-      anchor ? { ...job, trigger: anchor, channelId: anchor.channel } : job,
+      !prototype && anchor
+        ? { ...job, trigger: anchor, channelId: anchor.channel }
+        : job,
       agent,
       lifetime,
     );
-    const trigger = job.trigger;
     const named =
       trigger.type === "mention"
         ? (title: string) => this.host.named(agent, trigger.event, title)
@@ -5962,6 +5978,126 @@ export class AgentRunners {
     };
     const completion = Promise.resolve().then(async () => {
       this.assertProtected(agent, type, handle);
+      if (prototype && !addressed(trigger)) {
+        const interestSlug = `interest/${interestOf(trigger)}`;
+        const interest = this.host.agent(agent.key)?.attention[interestSlug];
+        const current = () =>
+          !!interest &&
+          this.host.agent(agent.key)?.attention[interestSlug] === interest &&
+          this.stillCurrent(runner, job) &&
+          (!anchor || this.host.member(agent, wakeAnchor(anchor)) === true);
+        if (!current())
+          throw new Error(
+            "The Attention Interest or destination is unavailable.",
+          );
+        if (handle.protection)
+          throw new Error(
+            "No authorized Attention route for this protected agent.",
+          );
+        if (
+          anchor?.root &&
+          !(await this.rootInChannel(agent, anchor.channel, anchor.root))
+        )
+          throw new Error("The delivery root is not in its channel");
+        const start = await this.host.start(agent);
+        if (!start.ok) throw new Error(start.reason);
+        const configured = { ...agent, config: start.config };
+        const models = await type.models?.(configured);
+        const model = models?.models.find(({ id }) => id === models.current);
+        if (!model)
+          throw new Error(
+            "No authorized Attention route for the configured model and account.",
+          );
+        const complete = prototype.route({
+          agent: configured,
+          model: model.id,
+          ...(model.effort && { effort: model.effort }),
+          signal: lifetime,
+        });
+        if (!complete)
+          throw new Error(
+            "No authorized Attention route for the configured model and account.",
+          );
+        // Only a Solo chat keeps replies out of threads; a wake at an
+        // ordinary channel's top level may still reply in a thread.
+        const topLevel =
+          anchor &&
+          (this.host.flatChannel?.(agent, anchor.channel) ??
+            (await this.host.soloChat(agent, anchor.channel, signal)));
+        const context: BuzzToolContext = anchor
+          ? {
+              channel: anchor.channel,
+              ...(topLevel
+                ? { topLevel: true }
+                : anchor.root
+                  ? { root: anchor.root }
+                  : {}),
+            }
+          : {};
+        const text = await wakePrompt(
+          handle,
+          trigger,
+          trigger.slug.replace(/^watch\//, ""),
+          current,
+          { standalone: true, includeReview: false },
+        );
+        if (text === undefined || !current()) return;
+        job.work?.requestText(text);
+        const base = composeBase(
+          { scope: "thread", place: "standalone" },
+          handle.promptSections?.(context.channel, context.root),
+          [
+            "tools",
+            "threading",
+            "workspace-layout",
+            "memory",
+            "repo-conventions",
+            "commit-identity",
+            "working-location",
+            "session-model",
+            "product-help",
+          ],
+        );
+        const instructions = [
+          base.text,
+          unframed(type.carry?.(configured.config).instructions ?? ""),
+          this.host.team(agent.key),
+          context.channel &&
+            `Buzz destination: channel ${context.channel}${context.root ? `, thread ${context.root}` : " at the top level"}.`,
+          "Use only Buzz read and inline send for this wake. If it has no destination, pass the channel explicitly. Finish once no further tool call is needed.",
+          text,
+          context.channel &&
+            ownerInstructions(
+              handle.conversationInstructions?.(context.channel, context.root),
+            ),
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+        // Read again for each tool call; read now so a community that
+        // disconnected during startup starts no model turn.
+        const authority = () => prototype.authority(configured);
+        authority();
+        signal.throwIfAborted();
+        // Handed over: the model turn runs to the standalone deadline.
+        working.hold(
+          standalone(lifetime, (turn) => {
+            woke();
+            return runAttentionPrototype(
+              complete,
+              handle,
+              authority,
+              context,
+              instructions,
+              turn,
+              current,
+            );
+          }).catch((error) => {
+            turnFailed(type.title, trigger, error);
+            throw error;
+          }),
+        );
+        return;
+      }
       if (
         trigger.type === "mention" &&
         !(type.invocationRouting && this.host.routeConversation)
@@ -6577,6 +6713,7 @@ export class AgentRunners {
       );
     // Set only for a wake that delivers to a conversation.
     const reported =
+      !prototype &&
       destination &&
       trigger.type !== "mention" &&
       trigger.type !== "plugin" &&

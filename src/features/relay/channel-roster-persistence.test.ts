@@ -115,3 +115,188 @@ it("keeps a newer saved roster when an older window saves, though the saved meta
     [39000, relay.pubkey],
   ]);
 });
+
+const MAX_BYTES = 8 * 1024 * 1024;
+const uuid = (n: number) =>
+  `55555555-5555-4555-8555-${String(n).padStart(12, "0")}`;
+/** A relay-signed channel: its member list, then its metadata. */
+function entry(
+  id: string,
+  created_at: number,
+  observedAt: number,
+  { members = 1, archived = false, padding = 0 } = {},
+) {
+  return {
+    events: [
+      signed(relay, {
+        kind: 39002,
+        content: "",
+        created_at,
+        tags: [
+          ["d", id],
+          ["padding", "x".repeat(padding)],
+          ...Array.from({ length: members }, (_, index) => [
+            "p",
+            index.toString(16).padStart(64, "0"),
+            "",
+            "member",
+          ]),
+        ],
+      }),
+      metadata(
+        relay,
+        id,
+        "name",
+        created_at,
+        archived ? [["archived", "true"]] : [],
+      ),
+    ],
+    observedAt,
+  };
+}
+
+type Entry = ReturnType<typeof entry>;
+
+/** A device whose saved channel list huge member lists have filled exactly. */
+async function full() {
+  const open = windows();
+  const savedAt = Date.now();
+  const store = open();
+  const source = { relayAuthor: relay.pubkey, savedAt };
+  const small = uuid(100);
+  // uuid(0) is the largest; each later one is smaller.
+  const huge = Array.from({ length: 13 }, (_, index) => uuid(index));
+  const channels = new Map(
+    huge.map((id, index) => [
+      id,
+      entry(id, 1_700_000_300, savedAt, { members: 8000 - index * 100 }),
+    ]),
+  );
+  channels.set(small, entry(small, 1_700_000_300, savedAt));
+  const filler = uuid(101);
+  channels.set(filler, entry(filler, 1_700_000_300, savedAt));
+  await store.write(source, channels);
+  const padding = MAX_BYTES - (await store.usage());
+  channels.set(filler, entry(filler, 1_700_000_301, savedAt, { padding }));
+  await store.write(source, channels);
+  expect(await store.usage()).toBe(MAX_BYTES);
+  /** What a restart would read: each saved channel's events. */
+  const saved = async () => {
+    const events = (await open().read(
+      relay.pubkey,
+      savedAt,
+    )) as readonly RelayEvent[];
+    const byChannel = new Map<string, RelayEvent[]>();
+    for (const event of events) {
+      const id = event.tags.find(([name]) => name === "d")?.[1] as string;
+      byChannel.set(id, [...(byChannel.get(id) ?? []), event]);
+    }
+    return byChannel;
+  };
+  return { store, source, savedAt, channels, huge, small, filler, saved };
+}
+
+const archived = (events: readonly RelayEvent[] | undefined) =>
+  !!events?.some(
+    (event) =>
+      event.kind === 39000 && event.tags.some(([name]) => name === "archived"),
+  );
+
+it("saves a new channel and an archive when huge member lists fill the cache", async () => {
+  const { store, source, savedAt, channels, huge, small, saved } = await full();
+  const added = uuid(200);
+  channels.set(added, entry(added, 1_700_000_300, savedAt));
+  channels.set(small, entry(small, 1_700_000_400, savedAt, { archived: true }));
+  // The channel that has to make room changed in the same save.
+  channels.set(
+    huge[0] as string,
+    entry(huge[0] as string, 1_700_000_400, savedAt, { members: 8001 }),
+  );
+  await store.write(source, channels);
+  const after = await saved();
+  expect({
+    added: after.has(added),
+    archived: archived(after.get(small)),
+    // Only the largest channel made room.
+    left: [...channels.keys()].filter((id) => !after.has(id)),
+  }).toEqual({ added: true, archived: true, left: [huge[0]] });
+});
+
+it("adds missing channels from a complete scan, then changes nothing", async () => {
+  const { store, source, savedAt, channels, saved } = await full();
+  const added = [uuid(200), uuid(201)];
+  for (const id of added) channels.set(id, entry(id, 1_700_000_300, savedAt));
+  const scan = () =>
+    store.write(
+      source,
+      new Map(),
+      new Map(),
+      { ids: new Set(channels.keys()), startedAt: savedAt },
+      (ids = channels.keys()) =>
+        new Map([...ids].map((id) => [id, channels.get(id) as Entry] as const)),
+    );
+  await scan();
+  const first = await saved();
+  expect(added.filter((id) => first.has(id))).toEqual(added);
+  const bytes = await store.usage();
+  await scan();
+  expect(await saved()).toEqual(first);
+  expect(await store.usage()).toBe(bytes);
+});
+
+it("leaves out the largest channel rather than keep its outdated copy", async () => {
+  const { store, source, savedAt, channels, huge, saved } = await full();
+  const largest = huge[0] as string;
+  channels.set(
+    largest,
+    entry(largest, 1_700_000_400, savedAt, { members: 8000, archived: true }),
+  );
+  await store.write(source, channels);
+  const after = await saved();
+  expect([...channels.keys()].filter((id) => !after.has(id))).toEqual([
+    largest,
+  ]);
+});
+
+it("keeps a signed removal when it drops the channel for room", async () => {
+  const { store, source, savedAt, channels, huge, saved } = await full();
+  const largest = huge[0] as string;
+  // Removed at 200, then back under the list signed at 300.
+  const removal = { id: "f".repeat(64), created_at: 1_700_000_200 };
+  channels.delete(largest);
+  await store.write(
+    source,
+    channels,
+    new Map([[largest, { observedAt: savedAt - 1000, version: removal }]]),
+  );
+  // The kept removal takes room, so the channel returns a little smaller.
+  channels.set(
+    largest,
+    entry(largest, 1_700_000_300, savedAt, { members: 7995 }),
+  );
+  await store.write(source, channels);
+  const added = uuid(200);
+  channels.set(added, entry(added, 1_700_000_300, savedAt));
+  await store.write(source, channels);
+  expect((await saved()).has(largest)).toBe(false);
+  // A list older than the removal is refused, though it is small enough to fit.
+  channels.set(largest, entry(largest, 1_700_000_100, savedAt));
+  await store.write(source, channels);
+  expect((await saved()).has(largest)).toBe(false);
+  channels.set(largest, entry(largest, 1_700_000_400, savedAt));
+  await store.write(source, channels);
+  expect((await saved()).has(largest)).toBe(true);
+});
+
+it("drops the largest channel to hold a removal in a full cache", async () => {
+  const { store, source, savedAt, channels, huge, saved } = await full();
+  await store.write(
+    source,
+    channels,
+    new Map([[uuid(300), { observedAt: savedAt }]]),
+  );
+  const after = await saved();
+  expect([...channels.keys()].filter((id) => !after.has(id))).toEqual([
+    huge[0],
+  ]);
+});

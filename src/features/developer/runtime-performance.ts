@@ -62,7 +62,7 @@ export function createRuntimePerformance() {
     ) as Record<WorkStage, Total & { items: number }>,
     reads: { ...total(), codeUnits: 0, failed: 0, background: 0 },
     mcpReplies: { ...total(), codeUnits: 0, failed: 0 },
-    rosterCache: { aborted: 0, disabled: 0 },
+    rosterCache: { aborted: 0, disabled: 0, dropped: 0, skipped: 0 },
     ledger,
     deadline,
     tallies: new Map<string, Map<string, number>>(),
@@ -331,9 +331,13 @@ export function createRuntimePerformance() {
       if (!input.ok) current.reads.failed++;
       if (input.priority === "background") current.reads.background++;
     },
-    rosterCache(outcome: "aborted" | "disabled") {
+    /** `dropped` and `skipped` count channels the full roster cache left out. */
+    rosterCache(
+      outcome: "aborted" | "disabled" | "dropped" | "skipped",
+      count = 1,
+    ) {
       const current = recording();
-      if (current) current.rosterCache[outcome]++;
+      if (current) current.rosterCache[outcome] += count;
     },
     /** Same serialization as the transport, with no second payload traversal. */
     serializeMcpReply(value: unknown) {

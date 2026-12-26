@@ -47,6 +47,7 @@ const disposers: (() => unknown)[] = [];
 afterEach(async () => {
   cleanup();
   localStorage.clear();
+  vi.restoreAllMocks();
   for (const dispose of disposers.splice(0)) await dispose();
   vi.unstubAllGlobals();
 });
@@ -385,5 +386,29 @@ it("keeps the saved choice through threads opened in a stand-in and Back", async
     expect(f.target()).toMatchObject({ messageId: "a".repeat(64) }),
   );
   await composer("General");
+  expect(f.saved()).toBe(saved);
+});
+
+it("keeps the saved choice when an inline thread in a stand-in moves to the side panel", async () => {
+  setThreadPlacementPreference("inline");
+  // The sheet opens only over a composer with a box, which jsdom never draws.
+  vi.spyOn(Element.prototype, "getClientRects").mockReturnValue([
+    new DOMRect(),
+  ] as unknown as DOMRectList);
+  const f = startup();
+  f.mount();
+  await composer("General");
+  const thread = screen.getByRole("button", { name: "Open thread a" });
+  fireEvent.pointerDown(thread);
+  fireEvent.click(thread);
+  expect(f.target()).toMatchObject({ inline: "a".repeat(64) });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Move to side panel" }),
+  );
+  await vi.waitFor(() =>
+    expect(f.target()).not.toHaveProperty("inline", "a".repeat(64)),
+  );
+  expect(f.saved()).toBe(saved);
+  f.listed(true);
   expect(f.saved()).toBe(saved);
 });

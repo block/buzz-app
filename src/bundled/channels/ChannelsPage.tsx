@@ -654,9 +654,8 @@ function ChannelWorkspace({
   );
   // The page's own openings within a stand-in (a thread, a panel) don't choose
   // it, so they and Back or Forward to them stay part of it.
-  const openWithin = useCallback(
+  const keepStandIn = useCallback(
     (target: OpenTarget) => {
-      void navigator.open(target);
       const given = startup.current.standIn;
       if (
         given &&
@@ -669,6 +668,13 @@ function ChannelWorkspace({
       }
     },
     [navigator, startup],
+  );
+  const openWithin = useCallback(
+    (target: OpenTarget) => {
+      void navigator.open(target);
+      keepStandIn(target);
+    },
+    [navigator, keepStandIn],
   );
   // A send or open that finishes behind the Settings modal must not navigate
   // away from Settings, which would discard its unsaved edits.
@@ -2833,6 +2839,8 @@ function ChannelWorkspace({
       inlineLinkNavigation ? [inlineLinkNavigation.entryId] : dismissal.visits,
       dismissal.fallback,
     );
+    // A dismissal with nothing beneath writes a new visit for its fallback.
+    keepStandIn(dismissal.fallback);
   };
   const closeInline = (rootId: string) => {
     // A visit that names a tab beside the sheet leaves that tab to the side

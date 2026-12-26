@@ -7,7 +7,7 @@ export const MARK_READ_TOOL: Tool = {
   name: "mark_read",
   title: TOOL_TITLES.mark_read,
   description:
-    "Mark one message read for your owner. Other messages stay unchanged.\nUse only when your owner asks or as part of standing work they set up, such as marking the original read after posting it elsewhere for them. You must be able to read its channel and your owner must belong to it. read means only that message was marked read. The conversation may still show unread in the sidebar or Activity. Do not tell your owner the conversation was cleared. kept_unread means your owner marked the message unread and it stayed unread. Do not retry either status.",
+    "Mark one message read for your owner. Other messages stay unchanged.\nUse only when your owner asks or as part of standing work they set up. If you need to post the message elsewhere first, omit `final` on that post. Confirm it was sent before marking the original read. You must be able to read its channel and your owner must belong to it. read means only that message was marked read. The conversation may still show unread in the sidebar or Activity. Do not tell your owner the conversation was cleared. kept_unread means your owner marked the message unread and it stayed unread. Do not retry either status.",
   inputSchema: {
     type: "object",
     properties: {

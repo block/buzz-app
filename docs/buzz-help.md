@@ -526,9 +526,10 @@ if that desktop app is up and running.
   read, even with Activity off. You can also make this part of a workflow,
   such as marking the original read after forwarding it for review. Agents
   are told to follow only your instructions for this. Buzz checks access
-  but doesn't verify who asked. Messages you marked unread stay unread. The
-  conversation can still show unread in Activity or the sidebar because
-  marking one message read leaves the conversation’s read position unchanged.
+  but doesn't verify who asked. Your agent leaves messages unread when
+  this device can see your unread mark. The conversation can still show
+  unread in Activity or the sidebar because marking one message read leaves
+  the conversation’s read position unchanged.
 - **Mark as unread** on a message keeps it unread while you stay in the
   conversation. When read state comes from the relay, its channel or thread
   also shows unread on your other devices, until you read it again on any of

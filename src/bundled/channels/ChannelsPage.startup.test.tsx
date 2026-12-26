@@ -190,6 +190,17 @@ function startup() {
     target: () => navigator.snapshot().entry.target,
     connect: () => publish({ status: "ready", cached: false, generation: 2 }),
     offline: () => publish({ status: "error", retrying: true }),
+    /** The full list, before the saved channel's details are read. */
+    listedUnnamed() {
+      act(() => {
+        list = {
+          status: "ready",
+          channels: [first, { ...wanted, metadataPending: true }],
+          rosterAsOf: 1,
+        };
+        for (const listener of listListeners) listener();
+      });
+    },
     listed(wantedToo: boolean) {
       act(() => {
         list = {
@@ -227,8 +238,13 @@ it("opens the saved channel once the full list brings it", async () => {
   f.mount();
   await composer("General");
   f.connect();
+  f.listedUnnamed();
+  await composer("General");
+  expect(f.saved()).toBe(saved);
   f.listed(true);
   await composer("Wanted");
+  // The sidebar is free to select the row.
+  expect(f.navigator.snapshot().attempt.sidebar).toBeUndefined();
   expect(f.saved()).toBe(saved);
   expect(f.target()).toMatchObject({ kind: "conversation", channelId: saved });
   // The stand-in left no history to go back to.

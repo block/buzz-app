@@ -953,7 +953,12 @@ function ChannelWorkspace({
     !!selected &&
     !!current &&
     current.id !== selected &&
-    (!rosterComplete || channels.some((channel) => channel.id === selected));
+    (!rosterComplete ||
+      // The full list can name a channel before its details are read.
+      list.channels.some(
+        (channel) => channel.id === selected && channel.metadataPending,
+      ) ||
+      channels.some((channel) => channel.id === selected));
   // A routed switch also changes the fallback for an unaddressed visit.
   // Remember it alongside the joined visit so an effect doesn't render the
   // whole workspace again after the switch.
@@ -991,7 +996,7 @@ function ChannelWorkspace({
           communityOrigin: scope.slice(0, -(viewer.length + 1)),
         },
       },
-      { replace: true, focus: "preserve", sidebar: "preserve" },
+      { replace: true, focus: "preserve" },
     );
   }, [savedListed, selected, viewer, navigation, navigator, scope, startup]);
   useEffect(() => {

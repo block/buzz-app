@@ -258,6 +258,8 @@ it("opens the saved channel once the full list brings it", async () => {
   const f = startup();
   f.mount();
   await composer("General");
+  const visits = f.navigator.snapshot().retainedVisits?.length;
+  expect(visits).toBeGreaterThan(0);
   f.connect();
   f.listedUnnamed();
   await composer("General");
@@ -268,9 +270,8 @@ it("opens the saved channel once the full list brings it", async () => {
   expect(f.navigator.snapshot().attempt.sidebar).toBeUndefined();
   expect(f.saved()).toBe(saved);
   expect(f.target()).toMatchObject({ kind: "conversation", channelId: saved });
-  // The stand-in left no history to go back to.
-  act(() => f.navigator.back());
-  expect(f.target()).not.toMatchObject({ pluginId: "buzz.channels" });
+  // The stand-in's own visit was replaced, not added to.
+  expect(f.navigator.snapshot().retainedVisits).toHaveLength(visits ?? 0);
 });
 
 it.each(["pointerDown", "keyDown", "wheel"] as const)(

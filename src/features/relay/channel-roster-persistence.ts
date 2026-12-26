@@ -432,6 +432,8 @@ export function createChannelRosterPersistence(
               }
               for (const id of larger) drop(id);
               put(offer);
+              // Its saved size is out of date, and nothing later displaces it.
+              stored.delete(channelId);
             }
             save();
           };

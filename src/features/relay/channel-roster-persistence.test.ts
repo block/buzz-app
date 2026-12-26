@@ -164,8 +164,8 @@ async function full() {
   const store = open();
   const source = { relayAuthor: relay.pubkey, savedAt };
   const small = uuid(100);
-  // uuid(0) is the largest; each later one is smaller.
-  const huge = Array.from({ length: 13 }, (_, index) => uuid(index));
+  // Largest first, with IDs in reverse so row order cannot stand in for size.
+  const huge = Array.from({ length: 13 }, (_, index) => uuid(12 - index));
   const channels = new Map(
     huge.map((id, index) => [
       id,

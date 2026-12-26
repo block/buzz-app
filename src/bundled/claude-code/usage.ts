@@ -507,10 +507,14 @@ export async function readUsage(
     );
     current.digests.set(path, pending);
     keep(current, project, path, pending, held, usage);
-    // A failed read is tried again next time.
-    pending.catch(() => {
+    // A failed read is tried again next time, and so is a saved digest its
+    // cache did not give: the file it was read from may be gone.
+    const retry = () => {
       if (current.digests.get(path) === pending) current.digests.delete(path);
-    });
+    };
+    pending.then((digest) => {
+      if (!digest && current.saved.has(path)) retry();
+    }, retry);
     return pending;
   };
   const found: SessionUsage[] = [];

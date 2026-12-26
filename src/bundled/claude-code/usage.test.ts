@@ -995,6 +995,19 @@ it("holds the usage of earlier days only while a read wants it", async () => {
   expect(reads).toEqual([]);
   await read(today - HOUR);
   expect(await held()).toBe(1);
+
+  // A load that fails once leaves the deleted transcript out of that read only.
+  const working = store.load;
+  let failed = 0;
+  store.load = async (harness, prefix, pick) => {
+    if (!prefix.endsWith("/gone.jsonl")) return working(harness, prefix, pick);
+    failed += 1;
+    return new Map();
+  };
+  expect((await read(0)).map(({ id }) => id)).not.toContain("gone");
+  expect(failed).toBe(1);
+  store.load = working;
+  expect(byId(await read(0))).toEqual(byId(all));
 });
 
 it("files a session under the agent its opening context names", async () => {

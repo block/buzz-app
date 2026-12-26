@@ -511,7 +511,7 @@ function ChannelWorkspace({
   scope,
   companion,
   navigation,
-  navigator,
+  navigator: pageNavigator,
   viewer,
   startup,
   agents,
@@ -617,6 +617,25 @@ function ChannelWorkspace({
   useEffect(() => {
     if (list.status === "ready") void queries.unread.ensure();
   }, [queries, list.status]);
+  // The page's own openings within a stand-in (a thread, a panel) don't choose it.
+  const navigator = useMemo<Navigation>(
+    () => ({
+      ...pageNavigator,
+      open(...args) {
+        const [target] = args;
+        const opened = pageNavigator.open(...args);
+        const given = startup.current.standIn;
+        if (
+          given &&
+          target.kind === "conversation" &&
+          target.channelId === given.channelId
+        )
+          given.openingId = pageNavigator.snapshot().attempt.id;
+        return opened;
+      },
+    }),
+    [pageNavigator, startup],
+  );
   const available = useSyncExternalStore(
     panels.subscribe,
     panels.snapshot,
@@ -938,7 +957,7 @@ function ChannelWorkspace({
       : undefined;
   if (removed && !removed.shown) setJoinedVisit({ ...removed, shown: true });
   // A channel the page chose for itself, while the saved one may still be
-  // listed, is never saved. Members opened over it is still that choice.
+  // listed, is never saved.
   const given = startup.current.standIn;
   const standIn =
     !emptyDestination &&
@@ -948,8 +967,7 @@ function ChannelWorkspace({
         navigation?.target.kind === "conversation" &&
         // Opening it again by link or search is a choice; going back is not.
         (navigation.openingId === given.openingId ||
-          (navigation.traversal && navigation.entryId === given.entryId) ||
-          navigation.target.panel === "members"))) &&
+          (navigation.traversal && navigation.entryId === given.entryId)))) &&
     !!selected &&
     !!current &&
     current.id !== selected &&

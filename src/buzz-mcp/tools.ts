@@ -2385,23 +2385,6 @@ function ownConversation(
   );
 }
 
-/** Whether `event` is in the calling session's own conversation, down to its
- * subthread when it has one. The message a thread or subthread hangs from
- * counts as in it. Unsure is no. */
-export async function inCallingConversation(
-  client: BuzzClient,
-  context: Context,
-  event: BuzzEvent,
-) {
-  const channel = threadChannel(event);
-  if (!channel || channel !== context.channel) return false;
-  if (context.wholeChannel || event.id === context.root) return true;
-  const tools = new Tools(client, context);
-  return context.root && context.sourceRoot
-    ? (await tools.inRoutedSubthread(event, channel)) === true
-    : ownConversation(tools, channel, threadReference(event)?.rootId);
-}
-
 /** The thread a reply's e-tags put it in, by the rule relay ingest and
  * unread use: the last valid marked root, else the last valid reply marker.
  * The host resolves it further through the ancestry it holds. */
@@ -2665,7 +2648,8 @@ class Tools {
       THREAD,
       (filters) => this.client.query(filters),
     );
-    return branch.incomplete ? undefined : branch.events.length > 0;
+    if (branch.events.length) return true;
+    return branch.incomplete ? undefined : false;
   }
 
   /** Visit matching events in relay order, retaining only what the caller needs.

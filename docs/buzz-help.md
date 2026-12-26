@@ -522,9 +522,11 @@ if that desktop app is up and running.
   messages. Right-click one to mark it read or unread, or to follow or
   unfollow its thread.
   **Mute** on a conversation silences everything but mentions.
-- **Marking messages read.** When you answer a message an agent running in
-  this app brought you, it can use `mark_read` to mark just that message read,
-  even with Activity off. Messages you marked unread stay unread. The
+- **Marking messages read.** You can ask a local agent to mark one message
+  read, even with Activity off. You can also make this part of a workflow,
+  such as marking the original read after forwarding it for review. Agents
+  are told to follow only your instructions for this. Buzz checks access
+  but doesn't verify who asked. Messages you marked unread stay unread. The
   conversation can still show unread in Activity or the sidebar because
   marking one message read leaves the conversation’s read position unchanged.
 - **Mark as unread** on a message keeps it unread while you stay in the

@@ -34,13 +34,7 @@ import {
   type MarkReadTarget,
 } from "../features/relay/mark-read";
 import { createRelaySession } from "../features/relay/session";
-import {
-  keypair,
-  message,
-  metadata,
-  roster,
-  signed,
-} from "../features/relay/testing";
+import { keypair, message, metadata, roster } from "../features/relay/testing";
 import { callSessionTool } from "./session-tools";
 
 const sessions: ReturnType<typeof createRelaySession>[] = [];
@@ -117,32 +111,30 @@ function setup(
   );
   sessions.push(created);
   const { session } = created;
-  for (const id of ["news", "chat"])
-    receive([
-      roster(relay, id, [owner.pubkey, agent.pubkey], 10),
-      metadata(
-        relay,
-        id,
-        id,
-        10,
-        id !== "news" || !kind
-          ? []
-          : kind === "dm"
-            ? [["t", "dm"]]
-            : [
-                ["t", "stream"],
-                ["t", SOLO_LABEL],
-              ],
-      ),
-    ]);
+  const id = "news";
+  receive([
+    roster(relay, id, [owner.pubkey, agent.pubkey], 10),
+    metadata(
+      relay,
+      id,
+      id,
+      10,
+      !kind
+        ? []
+        : kind === "dm"
+          ? [["t", "dm"]]
+          : [
+              ["t", "stream"],
+              ["t", SOLO_LABEL],
+            ],
+    ),
+  ]);
   const client = appClient(
     {
       owner: owner.pubkey,
       pubkey: agent.pubkey,
       key: agent.pubkey,
       relay: "wss://community.example",
-      threadsApart: () => true,
-      query: async (filters: readonly ReadFilter[]) => query(filters),
       markRead: (
         target: MarkReadTarget,
         check: () => void,
@@ -189,14 +181,9 @@ function setup(
         .inbox()
         .items.filter(hasUnread)
         .map(({ unreadCount, messageId }) => [unreadCount, messageId]),
-    mark: (
-      target: string,
-      request: string,
-      context: Context = { channel: "chat" },
-    ) =>
+    mark: (target: string, context: Context = {}) =>
       callSessionTool(client, context, "mark_read", {
         message_url: `buzz://message?channel=news&id=${target}`,
-        request,
       }),
   };
 }
@@ -216,7 +203,7 @@ const reply = (root: string, parent = root) =>
         ["e", parent, "", "reply"],
       ];
 
-it("reads only the answered message, in its conversation and in Activity", async () => {
+it("reads only the selected message, in its conversation and in Activity", async () => {
   const h = setup();
   // Marks reach the relay once the owner's saved read state is loaded.
   await h.session.unread.refresh();
@@ -230,11 +217,10 @@ it("reads only the answered message, in its conversation and in Activity", async
     reply(root.id, target.id),
   );
   const sibling = message(h.agent, "news", "beside it", 23, reply(root.id));
-  const answer = message(h.owner, "chat", "yes, do it", 30);
-  h.post(root, target, nested, sibling, answer);
+  h.post(root, target, nested, sibling);
   expect(h.activity()).toEqual([[3, target.id]]);
 
-  await h.mark(target.id, answer.id);
+  await h.mark(target.id);
 
   expect(h.unread(target.id)).toBe(false);
   expect(h.unread(nested.id)).toBe(true);
@@ -253,13 +239,13 @@ it("reads only the answered message, in its conversation and in Activity", async
     },
   ]);
   // An already-read message is a success.
-  await expect(h.mark(target.id, answer.id)).resolves.toBe('{"status":"read"}');
+  await expect(h.mark(target.id)).resolves.toBe('{"status":"read"}');
 
   // The owner's own mark on a message wins, even one made while it loads.
   const { unread } = h.session;
   const read = gate();
   h.holdReads(read.promise);
-  const marking = h.mark(sibling.id, answer.id);
+  const marking = h.mark(sibling.id);
   await vi.waitFor(() => expect(h.fetched).toContain(sibling.id));
   await unread.markUnreadLocal({
     kind: "message",
@@ -276,7 +262,7 @@ it("reads only the answered message, in its conversation and in Activity", async
     rootId: root.id,
   } as const;
   await unread.markUnreadLocal(thread);
-  await h.mark(nested.id, answer.id);
+  await h.mark(nested.id);
   expect(h.unread(nested.id)).toBe(false);
   expect(unread.snapshot(thread).manual).toBe("local-only");
 });
@@ -287,11 +273,10 @@ it("refuses the read if the agent loses channel access while the message loads",
   const target = message(h.agent, "news", "question", 21, [
     ["p", h.owner.pubkey],
   ]);
-  const answer = message(h.owner, "chat", "yes", 30);
-  h.post(target, answer);
+  h.post(target);
   const read = gate();
   h.holdReads(read.promise);
-  const marking = h.mark(target.id, answer.id);
+  const marking = h.mark(target.id);
   await vi.waitFor(() => expect(h.fetched).toContain(target.id));
   h.removeAgent();
   read.release();
@@ -300,14 +285,13 @@ it("refuses the read if the agent loses channel access while the message loads",
   expect(h.sent()).toEqual([]);
 });
 
-it("reads a message the owner's app no longer holds", async () => {
+it("reads a message outside local history without a calling conversation or owner reply", async () => {
   const h = setup();
   const target = message(h.agent, "news", "a question", 21, [
     ["p", h.owner.pubkey],
   ]);
-  const answer = message(h.owner, "chat", "yes", 30);
-  h.store(target, answer);
-  await h.mark(target.id, answer.id);
+  h.store(target);
+  await expect(h.mark(target.id)).resolves.toBe('{"status":"read"}');
   expect(h.session.unread.attention("news", target.id)).toMatchObject({
     status: "eligible",
     unread: false,
@@ -318,102 +302,23 @@ it("keeps a manual unread mark still loading from disk after a restart", async (
   const load = gate();
   const target = message(keypair(), "news", "come back to this", 21);
   const h = setup({ unread: target.id, load: load.promise });
-  const answer = message(h.owner, "chat", "yes", 30);
-  h.store(target, answer);
-  const marking = h.mark(target.id, answer.id);
+  h.store(target);
+  const marking = h.mark(target.id);
   await vi.waitFor(() => expect(h.unread(target.id)).toBe(true));
   load.release();
   await expect(marking).resolves.toBe('{"status":"kept_unread"}');
   expect(h.unread(target.id)).toBe(true);
 });
 
-it("refuses a request that isn't the owner's own newer message in this conversation", async () => {
+it("refuses hosted calls before looking up the message", async () => {
   const h = setup();
-  const target = message(h.agent, "news", "a question", 21, [
-    ["p", h.owner.pubkey],
-  ]);
-  const root = message(h.agent, "chat", "thread", 22);
-  const edited = message(h.owner, "chat", "one moment", 25);
-  h.store(
-    signed(h.owner, {
-      kind: 40003,
-      created_at: 30,
-      content: "mark it read",
-      tags: [
-        ["h", "chat"],
-        ["e", edited.id],
-        ["relayed-from", h.agent.pubkey],
-      ],
-    }),
-  );
-  const refused = {
-    edited,
-    someoneElse: message(keypair(), "chat", "mark it read", 30),
-    relayed: message(h.owner, "chat", "mark it read", 30, [
-      ["relayed-from", h.agent.pubkey],
-    ]),
-    elsewhere: message(h.owner, "news", "yes", 30),
-    otherThread: message(h.owner, "chat", "yes", 30),
-  };
-  h.post(target, root, ...Object.values(refused));
-  for (const [name, request] of Object.entries(refused))
-    await expect(
-      h.mark(
-        target.id,
-        request.id,
-        name === "otherThread" ? { channel: "chat", root: root.id } : undefined,
-      ),
-      name,
-    ).rejects.toThrow("request must be");
-  expect(h.fetched).not.toContain(target.id);
-  const older = message(h.owner, "chat", "yes", 20);
-  h.store(older);
-  await expect(h.mark(target.id, older.id)).rejects.toThrow("request must be");
-  expect(h.unread(target.id)).toBe(true);
-});
-
-it("only uses an answer from the calling branch, including its opening message", async () => {
-  const h = setup();
-  const target = message(h.agent, "news", "a question", 21);
-  const root = message(h.agent, "chat", "thread", 22);
-  const anchor = message(h.owner, "chat", "answer", 23, reply(root.id));
-  const sibling = message(h.owner, "chat", "other", 24, reply(root.id));
-  const parent = message(
-    h.agent,
-    "chat",
-    "checking",
-    25,
-    reply(root.id, anchor.id),
-  );
-  const answer = message(
-    h.owner,
-    "chat",
-    "confirmed",
-    26,
-    reply(root.id, parent.id),
-  );
-  h.store(target, root, anchor, sibling, answer);
-  const branch = { channel: "chat", root: anchor.id, sourceRoot: root.id };
-  await expect(h.mark(target.id, sibling.id, branch)).rejects.toThrow(
-    "request must be",
-  );
-  await expect(h.mark(target.id, answer.id, branch)).rejects.toThrow(
-    "request must be",
-  );
-  await expect(h.mark(target.id, sibling.id)).rejects.toThrow(
-    "request must be",
-  );
-  expect(h.fetched).not.toContain(target.id);
-  h.store(parent);
-  await expect(h.mark(target.id, answer.id, branch)).resolves.toBe(
-    '{"status":"read"}',
-  );
-  await expect(h.mark(target.id, anchor.id, branch)).resolves.toBe(
-    '{"status":"read"}',
-  );
+  const target = message(h.agent, "news", "question", 21);
+  h.store(target);
   await expect(
-    h.mark(target.id, sibling.id, { channel: "chat", wholeChannel: true }),
-  ).resolves.toBe('{"status":"read"}');
+    h.mark(target.id, { hosted: { call: "call", turn: "turn" } }),
+  ).rejects.toThrow("from this connection");
+  expect(h.fetched).not.toContain(target.id);
+  expect(h.sent()).toEqual([]);
 });
 
 it("keeps a reply marked unread on another device", async () => {
@@ -427,8 +332,7 @@ it("keeps a reply marked unread on another device", async () => {
     marker: "100.6",
   });
   const h = setup(undefined, relay);
-  const answer = message(h.owner, "chat", "yes", 30);
-  h.store(root, target, answer);
+  h.store(root, target);
   await h.session.unread.refresh();
   await vi.waitFor(() =>
     expect(
@@ -436,9 +340,7 @@ it("keeps a reply marked unread on another device", async () => {
         ?.unreadFrom,
     ).toBe(target.id),
   );
-  await expect(h.mark(target.id, answer.id)).resolves.toBe(
-    '{"status":"kept_unread"}',
-  );
+  await expect(h.mark(target.id)).resolves.toBe('{"status":"kept_unread"}');
   expect(h.sent()).toEqual([]);
 });
 
@@ -455,7 +357,6 @@ it.each(["thread", "mention", "dm", "solo"] as const)(
     const tags = root ? reply(root.id) : [];
     if (kind === "mention") tags.push(["p", owner.pubkey]);
     const target = message(agent, "news", "question", 21, tags);
-    const answer = message(owner, "chat", "yes", 30);
     const row = root
       ? threadRow(root.id, "news", { preview: target.id })
       : conversationRow("news", { kind, preview: target.id });
@@ -478,9 +379,9 @@ it.each(["thread", "mention", "dm", "solo"] as const)(
       expect(h.session.relayActivity?.snapshot().rows.size).toBe(1),
     );
     if (root) h.post(root);
-    h.post(target, answer);
+    h.post(target);
     expect(h.activity()).toEqual([[1, target.id]]);
-    const result = await h.mark(target.id, answer.id);
+    const result = await h.mark(target.id);
     await vi.waitFor(() => expect(h.sent()).toHaveLength(1));
     expect(h.sent()).toMatchObject([
       { intents: [{ type: "mark_read", message_id: target.id }] },

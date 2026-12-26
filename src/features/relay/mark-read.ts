@@ -8,21 +8,17 @@ const CONTENT = [9, 40002, 40008];
 export type MarkReadTarget = Readonly<{
   channelId: string;
   messageId: string;
-  /** When the owner answered: the message must not be newer. */
-  answeredAt: number;
 }>;
 /** `kept_unread`: the owner marked the message unread themselves. */
 export type MarkReadStatus = "read" | "kept_unread";
 
-/** Marks one message read for `owner` in their own `session`, as Mark as read
- * does but never reading the replies under it. The caller has checked that the
- * owner answered. `agentReads` says whether the agent asking can read a
- * channel; nothing about one it can't is revealed. `check` throws once the
- * call or the session has ended. */
+/** Marks one message read without reading replies. Check the agent's access
+ * before looking up the message for the owner. `check` throws once the call
+ * or the session has ended. */
 export async function markOwnerMessageRead(
   session: RelaySession,
   owner: string,
-  { channelId, messageId, answeredAt }: MarkReadTarget,
+  { channelId, messageId }: MarkReadTarget,
   agentReads: (channelId: string) => boolean,
   check: () => void,
   signal?: AbortSignal,
@@ -71,10 +67,6 @@ export async function markOwnerMessageRead(
     threadChannel(message) !== channelId
   )
     throw new Error("Your owner's app could not read that message.");
-  if (answeredAt < message.created_at)
-    throw new Error(
-      "request must be at least as recent as the message it answers.",
-    );
 
   // The owner's own Mark as unread means they are coming back to it. A mark on
   // the whole thread or channel is separate, and this read keeps it.

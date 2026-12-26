@@ -314,8 +314,7 @@ export interface BuzzClient {
   }>;
   /** The owner's Bestie in the agent's community, in an agent's own run. */
   bestie?: DefaultAgentControl;
-  /** Marks one message read for the owner, in an agent's own run. The caller
-   * has checked that the owner answered it. */
+  /** Marks one message read for the owner, in an agent's own run. */
   markRead?(target: MarkReadTarget): Promise<MarkReadStatus>;
 }
 

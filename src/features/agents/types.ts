@@ -735,8 +735,8 @@ export type AgentHandle = Readonly<{
   /** On a run's handle only: the owner's Bestie in its community; undefined
    * while it is not connected. */
   bestie?(): DefaultAgentControl | undefined;
-  /** On a run's handle only: marks one message read for the owner, once the
-   * caller has checked that they answered it. `check` runs before the save. */
+  /** On a run's handle only: marks one message read for the owner.
+   * `check` runs before the save. */
   markRead?(
     target: MarkReadTarget,
     check: () => void,

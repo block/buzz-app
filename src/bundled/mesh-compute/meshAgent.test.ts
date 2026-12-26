@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import trust from "../../features/agent-harness/sections/trust.md?raw";
 import type { Delivery } from "../../features/agents/service";
 import { watchMatches, type EventWatch } from "../../features/agents/attention";
 import {
@@ -523,7 +524,8 @@ describe("Mesh agent runtime", () => {
     expect(tools).toContain("final prose response is automatically delivered");
     expect(tools).not.toContain("Engineering Discipline");
     expect(tools).not.toContain("pass `final: true`");
-    expect(tools.length).toBeLessThan(2_000);
+    expect(tools.startsWith(`## Trust\n\n${trust.trim()}`)).toBe(true);
+    expect(tools.length).toBeLessThan(3_000);
     expect(tools).toContain(
       "<agent-instructions>\nbe brief\n</agent-instructions>",
     );

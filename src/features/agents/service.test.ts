@@ -36542,10 +36542,7 @@ it("lets a run mark read only in channels the agent can read", async () => {
   const mark = (channelId: string) => {
     const target = eventDto(message(keypair(), channelId, "question", 10));
     f.history.push(target);
-    return agent.markRead?.(
-      { channelId, messageId: target.id, answeredAt: 20 },
-      () => {},
-    );
+    return agent.markRead?.({ channelId, messageId: target.id }, () => {});
   };
   for (const id of ["private", "dm-others", "saved"])
     await expect(mark(id), id).rejects.toThrow("can't read");

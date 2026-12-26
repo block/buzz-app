@@ -43,6 +43,7 @@ import { useChannelTabState } from "./useChannelTabState";
 import { setThreadPlacementPreference } from "../../features/messages/thread-preferences";
 import { SOLO_LABEL } from "../../features/solo/labels";
 import { composerDOMFixture } from "../../features/messages/composer-testing";
+import { openFromTab } from "../../features/panels/opening-pane";
 import { ChannelsPage } from "./ChannelsPage";
 import { createConversationFocus } from "./conversation-focus";
 import type { FocusPublisher } from "./useConversationFocus";
@@ -759,6 +760,27 @@ it.each([
     host.dispose();
   },
 );
+
+it("opens a thread link from the side pane beside the conversation, not over it", async () => {
+  const { h, host, alpha, present, shown } = await linkPanels();
+  const root = signed(keypair(), {
+    kind: 9,
+    tags: [["h", "alpha"]],
+    content: "Alpha thread",
+  });
+  h.events.push(root);
+  const thread: OpenTarget = {
+    ...alpha,
+    messageId: root.id,
+    threadRootId: root.id,
+    messageLink: "thread",
+  };
+  act(() => openFromTab(host.navigation, thread, "side"));
+  present();
+  await screen.findByRole("tab", { name: /Alpha thread|Thread/ });
+  expect(shown()).toEqual(thread);
+  host.dispose();
+});
 
 it("a panel moved out of a linked thread retargets the open tab it opens to that thread", async () => {
   // Kept open, so the second target's tab outlives the move.

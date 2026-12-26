@@ -11,6 +11,7 @@ import {
 import { useMemo, useSyncExternalStore } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { composerDOMFixture } from "../../features/messages/composer-testing";
+import { setThreadPlacementPreference } from "../../features/messages/thread-preferences";
 import { provideNavigation } from "../../features/navigation/service";
 import type {
   ChannelList,
@@ -23,6 +24,24 @@ import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { readView, writeView } from "../../shared/view-state";
 import { ChannelsPage } from "./ChannelsPage";
 
+// Stands in for the message list, whose rows need a real layout: one control
+// per thread, wired to the page's own thread opening.
+vi.mock("../../features/messages/ChannelTimeline", () => ({
+  ChannelTimeline: ({
+    onOpenThread,
+  }: {
+    onOpenThread?(messageId: string, rootId: string): void;
+  }) =>
+    ["a", "b"].map((letter) => (
+      <button
+        key={letter}
+        type="button"
+        onClick={() => onOpenThread?.(letter.repeat(64), letter.repeat(64))}
+      >
+        Open thread {letter}
+      </button>
+    )),
+}));
 composerDOMFixture();
 const disposers: (() => unknown)[] = [];
 afterEach(async () => {
@@ -345,3 +364,25 @@ it.each([false, true])(
     expect(f.saved()).toBe(general);
   },
 );
+
+it("keeps the saved choice through threads opened in a stand-in and Back", async () => {
+  // Thread tabs: each thread is a visit of its own, so Back passes through one.
+  setThreadPlacementPreference("side");
+  const f = startup();
+  f.mount();
+  await composer("General");
+  for (const name of ["Open thread a", "Open thread b"]) {
+    const thread = screen.getByRole("button", { name });
+    fireEvent.pointerDown(thread);
+    fireEvent.click(thread);
+  }
+  expect(f.target()).toMatchObject({ messageId: "b".repeat(64) });
+  expect(f.saved()).toBe(saved);
+  act(() => f.navigator.back());
+  // Browser history moves asynchronously.
+  await vi.waitFor(() =>
+    expect(f.target()).toMatchObject({ messageId: "a".repeat(64) }),
+  );
+  await composer("General");
+  expect(f.saved()).toBe(saved);
+});

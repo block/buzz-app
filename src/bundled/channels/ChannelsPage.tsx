@@ -495,6 +495,8 @@ type StartupFallback = {
     | {
         entryId: string;
         openingId: string;
+        /** The history entries the page opened within the stand-in. */
+        entries: Set<string>;
         channelId: string;
         used?: boolean;
       }
@@ -511,7 +513,7 @@ function ChannelWorkspace({
   scope,
   companion,
   navigation,
-  navigator: pageNavigator,
+  navigator,
   viewer,
   startup,
   agents,
@@ -617,25 +619,6 @@ function ChannelWorkspace({
   useEffect(() => {
     if (list.status === "ready") void queries.unread.ensure();
   }, [queries, list.status]);
-  // The page's own openings within a stand-in (a thread, a panel) don't choose it.
-  const navigator = useMemo<Navigation>(
-    () => ({
-      ...pageNavigator,
-      open(...args) {
-        const [target] = args;
-        const opened = pageNavigator.open(...args);
-        const given = startup.current.standIn;
-        if (
-          given &&
-          target.kind === "conversation" &&
-          target.channelId === given.channelId
-        )
-          given.openingId = pageNavigator.snapshot().attempt.id;
-        return opened;
-      },
-    }),
-    [pageNavigator, startup],
-  );
   const available = useSyncExternalStore(
     panels.subscribe,
     panels.snapshot,
@@ -668,6 +651,24 @@ function ChannelWorkspace({
       }
     },
     [navigator, viewer, scope, startup],
+  );
+  // The page's own openings within a stand-in (a thread, a panel) don't choose
+  // it, so they and Back or Forward to them stay part of it.
+  const openWithin = useCallback(
+    (target: OpenTarget) => {
+      void navigator.open(target);
+      const given = startup.current.standIn;
+      if (
+        given &&
+        target.kind === "conversation" &&
+        target.channelId === given.channelId
+      ) {
+        const { attempt } = navigator.snapshot();
+        given.openingId = attempt.id;
+        given.entries.add(attempt.entry.id);
+      }
+    },
+    [navigator, startup],
   );
   // A send or open that finishes behind the Settings modal must not navigate
   // away from Settings, which would discard its unsaved edits.
@@ -967,7 +968,7 @@ function ChannelWorkspace({
         navigation?.target.kind === "conversation" &&
         // Opening it again by link or search is a choice; going back is not.
         (navigation.openingId === given.openingId ||
-          (navigation.traversal && navigation.entryId === given.entryId)))) &&
+          (navigation.traversal && given.entries.has(navigation.entryId))))) &&
     !!selected &&
     !!current &&
     current.id !== selected &&
@@ -1066,6 +1067,7 @@ function ChannelWorkspace({
         startup.current.standIn = {
           entryId: navigation.entryId,
           openingId: navigation.openingId,
+          entries: new Set([navigation.entryId]),
           channelId: current.id,
         };
       // Resolve the saved default within this attempt, keeping its caller and deadline.
@@ -1202,7 +1204,7 @@ function ChannelWorkspace({
     // Passive history retains Members; explicit dismissal retires its visit.
     // The guard above keeps cleanup from overwriting a routed handoff.
     const { panel: _panel, ...target } = navigation.target;
-    if (open) void navigator.open({ ...target, panel: "members" });
+    if (open) openWithin({ ...target, panel: "members" });
     else navigator.dismiss([navigation.entryId], target);
   };
   const openMembers = (trigger: HTMLButtonElement) => {
@@ -1763,9 +1765,9 @@ function ChannelWorkspace({
       )
         return;
       tabState.leaveVisit();
-      void navigator.open(visit);
+      openWithin(visit);
     },
-    [navigator, tabState.leaveVisit],
+    [navigator, tabState.leaveVisit, openWithin],
   );
   // Closing selects locally first. Retire the closed content while preserving
   // its surviving neighbour, including a panel beside a main-pane thread.
@@ -2153,8 +2155,7 @@ function ChannelWorkspace({
         // A tab selected locally is not the visit on screen, so retiring its
         // visits leaves that visit where it is: the thread opens as a row's
         // View thread does.
-        if (!dismissalOf([current], visits)(current))
-          void navigator.open(inline);
+        if (!dismissalOf([current], visits)(current)) openWithin(inline);
       },
     },
     onRetryNavigation: () => void navigator?.retry(),
@@ -2676,7 +2677,7 @@ function ChannelWorkspace({
         threadOpenClaims.current?.()
       ) {
         chosenThread.current = { channelId, messageId, rootId: threadRootId };
-        void navigator.open({
+        openWithin({
           version: 1,
           kind: "conversation",
           channelId,
@@ -2713,7 +2714,7 @@ function ChannelWorkspace({
             undefined,
           );
         if (target.inline !== threadRootId || target.inlineChannel)
-          void navigator.open({
+          openWithin({
             version: 1,
             kind: "conversation",
             scope: target.scope,
@@ -2741,7 +2742,7 @@ function ChannelWorkspace({
           target.threadRootId === threadRootId
         )
       )
-        void navigator.open({
+        openWithin({
           version: 1,
           kind: "conversation",
           channelId,
@@ -2755,6 +2756,7 @@ function ChannelWorkspace({
     },
     [
       navigator,
+      openWithin,
       viewer,
       queries,
       scope,
@@ -2911,9 +2913,9 @@ function ChannelWorkspace({
     (layer: OpenLayer) => {
       const target = navigator?.snapshot().entry.target;
       if (!navigator || target?.kind !== "conversation") return;
-      void navigator.open(layerVisit(target, layer));
+      openWithin(layerVisit(target, layer));
     },
-    [navigator],
+    [navigator, openWithin],
   );
   /** ✕, Escape or a send: the layer's visits retire, and what was under it
    * stays. `fallback` lands somewhere else instead, as Move to side panel does.

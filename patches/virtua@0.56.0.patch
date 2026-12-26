@@ -1,5 +1,5 @@
 diff --git a/lib/index.js b/lib/index.js
-index 107e6871c670d58f40ded2b03cac928983b64102..40d676c77c12ec9ad214c2fd5a1b8c9c109c526b 100644
+index 107e6871c670d58f40ded2b03cac928983b64102..28be6af0f1cef332e658e452fb6e31f8f683b711 100644
 --- a/lib/index.js
 +++ b/lib/index.js
 @@ -6,6 +6,13 @@ import { jsx as c } from "react/jsx-runtime";
@@ -205,12 +205,12 @@ index 107e6871c670d58f40ded2b03cac928983b64102..40d676c77c12ec9ad214c2fd5a1b8c9c
 -                z = 1;
 +                // Restore the full extent before an imperative jump to the end.
 +                held() && (d = 1, f = !0);
-+                release(!0), z = 1;
++                release(!0), z = 1, wheelShift = !1;
                  break;
  
                case 9:
 -                x = e(n, n + $), d = 1;
-+                release(!0), x = e(n, n + $), d = 1;
++                release(!0), wheelShift = !1, x = e(n, n + $), d = 1;
              }
              d && (u = 1 + (2147483647 & u), R.forEach(e => {
                  e(d, f);

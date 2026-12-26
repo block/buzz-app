@@ -33612,11 +33612,12 @@ describe("full external agent access", () => {
     };
   }
 
-  it("withholds local-run workspace filing from external connections", async () => {
+  it("withholds workspace filing and mark_read from external connections", async () => {
     const f = await fixture();
     try {
       const names = await f.names();
       expect(names).toContain("settings_set");
+      expect(names).not.toContain("mark_read");
       const publish = vi.spyOn(f.native, "publish");
       const discover = await f.call("workspace_list", {});
       expect(discover.result.isError).toBe(true);

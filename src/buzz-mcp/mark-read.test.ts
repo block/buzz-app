@@ -152,7 +152,9 @@ function setup(
           session,
           owner.pubkey,
           target,
-          () => true,
+          (id) =>
+            session.channels.get?.(id)?.members?.includes(agent.pubkey) ===
+            true,
           check,
           signal,
         ),
@@ -164,6 +166,9 @@ function setup(
     agent,
     session,
     fetched,
+    removeAgent() {
+      receive([roster(relay, "news", [owner.pubkey], 40)]);
+    },
     holdReads(until: Promise<void>) {
       hold = until;
     },
@@ -274,6 +279,25 @@ it("reads only the answered message, in its conversation and in Activity", async
   await h.mark(nested.id, answer.id);
   expect(h.unread(nested.id)).toBe(false);
   expect(unread.snapshot(thread).manual).toBe("local-only");
+});
+
+it("refuses the read if the agent loses channel access while the message loads", async () => {
+  const h = setup();
+  await h.session.unread.refresh();
+  const target = message(h.agent, "news", "question", 21, [
+    ["p", h.owner.pubkey],
+  ]);
+  const answer = message(h.owner, "chat", "yes", 30);
+  h.post(target, answer);
+  const read = gate();
+  h.holdReads(read.promise);
+  const marking = h.mark(target.id, answer.id);
+  await vi.waitFor(() => expect(h.fetched).toContain(target.id));
+  h.removeAgent();
+  read.release();
+  await expect(marking).rejects.toThrow("can't read");
+  expect(h.unread(target.id)).toBe(true);
+  expect(h.sent()).toEqual([]);
 });
 
 it("reads a message the owner's app no longer holds", async () => {

@@ -1,5 +1,5 @@
 diff --git a/lib/index.js b/lib/index.js
-index 107e6871c670d58f40ded2b03cac928983b64102..28be6af0f1cef332e658e452fb6e31f8f683b711 100644
+index 107e6871c670d58f40ded2b03cac928983b64102..dd2f2e0456c23407db5f349b8b843b1b582350f7 100644
 --- a/lib/index.js
 +++ b/lib/index.js
 @@ -6,6 +6,13 @@ import { jsx as c } from "react/jsx-runtime";
@@ -16,7 +16,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..28be6af0f1cef332e658e452fb6e31f8
  var a, u = [], {min: d, max: h, abs: g, floor: $} = Math, p = (e, t, o) => h(t, d(o, e)), m = e => e.sort((e, t) => e - t), w = setTimeout, _ = clearTimeout, S = "function" == typeof queueMicrotask ? queueMicrotask : e => {
      Promise.resolve().then(e);
  }, v = () => {
-@@ -17,16 +24,48 @@ var a, u = [], {min: d, max: h, abs: g, floor: $} = Math, p = (e, t, o) => h(t,
+@@ -17,22 +24,58 @@ var a, u = [], {min: d, max: h, abs: g, floor: $} = Math, p = (e, t, o) => h(t,
  a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
      const r = e.l(), s = t.i(r);
      t.u(o, n) && e.h(6, t.i(r) - s);
@@ -47,7 +47,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..28be6af0f1cef332e658e452fb6e31f8
 +    const R = /* @__PURE__ */ new Set, O = () => m - p, T = () => O() + _ + w + landing(), k = (e, t) => {
          const r = o(e), s = n(e);
          return 1 !== v && 0 === z ? r + s <= t : r < t && r + s < t + $;
-+    }, shiftAnchor = e => {
++    }, rowStart = e => o(e), shiftAnchor = e => {
 +        // A shift corrects rows above the viewport end; buffered rows
 +        // wholly below it cannot move the reading position.
 +        const end = T() + $;
@@ -69,7 +69,17 @@ index 107e6871c670d58f40ded2b03cac928983b64102..28be6af0f1cef332e658e452fb6e31f8
          if (e) return 0;
          if (x && 1 === z) return d(x[0], o);
          const n = T();
-@@ -41,7 +80,9 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+         let r = t(n);
+         for (;r > 0 && !k(r - 1, n); ) r--;
+         for (;r < o && k(r, n); ) r++;
++        // A page a wheel took lands above the reader's rows. While the first
++        // of those is on screen it is the anchor: a page row across the top
++        // edge, under a start margin, would otherwise push them down.
++        if (wheelShift && r < shiftEnd && shiftEnd < o && rowStart(shiftEnd) < n + $) return shiftEnd;
+         return r;
+     };
+     return {
+@@ -41,7 +84,9 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
              let o, n;
              if (!b || a || S) [o, n] = I; else {
                  let r = T(), l = r + $;
@@ -80,7 +90,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..28be6af0f1cef332e658e452fb6e31f8
                  x && (o = d(o, x[0]), n = h(n, x[1]));
              }
              return [ o, d(n, l() - 1) ];
-@@ -52,32 +93,81 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -52,32 +97,81 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          T: () => 0 !== v,
          o: () => $,
          k: () => p,
@@ -170,7 +180,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..28be6af0f1cef332e658e452fb6e31f8
                  }
                  break;
  
-@@ -88,8 +178,26 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -88,8 +182,26 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
                case 5:
                  if (n !== l()) {
                      if (c) {
@@ -198,7 +208,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..28be6af0f1cef332e658e452fb6e31f8
                      } else i(n);
                      d = 1;
                  }
-@@ -104,11 +212,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -104,11 +216,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
                  break;
  
                case 8:
@@ -214,7 +224,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..28be6af0f1cef332e658e452fb6e31f8
              }
              d && (u = 1 + (2147483647 & u), R.forEach(e => {
                  e(d, f);
-@@ -126,10 +236,17 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -126,10 +240,17 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          e(t) <= o ? (s = t, n = t + 1) : r = t - 1;
      }
      return s;
@@ -233,7 +243,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..28be6af0f1cef332e658e452fb6e31f8
      const i = [ 0 ], c = e => {
          const t = l.length + 1;
          for (let o = e; o < t; o++) {
-@@ -171,7 +288,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -171,7 +292,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          S: () => e,
          v: (t, o) => {
              const n = t - e;
@@ -242,7 +252,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..28be6af0f1cef332e658e452fb6e31f8
          },
          I: () => s,
          A: () => [ l.slice(), n ]
-@@ -415,26 +532,63 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -415,26 +536,63 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          }
      };
  }, j = (e, t, o, n, r, s, l, i) => {
@@ -313,7 +323,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..28be6af0f1cef332e658e452fb6e31f8
          passive: !0
      }), o.addEventListener("touchstart", R, {
          passive: !0
-@@ -446,20 +600,49 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -446,20 +604,49 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          D: () => {
              m() !== e.O() ? I() : i && e.h(7, i());
          },
@@ -369,7 +379,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..28be6af0f1cef332e658e452fb6e31f8
              }
              return o;
          },
-@@ -488,7 +671,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -488,7 +675,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          }
      };
  }, G = (e, t, o) => {
@@ -398,7 +408,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..28be6af0f1cef332e658e452fb6e31f8
      const i = /* @__PURE__ */ new Map, c = /* @__PURE__ */ new WeakMap, f = J(s => {
          const l = [], f = [];
          for (const {target: a, contentRect: {width: u, height: d}} of s) if (a === n) (u || d) && (r.D(), 
-@@ -502,7 +705,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -502,7 +709,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
      });
      return {
          N(l, i = l.parentElement) {
@@ -413,7 +423,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..28be6af0f1cef332e658e452fb6e31f8
                  const e = o ? "overflowX" : "overflowY", t = i.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -510,7 +719,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -510,7 +723,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
              }), s[1](!0);
          },
          U() {
@@ -423,7 +433,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..28be6af0f1cef332e658e452fb6e31f8
          },
          Z: (e, t) => (i.set(e, t), f.J(e), () => {
              i.delete(e), f.j(e);
-@@ -612,7 +822,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -612,7 +826,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          },
          N(c, a = c.parentElement) {
              f.J(r = a);
@@ -433,7 +443,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..28be6af0f1cef332e658e452fb6e31f8
                  const e = o ? "overflowX" : "overflowY", t = a.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -678,10 +889,12 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -678,10 +893,12 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          return N(e, t), t;
      })(e);
      return [ e => o[e], o.length ];
@@ -448,7 +458,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..28be6af0f1cef332e658e452fb6e31f8
          return [ o, t, G(o, t, e), e ];
      });
      L.h(5, R, s), L.h(7, h);
-@@ -713,7 +926,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -713,7 +930,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          get viewportSize() {
              return L.o();
          },
@@ -457,7 +467,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..28be6af0f1cef332e658e452fb6e31f8
          getItemOffset: L.i,
          getItemSize: A.m,
          scrollToIndex: H.ee,
-@@ -1268,4 +1481,3 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -1268,4 +1485,3 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
  });
  
  export { ce as VGrid, ne as VList, ue as VMasonry, oe as Virtualizer, he as WindowMasonry, re as WindowVirtualizer };

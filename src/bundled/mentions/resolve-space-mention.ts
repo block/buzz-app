@@ -140,11 +140,7 @@ async function resolve(
   // read leaves its name missing, which only keeps the local step off. A Solo
   // roster's own names say nothing about the chat's other members.
   const unread =
-    channel?.channelType === "solo"
-      ? (channel.members ?? [])
-      : roster
-        ? []
-        : members;
+    !roster || channel?.channelType === "solo" ? (channel?.members ?? []) : [];
   if (unread.length)
     await session.profiles
       .ensure(

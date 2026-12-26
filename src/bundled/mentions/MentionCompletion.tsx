@@ -193,11 +193,9 @@ export function MentionCompletion({
   const members = draftRoster?.map((p) => p.pubkey) ?? channel?.members ?? [];
   const memberKey = members.join(":");
   const readMemberKey =
-    channel?.channelType === "solo"
-      ? (channel.members ?? []).join(":")
-      : draftRoster
-        ? ""
-        : memberKey;
+    !draftRoster || channel?.channelType === "solo"
+      ? (channel?.members ?? []).join(":")
+      : "";
   // Failures stop reporting once another reader names the member, confirms
   // no profile, or membership changes.
   const error =

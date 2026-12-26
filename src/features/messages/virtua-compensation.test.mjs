@@ -1500,3 +1500,16 @@ it("keeps the reader's rows when a page landed during a wheel measures after it 
   expect(c.onScreen(35)).toBe(30);
   c.driver.U();
 });
+
+it("keeps the reader's rows when a page a wheel took over at rest measures after the wheel rests", () => {
+  const c = macWheel(1500);
+  c.prepend(40);
+  c.viewport.dispatchEvent(new Event("scroll"));
+  c.move(-30);
+  vi.advanceTimersByTime(150);
+  c.flush();
+  c.store.h(3, [[20, 60]], true);
+  c.flush();
+  expect(c.onScreen(35)).toBe(30);
+  c.driver.U();
+});

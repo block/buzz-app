@@ -150,15 +150,17 @@ it("does not defer while scrolling or interrupt without a correction", () => {
   expect(c.store.C()[0]).toBe(0);
 });
 
-it("buffers both sides while a shift freezes the scroll direction", () => {
+it("buffers both sides while scrolling and while a shift freezes the direction", () => {
   const c = setup({ offset: 500 }); // native downward scrolling
   c.prepend();
   c.store.h(1, 2500); // compensated offset
   c.store.h(1, 2400); // upward movement cannot update the frozen direction
   expect(c.store.$(200)).toEqual([22, 31]);
   c.store.h(2); // inferred idle restores native direction tracking
+  // Scrolling up keeps the rows behind the reader: mounting them only once
+  // scrolling rests is one long render, and a quick reversal finds none.
   c.store.h(1, 2300);
-  expect(c.store.$(200)).toEqual([21, 28]);
+  expect(c.store.$(200)).toEqual([21, 30]);
 });
 
 it("buffers below a shift frozen upward without letting those rows move the reading position", () => {
@@ -726,13 +728,12 @@ function pixelWheel(viewport, deltaY) {
   );
 }
 
-it("keeps the upward buffer when a message and a gutter gap measure before one scroll event", () => {
+it("tracks the reader's direction when a message and a gutter gap measure before one scroll event", () => {
   const c = setup({ offset: 1000 });
   // A fractional Mac mouse notch still needs corrections during the glide.
   pixelWheel(c.viewport, -100.25);
   c.viewport.scrollTop = 900;
   c.viewport.dispatchEvent(new Event("scroll"));
-  const readingUp = c.store.$(200);
   // The message grows, then its mark adds a smaller amount of clearance.
   // The browser reports the two corrections together with the next wheel step.
   c.store.h(3, [[1, 170]]);
@@ -742,7 +743,6 @@ it("keeps the upward buffer when a message and a gutter gap measure before one s
   c.viewport.scrollTop -= 30;
   c.viewport.dispatchEvent(new Event("scroll"));
   expect(c.viewport.scrollTop).toBe(946);
-  expect(c.store.$(200)[0]).toBeLessThanOrEqual(readingUp[0]);
   // The rows shrink back just as the reader wheels down. The net movement
   // is smaller than the corrections but in the opposite direction.
   c.store.h(3, [[1, 100]]);
@@ -751,33 +751,38 @@ it("keeps the upward buffer when a message and a gutter gap measure before one s
   c.driver.te();
   c.viewport.scrollTop += 100;
   c.viewport.dispatchEvent(new Event("scroll"));
-  expect(c.store.$(200)[0]).toBeGreaterThan(readingUp[0]);
+  // Only a reader moving down has the row across the viewport's top edge
+  // (900–1000 at 970) corrected, so its growth tells the tracked direction.
+  c.calls.length = 0;
+  c.store.h(3, [[9, 130]]);
+  c.driver.te();
+  expect(c.calls.map(({ options }) => options.top)).toEqual([30]);
   c.driver.U();
 });
 
 // A flushed correction holds the mounted range until its own scroll event. A
 // correction that moves nothing, or that another write undoes in the same task,
-// raises none. Idle must still buffer both sides, or a held row just below the
-// viewport stays unmounted until the next scroll (history-loading.spec.mjs:334).
+// raises none. Scroll-end must still release the hold, or the range keeps rows
+// that the correction moved out of it.
 it("releases a flushed correction's held range at scroll-end when another write undoes it", () => {
   const c = setup({ platform: "Linux x86_64", offset: 1000 });
   c.viewport.scrollTop = 900;
-  c.viewport.dispatchEvent(new Event("scroll")); // upward: buffers only above
-  expect(c.store.$(200)).toEqual([7, 14]);
+  c.viewport.dispatchEvent(new Event("scroll"));
+  expect(c.store.$(200)).toEqual([7, 16]);
   c.store.h(3, [
-    [1, 60],
-    [2, 60],
-  ]); // rows above shrink: one -80 correction
+    [1, 20],
+    [2, 20],
+  ]); // rows above shrink: one -160 correction
   c.store.$(200);
   c.driver.te();
-  expect(c.calls.map(({ options }) => options.top)).toEqual([-80]);
+  expect(c.calls.map(({ options }) => options.top)).toEqual([-160]);
   // Another write restores the offset before the correction's scroll event,
   // so the only event reports the offset the store already holds.
   c.viewport.scrollTop = 900;
   c.viewport.dispatchEvent(new Event("scroll"));
   vi.advanceTimersByTime(150); // the driver's inferred scroll-end
   expect(c.store.T()).toBe(false);
-  expect(c.store.$(200)).toEqual([7, 16]);
+  expect(c.store.$(200)).toEqual([8, 17]);
   c.driver.U();
 });
 

@@ -137,11 +137,14 @@ async function resolve(
   const channel = mentionChannel(session, channelId);
   const members = roster?.map((p) => p.pubkey) ?? channel?.members ?? [];
   // A member a completed read finds no profile for is known unnamed; a failed
-  // read leaves its name missing, which only keeps the local step off.
-  if (!roster && members.length)
+  // read leaves its name missing, which only keeps the local step off. A Solo
+  // roster's own names say nothing about the chat's other members.
+  const unread =
+    !roster || channel?.channelType === "solo" ? (channel?.members ?? []) : [];
+  if (unread.length)
     await session.profiles
       .ensure(
-        members.slice(
+        unread.slice(
           0,
           profileRosterRoom(session.profiles.limit?.() ?? PROFILE_CACHE_BASE),
         ),

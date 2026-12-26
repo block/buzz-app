@@ -23926,10 +23926,17 @@ it.each([
  * over the real chooser. The chat's signed member list has the viewer and
  * `Claude`; the viewer also owns `Claude Code`, which the roster offers from
  * outside the chat. */
-function mountSavedSoloMention() {
+function mountSavedSoloMention(
+  options: {
+    member?: string;
+    people?: RelaySession["directMessages"]["people"];
+    ensure?: RelaySession["profiles"]["ensure"];
+  } = {},
+) {
   const viewer = "e".repeat(64);
   const claude = { pubkey: first.pubkey, name: "Claude" };
   const code = { pubkey: second.pubkey, name: "Claude Code" };
+  const person = { pubkey: "d".repeat(64), name: "Jo Example" };
   const completions: readonly Contribution<ComposerCompletion>[] = [
     {
       id: "mentions",
@@ -23943,6 +23950,7 @@ function mountSavedSoloMention() {
       component: MentionCompletion,
     },
   ];
+  completions.forEach(bundledContribution);
   const empty: [] = [];
   const none = { snapshot: () => empty, subscribe: () => () => {} };
   const h = mount(
@@ -23965,10 +23973,16 @@ function mountSavedSoloMention() {
   const saved = {
     id: "channel",
     channelType: "solo" as const,
-    members: [viewer, claude.pubkey],
+    members: [
+      viewer,
+      claude.pubkey,
+      ...(options.member ? [person.pubkey, options.member] : []),
+    ],
   };
   const list = { status: "ready" as const, channels: [saved] };
   const addAgents = vi.fn(async () => []);
+  if (options.ensure)
+    vi.mocked(h.session.profiles.ensure).mockImplementation(options.ensure);
   h.retarget({
     session: {
       ...h.session,
@@ -23978,6 +23992,7 @@ function mountSavedSoloMention() {
         ensureList: () => {},
       },
       channelWrites: { refreshMembership: async () => saved, addAgents },
+      directMessages: { ...h.session.directMessages, people: options.people },
     } as unknown as RelaySession,
   });
   h.setProfiles(
@@ -23985,6 +24000,7 @@ function mountSavedSoloMention() {
       [viewer, { name: "Viewer" }],
       [claude.pubkey, { name: claude.name, isAgent: true }],
       [code.pubkey, { name: code.name, isAgent: true }],
+      [person.pubkey, { name: person.name }],
     ]),
   );
   return {
@@ -23999,6 +24015,146 @@ function mountSavedSoloMention() {
       ),
   };
 }
+
+it.each([
+  {
+    outcome: "named",
+    name: "Sam Member",
+  },
+  {
+    outcome: "quiet",
+    name: "Sam Examples",
+  },
+  {
+    outcome: "failed",
+    name: "Sam Examples",
+  },
+])(
+  "releases the real PersonalComposer Solo roster after a $outcome member name read and Enter selects $name",
+  async ({ outcome, name }) => {
+    const member = { pubkey: "c".repeat(64), name: "Sam Member" };
+    const outside = { pubkey: "f".repeat(64), name: "Sam Examples" };
+    const names = deferred<void>();
+    const directory = deferred<{
+      people: MentionRecipient[];
+      hasMore: boolean;
+    }>();
+    onTestFinished(() => {
+      names.resolve();
+      directory.resolve({ people: [], hasMore: false });
+    });
+    const people = vi.fn(() => directory.promise);
+    const ensure = vi.fn<RelaySession["profiles"]["ensure"]>((ids) =>
+      ids.includes(member.pubkey) ? names.promise : Promise.resolve(),
+    );
+    const h = mountSavedSoloMention({ member: member.pubkey, people, ensure });
+    h.setLibrary([h.claude]);
+
+    // These rows prove the production completion and the personal roster mounted.
+    await h.user.type(h.input(), "@");
+    await screen.findByRole("option", { name: /^Claude/ });
+    await screen.findByRole("option", {
+      name: new RegExp(member.pubkey.slice(0, 12)),
+    });
+    await h.user.keyboard("sam");
+    await waitFor(() =>
+      expect(people).toHaveBeenCalledWith("sam", 1, expect.anything()),
+    );
+    await act(async () =>
+      directory.resolve({ people: [outside], hasMore: false }),
+    );
+
+    expect.soft(screen.queryByText("Loading recipients…")).toBeInTheDocument();
+    expect
+      .soft(screen.queryByRole("option", { name: /Sam Examples/ }))
+      .toBeNull();
+
+    if (outcome === "quiet") {
+      // A known person makes this a sendable shared chat even without a tag.
+      expect(
+        screen.getByRole("button", { name: "Send message" }),
+      ).toBeEnabled();
+      await h.user.keyboard("{Enter}");
+      expect.soft(h.messages.send).not.toHaveBeenCalled();
+      expect(h.input()).toHaveValue("@sam");
+    }
+
+    await act(async () => {
+      if (outcome === "failed") {
+        names.reject(new Error("Names unavailable"));
+        return;
+      }
+      if (outcome === "named")
+        h.setProfiles(
+          new Map([
+            ...h.session.profiles.snapshot(),
+            [member.pubkey, { name: member.name }],
+          ]),
+        );
+      else h.setProfiles(new Map(h.session.profiles.snapshot()));
+      names.resolve();
+    });
+    await screen.findByRole("option", { name: new RegExp(name) });
+    if (outcome === "failed") {
+      expect
+        .soft(
+          screen.queryByText("Could not load some names. Retry to refresh."),
+        )
+        .toHaveAttribute("role", "status");
+      expect
+        .soft(screen.queryByRole("option", { name: "Retry suggestions" }))
+        .toBeInTheDocument();
+    }
+    expect
+      .soft(screen.getAllByRole("option", { name: /Sam/ })[0])
+      .toHaveAccessibleName(new RegExp(name));
+    expect(screen.queryByText("Loading recipients…")).toBeNull();
+    await h.user.keyboard("{Enter}");
+    expect.soft(h.input()).toHaveValue(`@${name} `);
+    expect.soft(h.chips()).toEqual([`@${name}`]);
+    expect(h.messages.send).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ["selects a member who turns out to have it", "Sam", "@Sam "],
+  ["returns to text when only the outside person has it", "Pat", "@sam "],
+])(
+  "holds an outside person's exact name on Space while a Solo member's name loads, then %s",
+  async (_, name, text) => {
+    const member = "c".repeat(64);
+    const outside = { pubkey: "f".repeat(64), name: "Sam" };
+    const names = deferred<void>();
+    onTestFinished(() => names.resolve());
+    const people = vi.fn(async () => ({ people: [outside], hasMore: false }));
+    const h = mountSavedSoloMention({
+      member,
+      people,
+      ensure: (ids) =>
+        ids.includes(member) ? names.promise : Promise.resolve(),
+    });
+    h.setLibrary([h.claude]);
+    await h.user.type(h.input(), "@sam");
+    await waitFor(() => expect(people).toHaveBeenCalled());
+    // Only the member's name is still loading.
+    await act(async () => {});
+    expect(screen.getByText("Loading recipients…")).toBeInTheDocument();
+    await h.user.keyboard(" ");
+    const chip = () =>
+      within(h.input()).queryByRole("img", {
+        name: "Resolving mention sam",
+      });
+    expect(chip()).toHaveAttribute("aria-busy", "true");
+    await act(async () => {
+      h.setProfiles(
+        new Map([...h.session.profiles.snapshot(), [member, { name }]]),
+      );
+      names.resolve();
+    });
+    await waitFor(() => expect(chip()).toBeNull());
+    expect(h.input()).toHaveValue(text);
+  },
+);
 
 it("mentions a saved Solo chat's member when the owner's longer-named agent outside it is typed out in full", async () => {
   const h = mountSavedSoloMention();

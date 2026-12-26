@@ -1,4 +1,3 @@
-import { useProfileGeneration } from "../../features/relay/react";
 import { TeamMentionAvatars } from "./TeamMentionAvatars";
 import {
   useCallback,
@@ -49,16 +48,55 @@ import {
 // `failed` outlives the per-keystroke mount: a failed read stays reported, with
 // Retry, until a later read of those names succeeds or the demand resets.
 type Demand = {
-  generation: number;
-  evictions: number;
-  cancelledReads: number;
-  limit: number;
-  pending: number;
+  generation: number | undefined;
+  evictions: number | undefined;
+  cancelledReads: number | undefined;
+  limit: number | undefined;
   ids: Set<string>;
+  state: NameReads;
+};
+type NameReads = {
+  reading: ReadonlyMap<string, number>;
   failed: Set<string>;
 };
+const noNameReads: NameReads = { reading: new Map(), failed: new Set() };
 const demands = new WeakMap<ComposerSession, Demand>();
-const failureListeners = new WeakMap<ComposerSession, Set<() => void>>();
+const nameReadListeners = new WeakMap<ComposerSession, Set<() => void>>();
+function demandStale(demand: Demand, profiles: ComposerSession["profiles"]) {
+  // A shrink can cancel a read even if the limit returns to its previous value.
+  // Cancellation invalidates demand before settle() absorbs cache evictions.
+  if (
+    demand.generation !== profiles.generation?.() ||
+    demand.cancelledReads !== profiles.cancelledReads?.()
+  )
+    return true;
+  // Keep joining an active read until a shrink actually cancels it. A
+  // transient reservation must not replace the batch before cancellation.
+  if (demand.state.reading.size > 0) return false;
+  return (
+    demand.limit !== profiles.limit?.() ||
+    demand.evictions !== profiles.evictions?.()
+  );
+}
+function currentDemand(session: ComposerSession) {
+  const demand = demands.get(session);
+  return demand && !demandStale(demand, session.profiles) ? demand : undefined;
+}
+/** The same roster allowance drives first publication and admission. */
+function unaskedMemberNames(
+  session: ComposerSession,
+  demand: Demand | undefined,
+  members: readonly string[],
+) {
+  const limit = profileRosterRoom(
+    session.profiles.limit?.() ?? PROFILE_CACHE_BASE,
+  );
+  const asked = members.filter((id) => demand?.ids.has(id)).length;
+  const unnamed = session.profiles.unnamed?.();
+  return members
+    .filter((id) => !demand?.ids.has(id) && !unnamed?.has(id))
+    .slice(0, Math.max(0, limit - asked));
+}
 function settle(
   session: ComposerSession,
   demand: Demand,
@@ -66,17 +104,22 @@ function settle(
   failed: boolean,
 ) {
   // A reset demand starts over; its old outcome is stale.
-  if (demands.get(session) !== demand) return;
+  if (currentDemand(session) !== demand) return;
+  const reading = new Map(demand.state.reading);
+  const failures = new Set(demand.state.failed);
+  for (const id of ids) {
+    const count = reading.get(id) ?? 0;
+    if (count > 1) reading.set(id, count - 1);
+    else reading.delete(id);
+    // A batch that failed may still have answered for some of its names.
+    if (failed && !session.profiles.snapshot().has(id)) failures.add(id);
+    else failures.delete(id);
+  }
   // Don't restart on evictions from this read. At capacity, a page can trade
   // one roster name for another without making any room for the rest.
-  if (--demand.pending === 0)
-    demand.evictions = session.profiles.evictions?.() ?? 0;
-  for (const id of ids) {
-    // A batch that failed may still have answered for some of its names.
-    if (failed && !session.profiles.snapshot().has(id)) demand.failed.add(id);
-    else demand.failed.delete(id);
-  }
-  for (const listener of failureListeners.get(session) ?? []) listener();
+  if (reading.size === 0) demand.evictions = session.profiles.evictions?.();
+  demand.state = { reading, failed: failures };
+  for (const listener of nameReadListeners.get(session) ?? []) listener();
 }
 /** `@.name`: the same choices, picked as names that won't be notified. */
 export function QuietMentionCompletion(props: ComposerCompletionProps) {
@@ -92,6 +135,25 @@ export function MentionCompletion({
   publish,
   quiet = false,
 }: ComposerCompletionProps & { quiet?: boolean }) {
+  // Demand outlives per-keystroke mounts; every admission and settlement
+  // publishes, including a success that leaves no name in the cache.
+  const nameReads = useSyncExternalStore(
+    useCallback(
+      (listener: () => void) => {
+        const listeners = nameReadListeners.get(session) ?? new Set();
+        nameReadListeners.set(session, listeners);
+        listeners.add(listener);
+        const unsubscribe = session.profiles.subscribe(listener);
+        return () => {
+          listeners.delete(listener);
+          unsubscribe();
+        };
+      },
+      [session],
+    ),
+    () => currentDemand(session)?.state ?? noNameReads,
+  );
+  const failedNames = nameReads.failed;
   // The host remounts this provider on every keystroke. One `@` token in one
   // composer is the chooser lifetime that keeps the last directory page.
   const model = useMentionChoices(
@@ -100,6 +162,20 @@ export function MentionCompletion({
     inviteAgents,
     query.query,
     JSON.stringify(["inline", scope, channelId, threadRootId, query.start]),
+    true,
+    undefined,
+    {
+      namesLoading: (channel) => {
+        const demand = currentDemand(session);
+        const members = channel?.members ?? [];
+        const named = session.profiles.snapshot();
+        // A loaded name has nothing to wait for, though a read may include it.
+        return [
+          ...members.filter((id) => demand?.state.reading.has(id)),
+          ...unaskedMemberNames(session, demand, members),
+        ].some((id) => !named.has(id));
+      },
+    },
   );
   const { profiles, agents, channel, list, choices } = model;
   const teams = useTeamMentions(
@@ -116,6 +192,23 @@ export function MentionCompletion({
   const draftRoster = roster?.recipients;
   const members = draftRoster?.map((p) => p.pubkey) ?? channel?.members ?? [];
   const memberKey = members.join(":");
+  const readMemberKey =
+    !draftRoster || channel?.channelType === "solo"
+      ? (channel?.members ?? []).join(":")
+      : "";
+  // Failures stop reporting once another reader names the member, confirms
+  // no profile, or membership changes.
+  const error =
+    failedNames.size > 0 &&
+    readMemberKey
+      .split(":")
+      .filter(Boolean)
+      .some(
+        (key) =>
+          failedNames.has(key) &&
+          !profiles.has(key) &&
+          !session.profiles.unnamed?.()?.has(key),
+      );
   const parentAdmission = !!channel && channel.channelType !== "solo";
   // A DM adds the agents tagged in it; its people stay references.
   const fixed = useContext(FixedDirectMessage);
@@ -129,96 +222,71 @@ export function MentionCompletion({
   }>(undefined);
   const [attempt, retry] = useState(0);
   const handledAttempt = useRef(0);
-  // A failed read reports only names still unresolved: a member loaded since
-  // (by any reader) or known unnamed, or one no longer in the roster, is not.
-  const error = useSyncExternalStore(
-    useCallback(
-      (listener: () => void) => {
-        const listeners = failureListeners.get(session) ?? new Set();
-        failureListeners.set(session, listeners);
-        listeners.add(listener);
-        const unsubscribe = session.profiles.subscribe(listener);
-        return () => {
-          listeners.delete(listener);
-          unsubscribe();
-        };
-      },
-      [session],
-    ),
-    () => {
-      const failed = demands.get(session)?.failed;
-      if (draftRoster || !failed?.size) return false;
-      const loaded = session.profiles.snapshot();
-      const unnamed = session.profiles.unnamed?.();
-      return members.some(
-        (key) => failed.has(key) && !loaded.has(key) && !unnamed?.has(key),
-      );
-    },
-  );
-  const profileGeneration = useProfileGeneration(session.profiles);
-  // A shrink already notifies through evictions(), which includes cancellations.
-  const readEvictions = () => session.profiles.evictions?.() ?? 0;
-  const evictions = useSyncExternalStore(
-    session.profiles.subscribe,
-    readEvictions,
-    readEvictions,
-  );
   useEffect(() => {
-    if (draftRoster) return;
+    // Profile notifications can invalidate demand without changing membership.
+    void nameReads;
+    if (draftRoster && channel?.channelType !== "solo") return;
     session.channels.ensureList();
     // An open channel reserves room for its whole roster (ConversationChannel).
     // The base stays free for names outside this roster.
     const cacheLimit = session.profiles.limit?.() ?? PROFILE_CACHE_BASE;
     const limit = profileRosterRoom(cacheLimit);
-    // A shrink can cancel an active read even if the limit returns to its
-    // previous value. Unlike cache churn, cancellation invalidates in-flight
-    // demand and must survive settle() absorbing the combined eviction count.
-    const cancelledReads = session.profiles.cancelledReads?.() ?? 0;
-    let demand = demands.get(session);
-    if (
-      demand?.generation !== profileGeneration ||
-      demand.limit !== cacheLimit ||
-      demand.cancelledReads !== cancelledReads ||
-      (!demand.pending && demand.evictions < evictions)
-    ) {
+    let demand = currentDemand(session);
+    if (!demand) {
       demand = {
-        generation: profileGeneration,
-        evictions,
-        cancelledReads,
-        limit: cacheLimit,
-        pending: 0,
+        generation: session.profiles.generation?.(),
+        evictions: session.profiles.evictions?.(),
+        cancelledReads: session.profiles.cancelledReads?.(),
+        limit: session.profiles.limit?.(),
         ids: new Set(),
-        failed: new Set(),
+        state: { reading: new Map(), failed: new Set() },
       };
       demands.set(session, demand);
-      for (const listener of failureListeners.get(session) ?? []) listener();
+      for (const listener of nameReadListeners.get(session) ?? []) listener();
     }
     const requested = demand.ids;
     // A member a completed read found no profile for stays known unnamed, so
     // reopening the menu does not read it again; Retry does.
-    const unnamed = session.profiles.unnamed?.();
-    const roster = memberKey.split(":").filter(Boolean);
-    // Only this roster's earlier requests use its allowance: another channel's
-    // members must not stop this one from loading.
-    const asked = roster.filter((id) => requested.has(id)).length;
+    const roster = readMemberKey.split(":").filter(Boolean);
     const explicit = attempt !== handledAttempt.current;
     handledAttempt.current = attempt;
-    const ids = roster
-      .filter((id) => explicit || (!requested.has(id) && !unnamed?.has(id)))
-      .slice(0, explicit ? limit : Math.max(0, limit - asked));
+    const ids = explicit
+      ? roster.slice(0, limit)
+      : unaskedMemberNames(session, demand, roster);
     if (!ids.length) return;
-    for (const id of ids) requested.add(id);
-    // Retry is explicit: a foreground read rereads known absences. The
-    // outcome belongs to the session's demand, not this keystroke's mount.
+    const reading = new Map(demand.state.reading);
+    for (const id of ids) {
+      requested.add(id);
+      reading.set(id, (reading.get(id) ?? 0) + 1);
+    }
+    // Retry is explicit: a foreground read rereads known absences. Solo
+    // names can hold Space, Enter and Tab, so read them ahead of background work.
+    // The outcome belongs to the session's demand, not this keystroke's mount.
     const current = demand;
-    current.pending++;
+    current.state = {
+      ...current.state,
+      reading,
+    };
+    for (const listener of nameReadListeners.get(session) ?? []) listener();
     void session.profiles
-      .ensure(ids, explicit ? "foreground" : "background")
+      .ensure(
+        ids,
+        explicit || channel?.channelType === "solo"
+          ? "foreground"
+          : "background",
+      )
       .then(
         () => settle(session, current, ids, false),
         () => settle(session, current, ids, true),
       );
-  }, [session, memberKey, attempt, draftRoster, profileGeneration, evictions]);
+  }, [
+    session,
+    readMemberKey,
+    attempt,
+    draftRoster,
+    channel?.channelType,
+    nameReads,
+  ]);
   useEffect(() => {
     const members = memberKey ? memberKey.split(":") : [];
     const admitted =
@@ -409,7 +477,7 @@ export function MentionCompletion({
       admitted &&
       model.spaceId === undefined &&
       (quiet || !teams.blocksSpace) &&
-      (model.pending || model.directory.loading) &&
+      (model.pending || model.outsidePending || model.directory.loading) &&
       pendingMentionQuery(query.query) &&
       !continuedMention(
         // A continuing name starts with the query: only indexed matches can
@@ -453,7 +521,7 @@ export function MentionCompletion({
           }
         : {}),
       items: next.flatMap((id) => byId.get(id) ?? []),
-      ...(model.pending
+      ...(model.pending || model.outsidePending
         ? { status: "Loading recipients…" }
         : model.directory.error
           ? { status: model.directory.error }

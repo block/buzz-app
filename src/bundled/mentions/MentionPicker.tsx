@@ -115,7 +115,7 @@ export function MentionPicker({
     lifetime,
     open && !disabled,
     addressed,
-    !audience,
+    { offerPeople: !audience },
   );
   const {
     profiles,

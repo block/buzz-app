@@ -67,12 +67,14 @@ const cache = new WeakMap<ClaudeNative, Map<string, Project>>();
 
 const projectDir = (project: string) => `~/.claude/projects/${project}`;
 
-/** Saves what is known of the file at `path` to `caches`. */
+/** Saves what is known of the file at `path` to `caches`, each calling
+ * `written` once it did. */
 function save(
   state: Project,
   project: string,
   path: string,
   caches: Iterable<UsageCache>,
+  written?: () => void,
 ) {
   const stamp = state.files.get(path);
   if (stamp === undefined) return;
@@ -83,12 +85,13 @@ function save(
     ...(digest ? { digest } : {}),
   };
   for (const usage of caches)
-    usage.save(HARNESS, `${project}/${path}`, String(stamp), saved);
+    usage.save(HARNESS, `${project}/${path}`, String(stamp), saved, written);
 }
 
 /** Keeps the digest `pending` gives the file at `path`, unless the file
  * changed while it was read, and saves one that is not the `held` a cache
- * already had. */
+ * already had. It is in `saved` only once written: its file may be gone when
+ * it is next read. */
 export function keep(
   state: Project,
   project: string,
@@ -103,8 +106,9 @@ export function keep(
       if (!digest || state.digests.get(path) !== pending) return;
       state.kept.set(path, digest);
       if (!usage || digest === cached) return;
-      save(state, project, path, [usage]);
-      state.saved.set(path, usage);
+      save(state, project, path, [usage], () => {
+        if (state.digests.get(path) === pending) state.saved.set(path, usage);
+      });
     },
     () => {},
   );
@@ -124,12 +128,20 @@ export async function savedDigest(
     : undefined;
 }
 
-/** Lets go of the digests of files last written before `since` that a usage
- * cache holds: a year of them is hundreds of megabytes. */
+/** The id of the session the file at `path` is of, or of a subagent of. */
+const sessionOf = (path: string) => path.replace(/(\.jsonl$|\/.*)/, "");
+
+/** Lets go of the digests a usage cache holds of sessions last written before
+ * `since`: a year of them is hundreds of megabytes. A session is read whole,
+ * so one written to since keeps its older files too. */
 export function release(state: Project, since: number) {
+  const recent = new Set(
+    [...state.files].flatMap(([path, at]) =>
+      at >= since ? [sessionOf(path)] : [],
+    ),
+  );
   for (const path of state.kept.keys()) {
-    if (!state.saved.has(path) || (state.files.get(path) ?? since) >= since)
-      continue;
+    if (!state.saved.has(path) || recent.has(sessionOf(path))) continue;
     state.kept.delete(path);
     state.digests.delete(path);
   }

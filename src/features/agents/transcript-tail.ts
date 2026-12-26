@@ -28,6 +28,8 @@ type GrowingFile<S> = Readonly<{
   /** The reader owns the complete prefix state. A preview of the unfinished
    * line must leave that state intact. */
   readOn: (state: S, text: string, complete: boolean) => S;
+  /** Stops the read between pages. */
+  signal?: AbortSignal;
 }>;
 
 // Only a BOM at the very beginning of the file is ignored.
@@ -44,6 +46,7 @@ async function hashPrefix(bytes: Uint8Array, end: number) {
 }
 
 async function readWhole<S>(file: GrowingFile<S>) {
+  file.signal?.throwIfAborted();
   const bytes = await file.readWhole();
   const end = bytes.lastIndexOf(10) + 1;
   const state = end
@@ -61,8 +64,18 @@ async function readWhole<S>(file: GrowingFile<S>) {
 async function readPages<S>(file: GrowingFile<S>, tail: Tail<S>) {
   let { end, hash, state } = tail;
   for (let size = PAGE; size <= MAX_PAGE; ) {
-    const page = await file
-      .readPage?.(end, end + size, hash)
+    file.signal?.throwIfAborted();
+    const read = () => file.readPage?.(end, end + size, hash);
+    // A file written to while the host checked it is most often still the
+    // same up to here, so that page is read once more.
+    const page = await read()
+      ?.catch((error: unknown) =>
+        /changed during its read/.test(
+          error instanceof Error ? error.message : String(error),
+        )
+          ? read()
+          : undefined,
+      )
       .catch(() => undefined);
     if (!page?.prefixSha256 || page.size > file.limit) return undefined;
     const lines = page.bytes.lastIndexOf(10) + 1;

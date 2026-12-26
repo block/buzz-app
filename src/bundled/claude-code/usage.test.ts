@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { afterEach, expect, it, vi } from "vitest";
@@ -946,6 +946,9 @@ it("holds the usage of earlier days only while a read wants it", async () => {
   write("earlier", today - 48 * HOUR);
   write("gone", today - 48 * HOUR);
   write("now", today);
+  // Written by a session still going, before the time read since.
+  mkdirSync(join(project, "now/subagents"), { recursive: true });
+  write("now/subagents/agent-x", today - 48 * HOUR);
   const store = usageStore();
   let module = await import("./usage");
   let host = desktop(home);
@@ -958,8 +961,30 @@ it("holds the usage of earlier days only while a read wants it", async () => {
       since,
       new AbortController().signal,
     );
+  // The first read's saves fail: what it read is still held.
+  const { save } = store;
+  store.save = vi.fn();
   const all = await read(0);
   expect(all.map(({ id }) => id).sort()).toEqual(["earlier", "gone", "now"]);
+  store.save = save;
+  rmSync(join(project, "gone.jsonl"));
+  await read(today - HOUR);
+  expect(await read(0)).toEqual(all);
+  write("gone", today - 48 * HOUR);
+
+  vi.resetModules();
+  module = await import("./usage");
+  host = desktop(home);
+  await read(0);
+  // The process that saved them lets go of them too, and loads them again.
+  await read(today - HOUR);
+  const loads = vi.spyOn(store, "load");
+  await read(0);
+  expect(loads.mock.calls.map(([, key]) => basename(key)).sort()).toEqual([
+    "earlier.jsonl",
+    "gone.jsonl",
+  ]);
+  loads.mockRestore();
   rmSync(join(project, "gone.jsonl"));
 
   vi.resetModules();
@@ -987,14 +1012,18 @@ it("holds the usage of earlier days only while a read wants it", async () => {
   };
   await read(today - HOUR);
   expect(given.length).toBeGreaterThan(0);
-  expect(await held()).toBe(1);
+  expect(await held()).toBe(2);
+  // Read again unchanged, it loads nothing: the session's older file is held.
+  const loaded = given.length;
+  await read(today - HOUR);
+  expect(given.length).toBe(loaded);
   // A read from earlier finds all of it again, the deleted transcript's too.
   const byId = (sessions: SessionUsage[]) =>
     sessions.sort((a, b) => a.id.localeCompare(b.id));
   expect(byId(await read(0))).toEqual(byId(all));
   expect(reads).toEqual([]);
   await read(today - HOUR);
-  expect(await held()).toBe(1);
+  expect(await held()).toBe(2);
 
   // A load that fails once leaves the deleted transcript out of that read only.
   const working = store.load;
@@ -1008,6 +1037,13 @@ it("holds the usage of earlier days only while a read wants it", async () => {
   expect(failed).toBe(1);
   store.load = working;
   expect(byId(await read(0))).toEqual(byId(all));
+
+  // A digest saved of the file at another time is not used.
+  await read(today - HOUR);
+  for (const [key, entry] of store.entries)
+    if (key.endsWith("/earlier.jsonl")) entry.stamp = "1";
+  expect(byId(await read(0))).toEqual(byId(all));
+  expect(reads).toContain("earlier.jsonl");
 });
 
 it("files a session under the agent its opening context names", async () => {
@@ -1203,8 +1239,15 @@ function usageStore() {
       );
     },
     save: vi.fn(
-      (_harness: string, key: string, stamp: string, value: unknown) => {
+      (
+        _harness: string,
+        key: string,
+        stamp: string,
+        value: unknown,
+        written?: () => void,
+      ) => {
         entries.set(key, { stamp, value: structuredClone(value) });
+        written?.();
       },
     ),
   };

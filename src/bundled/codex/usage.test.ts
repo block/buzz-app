@@ -768,6 +768,27 @@ it("reads a growing rollout on from where it stopped, and whole again once rewri
     (await read({ spawn, readFile: host.readFile }))?.observations,
   ).toHaveLength(2);
   expect(whole).toHaveLength(beforeRewrite + 2);
+
+  // Stopped in the first of its pages: it asks for no other, nor for the file.
+  write(() => writeFileSync(path, history + pad.repeat(600)));
+  const stop = new AbortController();
+  const pages: number[] = [];
+  const readPage: typeof host.readFilePage = async (file, start, ...rest) => {
+    pages.push(start);
+    stop.abort();
+    return host.readFilePage(file, start, ...rest);
+  };
+  await expect(
+    readUsage(
+      { ...host, readFilePage: readPage },
+      { ...sol, name: "Sol" },
+      hour - HOUR,
+      stop.signal,
+    ),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(pages).toEqual([0]);
+  expect(whole).toHaveLength(beforeRewrite + 3);
 });
 
 it("counts records across pages of a large rollout, including a split UTF-8 model name, and rescans when changed", async () => {

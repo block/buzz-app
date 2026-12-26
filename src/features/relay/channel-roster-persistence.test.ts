@@ -202,12 +202,12 @@ async function full() {
   await store.write(source, channels);
   let created = 1_700_000_300;
   let padding = 0;
-  /** Grows the filler channel until the list is exactly full. */
-  const fill = async () => {
-    padding += MAX_BYTES - (await store.usage());
+  /** Resizes the filler channel until only `free` bytes are left. */
+  const fill = async (free = 0) => {
+    padding += MAX_BYTES - free - (await store.usage());
     channels.set(filler, entry(filler, ++created, savedAt, { padding }));
     await store.write(source, channels);
-    expect(await store.usage()).toBe(MAX_BYTES);
+    expect(await store.usage()).toBe(MAX_BYTES - free);
   };
   await fill();
   /** What a restart would read: each saved channel's events. */
@@ -383,4 +383,27 @@ it("keeps a membership authority's list when room has to be made", async () => {
   await store.write(source, channels);
   expect((await saved()).has(added)).toBe(false);
   expect(await signer()).toBe(authority.pubkey);
+});
+
+it("saves a membership authority's first list ahead of a new channel", async () => {
+  const { store, source, savedAt, channels, huge, fill, saved } = await full();
+  await fill(2000);
+  const largest = huge[0] as string;
+  const added = uuid(200);
+  // Either change fits in the free room, but not both.
+  channels.set(
+    largest,
+    entry(largest, 1_700_000_301, savedAt, {
+      members: 8000,
+      padding: 1500,
+      signer: authority,
+    }),
+  );
+  channels.set(added, entry(added, 1_700_000_300, savedAt));
+  await store.write(source, channels);
+  const after = await saved();
+  expect([after.get(largest)?.[0]?.pubkey, after.has(added)]).toEqual([
+    authority.pubkey,
+    true,
+  ]);
 });

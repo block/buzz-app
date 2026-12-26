@@ -394,6 +394,8 @@ export function createChannelRosterPersistence(
               },
               source.savedAt,
             );
+          const authoritySigned = (row: Channel) =>
+            row.events[0]?.pubkey !== source.relayAuthor;
           const put = ({ row, size, added }: Offer) => {
             channels.put(row);
             bytes += row.bytes - size;
@@ -424,16 +426,22 @@ export function createChannelRosterPersistence(
               if (bytes <= MAX_BYTES) break;
               drop(id);
             }
-            const smallestFirst = [...growth.values()].sort(
-              (a, b) => a.row.bytes - b.row.bytes,
+            // An authority's lists go first, so no other channel takes the room
+            // their signer needs. Then the smallest.
+            const offers = [...growth.values()].sort(
+              (a, b) =>
+                Number(authoritySigned(b.row)) -
+                  Number(authoritySigned(a.row)) || a.row.bytes - b.row.bytes,
             );
-            for (const offer of smallestFirst) {
+            for (const offer of offers) {
               const { channelId, bytes: wanted } = offer.row;
               let excess = bytes + wanted - offer.size - MAX_BYTES;
               const larger: string[] = [];
               for (const [id, live] of stored) {
                 if (excess <= 0 || live.size <= wanted) break;
-                if (live.authority) continue;
+                const coming = growth.get(id)?.row;
+                if (live.authority || (coming && authoritySigned(coming)))
+                  continue;
                 larger.push(id);
                 excess -= live.size - droppedFence(id, live).bytes;
               }
@@ -472,7 +480,7 @@ export function createChannelRosterPersistence(
                         size: row.bytes,
                         version: row.version,
                         signed: signedRemoval(row.signedRemoval),
-                        authority: row.events[0]?.pubkey !== source.relayAuthor,
+                        authority: authoritySigned(row),
                       },
                     ]),
                   ),

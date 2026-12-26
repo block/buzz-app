@@ -879,12 +879,11 @@ mod tests {
         }
 
         let mut idle = PendingAfter(std::iter::empty::<Result<Message, ()>>());
-        let started = std::time::Instant::now();
         let (event, pongs, stop) =
             collect_text_batch(&mut idle, r#"["EVENT","s",{"id":"1"}]"#.into(), None)
-                .await
+                .now_or_never()
+                .expect("lone frame must flush without awaiting TEXT_BATCH_WINDOW")
                 .into_event();
-        assert!(started.elapsed() < Duration::from_millis(50));
         assert!(pongs.is_empty());
         assert_eq!(stop, None);
         assert!(matches!(
@@ -1170,13 +1169,26 @@ mod tests {
         let server_eose = eose.clone();
         let server_tail = tail_events.clone();
         let server = community.serve_socket(move |mut relay| async move {
-            for frame in server_events {
+            for (index, frame) in server_events.into_iter().enumerate() {
                 relay.send(Message::Text(frame.into())).await.unwrap();
+                if index == 10 {
+                    relay
+                        .send(Message::Ping(bytes::Bytes::from_static(b"mid-burst-ping")))
+                        .await
+                        .unwrap();
+                }
             }
             relay.send(Message::Text(server_eose.into())).await.unwrap();
             for frame in server_tail {
                 relay.send(Message::Text(frame.into())).await.unwrap();
             }
+            let pong = tokio::time::timeout(Duration::from_secs(2), relay.next())
+                .await
+                .expect("timed out waiting for mid-burst pong");
+            assert!(matches!(
+                pong,
+                Some(Ok(Message::Pong(payload))) if payload.as_ref() == b"mid-burst-ping"
+            ));
             relay
                 .send(Message::Close(Some(
                     tokio_tungstenite::tungstenite::protocol::CloseFrame {
@@ -1240,5 +1252,135 @@ mod tests {
             saw_batch,
             "expected >64 EVENT burst over loopback TLS to coalesce into at least one TextBatch"
         );
+    }
+
+    #[tokio::test]
+    async fn pump_socket_sends_mid_burst_pongs_and_rechecks_assertion_before_emitting_batch() {
+        struct RecordingSocket {
+            incoming: std::collections::VecDeque<Result<Message, ()>>,
+            sent_pongs: Vec<bytes::Bytes>,
+            polls: usize,
+            on_second_poll: Option<Box<dyn FnOnce() + Send>>,
+        }
+
+        impl futures_util::Stream for RecordingSocket {
+            type Item = Result<Message, ()>;
+            fn poll_next(
+                mut self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Option<Self::Item>> {
+                self.polls += 1;
+                if self.polls == 2 {
+                    if let Some(callback) = self.on_second_poll.take() {
+                        callback();
+                    }
+                }
+                std::task::Poll::Ready(self.incoming.pop_front())
+            }
+        }
+
+        impl futures_util::Sink<Message> for RecordingSocket {
+            type Error = ();
+            fn poll_ready(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Result<(), Self::Error>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+            fn start_send(mut self: std::pin::Pin<&mut Self>, item: Message) -> Result<(), ()> {
+                if let Message::Pong(payload) = item {
+                    self.sent_pongs.push(payload);
+                }
+                Ok(())
+            }
+            fn poll_flush(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Result<(), Self::Error>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+            fn poll_close(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Result<(), Self::Error>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+        }
+
+        let community = community(true).await;
+        let server = community.serve_socket(|_| async {});
+        let (_, assertion, _, _) = upgrade(
+            &community.fi,
+            &community.host,
+            &relay(&community),
+            uuid::Uuid::new_v4().to_string(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let _ = server.await;
+        let assertion = assertion.expect("signed-in upgrade should produce an assertion");
+
+        let (_tx1, mut rx1) = mpsc::channel(4);
+        let mut pong_socket = RecordingSocket {
+            incoming: std::collections::VecDeque::from([
+                Ok(Message::Text(r#"["EVENT","s",{"seq":1}]"#.into())),
+                Ok(Message::Ping(bytes::Bytes::from_static(b"mid-burst"))),
+                Ok(Message::Text(r#"["EVENT","s",{"seq":2}]"#.into())),
+                Ok(Message::Text(r#"["EOSE","s"]"#.into())),
+            ]),
+            sent_pongs: Vec::new(),
+            polls: 0,
+            on_second_poll: None,
+        };
+        let mut emitted = Vec::new();
+        let outcome = pump_socket(
+            &mut pong_socket,
+            &mut rx1,
+            &community.fi,
+            &community.host,
+            Some(&assertion),
+            None,
+            |ev| {
+                emitted.push(ev);
+                true
+            },
+        )
+        .await;
+        assert_eq!(outcome, PumpOutcome::default());
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(
+            pong_socket.sent_pongs,
+            vec![bytes::Bytes::from_static(b"mid-burst")]
+        );
+
+        let (_tx2, mut rx2) = mpsc::channel(4);
+        let fi = community.fi.clone();
+        let mut revoked_socket = RecordingSocket {
+            incoming: std::collections::VecDeque::from([
+                Ok(Message::Text(r#"["EVENT","s",{"seq":1}]"#.into())),
+                Ok(Message::Text(r#"["EVENT","s",{"seq":2}]"#.into())),
+            ]),
+            sent_pongs: Vec::new(),
+            polls: 0,
+            on_second_poll: Some(Box::new(move || fi.sign_out_for_test())),
+        };
+        let mut emitted_after_revoke = Vec::new();
+        let outcome_after_revoke = pump_socket(
+            &mut revoked_socket,
+            &mut rx2,
+            &community.fi,
+            &community.host,
+            Some(&assertion),
+            None,
+            |ev| {
+                emitted_after_revoke.push(ev);
+                true
+            },
+        )
+        .await;
+        assert_eq!(outcome_after_revoke, PumpOutcome::default());
+        assert!(emitted_after_revoke.is_empty());
     }
 }

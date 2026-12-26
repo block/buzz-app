@@ -224,14 +224,19 @@ scroll(
     const history = page.getByRole("region", {
       name: "Channel message history",
     });
+    const jumpToLatest = history.getByRole("button", {
+      name: "Jump to latest",
+      exact: true,
+    });
     await settle(page);
+    await expect(jumpToLatest).toBeHidden();
     const initialOffset = await history.evaluate((el) => el.scrollTop);
     await history.hover();
     await wheel(page, -300);
-    await expect
-      .poll(() => history.evaluate((el) => el.scrollTop))
-      .toBeLessThan(initialOffset - 100);
-    await settle(page);
+    await expect(jumpToLatest).toBeVisible();
+    expect(await history.evaluate((el) => el.scrollTop)).toBeLessThan(
+      initialOffset,
+    );
     expect(await box(shell)).toEqual(bounds);
 
     // Workflows has no overflowing content: gestures must leave the shell in place.

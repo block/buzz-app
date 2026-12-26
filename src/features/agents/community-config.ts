@@ -3,6 +3,7 @@
 import { listOf } from "./mcp-servers";
 import { notesOf } from "./plugin-notes";
 import { onRecommended, PRESET } from "./recommended";
+import { readErrorKind } from "../relay/errors";
 import type { RelayEvent } from "../relay/events";
 import { isRetryableRead, retryRead } from "../relay/read-retry";
 import type { RelaySession } from "../relay/session";
@@ -381,13 +382,18 @@ export function agentConfigs(
 
   /** One read for several agents. A relay still failing after the retries
    * fails them all until the next connection: a read per agent would only add
-   * load. An answer one read can't give is `none`: each is then read alone. */
-  const shared = <T>(read: (signal: AbortSignal) => Promise<T>, none: T) =>
-    retryRead(read, signal).catch((error: unknown) => {
-      if (signal.aborted || isRetryableRead(error)) throw error;
+   * load. While this community is open, a cancelled read is retried the same
+   * way: an access change at startup drops the reads under way. An answer one
+   * read can't give is `none`: each is then read alone. */
+  const shared = <T>(read: (signal: AbortSignal) => Promise<T>, none: T) => {
+    const retryable = (error: unknown) =>
+      isRetryableRead(error) || readErrorKind(error) === "cancelled";
+    return retryRead(read, signal, retryable).catch((error: unknown) => {
+      if (signal.aborted || retryable(error)) throw error;
       console.warn("Agent config channels were not read together", error);
       return none;
     });
+  };
 
   /** The agents' channels, and which agents need no `addMember`: the roster
    * just read has them and their profile proves this owner. */
@@ -644,12 +650,13 @@ export function agentConfigs(
       );
       for (const agent of list) agents.set(agent.pubkey, agent);
       const group = together(added.map((agent) => agent.pubkey));
+      const again = together(gained.map((agent) => agent.pubkey));
       return Promise.all(
         list.map((agent) =>
           added.includes(agent)
             ? start(agent.pubkey, group)
             : gained.includes(agent)
-              ? start(agent.pubkey)
+              ? start(agent.pubkey, again)
               : running.get(agent.pubkey),
         ),
       );
@@ -691,12 +698,14 @@ export function agentConfigs(
         (pubkey) => !running.has(pubkey) && !settled(pubkey),
       );
       const group = together(idle);
+      // An attach that began may have read before this connection or fail
+      // after it: one more begins once it settles, and these share a lookup
+      // too, since at startup the connection often opens during the first.
+      const begun = [...running.keys()].filter((pubkey) => !queued.has(pubkey));
+      const again = together(begun);
       await Promise.all([
-        // An attach that began may have read before this connection or fail
-        // after it: one more begins once it settles.
-        ...[...running.keys()].map((pubkey) =>
-          queued.has(pubkey) ? running.get(pubkey) : start(pubkey),
-        ),
+        ...[...queued].map((pubkey) => running.get(pubkey)),
+        ...begun.map((pubkey) => start(pubkey, again)),
         ...idle.map((pubkey) => start(pubkey, group)),
         refreshTeams(),
       ]);

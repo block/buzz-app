@@ -666,6 +666,62 @@ describe("a newly selected channel", () => {
       expect(modes(f, pubkeys)).toEqual(Array(6).fill("synced"));
     });
 
+    it("retry the lookup together when an access change cancels it", async () => {
+      const f = setup();
+      const pubkeys = keys(6);
+      const stale = () => new DOMException("Stale", "AbortError");
+      f.agents.mockRejectedValueOnce(stale()).mockResolvedValue(found(pubkeys));
+      f.owned
+        .mockRejectedValueOnce(stale())
+        .mockResolvedValue(new Set(pubkeys));
+      await f.configs.attach(list(pubkeys));
+      expect(f.agents).toHaveBeenCalledTimes(2);
+      expect(f.owned).toHaveBeenCalledTimes(2);
+      expect(f.ensure).not.toHaveBeenCalled();
+      expect(f.addMember).not.toHaveBeenCalled();
+      expect(modes(f, pubkeys)).toEqual(Array(6).fill("synced"));
+    });
+
+    it("share the second lookup too when a connection opens during the first", async () => {
+      const f = setup();
+      const pubkeys = keys(6);
+      let answer!: (found: Map<string, unknown>) => void;
+      f.agents
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+        )
+        .mockResolvedValue(found(pubkeys));
+      f.owned.mockResolvedValue(new Set(pubkeys));
+      const attached = f.configs.attach(list(pubkeys));
+      await vi.waitFor(() => expect(f.agents).toHaveBeenCalledOnce());
+      const reconnected = f.configs.reconnected();
+      answer(found(pubkeys));
+      await Promise.all([attached, reconnected]);
+      expect(f.agents).toHaveBeenCalledTimes(2);
+      expect(f.ensure).not.toHaveBeenCalled();
+      expect(f.addMember).not.toHaveBeenCalled();
+      expect(modes(f, pubkeys)).toEqual(Array(6).fill("synced"));
+    });
+
+    it("share one lookup when their settings schema arrives later", async () => {
+      const f = setup();
+      const pubkeys = keys(6);
+      f.agents.mockResolvedValue(found(pubkeys));
+      f.owned.mockResolvedValue(new Set(pubkeys));
+      await f.configs.attach(list(pubkeys));
+      f.agents.mockClear();
+      await f.configs.attach(
+        list(pubkeys).map((agent) => ({
+          ...agent,
+          schema: { model: "string" },
+        })),
+      );
+      expect(f.agents).toHaveBeenCalledOnce();
+      expect(f.ensure).not.toHaveBeenCalled();
+    });
+
     it("wait for the next connection when the relay keeps failing, then share a lookup again", async () => {
       const f = setup();
       const pubkeys = keys(6);

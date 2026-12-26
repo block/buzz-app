@@ -291,6 +291,8 @@ export type ChannelWindow = Readonly<{
   rows: readonly ChannelMessage[];
   /** False only after the relay's window bounds reported no more history. */
   hasMore: boolean;
+  /** This window reaches the latest message and retains older pages, even at EOF. */
+  pagedFromHead?: boolean;
   loadingOlder: boolean;
   error: string | undefined;
   /** Cached rows are immediately readable, but not claimed fresh until revalidated. */

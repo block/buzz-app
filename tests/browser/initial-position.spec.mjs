@@ -245,6 +245,46 @@ for (const count of [1, 3, 5, 7, 9]) {
   );
 }
 
+function appendTitles(app, count) {
+  for (let i = 0; i < count; i++)
+    app.append(
+      "primary",
+      "alpha",
+      `Thread ${i}`,
+      false,
+      true,
+      undefined,
+      undefined,
+      [["thread-title", "1"]],
+    );
+}
+
+const folded = test.extend({ historyCounts: { alpha: 0, beta: 1 } });
+folded(
+  "a short folded history keeps its place on return after the last page",
+  async ({ page, app }) => {
+    appendTitles(app, 24);
+    app.append("primary", "alpha", "Only public message", false);
+    const latest = history(page).getByText("Only public message");
+    const position = async () => {
+      await expect(latest).toBeInViewport();
+      await settle(page);
+      return latest.evaluate((row) => row.getBoundingClientRect().top);
+    };
+    await open(page, app, { hold: true });
+    const first = await position();
+    app.pending.shift().release();
+    await expect(history(page).locator("[data-gutter-side]")).toContainText(
+      "+23",
+    );
+    expect(Math.abs((await position()) - first)).toBeLessThan(4);
+    await select(page, "Beta");
+    await select(page, "Alpha");
+    expect(Math.abs((await position()) - first)).toBeLessThan(4);
+    expect(app.pending).toHaveLength(0);
+  },
+);
+
 // Agents-only updates fold into one row, so a head of them paints less than a
 // screen and leaves nothing to scroll. Opening fills it without reader input.
 const activityHead = test.extend({ historyCounts: { alpha: 30, beta: 1 } });
@@ -252,17 +292,7 @@ activityHead(
   "folded agent activity and gutter marks fill without moving the latest message",
   async ({ page, app }) => {
     // One mark spans multiple pages. Its first row changes as history lands.
-    for (let i = 0; i < 140; i++)
-      app.append(
-        "primary",
-        "alpha",
-        `Thread ${i}`,
-        false,
-        true,
-        undefined,
-        undefined,
-        [["thread-title", "1"]],
-      );
+    appendTitles(app, 140);
     // One author's burst, five a second, sent in parallel: ms order is not
     // event-ID order. A newer public message follows it.
     for (let i = 0; i < 23; i++)

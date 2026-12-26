@@ -43,6 +43,7 @@ import {
 import {
   createEventVerifier,
   eventDto,
+  type FullEventVerifier,
   type RelayEvent,
   type SignatureVerifier,
 } from "./events";
@@ -456,15 +457,103 @@ export function nativeRelaySigner(community: string): Signer {
       nativeUpload(origin, file, signal, undefined, progress, usage),
     media: nativeMediaUrl,
     verifySignatures: verifyNativeSignatures,
+    verifyEvents: verifyNativeEvents,
   };
 }
 
-export const verifyNativeSignatures: SignatureVerifier = (claims) =>
-  nativeReadInvoke<boolean[]>("relay_verify_signatures", { claims });
+const MAX_NATIVE_VERIFY_CLAIMS = 4096;
+const MAX_NATIVE_VERIFY_BYTES = 2 * 1024 * 1024;
+const nativeVerifyEncoder = new TextEncoder();
+
+function signatureClaimBytes(claim: {
+  id: string;
+  pubkey: string;
+  sig: string;
+}): number {
+  return claim.id.length + claim.pubkey.length + claim.sig.length;
+}
+
+function eventClaimBytes(event: {
+  id: string;
+  pubkey: string;
+  sig: string;
+  content: string;
+  tags: readonly (readonly string[])[];
+}): number {
+  let bytes =
+    event.id.length +
+    event.pubkey.length +
+    event.sig.length +
+    nativeVerifyEncoder.encode(event.content).byteLength;
+  for (const tag of event.tags) {
+    for (const item of tag)
+      bytes += nativeVerifyEncoder.encode(item).byteLength;
+  }
+  return bytes;
+}
+
+async function invokeChunkedVerify<T>(
+  command: string,
+  field: "claims" | "events",
+  items: readonly T[],
+  itemBytes: (item: T) => number,
+  signal?: AbortSignal,
+): Promise<boolean[]> {
+  if (!items.length) return [];
+  const results: boolean[] = [];
+  let batch: T[] = [];
+  let batchBytes = 0;
+  const flush = async () => {
+    if (!batch.length) return;
+    signal?.throwIfAborted();
+    const checked = await nativeReadInvoke<boolean[]>(command, {
+      [field]: batch,
+    });
+    signal?.throwIfAborted();
+    if (checked.length !== batch.length)
+      throw new Error("Native verification returned a mismatched result count");
+    results.push(...checked);
+    batch = [];
+    batchBytes = 0;
+  };
+  for (const item of items) {
+    const bytes = itemBytes(item);
+    if (
+      batch.length >= MAX_NATIVE_VERIFY_CLAIMS ||
+      (batch.length > 0 && batchBytes + bytes > MAX_NATIVE_VERIFY_BYTES)
+    )
+      await flush();
+    batch.push(item);
+    batchBytes += bytes;
+  }
+  await flush();
+  return results;
+}
+
+export const verifyNativeSignatures: SignatureVerifier = (claims, signal) =>
+  invokeChunkedVerify(
+    "relay_verify_signatures",
+    "claims",
+    claims,
+    signatureClaimBytes,
+    signal,
+  );
+
+export const verifyNativeEvents: FullEventVerifier = (events, signal) =>
+  invokeChunkedVerify(
+    "relay_verify_events",
+    "events",
+    events,
+    eventClaimBytes,
+    signal,
+  );
 
 /** Device evidence can be verified before any relay connection exists. */
 export function verifyNativeStored(values: readonly unknown[]) {
-  return parseEvents(values, createEventVerifier(verifyNativeSignatures));
+  return parseEvents(
+    values,
+    createEventVerifier(verifyNativeSignatures, undefined, verifyNativeEvents),
+  );
 }
 
 export const NOT_A_COMMUNITY_ERROR =

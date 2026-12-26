@@ -302,6 +302,7 @@ test("POST replacement and a second stream share server cooldown without pacing 
     // WebKit must not wait for a later heartbeat to receive the last SSE frame.
     expect(first.response.headers.get("transfer-encoding")).toBeNull();
     expect(first.response.headers.get("connection")).toBe("close");
+    expect(first.response.headers.get("x-buzz-live-verified")).toBe("1");
     await until(() => h.requests.length === 4);
     const second = await h.post(["c", "d"]);
     expect(second.response.status).toBe(200);

@@ -17,6 +17,7 @@ import {
   PanelHeaderLabel,
 } from "../../shared/design-system/ui/PanelHeader";
 import { BestieChooser } from "./BestieChooser";
+import { rememberFirstAgent } from "./FirstAgentWelcome";
 import { PinnedBestie } from "./PinnedBestie";
 import { bestieRoute, bestieDetailRoute, bestieInlineRoute } from "./routes";
 import { onBestieMade } from "../agents/BestieChoice";
@@ -56,9 +57,15 @@ export const apply: PluginModule["apply"] = (ctx) => {
       );
     }),
   );
+  // A first agent whose setup ends outside the chooser, as with Finish setup,
+  // still asks for its greeting once it is Bestie.
+  ctx.effect(() =>
+    ctx.agents.onFirstAgent((scope, agent) => rememberFirstAgent(scope, agent)),
+  );
+  // The Agents plugin sets up new customers in a direct message.
   ctx.pages.register({
     id: "bestie",
-    title: "Bestie",
+    title: "Your agent",
     layout: "workspace",
     primary: true,
     route: {
@@ -86,12 +93,12 @@ export const apply: PluginModule["apply"] = (ctx) => {
 function BestieStatus({ children }: { children: ReactNode }) {
   return (
     <div className="h-full min-h-0">
-      <FullPageSurface aria-label="Bestie">
+      <FullPageSurface aria-label="Your agent">
         <div className="flex h-full min-h-0 flex-col">
           <PanelHeader
             title={
               <PanelHeaderLabel
-                title="Bestie"
+                title="Your agent"
                 icon={<BestieIcon size="1rem" />}
               />
             }
@@ -136,9 +143,9 @@ function BestieDestination({
           }
           description={
             connection.status === "connecting"
-              ? "Your Bestie opens once this community is connected."
+              ? "Your agent opens once this community is connected."
               : (connection.error ??
-                "Choose a community to continue with your Bestie.")
+                "Choose a community to continue with your agent.")
           }
           action={
             connection.status === "error" ? (
@@ -154,7 +161,7 @@ function BestieDestination({
         <EmptyState
           icon={<BestieIcon />}
           title={
-            saved.error ? "Your Bestie is unavailable" : "Loading your Bestie…"
+            saved.error ? "Your agent is unavailable" : "Loading your agent…"
           }
           description={
             saved.error ? (

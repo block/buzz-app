@@ -1,0 +1,471 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useSyncExternalStore } from "react";
+import { afterEach, expect, it, vi } from "vitest";
+import type { Agent, Agents } from "../../../features/agents/service";
+import type { ChannelMessage } from "../../../features/relay/contracts";
+import type { RelaySession } from "../../../features/relay/session";
+import { readView, writeView } from "../../../shared/view-state";
+import { FIRST_AGENT_NAME } from "../../bestie/onboarding";
+import {
+  AVATAR_OFFER_SCHEMA,
+  avatarOfferRenderer,
+  onboardingAccessory,
+} from "./chat";
+import { retireLegacyChatSteps } from "./continue";
+import { firstDmKey } from "../../../features/agents/first-dm";
+
+// The picker as it behaves: Save writes the picture once, then waits for
+// what follows a save and stays open, showing why, when that fails; saving
+// again retries only what follows. Cancel closes having saved nothing.
+const pictureWrites = vi.fn();
+vi.mock("../AgentIdentityDialog", async () => {
+  const { useState } = await import("react");
+  return {
+    AgentIdentityDialog: ({
+      agent,
+      onClose,
+      onSaved,
+    }: {
+      agent: { name: string };
+      onClose(): void;
+      onSaved?(): unknown;
+    }) => {
+      const [error, setError] = useState("");
+      const [written, setWritten] = useState(false);
+      return (
+        <div role="dialog" aria-label={`Change avatar for ${agent.name}`}>
+          {error && <p>{error}</p>}
+          <button
+            type="button"
+            onClick={async () => {
+              if (!written) {
+                pictureWrites();
+                setWritten(true);
+              }
+              try {
+                await onSaved?.();
+                onClose();
+              } catch (reason) {
+                setError((reason as Error).message);
+              }
+            }}
+          >
+            Save
+          </button>
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+        </div>
+      );
+    },
+  };
+});
+vi.mock("../../../features/messages/MessageMarkdown", () => ({
+  MessageMarkdown: ({ row }: { row: { content: string } }) => (
+    <p>{row.content}</p>
+  ),
+}));
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  pictureWrites.mockReset();
+});
+
+const viewer = "a".repeat(64);
+const agent = "b".repeat(64);
+const stranger = "d".repeat(64);
+const scope = `https://test.example:${viewer}`;
+const dm = "11111111-1111-4111-8111-111111111111";
+const otherDm = "33333333-3333-4333-8333-333333333333";
+const offerData = JSON.stringify({
+  schema: AVATAR_OFFER_SCHEMA,
+  version: "1",
+  payload: {},
+});
+
+let ids = 0;
+const row = (
+  authorId: string,
+  content: string,
+  extra: Partial<ChannelMessage> = {},
+) =>
+  ({
+    id: (++ids).toString(16).padStart(64, "0"),
+    channelId: dm,
+    authorId,
+    content,
+    createdAt: ids,
+    ...extra,
+  }) as unknown as ChannelMessage;
+const offer = (content = "Want to pick an avatar for me?") =>
+  row(agent, content, { messageData: offerData });
+
+function fixture(
+  rows: readonly ChannelMessage[] = [],
+  { name = FIRST_AGENT_NAME, greeted = true } = {},
+) {
+  writeView(scope, firstDmKey, {
+    agent,
+    dm,
+    ...(greeted ? { greeted: true } : {}),
+  });
+  let named: Agent = {
+    key: agent,
+    pubkey: agent,
+    name,
+    type: "test/hosted",
+    relay: "https://test.example",
+  } as unknown as Agent;
+  // The provider's go-ahead after a saved avatar.
+  const greet = vi.fn(async ({ solo }: { solo?: string }) => ({
+    status: "started" as const,
+    agent,
+    solo,
+  }));
+  const listeners = new Set<() => void>();
+  const types = [{ key: "test/hosted", remote: { welcome: { greet } } }];
+  // Lists the agent under its published name, as the service does.
+  let published: string | undefined;
+  const adopt = vi.fn(async () => {
+    if (published) named = { ...named, name: published } as Agent;
+    for (const listener of listeners) listener();
+  });
+  const agents = {
+    find: (pubkey: string) => (pubkey === agent ? named : undefined),
+    types: () => types,
+    adoptPublishedProfile: adopt,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  } as unknown as Agents;
+  let history: {
+    status: string;
+    rows: readonly ChannelMessage[];
+    hasNewer: boolean;
+    refreshing: boolean;
+    freshness?: string;
+  } = { status: "ready", rows, hasNewer: false, refreshing: false };
+  const windowListeners = new Set<() => void>();
+  const send = vi.fn(() => "e".repeat(64));
+  const refreshChoices = vi.fn(async () => {});
+  const session = {
+    scope,
+    viewer,
+    media: () => undefined,
+    channels: {
+      window: () => history,
+      ensure: () => () => {},
+      subscribeWindow: (_id: string, listener: () => void) => {
+        windowListeners.add(listener);
+        return () => windowListeners.delete(listener);
+      },
+    },
+    agentChoices: { refresh: refreshChoices },
+    messages: { send },
+  } as unknown as RelaySession;
+  const relay = { snapshot: () => ({ session, scope }) };
+  const renderer = avatarOfferRenderer(
+    agents,
+    relay as unknown as Parameters<typeof avatarOfferRenderer>[1],
+  );
+  const Offer = renderer.component;
+  const Accessory = onboardingAccessory(agents);
+  return {
+    agents,
+    greet,
+    send,
+    session,
+    renderer,
+    adopt,
+    refreshChoices,
+    /** The provider publishing a name the agent gave itself. */
+    publish(name: string) {
+      published = name;
+    },
+    rename(next: string) {
+      named = { ...named, name: next } as Agent;
+      act(() => {
+        for (const listener of listeners) listener();
+      });
+    },
+    /** The window changing without telling its listeners yet. */
+    stale(state: Partial<typeof history>) {
+      history = { ...history, ...state };
+    },
+    show(
+      next: readonly ChannelMessage[],
+      ready = true,
+      state: Partial<typeof history> = {},
+    ) {
+      history = {
+        ...history,
+        freshness: "live",
+        hasNewer: false,
+        ...state,
+        rows: next,
+        status: ready ? "ready" : "loading",
+      };
+      act(() => {
+        for (const listener of windowListeners) listener();
+      });
+    },
+    /** The DM's history as the timeline draws it, each matching row through
+     * the offer renderer. */
+    mountRows: () =>
+      render(
+        <Rows
+          rows={() => history.rows}
+          subscribe={(listener) => {
+            windowListeners.add(listener);
+            return () => windowListeners.delete(listener);
+          }}
+          renderer={renderer}
+          Offer={Offer}
+        />,
+      ),
+    mountAccessory: () =>
+      render(
+        <Accessory
+          session={session}
+          scope={scope}
+          channelId={dm}
+          canOpen={() => false}
+          open={() => false}
+        />,
+      ),
+  };
+}
+
+function Rows({
+  rows,
+  subscribe,
+  renderer,
+  Offer,
+}: {
+  rows(): readonly ChannelMessage[];
+  subscribe(listener: () => void): () => void;
+  renderer: ReturnType<typeof avatarOfferRenderer>;
+  Offer: ReturnType<typeof avatarOfferRenderer>["component"];
+}) {
+  const shown = useSyncExternalStore(subscribe, rows);
+  return (
+    <ul>
+      {shown.map((message) => (
+        <li key={message.id} data-testid={message.id}>
+          {renderer.matches(message) ? (
+            <Offer message={message} canOpen={() => false} open={() => false} />
+          ) : (
+            message.content
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+const choose = () => screen.queryAllByRole("button", { name: "Choose avatar" });
+
+it("draws the action only on an offer the first agent signed in the owner's greeted DM", () => {
+  const f = fixture();
+  const plain = row(agent, "Want to pick an avatar for me?");
+  const theirs = row(stranger, "Pick one", { messageData: offerData });
+  const elsewhere = { ...offer(), channelId: otherDm };
+  const relayed = offer();
+  const signedByOther = { ...offer(), signerId: stranger };
+  const forwarded = {
+    ...offer(),
+    forward: { snapshot: {}, note: "" },
+  } as unknown as ChannelMessage;
+  const otherSchema = row(agent, "Pick", {
+    messageData: JSON.stringify({
+      schema: "buzz:something-else",
+      version: "1",
+      payload: {},
+    }),
+  });
+  expect(f.renderer.matches(relayed)).toBe(true);
+  for (const message of [
+    plain,
+    theirs,
+    elsewhere,
+    signedByOther,
+    forwarded,
+    otherSchema,
+  ])
+    expect(f.renderer.matches(message)).toBe(false);
+  localStorage.clear();
+  const ungreeted = fixture([], { greeted: false });
+  expect(ungreeted.renderer.matches(offer())).toBe(false);
+});
+
+it("lets the owner choose from the newest open offer, whether or not they named the agent, and through replies after it", async () => {
+  const declined = row(viewer, "I'd rather not name you");
+  const first = offer();
+  const f = fixture([
+    row(agent, "Hi! What should I call you?"),
+    declined,
+    first,
+  ]);
+  f.mountRows();
+  // "Yes please" reaches the agent as a message; the offer's action stays.
+  f.show([...f.session.channels.window(dm).rows, row(viewer, "Yes please")]);
+  f.show([
+    ...f.session.channels.window(dm).rows,
+    row(agent, "Go ahead and pick one whenever you like."),
+  ]);
+  expect(choose()).toHaveLength(1);
+  // A newer offer supersedes it.
+  const second = offer("Here's the picker again.");
+  f.show([...f.session.channels.window(dm).rows, second]);
+  expect(within(screen.getByTestId(first.id)).queryByRole("button")).toBeNull();
+  expect(
+    within(screen.getByTestId(second.id)).getByRole("button", {
+      name: "Choose avatar",
+    }),
+  ).toBeVisible();
+  // While the DM loads, or shows a cached copy or one missing newer
+  // messages, no offer can be told current.
+  f.show(f.session.channels.window(dm).rows, false);
+  expect(choose()).toHaveLength(0);
+  for (const stale of [{ freshness: "cached" }, { hasNewer: true }]) {
+    f.show(f.session.channels.window(dm).rows, true, stale);
+    expect(choose()).toHaveLength(0);
+  }
+  f.show(f.session.channels.window(dm).rows);
+  expect(choose()).toHaveLength(1);
+});
+
+it("checks the DM is still current when the owner chooses, opening nothing on a stale offer", async () => {
+  const f = fixture([offer()]);
+  f.mountRows();
+  const button = screen.getByRole("button", { name: "Choose avatar" });
+  // The window moves on before its listeners say so.
+  f.stale({ hasNewer: true });
+  await userEvent.click(button);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("ignores what an earlier version saved for the chat, such as a step marked done", async () => {
+  writeView(scope, `onboarding-chat.v1:${agent}`, { step: "done" });
+  const f = fixture([offer()]);
+  f.mountRows();
+  expect(choose()).toHaveLength(1);
+});
+
+it("on Save has the agent go on once, as its own turn, and never reopens a completed offer", async () => {
+  const made = offer();
+  const f = fixture([made]);
+  const view = f.mountRows();
+  await userEvent.click(screen.getByRole("button", { name: "Choose avatar" }));
+  const picker = screen.getByRole("dialog", {
+    name: `Change avatar for ${FIRST_AGENT_NAME}`,
+  });
+  await userEvent.click(within(picker).getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(pictureWrites).toHaveBeenCalledOnce();
+  expect(f.greet).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      pubkey: agent,
+      community: "wss://test.example",
+      solo: dm,
+      afterAvatar: true,
+    }),
+  );
+  expect(f.send).not.toHaveBeenCalled();
+  expect(screen.getByText("Avatar saved.")).toBeVisible();
+  expect(choose()).toHaveLength(0);
+  // Reopened: still completed, nothing sent again.
+  view.unmount();
+  f.mountRows();
+  expect(screen.getByText("Avatar saved.")).toBeVisible();
+  expect(choose()).toHaveLength(0);
+  expect(f.greet).toHaveBeenCalledOnce();
+});
+
+it("retries only the go-ahead after a saved picture, across a failure, a close and a reopen", async () => {
+  const f = fixture([offer()]);
+  f.greet.mockRejectedValueOnce(new Error("The connection dropped."));
+  const view = f.mountRows();
+  await userEvent.click(screen.getByRole("button", { name: "Choose avatar" }));
+  const picker = screen.getByRole("dialog");
+  await userEvent.click(within(picker).getByRole("button", { name: "Save" }));
+  expect(
+    await within(picker).findByText("The connection dropped."),
+  ).toBeVisible();
+  // Closed before trying again: the picker never opens again for this offer.
+  f.greet.mockRejectedValueOnce(new Error("Still offline."));
+  await userEvent.click(within(picker).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(f.greet).toHaveBeenCalledTimes(2));
+  expect(choose()).toHaveLength(0);
+  expect(await screen.findByText("Still offline.")).toBeVisible();
+  // Reopened: the go-ahead is sent again once, as the same turn.
+  view.unmount();
+  f.mountRows();
+  await waitFor(() => expect(screen.getByText("Avatar saved.")).toBeVisible());
+  expect(f.greet).toHaveBeenCalledTimes(3);
+  expect(pictureWrites).toHaveBeenCalledOnce();
+  expect(f.send).not.toHaveBeenCalled();
+});
+
+it("lists a name the agent gave itself once its next message arrives in the open DM, and only while it is listed with its first name", async () => {
+  const f = fixture([row(agent, "Hi! What should I call you?")]);
+  f.mountAccessory();
+  expect(f.adopt).not.toHaveBeenCalled();
+  f.show([
+    ...f.session.channels.window(dm).rows,
+    row(viewer, "Call yourself Pip"),
+  ]);
+  expect(f.adopt).not.toHaveBeenCalled();
+  f.publish("Pip");
+  f.show([
+    ...f.session.channels.window(dm).rows,
+    row(agent, "Pip it is, saved."),
+  ]);
+  expect(f.adopt).toHaveBeenCalledExactlyOnceWith(agent);
+  // The composer's choices read the new listing.
+  await waitFor(() =>
+    expect(f.refreshChoices).toHaveBeenCalledExactlyOnceWith(true, {
+      fresh: true,
+    }),
+  );
+  expect(f.agents.find(agent)?.name).toBe("Pip");
+  f.show([
+    ...f.session.channels.window(dm).rows,
+    row(agent, "Want an avatar?"),
+  ]);
+  expect(f.adopt).toHaveBeenCalledOnce();
+});
+
+it("retires an earlier version's chat steps, sending a saved avatar's pending go-ahead once", async () => {
+  const f = fixture();
+  writeView(scope, `onboarding-chat.v1:${agent}`, {
+    step: "continuing",
+    yes: "f".repeat(64),
+  });
+  f.greet.mockRejectedValueOnce(new Error("Offline"));
+  await expect(
+    retireLegacyChatSteps(f.agents, scope, agent, dm),
+  ).rejects.toThrow("Offline");
+  expect(readView(scope, `onboarding-chat.v1:${agent}`, null)).not.toBeNull();
+  await retireLegacyChatSteps(f.agents, scope, agent, dm);
+  expect(f.greet).toHaveBeenCalledTimes(2);
+  expect(readView(scope, `onboarding-chat.v1:${agent}`, null)).toBeNull();
+  for (const step of ["naming", "named", "picking", "done"]) {
+    writeView(scope, `onboarding-chat.v1:${agent}`, { step });
+    await retireLegacyChatSteps(f.agents, scope, agent, dm);
+    expect(readView(scope, `onboarding-chat.v1:${agent}`, null)).toBeNull();
+  }
+  expect(f.greet).toHaveBeenCalledTimes(2);
+});

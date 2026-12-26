@@ -31,14 +31,20 @@ export function rememberedMentions(
  * message in its conversation notified, under their current known names:
  * relay history, not a saved draft, so every device derives the same prefill.
  * Classification matches rememberedMentions; a key with no known name is
- * skipped, since a mention span must read `@Name`. */
+ * skipped, since a mention span must read `@Name`. `implied` are keys every
+ * message there notifies anyway, such as a one-to-one DM's agent partner,
+ * which would only show as a redundant chip. */
 export function seedMentions(
   session: ComposerSession,
   seed: Pick<ChannelMessage, "mentions">,
+  implied: readonly string[] = [],
 ): MentionDraft {
   const profiles = session.profiles.snapshot();
   const choices = session.agentChoices.snapshot().identities;
-  const candidates = [...new Set(seed.mentions)].flatMap((pubkey) => {
+  const tagged = [...new Set(seed.mentions)].filter(
+    (pubkey) => !implied.includes(pubkey),
+  );
+  const candidates = tagged.flatMap((pubkey) => {
     const name =
       profiles.get(pubkey)?.name ??
       choices.find((agent) => agent.pubkey === pubkey)?.name;

@@ -1,0 +1,245 @@
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type {
+  ComposerAccessoryProps,
+  MessageRenderer,
+  TargetOpener,
+} from "../../../features/conversation/contracts";
+import type { Agents } from "../../../features/agents/service";
+import { useAgent } from "../../../features/agents/react";
+import type { ChannelMessage } from "../../../features/relay/contracts";
+import { useChannelWindow } from "../../../features/relay/react";
+import type { RelayData } from "../../../features/relay/service";
+import type { RelaySession } from "../../../features/relay/session";
+import { MessageMarkdown } from "../../../features/messages/MessageMarkdown";
+import { Button } from "../../../shared/design-system/ui/Button";
+import {
+  readView,
+  subscribeView,
+  viewRevision,
+  writeView,
+} from "../../../shared/view-state";
+import { FIRST_AGENT_NAME } from "../../bestie/onboarding";
+import { parseMessageDataEnvelope } from "../../webhooks/message-data";
+import { AgentIdentityDialog } from "../AgentIdentityDialog";
+import { continueAfterAvatar } from "./continue";
+import {
+  firstDmKey,
+  greetedFirstDmAgent,
+} from "../../../features/agents/first-dm";
+
+/** The schema of the message data `avatar_picker_offer` signs onto the
+ * first agent's offer to let the owner choose its avatar. */
+export const AVATAR_OFFER_SCHEMA = "buzz:first-agent-avatar-offer";
+
+const isAvatarOffer = (message: ChannelMessage) =>
+  parseMessageDataEnvelope(message, AVATAR_OFFER_SCHEMA)?.version === "1";
+
+/** Whether `offer` is the newest avatar offer from `agent` in a DM window
+ * that is current: loaded from the relay, not a cached copy, and not missing
+ * newer messages. */
+function openOffer(
+  window: ReturnType<RelaySession["channels"]["window"]>,
+  agent: string,
+  offer: string,
+) {
+  if (
+    window.status !== "ready" ||
+    window.freshness === "cached" ||
+    window.hasNewer ||
+    window.refreshing
+  )
+    return false;
+  const newest = window.rows
+    .filter((row) => row.authorId === agent && isAvatarOffer(row))
+    .at(-1);
+  return newest?.id === offer;
+}
+
+/** An offer the owner saved an avatar from: `saved` once the picture is
+ * written, `done` once the agent was told to go on. Only the latest is kept;
+ * an older offer is superseded by any newer one anyway. */
+type Offer = Readonly<{ offer: string; step: "saved" | "done" }>;
+
+const offerKey = (agent: string) => `onboarding-avatar.v1:${agent}`;
+
+function readOffer(scope: string, agent: string): Offer | undefined {
+  const saved = readView<unknown>(scope, offerKey(agent), null);
+  if (!saved || typeof saved !== "object") return;
+  const { offer, step } = saved as Record<string, unknown>;
+  return typeof offer === "string" && (step === "saved" || step === "done")
+    ? { offer, step }
+    : undefined;
+}
+
+/** The first agent's avatar offer, drawn with a Choose avatar action when it
+ * is the owner's own first DM, the agent signed it, and it is the newest
+ * offer there still open. Clients without this renderer show its text. */
+export function avatarOfferRenderer(
+  agents: Agents,
+  relay: Pick<RelayData, "snapshot">,
+): MessageRenderer {
+  const verified = (message: ChannelMessage) => {
+    const { scope } = relay.snapshot();
+    const pubkey = scope && greetedFirstDmAgent(scope, message.channelId);
+    return (
+      !!pubkey &&
+      message.authorId === pubkey &&
+      (message.signerId ?? pubkey) === pubkey &&
+      !message.forward &&
+      isAvatarOffer(message)
+    );
+  };
+  return {
+    id: "first-agent-avatar-offer",
+    title: "Avatar offer",
+    matches: verified,
+    component: (props) => (
+      <AvatarOffer {...props} agents={agents} relay={relay} />
+    ),
+  };
+}
+
+function AvatarOffer({
+  message,
+  agents,
+  relay,
+  open: openTarget,
+  canOpen,
+}: TargetOpener & {
+  message: ChannelMessage;
+  agents: Agents;
+  relay: Pick<RelayData, "snapshot">;
+}) {
+  const { session, scope = "" } = relay.snapshot();
+  const pubkey = message.authorId;
+  const dm = message.channelId;
+  useSyncExternalStore(
+    (listener) => subscribeView(scope, listener, offerKey(pubkey)),
+    () => viewRevision(scope, offerKey(pubkey)),
+  );
+  const window = useChannelWindow(session.channels, dm);
+  const agent = useAgent(agents, pubkey)?.agent;
+  const returnFocus = useRef<HTMLButtonElement>(null);
+  const [picking, setPicking] = useState(false);
+  const [failed, setFailed] = useState("");
+  const saved = readOffer(scope, pubkey);
+  const mine = saved?.offer === message.id ? saved.step : undefined;
+  const current = openOffer(window, pubkey, message.id);
+  const write = (step: Offer["step"]) =>
+    writeView(scope, offerKey(pubkey), { offer: message.id, step });
+  const goOn = async () => {
+    if (!agent) throw new Error("Your agent is still loading. Try again.");
+    try {
+      await continueAfterAvatar(agents, agent, dm);
+    } catch (reason) {
+      setFailed(reason instanceof Error ? reason.message : String(reason));
+      throw reason;
+    }
+    setFailed("");
+    write("done");
+  };
+  const latest = useRef(goOn);
+  latest.current = goOn;
+  // A save whose go-ahead was cut off, by a closed app or a lost answer, is
+  // sent again once this offer shows; the provider runs the same turn.
+  const resuming = mine === "saved" && !!agent && !picking;
+  useEffect(() => {
+    if (resuming) latest.current().catch(() => {});
+  }, [resuming]);
+  return (
+    <div className="flex flex-col gap-2">
+      <MessageMarkdown
+        row={message}
+        session={session}
+        scope={scope}
+        media={session.media}
+        onOpenLink={openTarget}
+        canOpenLink={canOpen}
+      />
+      {mine === "done" ? (
+        <p className="text-body-sm text-secondary">Avatar saved.</p>
+      ) : mine === "saved" ? (
+        failed && (
+          <div className="flex items-center gap-2 text-body-sm text-secondary">
+            <span>{failed}</span>
+            <Button size="sm" onClick={() => goOn().catch(() => {})}>
+              Try again
+            </Button>
+          </div>
+        )
+      ) : (
+        current &&
+        agent && (
+          <div>
+            <Button
+              ref={returnFocus}
+              size="sm"
+              onClick={() => {
+                if (openOffer(session.channels.window(dm), pubkey, message.id))
+                  setPicking(true);
+              }}
+            >
+              Choose avatar
+            </Button>
+          </div>
+        )
+      )}
+      {picking && agent && (
+        <AgentIdentityDialog
+          agent={agent}
+          agents={agents}
+          finalFocus={returnFocus}
+          onClose={() => setPicking(false)}
+          onSaved={async () => {
+            if (readOffer(scope, pubkey)?.offer !== message.id) write("saved");
+            await goOn();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Keeps the first agent's name current wherever it shows: a name it gave
+ * itself is listed, and shows in Agents and the composer as in the open DM,
+ * once its next message there arrives, without reopening. Only while it is
+ * listed with the name it was made with. */
+export function onboardingAccessory(agents: Agents) {
+  return function OnboardingAccessory({
+    session,
+    scope,
+    channelId,
+  }: ComposerAccessoryProps) {
+    useSyncExternalStore(
+      (listener) => subscribeView(scope, listener, firstDmKey),
+      () => viewRevision(scope, firstDmKey),
+    );
+    const pubkey = greetedFirstDmAgent(scope, channelId) ?? "";
+    const window = useChannelWindow(session.channels, channelId);
+    const agent = useAgent(agents, pubkey)?.agent;
+    const said = pubkey
+      ? window.rows.filter((row) => row.authorId === pubkey).at(-1)?.id
+      : undefined;
+    const seen = useRef(said);
+    const unnamed = !!agent && agent.name === FIRST_AGENT_NAME;
+    useEffect(() => {
+      if (said === seen.current) return;
+      seen.current = said;
+      if (unnamed) void refreshNames(agents, session, pubkey);
+    }, [said, unnamed, session, pubkey]);
+    return null;
+  };
+}
+
+async function refreshNames(
+  agents: Agents,
+  session: RelaySession,
+  pubkey: string,
+) {
+  try {
+    await agents.adoptPublishedProfile(pubkey);
+    await session.agentChoices.refresh(true, { fresh: true });
+  } catch (error) {
+    console.warn("First agent name was not refreshed", error);
+  }
+}

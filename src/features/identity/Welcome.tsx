@@ -1417,6 +1417,7 @@ export function Welcome({
   const complete = (step: ProfileStepState, publish?: PersonalProfile) =>
     completeJoin({
       community: step.found.url,
+      covered: () => accountConsents(federatedIdentity, step.found.url),
       membership: {
         id: step.found.url,
         name: step.found.host,

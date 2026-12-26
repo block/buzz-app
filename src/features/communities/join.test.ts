@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { defaultHeldUntil, holdFreshJoins } from "../channels/default-hold";
+import { relayPartition } from "../relay/partition";
+import { relayOrigin } from "./destination";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { communityRequest, inspectProfile, publishProfile } from "./api";
 import { admitCommunity, CLAIM_REFUSALS, completeJoin } from "./join";
@@ -361,3 +364,120 @@ it("saves the membership with the relay's profile and finishes the admission ent
   );
   expect(entries()).toEqual([]);
 });
+
+it("holds Messages' default for a fresh profile's join while first conversations are set up, and not for a returning member", async () => {
+  const stop = holdFreshJoins();
+  const scope = relayPartition(relayOrigin(community), viewer);
+  const withViewer = (profile = none.profile) => ({
+    ...communities(profile),
+    snapshot: () =>
+      ({ profile, viewer }) as ReturnType<Communities["snapshot"]>,
+  });
+  try {
+    const next = { name: "Ada", picture: "", about: "" };
+    vi.mocked(inspectProfile)
+      .mockResolvedValueOnce(none)
+      .mockResolvedValueOnce(held(next));
+    await completeJoin({
+      community,
+      membership: { id: community, name: "relay.example.com" },
+      found: none,
+      journal: createJoinJournal(viewer),
+      publish: next,
+      communities: withViewer(),
+      current: () => true,
+      covered: () => true,
+    });
+    expect(defaultHeldUntil(scope)).toBeDefined();
+    expect(sequence.indexOf("joined")).toBeGreaterThan(0);
+
+    localStorage.clear();
+    vi.mocked(inspectProfile).mockResolvedValueOnce(held(next));
+    await completeJoin({
+      community,
+      membership: { id: community, name: "relay.example.com" },
+      found: none,
+      journal: createJoinJournal(viewer),
+      publish: next,
+      communities: withViewer(),
+      current: () => true,
+      covered: () => true,
+    });
+    expect(defaultHeldUntil(scope)).toBeUndefined();
+    // Without a signed-in hosted account covering it, a fresh join opens
+    // Messages' default at once.
+    localStorage.clear();
+    vi.mocked(inspectProfile)
+      .mockResolvedValueOnce(none)
+      .mockResolvedValueOnce(held(next));
+    await completeJoin({
+      community,
+      membership: { id: community, name: "relay.example.com" },
+      found: none,
+      journal: createJoinJournal(viewer),
+      publish: next,
+      communities: withViewer(),
+      current: () => true,
+    });
+    expect(defaultHeldUntil(scope)).toBeUndefined();
+  } finally {
+    stop();
+  }
+  // Without anyone setting first conversations up, no join holds.
+  localStorage.clear();
+  vi.mocked(inspectProfile)
+    .mockResolvedValueOnce(none)
+    .mockResolvedValueOnce(held({ name: "Ada", picture: "", about: "" }));
+  await completeJoin({
+    community,
+    membership: { id: community, name: "relay.example.com" },
+    found: none,
+    journal: createJoinJournal(viewer),
+    publish: { name: "Ada", picture: "", about: "" },
+    communities: withViewer(),
+    current: () => true,
+    covered: () => true,
+  });
+  expect(defaultHeldUntil(scope)).toBeUndefined();
+});
+
+it.each([
+  ["signs in", false, true],
+  ["signs out", true, false],
+])(
+  "asks whether an account covers the community as the membership is saved, when the member %s during publication",
+  async (_, before, after) => {
+    const stop = holdFreshJoins();
+    const scope = relayPartition(relayOrigin(community), viewer);
+    const next = { name: "Ada", picture: "", about: "" };
+    let signedIn = before;
+    vi.mocked(inspectProfile)
+      .mockResolvedValueOnce(none)
+      .mockResolvedValueOnce(held(next));
+    vi.mocked(publishProfile).mockImplementationOnce(async () => {
+      signedIn = after;
+      return undefined as never;
+    });
+    try {
+      await completeJoin({
+        community,
+        membership: { id: community, name: "relay.example.com" },
+        found: none,
+        journal: createJoinJournal(viewer),
+        publish: next,
+        communities: {
+          ...communities(none.profile),
+          snapshot: () =>
+            ({ profile: none.profile, viewer }) as ReturnType<
+              Communities["snapshot"]
+            >,
+        },
+        current: () => true,
+        covered: () => signedIn,
+      });
+      expect(defaultHeldUntil(scope) !== undefined).toBe(after);
+    } finally {
+      stop();
+    }
+  },
+);

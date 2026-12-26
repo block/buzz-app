@@ -24,6 +24,8 @@ import { externalMcpEnabled } from "../../features/agents/external-connection";
 import { forgetMemoryListingsOnSelection } from "../../features/agents/memory";
 import inlineStyles from "../../shared/InlineReference.module.css";
 import { gatewayRoutes } from "../../features/agents/gateway/route";
+import { avatarOfferRenderer, onboardingAccessory } from "./onboarding/chat";
+import { startFirstDm } from "./onboarding/first-dm";
 
 export const inject = [
   "pages",
@@ -39,6 +41,15 @@ export const inject = [
 ];
 export const apply: PluginModule["apply"] = (ctx) => {
   registerAttention(ctx);
+  // A new customer's first agent is set up in a direct message with them.
+  ctx.effect(() => startFirstDm(ctx.relay, ctx.agents, ctx.navigation));
+  ctx.conversation.registerMessage(avatarOfferRenderer(ctx.agents, ctx.relay));
+  ctx.conversation.registerAccessory({
+    id: "first-agent-onboarding",
+    title: "First agent onboarding",
+    placement: "composer",
+    component: onboardingAccessory(ctx.agents),
+  });
   registerDiscovery(ctx.agents);
   registerDecideTool(ctx.agents, ctx.decisions);
   ctx.effect(() => forgetMemoryListingsOnSelection(ctx.communityReader));

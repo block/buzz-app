@@ -106,6 +106,8 @@ export function createMessages(
   /** Reads relay-held events, which the loaded ones may not include.
    * Resolves undefined when the relay is unreachable while disconnected. */
   readRelay?: (filter: ReadFilter) => Promise<readonly EventData[] | undefined>,
+  /** The first agent that already greeted in this DM, even before its profile loads. */
+  firstDmAgent?: (channelId: string) => string | undefined,
 ) {
   const writer = (
     kind: number,
@@ -154,16 +156,16 @@ export function createMessages(
   /** A one-to-one DM's agent partner must be `p`-tagged: a hosted agent is
    * woken only by a `p` tag naming it, and local agents already treat any
    * 1:1 DM message as addressed. Never a human partner: a `p` tag is a
-   * mention and would bypass their mute. "Agent" is the profile's `isAgent`
-   * (a NIP-OA `auth` tag or a declared agent flag), the app's shared agent
-   * signal. Only new messages and replies call this; edits and reactions
-   * are not new turns. */
+   * mention and would bypass their mute. A published agent profile or the
+   * viewer's saved first greeting identifies the partner as an agent.
+   * Only new messages and replies call this. */
   const withDmAgents = (channelId: string, mentions: readonly string[]) => {
     const profileMap = profiles?.snapshot();
+    const firstAgent = firstDmAgent?.(channelId);
     return [
       ...mentions,
       ...unmentionedRecipients(channelId).filter(
-        (key) => profileMap?.get(key)?.isAgent,
+        (key) => profileMap?.get(key)?.isAgent || key === firstAgent,
       ),
     ];
   };

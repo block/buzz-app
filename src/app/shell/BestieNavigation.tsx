@@ -7,7 +7,8 @@ import {
 } from "react";
 import { agentAvatars } from "../../features/agents/avatar-packs";
 import { identityPicture } from "../../shared/avatar-source";
-import { bestieChat } from "../../bundled/bestie/chat";
+import { bestieChat, useWelcomedChat } from "../../bundled/bestie/chat";
+import { useSoloVerdict } from "../../bundled/bestie/solo-verdict";
 import { UnreadBadge } from "../../bundled/channels/UnreadBadge";
 import channelStyles from "../../bundled/channels/Channels.module.css";
 import { useAgentChoices } from "../../features/agents/use-choices";
@@ -28,16 +29,9 @@ import {
   type BestieMark,
 } from "./bestie-context";
 
-/** Shell projection of the account-saved Bestie and its existing exact DM. */
-export function BestieNavigationProvider({
-  pages,
-  relay,
-  children,
-}: {
-  pages: readonly RegisteredPage[];
-  relay: RelayData;
-  children: ReactNode;
-}) {
+/** The account-saved Bestie as the shell shows it: the chosen agent, and
+ * whether the creation prompt stands in for one. */
+function useBestieChoice(pages: readonly RegisteredPage[], relay: RelayData) {
   const connection = useRelayConnection(relay);
   const { viewer, scope, session } = connection;
   const enabled =
@@ -51,6 +45,50 @@ export function BestieNavigationProvider({
   const agent = enabled
     ? choices.selectable.find((item) => item.pubkey === saved)
     : undefined;
+  const prompt =
+    !agent &&
+    active &&
+    savedState.read &&
+    !savedState.error &&
+    !saved &&
+    choices.complete &&
+    ["ready", "unavailable"].includes(choices.archives.status) &&
+    !choices.archives.error &&
+    !choices.error;
+  const label = agent
+    ? (agent.managedName ?? agent.name)
+    : prompt
+      ? CREATE_AGENT
+      : undefined;
+  return { connection, enabled, saved, choices, agent, label };
+}
+
+const CREATE_AGENT = "Create an agent";
+
+/** The label the sidebar shows for Bestie's page, where it differs from the
+ * page's title. */
+export function useBestieLabel(
+  pages: readonly RegisteredPage[],
+  relay: RelayData,
+) {
+  return useBestieChoice(pages, relay).label;
+}
+
+/** Shell projection of the account-saved Bestie and its existing exact DM. */
+export function BestieNavigationProvider({
+  pages,
+  relay,
+  children,
+}: {
+  pages: readonly RegisteredPage[];
+  relay: RelayData;
+  children: ReactNode;
+}) {
+  const { connection, enabled, saved, choices, agent, label } = useBestieChoice(
+    pages,
+    relay,
+  );
+  const { viewer, scope, session } = connection;
   // A failed source contributes no stale identity row, but the account choice
   // and exact verified DM still establish promotion. Complete evidence that the
   // agent is gone, or known archive evidence, releases it.
@@ -61,9 +99,18 @@ export function BestieNavigationProvider({
     (agent || choices.status !== "ready" || !choices.complete)
       ? saved
       : undefined;
+  const welcomed = useWelcomedChat(scope, promoted);
+  const verdict = useSoloVerdict(scope, promoted, welcomed);
   const channelId = useSyncExternalStore(
     session.channels.subscribeList,
-    () => bestieChat(session.channels.list().channels, viewer, promoted)?.id,
+    () =>
+      bestieChat(
+        session.channels.list().channels,
+        viewer,
+        promoted,
+        welcomed,
+        verdict === "verified",
+      )?.id,
   );
   const bestie = agent?.pubkey;
   const generation = useProfileGeneration(session.profiles);
@@ -93,33 +140,18 @@ export function BestieNavigationProvider({
     session.media,
   );
   const avatar = pack?.preview ?? preview;
-  const label = agent ? (agent.managedName ?? agent.name) : undefined;
-  const placeholder =
-    !agent &&
-    active &&
-    savedState.read &&
-    !savedState.error &&
-    !saved &&
-    choices.complete &&
-    ["ready", "unavailable"].includes(choices.archives.status) &&
-    !choices.archives.error &&
-    !choices.error;
   const mark: BestieMark | undefined = useMemo(
     () =>
-      label !== undefined
-        ? {
-            label,
-            detail: "Bestie",
-            avatar: { src: avatar, shape: "squircle" },
-          }
-        : placeholder
+      label === undefined
+        ? undefined
+        : agent
           ? {
-              label: "Create an agent",
-              detail: "Bestie",
-              placeholder: true,
+              label,
+              detail: "Your agent",
+              avatar: { src: avatar, shape: "squircle" },
             }
-          : undefined,
-    [label, avatar, placeholder],
+          : { label, detail: "Your agent", placeholder: true },
+    [agent, label, avatar],
   );
   const conversation = useMemo(
     () => (channelId ? { session, channelId } : undefined),

@@ -1,4 +1,7 @@
+// @vitest-environment jsdom
 import { expect, it, vi } from "vitest";
+import { firstDmKey, greetedFirstDmAgent } from "../agents/first-dm";
+import { writeView } from "../../shared/view-state";
 import { createMessages } from "./messages";
 import type { Outbox } from "./outbox";
 import type { ProfileQueries } from "./profile-directory";
@@ -9,7 +12,11 @@ const human = "3".repeat(64);
 const third = "4".repeat(64);
 const root = "f".repeat(64);
 
-function setup(members: readonly string[], channelType = "dm") {
+function setup(
+  members: readonly string[],
+  channelType = "dm",
+  firstDmAgent?: (channelId: string) => string | undefined,
+) {
   const send = vi.fn((_template: { tags: string[][] }) => "id");
   const outbox = { supports: () => true, send } as unknown as Outbox;
   const profiles = {
@@ -36,6 +43,12 @@ function setup(members: readonly string[], channelType = "dm") {
       channelType === "dm" && members.length === 2
         ? members.filter((key) => key !== viewer)
         : [],
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    firstDmAgent,
   );
   const tags = () => send.mock.calls.at(-1)?.[0].tags ?? [];
   return { messages, tags };
@@ -50,6 +63,24 @@ it.each(["send", "reply"] as const)(
     expect(tags()).toContainEqual(["p", agent]);
   },
 );
+
+it("tags a greeted first agent before profile load only in its saved one-to-one DM", () => {
+  const scope = `https://first-dm.example:${viewer}`;
+  const firstAgent = "5".repeat(64);
+  writeView(scope, firstDmKey, { agent: firstAgent, dm: "c", greeted: true });
+  const identifyAgent = (channelId: string) =>
+    greetedFirstDmAgent(scope, channelId);
+  const direct = setup([viewer, firstAgent], "dm", identifyAgent);
+  direct.messages.send("c", "hello");
+  expect(direct.tags()).toContainEqual(["p", firstAgent]);
+  direct.messages.send("other", "hello");
+  expect(direct.tags()).not.toContainEqual(["p", firstAgent]);
+
+  const group = setup([viewer, firstAgent, human], "dm", identifyAgent);
+  group.messages.send("c", "hello");
+  expect(group.tags()).not.toContainEqual(["p", firstAgent]);
+  localStorage.clear();
+});
 
 it("does not tag a human DM partner, which would bypass their mute", () => {
   const { messages, tags } = setup([viewer, human]);

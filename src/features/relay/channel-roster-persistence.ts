@@ -92,6 +92,9 @@ type Stored = {
   size: number;
   version: Version;
   signed: SignedRemoval | undefined;
+  /** A membership authority signed the list. A restart holds the channel to
+   * that key, so the list is not dropped to make room for another channel. */
+  authority: boolean;
 };
 
 function fresh(savedAt: number, now: number) {
@@ -412,8 +415,12 @@ export function createChannelRosterPersistence(
               const offer = growth.get(channelId);
               if (offer) Object.assign(offer, { size: row.bytes, added: true });
             };
-            // Fences cannot be dropped, so channels make room for them first.
-            for (const id of stored.keys()) {
+            // Fences cannot be dropped, so channels make room for them first,
+            // an authority's lists last.
+            const fenceRoom = [...stored].sort(
+              ([, a], [, b]) => Number(a.authority) - Number(b.authority),
+            );
+            for (const [id] of fenceRoom) {
               if (bytes <= MAX_BYTES) break;
               drop(id);
             }
@@ -426,13 +433,15 @@ export function createChannelRosterPersistence(
               const larger: string[] = [];
               for (const [id, live] of stored) {
                 if (excess <= 0 || live.size <= wanted) break;
+                if (live.authority) continue;
                 larger.push(id);
                 excess -= live.size - droppedFence(id, live).bytes;
               }
               if (excess > 0) {
                 skipped++;
                 // The saved copy is out of date: leave this one to the relay.
-                if (!offer.added) drop(channelId);
+                if (!offer.added && !stored.get(channelId)?.authority)
+                  drop(channelId);
                 continue;
               }
               for (const id of larger) drop(id);
@@ -449,35 +458,25 @@ export function createChannelRosterPersistence(
               save();
               return;
             }
-            // Only a full cache pays for reading every row's size.
-            const found: [string, Stored][] = [];
+            // Only a full cache pays for reading every row, for its size and
+            // the key that signed its list.
             then(
-              channels.index(OBSERVED).openKeyCursor(range(scope)),
-              (cursor) => {
-                if (!cursor) {
-                  found.sort(([, a], [, b]) => b.size - a.size);
-                  makeRoom(new Map(found));
-                  return;
-                }
-                const [, , channelId, size, created_at, id, signedKey] =
-                  cursor.key as [
-                    string,
-                    number,
-                    string,
-                    number,
-                    number,
-                    string,
-                    SignedRemovalKey,
-                  ];
-                found.push([
-                  channelId,
-                  {
-                    size,
-                    version: { id, created_at },
-                    signed: signedRemoval(signedKey),
-                  },
-                ]);
-                cursor.continue();
+              channels.index(OBSERVED).getAll(range(scope)),
+              (rows: Channel[]) => {
+                rows.sort((a, b) => b.bytes - a.bytes);
+                makeRoom(
+                  new Map(
+                    rows.map((row) => [
+                      row.channelId,
+                      {
+                        size: row.bytes,
+                        version: row.version,
+                        signed: signedRemoval(row.signedRemoval),
+                        authority: row.events[0]?.pubkey !== source.relayAuthor,
+                      },
+                    ]),
+                  ),
+                );
               },
             );
           };

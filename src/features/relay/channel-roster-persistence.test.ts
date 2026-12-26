@@ -126,11 +126,11 @@ function entry(
   id: string,
   created_at: number,
   observedAt: number,
-  { members = 1, archived = false, padding = 0 } = {},
+  { members = 1, archived = false, padding = 0, signer = relay } = {},
 ) {
   return {
     events: [
-      signed(relay, {
+      signed(signer, {
         kind: 39002,
         content: "",
         created_at,
@@ -354,15 +354,33 @@ it("keeps a signed removal when it drops the channel for room", async () => {
   expect((await saved(nextDay.savedAt)).has(largest)).toBe(true);
 });
 
-it("drops the largest channel to hold a removal in a full cache", async () => {
+it("keeps a membership authority's list when room has to be made", async () => {
   const { store, source, savedAt, channels, huge, saved } = await full();
+  const largest = huge[0] as string;
+  const signer = async () => (await saved()).get(largest)?.[0]?.pubkey;
+  const list = (created_at: number, members: number) =>
+    entry(largest, created_at, savedAt, { members, signer: authority });
+  channels.set(largest, list(1_700_000_301, 8000));
+  await store.write(source, channels);
+  // A newer list that cannot fit: the saved one still names the authority.
+  channels.set(largest, list(1_700_000_302, 9000));
+  await store.write(source, channels);
+  expect(await signer()).toBe(authority.pubkey);
+  // A removal that has to be held drops the largest relay-signed list.
   await store.write(
     source,
-    channels,
+    new Map(),
     new Map([[uuid(300), { observedAt: savedAt }]]),
   );
   const after = await saved();
   expect([...channels.keys()].filter((id) => !after.has(id))).toEqual([
-    huge[0],
+    huge[1],
   ]);
+  // A channel that only dropping the authority's list would fit is left out.
+  channels.delete(huge[1] as string);
+  const added = uuid(200);
+  channels.set(added, entry(added, 1_700_000_300, savedAt, { members: 7950 }));
+  await store.write(source, channels);
+  expect((await saved()).has(added)).toBe(false);
+  expect(await signer()).toBe(authority.pubkey);
 });

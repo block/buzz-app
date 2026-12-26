@@ -21,16 +21,24 @@ import {
   type TranscriptTails,
 } from "../../features/agents/transcript-tail";
 import { READ_LIMIT } from "../../buzz-mcp/app-client";
-import { keep, type Project, readProject } from "./history";
+import {
+  keep,
+  type Project,
+  readProject,
+  release,
+  savedDigest,
+} from "./history";
 import type { ClaudeNative } from "./native";
 import { type SessionsPlace, workspaceProject } from "./transcript";
 
 type Json = Record<string, unknown>;
-/** Files read at once, by every agent's read together: the app refuses more
- * than 16 native reads at a time. */
-const READERS = 8;
+/** Files read at once, by every agent's read together: what is read is garbage
+ * as soon as it is counted, and two files at once make it faster than the
+ * webview collects it. */
+const READERS = 1;
+const DAY_MS = 24 * 60 * 60_000;
 /** MiB per page of a file too large for the app to read whole. */
-const PAGE_MIB = 8;
+const PAGE_MIB = 2;
 
 const object = (value: unknown): Json | undefined =>
   value !== null && typeof value === "object" && !Array.isArray(value)
@@ -41,22 +49,15 @@ const count = (value: unknown) =>
   typeof value === "number" && Number.isFinite(value) && value >= 0
     ? value
     : undefined;
-/** A file's entries, and how many of its finished lines are not JSON. A
- * partial last line is still being written. */
-function lines(file: string) {
-  const all = file.split("\n");
-  const entries: Json[] = [];
-  let unreadable = 0;
-  all.forEach((line, index) => {
-    if (!line.trim()) return;
-    try {
-      const entry = object(JSON.parse(line));
-      if (entry) entries.push(entry);
-    } catch {
-      if (index < all.length - 1) unreadable += 1;
-    }
-  });
-  return { entries, unreadable };
+/** The entry on a line of a file; undefined when it holds none, and null when
+ * it is not JSON. */
+function entryOf(line: string) {
+  if (!line.trim()) return undefined;
+  try {
+    return object(JSON.parse(line));
+  } catch {
+    return null;
+  }
 }
 const promptText = (content: unknown) =>
   typeof content === "string"
@@ -71,10 +72,9 @@ const prompted = (entry: Json) =>
 
 /** Where the session started in Buzz and for which agent, from its first
  * prompt's context; undefined when Buzz did not start it. */
-export function buzzStart(entries: readonly Json[]) {
-  const first = entries.find(prompted);
+function buzzStart(prompt: Json) {
   const context = promptSections(
-    promptText(object(first?.message)?.content),
+    promptText(object(prompt.message)?.content),
   ).find((section) => section.tag === "context")?.body;
   const field = (name: string) =>
     context?.match(new RegExp(`^${name}: (.*)$`, "m"))?.[1]?.trim();
@@ -158,35 +158,25 @@ export type Digest = Readonly<{
   spawned: readonly string[];
 }>;
 
-/** Adds the entries' model requests to `seen`, once each; `unkeyed` holds
+/** Adds the entry's model request to `seen`, once each; `unkeyed` holds
  * the keys made up for those without ids. */
 function observe(
-  entries: readonly Json[],
+  entry: Json,
   seen: Map<string, UsageObservation>,
   unkeyed: Set<string>,
 ) {
-  for (const entry of entries) {
-    const message = object(entry.message);
-    const at = Date.parse(str(entry.timestamp));
-    if (entry.type !== "assistant" || !at) continue;
-    const observation = requestUsage(message, str(entry.requestId), at);
-    if (!observation) continue;
-    const key = `${str(message?.id)}:${str(entry.requestId)}`;
-    if (key === ":") {
-      const own = `#${seen.size}`;
-      unkeyed.add(own);
-      seen.set(own, observation);
-    } else seen.set(key, observation);
-  }
+  const message = object(entry.message);
+  const at = Date.parse(str(entry.timestamp));
+  if (entry.type !== "assistant" || !at) return;
+  const observation = requestUsage(message, str(entry.requestId), at);
+  if (!observation) return;
+  const key = `${str(message?.id)}:${str(entry.requestId)}`;
+  if (key === ":") {
+    const own = `#${seen.size}`;
+    unkeyed.add(own);
+    seen.set(own, observation);
+  } else seen.set(key, observation);
 }
-
-/** The transcript names, `agent-<id>`, of the subagents the entries record
- * spawning. */
-const spawned = (entries: readonly Json[]) =>
-  entries.flatMap((entry) => {
-    const agentId = str(object(entry.toolUseResult)?.agentId);
-    return /^[\w-]+$/.test(agentId) ? [`agent-${agentId}`] : [];
-  });
 
 /** What a digester has taken in so far. */
 type Digesting = {
@@ -203,10 +193,7 @@ type Digesting = {
 
 /** A file's digest, built from its text in order: whole, or a page of whole
  * lines at a time, carrying on from `from` when given. */
-function digester(
-  from?: Readonly<Digesting>,
-  preview?: ReturnType<typeof lines>,
-) {
+function digester(from?: Readonly<Digesting>, preview?: Json) {
   const state: Digesting = {
     ...from,
     unreadable: from?.unreadable ?? 0,
@@ -216,42 +203,49 @@ function digester(
     names: [...(from?.names ?? [])],
   };
   let digest: Digest | undefined;
-  const add = ({ entries, unreadable }: ReturnType<typeof lines>) => {
-    if (!entries.length && !unreadable) return;
+  const add = (entry: Json) => {
     digest = undefined;
-    state.unreadable += unreadable;
-    for (const entry of entries) {
-      state.opening ??= prompted(entry)
-        ? { start: buzzStart([entry]) }
-        : undefined;
-      const at = Date.parse(str(entry.timestamp));
-      if (at > 0) {
-        state.times ??= { first: at, last: at };
-        state.times.first = Math.min(state.times.first, at);
-        state.times.last = Math.max(state.times.last, at);
-      }
-      if (entry.type === "ai-title" && str(entry.aiTitle).trim())
-        state.title = str(entry.aiTitle).trim();
+    if (!state.opening && prompted(entry))
+      state.opening = { start: buzzStart(entry) };
+    const at = Date.parse(str(entry.timestamp));
+    if (at > 0) {
+      state.times ??= { first: at, last: at };
+      state.times.first = Math.min(state.times.first, at);
+      state.times.last = Math.max(state.times.last, at);
     }
-    observe(entries, state.seen, state.unkeyed);
-    state.names.push(...spawned(entries));
+    if (entry.type === "ai-title" && str(entry.aiTitle).trim())
+      state.title = str(entry.aiTitle).trim();
+    observe(entry, state.seen, state.unkeyed);
+    // The subagent the entry records spawning.
+    const agentId = str(object(entry.toolUseResult)?.agentId);
+    if (/^[\w-]+$/.test(agentId)) state.names.push(`agent-${agentId}`);
+  };
+  /** Counts a line left unread. */
+  const skip = () => {
+    state.unreadable += 1;
+    digest = undefined;
   };
   if (preview) add(preview);
   return {
+    /** A line at a time: what a line says is many times what is kept of it.
+     * One that is not JSON is unreadable, but for a partial last line, which
+     * is still being written. */
     add(text: string) {
-      add(lines(text));
+      for (let start = 0; start < text.length; ) {
+        const end = text.indexOf("\n", start);
+        const entry = entryOf(text.slice(start, end < 0 ? undefined : end));
+        if (entry) add(entry);
+        else if (entry === null && end >= 0) skip();
+        if (end < 0) return;
+        start = end + 1;
+      }
     },
-    /** Counts a line left unread. */
-    skip() {
-      state.unreadable += 1;
-      digest = undefined;
-    },
+    skip,
     /** A valid final line counts for this read. Apply it to a snapshot until
      * it is terminated, so the next read can process it again. */
-    preview(text: string) {
-      const read = lines(text);
-      if (!read.entries.length) return undefined;
-      return digester(state, read);
+    preview(line: string) {
+      const entry = entryOf(line);
+      return entry ? digester(state, entry) : undefined;
     },
     digest(): Digest {
       const { opening, title, unreadable, times, seen, unkeyed, names } = state;
@@ -494,15 +488,25 @@ export async function readUsage(
   const standaloneNames = names(standalone);
   const stops: Stops = tails.get(current) ?? new Map();
   tails.set(current, stops);
-  // A deleted file's digest is kept, but it is not read again.
+  release(current, since);
+  // A deleted file's digest is kept, but it is not read again. One left alone
+  // for a day past `since` is read whole if it is written to after all.
   for (const path of stops.keys())
-    if (!current.listed?.has(path)) stops.delete(path);
+    if (
+      !current.listed?.has(path) ||
+      (current.files.get(path) ?? -Infinity) < since - DAY_MS
+    )
+      stops.delete(path);
   const read = (path: string) => {
     let pending = current.digests.get(path);
     if (pending) return pending;
-    pending = reader(() => readTranscript(native, project, path, stops));
+    const held = savedDigest(current, project, path);
+    pending = held.then(
+      (digest) =>
+        digest ?? reader(() => readTranscript(native, project, path, stops)),
+    );
     current.digests.set(path, pending);
-    keep(current, project, path, pending, usage);
+    keep(current, project, path, pending, held, usage);
     // A failed read is tried again next time.
     pending.catch(() => {
       if (current.digests.get(path) === pending) current.digests.delete(path);
@@ -520,13 +524,7 @@ export async function readUsage(
       // Files last written before `since` hold nothing since: they are opened
       // only for a wider read.
       const files = [name, ...(current.subagents.get(id) ?? [])];
-      if (
-        files.every(
-          (path) =>
-            !current.digests.has(path) &&
-            (current.files.get(path) ?? -Infinity) < since,
-        )
-      )
+      if (files.every((path) => (current.files.get(path) ?? -Infinity) < since))
         continue;
       const main = await read(name);
       if (!main) continue;

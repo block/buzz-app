@@ -140,8 +140,13 @@ export type Saved<T> = Readonly<{ stamp: string; value: T }>;
 /** What usage reads keep across restarts, for one community and viewer. A
  * cache: reads that cannot reach it read their sources instead. */
 export type UsageCache = Readonly<{
-  /** The kept entries whose keys start with `prefix`. */
-  load<T>(harness: string, prefix: string): Promise<Map<string, Saved<T>>>;
+  /** The kept entries whose keys start with `prefix`, or what `pick` takes of
+   * each: entries can be large together, and only one is held at a time. */
+  load<T, P = T>(
+    harness: string,
+    prefix: string,
+    pick?: (value: T) => P,
+  ): Promise<Map<string, Saved<P>>>;
   save(harness: string, key: string, stamp: string, value: unknown): void;
   /** Made after its scope was purged: what memory held before is not its. */
   purged?: boolean;
@@ -229,14 +234,18 @@ function scopeCache(scope: string): UsageCache {
   };
   return {
     purged: generation > 0,
-    load: <T>(harness: string, prefix: string) =>
+    load: <T, P = T>(
+      harness: string,
+      prefix: string,
+      pick: (value: T) => P = (value) => value as unknown as P,
+    ) =>
       queue.writing
         .then(() =>
-          usageDatabase().transact<Map<string, Saved<T>>>(
+          usageDatabase().transact<Map<string, Saved<P>>>(
             "readwrite",
             ENTRIES,
             (tx, done, then) => {
-              const found = new Map<string, Saved<T>>();
+              const found = new Map<string, Saved<P>>();
               done(found);
               const expired = Date.now() - KEEP_MS;
               const request = tx
@@ -249,14 +258,14 @@ function scopeCache(scope: string): UsageCache {
                 else
                   found.set(entry.key, {
                     stamp: entry.stamp,
-                    value: entry.value as T,
+                    value: pick(entry.value as T),
                   });
                 cursor.continue();
               });
             },
           ),
         )
-        .catch(() => new Map<string, Saved<T>>()),
+        .catch(() => new Map<string, Saved<P>>()),
     save(harness, key, stamp, value) {
       if (!current()) return;
       queue.timer ??= setTimeout(flush);

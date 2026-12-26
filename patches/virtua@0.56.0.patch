@@ -1,5 +1,5 @@
 diff --git a/lib/index.js b/lib/index.js
-index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b6072460ee6 100644
+index 107e6871c670d58f40ded2b03cac928983b64102..65ff605a338badd159977b1ab7e90f887face02b 100644
 --- a/lib/index.js
 +++ b/lib/index.js
 @@ -6,6 +6,13 @@ import { jsx as c } from "react/jsx-runtime";
@@ -16,13 +16,14 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
  var a, u = [], {min: d, max: h, abs: g, floor: $} = Math, p = (e, t, o) => h(t, d(o, e)), m = e => e.sort((e, t) => e - t), w = setTimeout, _ = clearTimeout, S = "function" == typeof queueMicrotask ? queueMicrotask : e => {
      Promise.resolve().then(e);
  }, v = () => {
-@@ -17,16 +24,44 @@ var a, u = [], {min: d, max: h, abs: g, floor: $} = Math, p = (e, t, o) => h(t,
+@@ -17,16 +24,48 @@ var a, u = [], {min: d, max: h, abs: g, floor: $} = Math, p = (e, t, o) => h(t,
  a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
      const r = e.l(), s = t.i(r);
      t.u(o, n) && e.h(6, t.i(r) - s);
 -}, b = ({$: e, p: t, i: o, m: n, _: r, t: s, S: l, v: i, I: c}, f = 0) => {
 +}, b = ({$: e, p: t, i: o, m: n, _: r, t: s, S: l, v: i, I: c, L: unmeasured}, f = 0) => {
      let a = !!f, u = 1, $ = 0, p = 0, m = 0, w = 0, _ = 0, S = 0, v = 0, z = 0, x = null, I = [ 0, a ? h(f - 1, 0) : -1 ], b = !1;
+-    const R = /* @__PURE__ */ new Set, O = () => m - p, T = () => O() + _ + w, k = (e, t) => {
 +    // Several sizes can flush before one scroll event. A final small gutter
 +    // adjustment must not make the earlier corrections look like a reversal
 +    // and evict the buffer ahead of the reader. S still holds just one flush.
@@ -30,7 +31,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
 +    // A shift compensates every resize until scroll-end, a 150ms timer from
 +    // its jump's scroll event, but the rows it prepends measure in the frame
 +    // after that jump. Count the rows it awaits so a late frame cannot lose them.
-+    let shiftEnd = 0, shiftIdle = !1, wheel = !1, wheelShift = !1;
++    let shiftEnd = 0, shiftIdle = !1, wheel = !1, wheelShift = !1, page = !1;
 +    // Mac trackpad scrolling keeps the native range in the same coordinates
 +    // as the translated rows. Otherwise a run of zero-height titles can
 +    // shrink the end past the reader and clamp the very next wheel step.
@@ -39,7 +40,11 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
 +        for (let e = h(I[0], 0), t = d(I[1], shiftEnd - 1, l() - 1); e <= t; e++) if (unmeasured(e)) return !0;
 +        return !1;
 +    };
-     const R = /* @__PURE__ */ new Set, O = () => m - p, T = () => O() + _ + w, k = (e, t) => {
++    // A page that lands during a wheel does so in a write the scroll event
++    // has yet to report. Rows measuring in between anchor to where that
++    // write puts the reader, not to the offset before it, above the page.
++    const landing = () => wheelShift && S ? corrections : 0;
++    const R = /* @__PURE__ */ new Set, O = () => m - p, T = () => O() + _ + w + landing(), k = (e, t) => {
          const r = o(e), s = n(e);
          return 1 !== v && 0 === z ? r + s <= t : r < t && r + s < t + $;
 +    }, shiftAnchor = e => {
@@ -64,7 +69,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
          if (e) return 0;
          if (x && 1 === z) return d(x[0], o);
          const n = T();
-@@ -41,7 +76,9 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -41,7 +80,9 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
              let o, n;
              if (!b || a || S) [o, n] = I; else {
                  let r = T(), l = r + $;
@@ -75,7 +80,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
                  x && (o = d(o, x[0]), n = h(n, x[1]));
              }
              return [ o, d(n, l() - 1) ];
-@@ -52,32 +89,76 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -52,32 +93,76 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          T: () => 0 !== v,
          o: () => $,
          k: () => p,
@@ -83,7 +88,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
 -        C: () => (S = w, w = 0, [ S, 2 === z ]),
 +        t: () => s() - held(),
 +        index: e => t(e - p + held()),
-+        C: () => (corrections += w, S = w, w = 0, [ S, 2 === z ]),
++        C: () => (corrections += w, S = w, w = 0, [ S, 2 === z, page && !(page = !1) ]),
 +        // Keep resizing rows anchored without interrupting a native wheel.
 +        W: e => {
 +            // A wheel that starts, or goes on, after a shift takes over from
@@ -149,7 +154,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
 -                    r(n, $), C(o(e) - t), d = 3, f = !0;
 +                    r(n, $);
 +                    const delta = o(e) - t;
-+                    const offset = O() + held(delta);
++                    const offset = O() + held(delta) + landing();
 +                    // A resize below the reader can arrive while Home reveals
 +                    // the start margin. Flushing the shrink there stops Home.
 +                    const start = !delta && held() < 0 ? -p : 0;
@@ -160,7 +165,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
                  }
                  break;
  
-@@ -88,8 +169,29 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -88,8 +173,26 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
                case 5:
                  if (n !== l()) {
                      if (c) {
@@ -178,20 +183,17 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
                          const e = s();
 -                        i(n, !0), C(s() - e), z = 2;
 +                        i(n, !0);
-+                        // A Mac trackpad wheel holds rows prepended above it the
-+                        // way it holds rows resizing above it: translated, with
-+                        // the native range unchanged, until idle or the top.
-+                        // Flushing them would write the offset and stop the
-+                        // wheel. At the top nothing scrolls to release them, so
-+                        // they land now with whatever is held, in one write. The
-+                        // wheel stays armed either way: shift mode would write
-+                        // for every row that measures until idle.
-+                        wheel && isMacWebKit() && 0 === z && delta > 0 ? (wheelShift = !0, O() > 0 ? _ += s() - e : (w += s() - e + _, 
-+                        _ = 0)) : (C(s() - e), z = 2);
++                        // A page that lands above a Mac trackpad wheel takes
++                        // what the wheel holds with it, in one write that
++                        // leaves the wheel running. The wheel stays armed and
++                        // holds the page's rows as they measure: shift mode
++                        // would write for each of them until idle.
++                        wheel && isMacWebKit() && 0 === z && delta > 0 ? (wheelShift = page = !0, w += s() - e + _, 
++                        _ = 0) : (C(s() - e), z = 2);
                      } else i(n);
                      d = 1;
                  }
-@@ -104,11 +206,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -104,11 +207,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
                  break;
  
                case 8:
@@ -207,7 +209,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
              }
              d && (u = 1 + (2147483647 & u), R.forEach(e => {
                  e(d, f);
-@@ -126,10 +230,17 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -126,10 +231,17 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          e(t) <= o ? (s = t, n = t + 1) : r = t - 1;
      }
      return s;
@@ -226,7 +228,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
      const i = [ 0 ], c = e => {
          const t = l.length + 1;
          for (let o = e; o < t; o++) {
-@@ -171,7 +282,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -171,7 +283,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          S: () => e,
          v: (t, o) => {
              const n = t - e;
@@ -235,7 +237,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
          },
          I: () => s,
          A: () => [ l.slice(), n ]
-@@ -415,26 +526,62 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -415,26 +527,62 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          }
      };
  }, j = (e, t, o, n, r, s, l, i) => {
@@ -305,7 +307,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
          passive: !0
      }), o.addEventListener("touchstart", R, {
          passive: !0
-@@ -446,20 +593,46 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -446,20 +594,49 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          D: () => {
              m() !== e.O() ? I() : i && e.h(7, i());
          },
@@ -320,14 +322,18 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
              c && c();
          },
          F: () => {
-             const [t, o] = e.C();
+-            const [t, o] = e.C();
++            const [t, o, page] = e.C();
              if (t) {
 -                h && l && l(), h = !1;
 -                const r = e.O(), s = r + t, i = e.k() + e.t() - e.o();
 -                s <= 0 || s >= i || r >= i ? v(p(s)) : n.scrollBy({
 -                    [$]: p(t),
 +                const before = m();
-+                l && l(h), h = !1;
++                // A page landing above a wheel moves no row on screen, so the
++                // wheel can go on. At the start the browser may be pulling
++                // the offset back to 0, which would undo the write.
++                l && !(page && wheeling && t > 0 && before > e.k()) && l(h), h = !1;
 +                // Sizes can flush another jump before an earlier one's scroll
 +                // event reaches the store. Count it, but not a browser clamp.
 +                const base = e.O();
@@ -357,7 +363,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
              }
              return o;
          },
-@@ -488,7 +661,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -488,7 +665,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          }
      };
  }, G = (e, t, o) => {
@@ -386,7 +392,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
      const i = /* @__PURE__ */ new Map, c = /* @__PURE__ */ new WeakMap, f = J(s => {
          const l = [], f = [];
          for (const {target: a, contentRect: {width: u, height: d}} of s) if (a === n) (u || d) && (r.D(), 
-@@ -502,7 +695,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -502,7 +699,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
      });
      return {
          N(l, i = l.parentElement) {
@@ -401,7 +407,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
                  const e = o ? "overflowX" : "overflowY", t = i.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -510,7 +709,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -510,7 +713,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
              }), s[1](!0);
          },
          U() {
@@ -411,7 +417,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
          },
          Z: (e, t) => (i.set(e, t), f.J(e), () => {
              i.delete(e), f.j(e);
-@@ -612,7 +812,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -612,7 +816,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          },
          N(c, a = c.parentElement) {
              f.J(r = a);
@@ -421,7 +427,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
                  const e = o ? "overflowX" : "overflowY", t = a.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -678,10 +879,12 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -678,10 +883,12 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          return N(e, t), t;
      })(e);
      return [ e => o[e], o.length ];
@@ -436,7 +442,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
          return [ o, t, G(o, t, e), e ];
      });
      L.h(5, R, s), L.h(7, h);
-@@ -713,7 +916,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -713,7 +920,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          get viewportSize() {
              return L.o();
          },
@@ -445,7 +451,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b60
          getItemOffset: L.i,
          getItemSize: A.m,
          scrollToIndex: H.ee,
-@@ -1268,4 +1471,3 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -1268,4 +1475,3 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
  });
  
  export { ce as VGrid, ne as VList, ue as VMasonry, oe as Virtualizer, he as WindowMasonry, re as WindowVirtualizer };

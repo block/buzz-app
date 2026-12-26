@@ -318,11 +318,6 @@ function DeferredVirtualizer({
     />
   );
 }
-/** The scroll height with any page Virtua holds above the range during a
- * trackpad wheel, where the first row sits above offset 0. */
-function loadedHeight(element: HTMLElement, handle: VirtualizerHandle | null) {
-  return element.scrollHeight - (handle?.getItemOffset(0) ?? 0);
-}
 // Older pages a visit reads unasked, and the screens of history they keep
 // above the reader so a fling on open stays inside loaded rows.
 const FILL_PAGES = 5;
@@ -3015,30 +3010,26 @@ function Timeline({
     // read that ended without adding height times nothing.
     const requested = olderRequested.current;
     olderRequested.current = undefined;
-    if (
-      requested &&
-      scroller.current &&
-      loadedHeight(scroller.current, handle.current) > requested.height
-    )
+    if (requested && (scroller.current?.scrollHeight ?? 0) > requested.height)
       observeRoundTrip(pace.current, performance.now() - requested.at);
   }, [window.loadingOlder]);
   const loadNearTop = useCallback(
     (element: HTMLElement, resume = false) => {
       olderDemand.current = false;
-      // During a trackpad wheel Virtua keeps a page that landed above the
-      // reader out of the scroll range, so the first row sits above offset 0.
-      // Count those rows as loaded, or every page would ask for the next.
-      const top = element.scrollTop - (handle.current?.getItemOffset(0) ?? 0);
       const ahead = historyAhead(
         pace.current,
         performance.now(),
-        top,
+        element.scrollTop,
         element.clientHeight,
-        loadedHeight(element, handle.current) / Math.max(1, window.rows.length),
+        element.scrollHeight / Math.max(1, window.rows.length),
       );
       // A read-ahead the reader scrolls into reach of is theirs now, and
       // survives leaving the channel as their own reads do.
-      if (window.loadingOlder && userScrolled.current && top < ahead.distance)
+      if (
+        window.loadingOlder &&
+        userScrolled.current &&
+        element.scrollTop < ahead.distance
+      )
         fillReading.current = false;
       if (
         !handle.current ||
@@ -3048,7 +3039,7 @@ function Timeline({
         window.historyLimited ||
         window.loadingOlder ||
         window.error ||
-        top >= ahead.distance
+        element.scrollTop >= ahead.distance
       )
         return;
       // Cached does not mean blocked: disconnected windows can still page over
@@ -3063,7 +3054,7 @@ function Timeline({
       if (after.loadingOlder)
         olderRequested.current = {
           at: performance.now(),
-          height: loadedHeight(element, handle.current),
+          height: element.scrollHeight,
         };
       olderDemand.current =
         window.freshness === "cached" &&
@@ -3186,7 +3177,7 @@ function Timeline({
     if (opening) startFeedback();
     olderRequested.current = {
       at: performance.now(),
-      height: loadedHeight(element, handle.current),
+      height: element.scrollHeight,
     };
     fillPages.current++;
     fillLanding.current = true;

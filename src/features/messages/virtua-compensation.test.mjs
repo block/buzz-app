@@ -1391,58 +1391,63 @@ it("keeps a Mac trackpad wheel going when a page lands above it", () => {
   const c = macWheel(1500);
   c.move(-30);
   c.prepend(40);
-  // The page waits above the scroll range and the reader's rows stay put.
-  expect(c.calls).toEqual([]);
+  c.viewport.dispatchEvent(new Event("scroll"));
+  // The page lands in one write that leaves the scroller scrolling.
+  expect(c.calls.map((call) => call.overflow)).toEqual([""]);
   expect(c.onScreen(35)).toBe(30);
-  // So do they when the former first row, index 20 now, loses its header.
+  // The reader's rows stay put when the former first row, index 20 now,
+  // loses its header.
   c.store.h(3, [[20, 60]], true);
   c.flush();
-  expect(c.calls).toEqual([]);
+  expect(c.calls).toHaveLength(1);
   expect(c.onScreen(35)).toBe(30);
-  // Its rows measure as the wheel nears them, still without a write.
+  // The page's rows measure as the wheel nears them, without a write.
   c.move(-40);
   c.store.h(3, [[19, 40]]);
   c.flush();
-  expect(c.calls).toEqual([]);
+  expect(c.calls).toHaveLength(1);
   expect(c.onScreen(35)).toBe(70);
-  // The page lands in one write once the wheel rests.
+  // What the wheel held lands once it rests.
   vi.advanceTimersByTime(150);
   c.flush();
-  expect(c.calls).toHaveLength(1);
+  expect(c.calls).toHaveLength(2);
   expect(c.onScreen(35)).toBe(70);
   c.driver.U();
 });
 
-it("lands a held page in one write when the wheel reaches the top, then holds again", () => {
-  const c = macWheel(100);
-  c.move(-30);
-  c.prepend(40);
-  expect(c.calls).toEqual([]);
-  c.move(-70);
-  c.flush();
-  expect(c.calls).toHaveLength(1);
-  expect(c.onScreen(20)).toBe(0);
-  // The same wheel goes on into the page.
-  c.move(-50);
-  c.store.h(3, [[5, 40]]);
-  c.flush();
-  expect(c.calls).toHaveLength(1);
-  expect(c.onScreen(20)).toBe(50);
-  c.driver.U();
-});
-
-it("lands a page in one write for a Mac trackpad wheel waiting at the top, then holds", () => {
+it("lands a page for a Mac trackpad wheel waiting at the start, then holds", () => {
   const c = macWheel(30);
   c.move(-30);
   c.prepend(40);
   c.viewport.dispatchEvent(new Event("scroll"));
-  expect(c.calls).toHaveLength(1);
+  // The browser may be pulling the offset back to the start: stop it.
+  expect(c.calls.map((call) => call.overflow)).toEqual(["hidden"]);
   expect(c.onScreen(20)).toBe(0);
   // Its rows measure before the wheel moves again.
   c.store.h(3, [[5, 40]]);
   c.flush();
   expect(c.calls).toHaveLength(1);
   expect(c.onScreen(20)).toBe(0);
+  c.driver.U();
+});
+
+it("holds again after the start releases what a Mac trackpad wheel held", () => {
+  const c = macWheel(300);
+  c.move(-30);
+  c.store.h(3, [[0, 150]]);
+  c.flush();
+  expect(c.calls).toEqual([]);
+  // The start cannot hold a taller row above the reader.
+  c.move(-270);
+  c.flush();
+  expect(c.calls).toHaveLength(1);
+  expect(c.onScreen(2)).toBe(200);
+  // The same wheel turns back down.
+  c.move(200);
+  c.store.h(3, [[0, 100]]);
+  c.flush();
+  expect(c.calls).toHaveLength(1);
+  expect(c.onScreen(2)).toBe(0);
   c.driver.U();
 });
 
@@ -1457,5 +1462,49 @@ it("lets a Mac trackpad wheel hold the rows of a page that landed at rest", () =
   c.flush();
   expect(c.calls).toHaveLength(1);
   expect(c.onScreen(35)).toBe(30);
+  c.driver.U();
+});
+
+it("keeps the reader's rows when one above shrinks before a landing page's scroll event", () => {
+  const c = macWheel(100);
+  c.move(-100);
+  // The page lands in a write whose scroll event is still on its way.
+  c.prepend(40);
+  expect(c.calls).toHaveLength(1);
+  expect(c.onScreen(20)).toBe(0);
+  c.store.h(3, [[17, 20]]);
+  c.driver.te();
+  c.viewport.dispatchEvent(new Event("scroll"));
+  // The wheel holds the shrink: no second write stops it.
+  expect(c.calls).toHaveLength(1);
+  expect(c.onScreen(20)).toBe(0);
+  vi.advanceTimersByTime(150);
+  c.flush();
+  expect(c.onScreen(20)).toBe(0);
+  c.driver.U();
+});
+
+it("keeps a held page through a reversal and a live arrival", () => {
+  const c = macWheel(100);
+  c.move(-30);
+  c.prepend(40);
+  c.move(60);
+  c.store.h(5, 41, false);
+  expect(c.onScreen(22)).toBe(70);
+  vi.advanceTimersByTime(150);
+  c.flush();
+  expect(c.onScreen(22)).toBe(70);
+  c.driver.U();
+});
+
+it("jumps to a row after a page landed in a wheel's hold", async () => {
+  const c = macWheel(100);
+  c.move(-30);
+  c.prepend(40);
+  await c.driver.ee(9, { align: "center" });
+  c.viewport.dispatchEvent(new Event("scroll"));
+  vi.advanceTimersByTime(150);
+  c.flush();
+  expect(c.onScreen(9)).toBe(200);
   c.driver.U();
 });

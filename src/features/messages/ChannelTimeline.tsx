@@ -3009,20 +3009,20 @@ function Timeline({
   const loadNearTop = useCallback(
     (element: HTMLElement, resume = false) => {
       olderDemand.current = false;
+      // During a trackpad wheel Virtua keeps a page that landed above the
+      // reader out of the scroll range, so the first row sits above offset 0.
+      // Count those rows as loaded, or every page would ask for the next.
+      const top = element.scrollTop - (handle.current?.getItemOffset(0) ?? 0);
       const ahead = historyAhead(
         pace.current,
         performance.now(),
-        element.scrollTop,
+        top,
         element.clientHeight,
         element.scrollHeight / Math.max(1, window.rows.length),
       );
       // A read-ahead the reader scrolls into reach of is theirs now, and
       // survives leaving the channel as their own reads do.
-      if (
-        window.loadingOlder &&
-        userScrolled.current &&
-        element.scrollTop < ahead.distance
-      )
+      if (window.loadingOlder && userScrolled.current && top < ahead.distance)
         fillReading.current = false;
       if (
         !handle.current ||
@@ -3032,7 +3032,7 @@ function Timeline({
         window.historyLimited ||
         window.loadingOlder ||
         window.error ||
-        element.scrollTop >= ahead.distance
+        top >= ahead.distance
       )
         return;
       // Cached does not mean blocked: disconnected windows can still page over
@@ -3424,6 +3424,18 @@ function Timeline({
           }
           ref={handle}
           scrollRef={scroller}
+          // A folded row keeps its slot but renders nothing. Virtua would
+          // size the slot like an average row until it mounts, so a page of
+          // folded rows lands too tall and shrinks under the reader.
+          emptyItem={(index) => {
+            const id = rows[index]?.id;
+            return (
+              !!id &&
+              (foldedActivity.has(id) || containedOwners.has(id)) &&
+              !disclosures.has(id) &&
+              id !== newMessageBoundaryId
+            );
+          }}
           // Before Virtua measures its viewport there is no reading position
           // to preserve; shifting then can freeze its initial empty range.
           shift={prepend && !!handle.current?.viewportSize}

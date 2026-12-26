@@ -27,6 +27,7 @@ function setup({
   horizontal = false,
   direction = "ltr",
   offset = 1300,
+  empty,
 } = {}) {
   const {
     store: createStore,
@@ -39,7 +40,7 @@ function setup({
   )({ platform, vendor, maxTouchPoints: touch, userAgent: agent }, () => ({
     direction,
   }));
-  const sizes = layout(20, 100);
+  const sizes = layout(20, 100, undefined, empty);
   const store = createStore(sizes);
   const declarations = new Map();
   const style = {
@@ -1343,4 +1344,109 @@ it("keeps buffered rows mounted on layout adjustment without blocking a follow-u
     );
     c.driver.U();
   }
+});
+
+it("gives items the app calls empty no height until they measure otherwise", () => {
+  // The app answers by current index, which a prepend moves.
+  let folded = (index) => index >= 10;
+  const c = setup({ empty: (index) => folded(index) });
+  expect(c.store.t()).toBe(1000);
+  // A page of 40 lands above, 30 of its rows folded.
+  folded = (index) => index < 30 || index >= 50;
+  c.store.h(5, 60, true);
+  expect(c.store.t()).toBe(2000);
+  // A row that renders after all is measured like any other.
+  c.store.h(3, [[0, 80]]);
+  expect(c.store.t()).toBe(2080);
+  c.driver.U();
+});
+
+function macWheel(offset) {
+  const c = setup({ offset });
+  c.store.h(2);
+  return {
+    ...c,
+    move(deltaY) {
+      c.viewport.scrollTop += deltaY;
+      pixelWheel(c.viewport, deltaY);
+      c.viewport.dispatchEvent(new Event("scroll"));
+    },
+    // Where a row sits in the viewport.
+    onScreen: (row) => c.store.i(row) - c.viewport.scrollTop,
+    // A browser reports each write with a scroll event.
+    flush() {
+      const writes = c.calls.length;
+      c.driver.te();
+      if (c.calls.length > writes)
+        c.viewport.dispatchEvent(new Event("scroll"));
+    },
+  };
+}
+
+it("keeps a Mac trackpad wheel going when a page lands above it", () => {
+  const c = macWheel(1500);
+  c.move(-30);
+  c.prepend(40);
+  // The page waits above the scroll range and the reader's rows stay put.
+  expect(c.calls).toEqual([]);
+  expect(c.onScreen(35)).toBe(30);
+  // Its rows measure as the wheel nears them, still without a write.
+  c.move(-40);
+  c.store.h(3, [[19, 40]]);
+  c.flush();
+  expect(c.calls).toEqual([]);
+  expect(c.onScreen(35)).toBe(70);
+  // The page lands in one write once the wheel rests.
+  vi.advanceTimersByTime(150);
+  c.flush();
+  expect(c.calls).toHaveLength(1);
+  expect(c.onScreen(35)).toBe(70);
+  c.driver.U();
+});
+
+it("lands a held page in one write when the wheel reaches the top, then holds again", () => {
+  const c = macWheel(100);
+  c.move(-30);
+  c.prepend(40);
+  expect(c.calls).toEqual([]);
+  c.move(-70);
+  c.flush();
+  expect(c.calls).toHaveLength(1);
+  expect(c.onScreen(20)).toBe(0);
+  // The same wheel goes on into the page.
+  c.move(-50);
+  c.store.h(3, [[5, 40]]);
+  c.flush();
+  expect(c.calls).toHaveLength(1);
+  expect(c.onScreen(20)).toBe(50);
+  c.driver.U();
+});
+
+it("lands a page in one write for a Mac trackpad wheel waiting at the top, then holds", () => {
+  const c = macWheel(30);
+  c.move(-30);
+  c.prepend(40);
+  c.viewport.dispatchEvent(new Event("scroll"));
+  expect(c.calls).toHaveLength(1);
+  expect(c.onScreen(20)).toBe(0);
+  c.move(-50);
+  c.store.h(3, [[5, 40]]);
+  c.flush();
+  expect(c.calls).toHaveLength(1);
+  expect(c.onScreen(20)).toBe(50);
+  c.driver.U();
+});
+
+it("lets a Mac trackpad wheel hold the rows of a page that landed at rest", () => {
+  const c = macWheel(1500);
+  c.prepend(40);
+  c.viewport.dispatchEvent(new Event("scroll"));
+  expect(c.calls).toHaveLength(1);
+  // Shift mode would write for every row that measures until idle.
+  c.move(-30);
+  c.store.h(3, [[19, 40]]);
+  c.flush();
+  expect(c.calls).toHaveLength(1);
+  expect(c.onScreen(35)).toBe(30);
+  c.driver.U();
 });

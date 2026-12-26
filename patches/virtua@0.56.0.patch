@@ -1,4 +1,5 @@
 diff --git a/lib/index.js b/lib/index.js
+index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc394280437 100644
 --- a/lib/index.js
 +++ b/lib/index.js
 @@ -6,6 +6,13 @@ import { jsx as c } from "react/jsx-runtime";
@@ -72,15 +73,21 @@ diff --git a/lib/index.js b/lib/index.js
                  x && (o = d(o, x[0]), n = h(n, x[1]));
              }
              return [ o, d(n, l() - 1) ];
-@@ -54,30 +89,70 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -52,32 +87,76 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+         T: () => 0 !== v,
+         o: () => $,
          k: () => p,
 -        t: s,
+-        C: () => (S = w, w = 0, [ S, 2 === z ]),
 +        t: () => s() - held(),
 +        index: e => t(e - p + held()),
--        C: () => (S = w, w = 0, [ S, 2 === z ]),
 +        C: () => (corrections += w, S = w, w = 0, [ S, 2 === z ]),
 +        // Keep resizing rows anchored without interrupting a native wheel.
 +        W: e => {
++            // A wheel that starts, or goes on, after a shift takes over from
++            // shift mode: it holds the rows still measuring above the reader,
++            // where shift mode would write the offset for each until idle.
++            e && 2 === z && !x && isMacWebKit() && (z = 0, shiftEnd = 0, shiftIdle = !1);
 +            e ? wheel = 0 === z && !x : release(null === e);
 +        },
          M: e => (R.add(e), () => {
@@ -96,10 +103,10 @@ diff --git a/lib/index.js b/lib/index.js
 +                    corrections = 0;
                      if (null != c && (p = c), n === m && 0 === z) break;
 -                    const e = n - m, t = g(e), o = S && t < g(S) + 1;
-+                    const e = n - m, t = g(e), o = e * correction > 0 && t < g(correction) + 1;
 -                    S = 0, o || 0 !== z || (v = e < 0 ? 2 : 1), a = !1, m = n, d = 4;
-+                    S = 0, o || adjusting || 0 !== z || (v = e < 0 ? 2 : 1), a = !1, m = n, d = 4;
 -                    const r = O();
++                    const e = n - m, t = g(e), o = e * correction > 0 && t < g(correction) + 1;
++                    S = 0, o || adjusting || 0 !== z || (v = e < 0 ? 2 : 1), a = !1, m = n, d = 4;
 +                    const hold = held(), r = O() + hold;
 +                    // Clamp shrinkage before rendering. Growth still anchors a swipe, but not Home.
 +                    if (hold && (r <= 0 || O() <= 0)) {
@@ -151,7 +158,7 @@ diff --git a/lib/index.js b/lib/index.js
                  }
                  break;
  
-@@ -88,6 +163,17 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -88,8 +167,29 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
                case 5:
                  if (n !== l()) {
                      if (c) {
@@ -167,9 +174,22 @@ diff --git a/lib/index.js b/lib/index.js
 +                        // offset lands at the top, so hold as many rows from there.
 +                        S && (I = I[0] + delta < 0 ? [ 0, I[1] - I[0] ] : [ I[0] + delta, I[1] + delta ]);
                          const e = s();
-                         i(n, !0), C(s() - e), z = 2;
+-                        i(n, !0), C(s() - e), z = 2;
++                        i(n, !0);
++                        // A Mac trackpad wheel holds rows prepended above it the
++                        // way it holds rows resizing above it: translated, with
++                        // the native range unchanged, until idle or the top.
++                        // Flushing them would write the offset and stop the
++                        // wheel. At the top nothing scrolls to release them, so
++                        // they land now with whatever is held, in one write. The
++                        // wheel stays armed either way: shift mode would write
++                        // for every row that measures until idle.
++                        wheel && isMacWebKit() && 0 === z && delta > 0 ? O() > 0 ? _ += s() - e : (w += s() - e + _, 
++                        _ = 0) : (C(s() - e), z = 2);
                      } else i(n);
-@@ -104,11 +190,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+                     d = 1;
+                 }
+@@ -104,11 +204,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
                  break;
  
                case 8:
@@ -185,7 +205,35 @@ diff --git a/lib/index.js b/lib/index.js
              }
              d && (u = 1 + (2147483647 & u), R.forEach(e => {
                  e(d, f);
-@@ -415,26 +503,58 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -126,10 +228,17 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+         e(t) <= o ? (s = t, n = t + 1) : r = t - 1;
+     }
+     return s;
+-}, T = (e, t, o) => {
++}, T = (e, t, o, empty) => {
+     let n = o && o[1] || t || 40, r = 0, s = !t;
+     const l = o ? o[0].slice(0, e) : [];
+     R(l, e - l.length);
++    // An item the app knows renders nothing starts at 0, not at the estimate.
++    // A run of them would otherwise add its estimates to the list and take
++    // them back as each one measures, moving the reader every time.
++    const seed = (from, to) => {
++        if (empty) for (let x = from; x < to; x++) -1 === l[x] && empty(x) && (l[x] = 0);
++    };
++    seed(0, e);
+     const i = [ 0 ], c = e => {
+         const t = l.length + 1;
+         for (let o = e; o < t; o++) {
+@@ -171,7 +280,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+         S: () => e,
+         v: (t, o) => {
+             const n = t - e;
+-            e = t, n >= 0 ? R(l, n, o) : l.splice(o ? 0 : n, -n), c(o ? 1 : i.length);
++            e = t, n >= 0 ? (R(l, n, o), seed(o ? 0 : e - n, o ? n : e)) : l.splice(o ? 0 : n, -n), c(o ? 1 : i.length);
+         },
+         I: () => s,
+         A: () => [ l.slice(), n ]
+@@ -415,26 +524,62 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          }
      };
  }, j = (e, t, o, n, r, s, l, i) => {
@@ -228,6 +276,10 @@ diff --git a/lib/index.js b/lib/index.js
 +        if (!r && t.deltaY && (trackpad || isLinuxWebKit())) {
 +            wheelDelta = t.deltaY;
 +            if (!wheeling) armed = trackpad ? e.O() : m();
++            // A flush at either end of the range, or a row that resized past it,
++            // releases the store's hold while this wheel goes on. Arm it again
++            // or every later resize writes the offset until idle.
++            else if (trackpad && !home) e.W(!0);
 +            armedAt = Date.now(), a = !0;
 +        }
 +    }, ended = t => {
@@ -251,7 +303,7 @@ diff --git a/lib/index.js b/lib/index.js
          passive: !0
      }), o.addEventListener("touchstart", R, {
          passive: !0
-@@ -446,20 +566,46 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -446,20 +591,46 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          D: () => {
              m() !== e.O() ? I() : i && e.h(7, i());
          },
@@ -303,7 +355,7 @@ diff --git a/lib/index.js b/lib/index.js
              }
              return o;
          },
-@@ -488,7 +634,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -488,7 +659,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          }
      };
  }, G = (e, t, o) => {
@@ -332,7 +384,7 @@ diff --git a/lib/index.js b/lib/index.js
      const i = /* @__PURE__ */ new Map, c = /* @__PURE__ */ new WeakMap, f = J(s => {
          const l = [], f = [];
          for (const {target: a, contentRect: {width: u, height: d}} of s) if (a === n) (u || d) && (r.D(), 
-@@ -502,7 +668,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -502,7 +693,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
      });
      return {
          N(l, i = l.parentElement) {
@@ -347,7 +399,7 @@ diff --git a/lib/index.js b/lib/index.js
                  const e = o ? "overflowX" : "overflowY", t = i.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -510,7 +682,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -510,7 +707,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
              }), s[1](!0);
          },
          U() {
@@ -357,7 +409,7 @@ diff --git a/lib/index.js b/lib/index.js
          },
          Z: (e, t) => (i.set(e, t), f.J(e), () => {
              i.delete(e), f.j(e);
-@@ -612,7 +785,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -612,7 +810,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          },
          N(c, a = c.parentElement) {
              f.J(r = a);
@@ -367,7 +419,22 @@ diff --git a/lib/index.js b/lib/index.js
                  const e = o ? "overflowX" : "overflowY", t = a.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -713,7 +887,7 @@
+@@ -678,10 +877,12 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+         return N(e, t), t;
+     })(e);
+     return [ e => o[e], o.length ];
+-}, [ e, t ]), oe = /*#__PURE__*/ e(({children: e, data: t, bufferSize: o, itemSize: r, shift: s, horizontal: a, keepMounted: u, cache: d, startMargin: h = 0, ssrCount: g, as: $ = "div", item: p = "div", scrollRef: w, onScroll: _, onScrollEnd: v, onResize: z}, y) => {
++}, [ e, t ]), oe = /*#__PURE__*/ e(({children: e, data: t, bufferSize: o, itemSize: r, shift: s, horizontal: a, keepMounted: u, cache: d, startMargin: h = 0, ssrCount: g, as: $ = "div", item: p = "div", scrollRef: w, onScroll: _, onScrollEnd: v, onResize: z, emptyItem}, y) => {
+     "use no memo";
++    const empty = i(emptyItem);
++    empty.current = emptyItem;
+     const [I, R] = te(e, t), O = i(null), k = i(!!g), C = Z(_), M = Z(v), E = Z(z), [L, A, H, W] = U(() => {
+-        const e = !!a, t = T(R, r, d), o = b(t, g);
++        const e = !!a, t = T(R, r, d, e => !!empty.current && empty.current(e)), o = b(t, g);
+         return [ o, t, G(o, t, e), e ];
+     });
+     L.h(5, R, s), L.h(7, h);
+@@ -713,7 +914,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          get viewportSize() {
              return L.o();
          },
@@ -376,12 +443,24 @@ diff --git a/lib/index.js b/lib/index.js
          getItemOffset: L.i,
          getItemSize: A.m,
          scrollToIndex: H.ee,
-@@ -1267,5 +1441,4 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
-     });
+@@ -1268,4 +1469,3 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
  });
  
--export { ce as VGrid, ne as VList, ue as VMasonry, oe as Virtualizer, he as WindowMasonry, re as WindowVirtualizer };
+ export { ce as VGrid, ne as VList, ue as VMasonry, oe as Virtualizer, he as WindowMasonry, re as WindowVirtualizer };
 -//# sourceMappingURL=index.js.map
 \ No newline at end of file
-+export { ce as VGrid, ne as VList, ue as VMasonry, oe as Virtualizer, he as WindowMasonry, re as WindowVirtualizer };
-\ No newline at end of file
+diff --git a/lib/react/Virtualizer.d.ts b/lib/react/Virtualizer.d.ts
+index f4267aeaca9ab2c30dee45d745abd85fd0b8a2a7..5b6264cb5d53e32b99b73d4920c19e28c948c761 100644
+--- a/lib/react/Virtualizer.d.ts
++++ b/lib/react/Virtualizer.d.ts
+@@ -85,6 +85,10 @@ export interface VirtualizerProps<T = unknown> {
+      * **Do not set true in any other case, as it can cause unexpected behavior.**
+      */
+     shift?: boolean;
++    /**
++     * Says which items the app knows render nothing. Their size starts at 0 instead of the estimate, so a run of them never adds height that is taken back when they measure. An item that does render is measured as usual.
++     */
++    emptyItem?: (index: number) => boolean;
+     /**
+      * If true, rendered as a horizontally scrollable list. Otherwise rendered as a vertically scrollable list.
+      */

@@ -168,10 +168,12 @@ export function MentionCompletion({
       namesLoading: (channel) => {
         const demand = currentDemand(session);
         const members = channel?.members ?? [];
-        return (
-          members.some((id) => demand?.state.reading.has(id)) ||
-          unaskedMemberNames(session, demand, members).length > 0
-        );
+        const named = session.profiles.snapshot();
+        // A loaded name has nothing to wait for, though a read may include it.
+        return [
+          ...members.filter((id) => demand?.state.reading.has(id)),
+          ...unaskedMemberNames(session, demand, members),
+        ].some((id) => !named.has(id));
       },
     },
   );
@@ -259,8 +261,9 @@ export function MentionCompletion({
       requested.add(id);
       reading.set(id, (reading.get(id) ?? 0) + 1);
     }
-    // Retry is explicit: a foreground read rereads known absences. The
-    // outcome belongs to the session's demand, not this keystroke's mount.
+    // Retry is explicit: a foreground read rereads known absences. Solo
+    // names can hold Space, Enter and Tab, so read them ahead of background work.
+    // The outcome belongs to the session's demand, not this keystroke's mount.
     const current = demand;
     current.state = {
       ...current.state,
@@ -268,7 +271,12 @@ export function MentionCompletion({
     };
     for (const listener of nameReadListeners.get(session) ?? []) listener();
     void session.profiles
-      .ensure(ids, explicit ? "foreground" : "background")
+      .ensure(
+        ids,
+        explicit || channel?.channelType === "solo"
+          ? "foreground"
+          : "background",
+      )
       .then(
         () => settle(session, current, ids, false),
         () => settle(session, current, ids, true),

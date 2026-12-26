@@ -61,6 +61,10 @@ import {
 import { createProfileDirectory } from "../../features/relay/profile-directory";
 import type { RelayEvent } from "../../features/relay/events";
 import {
+  BACKGROUND_READS,
+  createRelayReader,
+} from "../../features/relay/reader";
+import {
   byteSize,
   PROFILE_CACHE_BASE,
   PROFILE_CACHE_MAX,
@@ -69,6 +73,7 @@ import {
 import {
   keypair,
   profile,
+  scriptedTransport,
   unsignedProfiles,
 } from "../../features/relay/testing";
 import { MENTION_END_KEYS } from "../../features/messages/mention-draft";
@@ -2863,6 +2868,7 @@ function soloMentionOrderFixture(
   return {
     ...composer,
     member: t.member,
+    knownMember: t.key,
     mountComposer,
     cancelNames: () =>
       act(() => {
@@ -2999,12 +3005,13 @@ it.each(["named", "unnamed", "failed", "quiet"] as const)(
 );
 
 it("releases each Solo composer's outside rows when its own member read settles on a shared session", async () => {
-  const a = soloMentionOrderFixture("sam");
+  // Both chats share a member whose name is already loaded.
+  const a = soloMentionOrderFixture("sam", true);
   const otherMember = "c".repeat(64);
   try {
     await a.finishDirectory();
     // B reuses the completed directory page, but reads its own member.
-    const b = a.mountComposer("other-solo", [otherMember]);
+    const b = a.mountComposer("other-solo", [a.knownMember, otherMember]);
     await a.finishAgents([]);
     expect(a.popup().queryAllByRole("option")).toEqual([]);
     expect(b.popup().queryAllByRole("option")).toEqual([]);
@@ -6353,7 +6360,8 @@ it("the resolver gives up at the wait bound", async () => {
  */
 function unnamedMemberFixture(solo?: {
   members: readonly string[];
-  people: NonNullable<RelaySession["directMessages"]["people"]>;
+  people?: RelaySession["directMessages"]["people"];
+  reader?: Parameters<typeof createProfileDirectory>[0];
 }) {
   const h = setup();
   const named = keypair();
@@ -6362,12 +6370,14 @@ function unnamedMemberFixture(solo?: {
     resolve: (events: RelayEvent[]) => void;
     reject: (error: Error) => void;
   }[] = [];
-  const directory = createProfileDirectory({
-    read: (filters) =>
-      new Promise<RelayEvent[]>((resolve, reject) => {
-        reads.push({ authors: filters[0]?.authors ?? [], resolve, reject });
-      }),
-  });
+  const directory = createProfileDirectory(
+    solo?.reader ?? {
+      read: (filters) =>
+        new Promise<RelayEvent[]>((resolve, reject) => {
+          reads.push({ authors: filters[0]?.authors ?? [], resolve, reject });
+        }),
+    },
+  );
   directory.accept([profile(named, { name: "José" })]);
   const list = {
     status: "ready" as const,
@@ -6474,6 +6484,28 @@ it("releases a Solo reference after a successful member read evicts the returned
     );
   } finally {
     h.dispose();
+  }
+});
+
+it("reads Solo member names without waiting behind stalled background reads", async () => {
+  const wire = scriptedTransport("1".repeat(64), "2".repeat(64));
+  const relay = createRelayReader(wire.transport);
+  for (let i = 0; i < BACKGROUND_READS; i++)
+    void relay.reader
+      .read([{ kinds: [1], limit: i + 1 }], { priority: "background" })
+      .catch(() => {});
+  expect(wire.pending).toHaveLength(BACKGROUND_READS);
+  const h = unnamedMemberFixture({
+    members: [otherMember],
+    reader: relay.reader,
+  });
+  try {
+    await waitFor(() =>
+      expect(wire.pending.at(-1)?.filters[0]?.authors).toEqual([otherMember]),
+    );
+  } finally {
+    h.dispose();
+    relay.dispose();
   }
 });
 

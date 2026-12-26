@@ -1431,6 +1431,22 @@ it("lands a page for a Mac trackpad wheel waiting at the start, then holds", () 
   c.driver.U();
 });
 
+it("keeps the reader's rows when the row of a landed page under the start margin grows", () => {
+  const c = macWheel(30);
+  c.store.h(7, 56); // the timeline's start margin
+  c.move(-30);
+  c.prepend(40);
+  c.viewport.dispatchEvent(new Event("scroll"));
+  expect(c.onScreen(20)).toBe(0);
+  // The page's last row sits across the viewport's top edge.
+  c.store.h(3, [[19, 180]]);
+  c.flush();
+  vi.advanceTimersByTime(150);
+  c.flush();
+  expect(c.onScreen(20)).toBe(0);
+  c.driver.U();
+});
+
 it("holds again after the start releases what a Mac trackpad wheel held", () => {
   const c = macWheel(300);
   c.move(-30);

@@ -227,11 +227,16 @@ function afterIdle(callback: () => void) {
 function openingEstimate(
   rows: readonly TimelineRow[],
   folded: ReadonlySet<string>,
+  empty: ((index: number) => boolean) | undefined,
 ): VirtualizerHandle["cache"] {
-  const sample = rows.slice(-12);
+  const from = Math.max(0, rows.length - 12);
+  const sample = rows.slice(from);
   if (!sample.length) return [[], 40];
   let pixels = 0;
-  for (const row of sample) {
+  // Slots Virtua starts at 0 take no share of the estimate.
+  let slots = 0;
+  for (const [index, row] of sample.entries()) {
+    if (!empty?.(from + index)) slots++;
     // Folded rows still occupy a slot, but add no height. Most details
     // show only a brief. Approximate its first block and four-line cap
     // without parsing Markdown on the switch.
@@ -251,7 +256,7 @@ function openingEstimate(
   }
   // Virtua fills an empty size list with unmeasured entries. Using
   // itemSize here would disable its automatic estimation for this visit.
-  return [[], Math.max(40, Math.round(pixels / sample.length))];
+  return [[], Math.max(40, Math.round(pixels / Math.max(1, slots)))];
 }
 
 /** With restored geometry, Virtua already knows which rows fill the
@@ -270,7 +275,9 @@ function DeferredVirtualizer({
   foldedActivity: ReadonlySet<string>;
 }) {
   const [cache] = useState(
-    () => props.cache ?? openingEstimate(props.data, foldedActivity),
+    () =>
+      props.cache ??
+      openingEstimate(props.data, foldedActivity, props.emptyItem),
   );
   const openingBuffer = props.cache ? 0 : OPEN_BUFFER_PX;
   const { scrollRef, ref } = props;
@@ -3412,6 +3419,18 @@ function Timeline({
       {width > 0 && (
         <DeferredVirtualizer
           foldedActivity={foldedActivity}
+          // A folded row keeps its slot but renders nothing. Virtua would
+          // size the slot like an average row until it mounts, so a page of
+          // folded rows lands too tall and shrinks under the reader.
+          emptyItem={(index) => {
+            const id = rows[index]?.id;
+            return (
+              !!id &&
+              (foldedActivity.has(id) || containedOwners.has(id)) &&
+              !disclosures.has(id) &&
+              id !== newMessageBoundaryId
+            );
+          }}
           startAtBottom={
             rows.length > 0 &&
             size.height > 0 &&

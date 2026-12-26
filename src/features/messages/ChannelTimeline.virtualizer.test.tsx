@@ -113,7 +113,15 @@ function resizeVirtualizer(viewport: number) {
   });
 }
 
-async function mount({ gutter = false, titleLast = false } = {}) {
+async function mount({
+  gutter = false,
+  titleLast = false,
+  // More titles after the first, each folded behind its gutter mark.
+  moreTitles = 0,
+  // Messages after the titles, enough to fill the opening size estimate.
+  tail = 0,
+  measure = true,
+} = {}) {
   if (gutter) setThreadTitlePresentation("viewer", "c", "gutter");
   let live: LiveCallbacks | undefined;
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
@@ -141,7 +149,17 @@ async function mount({ gutter = false, titleLast = false } = {}) {
     titleLast ? 4 : 2,
     [["thread-title", "1"]],
   );
-  const events = [first, gutter ? title : coordination, last];
+  const events = [
+    first,
+    gutter ? title : coordination,
+    ...Array.from({ length: moreTitles }, (_, i) =>
+      message(other, "c", `Another title ${i}`, 2, [["thread-title", "1"]]),
+    ),
+    last,
+    ...Array.from({ length: tail }, (_, i) =>
+      message(other, "c", `Later message ${i}`, 5 + i),
+    ),
+  ];
   live?.receive([roster(relay, "c", [viewer.pubkey], 1), ...events]);
   completeHeads(wire, relay, events);
   await flush();
@@ -164,7 +182,7 @@ async function mount({ gutter = false, titleLast = false } = {}) {
   const result = render(tree());
   for (let i = 0; i < 3; i++) {
     await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
-    resizeVirtualizer(600);
+    if (measure) resizeVirtualizer(600);
   }
   const row = (id: string) =>
     document.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
@@ -252,4 +270,18 @@ it("selects the newest visible message while gutter titles are collapsed and inc
   await user.click(mark);
   expect(selectNewestMessage(history)).toBe(true);
   expect(selectedMessage()?.row.id).toBe(h.last.id);
+});
+
+it("gives folded titles no scroll height before they are measured", async () => {
+  // Virtua sizes its list element to the whole scroll range.
+  const range = () =>
+    screen
+      .getByRole("region", { name: "Channel message history" })
+      .querySelector<HTMLElement>("[style*=contain]")?.style.height;
+  await mount({ gutter: true, moreTitles: 1, tail: 12, measure: false });
+  const few = range();
+  expect(parseFloat(few ?? "")).toBeGreaterThan(0);
+  cleanup();
+  await mount({ gutter: true, moreTitles: 30, tail: 12, measure: false });
+  expect(range()).toBe(few);
 });

@@ -152,6 +152,8 @@ it("does not defer while scrolling or interrupt without a correction", () => {
 
 it("buffers both sides while scrolling and while a shift freezes the direction", () => {
   const c = setup({ offset: 500 }); // native downward scrolling
+  // Scrolling down keeps the rows above the reader too.
+  expect(c.store.$(200)).toEqual([3, 12]);
   c.prepend();
   c.store.h(1, 2500); // compensated offset
   c.store.h(1, 2400); // upward movement cannot update the frozen direction

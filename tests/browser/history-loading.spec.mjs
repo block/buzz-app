@@ -1109,3 +1109,56 @@ test("cancelled navigation keeps relay reads usable in the same document", async
     sessions,
   );
 });
+
+// A second author, whose face a gutter mark makes room for.
+const peers = test.extend({ markdownMessages: true });
+peers(
+  "a reader resting above a growing last message is not scrolled when a row above a gutter mark leaves the mounted rows",
+  async ({ page, app }) => {
+    const events = [];
+    const post = (content, title, sign = app.signPeer) =>
+      events.push(
+        sign({
+          kind: 9,
+          created_at: 1700000100 + events.length,
+          tags: [["h", "alpha"], ...(title ? [["thread-title", "1"]] : [])],
+          content,
+        }),
+      );
+    for (let n = 0; n < 60; n++) {
+      // A mark between two messages of one author sits right below the first
+      // one's face, and makes room for it.
+      const sign = n % 2 ? app.sign : app.signPeer;
+      post(`Message ${n}`, false, sign);
+      post(`First topic ${n}`, true, sign);
+      post(`Second topic ${n}`, true, sign);
+      post(`Reply ${n}`, false, sign);
+    }
+    post("An answer that grows.", false, app.sign);
+    const last = events.at(-1);
+    app.histories.set("primary/alpha", events);
+    await open(page, app);
+    await history(page).hover();
+    await wheel(page, -600);
+    const moves = await history(page).evaluateHandle((element) => {
+      const moves = { count: 0 };
+      element.addEventListener("scroll", () => moves.count++);
+      return moves;
+    });
+    // Move the mounted rows' top edge a few pixels at a time, past a row
+    // above a mark: the mark's room once depended on whether that row was
+    // mounted.
+    for (let step = 1; step <= 16; step++) {
+      await wheel(page, -5);
+      const before = await moves.evaluate((moves) => moves.count);
+      app.edit(
+        "primary",
+        "alpha",
+        { ...last, created_at: last.created_at + step },
+        `An answer that grows.${" Another sentence arrives.".repeat(step * 4)}`,
+      );
+      await frames(page, 8);
+      expect(await moves.evaluate((moves) => moves.count)).toBe(before);
+    }
+  },
+);

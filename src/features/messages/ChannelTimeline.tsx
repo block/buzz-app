@@ -1414,15 +1414,15 @@ function Timeline({
   const edgeError = recovering ? undefined : window.error;
   // Keep pagination space through EOF so removing its control cannot change
   // Virtua's start margin in the same measurement cycle as a prepend.
-  const [reserveHistorySpace, setReserveHistorySpace] = useState(false);
-  if (
-    !reserveHistorySpace &&
-    (window.hasMore ||
-      window.loadingOlder ||
-      window.historyLimited ||
-      window.error)
-  )
-    setReserveHistorySpace(true);
+  // An error alone also needs space, but doesn't make a short feed paged.
+  const [historySpace, setHistorySpace] = useState<"error" | "paged">();
+  const needsPagingSpace =
+    window.hasMore ||
+    window.loadingOlder ||
+    window.historyLimited ||
+    window.pagedFromHead;
+  if (needsPagingSpace && historySpace !== "paged") setHistorySpace("paged");
+  else if (!historySpace && window.error) setHistorySpace("error");
   const handle = useRef<VirtualizerHandle>(null);
   const [size, setSize] = useState({ width: 0, height: 0, edgeHeight: 0 });
   const width = size.width;
@@ -1671,7 +1671,43 @@ function Timeline({
   const focusedNoticeOwner =
     focusedNoticeId &&
     (containedOwners.get(focusedNoticeId) ?? focusedNoticeId);
+  // Shift keeps the distance from the end, so it holds the reader only while
+  // the rows from their first visible item to the end are kept. Relay pages
+  // break same-second ties by id, rows by send time: a page can land below the
+  // first row, or around the reader, who is then scrolled back to their row.
+  const previous = edges.current.order;
+  // A follower filling the screen only needs the last row held. A page can
+  // reorder earlier rows in the same second without moving that anchor.
+  const reading = previous.slice(
+    fillLanding.current && follow.current && rows.length > previous.length
+      ? -1
+      : (handle.current?.findItemIndex(handle.current.scrollOffset) ?? 0),
+  );
+  const prepend =
+    !!previous.length &&
+    (previous[0] !== rows[0]?.id || rows.length !== previous.length) &&
+    reading.every(
+      (id, index) => rows[rows.length - reading.length + index]?.id === id,
+    );
+  // Before Virtua measures its viewport there is no reading position
+  // to preserve. Shifting then can freeze its initial empty range.
+  const shift = prepend && !!handle.current?.viewportSize;
+  // Measure the leading page's folded slots together. Otherwise their
+  // estimates hide the gutter mark until successive batches come into
+  // range and measure to zero. Only shift the cached indices when Virtua
+  // does. Leave measured rows to ordinary virtualization.
+  const sizes =
+    historySpace === "paged" && foldedActivity.size
+      ? handle.current?.cache?.[0]
+      : undefined;
+  const shiftedBy = shift && sizes ? rows.length - sizes.length : 0;
+  const needsFoldMeasurement = (id: string, index: number) =>
+    sizes &&
+    index < MAX_PAGE &&
+    foldedActivity.has(id) &&
+    (sizes[index - shiftedBy] ?? -1) < 0;
   const keptIndices = (nothingKept ? [] : rows).flatMap((row, index) =>
+    needsFoldMeasurement(row.id, index) ||
     row.id === savedNoticeOwner ||
     row.id === focusedNoticeOwner ||
     row.id === focusedMessageId ||
@@ -2236,14 +2272,6 @@ function Timeline({
     // Rows under the trailing card aren't shown.
     trailing: coveredFrom,
   });
-  // Shift keeps the distance from the end, so it holds the reader only while
-  // the rows from their first visible item to the end are kept. Relay pages
-  // break same-second ties by id, rows by send time: a page can land below the
-  // first row, or around the reader, who is then scrolled back to their row.
-  const previous = edges.current.order;
-  const reading = previous.slice(
-    handle.current?.findItemIndex(handle.current.scrollOffset) ?? 0,
-  );
   const retained =
     heldReader.current?.intent === intent.current
       ? heldReader.current
@@ -2273,12 +2301,6 @@ function Timeline({
     y: retained?.y ?? savedPosition.current?.anchor?.y ?? 0,
     inset: readerRow && contentInset(readerRow),
   };
-  const prepend =
-    !!previous.length &&
-    (previous[0] !== rows[0]?.id || rows.length !== previous.length) &&
-    reading.every(
-      (id, index) => rows[rows.length - reading.length + index]?.id === id,
-    );
   // A follower's pin runs a frame after the rows change, so a new-messages line
   // that grows a row would paint the rows below it a line lower for one frame.
   // Virtua writes the grown height while measuring, before that frame paints:
@@ -3374,7 +3396,7 @@ function Timeline({
       <div
         ref={edge}
         className={styles.edge}
-        data-history-space={reserveHistorySpace || undefined}
+        data-history-space={historySpace}
         data-intro={!!shownIntro || undefined}
       >
         {shownIntro}
@@ -3424,9 +3446,7 @@ function Timeline({
           }
           ref={handle}
           scrollRef={scroller}
-          // Before Virtua measures its viewport there is no reading position
-          // to preserve; shifting then can freeze its initial empty range.
-          shift={prepend && !!handle.current?.viewportSize}
+          shift={shift}
           // Reflow must not evict the focused control or a pinned row.
           keepMounted={keptIndices}
           onResize={() => {

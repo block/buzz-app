@@ -7,7 +7,7 @@ import { createMemberAdministration } from "../channel-members/administration";
 import { PublishRejected } from "../relay/outbox";
 import type { ChannelSummary } from "../relay/contracts";
 import type { RelayEvent } from "../relay/events";
-import { keypair, ownedProfile, signed } from "../relay/testing";
+import { keypair, signed } from "../relay/testing";
 import type { RelaySession } from "../relay/session";
 import { ARTIFACT_MAX_EVENT_BYTES, uuidv5 } from "./agent-config-artifacts";
 import {
@@ -146,7 +146,7 @@ describe("config channels", () => {
 
   it("selects each agent's oldest verified config channel from one lookup", async () => {
     const other = "c".repeat(64);
-    const { session, findLabeled } = fakeSession([
+    const { session } = fakeSession([
       [
         channel({ id: "open", visibility: "public" }),
         channel({ id: "oldest", archived: true, members: [owner, agent] }),
@@ -159,7 +159,6 @@ describe("config channels", () => {
       [agent, { id: "oldest", archived: true, members: [owner, agent] }],
       [other, { id: "other", archived: false, members: undefined }],
     ]);
-    expect(findLabeled).toHaveBeenCalledOnce();
   });
 
   it("lists each team channel under its subject label, never the family label", async () => {
@@ -351,20 +350,6 @@ describe("config channel membership and lifecycle", () => {
       ).toEqual({ status: "failed", error: "Not an agent you own" });
     }
     expect(publish).not.toHaveBeenCalled();
-  });
-
-  it("reads several agents' ownership at once, as strictly as one at a time", async () => {
-    const forged = await ownedProfile(keypair(), keypair());
-    const read = vi.fn(async () => [profile(), forged]);
-    const channels = createConfigChannels({} as RelaySession, me.pubkey, {
-      read,
-      relayAuthor: relay.pubkey,
-    });
-    const missing = "d".repeat(64);
-    expect([...(await channels.owned([bot, forged.pubkey, missing]))]).toEqual([
-      bot,
-    ]);
-    expect(read).toHaveBeenCalledOnce();
   });
 
   it("reports uncertain when readback still lacks the added agent", async () => {

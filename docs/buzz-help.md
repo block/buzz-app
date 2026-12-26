@@ -526,6 +526,11 @@ if that desktop app is up and running.
   messages. Right-click one to mark it read or unread, or to follow or
   unfollow its thread.
   **Mute** on a conversation silences everything but mentions.
+- **Marking messages read.** When you answer a message an agent running in
+  this app brought you, it can use `mark_read` to mark just that message read,
+  even with Activity off. Messages you marked unread stay unread. The
+  conversation can still show unread in Activity or the sidebar because
+  marking one message read leaves the conversation’s read position unchanged.
 - **Mark as unread** on a message keeps it unread while you stay in the
   conversation. When read state comes from the relay, its channel or thread
   also shows unread on your other devices, until you read it again on any of

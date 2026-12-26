@@ -33726,11 +33726,12 @@ describe("full external agent access", () => {
     };
   }
 
-  it("withholds local-run workspace filing from external connections", async () => {
+  it("withholds workspace filing and mark_read from external connections", async () => {
     const f = await fixture();
     try {
       const names = await f.names();
       expect(names).toContain("settings_set");
+      expect(names).not.toContain("mark_read");
       const publish = vi.spyOn(f.native, "publish");
       const discover = await f.call("workspace_list", {});
       expect(discover.result.isError).toBe(true);
@@ -36638,6 +36639,33 @@ describe("Buzz settings", () => {
   );
 });
 
+it("lets a run mark read only in channels the agent can read", async () => {
+  const f = await setup();
+  onTestFinished(() => f.ctx.fiber.dispose());
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  const agent = await handleOf(f.run, f.emit);
+  expect(f.plugin.agents.handle(bot)).not.toHaveProperty("markRead");
+  // The owner has a manual mark in each. An agent without access must
+  // neither clear that mark nor learn about it through kept_unread.
+  Object.assign(f.session, {
+    unread: {
+      snapshot: () => ({ manual: "local-only" }),
+      markCapturedMessagesRead: async () => {},
+    },
+  });
+  const mark = (channelId: string) => {
+    const target = eventDto(message(keypair(), channelId, "question", 10));
+    f.history.push(target);
+    return agent.markRead?.(
+      { channelId, messageId: target.id, answeredAt: 20 },
+      () => {},
+    );
+  };
+  for (const id of ["private", "dm-others", "saved"])
+    await expect(mark(id), id).rejects.toThrow("can't read");
+  await expect(mark(lobby)).resolves.toBe("kept_unread");
+});
+
 it("gives a run its owner's Bestie in its community, and a plugin's handle none", async () => {
   const f = await setup();
   const chosen = "a".repeat(64);
@@ -38053,8 +38081,7 @@ describe("agent gateway gate", () => {
 it("checks a provider operation and admits one exact proposal from a consumer tool", async () => {
   const f = await setup();
   await f.service.create({ type: "example/echo", name: "Worker" });
-  const handle = f.plugin.agents.handle(bot);
-  if (!handle) throw new Error("Expected running agent");
+  const handle = await handleOf(f.run, f.emit);
   const provider = f.plugin.agents.createToolOperation("proposal");
   const other = f.plugin.agents.createToolOperation("other");
   const consumer = f.ctx
@@ -38103,6 +38130,9 @@ it("checks a provider operation and admits one exact proposal from a consumer to
         "No matching",
       );
       authority = provider.resolve(issued, args);
+      expect(client.markRead).toBeDefined();
+      expect(_client).not.toHaveProperty("markRead");
+      expect(authority.client).not.toHaveProperty("markRead");
       expect(authority.client.key).toBe(handle.key);
       expect(authority.client.pubkey).toBe(bot);
       expect(authority.client.owner).toBe(viewer);

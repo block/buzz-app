@@ -2512,7 +2512,8 @@ export class CodexRuntime {
     // solo_workspace_list with workspace_list and adds channel_move; v20
     // adds canvas versions; v21 adds workspace lookups; v22 adds
     // workspace_create, workspace_rename, workspace_remove and workspace_order.
-    return `buzz.codex.sessions.v22:${scope}:${agent}${sessionKey ? `:session:${sessionKey}` : ""}`;
+    // v23 adds mark_read.
+    return `buzz.codex.sessions.v23:${scope}:${agent}${sessionKey ? `:session:${sessionKey}` : ""}`;
   }
   private save(request: Request, entry: Entry, key: string, saved: Saved) {
     // Reinserted so the bounded set keeps the most recently used bindings.

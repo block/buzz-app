@@ -1820,6 +1820,28 @@ test.each(["reused tab", "background merge", "restart"])(
   },
 );
 
+test.each(["agent", "page"] as const)(
+  "clearing a never-named thread does not evict an unrelated saved name (%s)",
+  (by) => {
+    const scope = crypto.randomUUID();
+    writeView(
+      scope,
+      "tab-names",
+      Object.fromEntries(
+        Array.from({ length: 256 }, (_, i) => [`alpha:old${i}`, "Old"]),
+      ),
+    );
+    const { tabs, rename } = launch(scope, by);
+    act(() => tabs.open("alpha", "never"));
+    expect(rename("thread:alpha:never", "   ")).toBe(true);
+    act(() => tabs.open("alpha", "old0"));
+    expect(tabs.list("alpha")).toMatchObject([
+      { root: "never", name: undefined },
+      { root: "old0", name: "Old" },
+    ]);
+  },
+);
+
 test("a scope keeps its 256 most recently named or opened tab names, open tabs' first", () => {
   const scope = crypto.randomUUID();
   writeView(

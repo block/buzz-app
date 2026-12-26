@@ -395,6 +395,8 @@ const saveThreadTabName = (
   shown?: OpenThreads,
 ) => {
   const names = savedNames(scope);
+  // Clearing a thread with no saved name must not evict another thread's name.
+  if (name === "" && !names.has(key)) return true;
   const existed = names.delete(key);
   if (name !== undefined) names.set(key, name);
   return existed || name !== undefined ? writeNames(scope, names, shown) : true;

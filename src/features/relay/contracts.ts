@@ -376,10 +376,11 @@ export interface ChannelQueries {
   ): Promise<PublicChannelSearch>;
   /** NIP-CL lookup of the channels `creator` made with `label`, oldest first.
    * Includes the system channels the viewer can read, since `#P` asks for them.
-   * Matches become readable through `get`; they never enter list(). */
+   * Matches become readable through `get`; they never enter list(). With
+   * `complete`, an answer that fills its page, so may lack channels, rejects. */
   findLabeled?(
     query: Readonly<{ creator: string; label: string }>,
-    options?: ChannelReadOptions,
+    options?: ChannelReadOptions & { complete?: boolean },
   ): Promise<readonly ChannelSummary[]>;
   /** Whether the connected relay advertises NIP-CL, so it can hold labeled
    * and system channels; undefined while there is no connection. */

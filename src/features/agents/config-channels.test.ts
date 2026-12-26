@@ -144,6 +144,23 @@ describe("config channels", () => {
     expect(result.id).toBe(created.id);
   });
 
+  it("selects each agent's oldest verified config channel from one lookup", async () => {
+    const other = "c".repeat(64);
+    const { session } = fakeSession([
+      [
+        channel({ id: "open", visibility: "public" }),
+        channel({ id: "oldest", archived: true, members: [owner, agent] }),
+        channel({ id: "newer" }),
+        channel({ id: "other", labels: ["agent-config", other] }),
+      ],
+    ]);
+    const found = await createConfigChannels(session, owner, noRelay).agents();
+    expect([...found]).toEqual([
+      [agent, { id: "oldest", archived: true, members: [owner, agent] }],
+      [other, { id: "other", archived: false, members: undefined }],
+    ]);
+  });
+
   it("lists each team channel under its subject label, never the family label", async () => {
     const label = await teamSubject("team-1");
     const created = channel({

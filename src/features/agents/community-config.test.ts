@@ -200,6 +200,8 @@ function setup(
     channels: {
       ensure,
       find: async () => room,
+      agents: async () => new Map(),
+      owned: async () => new Set(),
       archive,
       addMember: async () => ({ status: "confirmed" }),
       teams: async () => {

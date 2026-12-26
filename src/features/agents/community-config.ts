@@ -3,7 +3,9 @@
 import { listOf } from "./mcp-servers";
 import { notesOf } from "./plugin-notes";
 import { onRecommended, PRESET } from "./recommended";
+import { readErrorKind } from "../relay/errors";
 import type { RelayEvent } from "../relay/events";
+import { isRetryableRead, retryRead } from "../relay/read-retry";
 import type { RelaySession } from "../relay/session";
 import {
   type AgentConfigStore,
@@ -242,6 +244,9 @@ export async function communityConfig(
   return configs;
 }
 
+/** How many agents of one group are looked up alone at once. */
+const ALONE_LANES = 4;
+
 /** Per-agent config channels over one community's sync and writer. */
 export function agentConfigs(
   input: Readonly<{
@@ -251,6 +256,8 @@ export function agentConfigs(
       | "addMember"
       | "removeMember"
       | "find"
+      | "agents"
+      | "owned"
       | "archive"
       | "archived"
       | "teams"
@@ -373,11 +380,50 @@ export function agentConfigs(
     );
   }
 
-  /** Attaches started together bind together: each bind otherwise reopens
-   * the whole sync. Each of `size` attaches binds or leaves exactly once. */
-  function together(size: number) {
+  /** One read for several agents. A relay still failing after the retries
+   * fails them all until the next connection: a read per agent would only add
+   * load. While this community is open, a cancelled read is retried the same
+   * way: an access change at startup drops the reads under way. An answer one
+   * read can't give is `none`: each is then read alone. */
+  const shared = <T>(read: (signal: AbortSignal) => Promise<T>, none: T) => {
+    const retryable = (error: unknown) =>
+      isRetryableRead(error) || readErrorKind(error) === "cancelled";
+    return retryRead(read, signal, retryable).catch((error: unknown) => {
+      if (signal.aborted || retryable(error)) throw error;
+      console.warn("Agent config channels were not read together", error);
+      return none;
+    });
+  };
+
+  /** The agents' channels, and which agents need no `addMember`: the roster
+   * just read has them and their profile proves this owner. */
+  async function lookUp(pubkeys: readonly string[]) {
+    const found = await shared(
+      channels.agents,
+      new Map<string, ConfigChannel>(),
+    );
+    const listed = pubkeys.filter((pubkey) => {
+      const channel = found.get(pubkey);
+      return !channel?.archived && channel?.members?.includes(pubkey);
+    });
+    const members = await shared(
+      (signal) => channels.owned(listed, signal),
+      new Set<string>(),
+    );
+    return { found, members };
+  }
+
+  /** Attaches started together share one lookup and bind together: each bind
+   * otherwise reopens the whole sync. Each of the attaches binds or leaves
+   * exactly once. */
+  function together(pubkeys: readonly string[]) {
+    let lookup: ReturnType<typeof lookUp> | undefined;
+    const lanes: Promise<unknown>[] = Array(ALONE_LANES).fill(
+      Promise.resolve(),
+    );
+    let next = 0;
     const batch: ConfigBinding[] = [];
-    let left = size;
+    let left = pubkeys.length;
     let release!: () => void;
     const sent = new Promise<void>((resolve) => {
       release = resolve;
@@ -386,6 +432,22 @@ export function agentConfigs(
       if (--left === 0) release();
     };
     return {
+      /** The agent's channel in the shared lookup. No channel when it isn't
+       * there: the agent is then looked up alone. */
+      async find(pubkey: string) {
+        if (pubkeys.length < 2) return undefined;
+        lookup ??= lookUp(pubkeys);
+        const { found, members } = await lookup;
+        return { channel: found.get(pubkey), member: members.has(pubkey) };
+      },
+      /** Runs an agent's own reads, a few agents at a time, so many agents
+       * the shared read lacks don't become a burst of them. */
+      alone<T>(work: () => Promise<T>): Promise<T> {
+        const lane = next++ % ALONE_LANES;
+        const result = (lanes[lane] ?? Promise.resolve()).then(work);
+        lanes[lane] = result.catch(() => {});
+        return result;
+      },
       bind(binding: ConfigBinding) {
         batch.push(binding);
         arrive();
@@ -399,13 +461,27 @@ export function agentConfigs(
   async function attach(
     agent: ConfigAgent,
     bind: (binding: ConfigBinding) => Promise<void>,
+    group?: Group,
   ) {
-    const channel = await channels.ensure(
-      "agent-config",
-      agentSubject(agent.pubkey),
-      `${agent.name} config`,
-      signal,
-    );
+    const alone = <T>(work: () => Promise<T>) => {
+      const run = () => {
+        signal.throwIfAborted();
+        if (disposed) throw new DOMException("Config closed", "AbortError");
+        return work();
+      };
+      return group ? group.alone(run) : run();
+    };
+    const known = await group?.find(agent.pubkey);
+    const channel =
+      known?.channel ??
+      (await alone(() =>
+        channels.ensure(
+          "agent-config",
+          agentSubject(agent.pubkey),
+          `${agent.name} config`,
+          signal,
+        ),
+      ));
     if (disposed) return;
     selected.set(agent.pubkey, channel);
     const before = sidesOf.get(agent.pubkey)?.values().next().value;
@@ -429,9 +505,15 @@ export function agentConfigs(
       return;
     }
     // The agent reads its own config (NIP-AP), so it is a member first.
-    const member = await channels.addMember(channel.id, agent.pubkey, signal);
-    if (member.status !== "confirmed")
-      throw new Error(member.error ?? "The agent's membership is unconfirmed");
+    if (!known?.member) {
+      const member = await alone(() =>
+        channels.addMember(channel.id, agent.pubkey, signal),
+      );
+      if (member.status !== "confirmed")
+        throw new Error(
+          member.error ?? "The agent's membership is unconfirmed",
+        );
+    }
     await bind({
       family: "agent-config",
       subject: agent.pubkey,
@@ -520,7 +602,7 @@ export function agentConfigs(
       .then(() => {
         queued.delete(pubkey);
         const agent = agents.get(pubkey);
-        return agent && attach(agent, bind);
+        return agent && attach(agent, bind, group);
       })
       .catch((error: unknown) => {
         // Stays as it was: retried on the next connection or discovery.
@@ -567,13 +649,14 @@ export function agentConfigs(
           !queued.has(agent.pubkey),
       );
       for (const agent of list) agents.set(agent.pubkey, agent);
-      const group = together(added.length);
+      const group = together(added.map((agent) => agent.pubkey));
+      const again = together(gained.map((agent) => agent.pubkey));
       return Promise.all(
         list.map((agent) =>
           added.includes(agent)
             ? start(agent.pubkey, group)
             : gained.includes(agent)
-              ? start(agent.pubkey)
+              ? start(agent.pubkey, again)
               : running.get(agent.pubkey),
         ),
       );
@@ -614,13 +697,15 @@ export function agentConfigs(
       const idle = [...agents.keys()].filter(
         (pubkey) => !running.has(pubkey) && !settled(pubkey),
       );
-      const group = together(idle.length);
+      const group = together(idle);
+      // An attach that began may have read before this connection or fail
+      // after it: one more begins once it settles, and these share a lookup
+      // too, since at startup the connection often opens during the first.
+      const begun = [...running.keys()].filter((pubkey) => !queued.has(pubkey));
+      const again = together(begun);
       await Promise.all([
-        // An attach that began may have read before this connection or fail
-        // after it: one more begins once it settles.
-        ...[...running.keys()].map((pubkey) =>
-          queued.has(pubkey) ? running.get(pubkey) : start(pubkey),
-        ),
+        ...[...queued].map((pubkey) => running.get(pubkey)),
+        ...begun.map((pubkey) => start(pubkey, again)),
         ...idle.map((pubkey) => start(pubkey, group)),
         refreshTeams(),
       ]);

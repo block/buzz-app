@@ -1441,6 +1441,15 @@ it("keeps the reader's rows when the row of a landed page under the start margin
   // The page's last row sits across the viewport's top edge.
   c.store.h(3, [[19, 180]]);
   c.flush();
+  expect(c.onScreen(20)).toBe(0);
+  // The same holds for the next page the wheel takes before it rests.
+  c.move(-c.viewport.scrollTop);
+  c.flush();
+  c.move(-c.viewport.scrollTop);
+  c.prepend(60);
+  c.viewport.dispatchEvent(new Event("scroll"));
+  c.store.h(3, [[19, 180]]);
+  c.flush();
   vi.advanceTimersByTime(150);
   c.flush();
   expect(c.onScreen(20)).toBe(0);

@@ -743,6 +743,14 @@ it("tracks the reader's direction when a message and a gutter gap measure before
   c.viewport.scrollTop -= 30;
   c.viewport.dispatchEvent(new Event("scroll"));
   expect(c.viewport.scrollTop).toBe(946);
+  // Still reading up: a row across the viewport's top edge (876–976 at 946)
+  // is corrected only for a reader moving down.
+  c.calls.length = 0;
+  c.store.h(3, [[8, 130]]);
+  c.driver.te();
+  c.store.h(3, [[8, 100]]);
+  c.driver.te();
+  expect(c.calls).toEqual([]);
   // The rows shrink back just as the reader wheels down. The net movement
   // is smaller than the corrections but in the opposite direction.
   c.store.h(3, [[1, 100]]);
@@ -751,8 +759,7 @@ it("tracks the reader's direction when a message and a gutter gap measure before
   c.driver.te();
   c.viewport.scrollTop += 100;
   c.viewport.dispatchEvent(new Event("scroll"));
-  // Only a reader moving down has the row across the viewport's top edge
-  // (900–1000 at 970) corrected, so its growth tells the tracked direction.
+  // Now reading down: the row across the top edge (900–1000 at 970) is.
   c.calls.length = 0;
   c.store.h(3, [[9, 130]]);
   c.driver.te();

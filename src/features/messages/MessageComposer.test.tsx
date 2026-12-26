@@ -26771,3 +26771,121 @@ describe("clearing a draft back to the agents Buzz tagged", () => {
     ]);
   });
 });
+
+it("leaves a one-to-one DM's agent partner, whom every message there notifies, out of the prefill on load and once names resolve, keeping other agents", () => {
+  const viewer = "e".repeat(64);
+  const h = mount({}, undefined, viewer);
+  const list = {
+    status: "ready",
+    channels: [
+      { id: "channel", channelType: "dm", members: [viewer, first.pubkey] },
+    ],
+  };
+  Object.assign(h.session.channels, {
+    list: () => list,
+    get: (id: string) => list.channels.find((channel) => channel.id === id),
+    subscribeList: () => () => {},
+  });
+  const own = (id: string, mentions: readonly string[]) =>
+    editableMessage({ id: id.repeat(64), authorId: viewer, mentions });
+  // The partner's name arrives after the history: no chip either way.
+  h.setRows([own("1", [first.pubkey])]);
+  expect(h.input()).toHaveValue("");
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Honey", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+    ]),
+  );
+  expect(h.input()).toHaveValue("");
+  expect(viewRevision("scope", "draft:channel")).toBeNull();
+  // A send from the blank composer leaves it blank, and the sent message,
+  // tagging the partner as every DM message does, seeds nothing on reopen.
+  h.fill("hello");
+  h.submit();
+  expect(h.messages.send).toHaveBeenCalledWith(
+    "channel",
+    "hello",
+    expect.anything(),
+    expect.anything(),
+  );
+  expect(h.input()).toHaveValue("");
+  h.setRows([own("1", [first.pubkey]), own("3", [first.pubkey])]);
+  expect(h.input()).toHaveValue("");
+  // An agent the owner tagged beyond the partner is still remembered.
+  h.setRows([
+    own("1", [first.pubkey]),
+    own("2", [first.pubkey, second.pubkey]),
+  ]);
+  expect(h.input()).toHaveValue("@Bea ");
+});
+
+it("keeps a one-to-one DM's agent partner out of the prefill when the DM's members arrive after its history and names", () => {
+  const viewer = "e".repeat(64);
+  const h = mount({}, undefined, viewer);
+  let dmChannel: { id: string; channelType: string; members?: string[] } = {
+    id: "channel",
+    channelType: "dm",
+  };
+  const listeners = new Set<() => void>();
+  Object.assign(h.session.channels, {
+    list: () => ({ status: "ready", channels: [dmChannel] }),
+    get: (id: string) => (id === "channel" ? dmChannel : undefined),
+    subscribeList: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  });
+  h.setRows([
+    editableMessage({
+      id: "1".repeat(64),
+      authorId: viewer,
+      mentions: [first.pubkey],
+    }),
+  ]);
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  act(() => {
+    dmChannel = { ...dmChannel, members: [viewer, first.pubkey] };
+    for (const listener of listeners) listener();
+  });
+  expect(h.input()).toHaveValue("");
+  expect(viewRevision("scope", "draft:channel")).toBeNull();
+});
+
+it("reopens a one-to-one agent DM blank after a send, from its saved history", () => {
+  const viewer = "e".repeat(64);
+  const own = (id: string, mentions: readonly string[]) =>
+    editableMessage({ id: id.repeat(64), authorId: viewer, mentions });
+  const open = (rows: ReturnType<typeof own>[]) => {
+    const h = mount({}, undefined, viewer);
+    const list = {
+      status: "ready",
+      channels: [
+        { id: "channel", channelType: "dm", members: [viewer, first.pubkey] },
+      ],
+    };
+    Object.assign(h.session.channels, {
+      list: () => list,
+      get: (id: string) => list.channels.find((channel) => channel.id === id),
+      subscribeList: () => () => {},
+    });
+    h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+    h.setRows(rows);
+    return h;
+  };
+  const h = open([own("1", [first.pubkey])]);
+  expect(h.input()).toHaveValue("");
+  h.fill("hello");
+  h.submit();
+  expect(h.messages.send).toHaveBeenCalledOnce();
+  cleanup();
+  // Reopened, its history now ends with the sent message, which the relay
+  // tagged with the partner as it does every DM message.
+  const reopened = open([own("1", [first.pubkey]), own("2", [first.pubkey])]);
+  expect(reopened.input()).toHaveValue("");
+  // The send's follow-up draft is saved blank, naming no one.
+  expect(readView("scope", "draft:channel", null)).toMatchObject({
+    text: "",
+    recipients: [],
+  });
+});

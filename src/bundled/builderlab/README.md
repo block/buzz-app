@@ -153,6 +153,24 @@ the Agent Activity plugin, which owns the feed.
 Create sends the chosen picture with registration, and Beekeeper publishes it at
 attestation. Renaming or changing the picture republishes the agent's profile
 through Beekeeper's `update-agent-profile`.
+For a new customer's first agent the hosted type offers Beekeeper's
+`claim-first-join` (whether this join is their first, set up without asking)
+and `start-first-greeting` (has the first agent greet the owner in their
+private direct message, once. The answer names the agent and chat it greets
+in, which may be another device's. The existing `solo_id` field carries the
+chat ID. A request without it reads the recorded chat).
+Both are background calls that never start sign-in, and a provider without
+them, or any failure, only means no automatic setup or greeting. The greeting
+is one ordinary turn of the agent, which then helps the owner get set up with
+its own tools. A first agent's registration carries `first_agent` and the
+community, which Beekeeper reserves per owner and community when it supports
+it, so a second device adopts the first device's agent (`USE_EXISTING` on
+register, `FIRST_AGENT_TAKEN` on attest); without that support two agents can
+still be created.
+A first agent keeps its registration until attestation is confirmed, under a
+key that includes the community, and resuming its unfinished setup replays that
+registration before attesting, so an expired agent is replaced or the
+reservation's winner adopted rather than attested.
 While the hosted type is registered, the plugin also provides `ctx.builderlab`
 so bundled consumers such as Bestie can set a hosted agent's model and
 instructions with the same login. It offers only sign-in, the signed-in

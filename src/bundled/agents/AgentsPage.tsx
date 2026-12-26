@@ -3,6 +3,10 @@ import {
   splitChecked,
   useCheckedAtOpen,
 } from "../../features/search/checked-first";
+import {
+  AdoptExistingAgent,
+  completeAdoption,
+} from "../../features/agents/adopt-existing-agent";
 import { candidatesFor, onAutomatic } from "../../features/agents/recommended";
 import { visibleTeams } from "../../features/agents/visible-teams";
 import { profileKey } from "../../features/profiles/target";
@@ -249,6 +253,20 @@ export function AgentsPage({
     sharedTrigger.current?.focus();
   };
   const [selectedKey, setSelectedKey] = useState<string>();
+  // A setup moved to a replacement key while it runs keeps its panel.
+  /** Finish setup's replacements: the panel's own identity `from`, the setup
+   * it is on now, `to`, and the one before, `back`, which a failed save
+   * restores. */
+  const [replaced, setReplaced] = useState<{
+    from: string;
+    to: string;
+    back?: string;
+  }>();
+  // Finish setup's failures, kept past its panel: a late one can land after
+  // the owner chose another agent.
+  const [setupFailures, setSetupFailures] = useState<Record<string, unknown>>(
+    {},
+  );
   const [creating, setCreating] = useState(false);
   // Which import the dialog shows follows the menu it was opened from.
   const [flow, setFlow] = useState<"import" | "import-team">();
@@ -363,7 +381,27 @@ export function AgentsPage({
     types.find((type) => type.key === agent.type);
   const find = (pubkey: string | undefined) =>
     snapshot.agents.find((agent) => agent.pubkey === pubkey);
+  // A failed save of Finish setup's replacement puts the original setup back
+  // under the panel, which the selection follows so it keeps the error.
+  if (selectedKey && replaced?.to === selectedKey && !find(selectedKey)) {
+    const back = [replaced.back, replaced.from].find((key) => find(key));
+    if (back) {
+      setSelectedKey(back);
+      if (back !== replaced.from)
+        setReplaced({ from: replaced.from, to: back });
+    }
+  }
   const selected = find(selectedKey);
+  // However its panel opened, an agent waiting to be adopted is now adopted.
+  const openedKey = selected?.pubkey;
+  const openedRelay = selected?.relay;
+  const openedRemote = selected && typeOf(selected)?.remote;
+  useEffect(() => {
+    if (openedKey && openedRelay)
+      openedRemote?.opened?.({ pubkey: openedKey, community: openedRelay });
+  }, [openedKey, openedRelay, openedRemote]);
+  const panelKey = (agent: Agent) =>
+    replaced?.to === agent.pubkey ? replaced.from : agent.pubkey;
   // The open panel's unsaved edits, asked about before it is replaced or closed.
   const [unsaved, reportUnsaved] = useAgentSaveReports();
   const [leaving, setLeaving] = useState<{
@@ -385,9 +423,36 @@ export function AgentsPage({
     return true;
   };
   const build = (pubkey: string) => browse(pubkey);
+  /** Opens the agent another device made once it is listed here, and only
+   * then ends the pending adoption that keeps the same name from making
+   * another. */
+  const adoptFromAnotherDevice = async (
+    adopted: AdoptExistingAgent,
+    close: () => void,
+  ) => {
+    await agents.refresh({ fresh: true });
+    if (!agents.find(adopted.pubkey))
+      throw new Error(
+        "Your agent from another device isn't available here yet. Try again.",
+      );
+    close();
+    changeTab("yours");
+    // Ended as the winner opens, which Keep editing can hold back and Discard
+    // lets go ahead.
+    browse(adopted.pubkey, () => completeAdoption(adopted));
+  };
   // Removing an agent closes only its own panel, without asking.
   const removed = (pubkey: string) =>
     setSelectedKey((key) => (key === pubkey ? undefined : key));
+  // Follows an agent's setup to `to` only while its panel is still the one
+  // shown, and runs `then` just when it does. The panel here is the agent's
+  // own finishing setup, which has no edits to discard.
+  const moved = (from: string, to: string, then?: () => void) => {
+    if (leave.current.selectedKey !== from) return;
+    leave.current.selectedKey = to;
+    setSelectedKey(to);
+    then?.();
+  };
   // Focus inside the panel goes with it, so the closed agent's card takes it
   // once the close goes ahead. Focus elsewhere stays.
   const profileSide = useRef<HTMLElement>(null);
@@ -810,13 +875,29 @@ export function AgentsPage({
   const panel = selected ? (
     selected.unfinished || selected.place === "elsewhere" ? (
       <AgentPeek
-        key={selected.pubkey}
+        key={panelKey(selected)}
         agents={agents}
         agent={selected}
         type={typeOf(selected)}
         channels={channels}
         onClose={closePanel}
         onRemoved={() => removed(selected.pubkey)}
+        onReplaced={(from, to) => {
+          setReplaced((prior) => ({
+            from: prior?.to === from ? prior.from : from,
+            to,
+            back: from,
+          }));
+          moved(from, to);
+        }}
+        onFinished={moved}
+        failure={setupFailures[panelKey(selected)]}
+        onFailure={(reason) =>
+          setSetupFailures((prior) => ({
+            ...prior,
+            [panelKey(selected)]: reason,
+          }))
+        }
         openSettings={openSettings}
         notice={notice(selected.pubkey)}
       />
@@ -1056,12 +1137,12 @@ export function AgentsPage({
               <PaneShownScope shown={tab === "yours"}>
                 <PanelWorkspace
                   focusOnMount={false}
-                  adoptSelection={selected.pubkey}
-                  value={selected.pubkey}
+                  adoptSelection={panelKey(selected)}
+                  value={panelKey(selected)}
                   select={() => {}}
                   items={[
                     {
-                      id: selected.pubkey,
+                      id: panelKey(selected),
                       label: selected.name,
                       content: (
                         <AgentSaveState value={reportUnsaved}>
@@ -1154,6 +1235,9 @@ export function AgentsPage({
             changeTab("yours");
             build(agent.pubkey);
           }}
+          onAdopted={(adopted) =>
+            adoptFromAnotherDevice(adopted, () => setCreating(false))
+          }
           openSettings={openSettings}
         />
       )}
@@ -1172,6 +1256,7 @@ export function AgentsPage({
             changeTab("yours");
             build(agent.pubkey);
           }}
+          onAdopted={(adopted) => adoptFromAnotherDevice(adopted, closeCard)}
         />
       )}
       {providerKey && (
@@ -1228,20 +1313,15 @@ function DefaultAgentInventory({
   // Bestie star marks only the explicit account-saved choice.
   useDefaultAgent(session, scope);
   // A remote agent is asked about before it is made Bestie.
-  const bestie = useBestieChoice(
-    session,
-    scope,
-    (pubkey) => props.agents.find((agent) => agent.pubkey === pubkey)?.place,
-    (pubkey) => {
-      // Celebrate only this successful choice, never account restoration or sync.
-      if (
-        document.visibilityState === "visible" &&
-        !document.documentElement.hasAttribute("data-keyboard-navigation") &&
-        !window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      )
-        setCelebration({ scope, pubkey });
-    },
-  );
+  const bestie = useBestieChoice(session, scope, props.service, (pubkey) => {
+    // Celebrate only this successful choice, never account restoration or sync.
+    if (
+      document.visibilityState === "visible" &&
+      !document.documentElement.hasAttribute("data-keyboard-navigation") &&
+      !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    )
+      setCelebration({ scope, pubkey });
+  });
   return (
     <>
       <Inventory
@@ -1766,6 +1846,10 @@ function AgentPeek({
   channels,
   onClose,
   onRemoved,
+  onReplaced,
+  onFinished,
+  failure,
+  onFailure,
   openSettings,
   notice,
 }: {
@@ -1775,19 +1859,33 @@ function AgentPeek({
   channels: readonly ChannelChoice[];
   onClose(): void;
   onRemoved(): void;
+  /** Follows the setup, still running, from `from` to its replacement. */
+  onReplaced(from: string, to: string): void;
+  /** Shows the agent setup ended on: this one, its replacement, or the
+   * owner's first agent from another device. */
+  onFinished(from: string, to: string, then?: () => void): void;
+  /** Finish setup's last failure, which outlives this panel. */
+  failure: unknown;
+  onFailure(reason: unknown): void;
   openSettings: ((section: string) => void) | undefined;
   /** Status text under the identity, such as an archive notice. */
   notice?: ReactNode;
 }) {
   const [finishing, setFinishing] = useState(false);
-  const [error, setError] = useState<unknown>("");
   const finish = async () => {
     setFinishing(true);
-    setError("");
+    onFailure("");
+    let current = agent.pubkey;
     try {
-      await agents.finish(agent.pubkey);
+      const live = await agents.finish(agent.pubkey, (pubkey) => {
+        onReplaced(current, pubkey);
+        current = pubkey;
+      });
+      onFinished(current, live.pubkey);
     } catch (reason) {
-      setError(reason);
+      if (reason instanceof AdoptExistingAgent) {
+        onFinished(current, reason.pubkey, () => completeAdoption(reason));
+      } else onFailure(reason);
     }
     setFinishing(false);
   };
@@ -1829,13 +1927,13 @@ function AgentPeek({
           >
             Finish setup
           </Button>
-          {!!error && (
+          {!!failure && (
             <p role="alert" className="m-0 text-body-sm text-danger">
-              {message(error)}
+              {message(failure)}
               {SetupErrorAction && (
                 <>
                   {" "}
-                  <SetupErrorAction error={error} />
+                  <SetupErrorAction error={failure} />
                 </>
               )}
             </p>

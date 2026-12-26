@@ -392,3 +392,72 @@ it("leaves agents out of DM names unless no other person is in it, and lists the
     await act(async () => root.unmount());
   }
 });
+
+it("renames an agent's DM as soon as its new profile arrives live, and keeps the name after a remount", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    agent = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  let incoming!: (
+    events: readonly import("../../features/relay/events").RelayEvent[],
+  ) => void;
+  const owner = createRelaySession({
+    ...wire.transport,
+    subscribe(callbacks) {
+      incoming = callbacks.receive;
+      return { update() {}, retry() {}, dispose() {} };
+    },
+  });
+  let label: string | undefined;
+  function Probe() {
+    const list = useChannelList(owner.session.channels);
+    label = useChannelLabels(
+      list.channels,
+      owner.session.profiles,
+    ).channels.find((row) => row.id === "dm")?.name;
+    return null;
+  }
+  const root = createRoot(container());
+  const mounted = createRoot(container());
+  try {
+    await act(async () => root.render(createElement(Probe)));
+    await act(async () => {
+      wire.next().respond([
+        roster(relay, "dm", [viewer.pubkey, agent.pubkey]),
+        signed(relay, {
+          kind: 39000,
+          content: "",
+          tags: [["d", "dm"], ["t", "dm"], ["private"]],
+        }),
+      ]);
+      await flush();
+    });
+    await act(async () => {
+      wire
+        .next()
+        .respond([
+          profile(
+            agent,
+            { display_name: "Your agent", bot: true },
+            1_700_000_000,
+          ),
+        ]);
+      await flush();
+    });
+    expect(label).toBe("Your agent");
+    await act(async () => {
+      incoming([
+        profile(agent, { display_name: "Freddy", bot: true }, 1_700_000_100),
+      ]);
+      await flush();
+    });
+    expect(label).toBe("Freddy");
+    expect(wire.pending).toHaveLength(0);
+    await act(async () => root.unmount());
+    await act(async () => mounted.render(createElement(Probe)));
+    expect(label).toBe("Freddy");
+  } finally {
+    await act(async () => mounted.unmount());
+    owner.dispose();
+  }
+});

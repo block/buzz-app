@@ -15,6 +15,7 @@ import {
   listsInSidebar,
   pagePresentation,
   resolvePluginPins,
+  type ShownLabels,
 } from "./presentation";
 
 /** The Plugins card's pins and its All plugins row, which lists every plugin
@@ -26,6 +27,7 @@ export function usePluginNavigation({
   onSelect,
   explorePlugins,
   exploringPlugins,
+  shown,
 }: {
   plugins: PluginManager;
   pages: readonly RegisteredPage[];
@@ -33,6 +35,8 @@ export function usePluginNavigation({
   onSelect: (key: string) => void;
   explorePlugins?: (() => void) | undefined;
   exploringPlugins?: boolean;
+  /** Labels the sidebar shows in place of page titles, which order the pins. */
+  shown?: ShownLabels | undefined;
 }) {
   const { configuration, activation } = useSyncExternalStore(
     plugins.subscribe,
@@ -56,8 +60,9 @@ export function usePluginNavigation({
           ?.filter((plugin) => plugin.source === "bundled" && plugin.enabled)
           .map((plugin) => plugin.manifest.id),
         sidebarPages,
+        shown,
       ),
-    [catalog, saved, sidebarPages],
+    [catalog, saved, sidebarPages, shown],
   );
 
   // Turning a plugin on pins it, wherever it was turned on. Waits for the
@@ -71,13 +76,13 @@ export function usePluginNavigation({
         .map((plugin) => plugin.manifest.id)
         .sort(),
       pins,
-      (pins, ids) => addPinsByLabel(pins, ids, sidebarPages),
+      (pins, ids) => addPinsByLabel(pins, ids, sidebarPages, shown),
       // Only a running plugin with a page here can show as a pin.
       (id) =>
         activation[id]?.status === "active" &&
         sidebarPages.some((page) => page.pluginId === id),
     );
-  }, [catalog, activation, pins, ready, sidebarPages]);
+  }, [catalog, activation, pins, ready, sidebarPages, shown]);
 
   const entries = useMemo((): readonly AllPluginsEntry[] => {
     const pinned = new Map((pins ?? []).map((id, index) => [id, index]));
@@ -107,11 +112,11 @@ export function usePluginNavigation({
       const current = pins ?? [];
       savePluginPins(
         on
-          ? addPinsByLabel(current, [id], sidebarPages)
+          ? addPinsByLabel(current, [id], sidebarPages, shown)
           : current.filter((pinned) => pinned !== id),
       );
     },
-    [pins, sidebarPages],
+    [pins, sidebarPages, shown],
   );
   const reorder = useCallback(
     (ids: readonly string[]) => {

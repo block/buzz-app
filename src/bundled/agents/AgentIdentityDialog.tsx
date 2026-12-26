@@ -25,12 +25,17 @@ export function AgentIdentityDialog({
   agent,
   agents,
   onClose,
+  onSaved,
   finalFocus,
   communities,
 }: {
   agent: Agent;
   agents: Agents;
   onClose(): void;
+  /** Called once the avatar change has saved, just before the dialog closes. */
+  /** Runs once the avatar saved, before the dialog closes. A rejection keeps
+   * it open with its message; saving again retries only this. */
+  onSaved?(): unknown;
   finalFocus: RefObject<HTMLButtonElement | null>;
   communities?: CommunityReader | undefined;
 }) {
@@ -49,6 +54,7 @@ export function AgentIdentityDialog({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [avatarBusy, setAvatarBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
   const avatarRef = useRef<AvatarPrepare>(null);
   // A source's tab with no pick yet changes nothing: Save stays off, Escape
   // closes and Remove avatar stays for the picture beneath.
@@ -64,12 +70,16 @@ export function AgentIdentityDialog({
   const form = useId();
   const save = async () => {
     const picker = avatarRef.current;
-    if (pending || avatarBusy || !changed || !picker) return;
+    if (pending || avatarBusy || (!changed && !saved) || !picker) return;
     setPending(true);
     setError("");
     try {
-      const picture = await picker.prepare(agent.relay);
-      await agents.save(agent.key, { picture: picture || null });
+      if (!saved) {
+        const picture = await picker.prepare(agent.relay);
+        await agents.save(agent.key, { picture: picture || null });
+        setSaved(true);
+      }
+      await onSaved?.();
       onClose();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -128,7 +138,7 @@ export function AgentIdentityDialog({
           type="submit"
           form={form}
           loading={pending}
-          disabled={pending || avatarBusy || !changed}
+          disabled={pending || avatarBusy || (!changed && !saved)}
         >
           Save changes
         </Button>

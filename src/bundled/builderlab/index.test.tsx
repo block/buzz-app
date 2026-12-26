@@ -1330,7 +1330,6 @@ it.for([
           agent_pubkey: hostedKey,
           community_url: "wss://community.example",
           agent_name: "Renamed",
-          agent_picture_url: "",
         },
       ]);
       expect(agents.find(hostedKey)).toMatchObject({ name: "Renamed" });

@@ -216,6 +216,7 @@ import { inFieldOutsideComposer } from "./conversation-rows";
 import styles from "./Channels.module.css";
 import { BOARD_MAIN_MIN_REM } from "./panel-split";
 import type { CommunityReader } from "../../features/communities/service";
+import { useDefaultChannelHeld } from "../../features/channels/default-hold";
 import { avatarMedia } from "../../shared/avatar-source";
 import {
   type FocusPublisher,
@@ -589,6 +590,9 @@ function ChannelWorkspace({
   const [selected, setSelected] = useState<string | undefined>(() =>
     readView(scope, "selected-channel", undefined),
   );
+  // A new member's first conversation, being set up elsewhere, opens instead
+  // of the community's default channel; until then Messages keeps loading.
+  const defaultHeld = useDefaultChannelHeld(scope);
   const handoff = useChannelNavigation();
   const clearPreparingDm = handoff?.clearPreparingDm;
   useEffect(() => {
@@ -801,14 +805,19 @@ function ChannelWorkspace({
         // A computed choice stays put while its channel is listed, so a channel
         // flagged or added later never swaps the one being read.
         channels.find((channel) => channel.id === chosen.current) ??
-        // A new member lands in the community's default channel when it has one.
-        channels.find(
-          (channel) => channel.autoJoin && channel.channelType !== "solo",
-        ) ??
-        channels.find((item) => item.channelType !== "solo"));
+        (defaultHeld
+          ? undefined
+          : // A new member lands in the community's default channel when it has one.
+            (channels.find(
+              (channel) => channel.autoJoin && channel.channelType !== "solo",
+            ) ?? channels.find((item) => item.channelType !== "solo"))));
   // Exact links and saved selections must respect the same Huddle-only entry point.
   const resolving =
     resolvingMembership ||
+    (defaultHeld &&
+      !destinationChannel &&
+      !emptyDestination &&
+      !requestedDestination) ||
     (list.status !== "error" && !!requestedDestination?.metadataPending);
   const current =
     requestedDestination?.huddle || requestedDestination?.metadataPending

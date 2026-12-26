@@ -1,4 +1,5 @@
 import { threadChannel, threadReference } from "./thread-reference";
+import { greetedFirstDmAgent } from "../agents/first-dm";
 import type { LocalAgentSource } from "../agents/local-activity";
 // FOUNDATION: One relay session owns reads, local intent, delivery and shared views.
 import { mergeLegacyWorkspaces } from "./workspace-migration";
@@ -5075,6 +5076,7 @@ export function createRelaySession(
               });
             }
           : undefined,
+        (channelId) => greetedFirstDmAgent(readScope, channelId),
       ),
       /** UI eligibility only; signing/publication recheck the same role proof. */
       canRetry(event: Pick<EventData, "kind" | "tags">) {

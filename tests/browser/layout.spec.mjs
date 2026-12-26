@@ -70,11 +70,12 @@ const companionLauncher = (page, name) =>
   button(page, name).and(page.locator("button[aria-expanded]"));
 // Every page is a row in the Messages sidebar's Plugins card.
 const destinationTitles = ["Create an agent", "Workflows"];
+const PERSONAL_ORDER = ["Workflows", "Your agent"];
 const dockDestinations = (page, options = {}) =>
   page
     .getByRole("navigation", { name: "Pages", ...options })
     .getByRole("button", {
-      name: /^(Create an agent|Bestie|Workflows)(?: \d+ unread)?$/,
+      name: /^(Create an agent|Your agent|Workflows)(?: \d+ unread)?$/,
       ...options,
     });
 const companionReadingTest = readingTest.extend({ companionFixture: true });
@@ -148,7 +149,7 @@ async function link(page, app, target) {
     );
   });
 }
-async function shellFits(page, width, bestieLabel = "Create an agent") {
+async function shellFits(page, width, order = destinationTitles) {
   // The Workflows page renders no toggle at wide widths, so settle only when
   // the drawer is in play.
   if (width <= 650) await settleShellToggle(page);
@@ -162,7 +163,7 @@ async function shellFits(page, width, bestieLabel = "Create an agent") {
     exact: true,
   });
   const destinations = dockDestinations(page);
-  await expect(destinations).toHaveText([bestieLabel, "Workflows"]);
+  await expect(destinations).toHaveText(order);
   const sidebarBounds = await box(sidebar);
   // Pages, including the bundled Drafts & sent, are rows of the sidebar's
   // Plugins card. A row's draft count may follow its label.
@@ -413,15 +414,25 @@ test("joined sidebar and workspace surface, real link panel and compact communit
   await openPluginView(page, "Installed plugins");
   const projects = pluginAction(page, "Workflows");
   const search = page.getByRole("dialog", { name: "Search Buzz", exact: true });
+  const field = search.getByRole("combobox", {
+    name: "Search Buzz",
+    exact: true,
+  });
+  // Search reopens with the query it last closed on, so the field must hold
+  // each query before its results count.
+  const query = async (text) => {
+    await expect(field).toBeFocused();
+    await field.fill(text);
+    await expect(field).toHaveValue(text);
+  };
   // Header search is inert behind Settings; close it to read the palette.
   const expectWorkflowsChoice = async (count) => {
     await closeSettings(page);
-    const choices = await pageChoices(page, "Messages");
+    const choices = await pageChoices(page);
+    await query("Messages");
     // Messages proves the Pages group rendered before counting Workflows.
     await expect(pageChoice(choices, "Messages")).toBeVisible();
-    await page
-      .getByRole("combobox", { name: "Search Buzz", exact: true })
-      .fill("Workflows");
+    await query("Workflows");
     await expect(pageChoice(choices, "Workflows")).toHaveCount(count);
     await page.keyboard.press("Escape");
     await expect(search).toHaveCount(0);
@@ -899,7 +910,7 @@ companionTest(
       [390, 400],
     ]) {
       await page.setViewportSize({ width, height });
-      await shellFits(page, width, "Bestie");
+      await shellFits(page, width, PERSONAL_ORDER);
       await expect(
         button(page, "Close Companion fixture panel"),
       ).toBeInViewport();

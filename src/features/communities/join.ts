@@ -1,3 +1,10 @@
+import {
+  DEFAULT_HOLD_MS,
+  freshJoinsHeld,
+  holdDefaultChannel,
+} from "../channels/default-hold";
+import { relayPartition } from "../relay/partition";
+import { communityDestination } from "./destination";
 import { keptHandle } from "../profiles/share-time-zone";
 import { communityRequest, inspectProfile, publishProfile } from "./api";
 import {
@@ -127,6 +134,7 @@ export async function completeJoin({
   publish,
   communities,
   current,
+  covered = () => false,
 }: {
   community: string;
   membership: Membership;
@@ -136,13 +144,20 @@ export async function completeJoin({
   publish?: PersonalProfile | undefined;
   communities: Pick<Communities, "joined" | "snapshot">;
   current: Current;
+  /** Whether a signed-in hosted account covers this community now, so its
+   * provider may set up the member's first conversation; asked as the
+   * membership is saved. */
+  covered?: () => boolean;
 }): Promise<boolean> {
   let transaction = entry;
   let next: PersonalProfile;
+  // Whether the member had no profile in this community before this join.
+  let fresh = !found.exists;
   if (publish) {
     transaction = journal?.begin(community, publish);
     const read = await inspectProfile(community);
     if (!current(transaction)) return false;
+    fresh = !read.exists;
     next =
       read.exists && profilesEqual(publish, read.profile)
         ? publish
@@ -183,6 +198,14 @@ export async function completeJoin({
     next = found.exists ? found.profile : communities.snapshot().profile;
   }
   if (!current(transaction)) return false;
+  // Set before the membership, and so Messages, exists.
+  const viewer = communities.snapshot().viewer;
+  if (fresh && viewer && freshJoinsHeld() && covered())
+    holdDefaultChannel(
+      // A configured ID resolves to its relay, as the session's scope does.
+      relayPartition(communityDestination(community).url, viewer),
+      DEFAULT_HOLD_MS,
+    );
   communities.joined(
     membership,
     profileDefault(next, communities.snapshot().profile, community),

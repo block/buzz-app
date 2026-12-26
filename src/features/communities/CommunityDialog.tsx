@@ -389,6 +389,7 @@ export function CommunityDialog({
           await askAgain(destination.url);
           const done = await completeJoin({
             community: id,
+            covered: () => accountConsents(federatedIdentity, destination.url),
             membership: {
               id,
               name:

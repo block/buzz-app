@@ -797,6 +797,7 @@ test("virtualized Activity restores scroll position, anchors live arrivals, and 
   await scroller.evaluate((el) => {
     el.scrollTop = 1600;
   });
+  await settle(page, scroller);
   await expect.poll(topRowText).not.toBeNull();
   const topBeforeCover = await topRowText();
   await threadTab.click();
@@ -839,6 +840,9 @@ test("virtualized Activity restores scroll position, anchors live arrivals, and 
   await scroller.evaluate((el) => {
     el.scrollTop = 0;
   });
+  // Virtua remeasures rows at the new width and disables pointer events while scrolling.
+  await settle(page, scroller);
+  await expect(list).toHaveCSS("pointer-events", "auto");
   const secondRowButton = rows.nth(1).getByRole("button", { name: /^Open / });
   await expect(secondRowButton).toBeVisible();
   await expect

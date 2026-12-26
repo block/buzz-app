@@ -227,11 +227,16 @@ function afterIdle(callback: () => void) {
 function openingEstimate(
   rows: readonly TimelineRow[],
   folded: ReadonlySet<string>,
+  empty: ((index: number) => boolean) | undefined,
 ): VirtualizerHandle["cache"] {
-  const sample = rows.slice(-12);
+  const from = Math.max(0, rows.length - 12);
+  const sample = rows.slice(from);
   if (!sample.length) return [[], 40];
   let pixels = 0;
-  for (const row of sample) {
+  // Slots Virtua starts at 0 take no share of the estimate.
+  let slots = 0;
+  for (const [index, row] of sample.entries()) {
+    if (!empty?.(from + index)) slots++;
     // Folded rows still occupy a slot, but add no height. Most details
     // show only a brief. Approximate its first block and four-line cap
     // without parsing Markdown on the switch.
@@ -251,7 +256,7 @@ function openingEstimate(
   }
   // Virtua fills an empty size list with unmeasured entries. Using
   // itemSize here would disable its automatic estimation for this visit.
-  return [[], Math.max(40, Math.round(pixels / sample.length))];
+  return [[], Math.max(40, Math.round(pixels / Math.max(1, slots)))];
 }
 
 /** With restored geometry, Virtua already knows which rows fill the
@@ -270,7 +275,9 @@ function DeferredVirtualizer({
   foldedActivity: ReadonlySet<string>;
 }) {
   const [cache] = useState(
-    () => props.cache ?? openingEstimate(props.data, foldedActivity),
+    () =>
+      props.cache ??
+      openingEstimate(props.data, foldedActivity, props.emptyItem),
   );
   const openingBuffer = props.cache ? 0 : OPEN_BUFFER_PX;
   const { scrollRef, ref } = props;
@@ -310,6 +317,11 @@ function DeferredVirtualizer({
       bufferSize={buffered ? SCROLL_BUFFER_PX : openingBuffer}
     />
   );
+}
+/** The scroll height with any page Virtua holds above the range during a
+ * trackpad wheel, where the first row sits above offset 0. */
+function loadedHeight(element: HTMLElement, handle: VirtualizerHandle | null) {
+  return element.scrollHeight - (handle?.getItemOffset(0) ?? 0);
 }
 // Older pages a visit reads unasked, and the screens of history they keep
 // above the reader so a fling on open stays inside loaded rows.
@@ -3003,7 +3015,11 @@ function Timeline({
     // read that ended without adding height times nothing.
     const requested = olderRequested.current;
     olderRequested.current = undefined;
-    if (requested && (scroller.current?.scrollHeight ?? 0) > requested.height)
+    if (
+      requested &&
+      scroller.current &&
+      loadedHeight(scroller.current, handle.current) > requested.height
+    )
       observeRoundTrip(pace.current, performance.now() - requested.at);
   }, [window.loadingOlder]);
   const loadNearTop = useCallback(
@@ -3018,7 +3034,7 @@ function Timeline({
         performance.now(),
         top,
         element.clientHeight,
-        element.scrollHeight / Math.max(1, window.rows.length),
+        loadedHeight(element, handle.current) / Math.max(1, window.rows.length),
       );
       // A read-ahead the reader scrolls into reach of is theirs now, and
       // survives leaving the channel as their own reads do.
@@ -3047,7 +3063,7 @@ function Timeline({
       if (after.loadingOlder)
         olderRequested.current = {
           at: performance.now(),
-          height: element.scrollHeight,
+          height: loadedHeight(element, handle.current),
         };
       olderDemand.current =
         window.freshness === "cached" &&
@@ -3170,7 +3186,7 @@ function Timeline({
     if (opening) startFeedback();
     olderRequested.current = {
       at: performance.now(),
-      height: element.scrollHeight,
+      height: loadedHeight(element, handle.current),
     };
     fillPages.current++;
     fillLanding.current = true;
@@ -3412,18 +3428,6 @@ function Timeline({
       {width > 0 && (
         <DeferredVirtualizer
           foldedActivity={foldedActivity}
-          startAtBottom={
-            rows.length > 0 &&
-            size.height > 0 &&
-            (initialPosition?.bottom || !initialPosition?.anchor) &&
-            !targetId &&
-            !returning &&
-            !revealMessageId &&
-            !window.hasNewer &&
-            !intent.current
-          }
-          ref={handle}
-          scrollRef={scroller}
           // A folded row keeps its slot but renders nothing. Virtua would
           // size the slot like an average row until it mounts, so a page of
           // folded rows lands too tall and shrinks under the reader.
@@ -3436,6 +3440,18 @@ function Timeline({
               id !== newMessageBoundaryId
             );
           }}
+          startAtBottom={
+            rows.length > 0 &&
+            size.height > 0 &&
+            (initialPosition?.bottom || !initialPosition?.anchor) &&
+            !targetId &&
+            !returning &&
+            !revealMessageId &&
+            !window.hasNewer &&
+            !intent.current
+          }
+          ref={handle}
+          scrollRef={scroller}
           // Before Virtua measures its viewport there is no reading position
           // to preserve; shifting then can freeze its initial empty range.
           shift={prepend && !!handle.current?.viewportSize}

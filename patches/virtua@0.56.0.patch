@@ -1,5 +1,5 @@
 diff --git a/lib/index.js b/lib/index.js
-index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc394280437 100644
+index 107e6871c670d58f40ded2b03cac928983b64102..a2dfec39c0f4f536461f426198378b6072460ee6 100644
 --- a/lib/index.js
 +++ b/lib/index.js
 @@ -6,6 +6,13 @@ import { jsx as c } from "react/jsx-runtime";
@@ -16,7 +16,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc3
  var a, u = [], {min: d, max: h, abs: g, floor: $} = Math, p = (e, t, o) => h(t, d(o, e)), m = e => e.sort((e, t) => e - t), w = setTimeout, _ = clearTimeout, S = "function" == typeof queueMicrotask ? queueMicrotask : e => {
      Promise.resolve().then(e);
  }, v = () => {
-@@ -17,16 +24,42 @@ var a, u = [], {min: d, max: h, abs: g, floor: $} = Math, p = (e, t, o) => h(t,
+@@ -17,16 +24,44 @@ var a, u = [], {min: d, max: h, abs: g, floor: $} = Math, p = (e, t, o) => h(t,
  a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
      const r = e.l(), s = t.i(r);
      t.u(o, n) && e.h(6, t.i(r) - s);
@@ -30,7 +30,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc3
 +    // A shift compensates every resize until scroll-end, a 150ms timer from
 +    // its jump's scroll event, but the rows it prepends measure in the frame
 +    // after that jump. Count the rows it awaits so a late frame cannot lose them.
-+    let shiftEnd = 0, shiftIdle = !1, wheel = !1;
++    let shiftEnd = 0, shiftIdle = !1, wheel = !1, wheelShift = !1;
 +    // Mac trackpad scrolling keeps the native range in the same coordinates
 +    // as the translated rows. Otherwise a run of zero-height titles can
 +    // shrink the end past the reader and clamp the very next wheel step.
@@ -58,11 +58,13 @@ index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc3
      }, M = e => {
          const o = l();
 -        if (2 === z) return o;
-+        if (2 === z) return shiftAnchor(o);
++        // Rows a shift moved to a new index anchor as in shift mode when a
++        // wheel took the shift, such as the former first row losing its header.
++        if (2 === z || e && wheelShift) return shiftAnchor(o);
          if (e) return 0;
          if (x && 1 === z) return d(x[0], o);
          const n = T();
-@@ -41,7 +74,9 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -41,7 +76,9 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
              let o, n;
              if (!b || a || S) [o, n] = I; else {
                  let r = T(), l = r + $;
@@ -73,7 +75,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc3
                  x && (o = d(o, x[0]), n = h(n, x[1]));
              }
              return [ o, d(n, l() - 1) ];
-@@ -52,32 +87,76 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -52,32 +89,76 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          T: () => 0 !== v,
          o: () => $,
          k: () => p,
@@ -87,7 +89,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc3
 +            // A wheel that starts, or goes on, after a shift takes over from
 +            // shift mode: it holds the rows still measuring above the reader,
 +            // where shift mode would write the offset for each until idle.
-+            e && 2 === z && !x && isMacWebKit() && (z = 0, shiftEnd = 0, shiftIdle = !1);
++            e && 2 === z && !x && isMacWebKit() && (z = 0, shiftEnd = 0, shiftIdle = !1, wheelShift = !0);
 +            e ? wheel = 0 === z && !x : release(null === e);
 +        },
          M: e => (R.add(e), () => {
@@ -128,7 +130,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc3
  
                case 2:
 -                d = 8, 0 !== v && (w += _, _ = 0, d += 1), v = 0, z = 0, x = null;
-+                d = 8, 0 !== v && (w += _, _ = 0, d += 1), v = 0, x = null;
++                d = 8, 0 !== v && (w += _, _ = 0, d += 1), v = 0, x = null, wheelShift = !1;
 +                // A wheel's released hold is pending even if the direction is idle.
 +                w && (d |= 1);
 +                // Keep shift policy while mounted rows the shift prepended are
@@ -158,7 +160,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc3
                  }
                  break;
  
-@@ -88,8 +167,29 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -88,8 +169,29 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
                case 5:
                  if (n !== l()) {
                      if (c) {
@@ -184,12 +186,12 @@ index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc3
 +                        // they land now with whatever is held, in one write. The
 +                        // wheel stays armed either way: shift mode would write
 +                        // for every row that measures until idle.
-+                        wheel && isMacWebKit() && 0 === z && delta > 0 ? O() > 0 ? _ += s() - e : (w += s() - e + _, 
-+                        _ = 0) : (C(s() - e), z = 2);
++                        wheel && isMacWebKit() && 0 === z && delta > 0 ? (wheelShift = !0, O() > 0 ? _ += s() - e : (w += s() - e + _, 
++                        _ = 0)) : (C(s() - e), z = 2);
                      } else i(n);
                      d = 1;
                  }
-@@ -104,11 +204,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -104,11 +206,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
                  break;
  
                case 8:
@@ -205,7 +207,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc3
              }
              d && (u = 1 + (2147483647 & u), R.forEach(e => {
                  e(d, f);
-@@ -126,10 +228,17 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -126,10 +230,17 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          e(t) <= o ? (s = t, n = t + 1) : r = t - 1;
      }
      return s;
@@ -224,7 +226,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc3
      const i = [ 0 ], c = e => {
          const t = l.length + 1;
          for (let o = e; o < t; o++) {
-@@ -171,7 +280,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -171,7 +282,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          S: () => e,
          v: (t, o) => {
              const n = t - e;
@@ -233,7 +235,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc3
          },
          I: () => s,
          A: () => [ l.slice(), n ]
-@@ -415,26 +524,62 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -415,26 +526,62 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          }
      };
  }, j = (e, t, o, n, r, s, l, i) => {
@@ -303,7 +305,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc3
          passive: !0
      }), o.addEventListener("touchstart", R, {
          passive: !0
-@@ -446,20 +591,46 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -446,20 +593,46 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          D: () => {
              m() !== e.O() ? I() : i && e.h(7, i());
          },
@@ -355,7 +357,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc3
              }
              return o;
          },
-@@ -488,7 +659,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -488,7 +661,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          }
      };
  }, G = (e, t, o) => {
@@ -384,7 +386,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc3
      const i = /* @__PURE__ */ new Map, c = /* @__PURE__ */ new WeakMap, f = J(s => {
          const l = [], f = [];
          for (const {target: a, contentRect: {width: u, height: d}} of s) if (a === n) (u || d) && (r.D(), 
-@@ -502,7 +693,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -502,7 +695,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
      });
      return {
          N(l, i = l.parentElement) {
@@ -399,7 +401,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc3
                  const e = o ? "overflowX" : "overflowY", t = i.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -510,7 +707,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -510,7 +709,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
              }), s[1](!0);
          },
          U() {
@@ -409,7 +411,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc3
          },
          Z: (e, t) => (i.set(e, t), f.J(e), () => {
              i.delete(e), f.j(e);
-@@ -612,7 +810,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -612,7 +812,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          },
          N(c, a = c.parentElement) {
              f.J(r = a);
@@ -419,7 +421,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc3
                  const e = o ? "overflowX" : "overflowY", t = a.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -678,10 +877,12 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -678,10 +879,12 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          return N(e, t), t;
      })(e);
      return [ e => o[e], o.length ];
@@ -434,7 +436,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc3
          return [ o, t, G(o, t, e), e ];
      });
      L.h(5, R, s), L.h(7, h);
-@@ -713,7 +914,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -713,7 +916,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          get viewportSize() {
              return L.o();
          },
@@ -443,7 +445,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..f1a51aca4a4b928486a17a5e6558fcc3
          getItemOffset: L.i,
          getItemSize: A.m,
          scrollToIndex: H.ee,
-@@ -1268,4 +1469,3 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -1268,4 +1471,3 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
  });
  
  export { ce as VGrid, ne as VList, ue as VMasonry, oe as Virtualizer, he as WindowMasonry, re as WindowVirtualizer };

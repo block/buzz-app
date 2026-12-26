@@ -1358,6 +1358,10 @@ it("gives items the app calls empty no height until they measure otherwise", () 
   // A row that renders after all is measured like any other.
   c.store.h(3, [[0, 80]]);
   expect(c.store.t()).toBe(2080);
+  // Folded rows arriving at the end add nothing either.
+  folded = (index) => index >= 60;
+  c.store.h(5, 70);
+  expect(c.store.t()).toBe(2080);
   c.driver.U();
 });
 
@@ -1388,6 +1392,11 @@ it("keeps a Mac trackpad wheel going when a page lands above it", () => {
   c.move(-30);
   c.prepend(40);
   // The page waits above the scroll range and the reader's rows stay put.
+  expect(c.calls).toEqual([]);
+  expect(c.onScreen(35)).toBe(30);
+  // So do they when the former first row, index 20 now, loses its header.
+  c.store.h(3, [[20, 60]], true);
+  c.flush();
   expect(c.calls).toEqual([]);
   expect(c.onScreen(35)).toBe(30);
   // Its rows measure as the wheel nears them, still without a write.
@@ -1429,11 +1438,11 @@ it("lands a page in one write for a Mac trackpad wheel waiting at the top, then 
   c.viewport.dispatchEvent(new Event("scroll"));
   expect(c.calls).toHaveLength(1);
   expect(c.onScreen(20)).toBe(0);
-  c.move(-50);
+  // Its rows measure before the wheel moves again.
   c.store.h(3, [[5, 40]]);
   c.flush();
   expect(c.calls).toHaveLength(1);
-  expect(c.onScreen(20)).toBe(50);
+  expect(c.onScreen(20)).toBe(0);
   c.driver.U();
 });
 

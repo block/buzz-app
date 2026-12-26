@@ -282,6 +282,6 @@ it("gives folded titles no scroll height before they are measured", async () => 
   const few = range();
   cleanup();
   await mount({ gutter: true, moreTitles: 30, tail: 12, measure: false });
-  expect(few).toBeTruthy();
+  expect(parseFloat(few ?? "")).toBeGreaterThan(0);
   expect(range()).toBe(few);
 });

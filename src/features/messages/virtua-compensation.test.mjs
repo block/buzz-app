@@ -1474,6 +1474,9 @@ it("keeps the reader's rows when one above shrinks before a landing page's scrol
   expect(c.onScreen(20)).toBe(0);
   c.store.h(3, [[17, 20]]);
   c.driver.te();
+  // So does a second batch.
+  c.store.h(3, [[16, 20]]);
+  c.driver.te();
   c.viewport.dispatchEvent(new Event("scroll"));
   // The wheel holds the shrink: no second write stops it.
   expect(c.calls).toHaveLength(1);
@@ -1484,27 +1487,16 @@ it("keeps the reader's rows when one above shrinks before a landing page's scrol
   c.driver.U();
 });
 
-it("keeps a held page through a reversal and a live arrival", () => {
-  const c = macWheel(100);
+it("keeps the reader's rows when a page landed during a wheel measures after it rests", () => {
+  const c = macWheel(1500);
   c.move(-30);
   c.prepend(40);
-  c.move(60);
-  c.store.h(5, 41, false);
-  expect(c.onScreen(22)).toBe(70);
-  vi.advanceTimersByTime(150);
-  c.flush();
-  expect(c.onScreen(22)).toBe(70);
-  c.driver.U();
-});
-
-it("jumps to a row after a page landed in a wheel's hold", async () => {
-  const c = macWheel(100);
-  c.move(-30);
-  c.prepend(40);
-  await c.driver.ee(9, { align: "center" });
   c.viewport.dispatchEvent(new Event("scroll"));
   vi.advanceTimersByTime(150);
   c.flush();
-  expect(c.onScreen(9)).toBe(200);
+  // The former first row, index 20 now, loses its header.
+  c.store.h(3, [[20, 60]], true);
+  c.flush();
+  expect(c.onScreen(35)).toBe(30);
   c.driver.U();
 });

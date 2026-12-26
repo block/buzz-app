@@ -403,7 +403,6 @@ function mountSources(
     },
   );
   const publishes = new Map<string, ComposerCompletionProps["publish"]>();
-  const providerProps = new Map<string, ComposerCompletionProps>();
   let registered = sources.map((source) => {
     const contribution = {
       id: source.id,
@@ -416,9 +415,7 @@ function mountSources(
       ...(source.endKeys ? { endKeys: source.endKeys } : {}),
       match: ({ text, start }) =>
         text.startsWith("@") ? { start: 0, end: start, query: "eng" } : null,
-      component: function Source(props) {
-        const { publish } = props;
-        providerProps.set(source.id, props);
+      component: function Source({ publish }) {
         const result = source.result;
         if (typeof result === "function") result();
         publishes.set(source.id, publish);
@@ -488,7 +485,7 @@ function mountSources(
       registered = registered.filter((contribution) => contribution.id !== id);
       for (const listener of listeners) listener();
     });
-  return { replace, press, publishes, unregister, providerProps };
+  return { replace, press, publishes, unregister };
 }
 const people = (result: Partial<CompletionResult> = {}) =>
   ({
@@ -800,14 +797,6 @@ it("keeps Escape for a supplement that publishes a hold beside an empty winner, 
   ).toBe(true);
   cleanup();
   expect(mountSources([empty, groups(undefined)]).press("Escape")).toBe(false);
-});
-it("tells completion providers that the host holds keys while waiting", () => {
-  const { providerProps } = mountSources([
-    people({ items: [], spaceId: undefined, waiting: true }),
-  ]);
-  const received = providerProps.get("people");
-  expect(received).toBeDefined();
-  expect(received?.holdsKeysWhileWaiting).toBe(true);
 });
 it("holds a pending exact match too while a supplement holds it", async () => {
   const resolve = vi.fn();

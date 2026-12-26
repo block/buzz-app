@@ -620,10 +620,7 @@ function OwnedCompletion({
     // Escape must still dismiss an unpublished provider without advertising a
     // nonexistent listbox. A settled empty result leaves ordinary keys alone;
     // an undecided one still owns the terminator, with nothing to show yet.
-    if (
-      !element ||
-      (!visible && result && !result.spacePending && !result.waiting && !held())
-    )
+    if (!element || (!visible && result && !result.spacePending && !held()))
       return;
     if (visible) {
       element.setAttribute("aria-autocomplete", "list");
@@ -669,8 +666,9 @@ function OwnedCompletion({
       // redirected away from an exact match the display showed: a publication
       // that moves it to another id leaves Space literal. The displayed row
       // is never accepted on its own; only the publication selects.
-      const publication = latest.current.get(contributionKey(provider));
-      const published = held() ? undefined : publication;
+      const published = held()
+        ? undefined
+        : latest.current.get(contributionKey(provider));
       if (
         terminates(event.key) &&
         published?.spaceId &&
@@ -721,7 +719,7 @@ function OwnedCompletion({
       // While results are still arriving, plain Enter waits instead of sending.
       if (
         (event.key === "Enter" || event.key === "Tab") &&
-        (count || published?.spacePending || publication?.waiting)
+        (count || published?.spacePending)
       ) {
         event.preventDefault();
         event.stopPropagation();
@@ -759,7 +757,6 @@ function OwnedCompletion({
               {...context}
               observation={observation}
               query={source.query}
-              holdsKeysWhileWaiting={true}
               publish={publish}
             />,
           );

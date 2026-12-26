@@ -784,6 +784,7 @@ export function useMentionChoices(
     !namesPending(session, directory.people);
   return useMemo(() => {
     const evidence = { pending, missingNames, complete };
+    const spaceId = spaceMention(candidates, local, query, evidence);
     const live = byKey(candidates);
     const choices = (rows ?? []).map((row) => {
       const now = live.get(row.recipient.pubkey);
@@ -827,7 +828,9 @@ export function useMentionChoices(
       agentsPending,
       outsidePending,
       archives,
-      spaceId: spaceMention(candidates, local, query, evidence),
+      // An outside row still held back is not shown, so Space cannot pick it.
+      spaceId:
+        outsidePending && spaceId && !local.has(spaceId) ? undefined : spaceId,
       canSelect: (pubkey: string, space = false) => {
         const fresh = current();
         return (

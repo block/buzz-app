@@ -3109,10 +3109,15 @@ it.each([false, true])(
   },
 );
 
-it.each(["member name", "agent list", "directory and agent list"] as const)(
-  "lets Enter through for Solo mention prose while the %s is loading",
-  async (loading) => {
-    const h = soloMentionOrderFixture("zed is");
+it.each([
+  ["zed is", "member name"],
+  ["zed is", "agent list"],
+  ["zed is", "directory and agent list"],
+  ["sam!", "member name"],
+] as const)(
+  "lets Enter through for Solo mention prose (%s) while the %s is loading",
+  async (query, loading) => {
+    const h = soloMentionOrderFixture(query);
     try {
       if (loading !== "directory and agent list") await h.finishDirectory();
       if (loading === "member name") await h.finishAgents([]);

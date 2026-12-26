@@ -261,7 +261,6 @@ export function completionResult(
   }
   return Object.freeze({
     items: Object.freeze(items),
-    ...(result.waiting === true ? { waiting: true } : {}),
     ...(typeof result.spaceId === "string" && ids.has(result.spaceId)
       ? { spaceId: result.spaceId }
       : {}),

@@ -471,7 +471,7 @@ export function MentionCompletion({
       admitted &&
       model.spaceId === undefined &&
       (quiet || !teams.blocksSpace) &&
-      (model.pending || model.directory.loading) &&
+      (model.pending || model.outsidePending || model.directory.loading) &&
       pendingMentionQuery(query.query) &&
       !continuedMention(
         // A continuing name starts with the query: only indexed matches can
@@ -484,7 +484,6 @@ export function MentionCompletion({
         query.query,
       );
     const withdraw = publish({
-      ...(admitted && model.outsidePending ? { waiting: true } : {}),
       spaceId: quiet
         ? matching.find(({ recipient }) => recipient.pubkey === model.spaceId)
             ?.recipient.pubkey

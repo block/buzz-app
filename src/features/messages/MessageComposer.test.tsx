@@ -23723,6 +23723,46 @@ it.each([
   },
 );
 
+it.each([
+  ["selects a member who turns out to have it", "Sam", "@Sam "],
+  ["returns to text when only the outside person has it", "Pat", "@sam "],
+])(
+  "holds an outside person's exact name on Space while a Solo member's name loads, then %s",
+  async (_, name, text) => {
+    const member = "c".repeat(64);
+    const outside = { pubkey: "f".repeat(64), name: "Sam" };
+    const names = deferred<void>();
+    onTestFinished(() => names.resolve());
+    const people = vi.fn(async () => ({ people: [outside], hasMore: false }));
+    const h = mountSavedSoloMention({
+      member,
+      people,
+      ensure: (ids) =>
+        ids.includes(member) ? names.promise : Promise.resolve(),
+    });
+    h.setLibrary([h.claude]);
+    await h.user.type(h.input(), "@sam");
+    await waitFor(() => expect(people).toHaveBeenCalled());
+    // Only the member's name is still loading.
+    await act(async () => {});
+    expect(screen.getByText("Loading recipients…")).toBeInTheDocument();
+    await h.user.keyboard(" ");
+    const chip = () =>
+      within(h.input()).queryByRole("img", {
+        name: "Resolving mention sam",
+      });
+    expect(chip()).toHaveAttribute("aria-busy", "true");
+    await act(async () => {
+      h.setProfiles(
+        new Map([...h.session.profiles.snapshot(), [member, { name }]]),
+      );
+      names.resolve();
+    });
+    await waitFor(() => expect(chip()).toBeNull());
+    expect(h.input()).toHaveValue(text);
+  },
+);
+
 it("mentions a saved Solo chat's member when the owner's longer-named agent outside it is typed out in full", async () => {
   const h = mountSavedSoloMention();
   h.setLibrary([h.claude, h.code]);

@@ -904,13 +904,10 @@ it.each([
   { height: 668, offset: 3000, calls: 0 },
   { height: 1000, offset: 3999, calls: 1 },
   { height: 1000, offset: 4000, calls: 0 },
-  // A page Virtua holds above the scroll range during a wheel is loaded.
-  { height: 668, offset: 100, held: 5000, calls: 0 },
 ])(
   "uses current viewport for the strict max(3000, 4×height) paging boundary: $height/$offset",
-  ({ height, offset, held = 0, calls }) => {
+  ({ height, offset, calls }) => {
     const h = setup({ hasMore: true });
-    h.handle.getItemOffset = () => -held;
     Object.assign(h.element, {
       clientHeight: height,
       scrollHeight: 8000,

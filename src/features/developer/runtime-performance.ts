@@ -331,7 +331,8 @@ export function createRuntimePerformance() {
       if (!input.ok) current.reads.failed++;
       if (input.priority === "background") current.reads.background++;
     },
-    /** `dropped` and `skipped` count channels the full roster cache left out. */
+    /** `dropped` and `skipped` count what each save left out of a full roster
+     * cache, so a channel that stays out is counted again. */
     rosterCache(
       outcome: "aborted" | "disabled" | "dropped" | "skipped",
       count = 1,

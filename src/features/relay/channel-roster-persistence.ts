@@ -88,7 +88,11 @@ type Tombstone = Pick<Channel, "scope" | "channelId" | "bytes"> & {
 type Row = Channel | Tombstone;
 /** A row to write, and the bytes its channel holds on disk now. */
 type Offer = { row: Channel; size: number; added: boolean };
-type Stored = { size: number; signed: SignedRemoval | undefined };
+type Stored = {
+  size: number;
+  version: Version;
+  signed: SignedRemoval | undefined;
+};
 
 function fresh(savedAt: number, now: number) {
   return Number.isFinite(savedAt) && savedAt <= now && now - savedAt <= MAX_AGE;
@@ -374,12 +378,18 @@ export function createChannelRosterPersistence(
             bytes += row.bytes - size;
             return row;
           };
-          // A row dropped for room still leaves its signed removal.
-          const signedFence = (channelId: string, signed: SignedRemoval) =>
+          // A row dropped for room still refuses an older member list, and
+          // keeps its signed removal, for a day from the drop.
+          const droppedFence = (channelId: string, live: Stored) =>
             fence(
               channelId,
-              { version: signed.version, signed },
-              signed.observedAt,
+              {
+                // A change that did not fit is newer than the saved row.
+                version: growth.get(channelId)?.row.version ?? live.version,
+                acceptSame: true,
+                ...(live.signed ? { signed: live.signed } : {}),
+              },
+              source.savedAt,
             );
           const put = ({ row, size, added }: Offer) => {
             channels.put(row);
@@ -396,15 +406,11 @@ export function createChannelRosterPersistence(
               stored.delete(channelId);
               count--;
               dropped++;
-              let left = 0;
-              if (live.signed) {
-                const row = signedFence(channelId, live.signed);
-                channels.put(row);
-                left = row.bytes;
-              } else channels.delete([scope, channelId]);
-              bytes += left - live.size;
+              const row = droppedFence(channelId, live);
+              channels.put(row);
+              bytes += row.bytes - live.size;
               const offer = growth.get(channelId);
-              if (offer) Object.assign(offer, { size: left, added: true });
+              if (offer) Object.assign(offer, { size: row.bytes, added: true });
             };
             // Fences cannot be dropped, so channels make room for them first.
             for (const id of stored.keys()) {
@@ -418,11 +424,10 @@ export function createChannelRosterPersistence(
               const { channelId, bytes: wanted } = offer.row;
               let excess = bytes + wanted - offer.size - MAX_BYTES;
               const larger: string[] = [];
-              for (const [id, { size, signed }] of stored) {
-                if (excess <= 0 || size <= wanted) break;
-                if (id === channelId) continue;
+              for (const [id, live] of stored) {
+                if (excess <= 0 || live.size <= wanted) break;
                 larger.push(id);
-                excess -= size - (signed ? signedFence(id, signed).bytes : 0);
+                excess -= live.size - droppedFence(id, live).bytes;
               }
               if (excess > 0) {
                 skipped++;
@@ -432,8 +437,6 @@ export function createChannelRosterPersistence(
               }
               for (const id of larger) drop(id);
               put(offer);
-              // Its saved size is out of date, and nothing later displaces it.
-              stored.delete(channelId);
             }
             save();
           };
@@ -456,18 +459,23 @@ export function createChannelRosterPersistence(
                   makeRoom(new Map(found));
                   return;
                 }
-                const [, , channelId, size, , , signedKey] = cursor.key as [
-                  string,
-                  number,
-                  string,
-                  number,
-                  number,
-                  string,
-                  SignedRemovalKey,
-                ];
+                const [, , channelId, size, created_at, id, signedKey] =
+                  cursor.key as [
+                    string,
+                    number,
+                    string,
+                    number,
+                    number,
+                    string,
+                    SignedRemovalKey,
+                  ];
                 found.push([
                   channelId,
-                  { size, signed: signedRemoval(signedKey) },
+                  {
+                    size,
+                    version: { id, created_at },
+                    signed: signedRemoval(signedKey),
+                  },
                 ]);
                 cursor.continue();
               },

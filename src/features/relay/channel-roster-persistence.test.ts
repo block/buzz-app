@@ -200,16 +200,22 @@ async function full() {
   const filler = uuid(101);
   channels.set(filler, entry(filler, 1_700_000_300, savedAt));
   await store.write(source, channels);
-  const padding = MAX_BYTES - (await store.usage());
-  channels.set(filler, entry(filler, 1_700_000_301, savedAt, { padding }));
-  await store.write(source, channels);
-  expect(await store.usage()).toBe(MAX_BYTES);
+  let created = 1_700_000_300;
+  let padding = 0;
+  /** Grows the filler channel until the list is exactly full. */
+  const fill = async () => {
+    padding += MAX_BYTES - (await store.usage());
+    channels.set(filler, entry(filler, ++created, savedAt, { padding }));
+    await store.write(source, channels);
+    expect(await store.usage()).toBe(MAX_BYTES);
+  };
+  await fill();
   /** What a restart would read: each saved channel's events. */
-  const saved = async () => {
+  const saved = async (now = savedAt) => {
     await expectTotalsToMatchRows();
     const events = (await open().read(
       relay.pubkey,
-      savedAt,
+      now,
     )) as readonly RelayEvent[];
     const byChannel = new Map<string, RelayEvent[]>();
     for (const event of events) {
@@ -218,7 +224,7 @@ async function full() {
     }
     return byChannel;
   };
-  return { store, source, savedAt, channels, huge, small, filler, saved };
+  return { store, source, savedAt, channels, huge, small, fill, saved };
 }
 
 const archived = (events: readonly RelayEvent[] | undefined) =>
@@ -250,7 +256,15 @@ it("saves a new channel and an archive when huge member lists fill the cache", a
 it("adds missing channels from a complete scan, then changes nothing", async () => {
   const { store, source, savedAt, channels, saved } = await full();
   const added = [uuid(200), uuid(201)];
-  for (const id of added) channels.set(id, entry(id, 1_700_000_300, savedAt));
+  // The second is large enough that no other large channel now fits beside it.
+  for (const [index, id] of added.entries())
+    channels.set(
+      id,
+      entry(id, 1_700_000_300, savedAt, { members: index ? 300 : 1 }),
+    );
+  // The same size as a saved channel, so neither may push out the other.
+  const twin = uuid(202);
+  channels.set(twin, entry(twin, 1_700_000_300, savedAt, { members: 7900 }));
   const scan = () =>
     store.write(
       source,
@@ -272,21 +286,36 @@ it("adds missing channels from a complete scan, then changes nothing", async () 
 it("leaves out the largest channel rather than keep its outdated copy", async () => {
   const { store, source, savedAt, channels, huge, saved } = await full();
   const largest = huge[0] as string;
-  channels.set(
-    largest,
-    entry(largest, 1_700_000_400, savedAt, { members: 8000, archived: true }),
-  );
+  const update = entry(largest, 1_700_000_400, savedAt, {
+    members: 8000,
+    archived: true,
+  });
+  channels.set(largest, update);
   await store.write(source, channels);
   const after = await saved();
   expect([...channels.keys()].filter((id) => !after.has(id))).toEqual([
     largest,
   ]);
+  // A window that is behind cannot save its older copy in the freed room.
+  channels.set(largest, entry(largest, 1_700_000_350, savedAt));
+  await store.write(source, channels);
+  expect((await saved()).has(largest)).toBe(false);
+  // The update itself is saved once removing another channel makes room.
+  const other = huge[1] as string;
+  channels.delete(other);
+  channels.set(largest, update);
+  await store.write(
+    source,
+    channels,
+    new Map([[other, { observedAt: savedAt + 1 }]]),
+  );
+  expect((await saved()).has(largest)).toBe(true);
 });
 
 it("keeps a signed removal when it drops the channel for room", async () => {
-  const { store, source, savedAt, channels, huge, saved } = await full();
+  const { store, source, savedAt, channels, huge, fill, saved } = await full();
   const largest = huge[0] as string;
-  // Removed at 200, then back under the list signed at 300.
+  // Removed at 200, then back under a list signed at 301.
   const removal = { id: "f".repeat(64), created_at: 1_700_000_200 };
   channels.delete(largest);
   await store.write(
@@ -297,20 +326,32 @@ it("keeps a signed removal when it drops the channel for room", async () => {
   // The kept removal takes room, so the channel returns a little smaller.
   channels.set(
     largest,
-    entry(largest, 1_700_000_300, savedAt, { members: 7995 }),
+    entry(largest, 1_700_000_301, savedAt, { members: 7995 }),
   );
   await store.write(source, channels);
+  await fill();
+  // Dropping the largest would not quite make room: it leaves a record behind.
+  const close = uuid(201);
+  channels.set(close, entry(close, 1_700_000_300, savedAt, { members: 7995 }));
+  await store.write(source, channels);
+  const kept = await saved();
+  expect([kept.has(largest), kept.has(close)]).toEqual([true, false]);
+  channels.delete(close);
+  // A later save drops it for a small channel.
+  const later = { ...source, savedAt: savedAt + 1000 };
   const added = uuid(200);
   channels.set(added, entry(added, 1_700_000_300, savedAt));
-  await store.write(source, channels);
-  expect((await saved()).has(largest)).toBe(false);
-  // A list older than the removal is refused, though it is small enough to fit.
+  await store.write(later, channels);
+  expect((await saved(later.savedAt)).has(largest)).toBe(false);
+  // The removal is still kept a day after it was observed: a list older than it
+  // is refused, though it is small enough to fit.
+  const nextDay = { ...source, savedAt: savedAt + 24 * 60 * 60 * 1000 };
   channels.set(largest, entry(largest, 1_700_000_100, savedAt));
-  await store.write(source, channels);
-  expect((await saved()).has(largest)).toBe(false);
+  await store.write(nextDay, channels);
+  expect((await saved(nextDay.savedAt)).has(largest)).toBe(false);
   channels.set(largest, entry(largest, 1_700_000_400, savedAt));
-  await store.write(source, channels);
-  expect((await saved()).has(largest)).toBe(true);
+  await store.write(nextDay, channels);
+  expect((await saved(nextDay.savedAt)).has(largest)).toBe(true);
 });
 
 it("drops the largest channel to hold a removal in a full cache", async () => {

@@ -283,6 +283,13 @@ export function ChannelsPage({
   const session = useRelayConnection(relay);
   const openSwitcher = useContext(OpenCommunitySwitcher);
   const sessionNavigation = navigation?.forSession(relay, session);
+  const startup = useRef<StartupFallback>({});
+  if (startup.current.scope !== session.scope)
+    startup.current = { scope: session.scope };
+  // Once someone reads or types in a fallback, it is not swapped from under them.
+  const keepShown = () => {
+    startup.current.kept ??= startup.current.shown;
+  };
   // An opening visit's deadline bounds Connecting; once it has settled, a
   // retrying connection is a failure that keeps trying, not a connection.
   // Only that case reads the visit, so only it follows the visit settling.
@@ -344,7 +351,13 @@ export function ChannelsPage({
     session.denied,
   ]);
   return (
-    <section className={styles.root} aria-label="Channels">
+    <section
+      className={styles.root}
+      aria-label="Channels"
+      onPointerDownCapture={keepShown}
+      onKeyDownCapture={keepShown}
+      onWheelCapture={keepShown}
+    >
       {session.status !== "ready" && !session.cached ? (
         <PanelFrame scope={session.scope} companion={companion}>
           {session.status === "disconnected" ? (
@@ -425,6 +438,7 @@ export function ChannelsPage({
           navigation={retireDetail ? undefined : sessionNavigation}
           navigator={navigator}
           viewer={session.viewer}
+          startup={startup}
           panels={panels}
           archive={archive}
           read={read}
@@ -474,6 +488,16 @@ function LiveNewMessage(
 
 const subscribeNever = () => () => {};
 
+type StartupFallback = {
+  scope?: string | undefined;
+  /** The stand-in on screen while the saved channel may still be listed. */
+  shown?: string | undefined;
+  /** A stand-in the person has started using. */
+  kept?: string | undefined;
+  /** The visit that opened on a stand-in, so it still has no address. */
+  visit?: string | undefined;
+};
+
 function ChannelWorkspace({
   extensions,
   chatMenus,
@@ -486,6 +510,7 @@ function ChannelWorkspace({
   navigation,
   navigator,
   viewer,
+  startup,
   agents,
   communities,
   archive,
@@ -510,6 +535,7 @@ function ChannelWorkspace({
   navigation?: PageNavigation | undefined;
   navigator: Navigation;
   viewer?: string | undefined;
+  startup: RefObject<StartupFallback>;
   queries: RelaySession;
   cached: boolean;
   relay: RelayData;
@@ -545,6 +571,13 @@ function ChannelWorkspace({
   );
   const list = useChannelRoster(queries.channels);
   const initialList = useRef(list);
+  const readRosterComplete = () =>
+    queries.channels.list().rosterAsOf !== undefined;
+  const rosterComplete = useSyncExternalStore(
+    queries.channels.subscribeList,
+    readRosterComplete,
+    readRosterComplete,
+  );
   useFirstChannel({ scope, cached, queries, list, membership });
   const preferences = useSidebarPreferences(queries.sidebarPreferences);
   useEffect(() => {
@@ -597,6 +630,7 @@ function ChannelWorkspace({
   }, [composingMessage, clearPreparingDm]);
   const navigate = useCallback(
     (id: string) => {
+      startup.current.kept = undefined;
       setSelected(id);
       writeView(scope, "selected-channel", id);
       if (navigator && viewer) {
@@ -611,7 +645,7 @@ function ChannelWorkspace({
         });
       }
     },
-    [navigator, viewer, scope],
+    [navigator, viewer, scope, startup],
   );
   // A send or open that finishes behind the Settings modal must not navigate
   // away from Settings, which would discard its unsaved edits.
@@ -797,6 +831,7 @@ function ChannelWorkspace({
     : destinationChannel
       ? (listedDestination ?? previewChannel)
       : (previewChannel ??
+        channels.find((channel) => channel.id === startup.current.kept) ??
         channels.find((channel) => channel.id === selected) ??
         // A computed choice stays put while its channel is listed, so a channel
         // flagged or added later never swaps the one being read.
@@ -814,7 +849,18 @@ function ChannelWorkspace({
     requestedDestination?.huddle || requestedDestination?.metadataPending
       ? undefined
       : requestedDestination;
+  // A stand-in for a saved channel that the list may still hold is never saved.
+  const standIn =
+    !emptyDestination &&
+    !destinationChannel &&
+    !previewChannel &&
+    !!selected &&
+    !!current &&
+    current.id !== selected &&
+    (!rosterComplete || channels.some((channel) => channel.id === selected));
   useLayoutEffect(() => {
+    startup.current.shown = standIn ? current?.id : undefined;
+    if (destinationChannel) startup.current.kept = undefined;
     // An open draft resolves nothing; keep the choice for when it closes.
     if (requestedDestination) chosen.current = requestedDestination.id;
     visiblePreview.current =
@@ -948,8 +994,13 @@ function ChannelWorkspace({
     )
       navigation?.complete({ status: "opened" });
     if (!requestedChannel && current && navigation && viewer) {
-      // Resolve the saved default within this attempt, keeping its caller and deadline.
-      navigation.resolve({
+      if (standIn) {
+        // An address would save it, so the visit opens without one.
+        startup.current.visit = navigation.entryId;
+        navigation.complete({ status: "opened" });
+        return;
+      }
+      const target = {
         version: 1,
         kind: "conversation",
         channelId: current.id,
@@ -957,7 +1008,18 @@ function ChannelWorkspace({
           viewer,
           communityOrigin: scope.slice(0, -(viewer.length + 1)),
         },
-      });
+      } as const;
+      // Resolve the saved default within this attempt, keeping its caller and deadline.
+      if (
+        !navigation.resolve(target) &&
+        startup.current.visit === navigation.entryId &&
+        navigator.snapshot().entry.id === navigation.entryId
+      )
+        void navigator.open(target, {
+          replace: true,
+          focus: "preserve",
+          sidebar: "preserve",
+        });
     }
   }, [
     cached,
@@ -970,6 +1032,9 @@ function ChannelWorkspace({
     current,
     list,
     navigation,
+    navigator,
+    standIn,
+    startup,
     viewer,
     scope,
   ]);

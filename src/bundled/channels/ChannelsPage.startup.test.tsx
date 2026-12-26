@@ -216,7 +216,6 @@ it("never saves the stand-in shown while the saved channel is not yet listed", a
   f.mount();
   await composer("General");
   expect(f.saved()).toBe(saved);
-  expect(f.target()).toMatchObject({ kind: "page" });
   expect(f.navigator.snapshot().status).toBe("opened");
   f.connect();
   await composer("General");
@@ -250,7 +249,7 @@ it.each(["pointerDown", "keyDown", "wheel"] as const)(
       screen.queryByRole("textbox", { name: "Message #Wanted" }),
     ).toBeNull();
     expect(f.saved()).toBe(saved);
-    expect(f.target()).toMatchObject({ kind: "page" });
+    expect(f.target()).toMatchObject({ channelId: general });
   },
 );
 
@@ -291,4 +290,22 @@ it("saves a channel the person opens from a stand-in", async () => {
   });
   await composer("General");
   expect(f.saved()).toBe(general);
+});
+
+it("opens Members over a stand-in without saving it", async () => {
+  const f = startup();
+  f.mount();
+  await composer("General");
+  const members = screen.getByRole("button", {
+    name: "Manage members of General",
+  });
+  fireEvent.pointerDown(members);
+  fireEvent.click(members);
+  expect(f.target()).toMatchObject({ channelId: general, panel: "members" });
+  act(() => f.navigator.back());
+  f.connect();
+  f.listed(true);
+  await composer("General");
+  expect(f.target()).not.toHaveProperty("panel");
+  expect(f.saved()).toBe(saved);
 });

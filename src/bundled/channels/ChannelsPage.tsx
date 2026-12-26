@@ -286,9 +286,9 @@ export function ChannelsPage({
   const startup = useRef<StartupFallback>({});
   if (startup.current.scope !== session.scope)
     startup.current = { scope: session.scope };
-  // Once someone reads or types in a fallback, it is not swapped from under them.
+  // Once someone reads or types in a stand-in, it is not swapped from under them.
   const keepShown = () => {
-    startup.current.kept ??= startup.current.shown;
+    if (startup.current.standIn) startup.current.standIn.used = true;
   };
   // An opening visit's deadline bounds Connecting; once it has settled, a
   // retrying connection is a failure that keeps trying, not a connection.
@@ -490,12 +490,15 @@ const subscribeNever = () => () => {};
 
 type StartupFallback = {
   scope?: string | undefined;
-  /** The stand-in on screen while the saved channel may still be listed. */
-  shown?: string | undefined;
-  /** A stand-in the person has started using. */
-  kept?: string | undefined;
-  /** The visit that opened on a stand-in, so it still has no address. */
-  visit?: string | undefined;
+  /** The address the page gave a visit while the saved channel was not listed. */
+  standIn?:
+    | {
+        entryId: string;
+        openingId: string;
+        channelId: string;
+        used?: boolean;
+      }
+    | undefined;
 };
 
 function ChannelWorkspace({
@@ -630,7 +633,7 @@ function ChannelWorkspace({
   }, [composingMessage, clearPreparingDm]);
   const navigate = useCallback(
     (id: string) => {
-      startup.current.kept = undefined;
+      startup.current.standIn = undefined;
       setSelected(id);
       writeView(scope, "selected-channel", id);
       if (navigator && viewer) {
@@ -831,7 +834,6 @@ function ChannelWorkspace({
     : destinationChannel
       ? (listedDestination ?? previewChannel)
       : (previewChannel ??
-        channels.find((channel) => channel.id === startup.current.kept) ??
         channels.find((channel) => channel.id === selected) ??
         // A computed choice stays put while its channel is listed, so a channel
         // flagged or added later never swaps the one being read.
@@ -849,18 +851,7 @@ function ChannelWorkspace({
     requestedDestination?.huddle || requestedDestination?.metadataPending
       ? undefined
       : requestedDestination;
-  // A stand-in for a saved channel that the list may still hold is never saved.
-  const standIn =
-    !emptyDestination &&
-    !destinationChannel &&
-    !previewChannel &&
-    !!selected &&
-    !!current &&
-    current.id !== selected &&
-    (!rosterComplete || channels.some((channel) => channel.id === selected));
   useLayoutEffect(() => {
-    startup.current.shown = standIn ? current?.id : undefined;
-    if (destinationChannel) startup.current.kept = undefined;
     // An open draft resolves nothing; keep the choice for when it closes.
     if (requestedDestination) chosen.current = requestedDestination.id;
     visiblePreview.current =
@@ -946,16 +937,63 @@ function ChannelWorkspace({
       ? joinedVisit
       : undefined;
   if (removed && !removed.shown) setJoinedVisit({ ...removed, shown: true });
+  // A channel the page chose for itself, while the saved one may still be
+  // listed, is never saved. Members opened over it is still that choice.
+  const given = startup.current.standIn;
+  const standIn =
+    !emptyDestination &&
+    !previewChannel &&
+    (!destinationChannel ||
+      (destinationChannel === given?.channelId &&
+        navigation?.target.kind === "conversation" &&
+        // Opening it again by link or search is a choice; going back is not.
+        (navigation.openingId === given.openingId ||
+          (navigation.traversal && navigation.entryId === given.entryId) ||
+          navigation.target.panel === "members"))) &&
+    !!selected &&
+    !!current &&
+    current.id !== selected &&
+    (!rosterComplete || channels.some((channel) => channel.id === selected));
   // A routed switch also changes the fallback for an unaddressed visit.
   // Remember it alongside the joined visit so an effect doesn't render the
   // whole workspace again after the switch.
   const routedId =
-    navigation?.target.kind === "conversation" ? current?.id : undefined;
+    navigation?.target.kind === "conversation" && !standIn
+      ? current?.id
+      : undefined;
   if (routedId && selected !== routedId) setSelected(routedId);
   useEffect(() => {
-    if (navigation?.target.kind === "conversation" && current)
+    if (navigation?.target.kind === "conversation" && current && !standIn)
       writeView(scope, "selected-channel", current.id);
-  }, [navigation?.target, current, scope]);
+  }, [navigation?.target, current, scope, standIn]);
+  // An unused stand-in gives way when the saved channel is listed.
+  const savedListed =
+    standIn &&
+    !!destinationChannel &&
+    channels.some((channel) => channel.id === selected);
+  useEffect(() => {
+    if (
+      !savedListed ||
+      !selected ||
+      !viewer ||
+      !navigation ||
+      startup.current.standIn?.used ||
+      navigator.snapshot().entry.id !== navigation.entryId
+    )
+      return;
+    void navigator.open(
+      {
+        version: 1,
+        kind: "conversation",
+        channelId: selected,
+        scope: {
+          viewer,
+          communityOrigin: scope.slice(0, -(viewer.length + 1)),
+        },
+      },
+      { replace: true, focus: "preserve", sidebar: "preserve" },
+    );
+  }, [savedListed, selected, viewer, navigation, navigator, scope, startup]);
   useEffect(() => {
     if (!joiningChannel || !current) return;
     if (current.id !== joiningChannel) setJoiningChannel(undefined);
@@ -994,13 +1032,14 @@ function ChannelWorkspace({
     )
       navigation?.complete({ status: "opened" });
     if (!requestedChannel && current && navigation && viewer) {
-      if (standIn) {
-        // An address would save it, so the visit opens without one.
-        startup.current.visit = navigation.entryId;
-        navigation.complete({ status: "opened" });
-        return;
-      }
-      const target = {
+      if (standIn)
+        startup.current.standIn = {
+          entryId: navigation.entryId,
+          openingId: navigation.openingId,
+          channelId: current.id,
+        };
+      // Resolve the saved default within this attempt, keeping its caller and deadline.
+      navigation.resolve({
         version: 1,
         kind: "conversation",
         channelId: current.id,
@@ -1008,18 +1047,7 @@ function ChannelWorkspace({
           viewer,
           communityOrigin: scope.slice(0, -(viewer.length + 1)),
         },
-      } as const;
-      // Resolve the saved default within this attempt, keeping its caller and deadline.
-      if (
-        !navigation.resolve(target) &&
-        startup.current.visit === navigation.entryId &&
-        navigator.snapshot().entry.id === navigation.entryId
-      )
-        void navigator.open(target, {
-          replace: true,
-          focus: "preserve",
-          sidebar: "preserve",
-        });
+      });
     }
   }, [
     cached,
@@ -1032,7 +1060,6 @@ function ChannelWorkspace({
     current,
     list,
     navigation,
-    navigator,
     standIn,
     startup,
     viewer,

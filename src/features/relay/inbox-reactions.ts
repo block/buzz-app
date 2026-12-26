@@ -83,6 +83,12 @@ export function createInboxReactions({
     const oldest = foreign.values().next().value;
     if (foreign.size > 1000 && oldest) foreign.delete(oldest);
   };
+  const verifiedOwn = new Set<string>();
+  const rememberVerifiedOwn = (event: RelayEvent) => {
+    verifiedOwn.add(event.id);
+    const oldest = verifiedOwn.values().next().value;
+    if (verifiedOwn.size > 1000 && oldest) verifiedOwn.delete(oldest);
+  };
   const tagsViewer = (event: RelayEvent) =>
     event.tags.some(([name, value]) => name === "p" && value === viewer);
   // Every channel reaction reaches receive(), so only untagged reactions and
@@ -165,16 +171,15 @@ export function createInboxReactions({
     priority: Priority,
     addressed: readonly RelayEvent[],
   ) {
-    const candidates = [...addressed, ...pending.values(), ...retained].filter(
-      eligible,
-    );
+    const candidates = [
+      ...new Map(
+        [...addressed, ...pending.values(), ...retained]
+          .filter(eligible)
+          .map((event) => [event.id, event]),
+      ).values(),
+    ].sort(newest);
     signal.throwIfAborted();
-    const reactions = [
-      ...new Map(candidates.map((event) => [event.id, event])).values(),
-    ]
-      .sort(newest)
-      .slice(0, 100);
-    const ids = [...new Set(reactions.map((event) => targetOf(event) ?? ""))];
+    const ids = [...new Set(candidates.map((event) => targetOf(event) ?? ""))];
     const targets = ids.length
       ? await reader.read(
           [{ ids, kinds: [9, 40002, 40008], limit: ids.length }],
@@ -208,17 +213,30 @@ export function createInboxReactions({
           hs[0]?.[1] === target.tags.find(([name]) => name === "h")?.[1])
       );
     };
+    for (const event of candidates) {
+      const target = viewerAuthored.get(targetOf(event) ?? "");
+      if (target && matchesChannel(event, target)) rememberVerifiedOwn(target);
+    }
     // Missing, foreign and revoked targets never establish a reaction row.
     const owned = [...viewerAuthored.values()].filter((event) =>
       allowed(event.tags.find(([name]) => name === "h")?.[1] ?? ""),
     );
-    const ownedIds = new Set(owned.map((event) => event.id));
-    const relevant = reactions.filter((event) => {
-      const target = owned.find((target) => target.id === targetOf(event));
+    const ownedById = new Map(owned.map((event) => [event.id, event]));
+    const relevant = candidates.filter((event) => {
+      const target = ownedById.get(targetOf(event) ?? "");
       return !!target && matchesChannel(event, target);
     });
+    const relevantTargetIds = new Set(
+      relevant.map((event) => targetOf(event) ?? ""),
+    );
+    const relevantOwned = owned.filter((event) =>
+      relevantTargetIds.has(event.id),
+    );
     const updates = await closure(
-      [...ownedIds, ...relevant.map((event) => event.id)],
+      [
+        ...relevantOwned.map((event) => event.id),
+        ...relevant.map((event) => event.id),
+      ],
       [40003, 5, 9005],
       signal,
       priority,
@@ -231,7 +249,12 @@ export function createInboxReactions({
       priority,
     );
     signal.throwIfAborted();
-    const evidence = [...owned, ...relevant, ...updates, ...editDeletes];
+    const evidence = [
+      ...relevantOwned,
+      ...relevant,
+      ...updates,
+      ...editDeletes,
+    ];
     const closureIds = new Set(evidence.map((event) => event.id));
     const currentOverlays: RelayEvent[] = [];
     // Retain only overlays connected to this candidate window. A deletion
@@ -262,46 +285,75 @@ export function createInboxReactions({
     )
       throw new Error("Reaction updates are incomplete. Retry activity.");
     const admitted = evidence.filter(visible);
-    const items: InboxReaction[] = [];
+    const survivingTargets = new Set<string>();
+    const activeReactionIds = new Set<string>();
+    const folded: { channelId: string; message: ChannelMessage }[] = [];
     for (const channelId of new Set(
-      owned.map((event) => event.tags.find(([n]) => n === "h")?.[1] ?? ""),
+      relevantOwned.map(
+        (event) => event.tags.find(([n]) => n === "h")?.[1] ?? "",
+      ),
     )) {
       for (const message of foldMessages(channelId, relayAuthor, admitted, {
         includeReplies: true,
         signingAuthority,
       })) {
-        const active = new Set(
-          message.reactions.flatMap((group) =>
-            group.events.map((event) => event.id),
-          ),
-        );
-        const events = relevant.filter(
-          (event) => targetOf(event) === message.id && active.has(event.id),
-        );
-        const latest = events[0];
-        if (latest)
-          items.push(
-            Object.freeze({
-              id: `reaction:${message.id}`,
-              channelId,
-              message,
-              events: freezeArray(events),
-              createdAt: latest.created_at,
-            }),
-          );
+        survivingTargets.add(message.id);
+        for (const group of message.reactions)
+          for (const event of group.events) activeReactionIds.add(event.id);
+        folded.push({ channelId, message });
       }
+    }
+    for (const target of relevantOwned)
+      if (!survivingTargets.has(target.id)) verifiedOwn.delete(target.id);
+    const keptActiveIds = new Set(
+      relevant
+        .filter((event) => activeReactionIds.has(event.id))
+        .slice(0, 100)
+        .map((event) => event.id),
+    );
+    const items: InboxReaction[] = [];
+    for (const { channelId, message } of folded) {
+      const events = relevant.filter(
+        (event) =>
+          targetOf(event) === message.id && keptActiveIds.has(event.id),
+      );
+      const latest = events[0];
+      if (latest)
+        items.push(
+          Object.freeze({
+            id: `reaction:${message.id}`,
+            channelId,
+            message,
+            events: freezeArray(events),
+            createdAt: latest.created_at,
+          }),
+        );
     }
     items.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
     known = new Set(evidence.map((event) => event.id));
+    const resolvedRetained: RelayEvent[] = [];
+    const unresolvedRetained: RelayEvent[] = [];
     const addressedIds = new Set(addressed.map((event) => event.id));
-    retained = reactions.filter((event) => {
+    for (const event of candidates) {
       const targetId = targetOf(event) ?? "";
       const target = viewerAuthored.get(targetId);
-      if (target) return matchesChannel(event, target);
-      if (resolvedIds.has(targetId) || foreign.has(targetId)) return false;
-      return tagsViewer(event) || addressedIds.has(event.id);
-    });
-    for (const reaction of reactions) pending.delete(reaction.id);
+      if (target) {
+        if (!matchesChannel(event, target)) continue;
+        if (ownedById.has(targetId) && !activeReactionIds.has(event.id))
+          continue;
+        if (resolvedRetained.length < 100) resolvedRetained.push(event);
+      } else if (!resolvedIds.has(targetId) && !foreign.has(targetId)) {
+        if (
+          (verifiedOwn.has(targetId) ||
+            tagsViewer(event) ||
+            addressedIds.has(event.id)) &&
+          unresolvedRetained.length < 100
+        )
+          unresolvedRetained.push(event);
+      }
+    }
+    retained = [...resolvedRetained, ...unresolvedRetained];
+    for (const reaction of candidates) pending.delete(reaction.id);
     publish({ status: "ready", items: freezeArray(items) });
     signal.throwIfAborted();
     for (const item of items)
@@ -316,7 +368,7 @@ export function createInboxReactions({
     // Dedupe memory is bounded to the retained window, not a durable read marker.
     if (seen.size > 1000)
       for (const id of [...seen].slice(0, seen.size - 1000)) seen.delete(id);
-    for (const event of reactions) live.delete(event.id);
+    for (const event of candidates) live.delete(event.id);
   }
   function refresh(priority: Priority = "foreground") {
     if (closed) return Promise.resolve();
@@ -386,6 +438,7 @@ export function createInboxReactions({
     overlays.clear();
     known.clear();
     foreign.clear();
+    verifiedOwn.clear();
     retained = [];
     seen.clear();
     publish({ status: "idle", items: [] });

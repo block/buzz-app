@@ -352,34 +352,139 @@ it("keeps the viewer's reactions in a channel archived during a refresh", async 
 
 it("does not let untagged reactions on unreadable targets crowd out the viewer's rows", async () => {
   const h = setup();
-  const owned = h.react(h.alice, 20);
-  const laterTarget = message(h.viewer, "room", "Later readable", 12);
-  const taggedUnresolved = h.react(h.alice, 19, laterTarget.id);
-  h.events.push(owned);
+  const mine = Array.from({ length: 60 }, (_, index) =>
+    message(h.viewer, "room", `Mine ${index}`, 11 + index),
+  );
+  const owned = mine.map((own, index) => h.react(h.alice, 100 + index, own.id));
+  const laterTarget = message(h.viewer, "room", "Later readable", 80);
+  const taggedUnresolved = h.react(h.alice, 99, laterTarget.id);
+  h.events.push(...mine);
+  h.emit(owned);
   h.live().receive([taggedUnresolved], { phase: "live", channelId: "room" });
   await h.feed.ensure();
-  expect(
-    h.feed.snapshot().items.map((item) => item.events.map(({ id }) => id)),
-  ).toEqual([[owned.id]]);
+  expect(h.feed.snapshot().items).toHaveLength(60);
+  const batch = Array.from({ length: 41 }, (_, index) => {
+    const post = signed(h.bob, {
+      kind: 45001,
+      content: `Post ${index}`,
+      created_at: 180 + index,
+      tags: [["h", "room"]],
+    });
+    return [post, h.untagged(h.alice, 200 + index, post.id)] as const;
+  }).flat();
+  h.emit(batch);
+  await h.feed.ensure();
+  await h.feed.refresh();
+  expect(h.feed.snapshot().items).toHaveLength(60);
   for (let index = 0; index < 105; index++) {
     const forumPost = signed(h.bob, {
       kind: 40001,
       content: `Forum post ${index}`,
-      created_at: 25 + index,
+      created_at: 250 + index,
       tags: [["h", "room"]],
     });
-    h.emit([forumPost, h.untagged(h.alice, 30 + index, forumPost.id)]);
+    h.emit([forumPost, h.untagged(h.alice, 360 + index, forumPost.id)]);
     await h.feed.ensure();
   }
   await h.feed.refresh();
-  expect(
-    h.feed.snapshot().items.map((item) => item.events.map(({ id }) => id)),
-  ).toEqual([[owned.id]]);
+  expect(h.feed.snapshot().items).toHaveLength(60);
   h.events.push(laterTarget);
   await h.feed.refresh();
+  expect(h.feed.snapshot().items).toHaveLength(61);
   expect(
-    h.feed.snapshot().items.map((item) => item.events.map(({ id }) => id)),
-  ).toEqual([[owned.id], [taggedUnresolved.id]]);
+    h.feed
+      .snapshot()
+      .items.some((item) => item.id === `reaction:${laterTarget.id}`),
+  ).toBe(true);
+});
+
+it("restores a live-only untagged row after archive omits its target without letting missing targets crowd out good rows", async () => {
+  const h = setup();
+  h.emit([
+    roster(h.relay, "other", [h.viewer.pubkey, h.alice.pubkey], 1),
+    metadata(h.relay, "other", "Other", 1),
+  ]);
+  const otherMine = Array.from({ length: 59 }, (_, index) =>
+    message(h.viewer, "other", `Other ${index}`, 11 + index),
+  );
+  h.events.push(...otherMine);
+  h.emit(otherMine.map((own, index) => h.react(h.alice, 100 + index, own.id)));
+  const liveOnly = h.untagged(h.alice, 90, h.target.id);
+  h.live().receive([liveOnly], { phase: "live", channelId: "room" });
+  await h.feed.ensure();
+  expect(h.feed.snapshot().items).toHaveLength(60);
+  h.archive(true);
+  const targetIndex = h.events.findIndex((event) => event.id === h.target.id);
+  h.events.splice(targetIndex, 1);
+  await h.feed.refresh();
+  expect(h.feed.snapshot().items).toHaveLength(59);
+  h.events.push(h.target);
+  h.archive(false);
+  await h.feed.ensure();
+  expect(h.feed.snapshot().items).toHaveLength(60);
+  expect(
+    h.feed
+      .snapshot()
+      .items.some((item) => item.id === `reaction:${h.target.id}`),
+  ).toBe(true);
+  for (const [start, count] of [
+    [200, 21],
+    [230, 20],
+  ] as const) {
+    const vanished = Array.from({ length: count }, (_, index) =>
+      message(h.viewer, "other", `Vanished ${start + index}`, start + index),
+    );
+    h.events.push(...vanished);
+    for (const [index, own] of vanished.entries()) {
+      h.live().receive([h.untagged(h.alice, start + 100 + index, own.id)], {
+        phase: "live",
+        channelId: "other",
+      });
+    }
+    await h.feed.ensure();
+    const vanishedIds = new Set(vanished.map((event) => event.id));
+    for (let index = h.events.length - 1; index >= 0; index--) {
+      if (vanishedIds.has(h.events[index]?.id ?? "")) h.events.splice(index, 1);
+    }
+    await h.feed.refresh();
+  }
+  await h.feed.refresh();
+  expect(h.feed.snapshot().items).toHaveLength(60);
+  expect(
+    h.feed
+      .snapshot()
+      .items.some((item) => item.id === `reaction:${h.target.id}`),
+  ).toBe(true);
+  const deletedTarget = message(h.viewer, "other", "Deleted", 260);
+  h.events.push(deletedTarget);
+  h.live().receive([h.untagged(h.alice, 360, deletedTarget.id)], {
+    phase: "live",
+    channelId: "other",
+  });
+  await h.feed.ensure();
+  expect(h.feed.snapshot().items).toHaveLength(61);
+  h.emit([
+    signed(h.viewer, {
+      kind: 5,
+      content: "",
+      created_at: 361,
+      tags: [["e", deletedTarget.id]],
+    }),
+  ]);
+  await h.feed.ensure();
+  expect(h.feed.snapshot().items).toHaveLength(60);
+  const deletedIndex = h.events.findIndex(
+    (event) => event.id === deletedTarget.id,
+  );
+  h.events.splice(deletedIndex, 1);
+  const readsDeleted = () =>
+    h.query.mock.calls.filter(([filters]) =>
+      filters.some((filter) => filter.ids?.includes(deletedTarget.id)),
+    ).length;
+  const beforeDeletedRefresh = readsDeleted();
+  await h.feed.refresh();
+  expect(h.feed.snapshot().items).toHaveLength(60);
+  expect(readsDeleted()).toBe(beforeDeletedRefresh);
 });
 
 it("prunes concurrent foreign reactions from pending so later edits do not clear or refresh", async () => {

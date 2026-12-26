@@ -972,6 +972,13 @@ function ChannelWorkspace({
       writeView(scope, "selected-channel", current.id);
   }, [navigation?.target, current, scope, standIn]);
   // An unused stand-in gives way when the saved channel is listed.
+  const shownId = current?.id;
+  useEffect(() => {
+    // Opening any other channel ends the stand-in, so Back to it is a normal visit.
+    const given = startup.current.standIn;
+    if (given && shownId && shownId !== given.channelId)
+      startup.current.standIn = undefined;
+  }, [shownId, startup]);
   const savedListed =
     standIn &&
     !!destinationChannel &&

@@ -36,9 +36,10 @@ const empty: readonly never[] = [];
 const contribution = { snapshot: () => empty, subscribe: () => () => {} };
 const general = "11111111-1111-4111-8111-111111111111";
 const saved = "22222222-2222-4222-8222-222222222222";
+const other = "33333333-3333-4333-8333-333333333333";
 
 /** Buzz starting: the saved channel list first, then the live connection. */
-function startup() {
+function startup({ withOther = false } = {}) {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -75,7 +76,8 @@ function startup() {
   });
   const first = channel(general, "General");
   const wanted = channel(saved, "Wanted");
-  let list: ChannelList = { status: "ready", channels: [first] };
+  const cached = withOther ? [first, channel(other, "Other")] : [first];
+  let list: ChannelList = { status: "ready", channels: cached };
   const listListeners = new Set<() => void>();
   const session = {
     ...owner.session,
@@ -205,7 +207,7 @@ function startup() {
       act(() => {
         list = {
           status: "ready",
-          channels: wantedToo ? [first, wanted] : [first],
+          channels: wantedToo ? [...cached, wanted] : cached,
           rosterAsOf: 1,
         };
         for (const listener of listListeners) listener();
@@ -325,3 +327,21 @@ it("opens Members over a stand-in without saving it", async () => {
   expect(f.target()).not.toHaveProperty("panel");
   expect(f.saved()).toBe(saved);
 });
+
+it.each([false, true])(
+  "goes Back to the stand-in and saves it after another channel (used: %s)",
+  async (used) => {
+    const f = startup({ withOther: true });
+    f.mount();
+    const shown = await composer("General");
+    if (used) fireEvent.pointerDown(shown);
+    act(() => {
+      void f.open(other);
+    });
+    await composer("Other");
+    act(() => f.navigator.back());
+    await composer("General");
+    expect(f.target()).toMatchObject({ channelId: general });
+    expect(f.saved()).toBe(general);
+  },
+);

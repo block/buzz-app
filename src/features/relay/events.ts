@@ -6,6 +6,7 @@ import {
   type VerifiedEvent,
 } from "nostr-tools";
 import { ByteLru } from "./budget.ts";
+import { yieldToHost } from "./yield.ts";
 /** A relay event whose signature has been verified at the transport boundary. */
 export type RelayEvent = VerifiedEvent;
 /** Event payload shared by locally authored intent and verified relay records.
@@ -81,6 +82,7 @@ export type FullEventVerifier = (
 ) => Promise<readonly boolean[]>;
 
 export const SIGNATURE_CHECK_TIMEOUT_MS = 15_000;
+const HIT_HASH_SLICE = 64;
 
 /** One owner's bounded proof memo (an HTTP connection, or a live subscription
  * across its reconnects), not an event/result cache. Only a matching content
@@ -116,10 +118,18 @@ export function createEventVerifier(
     signal?.throwIfAborted();
     const pending: PreparedEvent[] = [];
     const invalidHits = new Set<PreparedEvent>();
+    let hashedInSlice = 0;
     for (const event of events) {
       if (proven(event)) {
-        if (offloadsHash && getEventHash(event) !== event.id)
-          invalidHits.add(event);
+        if (offloadsHash) {
+          if (hashedInSlice >= HIT_HASH_SLICE) {
+            await yieldToHost();
+            signal?.throwIfAborted();
+            hashedInSlice = 0;
+          }
+          if (getEventHash(event) !== event.id) invalidHits.add(event);
+          hashedInSlice++;
+        }
       } else {
         pending.push(event);
       }
@@ -132,10 +142,18 @@ export function createEventVerifier(
         for (const event of pending) {
           if (hasWellFormedStrings(event) && fitsOffloadBudget(event)) {
             offloadable.push(event);
-          } else if (getEventHash(event) === event.id) {
-            fallbackSigned.push(event);
           } else {
-            rejected.add(event);
+            if (hashedInSlice >= HIT_HASH_SLICE) {
+              await yieldToHost();
+              signal?.throwIfAborted();
+              hashedInSlice = 0;
+            }
+            if (getEventHash(event) === event.id) {
+              fallbackSigned.push(event);
+            } else {
+              rejected.add(event);
+            }
+            hashedInSlice++;
           }
         }
         if (offloadable.length) {

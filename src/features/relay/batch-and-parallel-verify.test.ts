@@ -6,6 +6,7 @@ import { subscribeBrokerTraffic } from "./broker-live";
 import { createEventVerifier, type FullEventVerifier } from "./events";
 import { subscribeRelayTraffic } from "./live";
 import { NativeSocket } from "./native-socket";
+import { yieldToHost } from "./yield";
 import {
   keypair,
   message,
@@ -278,6 +279,53 @@ describe("EventVerifier full-event offload and broker attestation", () => {
     ]);
     expect(offloadedRechecked).toBeUndefined();
   });
+
+  it("yields and honors abort signals while rehashing proof-cache hits with an offloaded verifier", async () => {
+    const author = keypair();
+    const batch = Array.from({ length: 200 }, (_, index) =>
+      message(author, "general", `cached-${index}`, 1_700_000_000 + index),
+    );
+    const verifyEvents: FullEventVerifier = async (items) =>
+      items.map((item) => getEventHash(item) === item.id);
+    const verifier = createEventVerifier(
+      verifyTestSignatures,
+      512,
+      verifyEvents,
+    );
+
+    const seeded = await verifier.settle(
+      batch.map((item) => verifier.prepare(item)),
+    );
+    expect(seeded.every((item) => item !== undefined)).toBe(true);
+
+    const order: string[] = [];
+    const preparedWithTampered = batch.map((item, index) =>
+      verifier.prepare(
+        index === 150 ? { ...item, content: "tampered-hit" } : item,
+      ),
+    );
+    const settledPromise = verifier.settle(preparedWithTampered).then((res) => {
+      order.push("settled");
+      return res;
+    });
+    const interleavedPromise = yieldToHost().then(() => {
+      order.push("interleaved");
+    });
+    const [settled] = await Promise.all([settledPromise, interleavedPromise]);
+    expect(order).toEqual(["interleaved", "settled"]);
+    expect(settled[0]?.id).toBe(batch[0]?.id);
+    expect(settled[150]).toBeUndefined();
+    expect(settled[199]?.id).toBe(batch[199]?.id);
+
+    const controller = new AbortController();
+    const abortable = verifier.settle(
+      batch.map((item) => verifier.prepare(item)),
+      controller.signal,
+    );
+    const abortTask = yieldToHost().then(() => controller.abort());
+    await expect(abortable).rejects.toThrow(/abort/i);
+    await abortTask;
+  });
 });
 
 describe("live.ts delivery coalescing", () => {
@@ -356,6 +404,86 @@ describe("live.ts delivery coalescing", () => {
       expect(receivedBatches).toEqual([
         { ids: [msg1.id, reaction.id, msg2.id], phase: "replay" },
       ]);
+    } finally {
+      subscription.dispose();
+    }
+  });
+
+  it("delivers consecutive kind 30078 read markers on separate boundaries", async () => {
+    const viewer = keypair();
+    const mock = createMockLiveSocket();
+    const receivedBatches: string[][] = [];
+    const verifyEvents: FullEventVerifier = async (items) =>
+      items.map((item) => getEventHash(item) === item.id);
+    const subscription = subscribeRelayTraffic(
+      "wss://relay.example.com",
+      async (template) => signed(viewer, template),
+      viewer.pubkey,
+      {
+        state: () => {},
+        receive: (events) => {
+          receivedBatches.push(events.map((event) => event.id));
+        },
+        established: () => {},
+        denied: () => {},
+      },
+      verifyTestSignatures,
+      mock.connect,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      verifyEvents,
+    );
+
+    try {
+      subscription.update(["general"], ["general"]);
+      await mock.authenticate("challenge-30078");
+      await vi.waitFor(() =>
+        expect(
+          mock.sent.some(
+            (frame) =>
+              frame[0] === "REQ" && JSON.stringify(frame).includes("30078"),
+          ),
+        ).toBe(true),
+      );
+      const ownReq = mock.sent.find(
+        (frame) =>
+          frame[0] === "REQ" && JSON.stringify(frame).includes("30078"),
+      );
+      const wire = ownReq?.[1] as string;
+
+      const marker1 = signed(viewer, {
+        kind: 30078,
+        created_at: 1_700_000_001,
+        tags: [
+          ["d", "read-state:0"],
+          ["t", "read-state"],
+        ],
+        content: "marker-1",
+      });
+      const marker2 = signed(viewer, {
+        kind: 30078,
+        created_at: 1_700_000_002,
+        tags: [
+          ["d", "read-state:1"],
+          ["t", "read-state"],
+        ],
+        content: "marker-2",
+      });
+
+      for (const frame of [
+        ["EVENT", wire, marker1],
+        ["EVENT", wire, marker2],
+        ["EOSE", wire],
+      ]) {
+        mock.deliver(frame);
+      }
+
+      await vi.waitFor(() => expect(receivedBatches.flat()).toHaveLength(2));
+      expect(receivedBatches).toEqual([[marker1.id], [marker2.id]]);
     } finally {
       subscription.dispose();
     }
@@ -923,7 +1051,19 @@ describe("broker-live.ts attested stream trust, message frames, and queue compac
       content: "",
     });
     const msg3 = message(author, "general", "after-typing", 1_700_000_005);
-    const ssePayload = [msg1, revoke, msg2, typing, msg3]
+    const marker1 = signed(author, {
+      kind: 30078,
+      created_at: 1_700_000_006,
+      tags: [["d", "read-state:0"]],
+      content: "marker-1",
+    });
+    const marker2 = signed(author, {
+      kind: 30078,
+      created_at: 1_700_000_007,
+      tags: [["d", "read-state:1"]],
+      content: "marker-2",
+    });
+    const ssePayload = [msg1, revoke, msg2, typing, msg3, marker1, marker2]
       .map(
         (event) =>
           `event: traffic\ndata: ${JSON.stringify({
@@ -967,13 +1107,15 @@ describe("broker-live.ts attested stream trust, message frames, and queue compac
 
     try {
       subscription.update(["general"], ["general"]);
-      await vi.waitFor(() => expect(receivedBatches.flat()).toHaveLength(5));
+      await vi.waitFor(() => expect(receivedBatches.flat()).toHaveLength(7));
       expect(receivedBatches).toEqual([
         [msg1.id],
         [revoke.id],
         [msg2.id],
         [typing.id],
         [msg3.id],
+        [marker1.id],
+        [marker2.id],
       ]);
     } finally {
       subscription.dispose();

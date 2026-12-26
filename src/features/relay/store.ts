@@ -1166,6 +1166,7 @@ export function createChannelStore(
       ...state.snapshot,
       ...patch,
       rows,
+      pagedFromHead: !state.atHead && state.ceiling === undefined,
       hasNewer: state.ceiling !== undefined || undefined,
     };
     if (

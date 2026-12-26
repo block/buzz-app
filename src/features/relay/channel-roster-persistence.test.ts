@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { byteSize } from "./budget";
+import { createCacheDatabase } from "./cache-idb";
 import {
   createChannelRosterPersistence,
   type LegacyRoster,
@@ -157,6 +159,28 @@ function entry(
 
 type Entry = ReturnType<typeof entry>;
 
+/** The saved size and count decide when the list is full, so they must match
+ * the rows on disk. */
+async function expectTotalsToMatchRows() {
+  type Stored = { bytes: number; events?: unknown };
+  const database = createCacheDatabase("buzz-channel-roster-v1", 3, () => {});
+  const { manifest, rows } = await database.transact<{
+    manifest: { bytes: number; count: number };
+    rows: Stored[];
+  }>("readonly", ["manifest", "channels"], (tx, done, then) =>
+    then(tx.objectStore("manifest").getAll(), ([manifest]) =>
+      then(tx.objectStore("channels").getAll(), (rows: Stored[]) =>
+        done({ manifest, rows }),
+      ),
+    ),
+  );
+  database.close();
+  expect({ bytes: manifest.bytes, count: manifest.count }).toEqual({
+    bytes: rows.reduce((sum, { bytes, ...row }) => sum + byteSize(row), 0),
+    count: rows.filter((row) => row.events).length,
+  });
+}
+
 /** A device whose saved channel list huge member lists have filled exactly. */
 async function full() {
   const open = windows();
@@ -182,6 +206,7 @@ async function full() {
   expect(await store.usage()).toBe(MAX_BYTES);
   /** What a restart would read: each saved channel's events. */
   const saved = async () => {
+    await expectTotalsToMatchRows();
     const events = (await open().read(
       relay.pubkey,
       savedAt,

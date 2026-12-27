@@ -1148,7 +1148,7 @@ peers(
     // Move the mounted rows' top edge a few pixels at a time, past a row
     // above a mark: the mark's room once depended on whether that row was
     // mounted.
-    for (let step = 1; step <= 16; step++) {
+    for (let step = 1; step <= 30; step++) {
       await wheel(page, -5);
       const before = await moves.evaluate((moves) => moves.count);
       app.edit(

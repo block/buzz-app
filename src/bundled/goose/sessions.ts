@@ -16,7 +16,6 @@ import type {
 } from "../../features/agent-harness/acp/agent-sessions";
 
 export {
-  abortable,
   absolute,
   IDLE_MS,
   POOL_LIMIT,

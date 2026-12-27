@@ -344,6 +344,9 @@ function Player({
           setTime(event.currentTarget.currentTime);
           paintProgress(event.currentTarget.currentTime, duration);
         }}
+        onPlay={() => {
+          playbackRequested.current = true;
+        }}
         onPlaying={() => {
           setPlaying(true);
           setLoading(false);

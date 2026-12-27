@@ -2,12 +2,16 @@ export type Capabilities = Readonly<{
   canUseRemoteAgents: boolean;
   canUseBuilderlabDecisions: boolean;
   canUseHostedTranscription: boolean;
+  /** This sign-in is the account's own signup, which its first agent may be
+   * set up and greeted from without asking. */
+  canStartFirstAgentOnboarding: boolean;
 }>;
 
 const capabilityFields = {
   canUseRemoteAgents: "can_use_remote_agents",
   canUseBuilderlabDecisions: "can_use_builderlab_decisions",
   canUseHostedTranscription: "can_use_hosted_transcription",
+  canStartFirstAgentOnboarding: "can_start_first_agent_onboarding",
 } as const satisfies Record<keyof Capabilities, string>;
 const capabilityKeys = Object.keys(capabilityFields) as (keyof Capabilities)[];
 

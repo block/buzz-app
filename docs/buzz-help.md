@@ -839,8 +839,8 @@ if that desktop app is up and running.
   chats and `ask:` searches use the agent you last started a new chat with;
   make one your Bestie to keep it fixed.
 - **Your first hosted agent** is set up for you when you first join a
-  community, if you have no agents yet and your account can use hosted agents
-  (for Builderlab, once you're signed in): Buzz opens a private DM without
+  community after creating your account, if it can use hosted agents (for
+  Builderlab, signed in from that signup): Buzz opens a private DM without
   a form or a choice. If setup fails, **Try again** finishes the same agent.
   It starts with the name “Your agent”. When its provider supports onboarding,
   the agent greets you, asks what to call it, and offers an avatar picker in

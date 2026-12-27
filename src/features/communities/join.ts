@@ -3,6 +3,7 @@ import {
   freshJoinsHeld,
   holdDefaultChannel,
 } from "../channels/default-hold";
+import { recordCoveredJoin } from "./covered-join";
 import { relayPartition } from "../relay/partition";
 import { communityDestination } from "./destination";
 import { keptHandle } from "../profiles/share-time-zone";
@@ -134,7 +135,7 @@ export async function completeJoin({
   publish,
   communities,
   current,
-  covered = () => false,
+  covered = () => undefined,
 }: {
   community: string;
   membership: Membership;
@@ -144,10 +145,10 @@ export async function completeJoin({
   publish?: PersonalProfile | undefined;
   communities: Pick<Communities, "joined" | "snapshot">;
   current: Current;
-  /** Whether a signed-in hosted account covers this community now, so its
-   * provider may set up the member's first conversation; asked as the
-   * membership is saved. */
-  covered?: () => boolean;
+  /** The signed-in hosted session that covers this community now, by its
+   * revision, so its provider may set up the member's first conversation;
+   * asked as the membership is saved. */
+  covered?: () => string | undefined;
 }): Promise<boolean> {
   let transaction = entry;
   let next: PersonalProfile;
@@ -200,12 +201,13 @@ export async function completeJoin({
   if (!current(transaction)) return false;
   // Set before the membership, and so Messages, exists.
   const viewer = communities.snapshot().viewer;
-  if (fresh && viewer && freshJoinsHeld() && covered())
-    holdDefaultChannel(
-      // A configured ID resolves to its relay, as the session's scope does.
-      relayPartition(communityDestination(community).url, viewer),
-      DEFAULT_HOLD_MS,
-    );
+  const signIn = fresh && viewer ? covered() : undefined;
+  if (viewer && signIn) {
+    // A configured ID resolves to its relay, as the session's scope does.
+    const scope = relayPartition(communityDestination(community).url, viewer);
+    recordCoveredJoin(scope, signIn);
+    if (freshJoinsHeld()) holdDefaultChannel(scope, DEFAULT_HOLD_MS);
+  }
   communities.joined(
     membership,
     profileDefault(next, communities.snapshot().profile, community),

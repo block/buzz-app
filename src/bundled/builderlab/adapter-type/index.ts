@@ -250,8 +250,13 @@ export function builderlabType(
       },
       // Background reads and writes: neither starts browser sign-in.
       welcome: {
-        firstJoin: ({ community, signal }) =>
-          pinned(signal, (signal) => client.claimFirstJoin(community, signal)),
+        signup: ({ signal }) =>
+          pinned(signal, async (signal) => {
+            const { account, revision } = await session.freshCredential(signal);
+            return account.canStartFirstAgentOnboarding
+              ? { account: account.subject, signIn: revision }
+              : undefined;
+          }),
         greet: ({ signal, ...greeting }) =>
           pinned(signal, (signal) =>
             client.startFirstGreeting(greeting, signal),

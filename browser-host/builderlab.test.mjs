@@ -136,6 +136,7 @@ it("completes browser sign-in through a loopback callback without exposing the c
       can_use_remote_agents: false,
       can_use_builderlab_decisions: false,
       can_use_hosted_transcription: false,
+      can_start_first_agent_onboarding: false,
     },
   });
   expect(JSON.stringify(auth)).not.toContain("secret");
@@ -246,6 +247,22 @@ it("maps hosted transcription only from literal true", async () => {
   expect((await signIn(h)).capabilities).toMatchObject({
     can_use_hosted_transcription: true,
   });
+});
+
+it("passes a signup's first-agent onboarding only from literal true", async () => {
+  for (const value of [true, "true"]) {
+    const h = account({
+      "/v1/auth/me": () =>
+        Response.json({
+          subject: "auth0|owner",
+          expires_at: "2030",
+          capabilities: { can_start_first_agent_onboarding: value },
+        }),
+    });
+    expect((await signIn(h)).capabilities).toMatchObject({
+      can_start_first_agent_onboarding: value === true,
+    });
+  }
 });
 
 it.each([
@@ -989,6 +1006,7 @@ it("keeps the broker sign-in and account projection when a capability-only check
       can_use_remote_agents: true,
       can_use_builderlab_decisions: false,
       can_use_hosted_transcription: false,
+      can_start_first_agent_onboarding: false,
     },
   });
   expect(h.builderlab.snapshot()).toEqual({

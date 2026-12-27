@@ -18,7 +18,11 @@ import { isTransientFailure, readErrorKind } from "../relay/errors";
 import { createJoinJournal, type PendingJoin } from "./join-journal";
 import { admitCommunity, completeJoin, type Current } from "./join";
 import { consentAsked, type JoinPolicy } from "./join-policy";
-import { ACCOUNT_CONSENT, accountConsents } from "./account-consent";
+import {
+  ACCOUNT_CONSENT,
+  accountConsents,
+  consentingSignIn,
+} from "./account-consent";
 import {
   CommunitySignIn,
   useExplainedRefusal,
@@ -389,7 +393,7 @@ export function CommunityDialog({
           await askAgain(destination.url);
           const done = await completeJoin({
             community: id,
-            covered: () => accountConsents(federatedIdentity, destination.url),
+            covered: () => consentingSignIn(federatedIdentity, destination.url),
             membership: {
               id,
               name:

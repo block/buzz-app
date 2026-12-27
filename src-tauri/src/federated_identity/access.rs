@@ -583,7 +583,7 @@ mod tests {
         use super::*;
 
         #[tokio::test]
-        async fn bundled_builderlab_forwards_both_first_join_routes() {
+        async fn bundled_builderlab_forwards_the_first_greeting_route() {
             use super::super::super::{
                 config::Config,
                 tests::{record, Memory},
@@ -598,7 +598,7 @@ mod tests {
                 return;
             };
             let mut config = Config::parse_list(servers).unwrap().remove(0);
-            let routes = ["claim-first-join", "start-first-greeting"]
+            let routes = ["start-first-greeting"]
                 .map(|route| format!("{}v3/beekeeper/{route}", config.api_base_path));
             let temp = tempfile::tempdir().unwrap();
             let manager =
@@ -609,7 +609,7 @@ mod tests {
             config.identity_origin = format!("http://{address}");
             let server = std::thread::spawn(move || {
                 let mut paths = Vec::new();
-                for _ in 0..2 {
+                for _ in 0..1 {
                     let (mut socket, _) = listener.accept().unwrap();
                     let mut buffer = [0u8; 4096];
                     let count = socket.read(&mut buffer).unwrap();

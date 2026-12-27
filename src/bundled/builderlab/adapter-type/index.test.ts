@@ -50,6 +50,7 @@ async function fixture(subject = "account-a") {
     canUseRemoteAgents: true,
     canUseBuilderlabDecisions: false,
     canUseHostedTranscription: false,
+    canStartFirstAgentOnboarding: false,
   };
   const session = createTestSession(
     async () => ({ revision: "credential", account }),
@@ -375,6 +376,7 @@ it("rejects a stop at once when signed out, without signing in or reaching Build
       canUseRemoteAgents: true,
       canUseBuilderlabDecisions: false,
       canUseHostedTranscription: false,
+      canStartFirstAgentOnboarding: false,
     },
   }));
   const session = createTestSession(acquire, undefined, {
@@ -525,21 +527,19 @@ it("refuses instructions the provider cannot take, and an agent it does not list
   );
 });
 
-it("asks Beekeeper for the first join and greeting, never starting sign-in", async () => {
+it("names only a signup's account for automatic setup, and asks Beekeeper for the greeting, never starting sign-in", async () => {
   const h = await fixture();
   const solo = "55555555-5555-4555-8555-555555555555";
-  h.request
-    .mockResolvedValueOnce(response({ eligible: true }))
-    .mockResolvedValueOnce(
-      response({ status: 1, agent_pubkey: pubkey, solo_id: solo }),
-    );
   const signal = new AbortController().signal;
-  expect(
-    await h.remote.welcome?.firstJoin?.({
-      community: provision.community,
-      signal,
-    }),
-  ).toBe(true);
+  expect(await h.remote.welcome?.signup?.({ signal })).toBeUndefined();
+  h.account.canStartFirstAgentOnboarding = true;
+  expect(await h.remote.welcome?.signup?.({ signal })).toEqual({
+    account: "account-a",
+    signIn: "credential",
+  });
+  h.request.mockResolvedValueOnce(
+    response({ status: 1, agent_pubkey: pubkey, solo_id: solo }),
+  );
   expect(
     await h.remote.welcome?.greet?.({
       pubkey,
@@ -549,7 +549,6 @@ it("asks Beekeeper for the first join and greeting, never starting sign-in", asy
     }),
   ).toEqual({ status: "started", agent: pubkey, solo });
   expect(h.bodies()).toEqual([
-    { community_url: provision.community },
     { agent_pubkey: pubkey, community_url: provision.community, solo_id: solo },
   ]);
   h.request.mockClear();
@@ -562,6 +561,7 @@ it("asks Beekeeper for the first join and greeting, never starting sign-in", asy
       signal,
     }),
   ).rejects.toThrow("Sign in to Builderlab first.");
+  await expect(h.remote.welcome?.signup?.({ signal })).rejects.toThrow();
   expect(acquire).not.toHaveBeenCalled();
   expect(h.request).not.toHaveBeenCalled();
 });

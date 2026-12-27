@@ -131,6 +131,7 @@ it("keeps a pending login mounted while navigating between management and overvi
         canUseRemoteAgents: true,
         canUseBuilderlabDecisions: false,
         canUseHostedTranscription: false,
+        canStartFirstAgentOnboarding: false,
       },
     }),
   );

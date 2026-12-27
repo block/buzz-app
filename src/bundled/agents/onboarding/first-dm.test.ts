@@ -16,6 +16,7 @@ import {
   holdDefaultChannel,
 } from "../../../features/channels/default-hold";
 import { firstDm } from "../../../features/agents/first-dm";
+import { recordCoveredJoin } from "../../../features/communities/covered-join";
 import { setUpFirstDm, startFirstDm } from "./first-dm";
 import {
   firstAgenticInstructions,
@@ -30,6 +31,9 @@ const other = "c".repeat(64);
 const scope = `https://test.example:${viewer}`;
 const origin = "https://test.example";
 const dm = "11111111-1111-4111-8111-111111111111";
+const ACCOUNT = "auth0|new-account";
+const SIGN_IN = "signup-session";
+const SIGNUP = { account: ACCOUNT, signIn: SIGN_IN };
 
 /** A provider, account and relay where the first join is a new customer's,
  * the agent is made, the DM opens with the two of them, and the greeting
@@ -40,18 +44,23 @@ function fixture({
   instructions = "",
   created = async () => ({ pubkey: agent }),
   greetsIn,
-  firstJoin = async () => true,
+  signup = async () => SIGNUP,
   host,
   readiness: initialReadiness = "ready",
   registered: initiallyRegistered = true,
   listed = true,
+  joinedUnder = SIGN_IN,
+  at = scope,
 }: {
   members?: readonly string[];
   channelType?: string;
   instructions?: string;
   created?: () => Promise<{ pubkey: string }>;
   greetsIn?: string;
-  firstJoin?: () => Promise<boolean>;
+  signup?: () => Promise<typeof SIGNUP | undefined>;
+  /** The sign-in this device's fresh join of the community completed under,
+   * or none for a community restored or joined otherwise. */
+  joinedUnder?: string | null;
   /** The app's own navigation, instead of a stand-in. */
   host?: ReturnType<typeof createNavigationController>;
   readiness?: "ready" | "checking";
@@ -59,7 +68,10 @@ function fixture({
   /** Whether the agent's listing, which its instructions are reached
    * through, has loaded. */
   listed?: boolean;
+  /** The account and community the session is ready in. */
+  at?: string;
 } = {}) {
+  if (joinedUnder) recordCoveredJoin(at, joinedUnder);
   let unlisted = !listed;
   let readiness = initialReadiness;
   const readinessListeners = new Set<() => void>();
@@ -81,7 +93,7 @@ function fixture({
       },
     },
     remote: {
-      welcome: { greet, firstJoin: vi.fn(firstJoin) },
+      welcome: { greet, signup: vi.fn(signup) },
     },
   } as unknown as RegisteredAgentType;
   const types = [type];
@@ -161,7 +173,7 @@ function fixture({
       agents,
       type,
       session,
-      scope,
+      scope: at,
       origin,
       navigation,
       visit: { id: "attempt-1" },
@@ -172,12 +184,12 @@ function fixture({
   /** The app's driver, for a session ready in this community: by default
    * just after a fresh profile's join, which holds Messages' default. */
   const start = ({ fresh = true } = {}) => {
-    if (fresh && !firstDm(scope)) holdDefaultChannel(scope, DEFAULT_HOLD_MS);
+    if (fresh && !firstDm(at)) holdDefaultChannel(at, DEFAULT_HOLD_MS);
     return startFirstDm(
       {
         snapshot: () => ({
           status: "ready",
-          scope,
+          scope: at,
           viewer,
           origin,
           session: { ...session, lifetimeSignal: lifetime.signal },
@@ -309,13 +321,13 @@ it("stops, marking nothing greeted, when the greeting is recorded for another ch
   expect(firstDm(scope)?.greeted).toBeUndefined();
 });
 
-it("recovers in the same session from a failed eligibility lookup, keeping one agent, DM and greeting", async () => {
+it("recovers in the same session from a failed signup lookup, keeping one agent, DM and greeting", async () => {
   vi.useFakeTimers();
   let lookups = 0;
   const f = fixture({
-    firstJoin: async () => {
+    signup: async () => {
       if (++lookups === 1) throw new Error("Builderlab request failed");
-      return true;
+      return SIGNUP;
     },
   });
   f.greet.mockRejectedValueOnce(new Error("Provider unreachable"));
@@ -339,15 +351,63 @@ it("recovers in the same session from a failed eligibility lookup, keeping one a
   vi.useRealTimers();
 });
 
-it("stops for good when the provider says this isn't a new customer's first join", async () => {
+it("stops for good when the provider says this sign-in isn't a new account's signup", async () => {
   vi.useFakeTimers();
-  const f = fixture({ firstJoin: async () => false });
+  const f = fixture({ signup: async () => undefined });
   const stop = f.start();
   await vi.advanceTimersByTimeAsync(120_000);
-  expect(f.type.remote?.welcome?.firstJoin).toHaveBeenCalledOnce();
+  expect(f.type.remote?.welcome?.signup).toHaveBeenCalledOnce();
   expect(f.create).not.toHaveBeenCalled();
   stop();
   vi.useRealTimers();
+});
+
+it("sets up only the first community a new account's signup joins on this device", async () => {
+  writeView(
+    "onboarding-signup-join.v1",
+    ACCOUNT,
+    `https://other.example:${viewer}`,
+  );
+  const f = fixture();
+  await expect(f.run()).rejects.toThrow("Not the first join");
+  expect(f.create).not.toHaveBeenCalled();
+  expect(f.greet).not.toHaveBeenCalled();
+});
+
+it("never counts a community restored or joined under another sign-in as the signup's join", async () => {
+  for (const joinedUnder of [null, "earlier-sign-in"]) {
+    localStorage.clear();
+    const f = fixture({ joinedUnder });
+    await expect(f.run()).rejects.toThrow("Not the first join");
+    expect(f.create).not.toHaveBeenCalled();
+  }
+});
+
+it("sets up the signup's first join when it comes later, after a restored community", async () => {
+  const restored = fixture({ joinedUnder: null });
+  await expect(restored.run()).rejects.toThrow("Not the first join");
+  const later = `https://later.example:${viewer}`;
+  const joined = fixture({ at: later });
+  await expect(joined.run()).resolves.toBe(true);
+  expect(joined.create).toHaveBeenCalledOnce();
+  expect(joined.greet).toHaveBeenCalledOnce();
+  expect(firstDm(later)?.greeted).toBe(true);
+  await expect(fixture().run()).rejects.toThrow("Not the first join");
+});
+
+it("keeps a signup's first join for its retries after a failed setup there", async () => {
+  let failing = true;
+  const f = fixture({
+    created: async () => {
+      if (!failing) return { pubkey: agent };
+      failing = false;
+      throw new Error("Provider unreachable");
+    },
+  });
+  await expect(f.run()).rejects.toThrow("Provider unreachable");
+  await expect(f.run()).resolves.toBe(true);
+  expect(f.create).toHaveBeenCalledTimes(2);
+  expect(f.greet).toHaveBeenCalledOnce();
 });
 
 it("opens the DM again after a failed navigation without greeting again", async () => {
@@ -393,9 +453,9 @@ it("still opens the DM when Messages resolved to its first channel in the same v
   localStorage.clear();
   let meanwhile = () => {};
   const g = fixture({
-    firstJoin: async () => {
+    signup: async () => {
       meanwhile();
-      return true;
+      return SIGNUP;
     },
   });
   meanwhile = () => g.go("settings");
@@ -421,14 +481,14 @@ it("opens the DM over Messages' first channel with the app's navigation, and lea
   // Messages settles on its first channel while the agent is set up.
   const f = fixture({
     host,
-    firstJoin: async () => {
+    signup: async () => {
       host.resolve(host.navigation.snapshot().attempt, {
         version: 1,
         kind: "conversation",
         channelId: "general",
         scope: { viewer, communityOrigin: origin },
       });
-      return true;
+      return SIGNUP;
     },
   });
   const stop = f.start();
@@ -445,9 +505,9 @@ it("opens the DM over Messages' first channel with the app's navigation, and lea
   void other.navigation.open(messages);
   const g = fixture({
     host: other,
-    firstJoin: async () => {
+    signup: async () => {
       void other.navigation.open({ version: 1, kind: "settings" });
-      return true;
+      return SIGNUP;
     },
   });
   const stopped = g.start();
@@ -525,16 +585,17 @@ it("with the app's navigation, retries a failed DM open once without greeting ag
 
 it("keeps Messages from its default channel through a slow eligible join until the DM opens, ready to type", async () => {
   vi.useFakeTimers();
-  let answer = (_eligible: boolean) => {};
+  let answer = (_signup: typeof SIGNUP | undefined) => {};
   const f = fixture({
-    firstJoin: () => new Promise<boolean>((resolve) => (answer = resolve)),
+    signup: () =>
+      new Promise<typeof SIGNUP | undefined>((resolve) => (answer = resolve)),
   });
   const stop = f.start();
   await vi.advanceTimersByTimeAsync(0);
   expect(defaultHeldUntil(scope)).toBeDefined();
   await vi.advanceTimersByTimeAsync(10_000);
   expect(defaultHeldUntil(scope)).toBeDefined();
-  answer(true);
+  answer(SIGNUP);
   await vi.advanceTimersByTimeAsync(0);
   expect(f.navigation.open).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ kind: "conversation", channelId: dm }),
@@ -547,12 +608,12 @@ it("keeps Messages from its default channel through a slow eligible join until t
 
 it("lets Messages open its default at once for a returning customer, and holds nothing on their later sessions", async () => {
   vi.useFakeTimers();
-  const f = fixture({ firstJoin: async () => false });
+  const f = fixture({ signup: async () => undefined });
   const stop = f.start();
   await vi.advanceTimersByTimeAsync(0);
   expect(defaultHeldUntil(scope)).toBeUndefined();
   stop();
-  const again = fixture({ firstJoin: async () => false });
+  const again = fixture({ signup: async () => undefined });
   const stopped = again.start();
   expect(defaultHeldUntil(scope)).toBeUndefined();
   stopped();
@@ -569,14 +630,15 @@ it("lets Messages go on a setup that stops for good, and doesn't take over once 
   stop();
 
   localStorage.clear();
-  let answer = (_eligible: boolean) => {};
+  let answer = (_signup: typeof SIGNUP | undefined) => {};
   const late = fixture({
-    firstJoin: () => new Promise<boolean>((resolve) => (answer = resolve)),
+    signup: () =>
+      new Promise<typeof SIGNUP | undefined>((resolve) => (answer = resolve)),
   });
   const stopped = late.start();
   await vi.advanceTimersByTimeAsync(25_000);
   expect(defaultHeldUntil(scope)).toBeUndefined();
-  answer(true);
+  answer(SIGNUP);
   await vi.advanceTimersByTimeAsync(0);
   // Greeted in its DM, unread, while the owner stays where Messages fell back.
   expect(late.greet).toHaveBeenCalledOnce();

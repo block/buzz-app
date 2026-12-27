@@ -678,33 +678,6 @@ export function createAgentClient(
         signal,
       );
     },
-    /** Whether the provider sets the owner's first agent up in `community`
-     * without asking: only a new customer's first community, the same answer
-     * on every retry and device. False from a provider that predates it. */
-    async claimFirstJoin(
-      community: string,
-      signal: AbortSignal,
-    ): Promise<boolean> {
-      try {
-        const result = await request(
-          "claim-first-join",
-          { community_url: community },
-          signal,
-          true,
-        );
-        return result.eligible === true;
-      } catch (reason) {
-        if (
-          reason instanceof Error &&
-          "status" in reason &&
-          (reason.status === 404 ||
-            reason.status === 405 ||
-            reason.status === 501)
-        )
-          return false;
-        throw reason;
-      }
-    },
     /** Starts the owner's agent's greeting in their private chat, once. */
     async startFirstGreeting(
       greeting: Readonly<{

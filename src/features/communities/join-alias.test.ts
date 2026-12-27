@@ -54,7 +54,7 @@ it("holds a configured community ID's join under its relay's scope, keeping the 
           snapshot: () => ({ profile, viewer }) as never,
         },
         current: () => true,
-        covered: () => true,
+        covered: () => "signup-session",
       }),
     ).resolves.toBe(true);
   } finally {

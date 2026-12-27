@@ -11,7 +11,7 @@ const NONE: FirstHostedType = { status: "none" };
 const CHECKING: FirstHostedType = { status: "checking" };
 
 /** The hosted type that can make the owner's first agent now: one whose
- * provider greets first agents, can tell a new customer's first join, can
+ * provider greets first agents, can tell a new account's signup, can
  * choose a new agent's settings, and is ready for this account. A provider
  * still checking may become ready; any other leaves first setup manual. */
 export function firstHostedType(
@@ -19,11 +19,7 @@ export function firstHostedType(
 ): FirstHostedType {
   let checking = false;
   for (const type of types) {
-    if (
-      !type.remote?.welcome?.firstJoin ||
-      !type.provider ||
-      !type.startingConfig
-    )
+    if (!type.remote?.welcome?.signup || !type.provider || !type.startingConfig)
       continue;
     const { readiness } = type.provider.snapshot();
     if (readiness === "ready") return { status: "ready", type };

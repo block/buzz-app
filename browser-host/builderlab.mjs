@@ -231,6 +231,8 @@ const capabilityFlags = (capabilities) => ({
     capabilities?.can_use_builderlab_decisions === true,
   can_use_hosted_transcription:
     capabilities?.can_use_hosted_transcription === true,
+  can_start_first_agent_onboarding:
+    capabilities?.can_start_first_agent_onboarding === true,
 });
 
 export function createBuilderlab({

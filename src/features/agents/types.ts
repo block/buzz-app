@@ -1528,14 +1528,13 @@ export type RemoteAgentType = Readonly<{
    * asking, and the greeting it starts in their private chat. A provider
    * without it, or that fails, only means no automatic setup or greeting. */
   welcome?: Readonly<{
-    /** Whether the provider confirms the owner is a new customer whose first
-     * agent is set up in `community` without asking. The provider binds the
-     * first community it is asked about once, so retries and other devices get
-     * the same answer. False when it declines or predates this. Call it only
-     * once the owner's join of `community` is confirmed. */
-    firstJoin?(
-      input: Readonly<{ community: string; signal: AbortSignal }>,
-    ): Promise<boolean>;
+    /** The account signed in and its sign-in's session revision, when the
+     * provider verified this sign-in as that account's own signup and lets its
+     * first agent be set up without asking; undefined for any other sign-in,
+     * or when the provider declines. */
+    signup?(
+      input: Readonly<{ signal: AbortSignal }>,
+    ): Promise<Readonly<{ account: string; signIn: string }> | undefined>;
     /** Has the owner's agent `pubkey` greet them in their private chat
      * `solo`, once. Without `solo`, it only names the chat already recorded
      * for that agent, if any. With `afterAvatar`, once the greeting has

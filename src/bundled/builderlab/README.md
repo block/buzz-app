@@ -153,9 +153,10 @@ the Agent Activity plugin, which owns the feed.
 Create sends the chosen picture with registration, and Beekeeper publishes it at
 attestation. Renaming or changing the picture republishes the agent's profile
 through Beekeeper's `update-agent-profile`.
-For a new customer's first agent the hosted type offers Beekeeper's
-`claim-first-join` (whether this join is their first, set up without asking)
-and `start-first-greeting` (has the first agent greet the owner in their
+For a new customer's first agent the hosted type reads the account's
+`can_start_first_agent_onboarding` capability from `v1/auth/me` (true only for
+the sign-in of the account's own signup, while the rollout is on for it) and
+offers Beekeeper's `start-first-greeting` (has the first agent greet the owner in their
 private direct message, once; once one agent's greeting is recorded, another
 gets none. The existing `solo_id` field carries the chat ID. A request without
 it reads the chat recorded for that agent).

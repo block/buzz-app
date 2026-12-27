@@ -74,6 +74,7 @@ async function fixture(
         canUseRemoteAgents: true,
         canUseBuilderlabDecisions: false,
         canUseHostedTranscription: false,
+        canStartFirstAgentOnboarding: false,
       },
     }),
     undefined,

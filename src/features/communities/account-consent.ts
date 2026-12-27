@@ -23,6 +23,17 @@ export function accountConsents(
   );
 }
 
+/** The signed-in session that gives that consent for `relay` now, by its
+ * revision; undefined when none does. */
+export function consentingSignIn(
+  identity: { snapshot(): SessionSnapshot } | undefined,
+  relay: string,
+): string | undefined {
+  return accountConsents(identity, relay)
+    ? identity?.snapshot().revision
+    : undefined;
+}
+
 /** What an account's consent attests: an invite claim confirms the person's age with it. */
 export const ACCOUNT_CONSENT: JoinConsent = Object.freeze({
   adult: true,

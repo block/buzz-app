@@ -51,6 +51,7 @@ async function fixture(signedIn = true, recommended?: unknown) {
       canUseRemoteAgents: true,
       canUseBuilderlabDecisions: false,
       canUseHostedTranscription: false,
+      canStartFirstAgentOnboarding: false,
     },
   }));
   const session = createTestSession(acquire, undefined, {
@@ -293,6 +294,7 @@ it("moves an untouched recommendation to a newly signed-in account", async () =>
       canUseRemoteAgents: true,
       canUseBuilderlabDecisions: false,
       canUseHostedTranscription: false,
+      canStartFirstAgentOnboarding: false,
     },
   });
   await userEvent
@@ -347,6 +349,7 @@ it.each([
         canUseRemoteAgents: true,
         canUseBuilderlabDecisions: false,
         canUseHostedTranscription: false,
+        canStartFirstAgentOnboarding: false,
       },
     });
     h.request.mockResolvedValue({
@@ -426,6 +429,7 @@ it("requires new account choices while retaining the draft instructions", async 
       canUseRemoteAgents: true,
       canUseBuilderlabDecisions: false,
       canUseHostedTranscription: false,
+      canStartFirstAgentOnboarding: false,
     },
   });
   await userEvent
@@ -628,6 +632,7 @@ it("shares the cancellable spinner without browser-return guidance", async () =>
         canUseRemoteAgents: true,
         canUseBuilderlabDecisions: false,
         canUseHostedTranscription: false,
+        canStartFirstAgentOnboarding: false,
       },
     });
     await signingIn;

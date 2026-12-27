@@ -16,6 +16,7 @@ import {
   releaseDefaultChannel,
 } from "../../../features/channels/default-hold";
 import { readView, writeView } from "../../../shared/view-state";
+import { coveredJoinSignIn } from "../../../features/communities/covered-join";
 import {
   FIRST_AGENT_TIMEOUT_MS,
   firstAgentConfig,
@@ -30,6 +31,7 @@ import {
 import { retireLegacyChatSteps } from "./continue";
 
 const checkedKey = "onboarding-first-join-checked.v1";
+const signupKey = "onboarding-signup-join.v1";
 const VERIFY_ATTEMPTS = 3;
 const VERIFY_DELAY_MS = 1_000;
 
@@ -71,17 +73,25 @@ async function verifiedDm(
   );
 }
 
-/** The provider's answer to whether this is a new customer's first join. A
- * failed lookup throws, so it can be asked again; only a no is final. */
-async function firstJoin(type: RegisteredAgentType, origin: string) {
-  const ask = type.remote?.welcome?.firstJoin;
+/** Whether `scope` is the first community this device joined under the
+ * signed-in account's own signup, as its provider verified it: a fresh join
+ * completed under that very sign-in, never a community restored or joined
+ * before it. The first such join is kept for that account, so its retries
+ * answer yes and any other community no. A failed lookup throws, so it can be
+ * asked again; only a no is final. */
+async function signupJoin(type: RegisteredAgentType, scope: string) {
+  const ask = type.remote?.welcome?.signup;
   if (!ask) return false;
-  return (
-    (await ask({
-      community: wssOrigin(origin),
-      signal: AbortSignal.timeout(FIRST_AGENT_TIMEOUT_MS),
-    })) === true
-  );
+  const signup = await ask({
+    signal: AbortSignal.timeout(FIRST_AGENT_TIMEOUT_MS),
+  });
+  if (!signup) return false;
+  const joined = readView<string | null>(signupKey, signup.account, null);
+  if (joined) return joined === scope;
+  if (coveredJoinSignIn(scope) !== signup.signIn) return false;
+  if (!writeView(signupKey, signup.account, scope))
+    throw new Error("Your agent’s setup couldn’t be saved on this device.");
+  return true;
 }
 
 /** Moves a first agent an earlier version greeted onto its own onboarding:
@@ -166,9 +176,9 @@ export async function setUpFirstDm({
     : true;
   if (record?.opened && record.greeted) return upgraded;
   if (!record) {
-    if (!(await firstJoin(type, origin))) {
+    if (!(await signupJoin(type, scope))) {
       writeView(scope, checkedKey, true);
-      throw new SetupStopped("Not a new customer’s first join.");
+      throw new SetupStopped("Not the first join of a new account’s signup.");
     }
     const made = await agents.create({
       type: type.key,

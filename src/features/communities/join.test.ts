@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { defaultHeldUntil, holdFreshJoins } from "../channels/default-hold";
+import { coveredJoinSignIn } from "./covered-join";
 import { relayPartition } from "../relay/partition";
 import { relayOrigin } from "./destination";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -386,10 +387,11 @@ it("holds Messages' default for a fresh profile's join while first conversations
       publish: next,
       communities: withViewer(),
       current: () => true,
-      covered: () => true,
+      covered: () => "signup-session",
     });
     expect(defaultHeldUntil(scope)).toBeDefined();
     expect(sequence.indexOf("joined")).toBeGreaterThan(0);
+    expect(coveredJoinSignIn(scope)).toBe("signup-session");
 
     localStorage.clear();
     vi.mocked(inspectProfile).mockResolvedValueOnce(held(next));
@@ -401,9 +403,11 @@ it("holds Messages' default for a fresh profile's join while first conversations
       publish: next,
       communities: withViewer(),
       current: () => true,
-      covered: () => true,
+      covered: () => "signup-session",
     });
     expect(defaultHeldUntil(scope)).toBeUndefined();
+    // Rejoining with a profile already there is no first join.
+    expect(coveredJoinSignIn(scope)).toBeUndefined();
     // Without a signed-in hosted account covering it, a fresh join opens
     // Messages' default at once.
     localStorage.clear();
@@ -436,7 +440,7 @@ it("holds Messages' default for a fresh profile's join while first conversations
     publish: { name: "Ada", picture: "", about: "" },
     communities: withViewer(),
     current: () => true,
-    covered: () => true,
+    covered: () => "signup-session",
   });
   expect(defaultHeldUntil(scope)).toBeUndefined();
 });
@@ -473,9 +477,12 @@ it.each([
             >,
         },
         current: () => true,
-        covered: () => signedIn,
+        covered: () => (signedIn ? "signup-session" : undefined),
       });
       expect(defaultHeldUntil(scope) !== undefined).toBe(after);
+      expect(coveredJoinSignIn(scope)).toBe(
+        after ? "signup-session" : undefined,
+      );
     } finally {
       stop();
     }

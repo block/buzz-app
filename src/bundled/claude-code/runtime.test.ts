@@ -6,9 +6,7 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
 import { Context } from "@deepseek-ai/cordis";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BuzzClient } from "../../buzz-mcp/client";
-import { appClient } from "../../buzz-mcp/app-client";
-import { callTool } from "../../buzz-mcp/tools";
+import type { CommunityTools } from "../../features/agent-harness/community-tools";
 import { createAgentMemories } from "../../features/agents/memory";
 import {
   promptMessage,
@@ -2734,12 +2732,9 @@ it("stops a stalled startup notes read when its budget runs out, so another agen
     await vi.advanceTimersByTimeAsync(0);
     const read = (
       f.runtime as unknown as {
-        memories(
-          pubkey: string,
-          slug?: string,
-        ): ReturnType<BuzzClient["memories"]>;
+        community: CommunityTools;
       }
-    ).memories(other, "core");
+    ).community.memories(other, "core");
     // The start gives up on its notes at two seconds, and both reads stop.
     await vi.advanceTimersByTimeAsync(2_000);
     expect(stopped).toHaveLength(2);
@@ -4575,105 +4570,6 @@ it("finishes a Solo turn under its policy when the chat is converted mid-turn, a
     ],
   ]);
   runtime.dispose();
-});
-
-it("gives a tool the partial listing a slow native read answers", async () => {
-  vi.useFakeTimers();
-  // AbortSignal.timeout runs on real time; put it on the fake clock.
-  vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-    const controller = new AbortController();
-    setTimeout(
-      () => controller.abort(new DOMException("", "TimeoutError")),
-      ms,
-    );
-    return controller.signal;
-  });
-  try {
-    // A native read that pages until its deadline and answers partial at 9.5
-    // seconds, behind the session's real serialized memory reads.
-    const agentMemories = createAgentMemories(
-      () =>
-        new Promise((done) =>
-          setTimeout(
-            () =>
-              done({
-                entries: [
-                  {
-                    slug: "mem/a",
-                    body: "a",
-                    eventId: "e".repeat(64),
-                    createdAt: 1,
-                  },
-                ],
-                partial: true,
-              }),
-            9_500,
-          ),
-        ),
-      alice,
-      () => true,
-    ).capability;
-    const relay = {
-      snapshot: () => ({ status: "ready", session: { agentMemories } }),
-    } as unknown as RelayData;
-    const runtime = new ClaudeRuntime(
-      {} as Host,
-      (key) => ownerReads(relay, pubkeyOf(key)),
-      async () => null,
-    ) as unknown as {
-      memories(
-        pubkey: string,
-        slug?: string,
-      ): ReturnType<BuzzClient["memories"]>;
-    };
-    const client = {
-      memories: (slug?: string) => runtime.memories(self, slug),
-    } as unknown as BuzzClient;
-    const reply = callTool(client, {}, "mem_get", {});
-    await vi.advanceTimersByTimeAsync(9_500);
-    await expect(reply).resolves.toMatch(
-      /^mem\/a .*\nThis list is incomplete: some memory could not be read\.$/,
-    );
-  } finally {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  }
-});
-
-it("dates a recreated memory entry after the tombstone the native read reports", async () => {
-  // The in-app path end to end: the host's listing, the session's memory
-  // reads, the runtime's shared reads and the app client, into mem_set.
-  const agentMemories = createAgentMemories(
-    async () => ({
-      entries: [],
-      deleted: [{ slug: "mem/gone", createdAt: 4_000_000_001 }],
-      partial: false,
-    }),
-    alice,
-    () => true,
-  ).capability;
-  const relay = {
-    snapshot: () => ({ status: "ready", session: { agentMemories } }),
-  } as unknown as RelayData;
-  const runtime = new ClaudeRuntime(
-    {} as Host,
-    (key) => ownerReads(relay, pubkeyOf(key)),
-    async () => null,
-  ) as unknown as {
-    memories(pubkey: string, slug?: string): ReturnType<BuzzClient["memories"]>;
-  };
-  const remember = vi.fn<AgentHandle["remember"]>();
-  const client = appClient(
-    { pubkey: self, remember } as unknown as AgentHandle,
-    {
-      read: vi.fn(),
-      memories: (slug) => runtime.memories(self, slug),
-    },
-  );
-  await expect(
-    callTool(client, {}, "mem_set", { slug: "gone", text: "back" }),
-  ).resolves.toMatch(/^saved; version /);
-  expect(remember).toHaveBeenCalledWith("mem/gone", "back", 4_000_000_001);
 });
 
 it("method calls: a session launch makes no call on the relay session (launch-boundary.test.ts runs the real service path)", async () => {

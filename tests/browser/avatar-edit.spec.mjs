@@ -535,10 +535,11 @@ async function installAvatarCameraFixture(page) {
       export async function recordAnimatedAvatarFrames(video, {onProgress}) {
         onProgress(0.5);
         await new Promise(resolve => { window.finishAvatarRecording = resolve; });
-        // Full-length, detailed footage exercises the playback byte limit.
+        // Fifteen noisy frames exceed the playback limit once mirrored,
+        // without encoding a full three-second clip on every CI run.
         if (window.noisyAvatar) {
           let seed = 17;
-          return { backgroundRemoved: true, frames: Array.from({length: 36}, (_, frame) => {
+          return { backgroundRemoved: true, frames: Array.from({length: 15}, (_, frame) => {
             const image = new ImageData(256, 256);
             for (let i = 0; i < image.data.length; i += 4) {
               const x = (i / 4) % 256, y = Math.floor(i / 1024);
@@ -752,11 +753,11 @@ test("human animation encodes, uploads both assets and saves a mobile-compatible
     expect(Math.abs(last.x + last.width - row.x - row.width)).toBeLessThan(1);
   }
   await scrubber.click({
-    position: { x: bounds.width / 2 + 2, y: bounds.height / 2 },
+    position: { x: bounds.width / 2, y: bounds.height / 2 },
   });
-  await expect(scrubber).toHaveValue("18");
+  await expect(scrubber).toHaveValue("7");
   await scrubber.press("End");
-  await expect(scrubber).toHaveValue("35");
+  await expect(scrubber).toHaveValue("14");
   await page.getByRole("button", { name: "Done", exact: true }).click();
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByText("Profile updated", { exact: true }).waitFor();

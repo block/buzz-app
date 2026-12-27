@@ -6,9 +6,13 @@ import { interestPaused } from "./attention";
 // progress is saved, never an event.
 import { CHAT_KINDS } from "./attention";
 import type { Agent } from "./service";
-import { ReadError, RelayReadTooLarge } from "../relay/errors";
+import {
+  isTransientFailure,
+  ReadError,
+  readErrorKind,
+  RelayReadTooLarge,
+} from "../relay/errors";
 import type { EventData, ReadFilter, SentPage } from "../relay/events";
-import { isRetryableRead } from "../relay/read-retry";
 import type { AgentStore } from "./store";
 import { AGENT_KEY, type AgentKey, pubkeyOf } from "./membership";
 import { CHANNEL_KINDS, LIVE_RESUME_LAG } from "../relay/live";
@@ -508,12 +512,12 @@ export type Window<Event extends Position> = Readonly<{
  * through. A relay that refused it, or is down or busy, is not asked again. */
 function cutShort(error: unknown) {
   if (error instanceof ReadError && error.status !== undefined)
-    return error.status === 408 || error.status === 504;
-  // An agent's own reads reject with these strings (`signed_read` and `read`
-  // in src-tauri/src/app_agents.rs).
+    return [408, 502, 504].includes(error.status);
+  // An agent's own reads reject with a string (`read` in
+  // src-tauri/src/app_agents.rs).
   return (
-    isRetryableRead(error) ||
-    /^Agent read failed: |: status (408|504)$/.test(String(error))
+    String(error).startsWith("Agent read failed: ") ||
+    (readErrorKind(error) !== "cancelled" && isTransientFailure(error))
   );
 }
 

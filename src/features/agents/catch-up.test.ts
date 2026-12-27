@@ -140,11 +140,12 @@ it("reads a page too large at half the size, and the next at full size", async (
 it.each([
   new ReadError("unavailable", "Relay read timed out"),
   new ReadError("unavailable", "Relay request failed (504)", 504),
-  new TypeError("Load failed"),
+  new ReadError("unavailable", "Relay request failed (502)", 502),
+  // Node's fetch, cut off partway through a response.
+  new TypeError("terminated", { cause: new Error("other side closed") }),
   // The native client rejects with strings.
   "Relay response was interrupted",
-  "Agent read failed: error sending request: operation timed out",
-  "The community refused the agent read: status 504",
+  "Agent read failed: status 504",
 ])(
   "reads a whole window in small pages once one is cut short: %s",
   async (error) => {
@@ -178,7 +179,7 @@ it.each([
   new ReadError("denied", "restricted: not a member", 403),
   new ReadError("unavailable", "Relay request failed (429)", 429),
   new DOMException("Relay read cancelled", "AbortError"),
-  "The community refused the agent read: restricted",
+  "The community refused the agent read: Agent read failed: status 504",
 ])("asks once for a page that was refused or cancelled: %s", async (error) => {
   const read = vi.fn().mockRejectedValue(error);
   await expect(readWindow(all, undefined, 2000, read)).rejects.toBe(error);

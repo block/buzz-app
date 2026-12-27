@@ -1425,33 +1425,43 @@ function macWheel(offset) {
   };
 }
 
-it("keeps a Mac trackpad wheel going when a page lands above it", () => {
-  const c = macWheel(1500);
-  c.move(-30);
-  c.prepend(40);
-  c.viewport.dispatchEvent(new Event("scroll"));
-  // The page lands in one write that leaves the scroller scrolling.
-  expect(c.calls.map((call) => call.overflow)).toEqual([""]);
-  expect(c.onScreen(35)).toBe(30);
-  // The reader's rows stay put when the former first row, index 20 now,
-  // loses its header.
-  c.store.h(3, [[20, 60]], true);
-  c.flush();
-  expect(c.calls).toHaveLength(1);
-  expect(c.onScreen(35)).toBe(30);
-  // The page's rows measure as the wheel nears them, without a write.
-  c.move(-40);
-  c.store.h(3, [[19, 40]]);
-  c.flush();
-  expect(c.calls).toHaveLength(1);
-  expect(c.onScreen(35)).toBe(70);
-  // What the wheel held lands once it rests.
-  vi.advanceTimersByTime(150);
-  c.flush();
-  expect(c.calls).toHaveLength(2);
-  expect(c.onScreen(35)).toBe(70);
-  c.driver.U();
-});
+// Opening a channel jumps to the latest message. At the end already, the jump
+// raises no scroll event to finish it, and a swipe can follow at once.
+it.each(["from rest", "after a jump which moved nothing"])(
+  "keeps a Mac trackpad wheel going when a page lands above it %s",
+  async (state) => {
+    const c = macWheel(1500);
+    if (state !== "from rest") {
+      await c.driver.ee(19, { align: "end" });
+      await vi.advanceTimersByTimeAsync(200);
+      c.calls.length = 0;
+    }
+    c.move(-30);
+    c.prepend(40);
+    c.viewport.dispatchEvent(new Event("scroll"));
+    // The page lands in one write that leaves the scroller scrolling.
+    expect(c.calls.map((call) => call.overflow)).toEqual([""]);
+    expect(c.onScreen(35)).toBe(30);
+    // The reader's rows stay put when the former first row, index 20 now,
+    // loses its header.
+    c.store.h(3, [[20, 60]], true);
+    c.flush();
+    expect(c.calls).toHaveLength(1);
+    expect(c.onScreen(35)).toBe(30);
+    // The page's rows measure as the wheel nears them, without a write.
+    c.move(-40);
+    c.store.h(3, [[19, 40]]);
+    c.flush();
+    expect(c.calls).toHaveLength(1);
+    expect(c.onScreen(35)).toBe(70);
+    // What the wheel held lands once it rests.
+    vi.advanceTimersByTime(150);
+    c.flush();
+    expect(c.calls).toHaveLength(2);
+    expect(c.onScreen(35)).toBe(70);
+    c.driver.U();
+  },
+);
 
 it("lands a page for a Mac trackpad wheel waiting at the start, then holds", () => {
   const c = macWheel(30);

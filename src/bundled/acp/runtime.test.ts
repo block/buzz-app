@@ -2300,25 +2300,24 @@ describe("AcpRuntime", () => {
     );
   });
 
-  it("posts a channel-scoped limit failure only under the thread that hit it", async () => {
+  it("posts a channel-scoped limit failure only under the thread that hit it, in either order", async () => {
     const config = await confirmed({ scope: "channel" });
     const { fake, deliver, published, sync, workingUntil } = setup({
       hold: true,
     });
     sync(config);
+    const rootOf = (post: (typeof published)[number]) =>
+      post.tags.find((tag) => tag[0] === "e" && tag[3] === "root")?.[1] ??
+      post.tags.find((tag) => tag[0] === "e")?.[1];
+
+    // Order 1: A hits max_tokens, queued B sends final: true and ends normally.
     const first = message("1", "@Opal first");
     const second = message("2", "@Opal second");
     await deliver(first, config).run;
     await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
     await deliver(second, config).run;
-
     const harness = fake.harnesses[0];
     harness?.turns[0]?.finish("max_tokens");
-    await expect(workingUntil.mock.calls[0]?.[0]).resolves.toEqual({
-      ok: false,
-      error: "OpenCode stopped after reaching its output token limit",
-      limitStop: true,
-    });
     await vi.waitFor(() => expect(harness?.turns).toHaveLength(2));
     const secondTurn = harness?.turns[1];
     if (!harness || !secondTurn) throw new Error("Missing second turn");
@@ -2327,48 +2326,132 @@ describe("AcpRuntime", () => {
       arguments: { text: "second done", audience: "everyone", final: true },
     });
     secondTurn.finish("end_turn");
+    await expect(workingUntil.mock.calls[0]?.[0]).resolves.toEqual({
+      ok: false,
+      error: "OpenCode stopped after reaching its output token limit",
+      limitStop: true,
+    });
     await expect(workingUntil.mock.calls[1]?.[0]).resolves.toEqual({
       ok: true,
       answered: true,
     });
 
-    await vi.waitFor(() => expect(published).toHaveLength(2));
-    const rootOf = (post: (typeof published)[number]) =>
-      post.tags.find((tag) => tag[0] === "e" && tag[3] === "root")?.[1] ??
-      post.tags.find((tag) => tag[0] === "e")?.[1];
+    // Order 2: A ends normally without final, queued B sends final: true then hits max_turn_requests.
+    const third = message("3", "@Opal third");
+    const fourth = message("4", "@Opal fourth");
+    await deliver(third, config).run;
+    await vi.waitFor(() => expect(harness.turns).toHaveLength(3));
+    await deliver(fourth, config).run;
+    const thirdTurn = harness.turns[2];
+    if (!thirdTurn) throw new Error("Missing third turn");
+    await harness.mcp(thirdTurn.sessionId, "tools/call", {
+      name: "send",
+      arguments: { text: "third done", audience: "everyone" },
+    });
+    thirdTurn.finish("end_turn");
+    await vi.waitFor(() => expect(harness.turns).toHaveLength(4));
+    const fourthTurn = harness.turns[3];
+    if (!fourthTurn) throw new Error("Missing fourth turn");
+    await harness.mcp(fourthTurn.sessionId, "tools/call", {
+      name: "send",
+      arguments: { text: "fourth done", audience: "everyone", final: true },
+    });
+    fourthTurn.finish("max_turn_requests");
+    await expect(workingUntil.mock.calls[2]?.[0]).resolves.toEqual({
+      ok: true,
+    });
+    await expect(workingUntil.mock.calls[3]?.[0]).resolves.toEqual({
+      ok: true,
+      answered: true,
+    });
+
+    // Order 3: A ends normally without final, queued B hits max_turn_requests without final.
+    const fifth = message("5", "@Opal fifth");
+    const sixth = message("6", "@Opal sixth");
+    await deliver(fifth, config).run;
+    await vi.waitFor(() => expect(harness.turns).toHaveLength(5));
+    await deliver(sixth, config).run;
+    harness.turns[4]?.finish("end_turn");
+    await vi.waitFor(() => expect(harness.turns).toHaveLength(6));
+    harness.turns[5]?.finish("max_turn_requests");
+    await expect(workingUntil.mock.calls[4]?.[0]).resolves.toEqual({
+      ok: true,
+    });
+    await expect(workingUntil.mock.calls[5]?.[0]).resolves.toEqual({
+      ok: false,
+      error: "OpenCode stopped after reaching its turn limit",
+      limitStop: true,
+    });
+
+    await vi.waitFor(() => expect(published).toHaveLength(5));
     expect(published.map((post) => [rootOf(post), post.content])).toEqual([
-      [first.id, FAILED],
       [second.id, "second done"],
+      [first.id, FAILED],
+      [third.id, "third done"],
+      [fourth.id, "fourth done"],
+      [sixth.id, FAILED],
     ]);
   });
 
-  it("lets an explicit retry resend a request that hit max_tokens without replaying earlier context", async () => {
+  it("deduplicates automatic resume after max_tokens while allowing explicit retry without replaying context", async () => {
     const config = await confirmed({ scope: "channel" });
     const earlier = message("1", "background note");
     const req = message("2", "@Opal answer this");
+    const storage = memoryStorage();
     const { fake, deliver, sync, workingUntil } = setup(
-      { hold: true },
-      { read: async () => [earlier, req] },
+      {
+        hold: true,
+        capabilities: { mcpCapabilities: { http: true }, loadSession: true },
+      },
+      { read: async () => [earlier, req], storage },
     );
     sync(config);
 
     await deliver(req, config).run;
     await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
-    const harness = fake.harnesses[0];
-    expect(harness?.turns[0]?.text).toContain("background note");
-    harness?.turns[0]?.finish("max_tokens");
+    const firstHarness = fake.harnesses[0];
+    expect(firstHarness?.turns[0]?.text).toContain("background note");
+    firstHarness?.turns[0]?.finish("max_tokens");
     await expect(workingUntil.mock.calls[0]?.[0]).resolves.toMatchObject({
       ok: false,
       limitStop: true,
     });
 
+    // Automatic resume after a restart loads the persisted session and skips the already-ingested request.
+    const reloaded = setup(
+      {
+        hold: true,
+        capabilities: { mcpCapabilities: { http: true }, loadSession: true },
+      },
+      { read: async () => [earlier, req], storage },
+    );
+    reloaded.sync(config);
+    await reloaded.deliver(req, config, undefined, {
+      trigger: { type: "mention", event: req, resumed: true },
+    }).run;
+    await expect(reloaded.workingUntil.mock.calls[0]?.[0]).resolves.toEqual({
+      ok: true,
+      undelivered: true,
+    });
+    expect(reloaded.fake.harnesses[0]?.turns ?? []).toHaveLength(0);
+    expect(localSessions(storage, self).get(channel)?.id).toBeTruthy();
+
+    // Explicit Retry (not resumed) resends the request without replaying earlier context.
     await deliver(req, config).run;
-    await vi.waitFor(() => expect(harness?.turns).toHaveLength(2));
-    expect(harness?.turns[1]?.text).toContain("@Opal answer this");
-    expect(harness?.turns[1]?.text).not.toContain("background note");
-    harness?.turns[1]?.finish("end_turn");
+    await vi.waitFor(() => expect(firstHarness?.turns).toHaveLength(2));
+    expect(firstHarness?.turns[1]?.text).toContain("@Opal answer this");
+    expect(firstHarness?.turns[1]?.text).not.toContain("background note");
+    firstHarness?.turns[1]?.finish("end_turn");
     await expect(workingUntil.mock.calls[1]?.[0]).resolves.toEqual({
       ok: true,
     });
+
+    // Once the retry succeeds, the request is covered again.
+    await deliver(req, config).run;
+    await expect(workingUntil.mock.calls[2]?.[0]).resolves.toEqual({
+      ok: true,
+      undelivered: true,
+    });
+    expect(firstHarness?.turns).toHaveLength(2);
   });
 });

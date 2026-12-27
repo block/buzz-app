@@ -250,6 +250,8 @@ async function mcpOf(
 }
 
 export class AcpRuntime {
+  /** Requests that stopped at a limit: an explicit Retry sends them again. */
+  private readonly limited = new Set<string>();
   private readonly agents = new Map<string, Entry>();
   private readonly community = new CommunityTools((key) => this.reads(key));
   private readonly listeners = new Set<() => void>();
@@ -605,8 +607,14 @@ export class AcpRuntime {
         const unpaid = owed.get(key).filter((id) => !from.ids.includes(id));
         owed.set(key, unpaid);
         // Only a request a prompt delivered as its own is answered; one shown
-        // as another prompt's context still is.
-        if (from.requests?.includes(event.id)) return undefined;
+        // as another prompt's context still is. An explicit Retry after a limit
+        // stop is allowed through, while automatic resume still deduplicates.
+        const limitKey = `${agent.key}\n${event.id}`;
+        if (
+          from.requests?.includes(event.id) &&
+          (resumed || !this.limited.has(limitKey))
+        )
+          return undefined;
         const turn = await this.turn(
           agent.key,
           event,
@@ -669,6 +677,14 @@ export class AcpRuntime {
     void done
       .then((result) => {
         settled = true;
+        const limitKey = `${agent.key}\n${event.id}`;
+        if (result.limitStop) {
+          this.limited.delete(limitKey);
+          this.limited.add(limitKey);
+          if (this.limited.size > COVERED_IDS)
+            this.limited.delete(this.limited.values().next().value ?? "");
+        } else if (result.ok && !result.undelivered)
+          this.limited.delete(limitKey);
         this.signedOut(entry, result);
         if (!sent && notes.length)
           agent.restoreNotes?.(channel, notes, noteRoot);

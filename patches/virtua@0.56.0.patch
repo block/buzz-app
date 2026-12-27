@@ -209,8 +209,8 @@ diff --git a/lib/index.js b/lib/index.js
 +        a || u ? (a = !1, x()) : (d = !1, wheeling = !1, armed = null, layoutAdjust = !1, m() !== e.O() && observe(), home = null, e.W(!1), e.h(2));
      }, x = () => {
 -        _(f), f = w(z, 150);
-+        // A Linux wheel can pause mid-animation; wait longer before inferring idle.
-+        _(f), f = w(z, wheeling && !mac ? 400 : 150);
++        // A Linux wheel can start late or pause mid-animation; wait longer before idle.
++        _(f), f = w(z, (wheeling || null != armed) && !mac ? 400 : 150);
      }, I = () => {
 -        a = !1, d && (h = !0), e.h(1, m(), i && i()), x();
 +        const adjusting = layoutAdjust;

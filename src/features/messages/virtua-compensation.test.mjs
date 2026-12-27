@@ -754,10 +754,15 @@ it("keeps the upward buffer when a message and a gutter gap measure before one s
   c.driver.U();
 });
 
-// A busy page can raise the wheel's first scroll late.
-it.each([0, 200])(
-  "holds corrections for a wheel that follows a jump which moved nothing, first scrolling after %ims",
-  async (delay) => {
+// A busy page can raise the wheel's first scroll late, also when a scroll just
+// before the wheel left the idle timer running.
+it.each([
+  { delay: 0, earlier: false },
+  { delay: 200, earlier: false },
+  { delay: 350, earlier: true },
+])(
+  "holds a wheel's corrections after a jump which moved nothing ($delay ms, $earlier)",
+  async ({ delay, earlier }) => {
     const c = setup({ platform: "Linux x86_64", offset: 1500 });
     c.store.h(
       3,
@@ -766,10 +771,15 @@ it.each([0, 200])(
     // Already at the end: the jump raises no scroll event to finish it.
     await c.driver.ee(19, { align: "end" });
     await vi.advanceTimersByTimeAsync(200);
+    if (earlier) {
+      c.viewport.scrollTop = 1490;
+      c.viewport.dispatchEvent(new Event("scroll"));
+    }
+    const from = c.viewport.scrollTop;
     c.calls.length = 0;
     pixelWheel(c.viewport, -300);
     await vi.advanceTimersByTimeAsync(delay);
-    c.viewport.scrollTop = 1400;
+    c.viewport.scrollTop = from - 100;
     c.viewport.dispatchEvent(new Event("scroll"));
     c.store.h(3, [[0, 160]]);
     c.driver.te();
@@ -777,7 +787,7 @@ it.each([0, 200])(
     expect(c.calls).toEqual([]);
     await vi.advanceTimersByTimeAsync(400);
     c.driver.te();
-    expect(c.viewport.scrollTop).toBe(1460);
+    expect(c.viewport.scrollTop).toBe(from - 40);
     c.driver.U();
   },
 );

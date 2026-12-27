@@ -168,11 +168,17 @@ it("replaces an earlier scripted text only while the agent still holds it unedit
   expect(unbound.instructions.get).not.toHaveBeenCalled();
 });
 
+const fiveMinuteInstructions = onboardingInstructions(
+  community,
+  solo,
+).replaceAll("interval_secs 86400", "interval_secs 300");
+
 it.each([
   ["initial conversational", firstAgenticInstructions(community, solo)],
+  ["guided draft", fiveMinuteInstructions],
   [
     "guided preview",
-    onboardingInstructions(community, solo).replace(
+    fiveMinuteInstructions.replace(
       "[Onboarding]",
       "[Onboarding, private demo]",
     ),
@@ -306,7 +312,7 @@ it("states the workflow's outcomes and safeguards, leaving the wording to the ag
     "Go by what exists now, not by what you did before, since an earlier version may have removed both too early",
   );
   expect(text).toContain(
-    `check the Interest onboarding with interest_show and the timer ${FOLLOW_UP_WATCH} with watch_show. If the Interest is missing, create it with interest_set. If the timer is missing, add it with watch_add for that Interest, to this chat, with interval_secs 300 and max_occurrences 1; only if it exists, move it with watch_rearm, interval_secs 300 and max_occurrences one more than its used occurrences.`,
+    `check the Interest onboarding with interest_show and the timer ${FOLLOW_UP_WATCH} with watch_show. If the Interest is missing, create it with interest_set. If the timer is missing, add it with watch_add for that Interest, to this chat, with interval_secs 86400 and max_occurrences 1; only if it exists, move it with watch_rearm, interval_secs 86400 and max_occurrences one more than its used occurrences.`,
   );
   expect(text).not.toContain("The first time, create the Interest");
   expect(text).toContain("it names that event id and what it asks");

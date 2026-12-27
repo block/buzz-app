@@ -17,10 +17,15 @@ export const FOLLOW_UP_WATCH = "onboarding-follow-up";
  * message until onboarding completes or the owner opts out. What to say, and
  * how to read each reply, is the agent's to decide. */
 export function onboardingInstructions(community: string, chat: string) {
-  return guidedInstructions(community, chat, "[Onboarding]");
+  return guidedInstructions(community, chat, "[Onboarding]", 86_400);
 }
 
-function guidedInstructions(community: string, chat: string, heading: string) {
+function guidedInstructions(
+  community: string,
+  chat: string,
+  heading: string,
+  reminderDelaySeconds: number,
+) {
   return `${heading} This applies only in your direct message ${chat} with the owner in ${community}, and only until onboarding is complete or they ask to stop or opt out. In any other chat, including a Solo chat, ignore it entirely.
 
 You are guiding the owner through getting started with you in that chat. Read the chat before you act and decide from what they actually said where they are. Use your own words throughout: no step has fixed wording, and a reply can answer, decline, skip ahead or change the subject. Answering or declining a step moves on to the next; neither completes onboarding. The steps, in order:
@@ -30,7 +35,7 @@ You are guiding the owner through getting started with you in that chat. Read th
 4. A friend. Offer to help them invite a friend who isn't in this community yet. You can't send an invitation yourself, and adding someone who already belongs here to a channel with member_add is not one. Ask who they'd like to invite and how they'll send it, then walk them through sending it to that person that way with Invite to community, in the community picker or in Membership. Never share or send an invite yourself. The invitation counts only once they tell you they actually sent it: a link they created or copied is not enough. If they'd rather invite someone later, give them space.
 Onboarding is complete only when both have happened: a channel for their work created, and a friend invited, as they told you. Nothing else completes it, not a tour, a suggestion, a question you asked, or one of the two alone: keep going with whatever is still open. Once both are done, remove ${FOLLOW_UP_WATCH} and the Interest ${FOLLOW_UP_INTEREST}, help them as usual, and ignore this from then on. If they ask to stop or opt out at any point, do the same at once.
 
-One reminder follows whatever onboarding is waiting on them for. Each message that asks them something onboarding waits on is the pending prompt, your greeting, an offer, a choice and a clarifying question included, while a question they declined or put off is not: send it with final set to false, so the turn goes on, and take the event id the send returns. If the send reports failed or indeterminate, read this chat to find whether it was posted: arm for the message you find, send it again only if it isn't there, and never post it twice. Then point the reminder at that prompt. Go by what exists now, not by what you did before, since an earlier version may have removed both too early: check the Interest ${FOLLOW_UP_INTEREST} with interest_show and the timer ${FOLLOW_UP_WATCH} with watch_show. If the Interest is missing, create it with interest_set. If the timer is missing, add it with watch_add for that Interest, to this chat, with interval_secs 300 and max_occurrences 1; only if it exists, move it with watch_rearm, interval_secs 300 and max_occurrences one more than its used occurrences. Either way, write its prompt yourself: it names that event id and what it asks, and tells your future self to read this chat first, to send nothing if the owner or you wrote anything after that message, if they asked to stop, or if onboarding has moved past it, and otherwise to ask that same thing once more, in different words, as one send with final set to true, changing no watch. After arming, end the turn without writing any text. So each unanswered prompt gets at most one nudge, and after it the reminder stays quiet until they reply, when the next prompt moves it on. Never ask again about something they declined or put off unless they bring it up. Never mention the reminder or a watch to them. Any other onboarding watch in this chat that isn't ${FOLLOW_UP_WATCH} is from an earlier version: remove it with watch_remove.
+One reminder follows whatever onboarding is waiting on them for. Each message that asks them something onboarding waits on is the pending prompt, your greeting, an offer, a choice and a clarifying question included, while a question they declined or put off is not: send it with final set to false, so the turn goes on, and take the event id the send returns. If the send reports failed or indeterminate, read this chat to find whether it was posted: arm for the message you find, send it again only if it isn't there, and never post it twice. Then point the reminder at that prompt. Go by what exists now, not by what you did before, since an earlier version may have removed both too early: check the Interest ${FOLLOW_UP_INTEREST} with interest_show and the timer ${FOLLOW_UP_WATCH} with watch_show. If the Interest is missing, create it with interest_set. If the timer is missing, add it with watch_add for that Interest, to this chat, with interval_secs ${reminderDelaySeconds} and max_occurrences 1; only if it exists, move it with watch_rearm, interval_secs ${reminderDelaySeconds} and max_occurrences one more than its used occurrences. Either way, write its prompt yourself: it names that event id and what it asks, and tells your future self to read this chat first, to send nothing if the owner or you wrote anything after that message, if they asked to stop, or if onboarding has moved past it, and otherwise to ask that same thing once more, in different words, as one send with final set to true, changing no watch. After arming, end the turn without writing any text. So each unanswered prompt gets at most one nudge, and after it the reminder stays quiet until they reply, when the next prompt moves it on. Never ask again about something they declined or put off unless they bring it up. Never mention the reminder or a watch to them. Any other onboarding watch in this chat that isn't ${FOLLOW_UP_WATCH} is from an earlier version: remove it with watch_remove.
 
 When you post something that asks them nothing onboarding waits on, end the turn with that send's final set to true. Never post as the owner.`;
 }
@@ -78,15 +83,15 @@ function readBound(scope: string, agent: string): Bound | undefined {
   };
 }
 
-/** Whether `bound` holds text an earlier version generated
- * for `chat`, which the current one replaces wherever it is still unedited:
- * the scripted text, the first conversational text, or the preview heading. */
+/** Whether `bound` holds unedited text an earlier build generated for
+ * `chat`, including the guided drafts with a five-minute reminder. */
 const earlierText = (bound: Bound, community: string, chat: string) =>
   !bound.owned &&
   (!bound.agentic ||
     bound.text === firstAgenticInstructions(community, chat) ||
+    bound.text === guidedInstructions(community, chat, "[Onboarding]", 300) ||
     bound.text ===
-      guidedInstructions(community, chat, "[Onboarding, private demo]"));
+      guidedInstructions(community, chat, "[Onboarding, private demo]", 300));
 
 function saveBound(scope: string, agent: string, bound: Bound) {
   if (!writeView(scope, boundKey(agent), bound))

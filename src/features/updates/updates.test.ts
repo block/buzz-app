@@ -812,13 +812,14 @@ it("marks the restart before installing, and drops it on a late refusal", async 
   expect(calls.slice(2)).toEqual(["save", "install"]);
 });
 
-it("drops a mark that was still saving when the install failed", async () => {
+it("keeps a slow save and its clear behind a later attempt's mark", async () => {
   const updates = start();
   const saving = deferred();
+  let saves = 0;
   let marked = false;
   updates.keepOnRestart({
     save: async () => {
-      await saving.promise;
+      if (saves++ === 0) await saving.promise;
       marked = true;
     },
     clear: async () => {
@@ -826,17 +827,26 @@ it("drops a mark that was still saving when the install failed", async () => {
     },
   });
   const { update, download } = handle();
-  update.install.mockRejectedValue(new Error("Bad package"));
+  update.install.mockResolvedValue(undefined);
   (await check(0)).resolve(update);
   download.resolve();
   await vi.waitFor(() => expect(state()).toBe("ready"));
   platform.check.mockResolvedValueOnce(null);
-  const installing = updates.installAndRelaunch(updates.snapshot());
+  // Refused once the first save has timed out.
+  const refused = updates.installAndRelaunch(
+    updates.snapshot(),
+    () => saves === 0,
+  );
   await vi.advanceTimersByTimeAsync(RESTART_MARK_TIMEOUT_MS);
-  await installing;
-  saving.resolve();
+  await refused;
+  platform.check.mockResolvedValueOnce(null);
+  const installing = updates.installAndRelaunch(updates.snapshot());
   await vi.advanceTimersByTimeAsync(0);
-  expect(marked).toBe(false);
+  saving.resolve();
+  await installing;
+  await vi.advanceTimersByTimeAsync(0);
+  expect(update.install).toHaveBeenCalledOnce();
+  expect(marked).toBe(true);
 });
 
 it.each(["save fails", "save stalls", "install fails", "restart fails"])(

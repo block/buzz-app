@@ -219,6 +219,14 @@ export function createUpdates(
   let replacement: Replacement | null = null;
   let inlineViews = 0;
   let restartMark: RestartMark | null = null;
+  /** One save or clear at a time, so a late clear cannot drop a newer mark. */
+  let marking: Promise<unknown> = Promise.resolve();
+  const inTurn = (step: () => Promise<unknown>, failure: string) => {
+    marking = marking.then(step).catch((error: unknown) => {
+      console.warn(failure, error);
+    });
+    return marking;
+  };
   let noticeRecovery = false;
   const listeners = new Set<() => void>();
   const notify = () => {
@@ -340,9 +348,10 @@ export function createUpdates(
     const mark = restartMark;
     if (!mark) return () => {};
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const saving = mark.save().catch((error: unknown) => {
-      console.warn("The update restart mark was not saved", error);
-    });
+    const saving = inTurn(
+      () => mark.save(),
+      "The update restart mark was not saved",
+    );
     await Promise.race([
       saving.then(() => clearTimeout(timer)),
       new Promise<void>((resolve) => {
@@ -352,13 +361,11 @@ export function createUpdates(
         }, RESTART_MARK_TIMEOUT_MS);
       }),
     ]);
-    // After the save settles, so a late one cannot outlive the clear.
     return () =>
-      void saving
-        .then(() => mark.clear())
-        .catch((error: unknown) => {
-          console.warn("The update restart mark was not cleared", error);
-        });
+      void inTurn(
+        () => mark.clear(),
+        "The update restart mark was not cleared",
+      );
   };
 
   /** The version an unattended install put in place, until Buzz restarts. */

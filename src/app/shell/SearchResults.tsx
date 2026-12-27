@@ -139,7 +139,7 @@ import {
 import {
   PREFIX_SEARCH_MIN_CHARS,
   SEARCH_MIN_CHARS,
-  prefixSearchable,
+  prefixSearchText,
   searchDebounce,
   searchable,
 } from "../../shared/search-debounce";
@@ -797,9 +797,8 @@ export function SearchResults({
     parsed.since === null &&
     parsed.until === null &&
     (parsed.in === null || !!effectiveChannelId) &&
-    prefixSearchable(parsed.text) &&
     !searchTextSyntax(parsed.text).fullText
-      ? parsed.text
+      ? prefixSearchText(parsed.text)
       : "";
   const deviceMessages = useDeviceMessages(
     deviceIndex,
@@ -2684,11 +2683,10 @@ export function SearchResults({
             ? directoryPending
               ? undefined
               : search.tooShort
-                ? // Only the last word is matched as a prefix, so name it
-                  // once earlier words make the whole query long enough. A
-                  // quoted word is a whole-word search with no minimum; the
-                  // example uses straight quotes, the only ones search parses.
-                  `Type at least ${PREFIX_SEARCH_MIN_CHARS} characters${/\s/.test(parsed.text.trim()) ? " in the last word" : ""} to search messages, or put a short word in quotes: "${parsed.text.trim().split(/\s+/).at(-1)?.replaceAll('"', "")}".`
+                ? // Every word is too short. A quoted word is a whole-word
+                  // search with no minimum; the example uses straight quotes,
+                  // the only ones search parses.
+                  `Type at least ${PREFIX_SEARCH_MIN_CHARS} characters${/\s/.test(parsed.text.trim()) ? " in one word" : ""} to search messages, or put a short word in quotes: "${parsed.text.trim().split(/\s+/).at(-1)?.replaceAll('"', "")}".`
                 : search.onlyExclusions
                   ? "Add a word or “phrase” to search for alongside -exclusions."
                   : search.needsText

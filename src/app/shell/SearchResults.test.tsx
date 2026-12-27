@@ -4047,7 +4047,7 @@ const isMessageSearch = (filters: readonly Filter[]) =>
     (filter) => filter.search !== undefined && !!filter.kinds?.includes(9),
   );
 
-it("reads no message search until the last word has three characters", async () => {
+it("searches messages from three characters, and without a last word still shorter than that", async () => {
   vi.useFakeTimers();
   const relay = keypair(),
     viewer = keypair();
@@ -4069,28 +4069,28 @@ it("reads no message search until the last word has three characters", async () 
     openConversation: () => {},
   };
   try {
-    const view = render(<SearchResults {...props} query="ab" />);
+    // No word is long enough.
+    const view = render(<SearchResults {...props} query="to ab" />);
     await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
     expect(searches).toHaveLength(0);
     expect(
       screen.getByText(
-        'Type at least 3 characters to search messages, or put a short word in quotes: "ab".',
+        'Type at least 3 characters in one word to search messages, or put a short word in quotes: "ab".',
       ),
     ).toBeVisible();
     expect(
       screen.queryByText("No matching messages in accessible conversations."),
     ).toBeNull();
 
-    // The relay prefix-matches the last word, so completed words before it
-    // do not make a short one searchable.
-    view.rerender(<SearchResults {...props} query="project pl" />);
-    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
-    expect(searches).toHaveLength(0);
-    expect(
-      screen.getByText(
-        'Type at least 3 characters in the last word to search messages, or put a short word in quotes: "pl".',
-      ),
-    ).toBeVisible();
+    // The relay prefix-matches the last word and answers a short one with
+    // nothing, so the words before it are searched, once.
+    for (const query of ["project", "project ", "project p", "project pl"]) {
+      view.rerender(<SearchResults {...props} query={query} />);
+      await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
+    }
+    expect(searches.splice(0)).toEqual([
+      [expect.objectContaining({ search: "project" })],
+    ]);
 
     view.rerender(<SearchResults {...props} query="project pla" />);
     await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
@@ -4150,13 +4150,20 @@ it("keeps a chosen Messages group, with its reason, while the text as typed isn'
     fireEvent.click(screen.getByRole("button", { name: /^Messages/ }));
     expect(screen.getByRole("option", { name: /design notes/ })).toBeVisible();
 
-    // design-crit still matches, but messages aren't searched yet.
+    // design-crit still matches, and the results stay on every key.
     view.rerender(<SearchResults {...props} query="design c" />);
+    expect(shown()).toMatch(/^Messages/);
+    expect(screen.getByRole("option", { name: /design notes/ })).toBeVisible();
+    await settle();
+    expect(screen.getByRole("option", { name: /design notes/ })).toBeVisible();
+
+    // design-crit still matches, but no word is long enough for messages.
+    view.rerender(<SearchResults {...props} query="de" />);
     await settle();
     expect(shown()).toMatch(/^Messages/);
     expect(
       screen.getByText(
-        'Type at least 3 characters in the last word to search messages, or put a short word in quotes: "c".',
+        'Type at least 3 characters to search messages, or put a short word in quotes: "de".',
       ),
     ).toBeVisible();
 

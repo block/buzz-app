@@ -139,33 +139,51 @@ it("reads a page too large at half the size, and the next at full size", async (
 
 it.each([
   new ReadError("unavailable", "Relay read timed out"),
-  // The native client rejects with a string.
+  new ReadError("unavailable", "Relay request failed (504)", 504),
+  new TypeError("Load failed"),
+  // The native client rejects with strings.
+  "Relay response was interrupted",
   "Agent read failed: error sending request: operation timed out",
+  "The community refused the agent read: status 504",
 ])(
-  "reads the rest of a window in small pages once one times out: %s",
+  "reads a whole window in small pages once one is cut short: %s",
   async (error) => {
-    const events = Array.from({ length: 40 }, (_, i) => ({
+    // All in one second, which is skipped whole if the read stops early.
+    const events = Array.from({ length: CATCH_UP_EVENTS }, (_, i) => ({
       id: id(i),
-      created_at: 1000 + i,
+      created_at: 1000,
       content: `m${i}`,
     }));
     const { read, reads } = relay(events);
-    let slowest = 16;
+    let largest = 16;
     const slow = async (filter: ReadFilter) => {
       const page = await read(filter);
-      if ((filter.limit ?? 0) > slowest) throw error;
+      if ((filter.limit ?? 0) > largest) throw error;
       return page;
     };
     const window = await readWindow(all, undefined, 2000, slow);
-    expect(window?.events).toHaveLength(events.length);
-    expect(reads.map(({ limit }) => limit)).toEqual([128, 16, 16, 16, 16]);
+    expect(window?.skipped).toBe(false);
+    expect(new Set(window?.events.map((event) => event.id)).size).toBe(
+      CATCH_UP_EVENTS,
+    );
     // A relay that answers nothing is asked twice, not once per halving.
-    slowest = 0;
+    largest = 0;
     reads.length = 0;
     await expect(readWindow(all, undefined, 2000, slow)).rejects.toBe(error);
-    expect(reads).toHaveLength(2);
+    expect(reads.map(({ limit }) => limit)).toEqual([128, 16]);
   },
 );
+
+it.each([
+  new ReadError("denied", "restricted: not a member", 403),
+  new ReadError("unavailable", "Relay request failed (429)", 429),
+  new DOMException("Relay read cancelled", "AbortError"),
+  "The community refused the agent read: restricted",
+])("asks once for a page that was refused or cancelled: %s", async (error) => {
+  const read = vi.fn().mockRejectedValue(error);
+  await expect(readWindow(all, undefined, 2000, read)).rejects.toBe(error);
+  expect(read).toHaveBeenCalledOnce();
+});
 
 it("stops after its event bound on every channel, skipping the oldest second it reached whole", async () => {
   const total = CATCH_UP_EVENTS + 100;

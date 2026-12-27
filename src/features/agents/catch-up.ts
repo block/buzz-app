@@ -6,8 +6,9 @@ import { interestPaused } from "./attention";
 // progress is saved, never an event.
 import { CHAT_KINDS } from "./attention";
 import type { Agent } from "./service";
-import { RelayReadTooLarge } from "../relay/errors";
+import { ReadError, RelayReadTooLarge } from "../relay/errors";
 import type { EventData, ReadFilter, SentPage } from "../relay/events";
+import { isRetryableRead } from "../relay/read-retry";
 import type { AgentStore } from "./store";
 import { AGENT_KEY, type AgentKey, pubkeyOf } from "./membership";
 import { CHANNEL_KINDS, LIVE_RESUME_LAG } from "../relay/live";
@@ -15,7 +16,7 @@ import { CHANNEL_KINDS, LIVE_RESUME_LAG } from "../relay/live";
 export const CATCH_UP_KEY = "buzz.agents.catch-up.v1";
 /** Events in one read. */
 export const CATCH_UP_PAGE = 128;
-/** The page size for the rest of a window once a larger page timed out. */
+/** The page size for the rest of a window once a larger page was cut short. */
 export const CATCH_UP_SLOW_PAGE = 16;
 /** The most events one window reads, its most requests, as a relay may send
  * short pages, and its most bytes, as Janet bounds a named channel's window.
@@ -503,6 +504,19 @@ export type Window<Event extends Position> = Readonly<{
   read: readonly Position[];
 }>;
 
+/** Whether a read timed out or lost its connection, so a smaller page may get
+ * through. A relay that refused it, or is down or busy, is not asked again. */
+function cutShort(error: unknown) {
+  if (error instanceof ReadError && error.status !== undefined)
+    return error.status === 408 || error.status === 504;
+  // An agent's own reads reject with these strings (`signed_read` and `read`
+  // in src-tauri/src/app_agents.rs).
+  return (
+    isRetryableRead(error) ||
+    /^Agent read failed: |: status (408|504)$/.test(String(error))
+  );
+}
+
 /** Reads the stream's missed events through `upper`, or undefined when there
  * are none to read. A window read only in part before goes on after the last
  * event it delivered, up to its own upper bound, which may be older than
@@ -515,7 +529,7 @@ export type Window<Event extends Position> = Readonly<{
  *
  * Only an empty page proves the end: a relay may return a short one with more
  * left, and the app may hide every event of one. A page too large to read is
- * asked for again at half the size. One that times out is asked for again at
+ * asked for again at half the size. One cut short is asked for again at
  * `CATCH_UP_SLOW_PAGE`, as is the rest of the window: halving step by step
  * would wait out several deadlines on a relay that does not answer. */
 export async function readWindow<Event extends Position>(
@@ -564,10 +578,11 @@ export async function readWindow<Event extends Position>(
       } catch (error) {
         if (error instanceof RelayReadTooLarge && limit > 1)
           limit = Math.floor(limit / 2);
-        // The session's reader and the native client both word it so.
-        else if (limit > CATCH_UP_SLOW_PAGE && /timed out/.test(String(error)))
+        else if (limit > CATCH_UP_SLOW_PAGE && cutShort(error)) {
           limit = size = CATCH_UP_SLOW_PAGE;
-        else throw error;
+          // Once a window, so its small pages can still reach the event bound.
+          requests--;
+        } else throw error;
       }
     }
     const oldest = page.sent.last;

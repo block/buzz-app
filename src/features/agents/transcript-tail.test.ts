@@ -116,7 +116,7 @@ it("hands cold reads over coldLimit to readLarge and resumes incrementally up to
   expect(readPage.mock.calls.map(([start]) => start)).toEqual([0]);
   expect(readLarge).toHaveBeenCalledOnce();
 
-  // Later append uses the anchored checkpoint incrementally up to limit.
+  // Later small append uses the anchored checkpoint incrementally up to limit.
   const extra = new TextEncoder().encode(line);
   content = new Uint8Array(bytes.length + extra.length);
   content.set(bytes);
@@ -126,4 +126,18 @@ it("hands cold reads over coldLimit to readLarge and resumes incrementally up to
   expect(await readGrowing(tails, "a", large)).toBe(content.length);
   expect(readPage.mock.calls.map(([start]) => start)).toEqual([bytes.length]);
   expect(readLarge).not.toHaveBeenCalled();
+
+  // Multi-page append over coldLimit stops after one verified page and hands
+  // off to readLarge instead of re-hashing the prefix on every page.
+  const beforeBurst = content.length;
+  const burst = new TextEncoder().encode(line.repeat(5 << 10));
+  const grown = new Uint8Array(content.length + burst.length);
+  grown.set(content);
+  grown.set(burst, content.length);
+  content = grown;
+  readPage.mockClear();
+  readLarge.mockClear();
+  expect(await readGrowing(tails, "a", large)).toBe(content.length);
+  expect(readPage.mock.calls.map(([start]) => start)).toEqual([beforeBurst, 0]);
+  expect(readLarge).toHaveBeenCalledOnce();
 });

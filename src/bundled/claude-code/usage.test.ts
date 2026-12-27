@@ -776,22 +776,38 @@ it("anchors a checkpoint in one pass over the whole-file limit, tails incrementa
   expect(verifiedStarts).toEqual([Buffer.byteLength(edited)]);
   expect(host.native.readPage).not.toHaveBeenCalled();
 
+  // A multi-page append (>2 MiB) on a file over the whole-file limit stops
+  // verified tailing after one page and re-anchors in one linear pass.
+  const beforeBurst = Buffer.byteLength(
+    `${edited}${reply(5000, "m5", usage(11, 1))}\n`,
+  );
+  verifiedStarts.length = 0;
+  host.native.readPage.mockClear();
+  const burst = `${pad.repeat(4)}${reply(6000, "m6", usage(13, 1))}\n`;
+  write((path) => appendFileSync(path, burst));
+  expect(inputs(await read())).toEqual([1, 9, 5, 7, 8, 11, 13]);
+  expect(verifiedStarts).toEqual([beforeBurst, 0]);
+  expect(host.native.readPage).toHaveBeenCalled();
+
+  verifiedStarts.length = 0;
+  host.native.readPage.mockClear();
+  write((path) => appendFileSync(path, `${reply(7000, "m7", usage(15, 1))}\n`));
+  expect(inputs(await read())).toEqual([1, 9, 5, 7, 8, 11, 13, 15]);
+  expect(verifiedStarts).toEqual([beforeBurst + Buffer.byteLength(burst)]);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+
   // Shrinking below the whole-file limit anchors via cold verified pages, and
-  // crossing back over on append continues incrementally without byte 0.
-  const small = `${opening}${reply(8000, "m8", usage(19, 2))}\n`;
-  write((path) => writeFileSync(path, small));
+  // crossing back over with an ordinary append continues incrementally.
+  const nearLimit = `${opening}${pad.repeat(11)}${reply(8000, "m8", usage(19, 2))}\n`;
+  write((path) => writeFileSync(path, nearLimit));
   expect(inputs(await read())).toEqual([1, 19]);
   verifiedStarts.length = 0;
   host.native.readPage.mockClear();
   write((path) =>
-    appendFileSync(
-      path,
-      `${pad.repeat(13)}${reply(9000, "m9", usage(21, 2))}\n`,
-    ),
+    appendFileSync(path, `${pad}${reply(9000, "m9", usage(21, 2))}\n`),
   );
   expect(inputs(await read())).toEqual([1, 19, 21]);
-  expect(verifiedStarts[0]).toBe(Buffer.byteLength(small));
-  expect(verifiedStarts).not.toContain(0);
+  expect(verifiedStarts).toEqual([Buffer.byteLength(nearLimit)]);
   expect(host.native.readPage).not.toHaveBeenCalled();
 });
 

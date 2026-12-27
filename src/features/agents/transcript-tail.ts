@@ -71,13 +71,15 @@ async function readWhole<S>(file: GrowingFile<S>) {
 }
 
 /** The file's state once read to its end, on from `tail` a page at a time;
- * undefined when it is no longer the file `tail` was read from, or a line is
- * too long for a page. */
+ * undefined when it is no longer the file `tail` was read from, a line is too
+ * long for a page, or an append past `coldLimit` spans multiple pages (where
+ * one linear `readLarge` pass avoids re-hashing the prefix per page). */
 async function readPages<S>(
   file: GrowingFile<S>,
   tail: Tail<S>,
   limit = file.limit,
 ) {
+  const coldLimit = file.coldLimit ?? file.limit;
   let { end, hash, state } = tail;
   for (let size = PAGE; size <= MAX_PAGE; ) {
     file.signal?.throwIfAborted();
@@ -94,6 +96,8 @@ async function readPages<S>(
       )
       .catch(() => undefined);
     if (!page?.prefixSha256 || page.size > limit) return undefined;
+    const last = end + page.bytes.length >= page.size;
+    if (!last && page.size > coldLimit) return undefined;
     const lines = page.bytes.lastIndexOf(10) + 1;
     if (lines)
       state = file.readOn(
@@ -101,7 +105,6 @@ async function readPages<S>(
         decode(page.bytes.subarray(0, lines), end),
         true,
       );
-    const last = end + page.bytes.length >= page.size;
     end += lines;
     hash = page.prefixSha256;
     if (last)

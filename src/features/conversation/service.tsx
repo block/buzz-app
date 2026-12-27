@@ -3,6 +3,7 @@ import type { ComponentType, ReactNode } from "react";
 import {
   EmbeddedConversation,
   EmbeddedThread,
+  PluginComposerScope,
   type EmbeddedConversationProps,
   type EmbeddedThreadProps,
 } from "./EmbeddedThread";
@@ -216,6 +217,8 @@ export type Conversation = {
     /** A message's body without its row: the plugin renderer that claims it,
      * or host Markdown with inline, link and code block renderers. */
     MessageBody: ((props: MessageBodyProps) => ReactNode) & {
+      /** Older preview hosts ignore collapsible and keep the short source limit. */
+      readonly supportsCollapsiblePreview?: true;
       /** Older hosts ignore preview and may mount interactive plugin content. */
       readonly supportsPreview?: true;
     };
@@ -556,7 +559,9 @@ export class ConversationService extends Service implements Conversation {
         <EmbeddedConversation {...props} host={this.ctx} extensions={this} />
       ),
       Composer: (props: Omit<MessageComposerProps, "extensions">) => (
-        <MessageComposer {...props} extensions={this} />
+        <PluginComposerScope>
+          <MessageComposer {...props} extensions={this} />
+        </PluginComposerScope>
       ),
       Message,
       MessageBubble,
@@ -571,7 +576,7 @@ export class ConversationService extends Service implements Conversation {
             }
           />
         ),
-        { supportsPreview: true as const },
+        { supportsPreview: true, supportsCollapsiblePreview: true } as const,
       ),
       SmallCard,
       ReplyBranch,

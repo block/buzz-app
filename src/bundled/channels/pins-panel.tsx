@@ -39,7 +39,11 @@ import {
 import { Button } from "../../shared/design-system/ui/Button";
 import { EmptyState } from "../../shared/design-system/ui/EmptyState";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
-import { openFromPanel, PanelPane } from "../../features/panels/opening-pane";
+import {
+  openFromPanel,
+  openFromTab,
+  PanelPane,
+} from "../../features/panels/opening-pane";
 import styles from "./PinsPanel.module.css";
 
 function Launcher({
@@ -318,9 +322,12 @@ export function registerPins(ctx: Context) {
                 )
               }
               open={(row) => {
-                // As a message link does: the message replaces the list.
+                // Go to message leaves the list, so it follows the channel's
+                // thread-opening setting instead of staying in the side pane.
+                // Uses openFromTab rather than navigation.open so a repeated
+                // press for the visit already on screen still reselects its tab.
                 close();
-                openFromPanel(
+                openFromTab(
                   ctx.navigation,
                   {
                     version: 1,
@@ -335,7 +342,7 @@ export function registerPins(ctx: Context) {
                       ? { threadRootId: row.threadRootId }
                       : {}),
                   },
-                  pane,
+                  undefined,
                 );
               }}
             />

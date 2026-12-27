@@ -225,6 +225,55 @@ test("a deletion removes its message and keeps it out when it arrives again; one
   expect(found()).toEqual(["Kept quartz"]);
 });
 
+test("matches and shows a message's latest edit, whichever arrives first", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const first = message(author, "crew", "Friday quartz", now - 30);
+  const second = message(author, "crew", "Draft quartz", now - 20);
+  const edit = (
+    by: typeof author,
+    target: RelayEvent,
+    content: string,
+    created_at: number,
+  ) =>
+    signed(by, {
+      kind: 40003,
+      content,
+      created_at,
+      tags: [
+        ["h", "crew"],
+        ["e", target.id],
+      ],
+    });
+  const monday = edit(author, first, "Monday quartz", now - 5);
+  const sunday = edit(author, first, "Sunday quartz", now - 10);
+  const hijack = edit(viewer, first, "Hijacked quartz", now);
+  const final = edit(author, second, "Final quartz", now - 5);
+  const { owner, found } = await fixture([
+    first,
+    second,
+    monday,
+    sunday,
+    hijack,
+    final,
+  ]);
+  const receive = async (...events: RelayEvent[]) => {
+    await owner.session.read([
+      { ids: events.map(({ id }) => id), limit: events.length },
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  await receive(first);
+  expect(found()).toEqual(["Friday quartz"]);
+  await receive(monday);
+  // An older edit and someone else's newer one change nothing.
+  await receive(sunday);
+  await receive(hijack);
+  expect(found()).toEqual(["Monday quartz"]);
+  expect(found("friday")).toEqual([]);
+  await receive(second, final);
+  expect(found()).toEqual(["Final quartz", "Monday quartz"]);
+});
+
 test("losing a channel removes its messages at once", async () => {
   const now = Math.floor(Date.now() / 1000);
   const said = [

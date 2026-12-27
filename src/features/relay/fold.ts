@@ -281,6 +281,28 @@ export function messageAuthor(
     : event.pubkey;
 }
 
+/** Whether the signer of `item`, an edit of `event`, may change it: its
+ * author, or for a chat message in `channelId` its agent author's owner.
+ * Relay-signed author attribution and NIP-09 owner deletion are both
+ * independently verified before these events are folded. Only the message
+ * target kinds gain the owner path; reactions remain author-only. */
+export function mayEdit(
+  item: EventData,
+  event: EventData,
+  channelId: string | undefined,
+  signingAuthority: string | undefined,
+  agentOwner: ((pubkey: string) => string | undefined) | undefined,
+) {
+  const author = messageAuthor(event, signingAuthority);
+  return (
+    item.pubkey === event.pubkey ||
+    item.pubkey === author ||
+    ((event.kind === 9 || event.kind === 40002) &&
+      item.tags.some((entry) => entry[0] === "h" && entry[1] === channelId) &&
+      item.pubkey === agentOwner?.(author))
+  );
+}
+
 /** A relay-verified NIP-09 that passed the relay's author/agent-owner check
  * removes its target. Keep this predicate shared by timeline and unread evidence.
  * Attributed owner deletion applies only to message kinds; reactions retain
@@ -485,15 +507,6 @@ export function foldMessages(
       overlays.set(entry[1], list);
     }
   }
-  // Relay-signed author attribution and NIP-09 owner deletion are both
-  // independently verified before these events enter the fold. Only the
-  // message target kinds gain the owner path; reactions remain author-only.
-  const byAuthor = (item: EventData, event: EventData) =>
-    item.pubkey === event.pubkey ||
-    item.pubkey === messageAuthor(event, signingAuthority) ||
-    ((event.kind === 9 || event.kind === 40002) &&
-      item.tags.some((entry) => entry[0] === "h" && entry[1] === channelId) &&
-      item.pubkey === agentOwner?.(messageAuthor(event, signingAuthority)));
   const deleted = (event: EventData) =>
     overlays
       .get(event.id)
@@ -554,7 +567,9 @@ export function foldMessages(
     const edits = aux
       .filter(
         (item) =>
-          item.kind === 40003 && byAuthor(item, event) && !deleted(item),
+          item.kind === 40003 &&
+          mayEdit(item, event, channelId, signingAuthority, agentOwner) &&
+          !deleted(item),
       )
       .sort((a, b) => b.created_at - a.created_at || compareIds(a.id, b.id));
     let content = edits[0]?.content ?? event.content;

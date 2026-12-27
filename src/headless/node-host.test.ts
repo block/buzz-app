@@ -221,7 +221,7 @@ it("test_claude_signed_in_by_itself_is_ready", async () => {
     const bin = await mkdtemp(join(tmpdir(), "claude-bin-"));
     await writeFile(
       join(bin, "claude"),
-      `#!/bin/sh\n[ "$1" = --version ] && exit 0\necho '{"loggedIn":${loggedIn}}'\nexit ${loggedIn ? 0 : 1}\n`,
+      `#!/bin/sh\n[ "$*" = --version ] && exit 0\n[ "$*" = "auth status --json" ] || exit 2\necho '{"loggedIn":${loggedIn}}'\nexit ${loggedIn ? 0 : 1}\n`,
       { mode: 0o755 },
     );
     return { PATH: `${bin}:/usr/bin:/bin`, HOME: bin };

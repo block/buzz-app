@@ -109,15 +109,20 @@ const credential = (from: NodeJS.ProcessEnv) =>
       /_(API_KEY|TOKEN|HOST|ENDPOINT|PROFILE|ACCESS_KEY_ID)$/.test(name) &&
       from[name],
   );
+// As long as the bundled Claude harness waits for `claude auth status`.
+const CLAUDE_STATUS_TIMEOUT_MS = 15_000;
 export async function toolStatus(
   id: string,
   from: NodeJS.ProcessEnv = process.env,
 ): Promise<"ready" | "missing" | "signed out"> {
   const [command = ""] = PROGRAMS[id] ?? [];
-  const run = (args: readonly string[]) =>
+  const run = (args: readonly string[], timeout = 0) =>
     new Promise<{ failed: boolean; stdout: string }>((done) =>
-      execFile(command, args, { env: toolEnv(id, from) }, (error, stdout) =>
-        done({ failed: !!error, stdout }),
+      execFile(
+        command,
+        args,
+        { env: toolEnv(id, from), timeout },
+        (error, stdout) => done({ failed: !!error, stdout }),
       ),
     );
   if ((await run(["--version"])).failed) return "missing";
@@ -125,7 +130,10 @@ export async function toolStatus(
   // Claude Code's own sign-in is in its folder or, on macOS, the Keychain,
   // so only Claude can say; signed out, it exits 1 and still answers.
   if (id === "claude") {
-    const { stdout } = await run(["auth", "status", "--json"]);
+    const { stdout } = await run(
+      ["auth", "status", "--json"],
+      CLAUDE_STATUS_TIMEOUT_MS,
+    );
     try {
       if ((JSON.parse(stdout) as { loggedIn?: unknown }).loggedIn === true)
         return "ready";

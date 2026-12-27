@@ -185,6 +185,7 @@ export function AgentConversations<T extends ConversationRow>({
       </section>
       {shown && (
         <PanelSubview
+          key={shown.key}
           title={label(shown)}
           backLabel="Back to profile"
           onBack={back}

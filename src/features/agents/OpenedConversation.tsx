@@ -186,20 +186,26 @@ export function useOpenTranscript<T>(
     };
   }, [pending]);
   const tabs = usePanelTabHost();
+  // Set until the transcript's tab is selected: one showing another row
+  // takes its new title only after that row renders.
+  const selecting = useRef(false);
   // A transcript already open in its tab is brought forward when asked again.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once per opening, after its lookup.
   useEffect(() => {
     if (!request || pending) return;
-    if (tabs && shown?.initial && shown.place === place)
-      tabs.activate(tabs.owner, title(shown.row));
+    if (shown?.initial && shown.place === place) selecting.current = true;
     request.done();
   }, [opening, pending]);
+  useEffect(() => {
+    if (!selecting.current || !tabs || shown?.place !== place) return;
+    if (tabs.activate(tabs.owner, title(shown.row))) selecting.current = false;
+  });
   return {
     open: shown?.place === place ? shown.row : undefined,
     show(row: T) {
       setWaiting(undefined);
       setShown({ place, row });
-      tabs?.activate(tabs.owner, title(row));
+      selecting.current = true;
     },
     back(options?: { keepOwner?: boolean }) {
       if (tabs && close && shown?.initial && !options?.keepOwner) close();

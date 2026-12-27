@@ -820,6 +820,7 @@ export function createTabs({
         )}
         {shown && (
           <PanelSubview
+            key={shown.key}
             title={label(shown)}
             backLabel="Back to profile"
             onBack={transcript.back}

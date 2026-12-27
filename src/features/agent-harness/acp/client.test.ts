@@ -1230,6 +1230,40 @@ describe("a session without hooks", () => {
           limitStop: true,
         });
       }
+
+      // Stop arriving while a limit is pending and a steer is in flight stays quiet.
+      const beforeStop = harness.turns.length;
+      const stoppedTurn = session.send("stopped");
+      await vi.waitFor(() =>
+        expect(harness.turns).toHaveLength(beforeStop + 1),
+      );
+      const stoppedSteer = session.send("stopped-steer");
+      await flush();
+      harness.turns[beforeStop]?.finish(undefined, "max_tokens");
+      await flush();
+      session.interrupt();
+      settleSteer(true);
+      await expect(stoppedTurn).resolves.toEqual({ ok: true });
+      await expect(stoppedSteer).resolves.toEqual({ ok: true });
+
+      // A `steerRun` message leaves the limit error on the running prompt, not on itself.
+      const beforeSteerRun = harness.turns.length;
+      const mainTurn = session.send("main");
+      await vi.waitFor(() =>
+        expect(harness.turns).toHaveLength(beforeSteerRun + 1),
+      );
+      const steerOnly = session.steerRun("extra", {});
+      await flush();
+      settleSteer(true);
+      const taken = await steerOnly;
+      expect(taken).toBeDefined();
+      harness.turns[beforeSteerRun]?.finish(undefined, "max_tokens");
+      await expect(mainTurn).resolves.toEqual({
+        ok: false,
+        error: "Harness stopped after reaching its output token limit",
+        limitStop: true,
+      });
+      await expect(taken?.settled).resolves.toEqual({ ok: false });
     } finally {
       await acp.stop();
     }

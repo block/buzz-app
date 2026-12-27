@@ -797,9 +797,8 @@ export class AcpSession {
               error: `${this.acp.hooks.label} refused the request`,
             };
           if (
-            (stopReason === "max_tokens" ||
-              stopReason === "max_turn_requests") &&
-            !this.stopped
+            stopReason === "max_tokens" ||
+            stopReason === "max_turn_requests"
           ) {
             const text = this.acted ? "" : this.written.trim();
             running.limit = {
@@ -1018,7 +1017,7 @@ export class AcpSession {
    * prompt supersedes their receipts or a later result hides the failure. */
   private endLimited() {
     const { waiters, receipts, finalized, limit } = this.running;
-    if (!limit || finalized) return;
+    if (!limit || finalized || this.stopped) return;
     this.running = { waiters: [], receipts: new Set() };
     if (this.owner && waiters.includes(this.owner)) this.owner = undefined;
     this.waiters = this.waiters.filter((waiter) => !waiters.includes(waiter));

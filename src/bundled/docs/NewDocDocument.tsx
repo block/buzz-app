@@ -51,6 +51,7 @@ export function NewDocDocument({
   const [source, setSource] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
+  const [sizeNoticeOpen, setSizeNoticeOpen] = useState(false);
   const [composing, setComposing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [accepted, setAccepted] = useState<{
@@ -97,7 +98,14 @@ export function NewDocDocument({
     return () => cancelAnimationFrame(frame);
   }, [active]);
   useEffect(() => {
-    if (!accepted || composing || actionsOpen || linkOpen || handedOff.current)
+    if (
+      !accepted ||
+      composing ||
+      actionsOpen ||
+      linkOpen ||
+      sizeNoticeOpen ||
+      handedOff.current
+    )
       return;
     const { doc, editAtStart } = accepted;
     const handOff = () => {
@@ -138,6 +146,7 @@ export function NewDocDocument({
     actionsOpen,
     composing,
     linkOpen,
+    sizeNoticeOpen,
     title,
     markdown,
     source,
@@ -205,6 +214,7 @@ export function NewDocDocument({
       }}
       linkOpen={active && linkOpen}
       onLinkOpenChange={setLinkOpen}
+      onSizeNoticeOpenChange={setSizeNoticeOpen}
       onComposingChange={(next) => {
         if (!next) lastEditAt.current = Date.now();
         setComposing(next);

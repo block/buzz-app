@@ -279,9 +279,16 @@ it("warns before the save limit and saves again after an oversized draft is shor
 
 it("auto-saves after idle and skips unchanged content", async () => {
   const f = await fixture();
+  const unload = () => {
+    const event = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  expect(unload()).toBe(false);
   await advance(10_000);
   expect(f.save).not.toHaveBeenCalled();
   f.change("Final plan");
+  expect(unload()).toBe(true);
   expect(screen.getByRole("status")).toHaveTextContent("Unsaved changes");
   expect(
     screen.queryByRole("button", { name: "Discard changes" }),
@@ -291,6 +298,7 @@ it("auto-saves after idle and skips unchanged content", async () => {
   await advance(1);
   await saved(f.save);
   expect(f.save).toHaveBeenCalledOnce();
+  expect(unload()).toBe(false);
   expect(f.title).toHaveValue("Final plan");
   expect(f.title).not.toHaveAttribute("readonly");
   expect(screen.getByRole("status")).toHaveTextContent("Saved");
@@ -322,12 +330,26 @@ it("waits for idle throughout continuous typing, composition, and the link dialo
   await advance(15_000);
   expect(f.save).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  await advance(1499);
+  await advance(1000);
+  expect(f.save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Doc actions" }));
+  await advance(0);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Markdown source" }));
+  const source = screen.getByRole("textbox", { name: "Markdown" });
+  for (let index = 0; index < 3; index++) {
+    fireEvent.change(source, { target: { value: `Body ${index}` } });
+    await advance(1000);
+    expect(f.save).not.toHaveBeenCalled();
+  }
+  await advance(499);
   expect(f.save).not.toHaveBeenCalled();
   await advance(1);
   await saved(f.save);
   expect(f.save).toHaveBeenCalledOnce();
-  expect(f.save.mock.calls[0]?.[1].title).toBe("Composing");
+  expect(f.save.mock.calls[0]?.[1]).toMatchObject({
+    title: "Composing",
+    markdown: "Body 2",
+  });
 });
 
 it("clears an unopenable link dialog route so autosave still runs", async () => {

@@ -129,6 +129,29 @@ it("warns near the size limit and waits for an oversized new draft to fit before
   expect(f.onCreated).toHaveBeenCalledOnce();
 });
 
+it("defers first-save handoff while the size notice popover is open", async () => {
+  const f = await fixture({
+    markdown: "x".repeat(Math.ceil(MAX_DOC_BYTES * 0.9)),
+  });
+  const nearLimit = screen.getByRole("button", { name: "Near size limit" });
+  fireEvent.click(nearLimit);
+  await advance(0);
+  expect(nearLimit).toHaveAttribute("aria-expanded", "true");
+  expect(
+    screen.getByRole("dialog", { name: /nearly at its size limit/i }),
+  ).toBeVisible();
+
+  await advance(1500);
+  await f.finishCreate();
+  expect(f.create).toHaveBeenCalledOnce();
+  expect(f.onCreated).not.toHaveBeenCalled();
+  expect(nearLimit).toHaveAttribute("aria-expanded", "true");
+
+  fireEvent.click(nearLimit);
+  await advance(0);
+  expect(f.onCreated).toHaveBeenCalledOnce();
+});
+
 it("disables retry while a failed new draft is oversized", async () => {
   const f = await fixture({ markdown: "First thought" });
   f.create.mockRejectedValueOnce(new Error("Relay unavailable"));

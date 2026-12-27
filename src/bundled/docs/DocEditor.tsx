@@ -64,6 +64,7 @@ type DocEditorProps = Omit<
   autoSave: boolean;
   onAutoSave(): void;
   onComposingChange?: (composing: boolean) => void;
+  onSizeNoticeOpenChange?: ((open: boolean) => void) | undefined;
   headerActionsTarget?: HTMLElement | null | undefined;
   heading: ReactNode;
   byline?: ReactNode;
@@ -77,11 +78,16 @@ function DocSizeNotice({
   bytes,
   sizePaused,
   hasSaveError,
+  onOpenChange,
 }: {
   bytes: number;
   sizePaused: boolean;
   hasSaveError: boolean;
+  onOpenChange?: ((open: boolean) => void) | undefined;
 }) {
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+  useEffect(() => () => onOpenChangeRef.current?.(false), []);
   const overSizeLimit = bytes > MAX_DOC_BYTES;
   const atSizeLimit = bytes === MAX_DOC_BYTES;
   const label = sizePaused
@@ -92,7 +98,7 @@ function DocSizeNotice({
   const Icon = sizePaused ? XCircleIcon : WarningCircleIcon;
   const usageText = `${Math.floor((bytes / MAX_DOC_BYTES) * 100)}% used`;
   return (
-    <PopoverRoot>
+    <PopoverRoot onOpenChange={(open) => onOpenChange?.(open)}>
       <PopoverTrigger
         render={
           <Button
@@ -183,6 +189,7 @@ export function DocEditor({
   autoSave,
   onAutoSave,
   onComposingChange,
+  onSizeNoticeOpenChange,
   headerActionsTarget,
   heading,
   byline,
@@ -252,6 +259,7 @@ export function DocEditor({
       bytes={markdownBytes}
       sizePaused={sizePaused}
       hasSaveError={!!saveError}
+      onOpenChange={onSizeNoticeOpenChange}
     />
   );
 

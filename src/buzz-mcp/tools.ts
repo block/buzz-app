@@ -66,6 +66,7 @@ import {
   threadChannel,
   threadReference,
 } from "../features/relay/thread-reference";
+import { metadataMembershipAuthority } from "../features/relay/membership-authority";
 import {
   editedTags,
   quoted as quotedValue,
@@ -113,12 +114,15 @@ const workspaceId = {
   ...str,
   description: "Exact ID from workspace_list.",
 } as const;
+/** The words people see before opening a message: a details message's brief,
+ * its first paragraph, and an `everyone` message, which the prompt asks to
+ * keep to a few sentences and this holds to a looser limit. */
+export const SHOWN_WORDS = { details: 50, everyone: 128 } as const;
 // Shared by send and reply_in_subthread.
 const audience = {
   type: "string",
   enum: ["everyone", "details", "agents"],
-  description:
-    "everyone: a short reply for the people here. details: a longer write-up whose first paragraph, at most 50 words, is shown until opened; send it last. agents: delegating to, asking or answering agents, and low-level progress; people can read it but aren't notified.",
+  description: `everyone: a short reply for the people here, at most ${SHOWN_WORDS.everyone} words. details: a longer write-up whose first paragraph, at most ${SHOWN_WORDS.details} words, is shown until opened; send it last. agents: delegating to, asking or answering agents, and low-level progress; people can read it but aren't notified.`,
 } as const;
 const path = {
   type: "string",
@@ -436,7 +440,7 @@ export const TOOLS: readonly Tool[] = [
   ),
   tool(
     "workspace_conversations",
-    "List the conversations you can read that your owner filed in a workspace. Local host only. A false complete flag means a scan or output limit was reached. Live relay changes can affect results during pagination.",
+    "List the conversations you can read that your owner filed in a workspace. Local host only. A false complete flag means a scan or output limit was reached, or that a conversation's membership could not be confirmed now and it was left out. Live relay changes can affect results during pagination.",
     {
       workspace: { ...str, description: "Exact ID from workspace_list." },
       include_archived: {
@@ -2316,10 +2320,16 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const root = threadReference(event)?.rootId ?? event.id;
     if (args.action === "open")
       return tabs.open(channel, root) ? `opened ${root}` : "already open";
-    if (args.action === "rename")
-      return tabs.rename(channel, root, optional(args, "name") ?? "")
-        ? "renamed"
-        : "not open";
+    if (args.action === "rename") {
+      const renamed = tabs.rename(channel, root, optional(args, "name") ?? "");
+      if (renamed === "loading")
+        return "that tab's thread is still loading; try again in a moment";
+      if (renamed === "unsaved")
+        throw new Error(
+          "That name couldn't be saved on this device, so the tab keeps its old name.",
+        );
+      return renamed === "renamed" ? "renamed" : "not open";
+    }
     const closed = tabs.close(channel, root);
     if (closed === "shown")
       throw new Error("Your owner is looking at that tab, so it stays open.");
@@ -2468,7 +2478,7 @@ async function post(
         created_at: 0,
       },
     ]);
-    if (!row || !isThreadTitleLine(row))
+    if (!row || /[\r\n]/.test(row.content.trim()) || !isThreadTitleLine(row))
       throw new Error(
         "A thread title must be one line of text (or attachments) at the channel's top level (pass channel and omit reply), with audience everyone or agents. Nothing was posted.",
       );
@@ -3144,6 +3154,16 @@ class Tools {
       : "The community accepted the update but does not show it yet.";
   }
 
+  /** Whether the channel's metadata names a membership authority (NIP-MA),
+   * which decides its membership changes: an accepted one may wait for it. */
+  async decidedByAuthority(channel: string) {
+    return !!metadataMembershipAuthority(
+      (await this.metadata(channel).catch(() => undefined)) as
+        | RelayEvent
+        | undefined,
+    );
+  }
+
   /** Adds and removes members, each tried on its own, and reports each as the
    * roster shows it. `changed` is whether any was accepted. */
   async change(
@@ -3186,6 +3206,12 @@ class Tools {
     );
     const who = (key: string) =>
       names.has(key) ? `${key} ${names.get(key)}` : key;
+    const pending =
+      roster instanceof Error ||
+      add.some((key) => !refused.has(key) && !added(roster, key)) ||
+      remove.some((key) => !refused.has(key) && !removed(roster, key))
+        ? await this.decidedByAuthority(channel)
+        : false;
     // With no role asked for, the relay gives a new member the channel's
     // join_role, which is guest on an announce channel.
     const shown = (key: string) =>
@@ -3200,7 +3226,9 @@ class Tools {
           ? `${who(key)}: the community accepted it but ${roster.message}`
           : done?.(roster, key)
             ? `${verb} ${who(key)}${verb === "added" && (role || shown(key) !== "member") ? ` as ${shown(key)}` : ""}`
-            : `${who(key)}: the community accepted it but does not show it yet`;
+            : pending
+              ? `${who(key)}: requested; the channel's membership authority decides`
+              : `${who(key)}: the community accepted it but does not show it yet`;
     return {
       changed: refused.size < add.length + remove.length,
       lines: [
@@ -4524,6 +4552,14 @@ async function lifecycle(
   };
   const now = await until(shown, Boolean).catch(unread);
   if (now === true) return `${done[action]} ${channel}`;
+  // Only a readback that completed and doesn't show the change can be waiting
+  // on an authority; a failed read keeps its own reason below.
+  if (
+    now === false &&
+    (action === "join" || action === "leave") &&
+    (await tools.decidedByAuthority(channel))
+  )
+    return `${action === "join" ? "Join" : "Leave"} requested; the channel's membership authority decides.`;
   return `The community accepted ${action} but ${now ? now.message : "does not show it yet"}.`;
 }
 
@@ -4669,10 +4705,6 @@ function searchTime(args: Args, key: string) {
   return ms / 1000;
 }
 
-/** The words people see before opening a message: a details message's brief,
- * its first paragraph, and an `everyone` message, which the prompt asks to
- * keep to a few sentences and this holds to a looser limit. */
-export const SHOWN_WORDS = { details: 50, everyone: 128 } as const;
 const words = (text: string) => text.split(/\s+/).filter(Boolean).length;
 
 function checkLength(

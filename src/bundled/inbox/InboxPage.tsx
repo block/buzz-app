@@ -1321,11 +1321,15 @@ function InboxList({
     );
   }
   /** Undo outlives the page and the busy guard: unread again on this device
-   * (saved read state is not rewound), on the same local path as Mark unread. */
+   * (saved read state is not rewound). For one message it restores only that
+   * reminder, where Mark unread goes to every device from there on. */
   function undoRead(item: InboxItem) {
     void (async () => {
+      const { target } = item;
       try {
-        await session.unread.markUnreadLocal(item.target);
+        if (target.kind === "message")
+          await session.unread.undoMessageRead(target);
+        else await session.unread.markUnreadLocal(target);
       } catch {
         notify("Couldn't mark unread", "error");
       }
@@ -1389,19 +1393,20 @@ function InboxList({
       );
     };
     // Prepare once per click, not once per Retry: later arrivals are a new intent.
-    let readChannel: (() => Promise<unknown>) | undefined;
+    let readItem: (() => Promise<unknown>) | undefined;
     let readSteps: readonly (() => Promise<unknown>)[] | undefined;
     const work = async () => {
       if (unread) await session.unread.markUnreadLocal(item.target);
-      else if (item.target.kind === "channel") {
-        readChannel ??= session.unread.prepareChannelRead(
-          item.channelId,
-          threadId,
-        );
-        await readChannel();
-      } else if (item.timeline)
-        await session.unread.markTimelineRead(item.channelId, item.messageIds);
-      else {
+      else if (item.target.kind === "channel" || item.timeline) {
+        readItem ??=
+          item.target.kind === "channel"
+            ? session.unread.prepareChannelRead(item.channelId, threadId)
+            : session.unread.prepareTimelineRead(
+                item.channelId,
+                item.messageIds,
+              );
+        await readItem();
+      } else {
         // One cut for every step and Retry: a newer Mark as unread stops it.
         readSteps ??= session.unread.prepareReadThrough(item.readThrough);
         while (remaining.length) {

@@ -101,6 +101,7 @@ import {
 } from "react";
 import { useListedChannel } from "../relay/listed-channel";
 import type { RelaySession } from "../relay/session";
+import { useThreadUnread } from "./use-thread-unread";
 import type { UnreadCapability } from "../relay/unread";
 import type { MediaPlayback } from "./MediaAttachment";
 import { parseMediaTimeReply } from "./media-timecode";
@@ -1522,11 +1523,10 @@ function MessageRowContent({
         !row.diff &&
         (!row.delivery || ["accepted", "seen"].includes(row.delivery)) &&
         session.outbox?.supports(9)
-          ? () => {
-              session.messages.sendToChannel(row, getThreadRoot?.());
-            }
+          ? () => session.messages.sendToChannel(row, getThreadRoot?.())
           : undefined
       }
+      inChannel={session ? () => session.messages.inChannel(row.id) : undefined}
       link={messageCopyLink(row, scope)}
       copyText={() =>
         messageCopyText(row, directory.profiles, directory.agents)
@@ -3314,25 +3314,6 @@ function ThreadTitleRow(props: InternalMessageRowProps) {
   );
 }
 
-// Subscribe only for mounted thread buttons. Evidence and reading remain session-owned;
-// rendering a row must not initiate per-thread reads or acknowledge unseen replies.
-function useThreadUnread(
-  unread: UnreadCapability | undefined,
-  channelId: string,
-  rootId: string,
-) {
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      unread?.subscribe({ kind: "thread", channelId, rootId }, listener) ??
-      (() => {}),
-    [unread, channelId, rootId],
-  );
-  const get = useCallback(
-    () => unread?.snapshot({ kind: "thread", channelId, rootId }),
-    [unread, channelId, rootId],
-  );
-  return useSyncExternalStore(subscribe, get, get);
-}
 const noSubscribe = () => () => {};
 const none: readonly never[] = [];
 

@@ -1,3 +1,4 @@
+import { telemetryEmitter } from "../telemetry/emitter";
 import {
   ARTIFACT_INCREMENTAL_LIMITS,
   ArtifactIncrementalError,
@@ -1894,31 +1895,47 @@ it("reads the complete snapshot and activity through the native query route", as
       events: [],
     },
   });
-  await expect(
-    transport.readStateSnapshot?.(signal, "read", "foreground"),
-  ).resolves.toEqual([]);
-  expect(JSON.parse(requests.at(-1)?.body ?? "null")).toEqual([
-    {
-      kinds: [30078],
-      authors: [viewer.pubkey],
-      read_state_snapshot: 1,
-    },
-  ]);
-  const activity = message(viewer, "channel", "recent", 1700000000);
-  respond = () => ({ body: [activity] });
-  await expect(
-    transport.channelActivity?.(["channel"], signal),
-  ).resolves.toEqual([activity]);
-  expect(JSON.parse(requests.at(-1)?.body ?? "null")).toEqual([
-    {
-      kinds: [9, 40002, 40008, 45001, 45003],
-      "#h": ["channel"],
-      limit: 1,
-    },
-  ]);
-  await expect(
-    transport.channelActivity?.(["bad/channel"], signal),
-  ).rejects.toThrow("Activity filter rejected");
+  const samples = vi.fn();
+  const off = telemetryEmitter.subscribe("requests", samples);
+  try {
+    await expect(
+      transport.readStateSnapshot?.(signal, "read", "background"),
+    ).resolves.toEqual([]);
+    expect(JSON.parse(requests.at(-1)?.body ?? "null")).toEqual([
+      {
+        kinds: [30078],
+        authors: [viewer.pubkey],
+        read_state_snapshot: 1,
+      },
+    ]);
+    const activity = message(viewer, "channel", "recent", 1700000000);
+    respond = () => ({ body: [activity] });
+    await expect(
+      transport.channelActivity?.(["channel"], signal),
+    ).resolves.toEqual([activity]);
+    expect(JSON.parse(requests.at(-1)?.body ?? "null")).toEqual([
+      {
+        kinds: [9, 40002, 40008, 45001, 45003],
+        "#h": ["channel"],
+        limit: 1,
+      },
+    ]);
+    expect(
+      samples.mock.calls.map(([event]) => ({
+        operation: event.operation,
+        priority: event.priority,
+        outcome: event.outcome,
+      })),
+    ).toEqual([
+      { operation: "query", priority: "background", outcome: "ok" },
+      { operation: "query", priority: "background", outcome: "ok" },
+    ]);
+    await expect(
+      transport.channelActivity?.(["bad/channel"], signal),
+    ).rejects.toThrow("Activity filter rejected");
+  } finally {
+    off();
+  }
 });
 
 it("prepares HEIC and video in the native upload without dev-broker fetches", async () => {

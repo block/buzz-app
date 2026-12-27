@@ -1,4 +1,11 @@
 import { isAdminAddition } from "../channel-members/administration-protocol.ts";
+import { telemetryEmitter } from "../telemetry/emitter";
+import {
+  httpOutcome,
+  requestFailure,
+  requestOperation,
+  startRequest,
+} from "../telemetry/requests";
 import type { ArtifactIncrementalReader } from "./artifact-incremental-reader.ts";
 import {
   ARTIFACT_MAX_FRAME_BYTES,
@@ -382,7 +389,12 @@ export interface Signer {
   getPublicKey(): Promise<string>;
   signEvent(event: EventTemplate): Promise<VerifiedEvent>;
   /** The host authenticates and sends exact bytes without exposing credentials to JS. */
-  request(url: string, body: string, signal?: AbortSignal): Promise<Response>;
+  request(
+    url: string,
+    body: string,
+    signal?: AbortSignal,
+    priority?: "foreground" | "background",
+  ): Promise<Response>;
   /** Native hosts sign and send `PUT /upload` for these exact bytes. */
   upload?(
     file: File,
@@ -617,15 +629,56 @@ async function relayReadError(response: Response) {
 /** The broker marks any response whose upstream relay request met a community
  * refusal with `x-buzz-refusal` (`relay-broker.mjs`), whatever its route does
  * with the relay's body. Every broker request below goes through here. */
-function brokerRefusals() {
+function brokerRefusals(community: () => string) {
   const listeners = new Set<(kind: CommunityRefusal) => void>();
   return {
     observe(listener: (kind: CommunityRefusal) => void) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    async fetch(input: RequestInfo | URL, init?: RequestInit) {
-      const response = await fetch(input, init);
+    async fetch(
+      input: RequestInfo | URL,
+      init?: RequestInit,
+      priority: "foreground" | "background" = "foreground",
+    ) {
+      const active = telemetryEmitter.hasListeners("requests");
+      const path = active
+        ? (new URL(String(input), "http://localhost").pathname
+            .split("/")
+            .at(-1) ?? "")
+        : "";
+      // Only known relay I/O: session, signing, decoding, local library and
+      // stream-control routes must not masquerade as upstream requests.
+      const network =
+        active &&
+        /^(?:query|profile-search|channel-activity|presence-snapshot|publish|[a-z-]+-publish|agent-memories|sidebar-(?:sort|filter|mute|star|assignment|section-rename|section-order)|direct-message|media|upload)$/.test(
+          path,
+        );
+      const telemetry = network
+        ? startRequest({
+            community: community(),
+            operation: requestOperation(path),
+            priority,
+          })
+        : undefined;
+      let response: Response;
+      try {
+        response = await fetch(input, init);
+        // The broker returns buffered responses. Content-Length, when supplied,
+        // is the wire byte count; unknown sizes stay zero (no body clone/buffer).
+        if (telemetry) {
+          const bytes = Number(response.headers.get("Content-Length"));
+          telemetry.finish(
+            httpOutcome(response.status),
+            Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : 0,
+          );
+        }
+      } catch (error) {
+        telemetry?.finish(
+          requestFailure(init?.signal?.aborted ? init.signal.reason : error),
+        );
+        throw error;
+      }
       const kind = response.headers.get(BROKER_REFUSAL_HEADER);
       if (kind === "sign-in" || kind === "access")
         for (const listener of [...listeners]) listener(kind);
@@ -694,7 +747,10 @@ export async function connectBrokerTransport(
   community?: string,
 ): Promise<ReadTransport> {
   // Every broker read below, the session's included, goes through here.
-  const { fetch, observe: observeRefusal } = brokerRefusals();
+  let resolvedCommunity = community ?? "";
+  const { fetch, observe: observeRefusal } = brokerRefusals(
+    () => resolvedCommunity,
+  );
   if (community) await registerBrokerCommunity(community, signal, base);
   const endpoint = `${base}/api/relay${community ? `/${encodeURIComponent(community)}` : ""}`;
   const profiling = createRelayProfiler();
@@ -757,6 +813,7 @@ export async function connectBrokerTransport(
     liveLag?: unknown;
     scheduledSends?: unknown;
   };
+  if (session.relayUrl) resolvedCommunity = relayOrigin(session.relayUrl);
   if (
     typeof session.viewer !== "string" ||
     typeof session.relayAuthor !== "string" ||
@@ -781,13 +838,17 @@ export async function connectBrokerTransport(
   const publish = async (event: RelayEvent, signal: AbortSignal) => {
     if (session.memberAdministration === true && isAdminAddition(event, viewer))
       return routeWriter("member-administration").publish(event, signal);
-    const result = await fetch(`${endpoint}/publish`, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: publicationHeaders(),
-      body: JSON.stringify(event),
-      signal,
-    });
+    const result = await fetch(
+      `${endpoint}/publish`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: publicationHeaders(),
+        body: JSON.stringify(event),
+        signal,
+      },
+      event.kind === ARTIFACT_KIND ? "background" : "foreground",
+    );
     recordServerTiming(result, profiling, event.id);
     return acceptPublish(result, event.id);
   };
@@ -1348,17 +1409,21 @@ export async function connectBrokerTransport(
             priority: "foreground" | "background",
           ) {
             return measureQuery(endpoint, priority, async (sized) => {
-              const response = await fetch(`${endpoint}/query`, {
-                method: "POST",
-                credentials: "same-origin",
-                headers: {
-                  "Content-Type": "application/json",
+              const response = await fetch(
+                `${endpoint}/query`,
+                {
+                  method: "POST",
+                  credentials: "same-origin",
+                  headers: {
+                    "Content-Type": "application/json",
+                  },
+                  body: JSON.stringify(
+                    readSnapshotFilter(session.viewer as string),
+                  ),
+                  signal,
                 },
-                body: JSON.stringify(
-                  readSnapshotFilter(session.viewer as string),
-                ),
-                signal,
-              });
+                priority,
+              );
               if (!response.ok)
                 throw new Error(
                   `Read-state snapshot failed (${response.status})`,
@@ -1672,21 +1737,25 @@ export async function connectBrokerTransport(
       ? {
           async channelActivity(channelIds, signal) {
             return measureQuery(endpoint, "background", async (sized) => {
-              const result = await fetch(`${endpoint}/channel-activity`, {
-                method: "POST",
-                credentials: "same-origin",
-                headers: {
-                  "Content-Type": "application/json",
+              const result = await fetch(
+                `${endpoint}/channel-activity`,
+                {
+                  method: "POST",
+                  credentials: "same-origin",
+                  headers: {
+                    "Content-Type": "application/json",
+                  },
+                  body: JSON.stringify(
+                    channelIds.map((channelId) => ({
+                      kinds: [9, 40002, 40008, 45001, 45003],
+                      "#h": [channelId],
+                      limit: 1,
+                    })),
+                  ),
+                  signal,
                 },
-                body: JSON.stringify(
-                  channelIds.map((channelId) => ({
-                    kinds: [9, 40002, 40008, 45001, 45003],
-                    "#h": [channelId],
-                    limit: 1,
-                  })),
-                ),
-                signal,
-              });
+                "background",
+              );
               if (!result.ok) throw await relayReadError(result);
               return parseEvents(
                 parseJsonResponse(sized(await result.text())),
@@ -1699,15 +1768,19 @@ export async function connectBrokerTransport(
       : {}),
     searchProfiles: (query, limit, page, signal, priority) =>
       measureQuery(endpoint, priority, async (sized) => {
-        const result = await fetch(`${endpoint}/profile-search`, {
-          method: "POST",
-          credentials: "same-origin",
-          headers: {
-            "Content-Type": "application/json",
+        const result = await fetch(
+          `${endpoint}/profile-search`,
+          {
+            method: "POST",
+            credentials: "same-origin",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ query, limit, page }),
+            signal,
           },
-          body: JSON.stringify({ query, limit, page }),
-          signal,
-        });
+          priority,
+        );
         if (!result.ok) throw await readResponseError(result);
         return parseEvents(
           parseJsonResponse(sized(await result.text())),
@@ -1726,15 +1799,19 @@ export async function connectBrokerTransport(
       ),
     query: (filters, signal, requestId = "read", priority = "foreground") =>
       measureQuery(endpoint, priority, async (sized) => {
-        const result = await fetch(`${endpoint}/query`, {
-          method: "POST",
-          credentials: "same-origin",
-          headers: {
-            "Content-Type": "application/json",
+        const result = await fetch(
+          `${endpoint}/query`,
+          {
+            method: "POST",
+            credentials: "same-origin",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(filters),
+            signal: signal ?? null,
           },
-          body: JSON.stringify(filters),
-          signal: signal ?? null,
-        });
+          priority,
+        );
         if (!result.ok) throw await relayReadError(result);
         recordServerTiming(result, profiling, requestId);
         return profiling.measureAsync("read.verify", requestId, async () =>
@@ -1912,6 +1989,9 @@ export async function connectSignedTransport(
           "profile-search",
           principal().api,
           "read",
+          undefined,
+          false,
+          priority,
         );
         if (!result.ok) throw await readResponseError(result);
         return parseEvents(
@@ -1931,6 +2011,9 @@ export async function connectSignedTransport(
           requestId,
           principal().api,
           "read",
+          undefined,
+          false,
+          priority,
         );
         if (!result.ok) throw await relayReadError(result);
         recordServerTiming(result, profiling, requestId);
@@ -1956,6 +2039,9 @@ async function signedPost(
   kind: ApiWork = "request",
   reason?: (body: unknown, status: number) => string | undefined,
   migrationWrite = false,
+  priority: "foreground" | "background" = kind === "artifact"
+    ? "background"
+    : "foreground",
 ) {
   signal?.throwIfAborted();
   return admission.prepare(async () => {
@@ -1964,7 +2050,7 @@ async function signedPost(
       admission,
       () =>
         profiling.measureAsync("http.fetch", id, () =>
-          signer.request(url, body, signal),
+          signer.request(url, body, signal, priority),
         ),
       signal,
       reason,

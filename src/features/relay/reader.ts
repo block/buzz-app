@@ -163,7 +163,12 @@ export function createRelayReader(
     }
     finish(job, undefined, error);
   }
-  function finish(job: Job, events?: ReadValue, error?: unknown) {
+  function finish(
+    job: Job,
+    events?: ReadValue,
+    error?: unknown,
+    abortReason?: unknown,
+  ) {
     if (jobs.get(job.key) !== job) return;
     // A hover and a click can share a single window read. Sample it once,
     // weighting the latest response as much as all previous ones together.
@@ -178,7 +183,8 @@ export function createRelayReader(
     job.fetched?.(error ? "error" : "ok");
     jobs.delete(job.key);
     clearTimeout(job.timer);
-    job.controller.abort();
+    if (abortReason !== undefined) job.controller.abort(abortReason);
+    else job.controller.abort();
     for (const consumer of job.consumers) {
       if (events) consumer.resolve(events);
       else consumer.reject(error);
@@ -191,6 +197,7 @@ export function createRelayReader(
       job,
       undefined,
       new ReadError("unavailable", "Relay read timed out"),
+      new DOMException("Relay read timed out", "TimeoutError"),
     );
   function pump() {
     if (closed || suspended || recovering || !transport) return;

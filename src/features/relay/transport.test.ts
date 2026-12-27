@@ -1,3 +1,5 @@
+import { telemetryEmitter } from "../telemetry/emitter";
+import { createRelayReader } from "./reader";
 import { ARTIFACT_KIND } from "../agents/agent-config-artifacts";
 import { assert, afterEach, expect, it, vi } from "vitest";
 import {
@@ -106,6 +108,7 @@ it("publishes the unchanged signed event bytes through the host's /events reques
     "https://relay.test/events",
     JSON.stringify(event),
     controller.signal,
+    "foreground",
   );
 });
 it("starts every read and still sends a message while task writes fill the lane", async () => {
@@ -524,7 +527,16 @@ it("the broker advertises and supplies writes through the same connection", asyn
     event,
     new AbortController().signal,
   );
-  await transport.writer.publish(signedEvent, new AbortController().signal);
+  const samples = vi.fn();
+  const offRequest = telemetryEmitter.subscribe("requests", samples);
+  try {
+    await transport.writer.publish(signedEvent, new AbortController().signal);
+    expect(samples).toHaveBeenCalledWith(
+      expect.objectContaining({ operation: "publish", outcome: "ok" }),
+    );
+  } finally {
+    offRequest();
+  }
   expect(fetcher.mock.calls.map((call) => call[0])).toEqual([
     "/api/relay/session",
     "/api/relay/sign",
@@ -1029,6 +1041,37 @@ it("searches profile names through the host's signed /profiles/search request", 
     "https://relay.test/profiles/search",
     JSON.stringify({ query: "wes", limit: 40, page: 2 }),
     controller.signal,
+    "foreground",
+  );
+  // Background priority reaches the host signer for both profile searches and queries.
+  reply = Response.json([profile]);
+  expect(
+    await transport.searchProfiles(
+      "wes",
+      40,
+      2,
+      controller.signal,
+      "background",
+    ),
+  ).toEqual([profile]);
+  expect(request).toHaveBeenLastCalledWith(
+    "https://relay.test/profiles/search",
+    JSON.stringify({ query: "wes", limit: 40, page: 2 }),
+    controller.signal,
+    "background",
+  );
+  reply = Response.json([]);
+  await transport.query(
+    [{ kinds: [9], limit: 1 }],
+    controller.signal,
+    "bg-read",
+    "background",
+  );
+  expect(request).toHaveBeenLastCalledWith(
+    "https://relay.test/query",
+    JSON.stringify([{ kinds: [9], limit: 1 }]),
+    controller.signal,
+    "background",
   );
   // An older relay's missing route keeps its status for the NIP-50 fallback.
   reply = Response.json({ error: "not found" }, { status: 404 });
@@ -1161,4 +1204,131 @@ it("broker transport chunks /verify-signatures requests, exposes verifyStored, a
   queryCancel.abort(new DOMException("Read cancelled", "AbortError"));
   await expect(pending).rejects.toMatchObject({ name: "AbortError" });
   expect(verifySignal?.aborted).toBe(true);
+});
+
+it("preserves read priority, refusal status, and reader timeouts in broker request telemetry", async () => {
+  const relay = keypair();
+  const communityId = "11111111-1111-4111-8111-111111111111";
+  let nextStatus = 200;
+  let stallQuery = false;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/session"))
+        return Response.json({
+          viewer: key.pubkey,
+          relayAuthor: relay.pubkey,
+          relayUrl: "https://relay.test",
+          channelActivity: true,
+          readStateCommunity: communityId,
+        });
+      if (url.endsWith("/verify-signatures"))
+        return Response.json(
+          nativeSignatureChecks(JSON.parse(String(init?.body))),
+        );
+      if (stallQuery && url.endsWith("/query"))
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () =>
+              reject(
+                init.signal?.reason ??
+                  new DOMException("Aborted", "AbortError"),
+              ),
+            { once: true },
+          );
+        });
+      if (nextStatus !== 200)
+        return Response.json({ error: "denied" }, { status: nextStatus });
+      if (
+        url.endsWith("/query") &&
+        String(init?.body).includes("read_state_snapshot")
+      )
+        return Response.json({
+          read_state_snapshot: 1,
+          complete: true,
+          pubkey: key.pubkey,
+          community_id: communityId,
+          snapshot_id: "a".repeat(64),
+          events: [],
+        });
+      return Response.json([]);
+    }),
+  );
+  const transport = await connectBrokerTransport();
+  const samples = vi.fn();
+  const off = telemetryEmitter.subscribe("requests", samples);
+  const controller = new AbortController();
+  try {
+    await transport.query(
+      [{ kinds: [9], limit: 1 }],
+      controller.signal,
+      "fg",
+      "foreground",
+    );
+    await transport.query(
+      [{ kinds: [9], limit: 1 }],
+      controller.signal,
+      "bg",
+      "background",
+    );
+    await transport.searchProfiles?.(
+      "wes",
+      20,
+      0,
+      controller.signal,
+      "background",
+    );
+    await transport.channelActivity?.(["general"], controller.signal);
+    await transport.readStateSnapshot?.(
+      controller.signal,
+      "snap",
+      "background",
+    );
+
+    nextStatus = 403;
+    await expect(
+      transport.query([{ kinds: [9], limit: 1 }], controller.signal),
+    ).rejects.toMatchObject({ status: 403 });
+    nextStatus = 200;
+
+    expect(
+      samples.mock.calls.map(([event]) => ({
+        operation: event.operation,
+        priority: event.priority,
+        outcome: event.outcome,
+      })),
+    ).toEqual([
+      { operation: "query", priority: "foreground", outcome: "ok" },
+      { operation: "query", priority: "background", outcome: "ok" },
+      { operation: "search", priority: "background", outcome: "ok" },
+      { operation: "query", priority: "background", outcome: "ok" },
+      { operation: "query", priority: "background", outcome: "ok" },
+      { operation: "query", priority: "foreground", outcome: "refused" },
+    ]);
+
+    samples.mockClear();
+    stallQuery = true;
+    vi.useFakeTimers();
+    const reader = createRelayReader(transport, { timeoutMs: 50, queueMs: 50 });
+    try {
+      const expired = expect(
+        reader.reader.read([{ kinds: [9], limit: 1 }]),
+      ).rejects.toThrow("timed out");
+      await vi.advanceTimersByTimeAsync(51);
+      await expired;
+      expect(samples).toHaveBeenCalledWith(
+        expect.objectContaining({
+          operation: "query",
+          priority: "foreground",
+          outcome: "timeout",
+        }),
+      );
+    } finally {
+      reader.dispose();
+      vi.useRealTimers();
+    }
+  } finally {
+    off();
+  }
 });

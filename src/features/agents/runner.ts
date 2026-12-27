@@ -684,6 +684,9 @@ const turnEntry = (
     : native
       ? channel
       : { channel, placement: "pending" };
+/** What a plugin has given a queued job so far. */
+const givenTo = ({ placed, note }: Job): InterruptedMention | undefined =>
+  placed ?? (note ? { notes: [note] } : undefined);
 /** Whether a runner has a job in a lane or a turn still working. */
 const hasWork = (runner: Runner) => runner.busy.size > 0 || runner.working > 0;
 
@@ -2283,7 +2286,7 @@ export class AgentRunners {
       this.passes.delete(key);
     }
     this.clearActivity(runner);
-    this.dropMentions(runner, true);
+    this.dropMentions(runner, "all");
     this.dropWatchWork(runner);
     runner.held.clear();
     runner.backlog.length = 0;
@@ -5527,7 +5530,7 @@ export class AgentRunners {
     if (!runner.type?.resumes) return;
     const { key } = runner;
     const waiting = runner.queues.mention.flatMap((job) => {
-      const { trigger, note } = job;
+      const { trigger } = job;
       if (
         trigger.type !== "mention" ||
         this.turns[key]?.[trigger.event.id] !== undefined
@@ -5536,7 +5539,7 @@ export class AgentRunners {
       const entry = turnEntry(
         job.channelId ?? channelOf(trigger.event) ?? "",
         !!job.nativePlacement,
-        job.placed ?? (note ? { notes: [note] } : undefined),
+        givenTo(job),
       );
       return [[trigger.event.id, entry] as const];
     });
@@ -5546,11 +5549,13 @@ export class AgentRunners {
         [key]: { ...this.turns[key], ...Object.fromEntries(waiting) },
       });
   }
-  /** Drops the queued mentions. `forget` forgets the ones saved too;
-   * otherwise they stay saved for the copy that runs the agent. */
-  private dropMentions(runner: Runner, forget = false) {
+  /** Drops the queued mentions. Those saved stay so for the copy that runs
+   * the agent, unless `forget` names them: "all", or only the ones "waiting"
+   * for a first run, keeping those being resumed. */
+  private dropMentions(runner: Runner, forget?: "all" | "waiting") {
     const saved = runner.queues.mention.flatMap(({ trigger }) =>
       trigger.type === "mention" &&
+      !(forget === "waiting" && trigger.resumed) &&
       this.turns[runner.key]?.[trigger.event.id] !== undefined
         ? [trigger.event.id]
         : [],
@@ -5707,7 +5712,8 @@ export class AgentRunners {
       if (!agent || !type || !run) {
         if (agent) {
           this.clearActivity(runner);
-          this.dropMentions(runner);
+          // Its harness is gone: the waiting ones are lost with the running.
+          this.dropMentions(runner, "waiting");
           runner.queues.watch.length = 0;
         }
         await this.release(runner);
@@ -6779,7 +6785,7 @@ export class AgentRunners {
     // The root of the subthread a plugin routed it to, if one did.
     let routedTo: string | undefined;
     // What a plugin gave it, saved with it so it resumes with them.
-    let given = job.placed;
+    let given = givenTo(job);
     const entry = (native: boolean) => turnEntry(channel ?? "", native, given);
     if (resumable) this.mark(runner.key, resumable, entry(!!nativePlacement));
     // It waited under a harness that resumes, or was being resumed.

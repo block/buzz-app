@@ -14556,6 +14556,11 @@ describe("a turn closing or reloading the app stopped", () => {
       await deliver(bot, sent, { note: "Picked you." });
       await vi.waitFor(() => expect(saved()).toHaveLength(3));
       expect(app.run).toHaveBeenCalledOnce();
+      expect(readInterrupted(app.storage)[bot]?.[sent.id]).toEqual({
+        channel,
+        placement: "pending",
+        mention: { notes: ["Picked you."] },
+      });
       app.connect(false);
 
       const storage = reopen(app.storage);
@@ -14627,6 +14632,97 @@ describe("a turn closing or reloading the app stopped", () => {
     taken();
     await vi.waitFor(() => expect(app.run).toHaveBeenCalledTimes(2));
     await vi.waitFor(() => expect(readInterrupted(app.storage)).toEqual({}));
+  });
+
+  /** Moves Echo to a harness whose plugin the test can stop. */
+  const leaving = async (app: Awaited<ReturnType<typeof setup>>) => {
+    const scope = app.plugin.plugin((plugin) => {
+      plugin.agents.register({ ...app.type, id: "leaving", title: "Leaving" });
+    });
+    await scope.await();
+    await app.service.retype(bot, "example/leaving");
+    return scope;
+  };
+
+  it("forgets a waiting mention once its harness goes away", async () => {
+    const app = await setup({ identities: [echo], resumes: true });
+    const scope = await leaving(app);
+    agentRestartControls(app.service).holdStarts();
+    app.emit({ events: [mention()], channelId: channel });
+    await vi.waitFor(() =>
+      expect(readInterrupted(app.storage)).not.toEqual({}),
+    );
+    await scope.dispose();
+    await vi.waitFor(() => expect(readInterrupted(app.storage)).toEqual({}));
+  });
+
+  it("keeps a resumed mention saved if its harness goes away while it waits", async () => {
+    const at = nowSeconds();
+    const first = ownerMessage(channel, "Echo, do X", at - 1, [["p", bot]]);
+    const next = ownerMessage(channel, "Echo, do Y", at, [["p", bot]]);
+    const storage = memoryStorage();
+    await writeInterrupted(storage, bot, {
+      [first.id]: channel,
+      [next.id]: channel,
+    });
+    const app = await setup({
+      storage,
+      identities: [echo],
+      resumes: true,
+      history: [first, next],
+    });
+    const scope = await leaving(app);
+    app.run.mockImplementation(() => working());
+    await settle();
+    app.service.resumeInterrupted();
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+    await settle();
+    await scope.dispose();
+    await settle();
+    expect(readInterrupted(app.storage)[bot]?.[next.id]).toBeDefined();
+  });
+
+  it("keeps a waiting mention saved when another copy takes the agent", async () => {
+    const app = await setup({ identities: [echo], resumes: true });
+    agentRestartControls(app.service).holdStarts();
+    const asked = mention();
+    app.emit({ events: [asked], channelId: channel });
+    const saved = () => Object.keys(readInterrupted(app.storage)[bot] ?? {});
+    await vi.waitFor(() => expect(saved()).toEqual([asked.id]));
+    app.native.claim.mockResolvedValue(false);
+    app.emit({
+      events: [ownerMessage(channel, "Echo, also", nowSeconds(), [["p", bot]])],
+      channelId: channel,
+    });
+    await settle();
+    expect(saved()).toEqual([asked.id]);
+  });
+
+  it("saves a plugin's note before the mention's place is decided", async () => {
+    const app = await setup({ identities: [echo], resumes: true });
+    let deliver!: NonNullable<Agents["deliverMention"]>;
+    await app.ctx
+      .extend({ pluginOwner: { id: "router", revision: "one" } })
+      .plugin((plugin) => {
+        plugin.agents.registerMentionPlacement?.({
+          id: "where",
+          place: () => new Promise<never>(() => {}),
+        });
+        const bound = plugin.agents.deliverMention;
+        if (!bound) throw new Error("Expected deliverMention");
+        deliver = bound.bind(plugin.agents);
+      })
+      .await();
+    // Untagged: deliverMention drops a tagged one.
+    const sent = ownerMessage(channel, "Do Z", nowSeconds());
+    await expect(deliver(bot, sent, { note: "Picked you." })).resolves.toEqual({
+      status: "delivered",
+    });
+    await settle();
+    expect(app.run).not.toHaveBeenCalled();
+    expect(readInterrupted(app.storage)[bot]?.[sent.id]).toMatchObject({
+      mention: { notes: ["Picked you."] },
+    });
   });
 
   it.each([

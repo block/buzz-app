@@ -3486,6 +3486,44 @@ it("draws a message's chips in a row before its text, read-only, whatever the te
   }
 });
 
+it("draws the chips of a message with a file and no text above the file", async () => {
+  const plan = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Plan",
+    owner: "example/plans",
+    items: [{ id: "i", text: "Write the docs" }],
+  };
+  const view = renderMessage({
+    row: {
+      ...row,
+      content: "",
+      attachments: [{ kind: "image", url: "https://image.test/a.png" }],
+      chips: {
+        content: "",
+        tags: [
+          ...messageTokenTags([plan]),
+          ["buzz-tokens-text", tokensTextDigest("")],
+        ],
+      },
+    },
+  });
+  try {
+    const chip = screen.getByRole("button", { name: "Plan" });
+    const files = view.container.querySelector("[data-message-attachments]");
+    if (!files) throw new Error("Expected attachments");
+    expect(
+      chip.compareDocumentPosition(files) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await userEvent.click(chip);
+    expect(
+      await screen.findByRole("dialog", { name: "Plan" }),
+    ).toHaveTextContent("Write the docs");
+  } finally {
+    view.unmount();
+  }
+});
+
 it("forwards replied agents and the stopped request to response accessories", () => {
   const subscribe = () => () => {};
   const channels = { channels: [], status: "ready" };

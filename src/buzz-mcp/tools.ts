@@ -73,11 +73,13 @@ import {
 } from "../features/relay/thread-reference";
 import { metadataMembershipAuthority } from "../features/relay/membership-authority";
 import {
+  CONTENT_LIMIT,
   editedTags,
   quoted as quotedValue,
   readableTags,
   relayedSource,
 } from "../features/agent-harness/turn-records";
+import { MESSAGE_TOKENS_TAG } from "../features/messages/message-tokens";
 import { parseBuzzLink } from "../features/navigation/buzz-links";
 import { soloChannelMetadata } from "../features/relay/discovery";
 import { byteSize } from "../features/relay/budget";
@@ -3986,11 +3988,17 @@ function messageLine(
   const thread = reference?.rootId;
   // The rest, but for the thread references the line already names.
   const named = [reference?.rootId, reference?.parentId];
-  const tags = readableTags(event.tags).filter(
+  const readable = readableTags(event).filter(
     ([name, value, , marker]) =>
       name !== "e" ||
       (marker !== "root" && marker !== "reply") ||
       !named.includes(value?.toLowerCase()),
+  );
+  // Chips can take 16 KB a message, so a read of many leaves out large ones.
+  const tags = readable.filter(
+    (each) =>
+      each[0] !== MESSAGE_TOKENS_TAG ||
+      JSON.stringify(each).length <= CONTENT_LIMIT,
   );
   return [
     event.id,
@@ -4005,6 +4013,7 @@ function messageLine(
       reference.parentId !== thread &&
       `reply_to ${reference.parentId}`,
     tags.length > 0 && `tags ${JSON.stringify(tags)}`,
+    tags.length < readable.length && "tags_omitted",
     `at ${time(event.created_at)}: ${event.content}`,
   ]
     .filter(Boolean)
@@ -4058,6 +4067,7 @@ function edited(events: readonly BuzzEvent[]) {
                 edit.tags,
                 (edit.tags.some(([name]) => name === "emoji") ? edit : event)
                   .tags,
+                edit.tags,
               ).filter(([name]) => name !== "relayed-from"),
               ...relayed,
             ],

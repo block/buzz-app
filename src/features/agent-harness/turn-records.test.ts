@@ -166,3 +166,25 @@ it("leaves out chips whose text binding no longer matches or that don't parse, a
     ["e", "x".repeat(64)],
   ]);
 });
+
+it("shows an earlier message's chips in history while they describe its text, and says when they don't fit", () => {
+  const chips = ["buzz-tokens-v1", '[{"kind":"folder","id":"/a","label":"a"}]'];
+  const bound = [
+    "buzz-tokens-text",
+    createHash("sha256").update("Use a").digest("hex"),
+  ];
+  // The binding itself says nothing to an agent.
+  expect(contentFields("Use a", [chips, bound])).toEqual({
+    content: "Use a",
+    tags: [chips],
+  });
+  expect(contentFields("Use b", [chips, bound])).toEqual({ content: "Use b" });
+  expect(contentFields("Use a", [["buzz-tokens-v1", "{not json"]])).toEqual({
+    content: "Use a",
+  });
+  const text = "x".repeat(4000);
+  expect(contentFields(text, [chips])).toEqual({
+    content: text,
+    tags_omitted: true,
+  });
+});

@@ -79,7 +79,7 @@ import {
   type ComposerToken,
 } from "./composer-token";
 import { ComposerSkillChip } from "./ComposerSkillChip";
-import { messageTokenTags } from "./message-tokens";
+import { distinctTokens, messageTokenTags } from "./message-tokens";
 import {
   activeBlockFormats,
   apply,
@@ -2204,15 +2204,19 @@ export function EditableInput({
     const accepts = (
       doc: EditorNode,
       row: readonly ComposerToken[] = current.current.rowChips?.() ?? [],
+      inText: (tokens: readonly ComposerToken[]) => readonly ComposerToken[] = (
+        tokens,
+      ) => tokens,
     ) => {
       let chips = row.length;
-      const tokens: ComposerToken[] = [...row];
+      const text: ComposerToken[] = [];
       doc.descendants((node) => {
         if (node.type.name !== "token" || !node.attrs.semantic) return;
         chips++;
         const token = composerToken(node.attrs.semantic);
-        if (token) tokens.push(token);
+        if (token) text.push(token);
       });
+      const tokens = [...row, ...inText(text)];
       return (
         chips <= 32 &&
         fits(doc) &&
@@ -4129,8 +4133,10 @@ export function EditableInput({
       insertToken: { configurable: true, value: insertToken },
       chipsFit: {
         configurable: true,
+        // The text may repeat a folder or skill chip, which a send signs
+        // once; the row itself can't repeat one.
         value: (row: readonly ComposerToken[]) =>
-          accepts(editor.state.doc, row),
+          accepts(editor.state.doc, row, distinctTokens),
       },
       toggleFormat: { configurable: true, value: toggleFormat },
       insertLineBreak: {

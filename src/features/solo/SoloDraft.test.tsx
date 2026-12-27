@@ -5075,7 +5075,7 @@ it("retains an old region route unchanged through Send and a workspace change", 
     draft: { context: { saved } },
   });
 });
-it("starts a New chat from a saved folder chip and signs the chip into its first message", async () => {
+it("starts a New chat from a saved folder chip and signs the chip once into its first message, however often it is there", async () => {
   const f = setup(),
     started = vi.fn();
   const chip = { kind: "folder", id: "/repo", label: "@repo" };
@@ -5105,6 +5105,8 @@ it("starts a New chat from a saved folder chip and signs the chip into its first
             content: [
               ...paragraph.content,
               { type: "token", attrs: { source: "/repo", semantic: chip } },
+              { type: "text", text: " and " },
+              { type: "token", attrs: { source: "/repo", semantic: chip } },
             ],
           },
         ],
@@ -5112,12 +5114,14 @@ it("starts a New chat from a saved folder chip and signs the chip into its first
     },
   });
   render(<SoloDraft session={f.session} scope="test" onStarted={started} />);
-  expect(screen.getByRole("img", { name: "Folder @repo" })).toBeVisible();
+  expect(screen.getAllByRole("img", { name: "Folder @repo" })).toHaveLength(2);
   await userEvent
     .setup()
     .click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(started).toHaveBeenCalledOnce());
-  expect(f.messages.send.mock.calls[0]?.[1]).toBe("@Member agent Fix /repo");
+  expect(f.messages.send.mock.calls[0]?.[1]).toBe(
+    "@Member agent Fix /repo and /repo",
+  );
   expect(signed).toEqual([
     [MESSAGE_TOKENS_TAG, JSON.stringify([chip])],
     [

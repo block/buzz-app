@@ -11,7 +11,11 @@ import { npubEncode } from "nostr-tools/nip19";
 import { bytesToHex } from "nostr-tools/utils";
 import { expect, it, vi } from "vitest";
 import { isThreadTitleLine } from "../features/messages/thread-title-line";
-import { eventDto, type RelayEvent } from "../features/relay/events";
+import {
+  messageTokenTags,
+  tokensTextDigest,
+} from "../features/messages/message-tokens";
+import { eventDto } from "../features/relay/events";
 import { foldMessages } from "../features/relay/fold";
 import { createIdentityArchives } from "../features/relay/identity-archives";
 import { keypair, signed } from "../features/relay/testing";
@@ -2438,6 +2442,72 @@ it("shows a message's meaningful tags in a read, but not its bookkeeping", async
   expect(line).toContain(`tags ${JSON.stringify(shown)} at `);
   expect(line).not.toContain('"h"');
   expect(line).not.toContain(auth[3]);
+});
+
+it("reads a message's chips as its latest edit leaves them, and says when large ones are left out", async () => {
+  const chip = (label: string, text: string) => ({
+    kind: "plugin" as const,
+    id: "plan",
+    label,
+    owner: "example/plans",
+    items: [{ id: "i", text }],
+  });
+  const chipped = (content: string, label: string, text = "Item") => [
+    ...messageTokenTags([chip(label, text)]),
+    ["buzz-tokens-text", tokensTextDigest(content)],
+  ];
+  const [plain, changed, cleared, large] = ["4", "5", "6", "7"].map((id) =>
+    id.repeat(64),
+  ) as [string, string, string, string];
+  const { client } = fake([
+    ...community,
+    event({
+      id: plain,
+      content: "Review",
+      tags: [["h", "chan"], ...chipped("Review", "Plan")],
+    }),
+    event({
+      id: changed,
+      content: "Look",
+      tags: [["h", "chan"], ...chipped("Look", "Old")],
+    }),
+    event({
+      id: cleared,
+      content: "Read",
+      tags: [["h", "chan"], ...chipped("Read", "Gone")],
+    }),
+    event({
+      id: large,
+      content: "Big",
+      tags: [["h", "chan"], ...chipped("Big", "Large", "x".repeat(4000))],
+    }),
+    event({
+      id: "8".repeat(64),
+      kind: 40003,
+      created_at: 110,
+      content: "Look again",
+      tags: [["h", "chan"], ["e", changed], ...chipped("Look again", "New")],
+    }),
+    event({
+      id: "9".repeat(64),
+      kind: 40003,
+      created_at: 110,
+      content: "Read it",
+      tags: [
+        ["h", "chan"],
+        ["e", cleared],
+      ],
+    }),
+  ]);
+  const lines = (await read(client, { channel: "chan" })).split("\n");
+  const line = (id: string) => lines.find((each) => each.startsWith(id));
+  const shown = (label: string) =>
+    `tags ${JSON.stringify(messageTokenTags([chip(label, "Item")]))} at `;
+  expect(line(plain)).toContain(shown("Plan"));
+  expect(line(changed)).toContain(shown("New"));
+  expect(line(cleared)).not.toContain("tags");
+  expect(line(large)).toContain(" tags_omitted at ");
+  expect(line(large)).not.toContain("xxxx");
 });
 
 it("reads an edited message with the files and emoji its latest edit leaves", async () => {

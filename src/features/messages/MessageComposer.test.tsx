@@ -12,6 +12,10 @@ import {
   signedMessageTokenTags,
   tokensTextDigest,
 } from "./message-tokens";
+import {
+  projectComposerDocument,
+  readComposerDocument,
+} from "./composer-document";
 import { pluginChip } from "./ComposerPluginChip";
 import { TEAM_MENTION_TAG } from "../relay/team-mentions";
 import type { HostCompletionResult } from "../conversation/completion";
@@ -22221,8 +22225,15 @@ it("drops a queued message's folder chip that its edit shows as text, and never 
   fireEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
   expect(h.input()).toHaveValue("Draft A");
   h.fill("");
-  // The folder comes back as plain text, so the edit no longer signs it,
-  // even with that text left as it was.
+  // Saved as it opened, it stays as it was, folder chip and all.
+  await edit();
+  h.submit();
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Cancel edit" })).toBeNull(),
+  );
+  expect(saved().map((row) => row.tokens)).toEqual([[chips.folder]]);
+  // The folder comes back as plain text, so a changed edit no longer signs
+  // it, even with that text left as it was.
   await edit();
   expect(screen.queryByRole("button", { name: "@notes" })).toBeNull();
   const text = h.input().value;
@@ -29111,6 +29122,141 @@ it("counts the row's chips against the chip tag before an insert", async () => {
     "c",
     "e",
   ]);
+});
+
+it("adds and changes a plugin chip beside a folder chip the text holds twice, and signs what is left", async () => {
+  const chips = folderChips();
+  const own = projectComposerDocument(
+    readComposerDocument(mentionDraft({ text: "Use ", recipients: [] }), []),
+  ).draft;
+  const token = {
+    type: "token",
+    attrs: { source: "/notes", semantic: chips.folder },
+  };
+  writeView("scope", "draft:channel", {
+    ...own,
+    document: {
+      version: 1,
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "Use " },
+              token,
+              { type: "text", text: " and " },
+              token,
+            ],
+          },
+        ],
+      },
+    },
+  });
+  let plugin: ComposerAccessoryProps["chips"];
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const accessories: readonly Contribution<ComposerAccessory>[] = [
+    {
+      id: "fixture",
+      key: "test/fixture",
+      pluginId: "test",
+      revision: "1",
+      title: "Fixture",
+      component: (props: ComposerAccessoryProps) => {
+        plugin = props.chips;
+        return null;
+      },
+      chip: {},
+    },
+  ];
+  const h = mount();
+  h.retarget({
+    extensions: {
+      tools: none,
+      inline: none,
+      completions: chips.completions,
+      accessories: { snapshot: () => accessories, subscribe: () => () => {} },
+    },
+  });
+  let signed: string[][] = [];
+  h.messages.send.mockImplementation((_to: string, content: string) => {
+    signed = signedMessageTokenTags(content);
+    return "e".repeat(64);
+  });
+  expect(
+    within(h.input()).getAllByRole("img", { name: "Folder @notes" }),
+  ).toHaveLength(2);
+  act(() => {
+    expect(plugin?.insert(pluginChip(sentPlan))).toBe(true);
+  });
+  const [ship] = sentPlan.items;
+  if (!ship) throw new Error("No item");
+  act(() => {
+    expect(
+      plugin?.update({
+        id: "plan",
+        label: "Plan",
+        items: [{ ...ship, text: "Ship it now" }],
+      }),
+    ).toBe(true);
+  });
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(signed[0]).toEqual(
+    messageTokenTags([
+      chips.folder,
+      { ...sentPlan, items: [{ ...ship, text: "Ship it now" }] },
+    ])[0],
+  );
+});
+
+it("takes chips and items out of a draft too large to send, but adds nothing", async () => {
+  const big = (id: string) => ({
+    kind: "plugin" as const,
+    id,
+    label: id.toUpperCase(),
+    owner: "test/fixture",
+    items: [
+      { id: "i", text: id.repeat(2000) },
+      { id: "j", text: id.repeat(1900) },
+    ],
+  });
+  const content = `See them ${"あ".repeat(5000)}`;
+  const { h, seen } = sentChipEdit(
+    signedWith(content, [big("a"), big("b"), big("c")]),
+  );
+  await waitFor(() => expect(h.input()).toHaveValue(content));
+  // Far more text than fits, even without the chips.
+  appendToEdit(h, "あ".repeat(9000));
+  const [item, other] = big("a").items;
+  if (!item || !other) throw new Error("No items");
+  act(() => {
+    expect(
+      seen.chips?.update({
+        id: "a",
+        label: "A",
+        items: [item, { ...other, text: "Changed" }],
+      }),
+    ).toBe(false);
+  });
+  act(() => {
+    expect(seen.chips?.insert({ id: "d", label: "D" })).toBe(false);
+  });
+  // The same chip again is no removal.
+  act(() => {
+    expect(seen.chips?.insert(pluginChip(big("a")))).toBe(false);
+  });
+  act(() => {
+    expect(seen.chips?.update({ id: "a", label: "A", items: [item] })).toBe(
+      true,
+    );
+  });
+  expect(seen.chips?.list?.[0]?.items).toEqual([item]);
+  act(() => {
+    expect(seen.chips?.remove("b")).toBe(true);
+  });
+  expect(seen.chips?.list?.map((chip) => chip.id)).toEqual(["a", "c"]);
 });
 
 it("counts a row chip's change against the chip tag before an update", async () => {

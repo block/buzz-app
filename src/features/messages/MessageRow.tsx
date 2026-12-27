@@ -2265,6 +2265,10 @@ function MessageRowContent({
                   {reactionsInBubble && bodyReactions}
                 </div>
               )}
+              {/* With no text there is no body to draw them in. */}
+              {attachmentOnly && (
+                <MessageChips row={row} registry={extensions?.accessories} />
+              )}
               {attachmentContent()}
               {(previewed.length > 0 || cards.length > 0) && (
                 <LinkDismissalScope row={shown} session={session}>

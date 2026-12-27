@@ -84,8 +84,8 @@ export function withNames<T extends { id: string; pubkey: string }>(
 /** Tags that say what a message means: who it mentions, which of them
  * are a team its text names only by member, what it quotes or refers to,
  * the thread it came from, the message it answers, the media a timed comment
- * targets, its files, topics and custom emoji, and how big its agent's
- * context was when it posted.
+ * targets, its files, topics and custom emoji, its chips, and how big its
+ * agent's context was when it posted.
  * Transport and runtime bookkeeping stays out. */
 const READABLE = new Set([
   "p",
@@ -99,26 +99,57 @@ const READABLE = new Set([
   MEDIA_TARGET_TAG,
   "t",
   "emoji",
+  MESSAGE_TOKENS_TAG,
 ]);
 
 /** Tags only the relay and clients use: proof of authorship, timing and
  * client bookkeeping. A turn's event carries every other tag. */
 export const TRANSPORT_TAGS = new Set(["auth", "ms", "client-id"]);
 
-/** A message's tags for an agent to read. */
-export const readableTags = (tags: readonly (readonly string[])[]) =>
-  tags.filter(([name]) => READABLE.has(name ?? ""));
+type Tagged = Readonly<{
+  content: string;
+  tags: readonly (readonly string[])[];
+}>;
 
-/** A message's tags with the files and custom emoji an edit may have
+/** Whether a message's chips say nothing about its text: an older build's
+ * edit left them behind, or no reader can parse them. An agent sees neither,
+ * as readers draw neither. */
+const staleChips = (message: Tagged) => {
+  if (!chipsBound(message)) return true;
+  try {
+    readMessageTokens(message);
+    return false;
+  } catch {
+    return true;
+  }
+};
+
+/** A message's tags for an agent to read. */
+export const readableTags = (message: Tagged) => {
+  const tags = message.tags.filter(([name]) => READABLE.has(name ?? ""));
+  return tags.some(([name]) => name === MESSAGE_TOKENS_TAG) &&
+    staleChips(message)
+    ? tags.filter(([name]) => name !== MESSAGE_TOKENS_TAG)
+    : tags;
+};
+
+const isChipTag = ([name]: readonly string[]) =>
+  name === MESSAGE_TOKENS_TAG || name === MESSAGE_TOKENS_TEXT_TAG;
+
+/** A message's tags with the files, custom emoji and chips an edit may have
  * replaced, as its timeline shows them. */
 export const editedTags = (
   tags: readonly (readonly string[])[],
   files: readonly (readonly string[])[],
   emoji: readonly (readonly string[])[],
+  chips: readonly (readonly string[])[],
 ) => [
-  ...tags.filter(([name]) => name !== "imeta" && name !== "emoji"),
+  ...tags.filter(
+    (tag) => tag[0] !== "imeta" && tag[0] !== "emoji" && !isChipTag(tag),
+  ),
   ...files.filter(([name]) => name === "imeta"),
   ...emoji.filter(([name]) => name === "emoji"),
+  ...chips.filter(isChipTag),
 ];
 
 /** The characters a context record's content and tags may take together. */
@@ -134,7 +165,7 @@ export const contentFields = (
   root?: string,
 ) => {
   const text = content.slice(0, CONTENT_LIMIT);
-  const readable = readableTags(tags).filter(
+  const readable = readableTags({ content, tags }).filter(
     ([name, value, , marker]) =>
       !root ||
       name !== "e" ||
@@ -199,20 +230,7 @@ export const eventBody = (
     names?: ((pubkey: string) => AuthorNames | undefined) | undefined;
   }>,
 ) => {
-  // Chips an older build's edit left behind no longer describe the text, and
-  // chips no reader can parse describe nothing, so the agent sees neither,
-  // as readers draw neither.
-  const stale =
-    !!event.tags &&
-    (!chipsBound(event) ||
-      (() => {
-        try {
-          readMessageTokens(event);
-          return false;
-        } catch {
-          return true;
-        }
-      })());
+  const stale = !!event.tags && staleChips(event);
   const shown = Object.fromEntries(
     Object.entries(event)
       .filter(([key]) => key !== "sig")
@@ -220,14 +238,10 @@ export const eventBody = (
         key,
         key === "tags"
           ? (value as EventData["tags"]).filter(
-              ([name]) =>
-                name !== "h" &&
-                !TRANSPORT_TAGS.has(name ?? "") &&
-                !(
-                  stale &&
-                  (name === MESSAGE_TOKENS_TAG ||
-                    name === MESSAGE_TOKENS_TEXT_TAG)
-                ),
+              (tag) =>
+                tag[0] !== "h" &&
+                !TRANSPORT_TAGS.has(tag[0] ?? "") &&
+                !(stale && isChipTag(tag)),
             )
           : value,
       ]),

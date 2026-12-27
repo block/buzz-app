@@ -2973,17 +2973,32 @@ function Composer({
         value: valueRef.current,
         restore: input.current.checkpoint(),
       };
+      const source = entry.text;
+      let opened = { text: source, chips: "[]" };
       const body = editing.startDraft({
         id,
-        content: entry.text,
+        content: source,
         // The edit keeps the chips its row still shows, so a removed one's
-        // items never send.
-        saveDraft: (text) => lease.save(text, signedTokens(valueRef.current)),
+        // items never send. Left as it opened, it saves nothing, so the
+        // message keeps the folder and skill chips the edit shows as text.
+        saveDraft: async (text) => {
+          const tokens = signedTokens(valueRef.current);
+          if (
+            (text === opened.text || text === source) &&
+            JSON.stringify(tokens) === opened.chips
+          )
+            return;
+          await lease.save(text, tokens);
+        },
         cancelDraft: lease.cancel,
       });
       // Its plugin chips open in the row.
       const tokens = entry.message.tokens ?? [];
       const next = withChips(editDraft(body), tokens);
+      opened = {
+        text: composerMarkdown(next),
+        chips: JSON.stringify(signedTokens(next)),
+      };
       valueRef.current = next;
       updateDraft(next);
       resetInput(next);
@@ -5874,14 +5889,31 @@ function Composer({
       !("saveDraft" in editing.target) &&
       foreignSigner(editing.target));
   /** Makes `next` the draft's row: false when an edit can't take chips
-   * beyond dropping some, the draft can't change now, or the chips wouldn't
-   * fit beside its text. */
+   * beyond dropping some, the draft can't change now, or added or changed
+   * chips wouldn't fit beside its text. */
   const setRow = (next: readonly PluginToken[]) => {
     const row = valueRef.current.chips ?? noChips;
     const dropping = next.every((token) => row.includes(token));
+    // Taking chips or items out never makes the message bigger, so it works
+    // even while the draft is too large to send.
+    const shrinking =
+      next.length <= row.length &&
+      next.every((token) =>
+        row.some(
+          (was) =>
+            was.owner === token.owner &&
+            was.id === token.id &&
+            was.label === token.label &&
+            (token.items ?? []).every((item) =>
+              was.items?.some(
+                ({ id, text }) => id === item.id && text === item.text,
+              ),
+            ),
+        ),
+      );
     if ((chipsRefused() && !dropping) || editingDisabled || !input.current)
       return false;
-    if (next.length && !input.current.chipsFit(next)) return false;
+    if (!shrinking && !input.current.chipsFit(next)) return false;
     saveDraft({ ...valueRef.current, chips: next }, "action");
     return true;
   };

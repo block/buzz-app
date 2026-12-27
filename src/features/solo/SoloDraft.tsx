@@ -64,7 +64,11 @@ import {
   reserveSoloMentions,
 } from "../messages/mention-admission";
 import { composerMarkdown } from "../messages/composer-markdown";
-import { draftTokens, signMessageTokens } from "../messages/message-tokens";
+import {
+  distinctTokens,
+  draftTokens,
+  signMessageTokens,
+} from "../messages/message-tokens";
 import {
   addressingOnly,
   followupDraft,
@@ -713,7 +717,7 @@ function SoloDraftEditor({
       );
       try {
         signMessageTokens(
-          draftTokens(draft),
+          distinctTokens(draftTokens(draft)),
           () =>
             sendWithOwnerMentions(
               session,

@@ -1450,7 +1450,7 @@ async function bundledMentionExtensions() {
   } as unknown as ConversationExtensions;
 }
 
-it("signs a draft's chips into the first message of a new DM", async () => {
+it("signs a draft's chips into the first message of a new DM, a repeated one once", async () => {
   const t = setup();
   const [first] = people;
   if (!first) throw new Error("No people");
@@ -1481,6 +1481,8 @@ it("signs a draft's chips into the first message of a new DM", async () => {
             content: [
               ...paragraph.content,
               { type: "token", attrs: { source: "/repo", semantic: chip } },
+              { type: "text", text: " and " },
+              { type: "token", attrs: { source: "/repo", semantic: chip } },
             ],
           },
         ],
@@ -1489,11 +1491,11 @@ it("signs a draft's chips into the first message of a new DM", async () => {
   });
   t.mount(undefined, first.pubkey);
   expect(
-    await screen.findByRole("img", { name: "Folder @repo" }),
-  ).toBeVisible();
+    await screen.findAllByRole("img", { name: "Folder @repo" }),
+  ).toHaveLength(2);
   await t.user.click(send());
   await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
-  expect(t.messages.send.mock.calls[0]?.[1]).toBe("Fix /repo");
+  expect(t.messages.send.mock.calls[0]?.[1]).toBe("Fix /repo and /repo");
   expect(signed).toEqual([
     [MESSAGE_TOKENS_TAG, JSON.stringify([chip])],
     [

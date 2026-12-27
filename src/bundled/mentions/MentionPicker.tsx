@@ -20,7 +20,15 @@ import {
   CheckIcon,
   RobotIcon,
 } from "../../shared/design-system/icons/index";
-import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useTeamMentions } from "./use-team-mentions";
 import { useAgentRecovery, useMentionChoices } from "./use-mention-choices";
 import {
@@ -60,6 +68,8 @@ type PickerLoadIssue = {
   reason: string;
   retry(): unknown;
 };
+
+const noAudienceSubscribe = () => () => {};
 
 /** Select identities from the shared relay roster, never from display-name matching. */
 export function MentionPicker({

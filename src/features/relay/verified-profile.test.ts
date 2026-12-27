@@ -1432,6 +1432,15 @@ it("keeps kind-0 enrichment retryable after a verified-only profile loads", asyn
     // A verified name survives an empty kind-0 lookup until a later refresh.
     await directory.ensure([alice.pubkey], "background");
     expect(read).toHaveBeenCalledTimes(2);
+    // Nor does a live message from them wait out the delay to read nothing.
+    vi.useFakeTimers();
+    const live = directory.queries.ensure([alice.pubkey], "background", {
+      live: true,
+    });
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+    await live;
+    expect(read).toHaveBeenCalledTimes(2);
     await directory.reconnect();
     await directory.ensure([alice.pubkey], "background");
     expect(read).toHaveBeenCalledTimes(3);
@@ -1440,6 +1449,7 @@ it("keeps kind-0 enrichment retryable after a verified-only profile loads", asyn
       about: "About Alice",
     });
   } finally {
+    vi.useRealTimers();
     directory.dispose();
   }
 });

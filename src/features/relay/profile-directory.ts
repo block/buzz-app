@@ -211,6 +211,10 @@ export function createProfileDirectory(
   // reread them: the live profiles route delivers a later kind 0. Scheduling
   // state only; `unnamed` is what consumers see, and it survives reconnect.
   const absent = new Set<string>();
+  // A verified name can cover a missing kind 0. If both the name and the
+  // unnamed marker were evicted, read again.
+  const knownAbsent = (id: string) =>
+    absent.has(id) && (unnamed.has(id) || snapshot.has(id));
   // Keys with kind-0 metadata. A verified-only overlay must not satisfy ensure.
   let loaded: ReadonlySet<string> = new Set();
   let controller = new AbortController();
@@ -552,7 +556,7 @@ export function createProfileDirectory(
         !pending.has(id) &&
         !loaded.has(id) &&
         !events.peek(id) &&
-        !(absent.has(id) && unnamed.has(id)),
+        !knownAbsent(id),
     );
     // Nothing would be read: join what is pending and mark the hits used.
     if (!wanted && !claim)
@@ -636,11 +640,7 @@ export function createProfileDirectory(
             // A folded page is loaded before its publish.
             loaded.has(id) ||
             events.peek(id) ||
-            // A verified name can cover a missing kind 0. If both the name
-            // and the unnamed marker were evicted, read again.
-            (priority === "background" &&
-              absent.has(id) &&
-              (unnamed.has(id) || snapshot.has(id)))
+            (priority === "background" && knownAbsent(id))
           ))
       );
     });

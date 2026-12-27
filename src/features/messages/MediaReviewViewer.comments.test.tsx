@@ -297,6 +297,93 @@ function deferredRead() {
   return { promise, resolve, reject };
 }
 
+it.each([true, false])(
+  "checks deep video ancestry across pages (inside the selected subthread: %s)",
+  async (inside) => {
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    const viewer = keypair();
+    const relay = keypair();
+    const root = message(viewer, "one", "Thread", 1);
+    const branch = message(viewer, "one", "Topic", 2, [
+      ["e", root.id, "", "reply"],
+    ]);
+    const events = [root, branch];
+    let parent = inside ? branch : root;
+    for (let i = 0; i < 5; i++) {
+      parent = message(viewer, "one", "Parent", i + 3, [
+        ["e", root.id, "", "root"],
+        ["e", parent.id, "", "reply"],
+      ]);
+      events.push(parent);
+    }
+    const url = "https://fixture.test/video.mp4";
+    const video = message(viewer, "one", "Clip", 8, [
+      ["e", root.id, "", "root"],
+      ["e", parent.id, "", "reply"],
+      ["imeta", `url ${url}`, "m video/mp4"],
+    ]);
+    events.push(video);
+    for (let i = 0; i < 60; i++)
+      events.push(
+        message(viewer, "one", "Newer", i + 9, [["e", root.id, "", "reply"]]),
+      );
+    let traffic!: LiveCallbacks;
+    const owner = createRelaySession({
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      scope: "https://relay.example",
+      media: (url) => url,
+      async query(filters) {
+        return (
+          threadWindowQuery(
+            { relay, scope: "https://relay.example", viewer: viewer.pubkey },
+            filters,
+            events,
+          ) ??
+          events.filter((event) =>
+            filters.some((filter) => filter.ids?.includes(event.id)),
+          )
+        );
+      },
+      subscribe(callbacks) {
+        traffic = callbacks;
+        return { update() {}, retry() {}, dispose() {} };
+      },
+    });
+    owners.push(owner);
+    traffic.receive([roster(relay, "one", [viewer.pubkey], 10)]);
+    render(
+      <MediaReviewViewer
+        attachment={{ kind: "video", url }}
+        session={owner.session}
+        scope="deep"
+        channelId="one"
+        channelName="One"
+        messageId={video.id}
+        branch={{ subthreadId: branch.id, sourceThreadId: root.id }}
+        initialTime={0}
+        hasComments
+        close={() => {}}
+        onOpenLink={() => false}
+      />,
+    );
+    if (inside) {
+      expect(
+        await screen.findByRole("checkbox", {
+          name: "Comment at current frame",
+        }),
+      ).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    } else {
+      expect(
+        await screen.findByRole("button", { name: "Retry" }),
+      ).toBeVisible();
+      expect(document.querySelector("video")).toBeNull();
+    }
+  },
+);
+
 it.each([
   { firstKind: "image", outcome: "ready" },
   { firstKind: "video", outcome: "ready" },
@@ -955,6 +1042,7 @@ it.each([
     expect(dialog.querySelector("video")?.currentTime).toBe(42.5);
     await typeAndSend(user, "Same conversation");
     const event = await signedTemplate(sign);
+    expect(event.content).toBe("⏱ 0:42 — Same conversation");
     expect(event.tags).toContainEqual(["e", root.id, "", "reply"]);
   },
 );

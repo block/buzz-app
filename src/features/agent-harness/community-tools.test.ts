@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { appClient } from "../../buzz-mcp/app-client";
 import { callTool } from "../../buzz-mcp/tools";
-import { createAgentMemories } from "../agents/memory";
+import { createAgentMemories, type MemoryReader } from "../agents/memory";
 import { ownerReads } from "../agents/reads";
 import type { AgentHandle } from "../agents/service";
 import type { RelayData } from "../relay/service";
@@ -79,4 +79,20 @@ it("dates a recreated memory entry after the tombstone the native read reports",
     callTool(client, {}, "mem_set", { slug: "gone", text: "back" }),
   ).resolves.toMatch(/^saved; version /);
   expect(remember).toHaveBeenCalledWith("mem/gone", "back", 4_000_000_001);
+});
+
+it("reads a memory entry from the relay's writer before and after saving it", async () => {
+  const host = vi.fn<MemoryReader>(async () => ({
+    entries: [],
+    partial: false,
+  }));
+  const { client, remember } = setup(host);
+  await callTool(client, {}, "mem_set", { slug: "new", text: "note" });
+  expect(remember).toHaveBeenCalled();
+  expect(host.mock.calls.map(([, , slug, , strong]) => [slug, strong])).toEqual(
+    [
+      ["mem/new", true],
+      ["mem/new", true],
+    ],
+  );
 });

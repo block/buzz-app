@@ -99,6 +99,31 @@ it("shows no conversation when it can't tell whose agent was edited", async () =
   expect(context).toEqual([]);
 });
 
+it("needs no profile to leave out a message its agent's owner deleted", async () => {
+  const kept = message(owner, "c", "Keep this", 10);
+  const gone = message(agent, "c", "Never mind", 11);
+  const deletion = signed(owner, {
+    kind: 5,
+    content: "",
+    created_at: 50,
+    tags: [
+      ["h", "c"],
+      ["e", gone.id],
+      ["k", "9"],
+    ],
+  });
+  const { context } = await conversation(
+    async (filters) =>
+      [kept, gone, deletion].filter((event) =>
+        filters.some((f) => matchesEvent(event, f)),
+      ),
+    async () => {
+      throw new Error("Timed out");
+    },
+  );
+  expect(context.map(({ content }) => content)).toEqual(["Keep this"]);
+});
+
 it("reads past one message's many edits to the others' edits", async () => {
   const typo = message(owner, "c", "Deploy to prod", 10);
   const noisy = message(stranger, "c", "Noise", 11);

@@ -57,7 +57,7 @@ export async function readChanges(
 }
 
 /** The messages as their timeline shows them now: edited ones as their edits
- * leave them, deleted ones left out. An owner's change to their agent's
+ * leave them, deleted ones left out. An owner's edit of their agent's
  * message counts by the agent's profile, so it fails if that can't be read. */
 export async function currentMessages(
   channelId: string,
@@ -67,17 +67,25 @@ export async function currentMessages(
   signingAuthority?: string,
 ): Promise<ContextMessage[]> {
   const raw = new Map(messages.map((item) => [item.id, item]));
-  // Only a message someone else changed needs its author's owner.
+  // Only a message someone else edited needs its author's owner.
   const authors = new Set(
     changes.flatMap((change) =>
       change.tags.flatMap(([name, id]) => {
-        const target = name === "e" && id ? raw.get(id) : undefined;
+        const target =
+          change.kind === 40003 && name === "e" && id ? raw.get(id) : undefined;
         const author = target && messageAuthor(target, signingAuthority);
         return author && author !== change.pubkey ? [author] : [];
       }),
     ),
   );
-  if (authors.size) await reads?.profiles([...authors]);
+  if (authors.size)
+    await reads?.profiles([...authors]).catch((error: unknown) => {
+      // Whatever the reason, it costs the turn its history, not the turn.
+      throw new ReadError(
+        "unavailable",
+        `Could not read whose agents were edited: ${error}`,
+      );
+    });
   const owners = new Map<string, { owner: string; profile: RelayEvent }>();
   await Promise.all(
     [...authors].map(async (author) => {

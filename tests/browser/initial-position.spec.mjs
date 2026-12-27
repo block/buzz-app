@@ -2,6 +2,7 @@ import { openPage } from "./navigation.mjs";
 import { test, expect } from "./fixture.mjs";
 import {
   activate,
+  end,
   wheel,
   open,
   settle,
@@ -261,11 +262,23 @@ function appendTitles(app, count) {
 
 const folded = test.extend({ historyCounts: { alpha: 0, beta: 1 } });
 folded(
-  "a short folded history keeps its place on return after the last page",
+  "a short folded history keeps its place through a live insert, return and expansion",
   async ({ page, app }) => {
-    appendTitles(app, 24);
-    app.append("primary", "alpha", "Only public message", false);
-    const latest = history(page).getByText("Only public message");
+    appendTitles(app, 62);
+    const newest = app.append(
+      "primary",
+      "alpha",
+      "Latest brief\n\n" +
+        "Details follow here.\n\n".repeat(32) +
+        "Final paragraph",
+      false,
+      false,
+      undefined,
+      undefined,
+      [["audience", "details"]],
+      1700001100,
+    );
+    const latest = history(page).getByText("Latest brief", { exact: true });
     const position = async () => {
       await expect(latest).toBeInViewport();
       await settle(page);
@@ -273,15 +286,48 @@ folded(
     };
     await open(page, app, { hold: true });
     const first = await position();
-    app.pending.shift().release();
-    await expect(history(page).locator("[data-gutter-side]")).toContainText(
-      "+23",
+    // A late live message arrives just before the latest, while the older
+    // page is still in flight.
+    app.append(
+      "primary",
+      "alpha",
+      "Late arrival",
+      true,
+      true,
+      undefined,
+      undefined,
+      [],
+      newest.created_at - 1,
     );
+    await expect(history(page).getByText("Late arrival")).toBeInViewport();
+    expect(Math.abs((await position()) - first)).toBeLessThan(4);
+    app.pending.shift().release();
+    const mark = history(page).locator("[data-gutter-side]");
+    await expect(mark).toContainText("+61");
     expect(Math.abs((await position()) - first)).toBeLessThan(4);
     await select(page, "Beta");
     await select(page, "Alpha");
     expect(Math.abs((await position()) - first)).toBeLessThan(4);
     expect(app.pending).toHaveLength(0);
+
+    // Opening the tray should leave the same spot clickable to close it.
+    const box = await mark.boundingBox();
+    const click = () =>
+      page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await click();
+    await expect(mark).toHaveAttribute("aria-expanded", "true");
+    await settle(page);
+    await click();
+    await expect(mark).toHaveAttribute("aria-expanded", "false");
+    expect(Math.abs((await position()) - first)).toBeLessThan(4);
+
+    await history(page)
+      .getByRole("button", { name: "Show more", exact: true })
+      .click();
+    await expect(history(page).getByText("Final paragraph")).toBeVisible();
+    expect(Math.abs((await position()) - first)).toBeLessThan(4);
+    await end(page);
+    await expect(history(page).getByText("Final paragraph")).toBeInViewport();
   },
 );
 

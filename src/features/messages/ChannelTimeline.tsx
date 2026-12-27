@@ -1426,8 +1426,20 @@ function Timeline({
   const handle = useRef<VirtualizerHandle>(null);
   const [size, setSize] = useState({ width: 0, height: 0, edgeHeight: 0 });
   const width = size.width;
-  const latest = useRef({ signature, width, edgeHeight: size.edgeHeight });
-  latest.current = { signature, width, edgeHeight: size.edgeHeight };
+  // Only reserve the space for the row the reader opened. Closing it or
+  // paging past the old start releases the space, even after live arrivals.
+  const [expansion, setExpansion] = useState<{
+    owner: string;
+    first: string;
+    gap: number;
+  }>();
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  if (expansion && expansion.first !== rows[0]?.id) setExpansion(undefined);
+  const readingGap = expansion?.gap ?? 0;
+  const edgeHeight = size.edgeHeight + readingGap;
+  const latest = useRef({ signature, width, edgeHeight });
+  latest.current = { signature, width, edgeHeight };
   const initialCache = useRef<VirtualizerHandle["cache"] | undefined>(
     undefined,
   );
@@ -1478,7 +1490,10 @@ function Timeline({
   );
   // A page read to fill the opening screen lands as part of that opening: the
   // follower's bottom positioning owns it, not prepend anchoring.
-  const fillLanding = useRef(false);
+  const fillRequested = useRef(false);
+  // Live messages can arrive while a read is pending. The store delivers
+  // the page and clears loadingOlder in the same update.
+  const fillLanding = fillRequested.current && !window.loadingOlder;
   const settled = useRef(false),
     userScrolled = useRef(false),
     follow = useRef(true);
@@ -1486,9 +1501,31 @@ function Timeline({
   // reader input. Its own end alignment and Virtua's offset corrections can
   // scroll upward before rows re-measure; only reader input may cancel follow.
   const layoutCorrection = useRef(false);
-  // Opening details in place is reading intent: stop following the latest
-  // message, so what opened stays where the reader is looking.
-  const expandDetails = useCallback(() => {
+  // Opening details or a group in place stops following the latest message.
+  const readInPlace = useCallback((owner: string, expanded: boolean) => {
+    // Keep the empty space above an end-aligned page while it grows. Include
+    // it in Virtua's start margin so the whole expansion can scroll into view.
+    const element = scroller.current;
+    const first = rowsRef.current[0]?.id;
+    if (!expanded) {
+      setExpansion((current) =>
+        current?.owner === owner ? undefined : current,
+      );
+    } else if (
+      first &&
+      element &&
+      edge.current &&
+      element.scrollHeight <= element.clientHeight
+    ) {
+      const gap =
+        edge.current.getBoundingClientRect().top -
+        element.getBoundingClientRect().top;
+      if (gap > 0) {
+        setExpansion({ owner, first, gap });
+        // Supersede any pending prepend correction as the rows resize.
+        handle.current?.scrollTo(0);
+      }
+    }
     intent.current++;
     follow.current = false;
     userScrolled.current = true;
@@ -1498,8 +1535,6 @@ function Timeline({
   const autoOpened = useRef<string | undefined>(undefined);
   const latestPublicId = useRef<string | undefined>(undefined);
   latestPublicId.current = lastPublicMessage?.id;
-  const rowsRef = useRef(rows);
-  rowsRef.current = rows;
   // Only the latest message is placed: an older row that opens on its own,
   // such as one remounting during a scroll, must not take its place.
   const openedDetails = useCallback((id: string) => {
@@ -1679,7 +1714,7 @@ function Timeline({
   // A follower filling the screen only needs the last row held. A page can
   // reorder earlier rows in the same second without moving that anchor.
   const reading = previous.slice(
-    fillLanding.current && follow.current && rows.length > previous.length
+    fillLanding && follow.current && rows.length > previous.length
       ? -1
       : (handle.current?.findItemIndex(handle.current.scrollOffset) ?? 0),
   );
@@ -2782,13 +2817,12 @@ function Timeline({
         (!follow.current ||
           (prepend &&
             pendingRestore.current !== intent.current &&
-            !fillLanding.current)))
+            !fillLanding)))
     )
       return;
     // A read-ahead page never returns the reader to a pending saved row: only
     // the opening head can, before the reader sees the latest messages.
-    const filled = prepend && fillLanding.current;
-    if (prepend) fillLanding.current = false;
+    const filled = prepend && fillLanding;
     // A send supersedes saved reading intent.
     if (revealIndex >= 0 && revealMessageId) {
       intent.current++;
@@ -2865,7 +2899,7 @@ function Timeline({
             ? target.getBoundingClientRect().top -
               element.getBoundingClientRect().top +
               element.scrollTop -
-              size.edgeHeight -
+              edgeHeight -
               handle.current.getItemOffset(restoreIndex)
             : 0;
         handle.current.scrollToIndex(restoreIndex, {
@@ -3001,6 +3035,7 @@ function Timeline({
     rows,
     visibleRows,
     size,
+    edgeHeight,
     prepend,
     recordPosition,
     targetId,
@@ -3019,6 +3054,7 @@ function Timeline({
   // After positioning reads it: a load that ends without rows lands no page.
   useLayoutEffect(() => {
     if (window.loadingOlder) return;
+    fillRequested.current = false;
     fillReading.current = false;
     edges.current.paging = false;
     // Rows this commit lands end the round trip that sizes the next page; a
@@ -3195,7 +3231,7 @@ function Timeline({
       height: element.scrollHeight,
     };
     fillPages.current++;
-    fillLanding.current = true;
+    fillRequested.current = true;
     fillReading.current = true;
   }, [
     window,
@@ -3397,6 +3433,7 @@ function Timeline({
         ref={edge}
         className={styles.edge}
         data-history-space={historySpace}
+        style={{ marginBlockStart: readingGap }}
         data-intro={!!shownIntro || undefined}
       >
         {shownIntro}
@@ -3486,7 +3523,7 @@ function Timeline({
           as="ol"
           item="li"
           data={rows}
-          startMargin={size.edgeHeight}
+          startMargin={edgeHeight}
           {...(initialCache.current
             ? {
                 cache: initialCache.current,
@@ -3518,7 +3555,6 @@ function Timeline({
               if (!disclosure) return;
               // Closing the tray hands focus back to its mark.
               if (disclosure.expanded) setFocusedMember(undefined);
-              intent.current++;
               // A tray on the latest message opens or closes at the end a
               // following reader keeps: positioning aligns it again.
               if (
@@ -3526,6 +3562,7 @@ function Timeline({
                 follow.current &&
                 disclosure.ids.at(-1) === rows.at(-1)?.id
               ) {
+                intent.current++;
                 const last = disclosure.ids.at(-1);
                 openedTray.current =
                   disclosure.expanded || !last
@@ -3539,12 +3576,11 @@ function Timeline({
               ) {
                 // Closing the tall tray ends its hold: back at the bottom, the
                 // reader follows again.
+                intent.current++;
                 readFromStart.current = false;
                 heldTray.current = undefined;
               } else {
-                follow.current = false;
-                userScrolled.current = true;
-                restoredAnchor.current = undefined;
+                readInPlace(row.id, !disclosure.expanded);
               }
               const next = new Set(expandedActivity);
               for (const id of disclosure.foldIds) {
@@ -3646,7 +3682,7 @@ function Timeline({
                   {...(onOpenMediaReview ? { onOpenMediaReview } : {})}
                   retry={queries.outbox?.retry}
                   keepMounted={keepRowMounted}
-                  onExpandDetails={expandDetails}
+                  onExpandDetails={readInPlace}
                   onAutoOpenDetails={openedDetails}
                   detailsState={detailsState}
                   latest={!inside && row.id === lastPublicMessage?.id}

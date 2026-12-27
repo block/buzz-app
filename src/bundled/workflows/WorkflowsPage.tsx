@@ -33,7 +33,9 @@ import { WorkflowChannelPicker } from "./WorkflowChannelPicker";
 import { WorkflowChannel } from "./WorkflowChannel";
 import {
   useWorkflowMentionMembers,
+  useWorkflowMentionTeams,
   WorkflowMentionMembers,
+  WorkflowMentionTeams,
 } from "./WorkflowMessageText";
 import { WorkflowWebhookSecrets } from "./WorkflowWebhookSecrets";
 import { WorkflowLanding, workflowOperationLocked } from "./WorkflowLanding";
@@ -153,6 +155,7 @@ export function WorkflowCommunity({
   }, [open, detailTarget]);
   const channel = eligible.find((item) => item.id === selected);
   const mentionMembers = useWorkflowMentionMembers(session, channel);
+  const mentionTeams = useWorkflowMentionTeams(session, mentionMembers);
   const agentMentions = useWorkflowAgentMentions(session.scope);
   useEffect(() => {
     if (
@@ -366,22 +369,24 @@ export function WorkflowCommunity({
       )}
       {channel && selectedDefinition ? (
         <WorkflowMentionMembers.Provider value={mentionMembers}>
-          <WorkflowChannel
-            key={`${channel.id}:${
-              typeof selectedDefinition === "object"
-                ? selectedDefinition.revision
-                : selectedDefinition
-            }`}
-            capability={capability}
-            channelId={channel.id}
-            channel={channel}
-            initialSelection={selectedDefinition}
-            onSaveReadback={setSaveReadback}
-            onDelete={deleteWorkflow}
-            viewer={viewer}
-            agentMentions={agentMentions}
-            onClose={() => openChannel("")}
-          />
+          <WorkflowMentionTeams.Provider value={mentionTeams}>
+            <WorkflowChannel
+              key={`${channel.id}:${
+                typeof selectedDefinition === "object"
+                  ? selectedDefinition.revision
+                  : selectedDefinition
+              }`}
+              capability={capability}
+              channelId={channel.id}
+              channel={channel}
+              initialSelection={selectedDefinition}
+              onSaveReadback={setSaveReadback}
+              onDelete={deleteWorkflow}
+              viewer={viewer}
+              agentMentions={agentMentions}
+              onClose={() => openChannel("")}
+            />
+          </WorkflowMentionTeams.Provider>
         </WorkflowMentionMembers.Provider>
       ) : null}
       <WorkflowWebhookSecrets capability={capability} />

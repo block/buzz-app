@@ -1113,7 +1113,7 @@ describe("a session without hooks", () => {
     ["max_tokens", "Harness stopped after reaching its output token limit"],
     ["max_turn_requests", "Harness stopped after reaching its turn limit"],
   ])(
-    "fails a %s stop while committing the delivered prompt on a resumed session",
+    "fails a %s stop while committing context without marking the request answered",
     async (stopReason, error) => {
       const harness = fakeHarness({ stopReason });
       const acp = await start(harness);
@@ -1128,16 +1128,68 @@ describe("a session without hooks", () => {
         lost,
       };
       session.resumed = true;
-      const through = { at: 100, ids: ["e1"] };
+      session.covered = { at: 50, ids: ["e0"], requests: ["e0"] };
+      const through = {
+        at: 100,
+        ids: ["e0", "c1", "e1"],
+        requests: ["e0", "e1"],
+      };
       await expect(
         session.send("first", {}, undefined, undefined, undefined, {
           build: async () => ({ text: "first", through }),
         }),
-      ).resolves.toEqual({ ok: false, error });
-      expect(commit).toHaveBeenCalledWith(through);
+      ).resolves.toEqual({ ok: false, error, limitStop: true });
+      expect(commit).toHaveBeenCalledWith({
+        at: 100,
+        ids: ["e0", "c1", "e1"],
+        requests: ["e0"],
+      });
       expect(lost).not.toHaveBeenCalled();
     },
   );
+
+  it("isolates a limit stop from a queued follow-up turn, and suppresses it after a final send", async () => {
+    const harness = fakeHarness({ hold: true });
+    const acp = await start(harness);
+    const session = await acp.open({ cwd: "/work", systemPrompt: "" });
+
+    const first = session.send("first");
+    await flush();
+    const second = session.send("second");
+    harness.turns[0]?.finish(undefined, "max_tokens");
+    await expect(first).resolves.toEqual({
+      ok: false,
+      error: "Harness stopped after reaching its output token limit",
+      limitStop: true,
+    });
+    await vi.waitFor(() => expect(harness.turns).toHaveLength(2));
+    session.answered();
+    harness.turns[1]?.finish();
+    await expect(second).resolves.toEqual({ ok: true, answered: true });
+
+    // A final send on the first prompt while another is queued clears the limit stop.
+    const third = session.send("third");
+    await vi.waitFor(() => expect(harness.turns).toHaveLength(3));
+    const fourth = session.send("fourth");
+    session.answered();
+    session.finished("final-call");
+    harness.turns[2]?.finish(undefined, "max_tokens");
+    await expect(third).resolves.toEqual({ ok: true, answered: true });
+    await vi.waitFor(() => expect(harness.turns).toHaveLength(4));
+    harness.turns[3]?.finish();
+    await expect(fourth).resolves.toEqual({ ok: true });
+  });
+
+  it("suppresses a limit stop that races an owner interrupt", async () => {
+    const harness = fakeHarness({ hold: true });
+    const acp = await start(harness);
+    const session = await acp.open({ cwd: "/work", systemPrompt: "" });
+    const first = session.send("first");
+    await flush();
+    session.interrupt();
+    harness.turns[0]?.finish(undefined, "max_tokens");
+    await expect(first).resolves.toEqual({ ok: true });
+  });
 
   it.each(["final-call", undefined])(
     "does not bleed a post-final max_tokens stop into a queued follow-up turn (call=%s)",

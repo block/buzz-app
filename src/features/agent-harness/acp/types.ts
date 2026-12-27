@@ -40,6 +40,8 @@ export type Settled = Readonly<{
   undelivered?: true;
   /** A successful Buzz answer tool ran, rather than a merely empty response. */
   answered?: true;
+  /** The harness stopped because it hit an output token or turn limit. */
+  limitStop?: true;
   /** The owner's interrupt ended the turn. */
   stopped?: true;
   /** For a pinned session's `auth_required` (-32000): the generation whose

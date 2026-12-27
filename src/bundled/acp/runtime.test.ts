@@ -2299,4 +2299,76 @@ describe("AcpRuntime", () => {
       expect(harness?.sent("session/cancel")).toHaveLength(1),
     );
   });
+
+  it("posts a channel-scoped limit failure only under the thread that hit it", async () => {
+    const config = await confirmed({ scope: "channel" });
+    const { fake, deliver, published, sync, workingUntil } = setup({
+      hold: true,
+    });
+    sync(config);
+    const first = message("1", "@Opal first");
+    const second = message("2", "@Opal second");
+    await deliver(first, config).run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+    await deliver(second, config).run;
+
+    const harness = fake.harnesses[0];
+    harness?.turns[0]?.finish("max_tokens");
+    await expect(workingUntil.mock.calls[0]?.[0]).resolves.toEqual({
+      ok: false,
+      error: "OpenCode stopped after reaching its output token limit",
+      limitStop: true,
+    });
+    await vi.waitFor(() => expect(harness?.turns).toHaveLength(2));
+    const secondTurn = harness?.turns[1];
+    if (!harness || !secondTurn) throw new Error("Missing second turn");
+    await harness.mcp(secondTurn.sessionId, "tools/call", {
+      name: "send",
+      arguments: { text: "second done", audience: "everyone", final: true },
+    });
+    secondTurn.finish("end_turn");
+    await expect(workingUntil.mock.calls[1]?.[0]).resolves.toEqual({
+      ok: true,
+      answered: true,
+    });
+
+    await vi.waitFor(() => expect(published).toHaveLength(2));
+    const rootOf = (post: (typeof published)[number]) =>
+      post.tags.find((tag) => tag[0] === "e" && tag[3] === "root")?.[1] ??
+      post.tags.find((tag) => tag[0] === "e")?.[1];
+    expect(published.map((post) => [rootOf(post), post.content])).toEqual([
+      [first.id, FAILED],
+      [second.id, "second done"],
+    ]);
+  });
+
+  it("lets an explicit retry resend a request that hit max_tokens without replaying earlier context", async () => {
+    const config = await confirmed({ scope: "channel" });
+    const earlier = message("1", "background note");
+    const req = message("2", "@Opal answer this");
+    const { fake, deliver, sync, workingUntil } = setup(
+      { hold: true },
+      { read: async () => [earlier, req] },
+    );
+    sync(config);
+
+    await deliver(req, config).run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+    const harness = fake.harnesses[0];
+    expect(harness?.turns[0]?.text).toContain("background note");
+    harness?.turns[0]?.finish("max_tokens");
+    await expect(workingUntil.mock.calls[0]?.[0]).resolves.toMatchObject({
+      ok: false,
+      limitStop: true,
+    });
+
+    await deliver(req, config).run;
+    await vi.waitFor(() => expect(harness?.turns).toHaveLength(2));
+    expect(harness?.turns[1]?.text).toContain("@Opal answer this");
+    expect(harness?.turns[1]?.text).not.toContain("background note");
+    harness?.turns[1]?.finish("end_turn");
+    await expect(workingUntil.mock.calls[1]?.[0]).resolves.toEqual({
+      ok: true,
+    });
+  });
 });

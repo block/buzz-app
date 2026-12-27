@@ -5,6 +5,7 @@ import { startWithJoinedRoom } from "../../features/host/process-room";
 import type { HostProcessOptions } from "../../features/host/service";
 import { isMessageTool } from "../../buzz-mcp/session-tools";
 import { readEventBody } from "../../features/agent-harness/turn-records";
+import { stopFailure } from "../../features/agent-harness/acp/session";
 import {
   postedAs,
   promptMessage,
@@ -74,8 +75,7 @@ const texts = (content: readonly Json[]) =>
     .join("\n");
 /** The `systemNotification` blocks that say something lasting. */
 const NOTICES = new Set(["inlineMessage", "creditsExhausted"]);
-const OUTPUT_TOKEN_LIMIT_ERROR =
-  "goose stopped after reaching its output token limit";
+const OUTPUT_TOKEN_LIMIT_ERROR = stopFailure("goose", "max_tokens");
 const KINDS: Record<string, string> = {
   shell: "execute",
   edit: "edit",

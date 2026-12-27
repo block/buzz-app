@@ -1811,6 +1811,7 @@ describe("GooseRuntime", () => {
     await expect(activity).resolves.toEqual({
       ok: false,
       error: "goose stopped after reaching its output token limit",
+      limitStop: true,
     });
     await vi.waitFor(() =>
       expect(published.map((post) => post.content)).toEqual([

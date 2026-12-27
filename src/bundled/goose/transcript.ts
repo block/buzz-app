@@ -20,15 +20,14 @@ import {
 } from "../../features/agents/activity-transcript";
 import { STEER_NOTE } from "../claude-code/prompt";
 import { type GooseHost, type GooseProcess, REQUEST_TIMEOUT_MS } from "./goose";
-import { absolute, abortable } from "./sessions";
+import { abortable } from "../../shared/abortable";
+import { absolute } from "./sessions";
 import { briefly } from "./setup";
 
 /** The latest turns shown; goose keeps the rest. */
 export const TURN_LIMIT = 50;
 /** Sessions read for one conversation, newest first. */
 const SESSION_LIMIT = 10;
-/** The agent's recent sessions listed. */
-export const RECENT_LIMIT = 30;
 
 type Json = Record<string, unknown>;
 /** A message as goose saves it. */

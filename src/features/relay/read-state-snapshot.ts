@@ -1,4 +1,5 @@
 import type { RelayEvent } from "./events.ts";
+import { readBoundedText } from "./read-bounded-text.ts";
 import {
   READ_SNAPSHOT_BYTES,
   READ_SNAPSHOT_EVENTS,
@@ -90,23 +91,9 @@ export async function parseReadSnapshot(
 
 /** Bound the encoded envelope before JSON parsing, in both browser and broker.
  * Event-array semantics retain their stricter independent 8 MiB budget. */
-export async function readSnapshotText(response: Response): Promise<string> {
-  if (!response.body) throw new Error("Read-state snapshot body missing");
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let bytes = 0,
-    text = "";
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) return text + decoder.decode();
-      bytes += value.byteLength;
-      if (bytes > READ_SNAPSHOT_BYTES + 4096)
-        throw new Error("Read-state snapshot response exceeds capacity");
-      text += decoder.decode(value, { stream: true });
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
+export function readSnapshotText(response: Response): Promise<string> {
+  return readBoundedText(response, READ_SNAPSHOT_BYTES + 4096, {
+    missing: "Read-state snapshot body missing",
+    tooLarge: "Read-state snapshot response exceeds capacity",
+  });
 }

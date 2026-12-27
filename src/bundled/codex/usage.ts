@@ -618,6 +618,7 @@ function rolloutReader(
         limit: READ_LIMIT,
         unread: () => UNREAD,
         readOn: readFrom,
+        signal,
       });
     } catch (error) {
       signal.throwIfAborted();

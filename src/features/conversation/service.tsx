@@ -3,6 +3,7 @@ import type { ComponentType, ReactNode } from "react";
 import {
   EmbeddedConversation,
   EmbeddedThread,
+  PluginComposerScope,
   type EmbeddedConversationProps,
   type EmbeddedThreadProps,
 } from "./EmbeddedThread";
@@ -17,6 +18,10 @@ import {
   MessageComposer,
   type MessageComposerProps,
 } from "../messages/MessageComposer";
+import {
+  EmbeddedTypingIndicator,
+  type TypingIndicatorProps,
+} from "./EmbeddedTypingIndicator";
 import { MessageBubble } from "../messages/MessageBubble";
 import { draftMessage } from "../messages/draft-message";
 import { MessageRow, type MessageRowProps } from "../messages/MessageRow";
@@ -216,9 +221,15 @@ export type Conversation = {
     /** A message's body without its row: the plugin renderer that claims it,
      * or host Markdown with inline, link and code block renderers. */
     MessageBody: ((props: MessageBodyProps) => ReactNode) & {
+      /** Older preview hosts ignore collapsible and keep the short source limit. */
+      readonly supportsCollapsiblePreview?: true;
       /** Older hosts ignore preview and may mount interactive plugin content. */
       readonly supportsPreview?: true;
     };
+    /** Chat's working bubble for one agent in one conversation. Absent on
+     * older hosts. Buzz decides when to show activity and when the viewer
+     * can stop work. Mounting the bubble grants no interrupt capability. */
+    readonly TypingIndicator?: ComponentType<TypingIndicatorProps> | undefined;
     /** Noninteractive raised message surface. The caller owns placement,
      * sizing, controls and any attachment display. Absent on older hosts. */
     readonly MessageBubble?: typeof MessageBubble | undefined;
@@ -556,11 +567,16 @@ export class ConversationService extends Service implements Conversation {
         <EmbeddedConversation {...props} host={this.ctx} extensions={this} />
       ),
       Composer: (props: Omit<MessageComposerProps, "extensions">) => (
-        <MessageComposer {...props} extensions={this} />
+        <PluginComposerScope>
+          <MessageComposer {...props} extensions={this} />
+        </PluginComposerScope>
       ),
       Message,
       MessageBubble,
       draftMessage,
+      TypingIndicator: (props) => (
+        <EmbeddedTypingIndicator {...props} host={this.ctx} />
+      ),
       MessageBody: Object.assign(
         (props: MessageBodyProps) => (
           <PluginMessageBody
@@ -571,7 +587,7 @@ export class ConversationService extends Service implements Conversation {
             }
           />
         ),
-        { supportsPreview: true as const },
+        { supportsPreview: true, supportsCollapsiblePreview: true } as const,
       ),
       SmallCard,
       ReplyBranch,

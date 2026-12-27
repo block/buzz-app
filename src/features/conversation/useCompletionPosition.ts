@@ -10,7 +10,9 @@ export function useCompletionPosition(
     preferAbove = false,
     gap = 8,
     maxWidth = Infinity,
+    atCaret = false,
   }: {
+    atCaret?: boolean;
     preferAbove?: boolean;
     gap?: number;
     maxWidth?: number;
@@ -22,10 +24,19 @@ export function useCompletionPosition(
     if (!element || !menu) return;
     const window = element.ownerDocument.defaultView;
     if (!window) return;
-    const anchor = element.closest("form") ?? element;
+    const anchor = atCaret ? element : (element.closest("form") ?? element);
     const viewport = window.visualViewport;
     const position = () => {
-      const rect = anchor.getBoundingClientRect();
+      const box = anchor.getBoundingClientRect();
+      // A document body can span the whole screen. Keep the list by the line
+      // being written, rather than outside the editor's top or bottom edge.
+      const selection = atCaret ? element.ownerDocument.getSelection() : null;
+      const caret =
+        selection?.isCollapsed &&
+        selection.rangeCount &&
+        element.contains(selection.focusNode) &&
+        selection.getRangeAt(0).getClientRects()[0];
+      const rect = caret || box;
       const x = viewport?.offsetLeft ?? 0;
       const y = viewport?.offsetTop ?? 0;
       const width = viewport?.width ?? window.innerWidth;
@@ -41,7 +52,7 @@ export function useCompletionPosition(
         : above >= below;
       const size = Math.max(
         0,
-        Math.min(rect.width * widthRatio, width - gap * 2, maxWidth),
+        Math.min(box.width * widthRatio, width - gap * 2, maxWidth),
       );
       Object.assign(menu.style, {
         left: `${Math.max(x + gap, Math.min(rect.left, x + width - size - gap))}px`,
@@ -71,6 +82,6 @@ export function useCompletionPosition(
       viewport?.removeEventListener("resize", position);
       viewport?.removeEventListener("scroll", position);
     };
-  }, [input, menu, widthRatio, preferAbove, gap, maxWidth]);
+  }, [input, menu, widthRatio, preferAbove, gap, maxWidth, atCaret]);
   return setMenu;
 }

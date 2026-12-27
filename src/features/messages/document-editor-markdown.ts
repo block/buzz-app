@@ -53,7 +53,7 @@ const linkLabel = (node: RootContent): boolean =>
 
 const editableLink = (node: RootContent): node is Link =>
   node.type === "link" &&
-  !!composerLinkUrl(node.url) &&
+  !!composerLinkUrl(node.url, true) &&
   node.title == null &&
   node.children.length > 0 &&
   node.children.every(linkLabel);

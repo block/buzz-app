@@ -13,9 +13,15 @@ import {
   useState,
   type ReactNode,
   type Ref,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import { EditableInput } from "./EditableInput";
+import {
+  useCompletionEditor,
+  type CompletionEditor,
+} from "../conversation/useCompletionEditor";
+import type { MentionDraft } from "./mention-draft";
 import { ComposerFormattingTools } from "./ComposerFormattingTools";
 import { ComposerLinkDialog } from "./ComposerLinkDialog";
 import type {
@@ -33,7 +39,7 @@ import {
   DOCUMENT_DRAFT_LENGTH,
   DOCUMENT_MARKDOWN_LENGTH,
 } from "../markdown/document-profile";
-import type { MarkdownImageOptions } from "../markdown/image-options";
+import type { DocumentEditorProps } from "./document-editor-contract";
 import markdownStyles from "../markdown/Markdown.module.css";
 import styles from "./DocumentEditor.module.css";
 
@@ -113,47 +119,6 @@ function reserveToolbarScrollSpace(editor: HTMLElement, scroller: HTMLElement) {
   };
 }
 
-export type DocumentEditorSelection = {
-  start: number;
-  end: number;
-  source: boolean;
-};
-export type DocumentEditorHandle = {
-  focusEnd(): void;
-  selection(): DocumentEditorSelection | undefined;
-  focusSelection(
-    selection: DocumentEditorSelection,
-    options?: FocusOptions,
-  ): void;
-};
-
-export type DocumentEditorProps = {
-  ref?: Ref<DocumentEditorHandle>;
-  value: string;
-  editing: boolean;
-  /** Enables inline previews for image Markdown in formatted editing. */
-  images?: MarkdownImageOptions | undefined;
-  children?: ReactNode;
-  onChange(value: string): void;
-  disabled?: boolean;
-  variant?: "field";
-  "aria-describedby"?: string | undefined;
-  "aria-invalid"?: boolean;
-  destinations?: readonly { label: string; href: string }[];
-  label?: string;
-  placeholder?: string;
-  maxLength: number;
-  allowOversizedDraft?: boolean;
-  linkOpen?: boolean;
-  onLinkOpenChange?(open: boolean): void;
-  onSave?(): void;
-  toolbarTarget?: HTMLElement | null;
-  toolbarAction?: ReactNode;
-  tabFocus?: boolean;
-  source?: boolean;
-  onSourceChange?(source: boolean): void;
-};
-
 function DocumentFormattingToolbar({
   surfaceRef,
   children,
@@ -230,10 +195,17 @@ function documentContent(value: string, field: boolean, renderImages: boolean) {
   };
 }
 
-/** Host navigation visits stay outside the plugin contract. */
+/** Host-only options are not part of the plugin document-editor contract. */
 export type HostDocumentEditorProps = DocumentEditorProps & {
   /** The link dialog is its own navigation visit, so Back closes it. */
   linkVisit?: boolean;
+  allowProfileLinks?: boolean;
+  /** Formatted-editor only. The caller owns which link suggestions to offer. */
+  renderCompletions?(props: {
+    input: RefObject<ComposerInputElement | null>;
+    editor: CompletionEditor;
+    draft: MentionDraft;
+  }): ReactNode;
 };
 
 /** A document body using the composer's editing engine, without chat behavior. */
@@ -262,6 +234,8 @@ export function DocumentEditor({
   source: sourceMode = false,
   onSourceChange,
   linkVisit = false,
+  allowProfileLinks = false,
+  renderCompletions,
 }: HostDocumentEditorProps) {
   const field = variant === "field";
   const [content, setContent] = useState(() =>
@@ -277,6 +251,9 @@ export function DocumentEditor({
   const updateEditorScroller = useRef<() => HTMLElement | null>(null);
   const toolbarSurface = useRef<HTMLFieldSetElement>(null);
   const input = useRef<ComposerInputElement>(null);
+  const completing =
+    !!renderCompletions && editing && !disabled && !source && !linkOpen;
+  const completion = useCompletionEditor(input, completing);
   const sourceInput = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useScrollEdges("block");
   useLayoutEffect(() => {
@@ -518,8 +495,29 @@ export function DocumentEditor({
                 onFormatsChange={setFormats}
                 onScrollCaret={revealAboveToolbar}
                 onEditLink={editLink}
+                onFocus={
+                  completing ? () => completion.observe(true) : undefined
+                }
+                onBlur={completing ? completion.invalidate : undefined}
+                onCompositionStart={
+                  completing
+                    ? () => {
+                        completion.composing.current = true;
+                        completion.invalidate();
+                      }
+                    : undefined
+                }
+                onCompositionEnd={
+                  renderCompletions
+                    ? () => {
+                        completion.composing.current = false;
+                        completion.observe(true);
+                      }
+                    : undefined
+                }
                 onKeyDown={(event) => {
-                  if (disabled || !editing) return;
+                  if (disabled || !editing || completion.keys.current?.(event))
+                    return;
                   if (
                     event.shiftKey &&
                     !event.defaultPrevented &&
@@ -590,6 +588,7 @@ export function DocumentEditor({
         </div>
         {!editing && children}
       </section>
+      {completing && renderCompletions?.({ input, editor: completion, draft })}
       {toolbarTarget ? createPortal(toolbar, toolbarTarget) : toolbar}
       {editing && linkOpen && link && (
         <ComposerLinkDialog
@@ -598,6 +597,7 @@ export function DocumentEditor({
           disabled={disabled || !editing}
           destinations={destinations}
           limitLabel="document"
+          allowProfile={allowProfileLinks}
           visit={linkVisit}
           close={() => onLinkOpenChange(false)}
         />

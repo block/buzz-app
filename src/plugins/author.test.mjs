@@ -161,6 +161,8 @@ export function apply(ctx: Context) {
   const selection: DocumentEditorSelection = { start: 0, end: 1, source: false };
   const editor: DocumentEditorProps = { ref: editorRef, value: "**Hello**", onChange(value) { void value.length; }, editing: true, source: false, onSourceChange() {}, linkOpen: false, onLinkOpenChange() {}, onSave() {}, maxLength: 32768, destinations: [{label: "Reference", href: "buzz://plugin?id=example.plugin"}] };
   createElement(ctx.conversation.ui.DocumentEditor, editor);
+  // @ts-expect-error Profile link controls are host-only.
+  createElement(ctx.conversation.ui.DocumentEditor, { ...editor, allowProfileLinks: true });
   editorRef.current?.focusSelection(selection);
   // @ts-expect-error Source mode must be controlled with a boolean.
   const invalidEditor: DocumentEditorProps = { ...editor, source: "Markdown" };

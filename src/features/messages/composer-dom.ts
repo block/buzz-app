@@ -158,6 +158,12 @@ export type ComposerInputElement = HTMLDivElement & {
    * emoji, as typing Space after it does; one undo step. */
   convertEmoticon(): boolean;
   editLink(): ComposerLinkEdit | null;
+  /** Replace the open query with a link and continuing space in one edit. */
+  insertLink(
+    label: string,
+    href: string,
+    range: { start: number; end: number },
+  ): boolean;
   /** Append source links and this app's copied `text/html` as a quote. Leave
    * the caret on a new line after it; false when the draft cannot take it. */
   insertQuote(html: string, sourceLinks?: readonly string[]): boolean;

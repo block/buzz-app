@@ -16,9 +16,11 @@ export function ComposerLinkDialog({
   destinations,
   limitLabel = "message",
   visit = false,
+  allowProfile = false,
 }: {
   destinations?: readonly { label: string; href: string }[] | undefined;
   limitLabel?: string;
+  allowProfile?: boolean;
   edit: ComposerLinkEdit;
   input: RefObject<ComposerInputElement | null>;
   finalFocus?: DialogProps["finalFocus"];
@@ -35,9 +37,13 @@ export function ComposerLinkDialog({
   const [error, setError] = useState("");
   const save = () => {
     if (disabled) return;
-    const href = composerLinkUrl(url);
+    const href = composerLinkUrl(url, allowProfile);
     if (!href) {
-      setError("Use an HTTP(S) URL or a valid buzz:// link.");
+      setError(
+        allowProfile
+          ? "Use an HTTP(S) URL, a Buzz link, or a valid Nostr profile link."
+          : "Use an HTTP(S) URL or a valid buzz:// link.",
+      );
       return;
     }
     if (/[\r\n]/.test(text)) {

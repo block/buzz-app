@@ -12,11 +12,11 @@ import userEvent from "@testing-library/user-event";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { createRef, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  DocumentEditor,
-  type DocumentEditorHandle,
-  type DocumentEditorProps,
-} from "./DocumentEditor";
+import { DocumentEditor } from "./DocumentEditor";
+import type {
+  DocumentEditorHandle,
+  DocumentEditorProps,
+} from "./document-editor-contract";
 import type { ComposerInputElement } from "./composer-dom";
 import { composerDOMFixture } from "./composer-testing";
 
@@ -421,9 +421,8 @@ it("uses the existing link validator and retains the selected document text", as
     "javascript:alert(1)",
   );
   await user.click(screen.getByRole("button", { name: /^Save$/ }));
-  expect(
-    await screen.findByText("Use an HTTP(S) URL or a valid buzz:// link."),
-  ).toBeVisible();
+  expect(await screen.findByRole("alert")).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "URL" })).toBeInvalid();
   expect(h.change).not.toHaveBeenCalled();
   await user.clear(screen.getByRole("textbox", { name: "URL" }));
   await user.type(

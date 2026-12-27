@@ -2320,10 +2320,13 @@ export function EditableInput({
       editor.focus();
     };
     /** `range` narrows the selection for a paste that leaves mentions out. */
-    const linkEdit = (range?: {
-      from: number;
-      to: number;
-    }): ComposerLinkEdit | null => {
+    const linkEdit = (
+      range?: {
+        from: number;
+        to: number;
+      },
+      after = "",
+    ): ComposerLinkEdit | null => {
       if (
         !editable() ||
         composing.current ||
@@ -2449,7 +2452,12 @@ export function EditableInput({
         )
           return false;
         const url =
-          destination === undefined ? undefined : composerLinkUrl(destination);
+          destination === undefined
+            ? undefined
+            : composerLinkUrl(
+                destination,
+                current.current.markdownMode === "document",
+              );
         if (destination !== undefined && !url) return false;
         const value = label || url || text;
         if (!value || /[\r\n]/.test(value)) return false;
@@ -2494,20 +2502,20 @@ export function EditableInput({
               );
           });
         if (url) tr.addMark(from, end, link.create({ href: url }));
-        tr.setSelection(TextSelection.create(tr.doc, end));
-        tr.setStoredMarks(
-          tr.doc
-            .resolve(end)
-            .marks()
-            .filter(
-              (mark) =>
-                ![
-                  link,
-                  composerSchema.marks.literal,
-                  composerSchema.marks.recipient,
-                ].includes(mark.type),
-            ),
-        );
+        const continuingMarks = tr.doc
+          .resolve(end)
+          .marks()
+          .filter(
+            (mark) =>
+              ![
+                link,
+                composerSchema.marks.literal,
+                composerSchema.marks.recipient,
+              ].includes(mark.type),
+          );
+        if (after) tr.insert(end, composerSchema.text(after, continuingMarks));
+        tr.setSelection(TextSelection.create(tr.doc, end + after.length));
+        tr.setStoredMarks(continuingMarks);
         if (serializedLength(tr.doc) > current.current.maxLength) return false;
         applied = true;
         editor.dispatch(tr.scrollIntoView());
@@ -4109,6 +4117,24 @@ export function EditableInput({
         },
       },
       editLink: { configurable: true, value: editLink },
+      insertLink: {
+        configurable: true,
+        value: (
+          label: string,
+          href: string,
+          range: { start: number; end: number },
+        ) => {
+          const source = projection();
+          const edit = linkEdit(
+            {
+              from: source.position(range.start),
+              to: source.position(range.end, -1),
+            },
+            source.draft.text[range.end] === " " ? "" : " ",
+          );
+          return !!edit && !edit.existing && edit.save(label, href);
+        },
+      },
       insertQuote: { configurable: true, value: insertQuote },
       removeRecipient: { configurable: true, value: removeRecipient },
       removeQuiet: { configurable: true, value: removeQuiet },

@@ -11,6 +11,8 @@ import { FileTextIcon } from "../../shared/design-system/icons";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
+import { profileKey } from "../../features/profiles/target";
+import { CanvasCompletions } from "./CanvasCompletions";
 import { CanvasEditor } from "./CanvasEditor";
 import { openFromPanel, PanelPane } from "../../features/panels/opening-pane";
 import {
@@ -114,7 +116,7 @@ function CanvasLauncher({
 const tabIcon = <FileTextIcon size="1rem" />;
 
 export function registerCanvas(ctx: Context) {
-  function Panel({ channelContext }: PanelProps) {
+  function Panel({ channelContext, context }: PanelProps) {
     usePanelTabTitle("Canvas", tabIcon);
     const pane = useContext(PanelPane);
     const state = useSyncExternalStore(ctx.relay.subscribe, ctx.relay.snapshot);
@@ -135,6 +137,7 @@ export function registerCanvas(ctx: Context) {
       );
     const { origin, viewer } = state;
     const openLink = (url: string) => {
+      if (profileKey(url)) return context?.open(url) ?? false;
       const target =
         origin &&
         viewer &&
@@ -154,6 +157,14 @@ export function registerCanvas(ctx: Context) {
         channelId={channelContext.channelId}
         openLink={openLink}
         codeBlocks={ctx.conversation.codeBlocks}
+        renderCompletions={(props) => (
+          <CanvasCompletions
+            {...props}
+            session={state.session}
+            scope={channelContext.scope}
+            channelId={channelContext.channelId}
+          />
+        )}
       />
     );
   }

@@ -1,4 +1,6 @@
 import { memo, type Ref } from "react";
+import { profileKey } from "../../features/profiles/target";
+import type { MarkdownProfile } from "../../features/markdown/profiles";
 import type {
   CodeBlockRenderer,
   ContributionReader,
@@ -25,6 +27,12 @@ import styles from "./Canvas.module.css";
 export const CANVAS_RENDER_CHARS = LIVE_CANVAS_BYTES;
 
 export const CANVAS_RENDER_CELLS = DOCUMENT_RENDER_CELLS;
+
+const CANVAS_PROFILE: MarkdownProfile = {
+  ...DOCUMENT_PROFILE,
+  urlTransform: (url, key, node) =>
+    profileKey(url) ? url : DOCUMENT_PROFILE.urlTransform?.(url, key, node),
+};
 
 export function renderable(content: string) {
   return guardDocument(content, DOCUMENT_PROFILE, {
@@ -58,7 +66,7 @@ export const CanvasMarkdown = memo(function CanvasMarkdown({
   return (
     <MarkdownDocument
       content={content}
-      profile={DOCUMENT_PROFILE}
+      profile={CANVAS_PROFILE}
       components={sharedComponents}
       capabilities={{ openLink, scope, codeBlocks, copy: true }}
       scale="document"

@@ -178,7 +178,7 @@ const EXPECTED: Record<
   canvas: {
     html: RAW,
     image: "alt",
-    links: { buzz: [BUZZ], autolink: [AUTO] },
+    links: { buzz: [BUZZ], profile: [PROFILE], autolink: [AUTO] },
   },
   pluginReadme: { html: "", image: "alt", links: { autolink: [AUTO] } },
   github: {
@@ -271,8 +271,7 @@ it("keeps each screen's trust policy", async () => {
       ).toEqual(expected(screenName, name));
 });
 
-// Only Attention routes profile links; the other screens drop or keep them as
-// listed in EXPECTED.
+// Attention routes validated profile links through its panel host.
 it("routes a valid profile link through Attention's host", () => {
   const opened: string[] = [];
   render(

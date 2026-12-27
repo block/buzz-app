@@ -393,9 +393,6 @@ function ReviewShell({
         !!seen.add(item.url),
     );
   }, [attachment, editMessages, galleryAttachments]);
-  const attachmentOwner = editMessages.find((row) =>
-    row.attachments.some((item) => item.url === attachment.url),
-  );
   const targetFor = useMemo(
     () => mediaTimeTargets(editMessages, rootId),
     [editMessages, rootId],

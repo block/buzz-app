@@ -675,6 +675,7 @@ export function policyRelay({
         if (
           filter.search === undefined &&
           filter.until !== undefined &&
+          filter["#h"]?.length &&
           (filter.thread_window
             ? holdThreadPages || olderPageDelayMs !== null
             : holdOlder && (!filter.include_aux || filter.include_summaries))

@@ -76,9 +76,9 @@ import {
 import { AttentionSummary } from "../../features/agents/AttentionPanel";
 import {
   AgentSaveState,
-  DiscardChanges,
   useAgentSaveReports,
 } from "../../features/agents/AgentSaveButton";
+import { DiscardChanges } from "../../shared/design-system/ui/DiscardChanges";
 import { useAgents, useChannelChoices } from "../../features/agents/react";
 import type { OldTeam, PortableAgent } from "../../features/agents/native";
 import type {

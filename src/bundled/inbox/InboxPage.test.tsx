@@ -910,6 +910,30 @@ it("shows the card's connection and read failures with their recovery", async ()
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
+it("asks again for a card name whose read failed when the channel list refreshes", async () => {
+  let offline = true;
+  let failed = 0;
+  const h = fixture({
+    beforeQuery(filter) {
+      if (!offline || !filter.kinds?.includes(0)) return;
+      failed++;
+      throw new Error("profiles offline");
+    },
+  });
+  h.addEvent(profile(h.late, { name: "Late person" }));
+  h.addEvent(
+    message(h.late, "room", "Late mention", 30, [["p", h.viewer.pubkey]]),
+  );
+  render(previewAt(h));
+  await waitFor(() => expect(previewRows()).toHaveLength(3));
+  await waitFor(() => expect(failed).toBeGreaterThan(0));
+  await act(async () => {});
+  expect(screen.queryByText(/Late person/)).not.toBeInTheDocument();
+  offline = false;
+  act(() => h.owner.session.channels.refreshList?.());
+  expect(await screen.findByText(/Late person/)).toBeInTheDocument();
+});
+
 it("refreshes the card's failed activity once its roster Retry recovers", async () => {
   const h = fixture();
   render(previewAt(h));

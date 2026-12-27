@@ -176,7 +176,9 @@ import { MEMBERSHIP_UNCONFIRMED, type HeldAnswer } from "./held-answer";
 import {
   hasEventProof,
   hasTag,
+  markSent,
   newer,
+  signedAsRequested,
   type ReadFilter,
   type RelayEvent,
   type EventData,
@@ -197,6 +199,7 @@ import {
   type OutgoingEvent,
 } from "./outbox";
 import { relayPartition, transportPartition } from "./partition";
+import { readTeamMentions, taggedKeys } from "./team-mentions";
 import { communityGifs } from "./gifs";
 import { createThreadFollowSync } from "./follow-manager";
 import {
@@ -896,7 +899,7 @@ export function createRelaySession(
     filter.authors?.length === 1 &&
     filter.authors[0] === transport.archiveAuthority &&
     Object.keys(filter).every((key) =>
-      ["kinds", "authors", "limit"].includes(key),
+      ["kinds", "authors", "limit", "consistency"].includes(key),
     );
   const isArchiveRead = (filters: readonly ReadFilter[]) =>
     filters.some(isArchiveFilter) &&
@@ -1192,6 +1195,7 @@ export function createRelaySession(
     // A broken or stale transport must not promote private sidecar events into
     // finite reads, retained views, or store discovery.
     events = events.filter((event) => event.kind !== PRODUCT_FEEDBACK_KIND);
+    const sent = events;
     // Ranked global search needs channel authority before visibility filtering.
     // Store metadata reads use channelTraffic=false, so this cannot recurse.
     // So does a read of every channel that asks for it, of any kinds.
@@ -1265,6 +1269,7 @@ export function createRelaySession(
             [39000, 39002, 9007].includes(event.kind) ||
             visible.includes(event),
         );
+    markSent(result, sent);
     return page ? { events: result, relayCount } : result;
   }
   /** The relay's verified answer only: no projection, discovery or inbox. */
@@ -1729,8 +1734,13 @@ export function createRelaySession(
     transport
       ? inventoryReader(
           transport.readAgentLibrary ? requests.readAgentLibrary : undefined,
-          (signal) =>
-            readRelayLibrary(requests.reader, transport.viewer, signal),
+          (signal, priority) =>
+            readRelayLibrary(
+              requests.reader,
+              transport.viewer,
+              signal,
+              priority,
+            ),
         )
       : undefined,
     notify,
@@ -4302,6 +4312,24 @@ export function createRelaySession(
           },
         ),
         recoverable(
+          agentLibrary.subscribeRecovery,
+          () =>
+            agentLibrary.recoveryRetained()
+              ? loadState(agentLibrary.queries.snapshot())
+              : "settled",
+          () => {
+            if (agentLibrary.recoveryRetained())
+              void agentLibrary.queries.refresh({ recovery: true });
+          },
+          () => {
+            if (
+              agentLibrary.retained() &&
+              agentLibrary.queries.snapshot().status !== "idle"
+            )
+              void agentLibrary.queries.refresh({ fresh: true });
+          },
+        ),
+        recoverable(
           channelKit.capability.subscribe,
           () => loadState(channelKit.capability.snapshot()),
           () => void channelKit.capability.refresh(),
@@ -4572,7 +4600,7 @@ export function createRelaySession(
           lifetime.signal,
           AbortSignal.timeout(1_000),
         ]);
-        const event = await writer.sign(template, bounded);
+        const event = await writer.sign(structuredClone(template), bounded);
         if (
           bounded.aborted ||
           !available() ||
@@ -4580,13 +4608,7 @@ export function createRelaySession(
           generation !== liveGeneration
         )
           return;
-        if (
-          !validTypingTemplate(event) ||
-          event.pubkey !== transport?.viewer ||
-          event.created_at !== template.created_at ||
-          JSON.stringify(event.tags) !== JSON.stringify(template.tags)
-        )
-          return;
+        if (!signedAsRequested(event, template, transport?.viewer)) return;
         await publish(event, bounded);
       },
     },
@@ -6130,6 +6152,12 @@ export function createRelaySession(
       store: relayActivity,
       follows: threadFollows,
       sentHere: (id) => localEvidence().has(id),
+      event: (id) =>
+        recent.peek(id)?.event ?? retainedEvent(id) ?? unread.event(id),
+      author: (id) => findEvidence(id)?.pubkey,
+      canParticipate: (id) => channels.canParticipate(id),
+      followed: (channelId, rootId) =>
+        threadFollows.read().get(`${channelId}:${rootId}`) === true,
       followerMuted: followerMutedPreference,
       source: {
         viewer: transport?.viewer ?? "",
@@ -6167,6 +6195,7 @@ export function createRelaySession(
         channels.queries.subscribeList(listener, { traffic: false }),
       subscribeMuted: (listener) =>
         sidebarPreferences.queries.subscribe(listener),
+      visibility: lifecycle.capability,
       relayAuthor: transport?.relayAuthor,
       follow: (filters, sink) => traffic?.followOwn?.(filters, sink),
     });
@@ -6721,6 +6750,7 @@ export function createRelaySession(
             event.kind === 40002 ? objectBody(event.content) : undefined;
           const content =
             typeof body?.content === "string" ? body.content : event.content;
+          const teamMentions = readTeamMentions(event.tags);
           return [
             Object.freeze({
               channelId: provenance.channelId as string,
@@ -6733,6 +6763,14 @@ export function createRelaySession(
                 ? detailsBrief(content)
                 : content
               ).slice(0, 4096),
+              ...(teamMentions.length
+                ? {
+                    teams: Object.freeze({
+                      mentions: taggedKeys(event.tags),
+                      teamMentions,
+                    }),
+                  }
+                : {}),
               ...(agentAudience(event) ? { audience: "agents" as const } : {}),
               ...(() => {
                 const sent = sentEvent(event, threadRoot);

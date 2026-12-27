@@ -1426,16 +1426,10 @@ function Timeline({
   const handle = useRef<VirtualizerHandle>(null);
   const [size, setSize] = useState({ width: 0, height: 0, edgeHeight: 0 });
   const width = size.width;
-  // Only reserve the space for the row the reader opened. Closing it or
-  // paging past the old start releases the space, even after live arrivals.
-  const [expansion, setExpansion] = useState<{
-    owner: string;
-    first: string;
-    gap: number;
-  }>();
-  const rowsRef = useRef(rows);
-  rowsRef.current = rows;
-  if (expansion && expansion.first !== rows[0]?.id) setExpansion(undefined);
+  // Keep the space until the expansion closes or leaves the window. Removing
+  // it when an older page arrives would move the reader during the prepend.
+  const [expansion, setExpansion] = useState<{ owner: string; gap: number }>();
+  if (expansion && !rowById(expansion.owner)) setExpansion(undefined);
   const readingGap = expansion?.gap ?? 0;
   const edgeHeight = size.edgeHeight + readingGap;
   const latest = useRef({ signature, width, edgeHeight });
@@ -1506,13 +1500,11 @@ function Timeline({
     // Keep the empty space above an end-aligned page while it grows. Include
     // it in Virtua's start margin so the whole expansion can scroll into view.
     const element = scroller.current;
-    const first = rowsRef.current[0]?.id;
     if (!expanded) {
       setExpansion((current) =>
         current?.owner === owner ? undefined : current,
       );
     } else if (
-      first &&
       element &&
       edge.current &&
       element.scrollHeight <= element.clientHeight
@@ -1521,7 +1513,7 @@ function Timeline({
         edge.current.getBoundingClientRect().top -
         element.getBoundingClientRect().top;
       if (gap > 0) {
-        setExpansion({ owner, first, gap });
+        setExpansion({ owner, gap });
         // Supersede any pending prepend correction as the rows resize.
         handle.current?.scrollTo(0);
       }
@@ -1535,6 +1527,8 @@ function Timeline({
   const autoOpened = useRef<string | undefined>(undefined);
   const latestPublicId = useRef<string | undefined>(undefined);
   latestPublicId.current = lastPublicMessage?.id;
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
   // Only the latest message is placed: an older row that opens on its own,
   // such as one remounting during a scroll, must not take its place.
   const openedDetails = useCallback((id: string) => {
@@ -3580,7 +3574,12 @@ function Timeline({
                 readFromStart.current = false;
                 heldTray.current = undefined;
               } else {
-                readInPlace(row.id, !disclosure.expanded);
+                // An older page can extend the group before its original mark.
+                const owner =
+                  expansion && disclosure.ids.includes(expansion.owner)
+                    ? expansion.owner
+                    : row.id;
+                readInPlace(owner, !disclosure.expanded);
               }
               const next = new Set(expandedActivity);
               for (const id of disclosure.foldIds) {

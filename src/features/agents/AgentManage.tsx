@@ -152,12 +152,15 @@ export function AgentDelete({
     }
   };
   const known = typeof promotions === "object" ? promotions : undefined;
-  // The count once it is known; otherwise what Delete does in general.
-  const promoted = known?.count
-    ? ` You'll become the owner of ${known.count === 1 ? "1 channel" : `${known.count} channels`} only it owns.`
-    : known?.complete
-      ? ""
-      : ` ${takesOver}`;
+  // The count once it is known; otherwise what Delete does in general. Once
+  // a Delete failed, its error says what is left instead.
+  const promoted = error
+    ? ""
+    : known?.count
+      ? ` You'll become the owner of ${known.count === 1 ? "1 channel" : `${known.count} channels`} only it owns.`
+      : known?.complete
+        ? ""
+        : ` ${takesOver}`;
   return (
     <>
       {trigger ? (
@@ -215,7 +218,7 @@ export function AgentDelete({
         alert ||
         unreachable.length ||
         forgot ||
-        known?.complete === false ? (
+        (!error && known?.complete === false) ? (
           <div className="flex flex-col gap-3">
             {several && (
               <ul
@@ -248,7 +251,7 @@ export function AgentDelete({
                 ))}
               </ul>
             )}
-            {known?.complete === false && (
+            {!error && known?.complete === false && (
               <p className="m-0 text-body-sm text-secondary">
                 Buzz couldn't check every channel, so you may also become the
                 owner of channels it owns.

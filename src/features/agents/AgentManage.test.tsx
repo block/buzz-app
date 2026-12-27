@@ -204,7 +204,7 @@ it("offers Remove from this device anyway after any failed Delete, and closes on
           removeFromDevice,
           // A refusal before Delete marked anything.
           memberships: () => [],
-          promotions: async () => ({ count: 0, complete: true }),
+          promotions: async () => ({ count: 2, complete: true }),
         } as unknown as Agents
       }
       agent={agent}
@@ -220,6 +220,8 @@ it("offers Remove from this device anyway after any failed Delete, and closes on
     "Actor not authorized",
   );
   expect(screen.getByText(/deletes its key here for good/)).toBeVisible();
+  // The error says what is left, not what Delete would have done.
+  expect(screen.queryByText(/You'll become the owner/)).toBeNull();
   const anyway = screen.getByRole("button", {
     name: "Remove from this device anyway",
   });

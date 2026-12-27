@@ -208,6 +208,9 @@ export async function deleteAgentRecord(
  * - With `promote`, which has the agent make its own owner an owner, a channel
  *   only the agent owns goes to its owner first, if they are a member or admin
  *   there: nobody can remove a channel's last owner. A retry finds that done.
+ *   Where the handover is refused, the owner's removal is sent anyway, and
+ *   their ownership is confirmed after: a relay that makes them owner as it
+ *   removes the agent accepts it.
  * - With `leave`, which publishes the agent's own leave with its key, it leaves
  *   by itself a channel its owner isn't in, and one it owns along with someone
  *   other than its owner, who can't remove an owner there.
@@ -251,6 +254,7 @@ export async function removeAgentFromChannels(
     await outbox.ready();
   }
   signal.throwIfAborted();
+  const handedBack: string[] = [];
   // Only once removals can be sent, so no role changes for nothing.
   if (promote) {
     const refused = await Promise.all(
@@ -264,11 +268,10 @@ export async function removeAgentFromChannels(
         .map(({ id }) => takeOver(session, id, promote, signal)),
     );
     signal.throwIfAborted();
-    const failed = refused.flatMap((failure) =>
-      failure ? [`${label(failure.id)}: ${failure.reason}`] : [],
-    );
-    if (failed.length)
-      throw new Error(`It couldn't make you the owner of ${failed.join("; ")}`);
+    // A refused handover, as for a banned agent, falls back to the owner's
+    // removal, which a relay that makes them owner as it removes the agent
+    // accepts; the roster confirms it below.
+    for (const failure of refused) if (failure) handedBack.push(failure.id);
   }
   // Nothing new is signed or published for a cancelled Delete.
   const active = () => !signal.aborted;
@@ -353,6 +356,18 @@ export async function removeAgentFromChannels(
     throw new Error(
       `The relay did not confirm it left ${remaining.map(({ id }) => label(id)).join(", ")}. Retry.`,
     );
+  if (promote) {
+    const roles = await Promise.all(
+      handedBack.map((id) =>
+        session.channelWrites.memberRole(id, promote.owner, signal),
+      ),
+    );
+    const unowned = handedBack.filter((_, index) => roles[index] !== "owner");
+    if (unowned.length)
+      throw new Error(
+        `The relay did not confirm you own ${unowned.map(label).join(", ")}. Retry.`,
+      );
+  }
   // The rosters confirm the outcome; nothing is left for the outbox to retry,
   // including an owner's removal an earlier Delete left where it left itself.
   const left = selfLeaving.map(({ id }) => removal(id));

@@ -694,18 +694,41 @@ it.each([
   },
 );
 
-it("names the channel and removes nothing when the handover is refused", async () => {
-  const { fixture, makeOwner, remove } = owned({
+it("falls back to the owner's removal when the handover is refused, which a relay without the promotion refuses", async () => {
+  const { fixture, channel, makeOwner, remove } = owned({
     solely: { [agent.pubkey]: "owner", [viewer.pubkey]: "member" },
     plain: { [agent.pubkey]: "bot", [viewer.pubkey]: "member" },
   });
-  makeOwner.mockRejectedValueOnce(new Error("restricted: refused"));
+  makeOwner.mockRejectedValue(new Error("restricted: refused"));
   await expect(remove()).rejects.toThrow(
-    "It couldn't make you the owner of #solelyxx: restricted: refused",
+    "It couldn't leave #solelyxx: restricted: actor not authorized",
   );
-  expect(fixture.published).toEqual([]);
-  await remove();
-  expect(Object.values(fixture.channels).flat()).not.toContain(agent.pubkey);
+  expect(fixture.channels[channel("solely")]).toContain(agent.pubkey);
+  expect(fixture.channels[channel("plain")]).toEqual([viewer.pubkey]);
+});
+
+it("removes a banned agent where its owner becomes owner as it is removed, and names the channel its owner isn't in", async () => {
+  const { fixture, instance, channel, makeOwner } = owned({
+    solely: { [agent.pubkey]: "owner", [viewer.pubkey]: "member" },
+    outside: { [agent.pubkey]: "owner" },
+  });
+  fixture.removal.promotes = true;
+  // The relay refuses everything the banned agent signs.
+  makeOwner.mockRejectedValue(new PublishRejected("blocked: banned"));
+  await expect(
+    removeAgentFromChannels(
+      instance.session,
+      agent.pubkey,
+      new AbortController().signal,
+      () => Promise.reject(new PublishRejected("blocked: banned")),
+      { owner: viewer.pubkey, publish: makeOwner },
+    ),
+  ).rejects.toThrow("#outsidex: blocked: banned");
+  expect(fixture.channels[channel("solely")]).toEqual([viewer.pubkey]);
+  expect(fixture.channelRoles[channel("solely")]).toEqual({
+    [viewer.pubkey]: "owner",
+  });
+  expect(fixture.channels[channel("outside")]).toContain(agent.pubkey);
 });
 
 it("waits for every handover it started when cancelled, and removes nothing", async () => {

@@ -3,6 +3,7 @@
 import {
   type FocusEvent,
   useEffect,
+  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
@@ -212,6 +213,13 @@ export type Conversation = Readonly<{
 export type TabsRuntime = Readonly<{
   subscribe(listener: () => void): () => void;
   conversations(agent: string): readonly Conversation[];
+  /** Those among `rows` the owner may see. */
+  readableRows(
+    agent: string,
+    rows: readonly Conversation[],
+  ): readonly Conversation[];
+  /** Tells when `readableRows` may answer differently. */
+  subscribeChannels(agent: string, listener: () => void): () => void;
   /** Whether the agent's harness can replay its sessions; undefined until
    * known. */
   replays(agent: string): boolean | undefined;
@@ -757,9 +765,15 @@ export function createTabs({
     openConversation,
   }: AgentViewProps<Config>) {
     useClockFormat();
-    const rows = useSyncExternalStore(runtime.subscribe, () =>
+    const all = useSyncExternalStore(runtime.subscribe, () =>
       runtime.conversations(agent.key),
     );
+    const [, refilter] = useReducer((count: number) => count + 1, 0);
+    useEffect(
+      () => runtime.subscribeChannels(agent.key, refilter),
+      [agent.key],
+    );
+    const rows = runtime.readableRows(agent.key, all);
     const replays = useSyncExternalStore(runtime.subscribe, () =>
       runtime.replays(agent.key),
     );
@@ -821,29 +835,35 @@ export function createTabs({
         {shown && (
           <PanelSubview
             key={shown.key}
-            title={label(shown)}
+            title={openRow ? label(shown) : "Transcript"}
             backLabel="Back to profile"
             onBack={transcript.back}
           >
-            <TranscriptPanel
-              agent={agent}
-              read={(signal) =>
-                runtime.transcript(agent.key, shown.key, signal)
-              }
-              readKey={`${agent.key}\u0000${shown.key}`}
-              readAgain={openRow?.session ?? ""}
-              working={working}
-              refreshWhileWorking={false}
-              openConversation={openConversation}
-              reading="Reading the transcript…"
-              failed="Could not read the transcript"
-              missing={<p>This harness can't replay its transcripts.</p>}
-              notes={(transcript) =>
-                !!transcript.missing && (
-                  <p className="m-0 text-body-sm text-subtle">{MISSING}</p>
-                )
-              }
-            />
+            {/* Only the contents go while the owner can't read it, as during a
+                reconnect: opening the panel again would take focus. */}
+            {openRow ? (
+              <TranscriptPanel
+                agent={agent}
+                read={(signal) =>
+                  runtime.transcript(agent.key, shown.key, signal)
+                }
+                readKey={`${agent.key}\u0000${shown.key}`}
+                readAgain={openRow.session ?? ""}
+                working={working}
+                refreshWhileWorking={false}
+                openConversation={openConversation}
+                reading="Reading the transcript…"
+                failed="Could not read the transcript"
+                missing={<p>This harness can't replay its transcripts.</p>}
+                notes={(transcript) =>
+                  !!transcript.missing && (
+                    <p className="m-0 text-body-sm text-subtle">{MISSING}</p>
+                  )
+                }
+              />
+            ) : (
+              <p>You can't read this conversation right now.</p>
+            )}
           </PanelSubview>
         )}
       </>

@@ -516,6 +516,37 @@ it("an agents-only audience pill replaces the mention button and never inserts a
   test.library.dispose();
 });
 
+it("counts the agents the composer's faces leave out inside the pill, naming everyone", () => {
+  const test = setup();
+  const recipients = ["c", "d", "e", "f"].map((letter, index) => ({
+    pubkey: letter.repeat(64),
+    name: `Agent ${index + 1}`,
+  }));
+  const view = render(
+    <MentionPicker
+      scope="scope"
+      session={test.session}
+      channelId="parent"
+      disabled={false}
+      audience={{
+        recipients,
+        named: false,
+        overflow: 2,
+        only: vi.fn(),
+        toggle: vi.fn(),
+      }}
+      select={vi.fn(() => true)}
+      focusDraft={vi.fn()}
+    />,
+  );
+  const pill = screen.getByRole("button", {
+    name: "Sending to Agent 1, Agent 2, Agent 3, Agent 4. Change agents",
+  });
+  expect(pill).toHaveTextContent("+2");
+  view.unmount();
+  test.library.dispose();
+});
+
 it("clicking an agent row in the pill menu toggles that agent and keeps the menu open", async () => {
   const test = setup(),
     user = userEvent.setup(),
@@ -1972,8 +2003,8 @@ it("prioritizes the viewer-owned namesake in both menus and selects the exact ow
       ({ id, agent, detail }) => [id, agent, detail],
     ),
   ).toEqual([
-    [mine, true, undefined],
-    [test.key, true, "Managed by Wes"],
+    [mine, true, "Your agent"],
+    [test.key, true, "Wes’s agent"],
   ]);
   completion.unmount();
   const select = vi.fn(() => true);
@@ -1989,11 +2020,13 @@ it("prioritizes the viewer-owned namesake in both menus and selects the exact ow
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Mention a member" }));
   await user.type(screen.getByRole("searchbox"), "hon");
-  // Someone else's agent also says who manages it; your own does not.
+  // Each agent says whose it is: yours, or the owner's name.
   const wes = await screen.findByRole("button", {
-    name: rowName("Wes’s Honey", "Managed by Wes"),
+    name: rowName("Wes’s Honey", "Wes’s agent"),
   });
-  const own = screen.getByRole("button", { name: rowName("Honey") });
+  const own = screen.getByRole("button", {
+    name: rowName("Honey", "Your agent"),
+  });
   expect(
     own.compareDocumentPosition(wes) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
@@ -2113,7 +2146,7 @@ it("names a manager only once ownership is attested and the owner has a real nam
   expect(
     await screen.findByRole("button", { name: rowName("Honey") }),
   ).toBeVisible();
-  expect(screen.queryByText(/Managed by/)).toBeNull();
+  expect(screen.queryByText(/’s agent/)).toBeNull();
   // Attestation settles later and notifies without a new profile snapshot.
   act(() => {
     attested.set(test.key, owner);
@@ -2121,11 +2154,11 @@ it("names a manager only once ownership is attested and the owner has a real nam
     for (const listener of listeners) listener();
   });
   expect(
-    screen.getByRole("button", { name: rowName("Honey", "Managed by Wes") }),
+    screen.getByRole("button", { name: rowName("Honey", "Wes’s agent") }),
   ).toBeVisible();
   // An owner without a name never shows a key fragment instead.
   expect(screen.getByRole("button", { name: rowName("Bee") })).toBeVisible();
-  expect(screen.queryByText(/Managed by 3/)).toBeNull();
+  expect(screen.queryByText(/^3.*’s agent/)).toBeNull();
   view.unmount();
   test.library.dispose();
 });
@@ -5456,15 +5489,15 @@ it("Space waits for a pending verified name before choosing an outside namesake"
       ],
       hasMore: false,
     });
-    await waitFor(() =>
-      expect(h.result()?.items.some((item) => item.id === outsideJose)).toBe(
-        true,
-      ),
-    );
-    expect(h.result()?.spaceId).toBeUndefined();
-    expect(h.canSpace(outsideJose)).toBe(false);
     await waitFor(() => expect(answer).toBeDefined());
+    const listed = () =>
+      h.result()?.items.some((item) => item.id === outsideJose);
+    // The page waits for its names, so the search is still running.
+    expect(listed()).toBe(false);
+    expect(h.result()?.spacePending).toBeDefined();
+    expect(h.result()?.spaceId).toBeUndefined();
     await act(async () => answer?.());
+    expect(listed()).toBe(true);
     expect(h.result()?.spaceId).toBeUndefined();
     expect(h.canSpace(outsideJose)).toBe(false);
   } finally {
@@ -5779,12 +5812,17 @@ it("the resolver keeps an outside agent's chip in a DM that adds agents, but not
     h.dispose();
   }
 });
-it("the resolver returns a Solo chat outsider to prose but still selects the viewer's agent", async () => {
+it("the resolver returns a Solo chat outsider to prose but still selects the viewer's agent, and names the outsider for `@.`", async () => {
   const h = spaceFixture("Member", {}, { solo: true });
-  const solo = (name: string) =>
+  const solo = (name: string, quiet?: boolean) =>
     resolveSpaceMention(
       h.session,
-      { channelId: "parent", selected: [], inviteAgents: true },
+      {
+        channelId: "parent",
+        selected: [],
+        inviteAgents: true,
+        ...(quiet ? { quiet } : {}),
+      },
       name,
       new AbortController().signal,
     );
@@ -5804,8 +5842,29 @@ it("the resolver returns a Solo chat outsider to prose but still selects the vie
       name: "Outside agent",
       agent: true,
     });
+    // `@.` adds no one, so it names the outsider the `@.` chooser offers.
+    expect(outcomeOf(await solo("jose", true))).toMatchObject({
+      pubkey: outsideJose,
+    });
   } finally {
     h.dispose();
+  }
+  // A team named Jose declines Space for `@jose`, but `@.` offers no teams.
+  const teams = spaceFixture("Jose", {}, { teams: ["Jose"] });
+  const typed = (quiet?: boolean) =>
+    resolveSpaceMention(
+      teams.session,
+      { channelId: "parent", selected: [], ...(quiet ? { quiet } : {}) },
+      "jose",
+      new AbortController().signal,
+    );
+  try {
+    expect(await typed()).toBeNull();
+    expect(outcomeOf(await typed(true))).toMatchObject({
+      pubkey: teams.member,
+    });
+  } finally {
+    teams.dispose();
   }
 });
 it("the resolver settles to prose when its chip is gone before the directory answers", async () => {

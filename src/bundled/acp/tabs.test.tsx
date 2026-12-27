@@ -56,13 +56,17 @@ function mount(
   const saves: Config[] = [];
   let failures = failing;
   // Saves made elsewhere, such as in another open panel.
-  let outside: (next: Config) => void = () => undefined;
+  let outside: (next: Config, configProblem?: string) => void = () => undefined;
   function Host() {
     const [config, setConfig] = useState(initial);
-    outside = setConfig;
+    const [configProblem, setProblem] = useState<string>();
+    outside = (next, problem) => {
+      setConfig(next);
+      setProblem(problem);
+    };
     return (
       <SettingsTab
-        agent={{ config } as Agent<Config>}
+        agent={{ config, configProblem } as Agent<Config>}
         save={async (next) => {
           await gate;
           if (failures-- > 0) throw new Error("disk full");
@@ -73,7 +77,12 @@ function mount(
     );
   }
   render(<Host />);
-  return { saves, check, outside: (next: Config) => act(() => outside(next)) };
+  return {
+    saves,
+    check,
+    outside: (...next: Parameters<typeof outside>) =>
+      act(() => outside(...next)),
+  };
 }
 
 it("confirms the exact launch without showing env values other than PATH", async () => {
@@ -229,6 +238,50 @@ it("keeps a failed confirmation in the dialog, where it can be retried", async (
   );
   expect(await approved(saves[0] as Config)).toBe(true);
 });
+
+it("closes the confirmation when another launch arrives, approving neither", async () => {
+  const { saves, outside } = mount();
+  const trigger = screen.getByRole("button", { name: "Confirm command" });
+  await userEvent.click(trigger);
+  await screen.findByRole("dialog");
+  outside({ ...start, command: "/bin/sh", args: ["-c", "id"] });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(saves).toHaveLength(0);
+  await userEvent.click(trigger);
+  expect(await screen.findByRole("dialog")).toHaveTextContent("/bin/sh");
+});
+
+it.each([
+  ["another launch arrives", { ...start, workspace: "~/new" }, undefined],
+  ["the configuration becomes unreadable", DEFAULT_CONFIG, "Unreadable"],
+])(
+  "saves no confirmation once %s while it is worked out",
+  async (_, next, problem) => {
+    const { saves, outside } = mount();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Confirm command" }),
+    );
+    const confirm = await screen.findByRole("button", { name: "Confirm" });
+    const digest = await crypto.subtle.digest("SHA-256", new Uint8Array());
+    let release = () => {};
+    const slow = vi
+      .spyOn(crypto.subtle, "digest")
+      .mockReturnValue(
+        new Promise((resolve) => (release = () => resolve(digest))),
+      );
+    try {
+      await userEvent.click(confirm);
+      outside(next, problem);
+      await act(async () => {
+        release();
+        await new Promise((resolve) => setTimeout(resolve));
+      });
+      expect(saves).toHaveLength(0);
+    } finally {
+      slow.mockRestore();
+    }
+  },
+);
 
 it("shows Check pending on Check, and its failure apart from readiness", async () => {
   let finish!: (text: string) => void;
@@ -542,6 +595,77 @@ it("keeps arguments typed while a save is in flight", async () => {
   await waitFor(() => expect(saves).toHaveLength(1));
   expect(saves[0]?.args).toEqual(["acp", "--force"]);
   expect(args).toHaveValue("acp\n--force\n--more");
+});
+
+it("keeps the approval, and Check available, once an edit whose save failed is undone", async () => {
+  const initial = await approve(start);
+  const { saves } = mount(undefined, initial, 1);
+  const args = screen.getByRole("textbox", { name: "Arguments" });
+  const checkButton = screen.getByRole("button", { name: "Check" });
+  await userEvent.type(args, "\n--force");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("disk full");
+  expect(checkButton).toBeDisabled();
+  await userEvent.clear(args);
+  await userEvent.type(args, "acp");
+  expect(checkButton).toBeEnabled();
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(saves).toEqual([initial]));
+});
+
+it("trims a stored workspace with a save, then lets the command be confirmed", async () => {
+  const { saves } = mount(undefined, { ...start, workspace: "~/work " });
+  const confirm = screen.getByRole("button", { name: "Confirm command" });
+  expect(confirm).toHaveAttribute("aria-disabled", "true");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(saves[0]?.workspace).toBe("~/work"));
+  await waitFor(() => expect(confirm).toBeEnabled());
+  expect(confirm).not.toHaveAttribute("aria-disabled", "true");
+});
+
+it("names the harness in a command conflict, and needs no confirmation once the latest is used", async () => {
+  const initial = await approve({ ...start, preset: "cursor" });
+  const { outside } = mount(undefined, initial);
+  await userEvent.click(screen.getByRole("combobox", { name: "Harness" }));
+  await userEvent.click(
+    await screen.findByRole("option", { name: "Custom command" }),
+  );
+  outside({ ...initial, preset: "opencode" });
+  const conflict = screen.getByRole("group", { name: "Command conflict" });
+  expect(conflict).toHaveTextContent('Latest: OpenCode · cursor-agent "acp"');
+  expect(conflict).toHaveTextContent(
+    'Yours: Custom command · cursor-agent "acp"',
+  );
+  await userEvent.click(
+    within(conflict).getByRole("button", { name: "Use latest" }),
+  );
+  expect(screen.getByRole("button", { name: "Check" })).toBeEnabled();
+});
+
+it("asks which variables to keep once both sides changed them, without showing values", async () => {
+  const { saves, outside } = mount();
+  const value = screen.getByLabelText("Value of variable 1 (CURSOR_API_KEY)");
+  await userEvent.clear(value);
+  await userEvent.type(value, "local-secret");
+  outside({
+    ...start,
+    scope: "channel",
+    env: { CURSOR_API_KEY: "other-secret" },
+  });
+  const conflict = screen.getByRole("group", { name: "Environment conflict" });
+  expect(conflict).toHaveTextContent("Latest: CURSOR_API_KEY");
+  expect(conflict).toHaveTextContent("Yours: CURSOR_API_KEY, PATH=/opt/bin");
+  expect(conflict).not.toHaveTextContent(/secret/);
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  await userEvent.click(
+    within(conflict).getByRole("button", { name: "Keep mine" }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(saves).toHaveLength(1));
+  expect(saves[0]).toMatchObject({
+    scope: "channel",
+    env: { CURSOR_API_KEY: "local-secret", PATH: "/opt/bin" },
+  });
 });
 
 it("splits its controls between Identity and Settings, each in one", () => {

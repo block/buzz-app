@@ -349,7 +349,11 @@ function createAttentionComponents({
             aria-label="Attention settings"
           >
             {!empty && (
-              <AttentionSonar name={agent.name} picture={agent.picture} />
+              <AttentionSonar
+                name={agent.name}
+                picture={agent.picture}
+                community={agent.relay || undefined}
+              />
             )}
             <PreferenceRow
               title="Attention"
@@ -445,7 +449,11 @@ function createAttentionComponents({
           </section>
         )}
         {empty && (
-          <AttentionEmptyState name={agent.name} picture={agent.picture} />
+          <AttentionEmptyState
+            name={agent.name}
+            picture={agent.picture}
+            community={agent.relay || undefined}
+          />
         )}
       </div>
     );

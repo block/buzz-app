@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { PluginModule } from "../../plugins/api";
-import type { Agents } from "../../features/agents/service";
+import type { Agent, Agents } from "../../features/agents/service";
 import type { Navigation } from "../../features/navigation/controller";
 import type { RelayData } from "../../features/relay/service";
 import { ChartBarIcon } from "../../shared/design-system/icons";
@@ -34,15 +34,29 @@ export const apply: PluginModule["apply"] = (ctx) => {
       kind: "settings",
       section: `${ctx.pluginOwner?.id ?? "buzz.usage"}/usage`,
     });
+  const relayOf = (agent: Agent) => agents.relay(agent.key);
   // Every composer shows it beside Send, a thread's too: an inline thread
   // covers its channel's. All read one store, so two in view always agree.
   ctx.conversation.registerTool({
     id: "today",
     title: "Today’s agent spend",
     placement: "send",
-    component: () => <TodaySpend store={today} openUsage={openUsage} />,
+    component: () => (
+      <TodaySpend
+        store={today}
+        open={navigation.open}
+        openUsage={openUsage}
+        relayOf={relayOf}
+      />
+    ),
     menuComponent: ({ Row }) => (
-      <TodaySpendRow store={today} openUsage={openUsage} Row={Row} />
+      <TodaySpendRow
+        store={today}
+        open={navigation.open}
+        openUsage={openUsage}
+        relayOf={relayOf}
+        Row={Row}
+      />
     ),
   });
 };

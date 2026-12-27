@@ -33,7 +33,7 @@ test("today's agent spend shows beside Send and opens Usage", async ({
   const agents = page.getByRole("list", { name: "By agent", exact: true });
   await expect(agents.getByRole("listitem")).toHaveCount(1);
   await expect(
-    agents.getByRole("listitem", { name: "Local tester, $1.74" }),
+    agents.getByRole("button", { name: "Local tester, $1.74. Open in Agents" }),
   ).toBeVisible();
 
   await page.getByRole("button", { name: "Open Usage", exact: true }).click();

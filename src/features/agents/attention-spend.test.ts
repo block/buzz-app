@@ -100,6 +100,9 @@ it("counts each watch's wakes in the week and forgets older days", async () => {
 
 it("keeps another copy's removal and records handoffs across restart, then expires the history", async () => {
   const files = new Map<string, string>();
+  const scan = vi.fn(async (prefix: string) =>
+    Object.fromEntries([...files].filter(([key]) => key.startsWith(prefix))),
+  );
   const open = () =>
     fileStore(
       new Map(files),
@@ -109,10 +112,7 @@ it("keeps another copy's removal and records handoffs across restart, then expir
       },
       undefined,
       async (key) => files.get(key) ?? null,
-      async (prefix) =>
-        Object.fromEntries(
-          [...files].filter(([key]) => key.startsWith(prefix)),
-        ),
+      scan,
     );
   let now = NOW;
   await writeRecord(open(), { pubkey: AGENT, attention: {}, config: {} });
@@ -130,6 +130,9 @@ it("keeps another copy's removal and records handoffs across restart, then expir
       enabled: true,
     },
   } as const;
+  expect(await runner.recentActivity()).toEqual([]);
+  const prefix = `${WAKES_PREFIX}${AGENT}:`;
+  expect(scan).toHaveBeenLastCalledWith(prefix, { cache: true });
   const firing = runner.activity(watch, { event: "fired", wake: "first" });
   now++;
   await Promise.all([
@@ -159,7 +162,9 @@ it("keeps another copy's removal and records handoffs across restart, then expir
   expect(await reopened.recentActivity()).toMatchObject(expected);
   // A copy that remained open while the membership was cleared must not
   // write its cached entries back on the next fire for the same day.
-  await removeAttentionWakes(storage, AGENT);
+  await removeAttentionWakes(open(), AGENT);
+  expect(scan).toHaveBeenLastCalledWith(prefix, undefined);
+  expect(await reopened.recentActivity()).toEqual([]);
   await runner.activity(
     { ...watch, slug: "watch/new" },
     {
@@ -262,6 +267,11 @@ it("costs the turns each watch ran on its own, under the watch they ran for", as
     goose(usage),
     new AbortController().signal,
     NOW,
+  );
+  // Nobody waits on this read, so it never stops a chat to make room.
+  expect(usage).toHaveBeenCalledWith(
+    agent,
+    expect.not.objectContaining({ waiting: true }),
   );
   expect(spend).toEqual({
     since: Math.floor(dayStart(NOW, 6) / 1000),

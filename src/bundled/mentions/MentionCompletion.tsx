@@ -511,7 +511,7 @@ export function MentionCompletion({
           error))
         ? {
             retry: () => {
-              teams.retry();
+              void teams.retry();
               model.directory.retry();
               // Reread the agent library only when it failed: while a reload
               // runs, shown rows that depend on it are disabled.
@@ -521,7 +521,6 @@ export function MentionCompletion({
                   teams.includeLegacy ||
                   (agentsFailed &&
                     (library.status === "error" || !!library.error)),
-                { fresh: true },
               );
               void session.archives?.refresh();
               retry((value) => value + 1);

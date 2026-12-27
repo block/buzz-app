@@ -72,7 +72,7 @@ type PickerLoadIssue = {
   label: string;
   touchLabel: string;
   reason: string;
-  retry(): void;
+  retry(): unknown;
 };
 
 /** Select identities from the shared relay roster, never from display-name matching. */
@@ -209,6 +209,20 @@ export function MentionPicker({
   }, [session, open, memberKey, draftRoster, profileGeneration, namesAttempt]);
   const full = fullSession(session);
   const recovery = useRecovery(session.recovery);
+  const [manualRetry, setManualRetry] = useState<{
+    session: ComposerSession;
+    token: number;
+  }>();
+  const retryToken = useRef(0);
+  const retryScope = open && !disabled ? session : undefined;
+  useEffect(() => {
+    if (!retryScope) setManualRetry(undefined);
+    return () => {
+      retryToken.current += 1;
+      setManualRetry(undefined);
+    };
+  }, [retryScope]);
+  const retryPending = !!retryScope && manualRetry?.session === retryScope;
   // Archive reads and non-ready channel lists clear `error` while a retry is
   // in flight. Keep their indicator mounted until the retry settles so focus,
   // touch popovers, and screen-reader announcements stay stable across attempts.
@@ -404,12 +418,11 @@ export function MentionPicker({
   const agentsRetrying = !!session.recovery && !!agents.transient;
   const agentsWarning = agentsFailed && (!agentsRetrying || recovery.shown);
   const retryAgents = () =>
-    void session.agentChoices.refresh(
+    session.agentChoices.refresh(
       model.includeLegacy ||
         teams.includeLegacy ||
         session.agentLibrary.snapshot().status === "error" ||
         !!session.agentLibrary.snapshot().error,
-      { fresh: true },
     );
   const pickerIssues: PickerLoadIssue[] = [];
   if (agentsWarning)
@@ -453,7 +466,7 @@ export function MentionPicker({
       label: "Retry archive information",
       touchLabel: "Archive information problem",
       reason: activeArchiveIssue.error ?? "Archive information unavailable.",
-      retry: () => void session.archives?.refresh(),
+      retry: () => session.archives?.refresh(),
     });
   else if (archivesRetrying)
     pickerIssues.push({
@@ -462,7 +475,7 @@ export function MentionPicker({
       touchLabel: "Archive information status",
       reason:
         "Reconnecting. Archive information loads when the connection is back.",
-      retry: () => void session.archives?.refresh(),
+      retry: () => session.archives?.refresh(),
     });
   if (activeRosterIssue) {
     if (activeRosterIssue.retrying && !recovery.shown)
@@ -518,7 +531,16 @@ export function MentionPicker({
               : "Load status",
         reason: visibleIssues.map((issue) => issue.reason).join(" "),
         retry: () => {
-          for (const issue of pickerIssues) issue.retry();
+          const token = ++retryToken.current;
+          const pendingReads = pickerIssues.flatMap((issue) => {
+            const result = issue.retry();
+            return result instanceof Promise ? [result] : [];
+          });
+          if (!pendingReads.length) return;
+          setManualRetry({ session, token });
+          void Promise.allSettled(pendingReads).finally(() => {
+            if (retryToken.current === token) setManualRetry(undefined);
+          });
         },
       }
     : undefined;
@@ -723,6 +745,7 @@ export function MentionPicker({
                   label={loadIssue.label}
                   touchLabel={loadIssue.touchLabel}
                   reason={loadIssue.reason}
+                  pending={retryPending}
                   onRetry={loadIssue.retry}
                   focusAfter={searchInput}
                 />

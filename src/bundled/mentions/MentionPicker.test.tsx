@@ -829,10 +829,14 @@ it("inline MentionCompletion Retry rereads a failed agent library even without i
   const agentKey = "f".repeat(64);
   let failRelay = true;
   let reads = 0;
+  let releaseRetry: (() => void) | undefined;
   const { owner, viewer } = createPickerSession({
     onInventory: async () => {
       reads++;
       if (failRelay) throw new ReadError("denied", "Denied (403)", 403);
+      await new Promise<void>((resolve) => {
+        releaseRetry = resolve;
+      });
       return [
         signed(viewer, {
           kind: 30177,
@@ -874,7 +878,14 @@ it("inline MentionCompletion Retry rereads a failed agent library even without i
 
     failRelay = false;
     act(() => published?.retry?.());
-    await waitFor(() => expect(reads).toBe(2));
+    await waitFor(() => expect(releaseRetry).toBeDefined());
+    expect(reads).toBe(2);
+    // Repeated Retry presses join the in-flight manual read instead of aborting it.
+    act(() => published?.retry?.());
+    act(() => published?.retry?.());
+    expect(reads).toBe(2);
+
+    act(() => releaseRetry?.());
     await waitFor(() =>
       expect(owner.session.agentLibrary.snapshot().status).toBe("ready"),
     );
@@ -961,6 +972,81 @@ it("keeps archive and channel membership indicators mounted with focus while a r
       ).toBeNull(),
     );
     expect(screen.getByRole("searchbox")).toHaveFocus();
+  } finally {
+    warn.mockRestore();
+    owner.dispose();
+  }
+});
+
+it("keeps Retry mounted, busy, and focused across a non-transient agent retry without restarting or inserting on repeat Enter", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const agentKey = "9".repeat(64);
+  let reads = 0;
+  let releaseRetry: (() => void) | undefined;
+  const select = vi.fn(() => true);
+  const { owner, viewer } = createPickerSession({
+    onInventory: async () => {
+      reads++;
+      if (reads === 1) throw new ReadError("denied", "Denied (403)", 403);
+      await new Promise<void>((resolve) => {
+        releaseRetry = resolve;
+      });
+      return [
+        signed(viewer, {
+          kind: 30177,
+          tags: [["d", agentKey]],
+          content: JSON.stringify({ name: "Recovered Permanent" }),
+        }),
+      ];
+    },
+  });
+  const user = userEvent.setup();
+  try {
+    render(
+      <MentionPicker
+        session={owner.session}
+        scope="test"
+        channelId={CHANNEL}
+        disabled={false}
+        inviteAgents
+        select={select}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Mention a member" }));
+    const retry = await screen.findByRole("button", {
+      name: "Retry agent list",
+    });
+    expect(reads).toBe(1);
+    retry.focus();
+    expect(retry).toHaveFocus();
+
+    // First Enter starts one foreground retry, keeps focus on Retry, and marks it busy.
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(releaseRetry).toBeDefined());
+    expect(reads).toBe(2);
+    const busyRetry = screen.getByRole("button", { name: "Retry agent list" });
+    expect(busyRetry).toHaveFocus();
+    expect(busyRetry).toHaveAttribute("aria-busy", "true");
+
+    // Repeated Enter while retrying must neither insert the highlighted member
+    // nor cancel and restart the in-flight read.
+    await user.keyboard("{Enter}{Enter}");
+    expect(select).not.toHaveBeenCalled();
+    expect(reads).toBe(2);
+    expect(busyRetry).toHaveFocus();
+
+    // Settling the read loads the agent, removes Retry, and restores search focus.
+    act(() => releaseRetry?.());
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Retry agent list" }),
+      ).toBeNull(),
+    );
+    expect(
+      await screen.findByRole("button", { name: /Recovered Permanent/ }),
+    ).toBeVisible();
+    expect(screen.getByRole("searchbox")).toHaveFocus();
+    expect(select).not.toHaveBeenCalled();
   } finally {
     warn.mockRestore();
     owner.dispose();

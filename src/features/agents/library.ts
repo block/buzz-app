@@ -31,6 +31,8 @@ export type AgentLibraryReader = (
 export type AgentLibrarySnapshot = AgentLibrary &
   Readonly<{
     status: "unavailable" | "idle" | "loading" | "ready" | "error";
+    /** Kept while a retry runs until a read settles it, so callers do not
+     * unmount Retry and shift focus mid-attempt. */
     error?: string;
     /** Set by a failure that a later retry can fix (see isTransientFailure),
      * and kept with its error while one runs, until a read settles it. */
@@ -100,7 +102,9 @@ export function createAgentLibrary(
     if (snapshot.status === "ready") {
       // Keep loaded/partial rows selectable while revalidating in the background.
       publish({ ...snapshot, revalidating: true });
-    } else if (snapshot.transient) {
+    } else if (snapshot.error) {
+      // Keep the prior failure visible until the retry settles so callers do
+      // not unmount Retry and shift focus mid-attempt.
       publish({ ...snapshot, status: "loading" });
     } else {
       const { error: _, transient: __, revalidating: ___, ...kept } = snapshot;

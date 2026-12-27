@@ -308,7 +308,7 @@ export function useTeamMentions(
           ? (catalog.error ?? "Could not load legacy teams.")
           : undefined,
       canRetry: open && failed,
-      retry: () => void kit?.refresh(),
+      retry: () => kit?.refresh(),
     };
   }, [
     session,

@@ -686,6 +686,52 @@ it("keeps loaded rows visible during refresh while marking complete false and pe
       pending: false,
       templates: { complete: true, pending: false },
     });
+
+    // Non-transient total failure keeps its error while a manual retry runs so
+    // Retry stays mounted and focus does not move mid-attempt.
+    const permanent = choices.refresh(true, { fresh: true });
+    await Promise.resolve();
+    rejectNext?.(new ReadError("denied", "Relay read failed (403)", 403));
+    await permanent;
+    expect(choices.snapshot()).toMatchObject({
+      status: "error",
+      complete: false,
+      pending: false,
+      templates: { status: "error", complete: false, pending: false },
+    });
+    expect(choices.snapshot().transient).toBeUndefined();
+
+    const manualRetry = choices.refresh();
+    await Promise.resolve();
+    expect(library.queries.snapshot()).toMatchObject({
+      status: "loading",
+      error: expect.any(String),
+    });
+    expect(library.queries.snapshot().transient).toBeUndefined();
+    expect(choices.snapshot()).toMatchObject({
+      status: "error",
+      error: expect.any(String),
+      complete: false,
+      pending: true,
+      templates: {
+        status: "loading",
+        error: expect.any(String),
+        complete: false,
+        pending: true,
+      },
+    });
+    resolveNext?.({
+      definitions: [],
+      identities: [{ pubkey: agent.pubkey, name: agent.name }],
+    });
+    await manualRetry;
+    expect(choices.snapshot()).toMatchObject({
+      status: "ready",
+      complete: true,
+      pending: false,
+      templates: { status: "ready", complete: true, pending: false },
+    });
+    expect(choices.snapshot().error).toBeUndefined();
   } finally {
     lifetime.abort();
     library.dispose();

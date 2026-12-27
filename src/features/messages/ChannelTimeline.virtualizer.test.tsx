@@ -96,18 +96,20 @@ afterEach(() => {
 });
 
 /** Virtua's own observer: the one that watches list items. */
-function resizeVirtualizer(viewport: number) {
+function resizeVirtualizer(viewport: number, rows = true) {
   act(() => {
     for (const { callback, targets, virtua } of observers) {
       if (!virtua) continue;
       callback(
-        [...targets].map((target) => ({
-          target,
-          contentRect: {
-            width: 800,
-            height: target.tagName === "LI" ? 60 : viewport,
-          },
-        })),
+        [...targets]
+          .filter((target) => rows || target.tagName !== "LI")
+          .map((target) => ({
+            target,
+            contentRect: {
+              width: 800,
+              height: target.tagName === "LI" ? 60 : viewport,
+            },
+          })),
       );
     }
   });
@@ -120,6 +122,7 @@ async function mount({
   moreTitles = 0,
   // Messages after the titles, enough to fill the opening size estimate.
   tail = 0,
+  // False leaves the rows unmeasured: Virtua knows only the viewport.
   measure = true,
 } = {}) {
   if (gutter) setThreadTitlePresentation("viewer", "c", "gutter");
@@ -182,7 +185,7 @@ async function mount({
   const result = render(tree());
   for (let i = 0; i < 3; i++) {
     await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
-    if (measure) resizeVirtualizer(600);
+    resizeVirtualizer(600, measure);
   }
   const row = (id: string) =>
     document.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
@@ -272,16 +275,13 @@ it("selects the newest visible message while gutter titles are collapsed and inc
   expect(selectedMessage()?.row.id).toBe(h.last.id);
 });
 
-it("gives folded titles no scroll height before they are measured", async () => {
-  // Virtua sizes its list element to the whole scroll range.
-  const range = () =>
-    screen
-      .getByRole("region", { name: "Channel message history" })
-      .querySelector<HTMLElement>("[style*=contain]")?.style.height;
-  await mount({ gutter: true, moreTitles: 1, tail: 12, measure: false });
-  const few = range();
-  expect(parseFloat(few ?? "")).toBeGreaterThan(0);
-  cleanup();
-  await mount({ gutter: true, moreTitles: 30, tail: 12, measure: false });
-  expect(range()).toBe(few);
+it("shows the messages around a run of folded titles together before any row is measured", async () => {
+  const h = await mount({
+    gutter: true,
+    moreTitles: 100,
+    tail: 12,
+    measure: false,
+  });
+  expect(h.row(h.first.id)).not.toBeNull();
+  expect(h.row(h.last.id)).not.toBeNull();
 });

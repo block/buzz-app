@@ -909,7 +909,11 @@ it("ends an operation on an agent's own connection once its owner can't read the
 /** Runs the agent on a host that answers A live and stops within A's second,
  * then on one started again over the same saved state once B was posted,
  * with history read before or after the relay replays both. */
-async function restarted(recoverMentions: boolean, historyFirst: boolean) {
+async function restarted(
+  recoverMentions: boolean,
+  historyFirst: boolean,
+  rosterHeld = false,
+) {
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
     const storage = memoryStorage() as AgentStore;
@@ -971,9 +975,20 @@ async function restarted(recoverMentions: boolean, historyFirst: boolean) {
     const after = own(bot);
     after.fake.history.push(a, b);
     second.settleStartup();
+    after.fake.holdRoster(rosterHeld);
     connectAgent(second.service, agent, live(after));
+    if (rosterHeld) {
+      // C is answered live while the roster loads; B waits for it, not for
+      // a retry, as the clock stays put.
+      after.fake.emit({ events: [posted("c", stop + 30)] });
+      await vi.waitFor(() => expect(ids(second.run)).toEqual(["c"]));
+      for (let i = 0; i < 5; i++)
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(ids(second.run)).toEqual(["c"]);
+      after.fake.holdRoster(false);
+    }
     if (historyFirst && recoverMentions)
-      await vi.waitFor(() => expect(ids(second.run)).toEqual(["b"]));
+      await vi.waitFor(() => expect(ids(second.run)).toContain("b"));
     after.fake.emit({ events: [a, b], replay: true });
     for (let i = 0; i < 10; i++)
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -995,4 +1010,8 @@ it.each(["history first", "replay first"])(
 
 it("starts an agent's own connection from now unless it recovers mentions", async () => {
   expect(await restarted(false, true)).toEqual(["a"]);
+});
+
+it("answers a missed mention once the roster loads, not on a retry", async () => {
+  expect(await restarted(true, true, true)).toEqual(["a", "c", "b"]);
 });

@@ -595,6 +595,8 @@ export type Connection = {
   start: number;
   /** The prior document's listener boundary, only for mention catch-up. */
   mentionStart?: number;
+  /** A host's recovery: its first mention catch-up waits for the roster. */
+  rosterFirst?: true;
   since?: number | undefined;
 };
 /** An agent's community while it is live: one object for as long as its
@@ -2489,6 +2491,16 @@ export class AgentRunners {
           catching([]);
           continue;
         }
+        // The first full roster cancels reads begun before it, so a host's
+        // first mention catch-up after a restart waits for it, not a retry.
+        const roster = community.session.live.snapshot().roster?.state;
+        if (
+          mentions &&
+          !pass &&
+          community.connection.rosterFirst &&
+          (roster === "idle" || roster === "pending")
+        )
+          continue;
         const listeningSince = Math.max(
           since,
           runner.recoveredHarnessAt ?? since,

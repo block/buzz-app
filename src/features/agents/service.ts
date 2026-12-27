@@ -9062,7 +9062,10 @@ export class AgentsService extends Service implements Agents {
     const connection: Connection = {
       epoch: 0,
       start,
-      ...(mentionStart !== undefined && { mentionStart }),
+      ...(mentionStart !== undefined && {
+        mentionStart,
+        rosterFirst: true as const,
+      }),
     };
     const community = {
       origin: live.origin,

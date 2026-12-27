@@ -28,7 +28,6 @@ import type {
   SoloChannelGroupProps,
   SoloRowControl,
 } from "./solo-navigation-contract";
-import { headerCreateAction } from "./header-create-action";
 import { HeldHeaderAction, HeldMenuActions } from "./HeldMenuActions";
 import { placeAfterName } from "./place-after-name";
 import { RegionDestinationContext } from "./SoloDestination";
@@ -295,20 +294,23 @@ export function TeamRowChannelGroup({
         : undefined,
     [shapes, controlSlot],
   );
-  if (!group?.owner) return children;
   // A tile has no room for the group: without a slot, it stays unmounted.
-  if (tiled)
-    return (
-      <TeamRowTileAttentionContext value={group.attention}>
-        {children}
-      </TeamRowTileAttentionContext>
-    );
+  const framed = !!group?.owner && !tiled;
+  // The same elements before and after a claim, so the row and its focus stay.
   return (
-    <div className={styles.teamRow} data-team-row-channel-group={channelId}>
-      <TeamRowControlsContext value={controls}>
-        {children}
-      </TeamRowControlsContext>
-      <div ref={slot} className={styles.teamRowSlot} />
+    <div
+      className={framed ? styles.teamRow : styles.unclaimedRow}
+      data-team-row-channel-group={framed ? channelId : undefined}
+    >
+      <TeamRowTileAttentionContext value={tiled ? group?.attention : undefined}>
+        <TeamRowControlsContext value={framed ? controls : undefined}>
+          {children}
+        </TeamRowControlsContext>
+      </TeamRowTileAttentionContext>
+      {/* Only a plugin's view draws into the slot. */}
+      {framed && (
+        <div ref={slot} className={styles.teamRowSlot} data-plugin-list="" />
+      )}
     </div>
   );
 }
@@ -654,7 +656,7 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
     !item.cached &&
     !item.archived &&
     !item.readOnly;
-  const sourceCreateAction = headerCreateAction(props);
+  const sourceCreateAction = props.headerCreateAction;
   const createAction =
     sourceCreateAction && writable(channel)
       ? {

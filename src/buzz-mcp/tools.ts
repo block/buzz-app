@@ -114,12 +114,15 @@ const workspaceId = {
   ...str,
   description: "Exact ID from workspace_list.",
 } as const;
+/** The words people see before opening a message: a details message's brief,
+ * its first paragraph, and an `everyone` message, which the prompt asks to
+ * keep to a few sentences and this holds to a looser limit. */
+export const SHOWN_WORDS = { details: 50, everyone: 128 } as const;
 // Shared by send and reply_in_subthread.
 const audience = {
   type: "string",
   enum: ["everyone", "details", "agents"],
-  description:
-    "everyone: a short reply for the people here. details: a longer write-up whose first paragraph, at most 50 words, is shown until opened; send it last. agents: delegating to, asking or answering agents, and low-level progress; people can read it but aren't notified.",
+  description: `everyone: a short reply for the people here, at most ${SHOWN_WORDS.everyone} words. details: a longer write-up whose first paragraph, at most ${SHOWN_WORDS.details} words, is shown until opened; send it last. agents: delegating to, asking or answering agents, and low-level progress; people can read it but aren't notified.`,
 } as const;
 const path = {
   type: "string",
@@ -2317,10 +2320,16 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const root = threadReference(event)?.rootId ?? event.id;
     if (args.action === "open")
       return tabs.open(channel, root) ? `opened ${root}` : "already open";
-    if (args.action === "rename")
-      return tabs.rename(channel, root, optional(args, "name") ?? "")
-        ? "renamed"
-        : "not open";
+    if (args.action === "rename") {
+      const renamed = tabs.rename(channel, root, optional(args, "name") ?? "");
+      if (renamed === "loading")
+        return "that tab's thread is still loading; try again in a moment";
+      if (renamed === "unsaved")
+        throw new Error(
+          "That name couldn't be saved on this device, so the tab keeps its old name.",
+        );
+      return renamed === "renamed" ? "renamed" : "not open";
+    }
     const closed = tabs.close(channel, root);
     if (closed === "shown")
       throw new Error("Your owner is looking at that tab, so it stays open.");
@@ -2469,7 +2478,7 @@ async function post(
         created_at: 0,
       },
     ]);
-    if (!row || !isThreadTitleLine(row))
+    if (!row || /[\r\n]/.test(row.content.trim()) || !isThreadTitleLine(row))
       throw new Error(
         "A thread title must be one line of text (or attachments) at the channel's top level (pass channel and omit reply), with audience everyone or agents. Nothing was posted.",
       );
@@ -4696,10 +4705,6 @@ function searchTime(args: Args, key: string) {
   return ms / 1000;
 }
 
-/** The words people see before opening a message: a details message's brief,
- * its first paragraph, and an `everyone` message, which the prompt asks to
- * keep to a few sentences and this holds to a looser limit. */
-export const SHOWN_WORDS = { details: 50, everyone: 128 } as const;
 const words = (text: string) => text.split(/\s+/).filter(Boolean).length;
 
 function checkLength(

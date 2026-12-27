@@ -4,11 +4,11 @@ import type { RelayData } from "../relay/service";
 import type { ChannelSummary } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 import { viewerMember } from "../relay/membership";
-import { rowUnread } from "../relay/unread";
+import { rowAttention, rowUnread } from "../relay/unread";
 import type { ReadTarget } from "../relay/read-state-model";
 import type { OpenTarget } from "../navigation/targets";
 import type { ActivityState } from "../relay/activity-store";
-import type { ActivityTotals } from "../relay/activity-api";
+import type { ActivityTarget, ActivityTotals } from "../relay/activity-api";
 
 /** Notification gates: only conversations they allow count as unread. */
 export type UnreadGates = Readonly<{
@@ -20,12 +20,14 @@ export type UnreadGates = Readonly<{
  * the rows' mentions, DMs and followed-thread replies. */
 export type CommunityUnread = Readonly<{ unread: boolean; attention: number }>;
 
+/** Where the relay's mention total stops counting. */
+const MENTION_TOTAL_MAX = 99;
+
 const LOADED = new Set<ActivityState["status"]>(["ready", "stale"]);
 
 /** A community's unread from the relay's `/buzz/v1` totals, once its list has
- * loaded: attention is DMs, solo chats, thread rows and mentions summed (an
- * interim rule; a reply that tags you counts in both its thread and
- * mentions), and channels alone only make it unread. */
+ * loaded: attention is DMs, solo chats, thread rows and mentions summed, and
+ * channels alone only make it unread. */
 export function relayCommunityUnread(
   state: ActivityState,
 ): CommunityUnread | undefined {
@@ -35,9 +37,48 @@ export function relayCommunityUnread(
   return { unread: attention + totals.channel > 0, attention };
 }
 
+/** Whether an unread DM, solo chat or thread row counts a mention. A read row
+ * does not: its mention can be newer than what was read. */
+function rowCounts(
+  rows: ActivityState["rows"],
+  { channelId, rootId }: ActivityTarget,
+) {
+  // A solo chat made into a channel can leave its old row beside the new one.
+  if (!rootId && rows.has(`channel:${channelId}`)) return false;
+  const row = rootId
+    ? rows.get(`thread:${rootId}`)
+    : (rows.get(`dm:${channelId}`) ?? rows.get(`solo:${channelId}`));
+  return !!row?.unread;
+}
+
+/** The mentions that count besides the rows. Without a gate that is the
+ * relay's total less the ones a row counts, so one whose message is not held
+ * still counts. With a gate only the ones known to be in `channelIds` do. Ones
+ * in `unplaced` channels are treated as if their message were not held. */
+function mentionsBeside(
+  rows: ActivityState["rows"],
+  scopes: readonly (ActivityTarget | undefined)[],
+  channelIds: ReadonlyMap<string, unknown>,
+  unplaced: ReadonlySet<string>,
+  total: number,
+  gated: boolean,
+): number {
+  let inRows = 0;
+  let beside = 0;
+  for (const scope of scopes) {
+    if (!scope || !channelIds.has(scope.channelId)) continue;
+    if (unplaced.has(scope.channelId)) continue;
+    if (rowCounts(rows, scope)) inRows++;
+    else beside++;
+  }
+  // Past where the total stops, only mentions known to count add to it.
+  const most =
+    total < MENTION_TOTAL_MAX ? total : Math.max(total, inRows + beside);
+  return gated ? Math.min(beside, most) : Math.max(0, most - inRows);
+}
+
 /** The relay's totals for `channelIds` alone, counted from its rows. Its
- * mention total names no conversation, so mentions show only as their
- * unread rows. */
+ * mention total names no conversation, so it is left out. */
 function totalsWithin(
   rows: ActivityState["rows"],
   channelIds: ReadonlyMap<string, unknown>,
@@ -116,6 +157,7 @@ export function observeCommunityUnread(
   const channels = new Map<string, Watch>();
   let watches: Watch[] = [];
   const dms = new Set<string>();
+  const solos = new Set<string>();
   const scope = { viewer, communityOrigin };
   let mutedList: readonly string[] | undefined;
   let muted: ReadonlySet<string> = new Set();
@@ -131,11 +173,14 @@ export function observeCommunityUnread(
   let current = false;
   // Whether a gate leaves out a conversation the relay's totals include.
   let gated = false;
-  // Every watch hears each relay change, so one count serves them all.
+  // Every watch hears each relay change, so one count serves them all. Reset
+  // when `gated`, `dms` or `hidden` changes.
   let relayCount:
     | {
         state: ActivityState;
         watches: Watch[];
+        /** A mention's message can arrive without a new state. */
+        revision: number | undefined;
         value: CommunityUnread | undefined;
       }
     | undefined;
@@ -145,28 +190,64 @@ export function observeCommunityUnread(
       : undefined;
   let hidden = new Set(visibility?.snapshot().hidden);
   const countRelay = (state: ActivityState) => {
-    if (!gated || !state.totals) return relayCommunityUnread(state);
-    if (relayCount?.state !== state || relayCount.watches !== watches)
+    const { totals, mentions } = state;
+    if (!totals) return;
+    const revision = mentions?.length
+      ? session.relayActivity?.eventsRevision()
+      : undefined;
+    if (
+      relayCount?.state !== state ||
+      relayCount.watches !== watches ||
+      relayCount.revision !== revision
+    ) {
+      const scopes = (mentions ?? []).map((id) =>
+        session.relayActivity?.messageScope(id),
+      );
+      const inHidden = scopes.filter(
+        (scope) => scope && hidden.has(scope.channelId),
+      ).length;
+      // The relay names mentions in hidden DMs but leaves them out of its total.
+      // A difference the known hidden DMs don't explain could be any DM.
+      const unplaced =
+        scopes.length - inHidden === totals.mention ? hidden : dms;
+      const mention = mentionsBeside(
+        state.rows,
+        scopes,
+        channels,
+        unplaced,
+        totals.mention,
+        gated,
+      );
+      const within = gated
+        ? totalsWithin(state.rows, channels, hidden, totals)
+        : totals;
       relayCount = {
         state,
         watches,
+        revision,
         value: relayCommunityUnread({
           ...state,
-          totals: totalsWithin(state.rows, channels, hidden, state.totals),
+          totals: { ...within, mention },
         }),
       };
+    }
     return relayCount.value;
   };
   const recount = (watch: Watch) => {
     const snapshot = session.unread.snapshot(watch.target);
     const stale = known && snapshot.freshness === "stale";
     const counted = !stale && (!known || snapshot.coverage === "observed");
+    const isMuted = muted.has(watch.id);
     const unread =
       counted &&
-      !(excludeMuted && muted.has(watch.id)) &&
-      rowUnread(snapshot, dms.has(watch.id), muted.has(watch.id));
+      !(excludeMuted && isMuted) &&
+      rowUnread(snapshot, dms.has(watch.id), isMuted);
     const attention = counted
-      ? ((snapshot.row ?? snapshot).attentionCount ?? 0)
+      ? rowAttention(
+          snapshot,
+          dms.has(watch.id) || solos.has(watch.id),
+          isMuted,
+        )
       : 0;
     const observed = known && counted;
     const unsampled = observed && !snapshot.sampled;
@@ -256,7 +337,7 @@ export function observeCommunityUnread(
   const roster = () => {
     if (closed) return;
     const ids = new Set<string>();
-    let dmsChanged = false;
+    let typesChanged = false;
     const wasGated = gated;
     gated = false;
     for (const channel of session.channels.list().channels) {
@@ -268,9 +349,15 @@ export function observeCommunityUnread(
       if (channel.channelType === "dm") {
         if (!dms.has(channel.id)) {
           dms.add(channel.id);
-          dmsChanged = true;
+          typesChanged = true;
         }
-      } else if (dms.delete(channel.id)) dmsChanged = true;
+      } else if (dms.delete(channel.id)) typesChanged = true;
+      if (channel.channelType === "solo") {
+        if (!solos.has(channel.id)) {
+          solos.add(channel.id);
+          typesChanged = true;
+        }
+      } else if (solos.delete(channel.id)) typesChanged = true;
       ids.add(channel.id);
     }
     let membership = false;
@@ -279,6 +366,8 @@ export function observeCommunityUnread(
       watch.stop();
       uncount(watch);
       channels.delete(id);
+      dms.delete(id);
+      solos.delete(id);
       membership = true;
     }
     for (const channelId of ids)
@@ -301,14 +390,15 @@ export function observeCommunityUnread(
         membership = true;
       }
     if (membership) watches = [...channels.values()];
-    if (membership || dmsChanged || gated !== wasGated || !current) changed();
+    if (typesChanged || gated !== wasGated) relayCount = undefined;
+    if (membership || typesChanged || gated !== wasGated || !current) changed();
   };
   const stopVisibility = visibility?.subscribe(() => {
     const ids = visibility.snapshot().hidden;
     if (ids.length === hidden.size && ids.every((id) => hidden.has(id))) return;
     hidden = new Set(ids);
     relayCount = undefined;
-    if (gated && !current) changed();
+    if (!current) changed();
   });
   const stopPreferences = session.sidebarPreferences.subscribe(changed);
   const stopRoster = session.channels.subscribeList(roster, { traffic: false });

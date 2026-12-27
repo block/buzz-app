@@ -140,9 +140,21 @@ export type Saved<T> = Readonly<{ stamp: string; value: T }>;
 /** What usage reads keep across restarts, for one community and viewer. A
  * cache: reads that cannot reach it read their sources instead. */
 export type UsageCache = Readonly<{
-  /** The kept entries whose keys start with `prefix`. */
-  load<T>(harness: string, prefix: string): Promise<Map<string, Saved<T>>>;
-  save(harness: string, key: string, stamp: string, value: unknown): void;
+  /** The kept entries whose keys start with `prefix`, or what `pick` takes of
+   * each: entries can be large together, and only one is held at a time. */
+  load<T, P = T>(
+    harness: string,
+    prefix: string,
+    pick?: (value: T) => P,
+  ): Promise<Map<string, Saved<P>>>;
+  /** Calls `written` once the entry is, which it may never be. */
+  save(
+    harness: string,
+    key: string,
+    stamp: string,
+    value: unknown,
+    written?: () => void,
+  ): void;
   /** Made after its scope was purged: what memory held before is not its. */
   purged?: boolean;
 }>;
@@ -182,6 +194,8 @@ export function usageCache(agent: Pick<Agent, "relay" | "owner">) {
  * had: a cache made before the latest writes nothing. */
 type Queue = {
   entries: Entry[];
+  /** Who to tell once the waiting entries are written. */
+  written: (() => void)[];
   timer?: ReturnType<typeof setTimeout> | undefined;
   writing: Promise<void>;
   generation: number;
@@ -190,6 +204,7 @@ const queues = new Map<string, Queue>();
 const queueOf = (scope: string) => {
   const queue = queues.get(scope) ?? {
     entries: [],
+    written: [],
     writing: Promise.resolve(),
     generation: 0,
   };
@@ -214,8 +229,9 @@ function scopeCache(scope: string): UsageCache {
   const current = () => generation === queue.generation;
   const flush = () => {
     queue.timer = undefined;
-    const entries = queue.entries;
+    const { entries, written } = queue;
     queue.entries = [];
+    queue.written = [];
     queue.writing = queue.writing.then(() =>
       current()
         ? usageDatabase()
@@ -223,20 +239,27 @@ function scopeCache(scope: string): UsageCache {
               const store = tx.objectStore(ENTRIES);
               for (const entry of entries) store.put(entry);
             })
+            .then(() => {
+              for (const tell of written) tell();
+            })
             .catch(() => {})
         : undefined,
     );
   };
   return {
     purged: generation > 0,
-    load: <T>(harness: string, prefix: string) =>
+    load: <T, P = T>(
+      harness: string,
+      prefix: string,
+      pick: (value: T) => P = (value) => value as unknown as P,
+    ) =>
       queue.writing
         .then(() =>
-          usageDatabase().transact<Map<string, Saved<T>>>(
+          usageDatabase().transact<Map<string, Saved<P>>>(
             "readwrite",
             ENTRIES,
             (tx, done, then) => {
-              const found = new Map<string, Saved<T>>();
+              const found = new Map<string, Saved<P>>();
               done(found);
               const expired = Date.now() - KEEP_MS;
               const request = tx
@@ -249,16 +272,17 @@ function scopeCache(scope: string): UsageCache {
                 else
                   found.set(entry.key, {
                     stamp: entry.stamp,
-                    value: entry.value as T,
+                    value: pick(entry.value as T),
                   });
                 cursor.continue();
               });
             },
           ),
         )
-        .catch(() => new Map<string, Saved<T>>()),
-    save(harness, key, stamp, value) {
+        .catch(() => new Map<string, Saved<P>>()),
+    save(harness, key, stamp, value, written) {
       if (!current()) return;
+      if (written) queue.written.push(written);
       queue.timer ??= setTimeout(flush);
       queue.entries.push({
         scope,
@@ -281,6 +305,7 @@ export async function purgeUsageCache(scope: string) {
   clearTimeout(queue.timer);
   queue.timer = undefined;
   queue.entries = [];
+  queue.written = [];
   if (typeof indexedDB === "undefined") return;
   const deleted = queue.writing.then(() =>
     usageDatabase().transact<void>("readwrite", ENTRIES, (tx) => {

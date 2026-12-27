@@ -570,6 +570,7 @@ export function WorkingDocsCommunity({
                 workspace={workspace}
                 initial={draft}
                 active={selected === `new:${draft.id}`}
+                headerActionsTarget={headerActionsTarget}
                 onDraftChange={(next) => drafts.current.set(next.id, next)}
                 onCreated={(created) => {
                   const { doc } = created;

@@ -203,6 +203,7 @@ import { LiveStatus } from "./LiveStatus";
 import {
   ConversationChannel,
   ConversationComposer,
+  type MediaReview,
 } from "../../features/conversation/Conversation";
 import { MessageManagementStatus } from "../../features/messages/MessageManagement";
 import { OpenCommunitySwitcher } from "../../features/communities/CommunityPicker";
@@ -2094,6 +2095,7 @@ function ChannelWorkspace({
     messageId: string;
     attachment: Attachment;
     initialAttachments?: readonly Attachment[] | undefined;
+    branch?: MediaReview["branch"];
     initialTime: number;
     hasComments: boolean;
     entryId?: string | undefined;
@@ -3270,6 +3272,7 @@ function ChannelWorkspace({
       initialTime: number,
       hasComments = false,
       initialAttachments?: readonly Attachment[],
+      branch?: MediaReview["branch"],
     ) => {
       const { current, navigation } = destination.current;
       if (!current) return;
@@ -3285,6 +3288,7 @@ function ChannelWorkspace({
         initialTime,
         hasComments,
         initialAttachments,
+        branch,
         ...(navigation ? { entryId: navigation.entryId } : {}),
       });
     },

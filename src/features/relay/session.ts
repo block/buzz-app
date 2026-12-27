@@ -176,6 +176,7 @@ import { MEMBERSHIP_UNCONFIRMED, type HeldAnswer } from "./held-answer";
 import {
   hasEventProof,
   hasTag,
+  markSent,
   newer,
   signedAsRequested,
   type ReadFilter,
@@ -1189,6 +1190,7 @@ export function createRelaySession(
     // A broken or stale transport must not promote private sidecar events into
     // finite reads, retained views, or store discovery.
     events = events.filter((event) => event.kind !== PRODUCT_FEEDBACK_KIND);
+    const sent = events;
     // Ranked global search needs channel authority before visibility filtering.
     // Store metadata reads use channelTraffic=false, so this cannot recurse.
     // So does a read of every channel that asks for it, of any kinds.
@@ -1262,6 +1264,7 @@ export function createRelaySession(
             [39000, 39002, 9007].includes(event.kind) ||
             visible.includes(event),
         );
+    markSent(result, sent);
     return page ? { events: result, relayCount } : result;
   }
   /** The relay's verified answer only: no projection, discovery or inbox. */
@@ -1726,8 +1729,13 @@ export function createRelaySession(
     transport
       ? inventoryReader(
           transport.readAgentLibrary ? requests.readAgentLibrary : undefined,
-          (signal) =>
-            readRelayLibrary(requests.reader, transport.viewer, signal),
+          (signal, priority) =>
+            readRelayLibrary(
+              requests.reader,
+              transport.viewer,
+              signal,
+              priority,
+            ),
         )
       : undefined,
     notify,
@@ -4296,6 +4304,24 @@ export function createRelaySession(
               Date.now() >= (state.retryAt ?? 0)
             )
               void archives.retry(liveSnapshot.status === "connected");
+          },
+        ),
+        recoverable(
+          agentLibrary.subscribeRecovery,
+          () =>
+            agentLibrary.recoveryRetained()
+              ? loadState(agentLibrary.queries.snapshot())
+              : "settled",
+          () => {
+            if (agentLibrary.recoveryRetained())
+              void agentLibrary.queries.refresh({ recovery: true });
+          },
+          () => {
+            if (
+              agentLibrary.retained() &&
+              agentLibrary.queries.snapshot().status !== "idle"
+            )
+              void agentLibrary.queries.refresh({ fresh: true });
           },
         ),
         recoverable(

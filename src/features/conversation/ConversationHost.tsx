@@ -52,6 +52,7 @@ type Overlay =
         | "initialTime"
         | "hasComments"
         | "initialAttachments"
+        | "branch"
       >;
       panel?: undefined;
     };
@@ -160,6 +161,7 @@ export function ConversationHost({
       initialTime,
       hasComments = false,
       initialAttachments,
+      branch,
     ) => {
       if (active()) {
         enter();
@@ -170,6 +172,7 @@ export function ConversationHost({
             initialTime,
             hasComments,
             initialAttachments,
+            branch,
           },
         });
       }

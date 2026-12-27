@@ -4288,6 +4288,7 @@ function soloDraftWithInventory(
   const library = createAgentLibrary(read);
   const session = {
     ...test.session,
+    agentLibrary: library.queries,
     agentChoices: createAgentChoices({
       scope: "test",
       library: library.queries,

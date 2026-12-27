@@ -109,7 +109,7 @@ it("decodes four individually bounded populated preferences beyond the former ag
   ];
   expect(Buffer.byteLength(JSON.stringify(events))).toBeGreaterThan(256 * 1024);
   const raw = (
-    await import("../../../browser-host/sidebar-crypto.mjs")
+    await import("../../../browser-host/sidebar-signing.mjs")
   ).decodeSidebar(events, viewer.secret);
   const projected = projectSidebarPreferences(
     raw["channel-sections"],

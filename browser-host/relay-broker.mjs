@@ -119,7 +119,7 @@ import {
   SIDEBAR_REQUEST_BYTES,
   SIDEBAR_UPLOAD_MS,
   SIDEBAR_UPLOAD_SLOTS,
-} from "./sidebar-crypto.mjs";
+} from "./sidebar-signing.mjs";
 import { createSignatureVerifierPool } from "./verify-signatures.mjs";
 import { createHostAdmission } from "../src/features/relay/host-admission.ts";
 import { relayKlipySearchPath } from "../src/features/relay/gif-capability.ts";

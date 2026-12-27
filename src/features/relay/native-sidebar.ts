@@ -41,7 +41,7 @@ import type { ReadTransport } from "./transport";
 
 type Coordinate = SidebarCoordinate;
 type Head = { payload: Record<string, unknown>; createdAt: number };
-export type SidebarCryptoHost = Readonly<{
+export type SidebarSigner = Readonly<{
   decode(
     events: readonly RelayEvent[],
     signal: AbortSignal,
@@ -98,7 +98,7 @@ export function sidebarHost(
     ReadTransport,
     "viewer" | "query" | "writer" | "scope" | "relayHttpUrl"
   >,
-  crypto: SidebarCryptoHost,
+  signer: SidebarSigner,
 ) {
   const viewer = transport.viewer;
   const writer = transport.writer;
@@ -108,7 +108,7 @@ export function sidebarHost(
   // read/replace; readback verifies the requested intent only.
   async function decodeRaw(events: readonly RelayEvent[], signal: AbortSignal) {
     cancelled(signal);
-    const raw = await crypto.decode(events, signal);
+    const raw = await signer.decode(events, signal);
     cancelled(signal);
     if (!raw || typeof raw !== "object" || Array.isArray(raw))
       throw new Error("Invalid sidebar record");
@@ -271,7 +271,7 @@ export function sidebarHost(
         if (new TextEncoder().encode(JSON.stringify(next)).length > 128 * 1024)
           throw new Error("Sidebar plaintext budget exceeded");
         const event = eventDto(
-          await crypto.sign(
+          await signer.sign(
             coordinate,
             next,
             Math.max(Math.floor(Date.now() / 1000), base.createdAt + 1),

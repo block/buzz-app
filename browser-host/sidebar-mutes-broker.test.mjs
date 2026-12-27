@@ -4,7 +4,7 @@ import { afterEach, expect, it } from "vitest";
 import { brokerSocket, openBrokerSocket } from "../tests/broker-socket.mjs";
 import { generateSecretKey, getPublicKey, verifyEvent } from "nostr-tools";
 import { relayBrokerPlugin } from "./relay-broker.mjs";
-import { signSidebar, SIDEBAR_EVENT_BYTES } from "./sidebar-crypto.mjs";
+import { signSidebar, SIDEBAR_EVENT_BYTES } from "./sidebar-signing.mjs";
 import { connectBrokerTransport } from "../src/features/relay/transport.ts";
 import { fixtureRelayUrl, fixtureAliases } from "../tests/relay-config.ts";
 

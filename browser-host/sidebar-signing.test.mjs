@@ -11,7 +11,7 @@ import {
   signSidebar,
   validateSidebarPayload,
   SIDEBAR_PLAINTEXT_BYTES,
-} from "./sidebar-crypto.mjs";
+} from "./sidebar-signing.mjs";
 
 const secret = generateSecretKey();
 const other = generateSecretKey();

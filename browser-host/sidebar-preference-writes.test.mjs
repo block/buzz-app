@@ -8,7 +8,7 @@ import {
   verifyEvent,
 } from "nostr-tools";
 import { relayBrokerPlugin } from "./relay-broker.mjs";
-import { signSidebar, SIDEBAR_EVENT_BYTES } from "./sidebar-crypto.mjs";
+import { signSidebar, SIDEBAR_EVENT_BYTES } from "./sidebar-signing.mjs";
 import { connectBrokerTransport } from "../src/features/relay/transport.ts";
 import { createRelaySession } from "../src/features/relay/session.ts";
 import { WORKSPACE_PREFERENCE_COORDINATES } from "../src/features/relay/sidebar-preferences.ts";

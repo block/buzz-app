@@ -8,7 +8,7 @@ import {
 import { createSidebarPreferencesStore } from "../src/features/relay/sidebar-preferences-store.ts";
 import { sidebarHost } from "../src/features/relay/native-sidebar.ts";
 import { sidebarSections } from "../src/bundled/channels/sidebar-sections.ts";
-import { decodeSidebar, signSidebar } from "./sidebar-crypto.mjs";
+import { decodeSidebar, signSidebar } from "./sidebar-signing.mjs";
 
 async function setup({ cachedAssignment = true } = {}) {
   const secret = generateSecretKey();

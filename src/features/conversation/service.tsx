@@ -3,6 +3,7 @@ import type { ComponentType, ReactNode } from "react";
 import {
   EmbeddedConversation,
   EmbeddedThread,
+  PluginComposerScope,
   type EmbeddedConversationProps,
   type EmbeddedThreadProps,
 } from "./EmbeddedThread";
@@ -558,7 +559,9 @@ export class ConversationService extends Service implements Conversation {
         <EmbeddedConversation {...props} host={this.ctx} extensions={this} />
       ),
       Composer: (props: Omit<MessageComposerProps, "extensions">) => (
-        <MessageComposer {...props} extensions={this} />
+        <PluginComposerScope>
+          <MessageComposer {...props} extensions={this} />
+        </PluginComposerScope>
       ),
       Message,
       MessageBubble,

@@ -136,13 +136,13 @@ export function BestieChooser({
         icon={firstAgent ? <EmptyBestieAvatar /> : <BestieIcon />}
         title={
           title ??
-          (firstAgent ? "Create your first agent" : "Choose your bestie agent")
+          (firstAgent ? "Create your first agent" : "Choose your agent")
         }
         description={
           description ??
           (firstAgent
             ? "Buzz is better with your agents. Create one to get started."
-            : "Choose the agent you want close at hand. Your Bestie gets a pinned DM and is selected for new Solo chats.")
+            : "Choose the agent you want close at hand. It gets a pinned chat and is selected for new Solo chats.")
         }
         action={
           <div className="flex w-full max-w-sm flex-col items-center gap-3">
@@ -184,7 +184,7 @@ export function BestieChooser({
                   {items.find((agent) => agent.pubkey === selected)?.label ??
                     (pending && !available.length
                       ? "Loading agents…"
-                      : "Choose your bestie")}
+                      : "Choose your agent")}
                 </Combobox.Trigger>
                 <Combobox.Popup
                   search
@@ -226,7 +226,7 @@ export function BestieChooser({
             )}
             {saving && (
               <p className="m-0 text-body-sm text-muted" role="status">
-                Saving your Bestie…
+                Saving your agent…
               </p>
             )}
             {shownError && !remote && (

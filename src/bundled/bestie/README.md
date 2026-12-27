@@ -264,7 +264,7 @@ offers `remote.welcome.greet`, Bestie asks the provider for the Solo it already
 greets that agent in and opens it; only when there is none does it make one,
 under an id it keeps on this device for retries, and ask the provider to greet
 there. A provider without it, or one declining, leaves the DM.
-Otherwise **Choose your bestie agent** lets the owner search eligible existing
+Otherwise **Choose your agent** lets the owner search eligible existing
 agents with avatars, names and short public-key labels, or open the same form.
 Known hosted agents and agents on another device remain eligible, but require
 confirmation before saving: **Some bestie features aren’t available with remote

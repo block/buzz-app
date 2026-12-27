@@ -2,6 +2,7 @@
 // storage through the host and shown in the host's turn-transcript model. Pi
 // owns the entries; nothing here writes or keeps them.
 import { isMessageTool } from "../../buzz-mcp/session-tools";
+import { abortable } from "../../shared/abortable";
 import { readEventBody } from "../../features/agent-harness/turn-records";
 import {
   postedAs,
@@ -349,18 +350,6 @@ export function piTurns(
   return turns;
 }
 
-/** `work`, or a rejection as soon as `signal` aborts. */
-function released<T>(work: Promise<T>, signal: AbortSignal) {
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    if (signal.aborted) return abort();
-    signal.addEventListener("abort", abort, { once: true });
-    work
-      .then(resolve, reject)
-      .finally(() => signal.removeEventListener("abort", abort));
-  });
-}
-
 /** The conversation's latest turns, read newest first until there are
  * enough of them. */
 export async function readTranscript(
@@ -377,7 +366,7 @@ export async function readTranscript(
   let session: number | undefined;
   do {
     // The shared worker still answers; this read stops waiting for it.
-    const page = await released(
+    const page = await abortable(
       pi.request<{
         entries: PiEntry[];
         next?: unknown;

@@ -11,6 +11,7 @@ import {
   MESSAGE_TOKENS_TAG,
   MESSAGE_TOKENS_TEXT_TAG,
 } from "../messages/message-tokens";
+import { messageAuthor } from "../relay/fold";
 import { relayedFromClaim } from "../relay/relayed-from";
 
 /** JSON with `<` and `>` escaped, so no text in it opens or closes a section. */

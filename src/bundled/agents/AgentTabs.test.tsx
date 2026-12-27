@@ -685,3 +685,32 @@ it("shows the host's rows once, on Settings, for a type without split settings",
   await user.click(screen.getByRole("tab", { name: "Settings" }));
   expect(screen.getAllByText("Agent settings")).toHaveLength(1);
 });
+
+it("selects Settings when a settings visit arrives for an already-open agent", async () => {
+  const user = userEvent.setup();
+  const { props } = editingFixture(false);
+  const view = render(<AgentTabs {...props} />);
+  expect(screen.getByRole("tab", { name: "Settings" })).toHaveAttribute(
+    "aria-selected",
+    "false",
+  );
+
+  view.rerender(<AgentTabs {...props} settingsRequest="visit-1" />);
+  expect(screen.getByRole("tab", { name: "Settings" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+
+  await user.click(screen.getByRole("tab", { name: "Identity" }));
+  view.rerender(<AgentTabs {...props} settingsRequest="visit-1" />);
+  expect(screen.getByRole("tab", { name: "Identity" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+
+  view.rerender(<AgentTabs {...props} settingsRequest="visit-2" />);
+  expect(screen.getByRole("tab", { name: "Settings" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});

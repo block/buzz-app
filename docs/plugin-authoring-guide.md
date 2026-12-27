@@ -740,12 +740,13 @@ if (read?.place === "here")
   read again when your view opens.
 - To open where a block is edited, use `ctx.navigation.open`: the Agents page
   (`kind: "page"`, `pluginId: "buzz.agents"`, `pageId: "agents"`) with route
-  params `{ agent }` for agent settings, `{ agent, tab: "memory" }` for its
-  Memory tab, `{ team }` for a team, or `{ tab: "teams" }` for Your teams; or
-  Settings (`kind: "settings"`) with `section: "plugins", pluginId` for a
-  plugin, or `section: "agents"` for the base instructions. An older host
-  answers the `memory` and `teams` routes with `{ status: "failed" }`; fall
-  back to `{ agent }` or the page.
+  params `{ agent }` for the agent's page, `{ agent, tab: "settings" }` for its
+  Settings tab, `{ agent, tab: "memory" }` for its Memory tab, `{ team }` for a
+  team, or `{ tab: "teams" }` for Your teams; or Settings (`kind: "settings"`)
+  with `section: "plugins", pluginId` for a plugin, or `section: "agents"` for
+  the base instructions. An older host answers the `settings`, `memory` and
+  `teams` routes with `{ status: "failed" }`; fall back to `{ agent }` or the
+  page.
 
 ### Message action popovers
 

@@ -23,12 +23,7 @@ import {
   firstHostedType,
 } from "../../bestie/first-agent";
 import { FIRST_AGENT_NAME } from "../../bestie/onboarding";
-import {
-  bindOnboardingInstructions,
-  retireScriptedOnboarding,
-  SetupStopped,
-} from "./instructions";
-import { retireLegacyChatSteps } from "./continue";
+import { bindOnboardingInstructions, SetupStopped } from "./instructions";
 
 const checkedKey = "onboarding-first-join-checked.v1";
 const signupKey = "onboarding-signup-join.v1";
@@ -95,44 +90,6 @@ async function signupJoin(type: RegisteredAgentType, scope: string) {
   return coveredJoinSignIn(scope) === signup.signIn ? signup : undefined;
 }
 
-/** Moves a first agent an earlier version greeted onto its own onboarding:
- * the scripted instructions give way where the owner hasn't changed them,
- * and the chat steps that version saved on this device are retired. Nothing
- * is opened or greeted again. Answers whether nothing is left to do: false
- * while the agent's listing, which both need, hasn't loaded, so its arrival
- * tries again. */
-export async function upgradeGreetedFirstDm({
-  agents,
-  scope,
-  origin,
-  record,
-  signal,
-}: {
-  agents: Agents;
-  scope: string;
-  origin: string;
-  record: FirstDm;
-  signal: AbortSignal;
-}) {
-  if (!record.greeted || !record.dm) return true;
-  const retired = await retireScriptedOnboarding({
-    agents,
-    scope,
-    agent: record.agent,
-    community: origin,
-    chat: record.dm,
-    signal,
-  });
-  // Both run, so neither waits on the other; either may be left for later.
-  const stepped = await retireLegacyChatSteps(
-    agents,
-    scope,
-    record.agent,
-    record.dm,
-  );
-  return retired && stepped;
-}
-
 /** Sets up a new customer's first agent in a direct message with them, with
  * no Bestie choice, pin or Solo: makes the agent, opens and checks the DM,
  * binds its onboarding there, has its provider greet there once, then opens
@@ -140,9 +97,7 @@ export async function upgradeGreetedFirstDm({
  * saved, so a later attempt resumes the same agent and DM and never greets
  * again. `SetupStopped` means trying again would change nothing: another
  * device's first agent, a chat that isn't exactly the two of them, other
- * instructions, or a greeting elsewhere. Any other failure may pass.
- * Answers whether nothing is left to do: false while an earlier version's
- * onboarding still waits on the agent's listing to move on. */
+ * instructions, or a greeting elsewhere. Any other failure may pass. */
 export async function setUpFirstDm({
   agents,
   type,
@@ -172,10 +127,7 @@ export async function setUpFirstDm({
   const greet = type.remote?.welcome?.greet;
   if (!greet) throw new SetupStopped("This provider can’t greet first agents.");
   let record = firstDm(scope);
-  const upgraded = record?.greeted
-    ? await upgradeGreetedFirstDm({ agents, scope, origin, record, signal })
-    : true;
-  if (record?.opened && record.greeted) return upgraded;
+  if (record?.opened && record.greeted) return;
   if (!record) {
     const signup = await signupJoin(type, scope);
     if (!signup) {
@@ -225,7 +177,6 @@ export async function setUpFirstDm({
     }
     await bindOnboardingInstructions({
       agents,
-      scope,
       agent,
       community: origin,
       chat: dm,
@@ -279,7 +230,6 @@ export async function setUpFirstDm({
   // A failed open is tried again later, opening only the DM: its greeting
   // is not asked for again.
   if (unopened) throw unopened;
-  return upgraded;
 }
 
 const RETRIES = 5;
@@ -301,7 +251,6 @@ export function startFirstDm(
     { visit: { id: string }; mayOpen: () => boolean }
   >();
   const running = new Set<string>();
-  const missed = new Set<string>();
   const failures = new Map<string, number>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
   let disposed = false;
@@ -353,27 +302,13 @@ export function startFirstDm(
       releaseDefaultChannel(scope);
     const done = firstDm(scope);
     if (settled.has(scope)) return;
-    // A change while a step runs is kept for once it ends.
-    if (running.has(scope)) {
-      missed.add(scope);
+    if (running.has(scope)) return;
+    if (done?.opened && done.greeted) {
+      settled.add(scope);
+      releaseDefaultChannel(scope);
       return;
     }
     const found = firstHostedType(types);
-    // A setup this device finished before only has an earlier version's
-    // onboarding to move on, once its provider is ready.
-    if (done?.opened && done.greeted) {
-      if (found.status === "ready")
-        run(scope, session, () =>
-          upgradeGreetedFirstDm({
-            agents,
-            scope,
-            origin,
-            record: done,
-            signal: session.lifetimeSignal,
-          }),
-        );
-      return;
-    }
     // A customer already checked has nothing coming: Messages goes on at
     // once. A fresh join is held only when a signed-in hosted account covers
     // the community, so a provider not registered or ready yet keeps the
@@ -401,18 +336,12 @@ export function startFirstDm(
   const run = (
     scope: string,
     session: RelaySession,
-    step: () => Promise<boolean>,
+    step: () => Promise<void>,
   ) => {
     running.add(scope);
-    missed.delete(scope);
-    // Unfinished without a failure: a change it missed while running is
-    // what it waits for. A failure waits for its own retry instead.
-    let waiting = false;
     void step()
       .then(
-        (finished) => {
-          waiting = !finished;
-          if (!finished) return;
+        () => {
           settled.add(scope);
           releaseDefaultChannel(scope);
         },
@@ -440,7 +369,6 @@ export function startFirstDm(
       )
       .finally(() => {
         running.delete(scope);
-        if (missed.delete(scope) && waiting) reconcile();
       });
   };
   // A fresh profile's join waits, briefly, for its first DM from here on.

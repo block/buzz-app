@@ -18,10 +18,6 @@ import {
 import { firstDm } from "../../../features/agents/first-dm";
 import { recordCoveredJoin } from "../../../features/communities/covered-join";
 import { setUpFirstDm, startFirstDm } from "./first-dm";
-import {
-  firstAgenticInstructions,
-  onboardingInstructions,
-} from "./instructions";
 
 afterEach(() => localStorage.clear());
 
@@ -49,7 +45,6 @@ function fixture({
   host,
   readiness: initialReadiness = "ready",
   registered: initiallyRegistered = true,
-  listed = true,
   joinedUnder = SIGN_IN,
   at = scope,
 }: {
@@ -68,12 +63,10 @@ function fixture({
   registered?: boolean;
   /** Whether the agent's listing, which its instructions are reached
    * through, has loaded. */
-  listed?: boolean;
   /** The account and community the session is ready in. */
   at?: string;
 } = {}) {
   if (joinedUnder) recordCoveredJoin(at, joinedUnder);
-  let unlisted = !listed;
   let readiness = initialReadiness;
   const readinessListeners = new Set<() => void>();
   const calls: string[] = [];
@@ -116,17 +109,14 @@ function fixture({
       agentListeners.add(listener);
       return () => agentListeners.delete(listener);
     },
-    hostedInstructions: () =>
-      unlisted
-        ? undefined
-        : {
-            get: async () => held,
-            set: async (text: string, base: string) => {
-              if (held !== base) throw new Error("changed");
-              calls.push("bind");
-              held = text;
-            },
-          },
+    hostedInstructions: () => ({
+      get: async () => held,
+      set: async (text: string, base: string) => {
+        if (held !== base) throw new Error("changed");
+        calls.push("bind");
+        held = text;
+      },
+    }),
   } as unknown as Agents;
   const open = vi.fn(async () => {
     calls.push("open dm");
@@ -214,11 +204,6 @@ function fixture({
     /** The next open fails, as a new attempt that shows nothing. */
     failNextOpen: () => {
       failing = true;
-    },
-    /** The agent's listing loading after the provider is ready. */
-    list: () => {
-      unlisted = false;
-      for (const listener of [...agentListeners]) listener();
     },
     /** The hosted provider registering after the join. */
     register: () => {
@@ -389,7 +374,7 @@ it("sets up the signup's first join when it comes later, after a restored commun
   await expect(restored.run()).rejects.toThrow("Not the first join");
   const later = `https://later.example:${viewer}`;
   const joined = fixture({ at: later });
-  await expect(joined.run()).resolves.toBe(true);
+  await joined.run();
   expect(joined.create).toHaveBeenCalledOnce();
   expect(joined.greet).toHaveBeenCalledOnce();
   expect(firstDm(later)?.greeted).toBe(true);
@@ -414,7 +399,7 @@ it("keeps a signup's first join for its retries after a failed setup there", asy
     },
   });
   await expect(f.run()).rejects.toThrow("Provider unreachable");
-  await expect(f.run()).resolves.toBe(true);
+  await f.run();
   expect(f.create).toHaveBeenCalledTimes(2);
   expect(f.greet).toHaveBeenCalledOnce();
 });
@@ -743,148 +728,3 @@ it("keeps a covered fresh join held while its provider registers late, then open
   stop();
   vi.useRealTimers();
 });
-
-it("moves an agent greeted by an earlier version onto its own onboarding, keeping its greeting and a saved avatar's pending go-ahead", async () => {
-  const scripted =
-    "[Onboarding, private demo] These steps apply only in your direct message.";
-  const f = fixture({ instructions: scripted });
-  writeView(scope, "onboarding-first-dm.v1", {
-    agent,
-    dm,
-    greeted: true,
-    opened: true,
-  });
-  writeView(scope, `onboarding-bound.v1:${agent}`, {
-    chat: dm,
-    text: scripted,
-  });
-  writeView(scope, `onboarding-chat.v1:${agent}`, { step: "continuing" });
-  // The app's own start, for a setup it finished before.
-  const stop = f.start({ fresh: false });
-  await vi.waitFor(() =>
-    expect(f.held()).toBe(onboardingInstructions("wss://test.example", dm)),
-  );
-  await vi.waitFor(() => expect(f.greet).toHaveBeenCalledOnce());
-  stop();
-  // Only the saved avatar's go-ahead reaches the provider: no new greeting.
-  expect(f.greet).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ solo: dm, afterAvatar: true }),
-  );
-  expect(f.create).not.toHaveBeenCalled();
-  expect(f.navigation.open).not.toHaveBeenCalled();
-  expect(readView(scope, `onboarding-chat.v1:${agent}`, null)).toBeNull();
-  // Done once.
-  await f.run();
-  expect(f.greet).toHaveBeenCalledOnce();
-  expect(f.calls.filter((call) => call === "bind")).toHaveLength(1);
-});
-
-it("updates an already greeted agent's first preview instructions without starting a new turn", async () => {
-  const first = firstAgenticInstructions("wss://test.example", dm);
-  const f = fixture({ instructions: first });
-  writeView(scope, "onboarding-first-dm.v1", {
-    agent,
-    dm,
-    greeted: true,
-    opened: true,
-  });
-  writeView(scope, `onboarding-bound.v1:${agent}`, {
-    chat: dm,
-    text: first,
-    agentic: true,
-  });
-  const stop = f.start({ fresh: false });
-  await vi.waitFor(() =>
-    expect(f.held()).toBe(onboardingInstructions("wss://test.example", dm)),
-  );
-  stop();
-  expect(f.greet).not.toHaveBeenCalled();
-  expect(f.create).not.toHaveBeenCalled();
-  expect(f.navigation.open).not.toHaveBeenCalled();
-  expect(f.calls.filter((call) => call === "bind")).toHaveLength(1);
-});
-
-it("moves a greeted agent onto the current text once its listing loads after its provider is ready, updating its instructions once", async () => {
-  const first = firstAgenticInstructions("wss://test.example", dm);
-  const f = fixture({ instructions: first, listed: false });
-  writeView(scope, "onboarding-first-dm.v1", {
-    agent,
-    dm,
-    greeted: true,
-    opened: true,
-  });
-  writeView(scope, `onboarding-bound.v1:${agent}`, {
-    chat: dm,
-    text: first,
-    agentic: true,
-  });
-  const stop = f.start({ fresh: false });
-  await settleTimers();
-  // The provider is ready, but the agent's instructions can't be reached yet.
-  expect(f.held()).toBe(first);
-  f.list();
-  await vi.waitFor(() =>
-    expect(f.held()).toBe(onboardingInstructions("wss://test.example", dm)),
-  );
-  // Later changes find nothing left to do.
-  f.list();
-  await settleTimers();
-  stop();
-  expect(f.calls.filter((call) => call === "bind")).toHaveLength(1);
-  expect(f.greet).not.toHaveBeenCalled();
-  expect(f.create).not.toHaveBeenCalled();
-  expect(f.navigation.open).not.toHaveBeenCalled();
-});
-
-it("moves a greeted agent on when its listing loads while the first try is still running", async () => {
-  const first = firstAgenticInstructions("wss://test.example", dm);
-  const f = fixture({ instructions: first, listed: false });
-  writeView(scope, "onboarding-first-dm.v1", {
-    agent,
-    dm,
-    greeted: true,
-    opened: true,
-  });
-  writeView(scope, `onboarding-bound.v1:${agent}`, {
-    chat: dm,
-    text: first,
-    agentic: true,
-  });
-  const stop = f.start({ fresh: false });
-  expect(f.held()).toBe(first);
-  // The listing's change arrives before that try has finished.
-  queueMicrotask(f.list);
-  await vi.waitFor(() =>
-    expect(f.held()).toBe(onboardingInstructions("wss://test.example", dm)),
-  );
-  await settleTimers();
-  stop();
-  expect(f.calls.filter((call) => call === "bind")).toHaveLength(1);
-  expect(f.greet).not.toHaveBeenCalled();
-  expect(f.navigation.open).not.toHaveBeenCalled();
-});
-
-it("opens a greeted agent's unopened DM once, and moves it on when its listing loads after", async () => {
-  const first = firstAgenticInstructions("wss://test.example", dm);
-  const f = fixture({ instructions: first, listed: false });
-  writeView(scope, "onboarding-first-dm.v1", { agent, dm, greeted: true });
-  writeView(scope, `onboarding-bound.v1:${agent}`, {
-    chat: dm,
-    text: first,
-    agentic: true,
-  });
-  const stop = f.start();
-  await vi.waitFor(() => expect(firstDm(scope)?.opened).toBe(true));
-  expect(f.held()).toBe(first);
-  f.list();
-  await vi.waitFor(() =>
-    expect(f.held()).toBe(onboardingInstructions("wss://test.example", dm)),
-  );
-  await settleTimers();
-  stop();
-  expect(f.calls.filter((call) => call === "bind")).toHaveLength(1);
-  expect(f.calls.filter((call) => call === "navigate")).toHaveLength(1);
-  expect(f.greet).not.toHaveBeenCalled();
-});
-
-const settleTimers = () => new Promise((resolve) => setTimeout(resolve, 20));

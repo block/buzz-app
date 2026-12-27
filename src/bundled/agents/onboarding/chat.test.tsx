@@ -14,14 +14,13 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { Agent, Agents } from "../../../features/agents/service";
 import type { ChannelMessage } from "../../../features/relay/contracts";
 import type { RelaySession } from "../../../features/relay/session";
-import { readView, writeView } from "../../../shared/view-state";
+import { writeView } from "../../../shared/view-state";
 import { FIRST_AGENT_NAME } from "../../bestie/onboarding";
 import {
   AVATAR_OFFER_SCHEMA,
   avatarOfferRenderer,
   onboardingAccessory,
 } from "./chat";
-import { retireLegacyChatSteps } from "./continue";
 import { firstDmKey } from "../../../features/agents/first-dm";
 
 // The picker as it behaves: Save writes the picture once, then waits for
@@ -357,13 +356,6 @@ it("checks the DM is still current when the owner chooses, opening nothing on a 
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("ignores what an earlier version saved for the chat, such as a step marked done", async () => {
-  writeView(scope, `onboarding-chat.v1:${agent}`, { step: "done" });
-  const f = fixture([offer()]);
-  f.mountRows();
-  expect(choose()).toHaveLength(1);
-});
-
 it("on Save has the agent go on once, as its own turn, and never reopens a completed offer", async () => {
   const made = offer();
   const f = fixture([made]);
@@ -446,26 +438,4 @@ it("lists a name the agent gave itself once its next message arrives in the open
     row(agent, "Want an avatar?"),
   ]);
   expect(f.adopt).toHaveBeenCalledOnce();
-});
-
-it("retires an earlier version's chat steps, sending a saved avatar's pending go-ahead once", async () => {
-  const f = fixture();
-  writeView(scope, `onboarding-chat.v1:${agent}`, {
-    step: "continuing",
-    yes: "f".repeat(64),
-  });
-  f.greet.mockRejectedValueOnce(new Error("Offline"));
-  await expect(
-    retireLegacyChatSteps(f.agents, scope, agent, dm),
-  ).rejects.toThrow("Offline");
-  expect(readView(scope, `onboarding-chat.v1:${agent}`, null)).not.toBeNull();
-  await retireLegacyChatSteps(f.agents, scope, agent, dm);
-  expect(f.greet).toHaveBeenCalledTimes(2);
-  expect(readView(scope, `onboarding-chat.v1:${agent}`, null)).toBeNull();
-  for (const step of ["naming", "named", "picking", "done"]) {
-    writeView(scope, `onboarding-chat.v1:${agent}`, { step });
-    await retireLegacyChatSteps(f.agents, scope, agent, dm);
-    expect(readView(scope, `onboarding-chat.v1:${agent}`, null)).toBeNull();
-  }
-  expect(f.greet).toHaveBeenCalledTimes(2);
 });

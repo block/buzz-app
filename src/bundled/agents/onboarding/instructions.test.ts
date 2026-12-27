@@ -1,20 +1,13 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { Agents } from "../../../features/agents/service";
-import { writeView } from "../../../shared/view-state";
 import {
   bindOnboardingInstructions,
-  firstAgenticInstructions,
   FOLLOW_UP_WATCH,
   onboardingInstructions,
-  previousGuidedInstructions,
-  retireScriptedOnboarding,
 } from "./instructions";
 
-afterEach(() => localStorage.clear());
-
 const agent = "b".repeat(64);
-const scope = "https://test.example:viewer";
 const community = "wss://test.example";
 const solo = "55555555-5555-4555-8555-555555555555";
 const other = "66666666-6666-4666-8666-666666666666";
@@ -40,7 +33,6 @@ function hosted(saved = "", { lose = false, missing = false } = {}) {
 const bind = (h: ReturnType<typeof hosted>, chat = solo) =>
   bindOnboardingInstructions({
     agents: h.agents,
-    scope,
     agent,
     community,
     chat,
@@ -62,18 +54,18 @@ it("saves the steps bound to the Solo over empty instructions, confirms them by 
   // Interrupted after the write: the same text is reused.
   await bind(h);
   expect(h.instructions.set).toHaveBeenCalledOnce();
-  // Interrupted before the write: the saved text is written, not a new one.
+  // A fresh retry writes the same prompt for the same DM.
   const fresh = hosted();
   await bind(fresh);
   expect(fresh.held()).toBe(text);
 });
 
 it("stops without writing on another Solo, other instructions, a missing capability or a failed read-back", async () => {
-  await bind(hosted());
-  await expect(bind(hosted(), other)).rejects.toThrow(
-    "Your agent’s onboarding is set up for another chat.",
+  const bound = hosted(onboardingInstructions(community, solo));
+  await expect(bind(bound, other)).rejects.toThrow(
+    "Your agent already has other instructions",
   );
-  localStorage.clear();
+  expect(bound.instructions.set).not.toHaveBeenCalled();
   const owned = hosted("Answer in French.");
   await expect(bind(owned)).rejects.toThrow(
     "Your agent already has other instructions",
@@ -88,156 +80,6 @@ it("stops without writing on another Solo, other instructions, a missing capabil
     "Your agent’s onboarding couldn’t be saved. Try again.",
   );
 });
-const legacy = `[Onboarding, private demo] These steps apply only in your direct message ${solo} with the owner in ${community}, and only until 2026-12-17T00:00:00.000Z. 1. You greeted the owner and asked "What would you like to call me?".`;
-const bindLegacy = () =>
-  writeView(scope, `onboarding-bound.v1:${agent}`, {
-    chat: solo,
-    text: legacy,
-  });
-const retire = (h: ReturnType<typeof hosted>) =>
-  retireScriptedOnboarding({
-    agents: h.agents,
-    scope,
-    agent,
-    community,
-    chat: solo,
-    signal: new AbortController().signal,
-  });
-
-it("replaces an earlier scripted text only while the agent still holds it unedited, whatever its old expiry", async () => {
-  bindLegacy();
-  const h = hosted(legacy);
-  await retire(h);
-  expect(h.instructions.set).toHaveBeenCalledExactlyOnceWith(
-    onboardingInstructions(community, solo),
-    legacy,
-    expect.any(AbortSignal),
-  );
-  // Confirmed by reading back, then done: a later start reads nothing again.
-  expect(h.instructions.get).toHaveBeenCalledTimes(2);
-  await retire(h);
-  expect(h.instructions.get).toHaveBeenCalledTimes(2);
-
-  // A failed or uncertain write keeps the earlier binding to try again from.
-  for (const failure of ["rejects", "lost"] as const) {
-    localStorage.clear();
-    bindLegacy();
-    const flaky = hosted(legacy, { lose: failure === "lost" });
-    if (failure === "rejects")
-      flaky.instructions.set.mockRejectedValueOnce(new Error("offline"));
-    await expect(retire(flaky)).rejects.toThrow();
-    expect(flaky.held()).toBe(legacy);
-    const recovered = hosted(legacy);
-    await retire(recovered);
-    expect(recovered.held()).toBe(onboardingInstructions(community, solo));
-  }
-  // A write that landed though its answer was lost is recorded, not repeated.
-  localStorage.clear();
-  bindLegacy();
-  const landed = hosted(onboardingInstructions(community, solo));
-  await retire(landed);
-  expect(landed.instructions.set).not.toHaveBeenCalled();
-  await retire(landed);
-  expect(landed.instructions.get).toHaveBeenCalledOnce();
-
-  localStorage.clear();
-  bindLegacy();
-  const edited = hosted(`${legacy} Answer in French.`);
-  await retire(edited);
-  await retire(edited);
-  expect(edited.instructions.set).not.toHaveBeenCalled();
-  expect(edited.held()).toBe(`${legacy} Answer in French.`);
-
-  localStorage.clear();
-  bindLegacy();
-  const cleared = hosted("");
-  await retire(cleared);
-  expect(cleared.instructions.set).not.toHaveBeenCalled();
-
-  // An interrupted setup bound to the old text, not greeted yet, binds the
-  // new one over it.
-  localStorage.clear();
-  bindLegacy();
-  const pending = hosted(legacy);
-  await bind(pending);
-  expect(pending.held()).toBe(onboardingInstructions(community, solo));
-
-  // Another device's binding, or none at all, is left alone.
-  localStorage.clear();
-  const unbound = hosted(legacy);
-  await retire(unbound);
-  expect(unbound.instructions.get).not.toHaveBeenCalled();
-});
-
-it.each([
-  ["initial conversational", firstAgenticInstructions(community, solo)],
-  [
-    "guided draft",
-    previousGuidedInstructions(community, solo, "[Onboarding]", 300),
-  ],
-  [
-    "one-day draft",
-    previousGuidedInstructions(community, solo, "[Onboarding]", 86_400),
-  ],
-  [
-    "guided preview",
-    previousGuidedInstructions(
-      community,
-      solo,
-      "[Onboarding, private demo]",
-      300,
-    ),
-  ],
-])(
-  "upgrades unedited %s instructions after greeting and keeps owner edits",
-  async (_version, first) => {
-    const wanted = onboardingInstructions(community, solo);
-    const bindFirst = (text = first) =>
-      writeView(scope, `onboarding-bound.v1:${agent}`, {
-        chat: solo,
-        text,
-        agentic: true,
-      });
-    bindFirst();
-    const h = hosted(first);
-    await retire(h);
-    expect(h.held()).toBe(wanted);
-    expect(h.instructions.set).toHaveBeenCalledExactlyOnceWith(
-      wanted,
-      first,
-      expect.any(AbortSignal),
-    );
-    await retire(h);
-    expect(h.instructions.set).toHaveBeenCalledOnce();
-
-    // Edited on the agent since: theirs, now and on every later start.
-    localStorage.clear();
-    bindFirst();
-    const edited = hosted(`${first} Answer in French.`);
-    await retire(edited);
-    await retire(edited);
-    expect(edited.instructions.set).not.toHaveBeenCalled();
-    expect(edited.held()).toBe(`${first} Answer in French.`);
-
-    // An earlier build recorded the owner's edit as its binding: it stays,
-    // without even reading the agent.
-    localStorage.clear();
-    bindFirst("Answer in French.");
-    const owned = hosted("Answer in French.");
-    await retire(owned);
-    await retire(owned);
-    expect(owned.instructions.get).not.toHaveBeenCalled();
-    expect(owned.held()).toBe("Answer in French.");
-
-    // Not yet greeted, bound to the first agentic text: the new text is bound.
-    localStorage.clear();
-    bindFirst();
-    const pending = hosted(first);
-    await bind(pending);
-    expect(pending.held()).toBe(wanted);
-  },
-);
-
 it("states the workflow's outcomes and safeguards, leaving the wording to the agent", () => {
   const text = onboardingInstructions(community, solo).replace(/\s+/g, " ");
   expect(text).toContain(
@@ -304,10 +146,5 @@ it("states the workflow's outcomes and safeguards, leaving the wording to the ag
   expect(text).toContain("On a daily onboarding reminder");
   expect(text).not.toMatch(/watch_add|watch_rearm|interest_set/);
   expect(text).toContain("Never post as the owner.");
-  // The earlier text ended onboarding at the first action.
-  expect(firstAgenticInstructions(community, solo)).toContain(
-    "Onboarding is complete once that first action is under way.",
-  );
-  expect(text).not.toContain("complete once that first action is under way");
   expect(text.length).toBeLessThan(20_000);
 });

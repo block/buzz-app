@@ -1,3 +1,4 @@
+import { abortable } from "../../shared/abortable";
 import { withTimeout } from "../../plugins/timeout";
 import { ownerInstructions } from "../../features/agent-harness/plugin-instructions";
 import {
@@ -7,7 +8,6 @@ import {
 } from "../../features/agent-harness/project";
 import {
   COMMUNITY_SESSION,
-  abortable,
   rememberCommunitySource,
   sessionSource,
 } from "../../features/agent-harness/session-scope";
@@ -100,10 +100,7 @@ import {
   referencedSkills,
 } from "../../features/agent-harness/referenced-folders";
 import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
-import {
-  abortable as readUntilAborted,
-  MemoryReads,
-} from "../../features/agent-harness/core-memory";
+import { MemoryReads } from "../../features/agent-harness/core-memory";
 import { SessionControls } from "../../features/agent-harness/session-control";
 import type {
   SessionPlace,
@@ -2758,7 +2755,7 @@ export class CodexRuntime {
         const voice = settings.voice;
         if (voice) {
           signal.throwIfAborted();
-          const voices = await readUntilAborted(
+          const voices = await abortable(
             listVoices(rpc).catch(() => undefined),
             signal,
           );

@@ -18,6 +18,7 @@ import type {
   SessionUsage,
 } from "../../features/agents/service";
 import { purgeUsageCache } from "../../features/agents/session-usage";
+import { PROCESS_LIMIT } from "../../features/host/service";
 import type { RelaySnapshot } from "../../features/relay/service";
 import type { PluginModule } from "../../plugins/api";
 import { readView, writeView } from "../../shared/view-state";
@@ -332,10 +333,12 @@ it("waits for every agent before its totals, and shows each agent read meanwhile
   const slow = new Promise<void>((resolve) => {
     finish = resolve;
   });
+  let give: ((sessions: readonly SessionUsage[]) => void) | undefined;
   render(
     <UsagePage
-      agents={host([pixel, agent("Relay")], async (target) => {
+      agents={host([pixel, agent("Relay")], async (target, { partial }) => {
         if (target === pixel) return [session("a", 750_000)];
+        give = partial;
         await slow;
         return [session("b", 250_000)];
       })}
@@ -363,6 +366,31 @@ it("waits for every agent before its totals, and shows each agent read meanwhile
   expect(
     rows.some((row) => row.includes("Relay") && row.includes("Reading…")),
   ).toBe(true);
+  const row = () =>
+    screen
+      .getAllByRole("listitem")
+      .find((item) => item.textContent?.includes("Relay"))?.textContent;
+  // It keeps its row while all it has is from the period before.
+  const old = session("old", 125_000);
+  const at = old.lastAt - 40 * 86_400_000;
+  give?.([
+    {
+      ...old,
+      startedAt: at,
+      lastAt: at,
+      observations: old.observations.map((entry) => ({ ...entry, at })),
+    },
+  ]);
+  await act(async () => {});
+  expect(row()).toContain("Reading…");
+  // What Relay's read has so far shows for it as unfinished, not in the
+  // totals.
+  give?.([session("b", 125_000)]);
+  expect(
+    await screen.findByRole("button", { name: /^Relay, .*\$0\.50.* so far/ }),
+  ).toBeTruthy();
+  expect(row()).toContain("Reading…");
+  expect(within(hero).getByText("—")).toBeTruthy();
   finish();
   expect(
     await screen.findByText(
@@ -372,6 +400,7 @@ it("waits for every agent before its totals, and shows each agent read meanwhile
     ),
   ).toBeTruthy();
   expect(within(hero).getByText("$4.00")).toBeTruthy();
+  expect(row()).not.toContain("Reading…");
 });
 
 it("tries a failed read once more before reporting it", async () => {
@@ -395,6 +424,54 @@ it("tries a failed read once more before reporting it", async () => {
   ).toBeTruthy();
   expect(reads).toBe(2);
   expect(screen.queryByText(/Couldn’t read/)).toBeNull();
+});
+
+it("asks every read it starts to make room", async () => {
+  const waiting: (boolean | undefined)[] = [];
+  render(
+    <UsagePage
+      agents={host([agent("Pixel")], async (_, options) => {
+        waiting.push(options.waiting);
+        if (waiting.length <= 2) throw new Error("busy");
+        return [session("a", 250_000)];
+      })}
+      open={vi.fn()}
+    />,
+  );
+  // Opening, its retry, Try again and Refresh.
+  const user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("button", { name: "Try again" }, { timeout: 2000 }),
+  );
+  await screen.findByText(summary("Pixel ran 1 session in the last 30 days."));
+  await user.click(screen.getByRole("button", { name: "Refresh usage" }));
+  await vi.waitFor(() => expect(waiting).toHaveLength(4));
+  expect(waiting).toEqual([true, true, true, true]);
+});
+
+it.each([
+  [
+    "says why once when every agent failed for that reason",
+    [PROCESS_LIMIT, PROCESS_LIMIT],
+    "Couldn’t read the sessions of Pixel, Relay: Buzz is running as many programs as it can. ",
+  ],
+  [
+    "gives no reason when agents failed for different ones",
+    [PROCESS_LIMIT, "no workspace"],
+    "Couldn’t read the sessions of Pixel, Relay. ",
+  ],
+])("%s", async (_, errors, notice) => {
+  render(
+    <UsagePage
+      agents={host([agent("Pixel"), agent("Relay")], async (target) => {
+        throw errors[target.name === "Pixel" ? 0 : 1];
+      })}
+      open={vi.fn()}
+    />,
+  );
+  expect(
+    (await screen.findByRole("status", {}, { timeout: 2000 })).textContent,
+  ).toContain(notice);
 });
 
 it("names the agents it could not read and reads them again", async () => {

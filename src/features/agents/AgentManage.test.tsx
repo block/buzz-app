@@ -143,7 +143,9 @@ it("waits for the owner-promotion count before Delete can be confirmed", async (
   expect(remove).not.toHaveBeenCalled();
   answer({ count: 3, complete: true });
   expect(
-    await screen.findByText(/You'll become the owner of 3 channels it owns\./),
+    await screen.findByText(
+      /You'll become the owner of 3 channels only it owns\./,
+    ),
   ).toBeVisible();
   expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
   expect(screen.queryByText(/couldn't check every channel/)).toBeNull();
@@ -165,7 +167,9 @@ it("says when it couldn't check every channel, and still lets Delete go ahead", 
   );
   await user.click(screen.getByRole("button", { name: "Delete agent" }));
   expect(
-    await screen.findByText(/You'll become the owner of 1 channel it owns\./),
+    await screen.findByText(
+      /You'll become the owner of 1 channel only it owns\./,
+    ),
   ).toBeVisible();
   expect(screen.getByText(/couldn't check every channel/)).toBeVisible();
   expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
@@ -173,7 +177,12 @@ it("says when it couldn't check every channel, and still lets Delete go ahead", 
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   await user.click(screen.getByRole("button", { name: "Delete agent" }));
   expect(await screen.findByText(/couldn't check every channel/)).toBeVisible();
-  expect(screen.queryByText(/You'll become the owner/)).toBeNull();
+  // Without a count, what Delete does in general.
+  expect(
+    screen.getByText(
+      /You'll become the owner of channels only it owns where you're a member or admin\./,
+    ),
+  ).toBeVisible();
   expect(promotions).toHaveBeenCalledTimes(2);
 });
 

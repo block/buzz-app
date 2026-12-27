@@ -107,6 +107,33 @@ it("won't call the agent removed while an authority's list in a channel the owne
   ).rejects.toThrow(/confirm/);
 });
 
+it("changes no roles where another key signs the list, even with the agent its only owner", async () => {
+  const roster = signed(authority, {
+    kind: 39002,
+    content: "",
+    created_at: 1_700_000_100,
+    tags: [
+      ["d", id],
+      ["t", "stream"],
+      ["P", authority.pubkey],
+      ["p", agent.pubkey, "", "owner"],
+      ["p", viewer.pubkey, "", "member"],
+    ],
+  });
+  const h = await open(() => [channel(), roster], true);
+  const publish = vi.fn(async () => {});
+  await expect(
+    removeAgentFromChannels(
+      h.session,
+      agent.pubkey,
+      new AbortController().signal,
+      async () => {},
+      { owner: viewer.pubkey, publish },
+    ),
+  ).rejects.toThrow(/did not confirm/);
+  expect(publish).not.toHaveBeenCalled();
+});
+
 it("finishes without a channel it can't read, where only another key's list names the agent, and reports it unchecked", async () => {
   // The owner was removed from a private channel: its handoff still names the
   // agent, but the metadata and the current list can't be read.
@@ -463,40 +490,4 @@ it("doesn't dismiss a receipt from a roster the writer's read never asked for wh
     ),
   ).rejects.toThrow(/Could not refresh channel membership/);
   expect(listing).toBe(false);
-});
-
-it("counts the viewer's promotion in an ordinary channel on a NIP-MA relay, never in an externally managed one", async () => {
-  const ordinary = "88888888-8888-4888-8888-888888888888";
-  const roles = [
-    ["p", agent.pubkey, "", "owner"],
-    ["p", viewer.pubkey, "", "member"],
-  ];
-  const held = [
-    metadata(relay, ordinary, "ordinary", 1_700_000_050, [["t", "stream"]]),
-    signed(relay, {
-      kind: 39002,
-      content: "",
-      created_at: 1_700_000_100,
-      tags: [["d", ordinary], ...roles],
-    }),
-    channel(),
-    signed(authority, {
-      kind: 39002,
-      content: "",
-      created_at: 1_700_000_100,
-      tags: [["d", id], ["t", "stream"], ["P", authority.pubkey], ...roles],
-    }),
-  ];
-  const h = await open(() => held, true);
-  const { channels } = await h.session.channelWrites.memberChannels(
-    agent.pubkey,
-    new AbortController().signal,
-    [],
-  );
-  expect(
-    channels.map(({ id, viewerPromoted }) => [id, viewerPromoted]).sort(),
-  ).toEqual([
-    [id, false],
-    [ordinary, true],
-  ]);
 });

@@ -33,6 +33,10 @@ export const sameAgent = (many = false) =>
     ? `${sharedAgentSettings} A change to them applies in every community. Their pictures and what they pay attention to are their own in each. Memory is kept per community, so anything they saved here before comes back, and so do their conversations here.`
     : `${sharedAgentSettings} A change to them applies in every community. Its picture and what it pays attention to are its own in each. Memory is kept per community, so anything it saved here before comes back, and so do its conversations here.`;
 
+/** What becomes of a channel only the agent owns: see `removeAgentFromChannels`. */
+const takesOver =
+  "You'll become the owner of channels only it owns where you're a member or admin.";
+
 /** Delete, after a confirmation that says what it does. One that cannot
  * finish keeps the dialog open with what is left; the agent stays listed.
  * A community Delete cannot reach can then be given up on. */
@@ -148,9 +152,12 @@ export function AgentDelete({
     }
   };
   const known = typeof promotions === "object" ? promotions : undefined;
+  // The count once it is known; otherwise what Delete does in general.
   const promoted = known?.count
-    ? ` You'll become the owner of ${known.count === 1 ? "1 channel" : `${known.count} channels`} it owns.`
-    : "";
+    ? ` You'll become the owner of ${known.count === 1 ? "1 channel" : `${known.count} channels`} only it owns.`
+    : known?.complete
+      ? ""
+      : ` ${takesOver}`;
   return (
     <>
       {trigger ? (
@@ -364,7 +371,7 @@ export function AgentRemoveHere({
         initialFocus={cancel}
         onOpenChange={setConfirming}
         title={`Remove ${agent.name} from ${place}?`}
-        description="It stops here, leaves this community's channels and is archived here. It stays in your other communities with the same name, type and settings. Add it here again and its memory and conversations here come back, but what it paid attention to here doesn't."
+        description={`It stops here, leaves this community's channels and is archived here. ${takesOver} It stays in your other communities with the same name, type and settings. Add it here again and its memory and conversations here come back, but what it paid attention to here doesn't.`}
         preventClose={removing}
         actions={
           <>

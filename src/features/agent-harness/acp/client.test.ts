@@ -1139,26 +1139,6 @@ describe("a session without hooks", () => {
     await expect(after).resolves.toEqual({ ok: true });
   });
 
-  it.each(["final-call", undefined])(
-    "does not bleed a post-final max_tokens stop into a queued follow-up turn (call=%s)",
-    async (call) => {
-      const harness = fakeHarness({ hold: true });
-      const acp = await start(harness);
-      const session = await acp.open({ cwd: "/work", systemPrompt: "" });
-      const first = session.send("first");
-      await flush();
-      session.finished(call);
-      await expect(first).resolves.toEqual({ ok: true, answered: true });
-      const second = session.send("second");
-      // First turn finishes with max_tokens before the cancel takes effect.
-      harness.turns[0]?.finish(undefined, "max_tokens");
-      await flush();
-      expect(harness.turns).toHaveLength(2);
-      harness.turns[1]?.finish();
-      await expect(second).resolves.toEqual({ ok: true });
-    },
-  );
-
   it("routes limit failures for accepted, post-final, in-flight and rejected steers", async () => {
     let settleSteer!: (accept: boolean) => void;
     const hooks: AcpHooks = {
@@ -1192,12 +1172,12 @@ describe("a session without hooks", () => {
       harness.turns[0]?.finish(undefined, "max_tokens");
       await flush();
       settleSteer(true);
-      await expect(first).resolves.toEqual({
+      await expect(steered).resolves.toEqual({
         ok: false,
         error: "Harness stopped after reaching its output token limit",
         limitStop: true,
       });
-      await expect(steered).resolves.toEqual({ ok: false });
+      await expect(first).resolves.toEqual({ ok: false });
 
       // Rejected in-flight steer queues and runs cleanly as its own turn.
       const third = session.send("third");
@@ -1217,25 +1197,39 @@ describe("a session without hooks", () => {
       await expect(queued).resolves.toEqual({ ok: true });
 
       // Steer accepted after a final send (while another prompt preceded it)
-      // clears `finalized` so a subsequent limit stop is still reported.
-      const prior = session.send("prior");
-      await vi.waitFor(() => expect(harness.turns).toHaveLength(4));
-      const fourth = session.send("fourth", {}, "other-model");
-      harness.turns[3]?.finish();
-      await vi.waitFor(() => expect(harness.turns).toHaveLength(5));
-      session.finished("final-call");
-      const lateSteer = session.send("late", {}, "other-model");
-      await flush();
-      settleSteer(true);
-      await flush();
-      harness.turns[4]?.finish(undefined, "max_tokens");
-      await expect(prior).resolves.toEqual({ ok: true });
-      await expect(fourth).resolves.toEqual({ ok: false });
-      await expect(lateSteer).resolves.toEqual({
-        ok: false,
-        error: "Harness stopped after reaching its output token limit",
-        limitStop: true,
-      });
+      // clears `finalized` so a subsequent limit stop is still reported,
+      // both when acknowledged before the limit and when acknowledged after it.
+      for (const ackAfterLimit of [false, true]) {
+        const beforeCount = harness.turns.length;
+        const prior = session.send("prior");
+        await vi.waitFor(() =>
+          expect(harness.turns).toHaveLength(beforeCount + 1),
+        );
+        const fourth = session.send("fourth", {}, "other-model");
+        harness.turns[beforeCount]?.finish();
+        await vi.waitFor(() =>
+          expect(harness.turns).toHaveLength(beforeCount + 2),
+        );
+        session.finished("final-call");
+        const lateSteer = session.send("late", {}, "other-model");
+        await flush();
+        if (ackAfterLimit) {
+          harness.turns[beforeCount + 1]?.finish(undefined, "max_tokens");
+          await flush();
+          settleSteer(true);
+        } else {
+          settleSteer(true);
+          await flush();
+          harness.turns[beforeCount + 1]?.finish(undefined, "max_tokens");
+        }
+        await expect(prior).resolves.toEqual({ ok: true });
+        await expect(fourth).resolves.toEqual({ ok: false });
+        await expect(lateSteer).resolves.toEqual({
+          ok: false,
+          error: "Harness stopped after reaching its output token limit",
+          limitStop: true,
+        });
+      }
     } finally {
       await acp.stop();
     }

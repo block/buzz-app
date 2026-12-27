@@ -38,23 +38,13 @@ export type ConfigValue = { value?: string; options?: ConfigValue[] };
 /** A prompt the harness took in: it received every message in it. */
 const SUCCESS = new Set(["end_turn", "max_tokens", "max_turn_requests"]);
 
-/** Why a prompt that returned without throwing failed to finish its turn. */
-export function stopFailure(
-  label: string,
-  stopReason: "refusal" | "max_tokens" | "max_turn_requests",
-): string;
-export function stopFailure(
-  label: string,
-  stopReason: string | undefined,
-): string | undefined;
-export function stopFailure(label: string, stopReason: string | undefined) {
-  if (stopReason === "refusal") return `${label} refused the request`;
-  if (stopReason === "max_tokens")
-    return `${label} stopped after reaching its output token limit`;
-  if (stopReason === "max_turn_requests")
-    return `${label} stopped after reaching its turn limit`;
-  return undefined;
-}
+const LIMITS = {
+  max_tokens: "output token limit",
+  max_turn_requests: "turn limit",
+};
+/** Why a prompt that stopped at a limit failed. */
+export const stopFailure = (label: string, limit: keyof typeof LIMITS) =>
+  `${label} stopped after reaching its ${LIMITS[limit]}`;
 
 /** The request signal still ends tool authority on successful completion. */
 export const ACP_NORMAL_COMPLETION = "The ACP turn completed normally";
@@ -182,19 +172,15 @@ export class AcpSession {
   >();
   /** The burst's latest error, with the JSON-RPC code of that same error. */
   private lastFailure: { error: string; code?: number } | undefined;
-  /** The latest prompt: the messages it took, whose failure goes to the last,
-   * its activity receipts, whether a final reply answered them, and whether it
-   * hit a limit. */
+  /** The latest prompt: the messages it took and their receipts, whether a
+   * final reply answered them, and the limit it hit, which its last message
+   * says once no steer is on its way to it. */
   private running: {
     waiters: Waiter[];
     receipts: Set<ActivityReceipt>;
     finalized?: boolean;
-    limited?: boolean;
+    limit?: Settled;
   } = { waiters: [], receipts: new Set() };
-  /** Messages whose own prompt stopped at a limit, and how each settles. */
-  private readonly limited = new Map<Waiter, Settled>();
-  /** Receipts of limit-stopped prompts, detached before a queued prompt starts. */
-  private readonly limitedReceipts = new Set<ActivityReceipt>();
   /** Whether this work answered in Buzz, and what the harness wrote meanwhile: a
    * provider failure comes back as text, and text is never posted. */
   private acted = false;
@@ -617,12 +603,8 @@ export class AcpSession {
             // The turn it joined says the failure, if a run took it.
             if (took) running.waiters.unshift(waiter);
             else running.waiters.push(waiter);
+            running.receipts.add(activity);
             running.finalized = false;
-            if (activity.step) running.receipts.add(activity);
-            if (running.limited) {
-              this.limited.set(waiter, { ok: false });
-              if (activity.step) this.limitedReceipts.add(activity);
-            }
             const owner = this.owner;
             this.acknowledge(activity, waiter);
             if (took) this.owner = owner;
@@ -708,11 +690,9 @@ export class AcpSession {
     try {
       while (this.queue.length && !this.handingOff && !this.closed) {
         this.ending = undefined;
+        this.endLimited();
         // Stopped work has ended, and messages sent since run as new work.
         if (this.stopped) this.endStopped();
-        // Settle a limit-stopped prompt before the next queued prompt starts
-        // so its activity keeps its error and Retry rather than being superseded.
-        if (this.limited.size) this.endLimited();
         if (!this.work || this.work.signal.aborted) this.beginWork();
         const {
           text,
@@ -814,30 +794,21 @@ export class AcpSession {
           if (stopReason === "cancelled") this.cancelEnded();
           if (stopReason === "refusal")
             this.lastFailure = {
-              error: stopFailure(this.acp.hooks.label, stopReason),
+              error: `${this.acp.hooks.label} refused the request`,
             };
-          const target = running.waiters.at(-1);
           if (
             (stopReason === "max_tokens" ||
               stopReason === "max_turn_requests") &&
-            !this.stopped &&
-            !running.finalized &&
-            target &&
-            this.waiters.includes(target)
+            !this.stopped
           ) {
             const text = this.acted ? "" : this.written.trim();
-            running.limited = true;
-            for (const each of running.waiters)
-              this.limited.set(each, { ok: false });
-            this.limited.set(target, {
+            running.limit = {
               ok: false,
               error: stopFailure(this.acp.hooks.label, stopReason),
               limitStop: true,
               ...(text ? { text } : {}),
               ...(this.acted ? { answered: true } : {}),
-            });
-            for (const receipt of running.receipts)
-              this.limitedReceipts.add(receipt);
+            };
           }
           // A stop wins over the answer, whatever it says.
           // Buzz's own cancel after a final send ends the turn as done.
@@ -876,7 +847,10 @@ export class AcpSession {
       this.runId = undefined;
       this.ranAs(undefined);
     }
-    if (!this.steering.size && !this.closed) this.done();
+    if (!this.steering.size && !this.closed) {
+      this.endLimited();
+      this.done();
+    }
     this.wake();
   }
 
@@ -1040,6 +1014,22 @@ export class AcpSession {
       this.normalCompletion === true,
     );
   }
+  /** Settles the messages of a prompt that stopped at a limit, before the next
+   * prompt supersedes their receipts or a later result hides the failure. */
+  private endLimited() {
+    const { waiters, receipts, finalized, limit } = this.running;
+    if (!limit || finalized) return;
+    this.running = { waiters: [], receipts: new Set() };
+    if (this.owner && waiters.includes(this.owner)) this.owner = undefined;
+    this.waiters = this.waiters.filter((waiter) => !waiters.includes(waiter));
+    this.pending = this.waiters.length;
+    for (const [scope, receipt] of this.active)
+      if (receipts.has(receipt)) this.active.delete(scope);
+    for (const entry of this.displaced.values())
+      if (entry.prior && receipts.has(entry.prior)) entry.prior = undefined;
+    for (const resolve of waiters)
+      resolve(resolve === waiters.at(-1) ? limit : { ok: false });
+  }
   /** The owner's cancel ended the turn, if it was stopping it. */
   private cancelEnded() {
     if (this.stopped) this.stopped.ended = true;
@@ -1056,54 +1046,24 @@ export class AcpSession {
     for (const [scope, receipt] of this.active)
       if (stopped.receipts.has(receipt)) this.active.delete(scope);
     for (const waiter of stopped.waiters) this.displaced.delete(waiter);
-    const owner = this.unlimited(stopped.waiters);
-    if (this.owner && stopped.waiters.includes(this.owner))
-      this.owner = undefined;
+    const owner =
+      this.owner && stopped.waiters.includes(this.owner)
+        ? this.owner
+        : stopped.waiters.at(-1);
+    if (this.owner === owner) this.owner = undefined;
     this.waiters = this.waiters.filter(
       (waiter) => !stopped.waiters.includes(waiter),
     );
     this.pending = this.waiters.length;
-    for (const resolve of stopped.waiters) {
-      const limit = this.limited.get(resolve);
-      this.limited.delete(resolve);
+    for (const resolve of stopped.waiters)
       resolve(
-        limit ??
-          (resolve === owner && failure?.error
-            ? { ok: false, ...failure }
-            : {
-                ok: !failure?.error,
-                ...(!failure?.error && stopped.ended ? { stopped: true } : {}),
-              }),
+        resolve === owner && failure?.error
+          ? { ok: false, ...failure }
+          : {
+              ok: !failure?.error,
+              ...(!failure?.error && stopped.ended ? { stopped: true } : {}),
+            },
       );
-    }
-    if (!this.limited.size) this.limitedReceipts.clear();
-  }
-  /** Settles limit-stopped prompts before a queued prompt starts, detaching
-   * their receipts so the next prompt's start does not supersede them. */
-  private endLimited() {
-    const entries = [...this.limited];
-    const settled = new Set(this.limited.keys());
-    this.limited.clear();
-    if (this.owner && settled.has(this.owner)) this.owner = undefined;
-    this.waiters = this.waiters.filter((waiter) => !settled.has(waiter));
-    this.pending = this.waiters.length;
-    for (const [scope, receipt] of this.active)
-      if (this.limitedReceipts.has(receipt)) this.active.delete(scope);
-    for (const entry of this.displaced.values())
-      if (entry.prior && this.limitedReceipts.has(entry.prior))
-        entry.prior = undefined;
-    this.limitedReceipts.clear();
-    if (this.waiters.length === this.queue.length) {
-      this.acted = false;
-      this.written = "";
-    }
-    for (const [resolve, outcome] of entries) resolve(outcome);
-  }
-  /** Whose result says the burst's error: the latest of `waiters`, past any
-   * that has a limit failure of its own to say. */
-  private unlimited(waiters: readonly Waiter[]) {
-    const open = waiters.filter((waiter) => !this.limited.has(waiter));
-    return open.find((waiter) => waiter === this.owner) ?? open.at(-1);
   }
   private settle(settled: Settled, normal = false) {
     this.abortWork(
@@ -1121,20 +1081,14 @@ export class AcpSession {
     this.acted = false;
     this.written = "";
     this.stopped = undefined;
-    const owner = this.unlimited(this.waiters);
+    const owner = this.owner ?? this.waiters.at(-1);
     this.owner = undefined;
     for (const resolve of this.waiters.splice(0))
       resolve(
-        this.limited.get(resolve) ??
-          (resolve === owner
-            ? settled
-            : {
-                ok: settled.ok,
-                ...(settled.stopped ? { stopped: true } : {}),
-              }),
+        resolve === owner
+          ? settled
+          : { ok: settled.ok, ...(settled.stopped ? { stopped: true } : {}) },
       );
-    this.limited.clear();
-    this.limitedReceipts.clear();
     this.wake();
   }
   private quiet() {

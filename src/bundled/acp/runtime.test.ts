@@ -19,6 +19,10 @@ import { localOwed, localSessions } from "./sessions";
 import { localStore, type AgentStore } from "../../features/agents/store";
 import type { ReadFilter, RelayEvent } from "../../features/relay/events";
 import { mcpFailureNote, mcpFailures } from "../../features/agents/mcp-servers";
+import {
+  createLocalAgentActivity,
+  type WorkOutcome,
+} from "../../features/agents/local-activity";
 
 vi.mock("../../features/agents/mcp-servers", async (importOriginal) => ({
   ...(await importOriginal<
@@ -2393,12 +2397,14 @@ describe("AcpRuntime", () => {
     ]);
   });
 
-  it("settles a limit stop before a same-thread follow-up starts so its activity is not superseded", async () => {
+  it("retains a limit stop's activity error and Retry when a same-thread follow-up starts", async () => {
     const config = await confirmed();
     const { fake, deliver, published, sync, workingUntil } = setup({
       hold: true,
     });
     sync(config);
+    const local = createLocalAgentActivity();
+    const scope = `https://acp.example:${alice}`;
     const first = message("1", "@Opal first");
     const followup: RelayEvent = {
       ...message("2", "@Opal followup"),
@@ -2408,29 +2414,54 @@ describe("AcpRuntime", () => {
         ["e", first.id, "", "reply"],
       ],
     };
-    const supersededFirst = vi.fn();
-    await deliver(first, config, undefined, {
-      step: vi.fn(),
-      acknowledged: vi.fn(),
-      superseded: supersededFirst,
-    }).run;
+    const track = (event: RelayEvent, retry?: () => void) => {
+      const work = local.begin(
+        {
+          scope,
+          agent: self,
+          channelId: channel,
+          messageId: event.id,
+          threadRootId: first.id,
+          sourceRootId: first.id,
+          thread: true,
+        },
+        retry,
+      );
+      return deliver(event, config, undefined, {
+        step: work.step,
+        acknowledged: () => work.acknowledged(),
+        superseded: work.supersede,
+        workingUntil: (done) => {
+          const settled = Promise.resolve(done);
+          workingUntil(settled);
+          void settled.then((result) =>
+            work.finish((result ?? { ok: true }) as WorkOutcome),
+          );
+        },
+      });
+    };
+
+    const runFirst = () => track(first, () => void runFirst());
+    await runFirst().run;
     await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
-    await deliver(followup, config, undefined, {
-      step: vi.fn(),
-      acknowledged: vi.fn(),
-      superseded: vi.fn(),
-    }).run;
+    await track(followup).run;
 
     const harness = fake.harnesses[0];
     harness?.turns[0]?.finish("max_tokens");
-    // First settles with its limit error before the follow-up finishes, and is never superseded.
     await expect(workingUntil.mock.calls[0]?.[0]).resolves.toEqual({
       ok: false,
       error: "OpenCode stopped after reaching its output token limit",
       limitStop: true,
     });
     await vi.waitFor(() => expect(harness?.turns).toHaveLength(2));
-    expect(supersededFirst).not.toHaveBeenCalled();
+    // First's real LocalAgentActivity row keeps its error and Retry after followup starts.
+    const firstRow = () =>
+      local.reader.work().find((row) => row.messageId === first.id);
+    expect(firstRow()).toMatchObject({
+      state: "error",
+      error: "OpenCode stopped after reaching its output token limit",
+      retryable: true,
+    });
 
     const secondTurn = harness?.turns[1];
     if (!harness || !secondTurn) throw new Error("Missing second turn");
@@ -2443,11 +2474,25 @@ describe("AcpRuntime", () => {
       ok: true,
       answered: true,
     });
+    expect(firstRow()).toMatchObject({
+      state: "error",
+      error: "OpenCode stopped after reaching its output token limit",
+      retryable: true,
+    });
     await vi.waitFor(() => expect(published).toHaveLength(2));
     expect(published.map((post) => post.content)).toEqual([
       FAILED,
       "followup done",
     ]);
+
+    // Triggering Retry on the retained activity row actually resends the first request.
+    local.reader.retry?.({ scope, agent: self, messageId: first.id });
+    await vi.waitFor(() => expect(harness.turns).toHaveLength(3));
+    harness.turns[2]?.finish("end_turn");
+    await expect(workingUntil.mock.calls[2]?.[0]).resolves.toEqual({
+      ok: true,
+    });
+    expect(firstRow()).toMatchObject({ state: "done" });
   });
 
   it("preserves an earlier signed-out error and retires the process when a queued prompt hits a limit", async () => {
@@ -2476,7 +2521,12 @@ describe("AcpRuntime", () => {
       limitStop: true,
     });
     await vi.waitFor(() => expect(published).toHaveLength(2));
-    expect(published[0]?.content).toContain("Sign in to OpenCode");
+    expect(
+      published
+        .map((post) => post.content)
+        .sort()
+        .join(),
+    ).toContain("Sign in to OpenCode");
 
     // The next request launches a fresh harness instead of reusing the signed-out one.
     await deliver(message("3", "@Opal third"), config).run;

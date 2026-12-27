@@ -322,6 +322,39 @@ test("local details are retained sibling tabs and close without dismissing the p
   expect(within(tabs()).queryByRole("tab", { name: "Harness log" })).toBeNull();
 });
 
+test("renaming an open local detail keeps the reader's tab and focus", async () => {
+  const user = userEvent.setup();
+  const workspace = (title: string) => (
+    <PanelWorkspace
+      value="profile"
+      select={() => {}}
+      items={[
+        {
+          id: "profile",
+          label: "Profile",
+          content: (
+            <>
+              <input aria-label="Profile draft" />
+              <PanelSubview title={title} backLabel="Back" onBack={() => {}}>
+                <input aria-label="Log filter" />
+              </PanelSubview>
+            </>
+          ),
+        },
+      ]}
+    />
+  );
+  const view = render(workspace("general"));
+  await user.type(screen.getByLabelText("Log filter"), "kept");
+  await user.click(tab("Profile"));
+  await user.click(screen.getByLabelText("Profile draft"));
+  view.rerender(workspace("renamed"));
+  expect(tab("renamed")).toHaveAttribute("aria-selected", "false");
+  expect(tab("Profile")).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByLabelText("Profile draft")).toHaveFocus();
+  expect(screen.getByLabelText("Log filter")).toHaveValue("kept");
+});
+
 test("revoking access removes the local tab; closing its owner also removes retained local content", async () => {
   const user = userEvent.setup();
   const view = render(

@@ -16,9 +16,9 @@ import {
 import { useProfileMessage } from "../../features/profiles/useProfileMessage";
 import {
   AgentSaveState,
-  DiscardChanges,
   useAgentSaveReports,
 } from "../../features/agents/AgentSaveButton";
+import { DiscardChanges } from "../../shared/design-system/ui/DiscardChanges";
 import { AgentDetails } from "../agents/AgentDetails";
 import { AgentMessageButton } from "../agents/AgentMessageButton";
 import { useAgents } from "../../features/agents/react";
@@ -71,9 +71,9 @@ import {
   type TranscriptInvocation,
 } from "../../features/profiles/target";
 import { formatPublicKey } from "../../shared/identity/public-key";
-import { selectProfiles } from "../../features/relay/profile-selection";
 import {
   useProfileGeneration,
+  useProfiles,
   useRelayConnection,
 } from "../../features/relay/react";
 import type { RelayData } from "../../features/relay/service";
@@ -482,15 +482,7 @@ function ProfileDetails({
   openConversation: AgentViewProps["openConversation"];
   close(): void;
 }) {
-  const selection = useMemo(
-    () => selectProfiles(session.profiles, [pubkey]),
-    [session.profiles, pubkey],
-  );
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
-  );
+  const profiles = useProfiles(session.profiles, [pubkey], { ensure: false });
   const profile = profiles.get(pubkey);
   const [status, setStatus] = useState<"loading" | "ready" | "error">(
     "loading",

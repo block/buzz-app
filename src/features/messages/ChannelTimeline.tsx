@@ -1431,9 +1431,9 @@ function Timeline({
   const [expansion, setExpansion] = useState<{ owner: string; gap: number }>();
   if (expansion && !rowById(expansion.owner)) setExpansion(undefined);
   const readingGap = expansion?.gap ?? 0;
-  const edgeHeight = size.edgeHeight + readingGap;
-  const latest = useRef({ signature, width, edgeHeight });
-  latest.current = { signature, width, edgeHeight };
+  const startMargin = size.edgeHeight + readingGap;
+  const latest = useRef({ signature, width, startMargin });
+  latest.current = { signature, width, startMargin };
   const initialCache = useRef<VirtualizerHandle["cache"] | undefined>(
     undefined,
   );
@@ -1497,8 +1497,6 @@ function Timeline({
   const layoutCorrection = useRef(false);
   // Opening details or a group in place stops following the latest message.
   const readInPlace = useCallback((owner: string, expanded: boolean) => {
-    // Keep the empty space above an end-aligned page while it grows. Include
-    // it in Virtua's start margin so the whole expansion can scroll into view.
     const element = scroller.current;
     if (!expanded) {
       setExpansion((current) =>
@@ -1509,6 +1507,8 @@ function Timeline({
       edge.current &&
       element.scrollHeight <= element.clientHeight
     ) {
+      // Keep the empty space above an end-aligned page while it grows. Include
+      // it in Virtua's start margin so the whole expansion can scroll into view.
       const gap =
         edge.current.getBoundingClientRect().top -
         element.getBoundingClientRect().top;
@@ -1951,7 +1951,7 @@ function Timeline({
       align: "start",
       offset:
         element.scrollTop -
-        latest.current.edgeHeight -
+        latest.current.startMargin -
         list.getItemOffset(targetIndex),
     });
   }, [targetIndex]);
@@ -2893,7 +2893,7 @@ function Timeline({
             ? target.getBoundingClientRect().top -
               element.getBoundingClientRect().top +
               element.scrollTop -
-              edgeHeight -
+              startMargin -
               handle.current.getItemOffset(restoreIndex)
             : 0;
         handle.current.scrollToIndex(restoreIndex, {
@@ -3029,7 +3029,7 @@ function Timeline({
     rows,
     visibleRows,
     size,
-    edgeHeight,
+    startMargin,
     prepend,
     recordPosition,
     targetId,
@@ -3517,7 +3517,7 @@ function Timeline({
           as="ol"
           item="li"
           data={rows}
-          startMargin={edgeHeight}
+          startMargin={startMargin}
           {...(initialCache.current
             ? {
                 cache: initialCache.current,
@@ -3847,7 +3847,7 @@ function Timeline({
                             align: "start",
                             offset:
                               element.scrollTop -
-                              latest.current.edgeHeight -
+                              latest.current.startMargin -
                               list.getItemOffset(index),
                           });
                           if (measured && settled.current) {

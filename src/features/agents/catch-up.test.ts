@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { RelayReadTooLarge } from "../relay/errors";
+import { ReadError, RelayReadTooLarge } from "../relay/errors";
 import type { ReadFilter } from "../relay/events";
 import {
   CATCH_UP_KEY,
@@ -136,6 +136,36 @@ it("reads a page too large at half the size, and the next at full size", async (
     128, 64, 128, 64, 60,
   ]);
 });
+
+it.each([
+  new ReadError("unavailable", "Relay read timed out"),
+  // The native client rejects with a string.
+  "Agent read failed: error sending request: operation timed out",
+])(
+  "reads the rest of a window in small pages once one times out: %s",
+  async (error) => {
+    const events = Array.from({ length: 40 }, (_, i) => ({
+      id: id(i),
+      created_at: 1000 + i,
+      content: `m${i}`,
+    }));
+    const { read, reads } = relay(events);
+    let slowest = 16;
+    const slow = async (filter: ReadFilter) => {
+      const page = await read(filter);
+      if ((filter.limit ?? 0) > slowest) throw error;
+      return page;
+    };
+    const window = await readWindow(all, undefined, 2000, slow);
+    expect(window?.events).toHaveLength(events.length);
+    expect(reads.map(({ limit }) => limit)).toEqual([128, 16, 16, 16, 16]);
+    // A relay that answers nothing is asked twice, not once per halving.
+    slowest = 0;
+    reads.length = 0;
+    await expect(readWindow(all, undefined, 2000, slow)).rejects.toBe(error);
+    expect(reads).toHaveLength(2);
+  },
+);
 
 it("stops after its event bound on every channel, skipping the oldest second it reached whole", async () => {
   const total = CATCH_UP_EVENTS + 100;

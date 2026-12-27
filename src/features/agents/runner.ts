@@ -69,6 +69,7 @@ import type { LiveBatch } from "../relay/incoming";
 import { CHANNEL_KINDS, LIVE_REPLAY_LIMIT } from "../relay/live";
 import { BACKGROUND_READS, LARGE_READ_DEADLINE_MS } from "../relay/reader";
 import type { RelaySession } from "../relay/session";
+import { limited } from "./session-usage";
 import {
   addressedTo,
   CHAT_KINDS,
@@ -1122,11 +1123,10 @@ export class AgentRunners {
   private readonly restartCoverage = new Map<string, Checkpoint>();
   /** By agent, its catch-up running or last run. */
   private passes = new Map<string, Pass>();
-  /** Each community's catch-up reads under way, and those waiting for one to
-   * end. */
+  /** By community, what holds its catch-up reads to `CATCH_UP_READS`. */
   private readonly readTurns = new WeakMap<
     LiveCommunity,
-    { active: number; waiting: (() => void)[] }
+    ReturnType<typeof limited>
   >();
   /** By community, for its connect, when each channel's route was first seen
    * live since it last was not. A route that comes back covers only what is
@@ -3691,23 +3691,10 @@ export class AgentRunners {
   }
   /** Runs `read` once fewer than `CATCH_UP_READS` of the community's are under
    * way, first come first served. */
-  private async readInTurn<T>(
-    community: LiveCommunity,
-    read: () => Promise<T>,
-  ) {
-    const turns = this.readTurns.get(community) ?? { active: 0, waiting: [] };
-    this.readTurns.set(community, turns);
-    // One that ends hands its turn to the next, so `active` stays.
-    if (turns.active >= CATCH_UP_READS)
-      await new Promise<void>((resolve) => turns.waiting.push(resolve));
-    else turns.active++;
-    try {
-      return await read();
-    } finally {
-      const next = turns.waiting.shift();
-      if (next) next();
-      else turns.active--;
-    }
+  private readInTurn<T>(community: LiveCommunity, read: () => Promise<T>) {
+    const inTurn = this.readTurns.get(community) ?? limited(CATCH_UP_READS);
+    this.readTurns.set(community, inTurn);
+    return inTurn(read);
   }
   /** Reads each stream's missed events through `upper`, or its own `upper`
    * when that is a function, a window at a time,

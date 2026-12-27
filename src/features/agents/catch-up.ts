@@ -15,6 +15,8 @@ import { CHANNEL_KINDS, LIVE_RESUME_LAG } from "../relay/live";
 export const CATCH_UP_KEY = "buzz.agents.catch-up.v1";
 /** Events in one read. */
 export const CATCH_UP_PAGE = 128;
+/** The page size for the rest of a window once a larger page timed out. */
+export const CATCH_UP_SLOW_PAGE = 16;
 /** The most events one window reads, its most requests, as a relay may send
  * short pages, and its most bytes, as Janet bounds a named channel's window.
  * Past any, the oldest missed events are skipped. Asking again for a page too
@@ -513,7 +515,9 @@ export type Window<Event extends Position> = Readonly<{
  *
  * Only an empty page proves the end: a relay may return a short one with more
  * left, and the app may hide every event of one. A page too large to read is
- * asked for again at half the size. */
+ * asked for again at half the size. One that times out is asked for again at
+ * `CATCH_UP_SLOW_PAGE`, as is the rest of the window: halving step by step
+ * would wait out several deadlines on a relay that does not answer. */
 export async function readWindow<Event extends Position>(
   stream: Stream,
   saved: Checkpoint | undefined,
@@ -536,6 +540,7 @@ export async function readWindow<Event extends Position>(
   let bytes = 0;
   let sent = 0;
   let cursor: Position | undefined;
+  let size = CATCH_UP_PAGE;
   for (let requests = 0; ; ) {
     const bounded =
       sent >= CATCH_UP_EVENTS ||
@@ -549,15 +554,20 @@ export async function readWindow<Event extends Position>(
       until: cursor?.created_at ?? window,
       ...(cursor ? { before_id: cursor.id } : {}),
       // At its bounds, only whether anything older is left.
-      limit: bounded ? 1 : Math.min(CATCH_UP_PAGE, CATCH_UP_EVENTS - sent),
+      limit: bounded ? 1 : Math.min(size, CATCH_UP_EVENTS - sent),
     };
     let page: Awaited<ReturnType<typeof read>> | undefined;
-    for (let { limit } = filter; !page; limit = Math.floor(limit / 2)) {
+    for (let { limit } = filter; !page; ) {
       requests++;
       try {
         page = await read({ ...filter, limit });
       } catch (error) {
-        if (!(error instanceof RelayReadTooLarge) || limit === 1) throw error;
+        if (error instanceof RelayReadTooLarge && limit > 1)
+          limit = Math.floor(limit / 2);
+        // The session's reader and the native client both word it so.
+        else if (limit > CATCH_UP_SLOW_PAGE && /timed out/.test(String(error)))
+          limit = size = CATCH_UP_SLOW_PAGE;
+        else throw error;
       }
     }
     const oldest = page.sent.last;

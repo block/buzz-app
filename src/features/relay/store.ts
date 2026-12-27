@@ -1354,8 +1354,22 @@ export function createChannelStore(
    * than any gap, not overlap with it. The head replaces the rows, so it
    * replaces the snapshot too (a cached head adopted on revisit is re-read).
    * `noticeHead` is false when its newest notices are already being read. */
-  function adoptHead(state: WindowState, head: Head, noticeHead = true) {
-    if (head.restored) flushHydratedProfiles?.();
+  function adoptHead(
+    state: WindowState,
+    head: Head,
+    noticeHead = true,
+  ): boolean {
+    if (head.restored) {
+      const generation = epoch;
+      flushHydratedProfiles?.();
+      if (
+        disposed ||
+        generation !== epoch ||
+        !authorized(state.channelId) ||
+        windows.get(state.channelId) !== state
+      )
+        return false;
+    }
     setWindowEvents(state, head.events);
     state.aheadFull = undefined;
     // A head read with its newest notices needs no second read of them.
@@ -1381,6 +1395,7 @@ export function createChannelStore(
     keepNotices(state);
     nameNotices(state);
     void fillNotices(state, noticeHead);
+    return true;
   }
   /** Read the names of a window's shown notice rows, then save its head with
    * them. */
@@ -2557,15 +2572,6 @@ export function createChannelStore(
           if (disposed || generation !== epoch || !authorized(record.channelId))
             return;
           if (held()) continue;
-          // Records arrive newest first, so each is less recent than every head
-          // already held. Stopping at the first that does not fit keeps the
-          // newest, and skips verifying records that would be evicted.
-          const evictions = heads.evictions;
-          if (record.channelId === intent) heads.set(record.channelId, head);
-          else if (!heads.setOldest(record.channelId, head)) {
-            full = true;
-            continue;
-          }
           for (const profileEvent of verifiedProfiles) {
             if (profileEvent.kind !== 0) continue;
             const previous = pendingProfiles.get(profileEvent.pubkey);
@@ -2583,10 +2589,16 @@ export function createChannelStore(
               !authorized(record.channelId)
             )
               return;
-            if (held()) {
-              heads.delete(record.channelId);
-              continue;
-            }
+            if (held() || heads.peek(record.channelId)) continue;
+          }
+          // Records arrive newest first, so each is less recent than every head
+          // already held. Stopping at the first that does not fit keeps the
+          // newest, and skips verifying records that would be evicted.
+          const evictions = heads.evictions;
+          if (record.channelId === intent) heads.set(record.channelId, head);
+          else if (!heads.setOldest(record.channelId, head)) {
+            full = true;
+            continue;
           }
           headChanged(record.channelId, evictions);
           const state = windows.get(record.channelId);
@@ -5815,8 +5827,9 @@ export function createChannelStore(
         if (other.channelId !== channelId) other.auxRead?.controller.abort();
       const state = touch(channelId);
       const retained = prepared ? heads.peek(channelId) : undefined;
-      if (retained && ["idle", "error"].includes(state.snapshot.status))
-        adoptHead(state, retained);
+      if (retained && ["idle", "error"].includes(state.snapshot.status)) {
+        if (!adoptHead(state, retained)) return;
+      }
       if (discovery?.isPending(channelId)) {
         // A chat still starting has no history yet; its own sends show locally.
         if (state.snapshot.status === "idle")
@@ -5859,7 +5872,7 @@ export function createChannelStore(
       }
       const head = prepared ? heads.get(channelId) : undefined;
       if (head) {
-        adoptHead(state, head);
+        if (!adoptHead(state, head)) return;
         prepareMedia(channelId);
       }
       if (head && !head.cached && now() - head.savedAt < FRESH_FOR) return;

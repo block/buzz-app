@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { createRelaySession } from "./session";
-import { PROFILE_CACHE_FRESH_FOR, WARM_CACHE_FRESH_FOR } from "./store";
+import {
+  createChannelStore,
+  PROFILE_CACHE_FRESH_FOR,
+  WARM_CACHE_FRESH_FOR,
+} from "./store";
+import { createRelayReader } from "./reader";
+import { createProfileDirectory } from "./profile-directory";
+import { UNCONFIRMED_HEAD_MAX_AGE } from "./head-age";
 import {
   bounds,
   cachedRoster,
@@ -493,6 +500,345 @@ describe("roster warming", () => {
       unsubscribe();
       session.dispose();
       nowSpy.mockRestore();
+    }
+  });
+
+  function setupPausedHydration(
+    options: { channels?: string[]; maxWindows?: number } = {},
+  ) {
+    const clock = Date.now();
+    const alice = keypair();
+    const bob = keypair();
+    const aliceMessage = signed(alice, {
+      kind: 9,
+      created_at: 20,
+      tags: [["h", "a"]],
+      content: "hello from alice",
+    });
+    const aliceProfile = profile(alice, { name: "Alice" });
+    const bobProfile = profile(bob, { name: "Bob" });
+    let releasePause!: () => void;
+    let enteredPause!: () => void;
+    const pauseGate = new Promise<void>((resolve) => {
+      releasePause = resolve;
+    });
+    const pauseReached = new Promise<void>((resolve) => {
+      enteredPause = resolve;
+    });
+    const scripted = scriptedTransport(viewer.pubkey, relay.pubkey);
+    const { reader, dispose: disposeReader } = createRelayReader(
+      scripted.transport,
+    );
+    const profiles = createProfileDirectory(reader);
+    const disk = memoryDisk([
+      {
+        channelId: "a",
+        savedAt: clock - 1_000,
+        events: [...empty("a"), aliceMessage],
+        profiles: [aliceProfile],
+      },
+      {
+        channelId: "b",
+        savedAt: clock - 2_000,
+        events: empty("b"),
+        profiles: [bobProfile],
+      },
+    ]);
+    const store = createChannelStore(
+      {
+        read: (filters, settings) => reader.read(filters, settings),
+        viewer: viewer.pubkey,
+        relayAuthor: relay.pubkey,
+        media: () => undefined,
+        revokeAccess: (commit) => commit(),
+        visible: (events) => events,
+        verifyStored: async (raw) => {
+          const events = raw.map((value) => eventDto(value));
+          if (events.some((event) => event.id === bobProfile.id)) {
+            enteredPause();
+            await pauseGate;
+          }
+          return events;
+        },
+      },
+      profiles,
+      {
+        prepared: true,
+        warm: false,
+        persistence: disk,
+        now: () => clock,
+        ...(options.maxWindows !== undefined
+          ? { maxWindows: options.maxWindows }
+          : {}),
+      },
+    );
+    const channels = options.channels ?? ["a", "b"];
+    return {
+      alice,
+      scripted,
+      profiles,
+      store,
+      queries: store.queries,
+      start: async () => {
+        store.queries.ensureList();
+        scripted.next().respond(discovery(channels));
+        await pauseReached;
+      },
+      cleanup: () => {
+        releasePause();
+        store.dispose();
+        disposeReader();
+      },
+    };
+  }
+
+  it("aborts adoptHead when a profile subscriber disposes the store during flush", async () => {
+    const ctx = setupPausedHydration();
+    let disposedBySubscriber = false;
+    let notifiedAfterDispose = 0;
+    const stopWindow = ctx.queries.subscribeWindow("a", () => {
+      if (disposedBySubscriber) notifiedAfterDispose++;
+    });
+    const stopProfiles = ctx.profiles.queries.subscribe(() => {
+      if (ctx.profiles.queries.snapshot().has(ctx.alice.pubkey)) {
+        disposedBySubscriber = true;
+        ctx.store.dispose();
+      }
+    });
+    try {
+      await ctx.start();
+      ctx.queries.ensure("a");
+      expect(disposedBySubscriber).toBe(true);
+      expect(notifiedAfterDispose).toBe(0);
+      expect(ctx.queries.window("a").rows).toHaveLength(0);
+      expect(ctx.scripted.pending).toHaveLength(0);
+    } finally {
+      stopProfiles();
+      stopWindow();
+      ctx.cleanup();
+    }
+  });
+
+  it("aborts adoptHead when a profile subscriber revokes channel access during flush", async () => {
+    const ctx = setupPausedHydration();
+    let maxObservedRows = 0;
+    const stopWindow = ctx.queries.subscribeWindow("a", () => {
+      maxObservedRows = Math.max(
+        maxObservedRows,
+        ctx.queries.window("a").rows.length,
+      );
+    });
+    const stopProfiles = ctx.profiles.queries.subscribe(() => {
+      if (ctx.profiles.queries.snapshot().has(ctx.alice.pubkey))
+        ctx.store.denyChannel("a", new Error("forbidden"));
+    });
+    try {
+      await ctx.start();
+      ctx.queries.ensure("a");
+      expect(maxObservedRows).toBe(0);
+      expect(ctx.queries.window("a").rows).toHaveLength(0);
+      expect(ctx.queries.window("a").status).toBe("error");
+      expect(warmed(ctx.scripted.pending)).not.toContain("a");
+    } finally {
+      stopProfiles();
+      stopWindow();
+      ctx.cleanup();
+    }
+  });
+
+  it("aborts adoptHead when a profile subscriber evicts the window during flush", async () => {
+    const ctx = setupPausedHydration({
+      channels: ["a", "b", "c"],
+      maxWindows: 1,
+    });
+    const stopProfiles = ctx.profiles.queries.subscribe(() => {
+      if (ctx.profiles.queries.snapshot().has(ctx.alice.pubkey))
+        ctx.queries.ensure("c");
+    });
+    try {
+      await ctx.start();
+      ctx.queries.ensure("a");
+      expect(ctx.queries.window("a").rows).toHaveLength(0);
+      expect(warmed(ctx.scripted.pending)).toContain("c");
+      expect(warmed(ctx.scripted.pending)).not.toContain("a");
+    } finally {
+      stopProfiles();
+      ctx.cleanup();
+    }
+  });
+
+  it("aborts hydrate after profile flush when a subscriber clears caches and reopens the channel", async () => {
+    const clock = Date.now();
+    const alice = keypair();
+    const aliceMessage = signed(alice, {
+      kind: 9,
+      created_at: 20,
+      tags: [["h", "a"]],
+      content: "cleared head",
+    });
+    const aliceProfile = profile(alice, { name: "Alice" });
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const scripted = scriptedTransport(viewer.pubkey, relay.pubkey);
+    const { reader, dispose: disposeReader } = createRelayReader(
+      scripted.transport,
+    );
+    const profiles = createProfileDirectory(reader);
+    const record: SavedHead = {
+      channelId: "a",
+      savedAt: clock - 1_000,
+      events: [...empty("a"), aliceMessage],
+      profiles: [aliceProfile],
+    };
+    const disk: HeadPersistence = {
+      ...memoryDisk([record]),
+      read: vi.fn(async () => {
+        await readGate;
+        return [record];
+      }),
+    };
+    const store = createChannelStore(
+      {
+        read: (filters, settings) => reader.read(filters, settings),
+        viewer: viewer.pubkey,
+        relayAuthor: relay.pubkey,
+        media: () => undefined,
+        revokeAccess: (commit) => commit(),
+        visible: (events) => events,
+      },
+      profiles,
+      {
+        prepared: true,
+        warm: false,
+        persistence: disk,
+        now: () => clock,
+      },
+    );
+    let maxObservedRows = 0;
+    const stopWindow = store.queries.subscribeWindow("a", () => {
+      maxObservedRows = Math.max(
+        maxObservedRows,
+        store.queries.window("a").rows.length,
+      );
+    });
+    let cleared = false;
+    const stopProfiles = profiles.queries.subscribe(() => {
+      if (!cleared && profiles.queries.snapshot().has(alice.pubkey)) {
+        cleared = true;
+        void store.clearCache();
+        store.queries.ensure("a");
+      }
+    });
+    try {
+      store.queries.ensureList();
+      scripted.next().respond(discovery(["a"]));
+      await flush();
+      store.queries.ensure("a");
+      releaseRead();
+      await vi.waitFor(() => expect(cleared).toBe(true));
+      await flush();
+      expect(maxObservedRows).toBe(0);
+      expect(store.queries.window("a").rows).toHaveLength(0);
+      expect(store.queries.list().channels[0]?.preview).toBeUndefined();
+    } finally {
+      releaseRead();
+      stopProfiles();
+      stopWindow();
+      store.dispose();
+      disposeReader();
+    }
+  });
+
+  it("drops a restored head in hydrate when a profile subscriber leaves the channel unconfirmed", async () => {
+    const clock = Date.now();
+    const alice = keypair();
+    const aliceMessage = signed(alice, {
+      kind: 9,
+      created_at: 20,
+      tags: [["h", "a"]],
+      content: "old unconfirmed head",
+    });
+    const aliceProfile = profile(alice, { name: "Alice" });
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const scripted = scriptedTransport(viewer.pubkey, relay.pubkey);
+    const { reader, dispose: disposeReader } = createRelayReader(
+      scripted.transport,
+    );
+    const profiles = createProfileDirectory(reader);
+    const disk: HeadPersistence = {
+      ...memoryDisk([
+        {
+          channelId: "a",
+          savedAt: clock - UNCONFIRMED_HEAD_MAX_AGE - 60_000,
+          events: [...empty("a"), aliceMessage],
+          profiles: [aliceProfile],
+        },
+      ]),
+      read: vi.fn(async () => {
+        await readGate;
+        return [
+          {
+            channelId: "a",
+            savedAt: clock - UNCONFIRMED_HEAD_MAX_AGE - 60_000,
+            events: [...empty("a"), aliceMessage],
+            profiles: [aliceProfile],
+          },
+        ];
+      }),
+    };
+    const store = createChannelStore(
+      {
+        read: (filters, settings) => reader.read(filters, settings),
+        viewer: viewer.pubkey,
+        relayAuthor: relay.pubkey,
+        media: () => undefined,
+        revokeAccess: (commit) => commit(),
+        visible: (events) => events,
+      },
+      profiles,
+      {
+        prepared: true,
+        warm: false,
+        persistence: disk,
+        now: () => clock,
+      },
+    );
+    let maxObservedRows = 0;
+    const stopWindow = store.queries.subscribeWindow("a", () => {
+      maxObservedRows = Math.max(
+        maxObservedRows,
+        store.queries.window("a").rows.length,
+      );
+    });
+    let staled = false;
+    const stopProfiles = profiles.queries.subscribe(() => {
+      if (!staled && profiles.queries.snapshot().has(alice.pubkey)) {
+        staled = true;
+        store.staleMetadata();
+      }
+    });
+    try {
+      store.queries.ensureList();
+      scripted.next().respond(discovery(["a"]));
+      await flush();
+      store.queries.ensure("a");
+      releaseRead();
+      await vi.waitFor(() => expect(staled).toBe(true));
+      await flush();
+      expect(maxObservedRows).toBe(0);
+      expect(store.queries.window("a").rows).toHaveLength(0);
+      expect(store.queries.list().channels[0]?.preview).toBeUndefined();
+    } finally {
+      releaseRead();
+      stopProfiles();
+      stopWindow();
+      store.dispose();
+      disposeReader();
     }
   });
 });

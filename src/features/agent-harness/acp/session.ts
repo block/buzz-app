@@ -38,6 +38,16 @@ export type ConfigValue = { value?: string; options?: ConfigValue[] };
 /** A prompt the harness took in: it received every message in it. */
 const SUCCESS = new Set(["end_turn", "max_tokens", "max_turn_requests"]);
 
+/** Why a prompt that returned without throwing failed to finish its turn. */
+function stopFailure(label: string, stopReason: string | undefined) {
+  if (stopReason === "refusal") return `${label} refused the request`;
+  if (stopReason === "max_tokens")
+    return `${label} stopped after reaching its output token limit`;
+  if (stopReason === "max_turn_requests")
+    return `${label} stopped after reaching its turn limit`;
+  return undefined;
+}
+
 /** The request signal still ends tool authority on successful completion. */
 export const ACP_NORMAL_COMPLETION = "The ACP turn completed normally";
 
@@ -761,10 +771,14 @@ export class AcpSession {
           // A rejected prompt never reached the model: the next one leads.
           this.preamble = "";
           if (stopReason === "cancelled") this.cancelEnded();
-          if (stopReason === "refusal")
-            this.lastFailure = {
-              error: `${this.acp.hooks.label} refused the request`,
-            };
+          const failure = stopFailure(this.acp.hooks.label, stopReason);
+          if (
+            failure &&
+            !this.stopped &&
+            !this.ending &&
+            (!waiter || this.waiters.includes(waiter))
+          )
+            this.lastFailure = { error: failure };
           // A stop wins over the answer, whatever it says.
           // Buzz's own cancel after a final send ends the turn as done.
           const ended = stopReason === "cancelled" && this.ending === true;

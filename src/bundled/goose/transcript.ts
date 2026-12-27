@@ -39,6 +39,7 @@ export type Message = {
   metadata?: {
     userVisible?: boolean;
     steer?: boolean;
+    outputTokenLimitReached?: boolean;
     usage?: unknown;
     inference?: unknown;
   };
@@ -73,6 +74,8 @@ const texts = (content: readonly Json[]) =>
     .join("\n");
 /** The `systemNotification` blocks that say something lasting. */
 const NOTICES = new Set(["inlineMessage", "creditsExhausted"]);
+const OUTPUT_TOKEN_LIMIT_ERROR =
+  "goose stopped after reaching its output token limit";
 const KINDS: Record<string, string> = {
   shell: "execute",
   edit: "edit",
@@ -320,6 +323,19 @@ export function gooseTurns(
         current.items.push(tool);
       }
     });
+    if (message.role === "assistant") {
+      if (message.metadata?.outputTokenLimitReached === true) {
+        current.error ??= OUTPUT_TOKEN_LIMIT_ERROR;
+        current.items.push({
+          id: `${id}:output-token-limit`,
+          at,
+          type: "status",
+          text: OUTPUT_TOKEN_LIMIT_ERROR,
+        });
+      } else if (current.error === OUTPUT_TOKEN_LIMIT_ERROR) {
+        delete current.error;
+      }
+    }
   });
   const current = turns.at(-1);
   if (current && !working) current.endedAt = Math.max(last, current.startedAt);

@@ -1109,6 +1109,56 @@ describe("a session without hooks", () => {
     });
   });
 
+  it.each([
+    ["max_tokens", "Harness stopped after reaching its output token limit"],
+    ["max_turn_requests", "Harness stopped after reaching its turn limit"],
+  ])(
+    "fails a %s stop while committing the delivered prompt on a resumed session",
+    async (stopReason, error) => {
+      const harness = fakeHarness({ stopReason });
+      const acp = await start(harness);
+      const session = await acp.open({ cwd: "/work", systemPrompt: "" });
+      const commit = vi.fn();
+      const lost = vi.fn();
+      session.parity = {
+        pinned: {},
+        configOptions: false,
+        setting: () => undefined,
+        commit,
+        lost,
+      };
+      session.resumed = true;
+      const through = { at: 100, ids: ["e1"] };
+      await expect(
+        session.send("first", {}, undefined, undefined, undefined, {
+          build: async () => ({ text: "first", through }),
+        }),
+      ).resolves.toEqual({ ok: false, error });
+      expect(commit).toHaveBeenCalledWith(through);
+      expect(lost).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["final-call", undefined])(
+    "does not bleed a post-final max_tokens stop into a queued follow-up turn (call=%s)",
+    async (call) => {
+      const harness = fakeHarness({ hold: true });
+      const acp = await start(harness);
+      const session = await acp.open({ cwd: "/work", systemPrompt: "" });
+      const first = session.send("first");
+      await flush();
+      session.finished(call);
+      await expect(first).resolves.toEqual({ ok: true, answered: true });
+      const second = session.send("second");
+      // First turn finishes with max_tokens before the cancel takes effect.
+      harness.turns[0]?.finish(undefined, "max_tokens");
+      await flush();
+      expect(harness.turns).toHaveLength(2);
+      harness.turns[1]?.finish();
+      await expect(second).resolves.toEqual({ ok: true });
+    },
+  );
+
   it("asks the harness to close a session only when it advertises close", async () => {
     for (const close of [undefined, {}]) {
       const harness = fakeHarness({

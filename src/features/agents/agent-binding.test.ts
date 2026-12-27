@@ -906,102 +906,93 @@ it("ends an operation on an agent's own connection once its owner can't read the
   await expect(call).rejects.toThrow();
 });
 
+/** Runs the agent on a host that answers A live and stops within A's second,
+ * then on one started again over the same saved state once B was posted,
+ * with history read before or after the relay replays both. */
+async function restarted(recoverMentions: boolean, historyFirst: boolean) {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const storage = memoryStorage() as AgentStore;
+    const agent = { key: bot, owner: viewer, pubkey: bot };
+    const live = (fake: ReturnType<typeof own>) => ({
+      ...fake,
+      ...(recoverMentions && { recoverMentions: true as const }),
+    });
+    const ids = (run: { mock: { calls: readonly { trigger: unknown }[][] } }) =>
+      run.mock.calls.map(([job]) => {
+        const trigger = job?.trigger as { type: string; event: RelayEvent };
+        return trigger.type === "mention"
+          ? trigger.event.id.replace(/0+$/, "")
+          : trigger.type;
+      });
+    const posted = (id: string, created_at: number) => {
+      const item = event(id, {
+        pubkey: viewer,
+        created_at,
+        tags: [
+          ["h", channel],
+          ["p", bot],
+        ],
+      });
+      proven.add(item);
+      return item;
+    };
+    const begin = Math.floor(Date.now() / 1000);
+    const first = await setup({
+      storage,
+      identities: agents.slice(0, 1).map((a) => ({ ...a })),
+    });
+    await vi.waitFor(() =>
+      expect(first.service.snapshot().running).toHaveLength(1),
+    );
+    const before = own(bot);
+    connectAgent(first.service, agent, live(before));
+    // A comes 20 seconds into its run, and it stops within A's second, so
+    // only A's saved ID, not the checkpoint's time, keeps it from a rerun.
+    const stop = begin + 20;
+    vi.setSystemTime(stop * 1000);
+    const a = posted("a", stop);
+    before.fake.emit({ events: [a] });
+    await vi.waitFor(() => expect(ids(first.run)).toEqual(["a"]));
+    await first.ctx.fiber.dispose();
+    // B is posted while it is down; it starts again 30 seconds later.
+    const b = posted("b", stop + 10);
+    vi.setSystemTime((stop + 30) * 1000);
+    const second = await setup({
+      storage,
+      identities: agents.slice(0, 1).map((a) => ({ ...a })),
+      // Plugins still starting, as on the host before it connects its agents.
+      starting: true,
+      attention: false,
+    });
+    await vi.waitFor(() =>
+      expect(second.service.snapshot().running).toHaveLength(1),
+    );
+    const after = own(bot);
+    after.fake.history.push(a, b);
+    second.settleStartup();
+    connectAgent(second.service, agent, live(after));
+    if (historyFirst && recoverMentions)
+      await vi.waitFor(() => expect(ids(second.run)).toEqual(["b"]));
+    after.fake.emit({ events: [a, b], replay: true });
+    for (let i = 0; i < 10; i++)
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    return [...ids(first.run), ...ids(second.run)];
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 it.each(["history first", "replay first"])(
   "answers a mention posted while its host was down once, and none it answered (%s)",
   async (order) => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      const storage = memoryStorage() as AgentStore;
-      const agent = { key: bot, owner: viewer, pubkey: bot };
-      const ids = (run: {
-        mock: { calls: readonly { trigger: unknown }[][] };
-      }) =>
-        run.mock.calls.map(([job]) => {
-          const trigger = job?.trigger as { type: string; event: RelayEvent };
-          return trigger.type === "mention"
-            ? trigger.event.id.replace(/0+$/, "")
-            : trigger.type;
-        });
-      const proof = (item: RelayEvent) => {
-        proven.add(item);
-        return item;
-      };
-      const posted = (id: string, created_at: number) =>
-        proof(
-          event(id, {
-            pubkey: viewer,
-            created_at,
-            tags: [
-              ["h", channel],
-              ["p", bot],
-            ],
-          }),
-        );
-      const stop = Math.floor(Date.now() / 1000);
-      // The host answers A live, then stops in the same second.
-      const first = await setup({
-        storage,
-        identities: agents.slice(0, 1).map((a) => ({ ...a })),
-      });
-      await vi.waitFor(() =>
-        expect(first.service.snapshot().running).toHaveLength(1),
-      );
-      const before = own(bot);
-      connectAgent(first.service, agent, { ...before, recoverMentions: true });
-      const a = posted("a", stop);
-      before.fake.emit({ events: [a] });
-      await vi.waitFor(() => expect(ids(first.run)).toEqual(["a"]));
-      await first.ctx.fiber.dispose();
-      // B is posted while it is down; it starts again 30 seconds later.
-      const b = posted("b", stop + 10);
-      vi.setSystemTime((stop + 30) * 1000);
-      const second = await setup({
-        storage,
-        identities: agents.slice(0, 1).map((a) => ({ ...a })),
-        // Plugins still starting, as on the host before it connects its agents.
-        starting: true,
-        attention: false,
-      });
-      await vi.waitFor(() =>
-        expect(second.service.snapshot().running).toHaveLength(1),
-      );
-      const after = own(bot);
-      after.fake.history.push(a, b);
-      const replay = () => after.fake.emit({ events: [a, b], replay: true });
-      second.settleStartup();
-      connectAgent(second.service, agent, { ...after, recoverMentions: true });
-      // Catch-up reads B from history; the relay replays A and B too.
-      if (order === "history first")
-        await vi.waitFor(() => expect(ids(second.run)).toEqual(["b"]));
-      replay();
-      await vi.waitFor(() => expect(ids(second.run)).toEqual(["b"]));
-      for (let i = 0; i < 5; i++)
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      expect([...ids(first.run), ...ids(second.run)]).toEqual(["a", "b"]);
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(await restarted(true, order === "history first")).toEqual([
+      "a",
+      "b",
+    ]);
   },
 );
 
 it("starts an agent's own connection from now unless it recovers mentions", async () => {
-  const f = await setup({
-    identities: agents.slice(0, 1).map((a) => ({ ...a })),
-  });
-  await vi.waitFor(() => expect(f.service.snapshot().running).toHaveLength(1));
-  const mine = own(bot);
-  mine.fake.history.push(
-    event("old", {
-      pubkey: viewer,
-      created_at: Math.floor(Date.now() / 1000) - 30,
-      tags: [
-        ["h", channel],
-        ["p", bot],
-      ],
-    }),
-  );
-  connectAgent(f.service, { key: bot, owner: viewer, pubkey: bot }, mine);
-  for (let i = 0; i < 5; i++)
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  expect(f.run).not.toHaveBeenCalled();
+  expect(await restarted(false, true)).toEqual(["a"]);
 });

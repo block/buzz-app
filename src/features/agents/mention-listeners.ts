@@ -15,7 +15,7 @@ export class MentionListeners {
     private readonly storage: AgentStore,
     private readonly recovering: boolean | undefined,
     private readonly key = KEY,
-    restartKey = RESTART_KEY,
+    private readonly restartKey = RESTART_KEY,
   ) {
     const restart = storage.get(restartKey);
     const restarted = positions(restart);
@@ -34,11 +34,11 @@ export class MentionListeners {
 
   /** Saves the listening boundary before the app asks the host to quit. */
   prepareRestart() {
-    return this.storage.set(RESTART_KEY, JSON.stringify(this.listening));
+    return this.storage.set(this.restartKey, JSON.stringify(this.listening));
   }
 
   cancelRestart() {
-    return this.storage.set(RESTART_KEY, null);
+    return this.storage.set(this.restartKey, null);
   }
 
   recover(origin: string, viewer: string, scope: string, now: number) {

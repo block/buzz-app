@@ -32,6 +32,7 @@ mod decisions;
 mod deep_links;
 mod dock;
 mod draft_diagnostics;
+mod failure_record;
 mod huddle_window;
 use huddle_window::{
     huddle_window_action, huddle_window_open, huddle_window_reset_incoming, huddle_window_update,
@@ -116,6 +117,7 @@ mod relaunch;
 mod relay;
 mod relay_admin;
 mod relay_policy;
+mod release_version;
 mod saved_downloads;
 mod sign_out;
 mod speech;
@@ -1344,6 +1346,7 @@ pub fn run() {
             if let Some(message) = left {
                 sign_out::warn(message);
             }
+            failure_record::start(app);
             #[cfg(target_os = "linux")]
             {
                 use gtk::prelude::GtkSettingsExt;
@@ -1696,6 +1699,7 @@ pub fn run() {
                 if let Some(credentials) = webview.try_state::<credential_service::CredentialService>() {
                     credentials.page_load();
                 }
+                failure_record::page_started();
             }
             browser::page_load(webview, payload);
         })
@@ -1762,6 +1766,8 @@ pub fn run() {
             // The window-state plugin has just saved; record the scale it measured at.
             window_state::save_scale(app);
             shut_down(app);
+            failure_record::record(failure_record::Kind::App, failure_record::Outcome::Stopped);
+            failure_record::save();
             #[cfg(target_os = "macos")]
             relaunch::on_exit(app);
             // AppKit exits through libc exit(), whose C++ static destructors can

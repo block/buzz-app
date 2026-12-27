@@ -1297,7 +1297,7 @@ it.each(["MacIntel", "Linux x86_64"])(
     c.store.h(3, [[0, 150]]);
     c.driver.te();
     expect(c.calls).toEqual([]);
-    expect(c.viewport.max).toBe(platform === "MacIntel" ? 1500 : 1550);
+    expect(c.viewport.max).toBe(1500);
     await c.driver.ee(19, { align: "end" });
     c.driver.te();
     c.viewport.dispatchEvent(new Event("scroll"));

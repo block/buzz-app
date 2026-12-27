@@ -1,5 +1,5 @@
 diff --git a/lib/index.js b/lib/index.js
-index 107e6871c670d58f40ded2b03cac928983b64102..4a05b11d4be2b8bf279d8dad692e03d2bc92f031 100644
+index 107e6871c670d58f40ded2b03cac928983b64102..d39a859db14f885ffb9fda49a77bf511b4ac10f8 100644
 --- a/lib/index.js
 +++ b/lib/index.js
 @@ -6,6 +6,13 @@ import { jsx as c } from "react/jsx-runtime";
@@ -97,7 +97,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..4a05b11d4be2b8bf279d8dad692e03d2
          k: () => p,
 -        t: s,
 -        C: () => (S = w, w = 0, [ S, 2 === z ]),
-+        t: () => s() - held(),
++        t: () => s() - (wheel ? _ : 0),
 +        index: e => t(e - p + held()),
 +        C: () => (corrections += w, S = w, w = 0, [ S, 2 === z, page && !(page = !1) ]),
 +        // Keep resizing rows anchored without interrupting a native wheel.
@@ -219,7 +219,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..4a05b11d4be2b8bf279d8dad692e03d2
                case 8:
 -                z = 1;
 +                // Restore the full extent before an imperative jump to the end.
-+                held() && (d = 1, f = !0);
++                wheel && _ && (d = 1, f = !0);
 +                release(!0), z = 1, wheelShift = !1;
                  break;
  

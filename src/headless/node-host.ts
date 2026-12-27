@@ -114,6 +114,7 @@ const CLAUDE_STATUS_TIMEOUT_MS = 15_000;
 export async function toolStatus(
   id: string,
   from: NodeJS.ProcessEnv = process.env,
+  statusTimeoutMs = CLAUDE_STATUS_TIMEOUT_MS,
 ): Promise<"ready" | "missing" | "signed out"> {
   const [command = ""] = PROGRAMS[id] ?? [];
   const run = (args: readonly string[], timeout = 0) =>
@@ -121,19 +122,22 @@ export async function toolStatus(
       execFile(
         command,
         args,
-        { env: toolEnv(id, from), timeout },
+        // A probe that ignores SIGTERM must not keep `status` waiting.
+        { env: toolEnv(id, from), timeout, killSignal: "SIGKILL" },
         (error, stdout) => done({ failed: !!error, stdout }),
       ),
     );
   if ((await run(["--version"])).failed) return "missing";
   if (signedIn(id, from)) return "ready";
   // Claude Code's own sign-in is in its folder or, on macOS, the Keychain,
-  // so only Claude can say; signed out, it exits 1 and still answers.
+  // so only Claude can say. Signed out, it exits 1; a probe that fails or
+  // times out is no sign-in, whatever it printed first.
   if (id === "claude") {
-    const { stdout } = await run(
+    const { failed, stdout } = await run(
       ["auth", "status", "--json"],
-      CLAUDE_STATUS_TIMEOUT_MS,
+      statusTimeoutMs,
     );
+    if (failed) return "signed out";
     try {
       if ((JSON.parse(stdout) as { loggedIn?: unknown }).loggedIn === true)
         return "ready";

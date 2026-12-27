@@ -216,17 +216,34 @@ it("test_goose_signs_in_with_its_config_or_a_provider_and_credential", async () 
 });
 
 it("test_claude_signed_in_by_itself_is_ready", async () => {
-  // A `claude` that answers `auth status` as Claude Code does.
-  const claude = async (loggedIn: boolean) => {
+  // A `claude` that answers `auth status --json` with `body`, and refuses
+  // any other invocation but `--version`.
+  const claude = async (body: string) => {
     const bin = await mkdtemp(join(tmpdir(), "claude-bin-"));
     await writeFile(
       join(bin, "claude"),
-      `#!/bin/sh\n[ "$*" = --version ] && exit 0\n[ "$*" = "auth status --json" ] || exit 2\necho '{"loggedIn":${loggedIn}}'\nexit ${loggedIn ? 0 : 1}\n`,
+      [
+        "#!/bin/sh",
+        '[ "$#" = 1 ] && [ "$1" = --version ] && exit 0',
+        '[ "$#" = 3 ] && [ "$1" = auth ] && [ "$2" = status ] && [ "$3" = --json ] || exit 2',
+        body,
+        "",
+      ].join("\n"),
       { mode: 0o755 },
     );
     return { PATH: `${bin}:/usr/bin:/bin`, HOME: bin };
   };
-  expect(await toolStatus("claude", await claude(true))).toBe("ready");
-  expect(await toolStatus("claude", await claude(false))).toBe("signed out");
+  const answer = (loggedIn: boolean) =>
+    claude(`echo '{"loggedIn":${loggedIn}}'\nexit ${loggedIn ? 0 : 1}`);
+  expect(await toolStatus("claude", await answer(true))).toBe("ready");
+  expect(await toolStatus("claude", await answer(false))).toBe("signed out");
   expect(await toolStatus("claude", { PATH: "/nonexistent" })).toBe("missing");
+  // A probe that times out is no sign-in: one that ignores SIGTERM is still
+  // ended, and one that answered before it hung is not believed.
+  const ignoresTerm = await claude("trap '' TERM\nexec sleep 30");
+  expect(await toolStatus("claude", ignoresTerm, 200)).toBe("signed out");
+  const answersThenHangs = await claude(
+    `echo '{"loggedIn":true}'\nexec sleep 30`,
+  );
+  expect(await toolStatus("claude", answersThenHangs, 200)).toBe("signed out");
 });

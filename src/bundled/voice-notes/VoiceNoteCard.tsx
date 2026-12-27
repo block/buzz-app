@@ -76,6 +76,7 @@ function Player({
   const track = useRef<HTMLDivElement>(null);
   const progress = useRef<HTMLDivElement>(null);
   const attempt = useRef(0);
+  const playbackRequested = useRef(false);
   const [count, setCount] = useState(38);
   const [measured, setDuration] = useState(0);
   const duration = measured || taggedDuration;
@@ -126,6 +127,7 @@ function Player({
   }, []);
   useEffect(() => {
     const element = audio.current;
+    playbackRequested.current = false;
     if (element && source) element.src = source;
     return () => {
       attempt.current++;
@@ -179,7 +181,8 @@ function Player({
       element.pause();
       setLoading(false);
     });
-    if (error) element.load();
+    playbackRequested.current = true;
+    if (error || element.error) element.load();
     setError(false);
     setLoading(true);
     try {
@@ -356,6 +359,11 @@ function Player({
           paintProgress(0, duration);
         }}
         onError={(event) => {
+          // A passive preload must never schedule a reload over the first Play.
+          if (!playbackRequested.current) {
+            setMetadataReady(false);
+            return;
+          }
           if (recoverMedia(event.currentTarget)) return;
           setMetadataReady(false);
           releaseAudio(event.currentTarget);

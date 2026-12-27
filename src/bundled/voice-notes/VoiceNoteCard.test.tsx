@@ -88,3 +88,32 @@ it("shows a missing duration from metadata before Play", async () => {
   expect(screen.getByText("0:17")).toBeInTheDocument();
   expect(audio.paused).toBe(true);
 });
+
+it.each([2, 3])(
+  "keeps preload error %i quiet and plays on the first press",
+  async (code) => {
+    vi.mocked(invoke).mockResolvedValue(null);
+    const { VoiceNoteCard } = await import("./VoiceNoteCard");
+    const { container } = render(<VoiceNoteCard source={mediaUrl} />);
+    const audio = container.querySelector("audio");
+    if (!audio) throw new Error("Missing audio");
+    const play = vi.spyOn(audio, "play").mockResolvedValue();
+    Object.defineProperty(audio, "error", { value: { code } });
+    vi.useFakeTimers();
+    try {
+      fireEvent.error(audio);
+      expect(screen.queryByRole("alert")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Play voice note" }));
+      expect(audio.load).toHaveBeenCalledOnce();
+      expect(play).toHaveBeenCalledOnce();
+      fireEvent.playing(audio);
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(audio.load).toHaveBeenCalledOnce();
+      expect(
+        screen.getByRole("button", { name: "Pause voice note" }),
+      ).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);

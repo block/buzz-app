@@ -509,10 +509,11 @@ export type Window<Event extends Position> = Readonly<{
 }>;
 
 /** Whether a read timed out or lost its connection, so a smaller page may get
- * through. A relay that refused it, or is down or busy, is not asked again. */
+ * through. The relay answers 503 when its database cancels a slow query. A
+ * read that was refused, rate limited or cancelled is not asked again. */
 function cutShort(error: unknown) {
   if (error instanceof ReadError && error.status !== undefined)
-    return [408, 502, 504].includes(error.status);
+    return [408, 502, 503, 504].includes(error.status);
   // An agent's own reads reject with a string (`read` in
   // src-tauri/src/app_agents.rs).
   return (

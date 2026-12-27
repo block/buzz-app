@@ -141,6 +141,7 @@ it.each([
   new ReadError("unavailable", "Relay read timed out"),
   new ReadError("unavailable", "Relay request failed (504)", 504),
   new ReadError("unavailable", "Relay request failed (502)", 502),
+  new ReadError("unavailable", "Relay request failed (503)", 503),
   // Node's fetch, cut off partway through a response.
   new TypeError("terminated", { cause: new Error("other side closed") }),
   // The native client rejects with strings.

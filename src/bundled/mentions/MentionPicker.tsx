@@ -1,10 +1,4 @@
-import { selectProfiles } from "../../features/relay/profile-selection";
-import type { Profile } from "../../features/relay/contracts";
-
-const noAudienceSubscribe = () => () => {};
-const emptyProfilesMap: ReadonlyMap<string, Profile> = new Map();
-const emptyAudienceProfiles = () => emptyProfilesMap;
-import { useProfileGeneration } from "../../features/relay/react";
+import { useProfileGeneration, useProfiles } from "../../features/relay/react";
 import { TeamMentionAvatars } from "./TeamMentionAvatars";
 import {
   PopoverRoot,
@@ -26,15 +20,7 @@ import {
   CheckIcon,
   RobotIcon,
 } from "../../shared/design-system/icons/index";
-import {
-  useContext,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTeamMentions } from "./use-team-mentions";
 import { useMentionChoices } from "./use-mention-choices";
 import type { ComposerSession } from "../../features/messages/composer-session";
@@ -139,17 +125,10 @@ export function MentionPicker({
     audience?.recipients.length === 1
       ? (audience.recipients[0]?.pubkey ?? "")
       : "";
-  const audienceSelection = useMemo(
-    () =>
-      triggerRecipient
-        ? selectProfiles(session.profiles, [triggerRecipient])
-        : undefined,
-    [session.profiles, triggerRecipient],
-  );
-  const audienceProfiles = useSyncExternalStore(
-    audienceSelection?.subscribe ?? noAudienceSubscribe,
-    audienceSelection?.snapshot ?? emptyAudienceProfiles,
-    audienceSelection?.snapshot ?? emptyAudienceProfiles,
+  const audienceProfiles = useProfiles(
+    session.profiles,
+    triggerRecipient ? [triggerRecipient] : [],
+    { ensure: false },
   );
   const parentAdmission = !!channel && channel.channelType !== "solo";
   // A DM adds the agents tagged in it; its people stay references.

@@ -13,6 +13,19 @@ import userEvent from "@testing-library/user-event";
 import { createElement, StrictMode, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PluginRuntime } from "../../plugins/runtime";
+import { AgentsContext } from "../agents/react";
+import type { Agents } from "../agents/service";
+import {
+  agent,
+  human,
+  other,
+  root,
+  secondRoot,
+  fixture,
+  entry,
+  telemetry,
+  telemetryTurn,
+} from "../messages/typing-indicator-testing";
 import { setDetailsDisplayPreference } from "../messages/details-preference";
 import { ConversationService } from "./service";
 import type { RelaySession } from "../relay/session";
@@ -898,4 +911,150 @@ it("keeps a plugin video hidden on remount until a new seek request", () => {
   view.rerender(message(12, 3));
   expect(position()).toBe(12);
   expect(play).toHaveBeenCalledTimes(1);
+});
+
+function workingBubble(session: RelaySession) {
+  const host = new Context();
+  const connection = { session, generation: 1, scope: "test", status: "ready" };
+  const panels = [{ inline: true }];
+  const subscribe = () => () => {};
+  host.provide("relay", { snapshot: () => connection, subscribe } as never);
+  host.provide("panels", {
+    snapshot: () => panels,
+    subscribe,
+    resolve: () => panels[0],
+  } as never);
+  const runtime = new PluginRuntime(host, async () => ({ apply() {} }));
+  dispose.push(async () => {
+    await runtime.dispose();
+    await host.fiber.dispose();
+  });
+  const { TypingIndicator } = new ConversationService(host).ui;
+  if (!TypingIndicator) throw new Error("Missing working indicator");
+  return TypingIndicator;
+}
+
+it("limits the raised bubble and keyboard Stop to the selected agent and conversation", async () => {
+  const f = fixture();
+  const interrupt = vi.fn(() => new Promise<void>(() => {}));
+  const Bubble = workingBubble({
+    ...f.session,
+    agentActivity: { ...f.session.agentActivity, interrupt },
+  });
+  const user = userEvent.setup();
+  const request = {
+    agent,
+    channelId: "channel",
+    scope: "test",
+    messageId: "request",
+    threadRootId: root,
+    state: "working" as const,
+    startedAt: 1,
+    stoppable: true as const,
+  };
+  const work = { ...request, thread: true as const };
+  const elsewhere = [
+    { ...work, agent: other, messageId: "other" },
+    { ...work, threadRootId: secondRoot, messageId: "sibling" },
+    { ...work, channelId: "elsewhere", messageId: "unrelated" },
+  ];
+  f.update([], { local: elsewhere });
+  const view = render(
+    <Bubble channelId="channel" threadRootId={root} agentPubkey={agent} />,
+  );
+  expect(view.container).toBeEmptyDOMElement();
+  f.update([entry(human)], { local: [...elsewhere, work] });
+  const status = screen.getByRole("status");
+  await waitFor(() => expect(status).toHaveTextContent(/^Agent is working$/));
+  await user.tab();
+  await user.tab();
+  expect(screen.getByRole("button", { name: "Stop Agent" })).toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(interrupt).toHaveBeenCalledExactlyOnceWith(
+    agent,
+    "channel",
+    "request",
+  );
+  expect(
+    screen.getByRole("button", { name: /Agent stopping/ }),
+  ).toHaveTextContent("Stopping…");
+  expect(status).toHaveTextContent(/^Agent is stopping$/);
+  f.update([], { local: elsewhere });
+  expect(view.container).toBeEmptyDOMElement();
+  view.rerender(<Bubble channelId="channel" agentPubkey={agent} />);
+  expect(view.container).toBeEmptyDOMElement();
+  const channelWork = {
+    ...request,
+    messageId: "channel-work",
+    threadRootId: "channel-work",
+  };
+  f.update([], { local: [work, channelWork] });
+  await user.click(screen.getByRole("button", { name: /^Stop Agent/ }));
+  expect(interrupt).toHaveBeenLastCalledWith(agent, "channel", "channel-work");
+});
+
+it("offers remote Stop only with permission and never for another thread", async () => {
+  const f = fixture();
+  const Bubble = workingBubble(f.session);
+  const user = userEvent.setup();
+  const interrupt = vi.fn(async () => true);
+  const roster = { agents: [{ pubkey: agent, place: "elsewhere" }] };
+  let allowed = false;
+  const agents = {
+    subscribe: () => () => {},
+    snapshot: () => roster,
+    interruptible: () => allowed,
+    interrupt,
+  } as unknown as Agents;
+  const bubble = (threadRootId?: string) => (
+    <AgentsContext.Provider value={agents}>
+      <Bubble
+        channelId="channel"
+        threadRootId={threadRootId}
+        agentPubkey={agent}
+      />
+    </AgentsContext.Provider>
+  );
+  f.update([entry(other), entry(agent, secondRoot)]);
+  const view = render(bubble(root));
+  expect(view.container).toBeEmptyDOMElement();
+  f.update([entry(agent), entry(agent, secondRoot)]);
+  const trigger = screen.getByRole("button", { name: /Agent working/ });
+  await user.click(trigger);
+  expect(await screen.findByRole("dialog")).toBeVisible();
+  expect(screen.queryByRole("button", { name: /^Stop/ })).toBeNull();
+  allowed = true;
+  f.update([entry(agent), entry(agent, secondRoot)]);
+  await user.hover(trigger);
+  await user.click(screen.getByRole("button", { name: "Stop Agent" }));
+  expect(interrupt).toHaveBeenCalledExactlyOnceWith(
+    agent,
+    { channelId: "channel", threadRootId: root },
+    f.session.agentActivity,
+  );
+  view.rerender(bubble());
+  expect(view.container).toBeEmptyDOMElement();
+  const unknown = telemetryTurn("unknown");
+  const sibling = telemetryTurn(
+    "sibling",
+    `Scope: thread\nThread root: ${secondRoot}`,
+  );
+  f.update([], telemetry(unknown, sibling));
+  expect(view.container).toBeEmptyDOMElement();
+  f.update([{ pubkey: agent, channelId: "channel" }, entry(agent, secondRoot)]);
+  await user.click(screen.getByRole("button", { name: /Agent working/ }));
+  expect(await screen.findByRole("dialog")).toBeVisible();
+  expect(screen.queryByRole("button", { name: /^Stop/ })).toBeNull();
+
+  f.update(
+    [],
+    telemetry(unknown, sibling, telemetryTurn("main", "Scope: channel")),
+  );
+  await user.click(screen.getByRole("button", { name: "Stop Agent" }));
+  expect(interrupt).toHaveBeenCalledTimes(2);
+  expect(interrupt).toHaveBeenLastCalledWith(
+    agent,
+    { channelId: "channel", threadRootId: null },
+    f.session.agentActivity,
+  );
 });

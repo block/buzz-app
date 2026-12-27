@@ -6,7 +6,13 @@ import { PublishRejected } from "./outbox";
 import { isTransientFailure, readErrorKind } from "./errors";
 import { retryRead } from "./read-retry";
 import { yieldToHost } from "./yield";
-import { hasTag, newer, type ReadFilter, type RelayEvent } from "./events";
+import {
+  hasTag,
+  newer,
+  signedAsRequested,
+  type ReadFilter,
+  type RelayEvent,
+} from "./events";
 import { openMetadata } from "./discovery";
 import {
   currentStateFilters,
@@ -712,11 +718,7 @@ export function createChannelLifecycle({
           const signed = await writer.sign(structuredClone(template), signal);
           signal.throwIfAborted();
           if (
-            signed.pubkey !== viewer ||
-            signed.kind !== template.kind ||
-            signed.created_at !== template.created_at ||
-            signed.content !== template.content ||
-            JSON.stringify(signed.tags) !== JSON.stringify(template.tags) ||
+            !signedAsRequested(signed, template, viewer) ||
             getEventHash(signed) !== signed.id
           )
             throw new Error("Signer changed the channel lifecycle command");

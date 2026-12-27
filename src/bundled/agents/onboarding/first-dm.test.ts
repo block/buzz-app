@@ -779,7 +779,7 @@ it("moves an agent greeted by an earlier version onto its own onboarding, keepin
   expect(f.calls.filter((call) => call === "bind")).toHaveLength(1);
 });
 
-it("moves an agent greeted with the first agentic text, whose turn already removed its reminder, onto the current text on start, leaving the chat to its next real turn", async () => {
+it("updates an already greeted agent's first preview instructions without starting a new turn", async () => {
   const first = firstAgenticInstructions("wss://test.example", dm);
   const f = fixture({ instructions: first });
   writeView(scope, "onboarding-first-dm.v1", {
@@ -798,16 +798,10 @@ it("moves an agent greeted with the first agentic text, whose turn already remov
     expect(f.held()).toBe(onboardingInstructions("wss://test.example", dm)),
   );
   stop();
-  // Only the instructions change: no greeting, continuation or navigation.
-  // The current text sets the reminder up again from what exists on the
-  // agent's next turn, so nothing here posts or arms anything.
   expect(f.greet).not.toHaveBeenCalled();
   expect(f.create).not.toHaveBeenCalled();
   expect(f.navigation.open).not.toHaveBeenCalled();
   expect(f.calls.filter((call) => call === "bind")).toHaveLength(1);
-  expect(f.held()).toContain(
-    "Go by what exists now, not by what you did before, since an earlier version may have removed both too early",
-  );
 });
 
 it("moves a greeted agent onto the current text once its listing loads after its provider is ready, updating its instructions once", async () => {

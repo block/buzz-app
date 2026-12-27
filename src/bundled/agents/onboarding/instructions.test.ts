@@ -7,6 +7,7 @@ import {
   firstAgenticInstructions,
   FOLLOW_UP_WATCH,
   onboardingInstructions,
+  previousGuidedInstructions,
   retireScriptedOnboarding,
 } from "./instructions";
 
@@ -168,19 +169,23 @@ it("replaces an earlier scripted text only while the agent still holds it unedit
   expect(unbound.instructions.get).not.toHaveBeenCalled();
 });
 
-const fiveMinuteInstructions = onboardingInstructions(
-  community,
-  solo,
-).replaceAll("interval_secs 86400", "interval_secs 300");
-
 it.each([
   ["initial conversational", firstAgenticInstructions(community, solo)],
-  ["guided draft", fiveMinuteInstructions],
+  [
+    "guided draft",
+    previousGuidedInstructions(community, solo, "[Onboarding]", 300),
+  ],
+  [
+    "one-day draft",
+    previousGuidedInstructions(community, solo, "[Onboarding]", 86_400),
+  ],
   [
     "guided preview",
-    fiveMinuteInstructions.replace(
-      "[Onboarding]",
+    previousGuidedInstructions(
+      community,
+      solo,
       "[Onboarding, private demo]",
+      300,
     ),
   ],
 ])(
@@ -296,33 +301,8 @@ it("states the workflow's outcomes and safeguards, leaving the wording to the ag
   expect(text).toContain(
     "If they ask to stop or opt out at any point, do the same at once.",
   );
-  // One reminder, on whatever was last asked: an offer or a clarifying
-  // question counts, a declined or deferred one doesn't.
-  expect(text).toContain(
-    "Each message that asks them something onboarding waits on is the pending prompt, your greeting, an offer, a choice and a clarifying question included, while a question they declined or put off is not: send it with final set to false",
-  );
-  expect(text).toContain("take the event id the send returns");
-  expect(text).toContain(
-    "If the send reports failed or indeterminate, read this chat to find whether it was posted",
-  );
-  // Each prompt sets the reminder up from what exists now: an agent an
-  // earlier version greeted may have removed both too early, and a removed
-  // timer can't be rearmed.
-  expect(text).toContain(
-    "Go by what exists now, not by what you did before, since an earlier version may have removed both too early",
-  );
-  expect(text).toContain(
-    `check the Interest onboarding with interest_show and the timer ${FOLLOW_UP_WATCH} with watch_show. If the Interest is missing, create it with interest_set. If the timer is missing, add it with watch_add for that Interest, to this chat, with interval_secs 86400 and max_occurrences 1; only if it exists, move it with watch_rearm, interval_secs 86400 and max_occurrences one more than its used occurrences.`,
-  );
-  expect(text).not.toContain("The first time, create the Interest");
-  expect(text).toContain("it names that event id and what it asks");
-  expect(text).toContain(
-    "to send nothing if the owner or you wrote anything after that message, if they asked to stop, or if onboarding has moved past it",
-  );
-  expect(text).toContain("each unanswered prompt gets at most one nudge");
-  expect(text).toContain(
-    "Never ask again about something they declined or put off unless they bring it up.",
-  );
+  expect(text).toContain("On a daily onboarding reminder");
+  expect(text).not.toMatch(/watch_add|watch_rearm|interest_set/);
   expect(text).toContain("Never post as the owner.");
   // The earlier text ended onboarding at the first action.
   expect(firstAgenticInstructions(community, solo)).toContain(

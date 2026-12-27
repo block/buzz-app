@@ -1,4 +1,3 @@
-import { readSubthread } from "../../features/relay/subthread";
 import {
   mcpFingerprint,
   mcpGeneration,
@@ -96,20 +95,30 @@ import { threadReference } from "../../features/relay/thread-reference";
 import { turnChannel, turnOf } from "../../features/agent-harness/plugin-wake";
 import type { ClaudeModel, Settled, Spawn, ToolServer } from "./claude";
 import { type ClaudeNative, until } from "./native";
-import { appClient, readFile, relayKeyOf } from "../../buzz-mcp/app-client";
+import { appClient, readFile } from "../../buzz-mcp/app-client";
 import {
-  MemoryReads,
-  READ_TIMEOUT_MS,
+  CommunityTools,
+  replyTags,
+} from "../../features/agent-harness/community-tools";
+import {
   recentNotesSection,
+  recentNotesSectionResult,
 } from "../../features/agent-harness/core-memory";
-import { readAuthorNames } from "../../features/agent-harness/author-names";
+import {
+  readConversation,
+  unseenAfter,
+} from "../../features/agent-harness/conversation";
 import {
   readProject,
   worksElsewhere,
 } from "../../features/agent-harness/project";
 import {
+  composeBase,
   placeOf,
   replacedSections,
+  sectionsKey,
+  startedSections,
+  type StartedSections,
   sectionsOf,
 } from "../../features/agent-harness/sections/compose";
 import {
@@ -123,17 +132,14 @@ import type {
   SessionState,
   SessionUsage,
 } from "../../features/agents/service";
-import {
-  CONTEXT_LIMIT,
-  type Scope,
-  steerPrompt,
-  systemPrompt,
-  turnPrompt,
-} from "./prompt";
+import { type Scope, steerPrompt, systemPrompt, turnPrompt } from "./prompt";
 import {
   AgentSessions,
   type Attribute,
+  claudeBaseSectionUpdates,
   localSessions,
+  type PromptContext,
+  type PromptContextBase,
   type SavedSession,
   Spare,
 } from "./sessions";
@@ -245,21 +251,22 @@ const agentEnv = (
     ...(agent && mcpSlots?.length && { mcpSlots }),
   };
 };
-const CONVERSATION_READ_TIMEOUT_MS = 4_000;
-const CHAT = [9, 40002];
 
 type Entry = {
   project: ProjectSource;
   protected?: boolean;
   sessions: AgentSessions;
   config: Config;
-  /** The team sections of the latest run; a change restarts idle sessions. */
+  /** The team sections of the latest run. */
   team: string;
-  /** The agent's name, for its prompt; a rename restarts idle sessions. */
+  /** The agent's name, for its prompt. */
   name?: string;
-  /** Its `core` memory as its latest turn read it; a change restarts idle
-   * sessions, which resume with their history. */
+  /** Its `core` memory as its latest turn read it. */
   memory?: string | null | undefined;
+  /** Recent notes as its latest turn read them. */
+  notes?: string;
+  /** Whether a recent-notes read has already been attempted for this turn. */
+  notesRead?: boolean;
   /** The latest delivery's handle for tools without a routed turn. */
   handle?: AgentHandle;
   /** Where tools default to, with the active invocation's work handle. */
@@ -316,6 +323,49 @@ const listing = (added: readonly AddedTool[]): Listing => ({
       : tool,
 });
 
+/** Values that can change in the prompt a conversation first saved. */
+const promptContext = (
+  entry: Entry,
+  pubkey: string,
+  team: string,
+  memory: string | null | undefined,
+  notes: string | undefined,
+  base: string,
+  cwd: string,
+  baseParts: StartedSections,
+  baseUpdates: PromptContext["baseUpdates"],
+  repositories: string,
+  instructions: string | undefined,
+): PromptContext => {
+  const values = Object.fromEntries(
+    Object.entries({
+      base: `<base>\n${base}\n</base>`,
+      workspace: `<workspace>\nCurrent working directory: ${cwd}\n</workspace>`,
+      identity: entry.name ? `You are ${entry.name} (pubkey ${pubkey}).` : null,
+      repositories: repositories || null,
+      instructions: instructions ?? "",
+      team,
+      memory,
+      recentNotes: notes,
+    }).filter(([, value]) => value !== undefined),
+  ) as Record<string, string | null>;
+  return {
+    values,
+    fingerprints: Object.fromEntries(
+      Object.entries(values).map(([field, value]) => [
+        field,
+        sectionsKey({ value: JSON.stringify(value) }),
+      ]),
+    ),
+    baseParts,
+    ...(baseUpdates ? { baseUpdates } : {}),
+  };
+};
+const noPromptContext = (): PromptContext => ({
+  fingerprints: {},
+  values: {},
+});
+
 /** How long a session start waits for the agent's recent notes. */
 const NOTES_WAIT_MS = 2_000;
 /** What a remote Claude agent's Activity shows instead of its transcript. */
@@ -361,7 +411,7 @@ export class ClaudeRuntime {
     }
   >();
   private readonly agents = new Map<AgentKey, Entry>();
-  private readonly memoryReads = new MemoryReads();
+  private readonly community = new CommunityTools((key) => this.reads(key));
   private readonly listeners = new Set<() => void>();
   /** Each agent's last session list, kept until something changes so a view
    * reading it gets the same array back. */
@@ -1726,6 +1776,16 @@ export class ClaudeRuntime {
           });
           return {
             contextRoot: turn.contextRoot,
+            promptContext: entry.protected
+              ? undefined
+              : () =>
+                  this.currentContext(
+                    entry,
+                    agent,
+                    turn.promptBase(),
+                    turn.memory,
+                    turn.recentNotes,
+                  ),
             text:
               trigger.type === "mention" && trigger.resumed
                 ? `${text}\n\n${RESUMED_PROMPT}`
@@ -1738,7 +1798,10 @@ export class ClaudeRuntime {
           delivered = Promise.resolve({ ok: true, stopped: true });
           return;
         }
-        const { text: prepared, contextRoot } = await prompt(false);
+        const preparedTurn = await prompt(false);
+        let currentPromptContext =
+          preparedTurn.promptContext ?? noPromptContext;
+        const { text: prepared, contextRoot } = preparedTurn;
         if (interrupted) {
           // Stopped before Claude ran it: no proof Claude can sign in.
           delivered = Promise.resolve({ ok: true, stopped: true });
@@ -1782,9 +1845,12 @@ export class ClaudeRuntime {
           ...(wake
             ? {
                 refresh: async (fresh = false) => {
+                  const refreshed = await prompt(fresh);
+                  currentPromptContext =
+                    refreshed.promptContext ?? noPromptContext;
                   const text = this.review(
                     entry,
-                    (await prompt(fresh)).text,
+                    refreshed.text,
                     notes,
                     channel,
                     noteRoot,
@@ -1795,21 +1861,20 @@ export class ClaudeRuntime {
               }
             : {}),
           steer: steerPrompt(text),
-          fresh: async () =>
-            [
+          fresh: async () => {
+            const refreshed = await prompt(true);
+            currentPromptContext = refreshed.promptContext ?? noPromptContext;
+            return [
               turnContext,
-              this.review(
-                entry,
-                (await prompt(true)).text,
-                notes,
-                channel,
-                noteRoot,
-                key,
-              ),
+              this.review(entry, refreshed.text, notes, channel, noteRoot, key),
             ]
               .filter(Boolean)
-              .join("\n\n"),
+              .join("\n\n");
+          },
           ...(contextRoot ? { contextRoot } : {}),
+          ...(!entry.protected
+            ? { promptContext: () => currentPromptContext() }
+            : {}),
           activityScope: topLevel ? channel : replyRoot,
           ...(step ? { step } : {}),
           ...(action ? { action } : {}),
@@ -2037,8 +2102,20 @@ export class ClaudeRuntime {
     }
     const refused = await this.refusal(agent.key, delivery.synced?.effort);
     if (refused) return { ok: false, error: refused };
-    if (settings.scope !== "community")
-      entry.memory = await this.core(agent.key);
+    if (settings.scope !== "community") {
+      const [memory, notes] = await Promise.all([
+        this.core(agent.key),
+        recentNotesSectionResult((slug) =>
+          this.community.memories(agent.key, slug, {
+            stop: AbortSignal.timeout(NOTES_WAIT_MS),
+          }),
+        ),
+      ]);
+      entry.memory = memory;
+      entry.notesRead = true;
+      // A one-off run must use its own read, never the last chat's notes.
+      entry.notes = notes ?? "";
+    }
     const done =
       settings.scope === "community"
         ? communityTurn(
@@ -2047,7 +2124,22 @@ export class ClaudeRuntime {
             this.controls,
             `${agent.key}/${COMMUNITY_SESSION}`,
             async (signal) => {
-              entry.memory = await this.core(agent.key);
+              const [memory, notes] = await Promise.all([
+                this.core(agent.key),
+                recentNotesSectionResult((slug) =>
+                  this.community.memories(agent.key, slug, {
+                    stop: AbortSignal.timeout(NOTES_WAIT_MS),
+                  }),
+                ),
+              ]);
+              entry.memory = memory;
+              entry.notesRead = true;
+              entry.notes = notes ?? "";
+              const promptBase = await this.promptBase(
+                entry,
+                agent,
+                COMMUNITY_SESSION,
+              );
               const text = await prompt();
               if (text === undefined || !delivery.current())
                 return { ok: true };
@@ -2077,6 +2169,18 @@ export class ClaudeRuntime {
                   0,
                   {
                     current: () => !signal.aborted && delivery.current(),
+                    ...(entry.protected
+                      ? {}
+                      : {
+                          promptContext: () =>
+                            this.currentContext(
+                              entry,
+                              agent,
+                              promptBase(),
+                              memory,
+                              notes,
+                            ),
+                        }),
                     accepted: () =>
                       entry.contexts.set(COMMUNITY_SESSION, {
                         context: {},
@@ -2257,18 +2361,13 @@ export class ClaudeRuntime {
         kind: 9,
         content: `⚠️ I couldn't finish that: ${this.explain(error.slice(0, 500))}`,
         tags: [
-          ["h", channel],
           ...(topLevel
-            ? []
-            : [
-                ...(route ? [["e", route.root, "", "root"]] : []),
-                [
-                  "e",
-                  route?.parent ?? threadReference(event)?.rootId ?? event.id,
-                  "",
-                  "reply",
-                ],
-              ]),
+            ? replyTags(channel)
+            : replyTags(
+                channel,
+                route?.parent ?? threadReference(event)?.rootId ?? event.id,
+                route?.root,
+              )),
           ["p", agent.owner],
           ...failureTags(error),
         ],
@@ -2302,6 +2401,79 @@ export class ClaudeRuntime {
     };
   }
 
+  /** The prompt fields as the settings are when this is called. */
+  private currentContext(
+    entry: Entry,
+    agent: Pick<Agent, "key" | "pubkey">,
+    base: ReturnType<Awaited<ReturnType<ClaudeRuntime["promptBase"]>>>,
+    memory: string | null | undefined,
+    notes: string | undefined,
+  ) {
+    return promptContext(
+      entry,
+      agent.pubkey,
+      entry.team,
+      memory,
+      notes,
+      base.base,
+      base.cwd,
+      base.baseParts,
+      base.baseUpdates,
+      this.repositories(this.reads(agent.key)?.scope),
+      entry.config.instructions,
+    );
+  }
+
+  /** Gives the base prompt and folder a process would launch with, each time
+   * it is asked. It keeps no folder for the conversation: the turn may never
+   * run, and the launch reports one that is gone. */
+  private async promptBase(
+    entry: Entry,
+    agent: Pick<Agent, "key">,
+    key: string,
+  ) {
+    const resolved = async (path: string) => {
+      try {
+        return (
+          (await this.host.resolveDirectory?.(path, { create: false })) ?? path
+        );
+      } catch {
+        return path;
+      }
+    };
+    const assigned = () =>
+      this.reads(agent.key) ? this.folder(agent.key, key) : undefined;
+    const { workspace } = entry.config;
+    const before = assigned();
+    const [folder, home] = before
+      ? await Promise.all([resolved(before), resolved(workspace)])
+      : [];
+    return () => {
+      const now = assigned() ?? before;
+      const cwd = (now === before ? folder : now) || entry.config.workspace;
+      const facts = {
+        scope: entry.config.scope,
+        ...(now
+          ? {
+              ownFolder:
+                (entry.config.workspace === workspace ? home : undefined) ??
+                entry.config.workspace,
+            }
+          : {}),
+        place: placeOf(key),
+      };
+      const choices = sectionsOf(entry.handle, key);
+      const base = composeBase(facts, choices);
+      return {
+        base: base.text,
+        baseParts: startedSections(base.parts),
+        baseUpdates: (previous: PromptContextBase | undefined) =>
+          claudeBaseSectionUpdates(previous, facts, choices),
+        cwd,
+      };
+    };
+  }
+
   /** Where the event's turn goes, and what its prompt needs. */
   private async turn(
     entry: Entry,
@@ -2316,13 +2488,19 @@ export class ClaudeRuntime {
     route?: InvocationSubthread,
   ) {
     const reads = this.reads(agent.key);
-    const [summary, memory] = await Promise.all([
+    const [summary, memory, notes] = await Promise.all([
       reads?.channel(channelId),
       this.core(agent.key),
+      recentNotesSectionResult((slug) =>
+        this.community.memories(agent.key, slug, {
+          stop: AbortSignal.timeout(NOTES_WAIT_MS),
+        }),
+      ),
     ]);
-    // Read as each turn starts, so a change made in any conversation restarts
-    // this one's idle session on its next message.
+    // Read as each turn starts; changed fields go with the next user message.
     entry.memory = memory;
+    entry.notesRead = true;
+    if (notes !== undefined) entry.notes = notes;
     const dm = summary?.dm === true;
     const thread = threadReference(event);
     const rootId = route?.root ?? thread?.rootId ?? event.id;
@@ -2336,73 +2514,29 @@ export class ClaudeRuntime {
           ? rootId
           : undefined;
     const seen = fresh ? 0 : entry.sessions.seen(key, contextRoot);
-    // Read alongside the conversation: only a Solo chat's Canvas is handed over.
-    const canvas = reads?.canvas?.bind(reads);
     const owner = entry.handle?.owner;
-    const reading = solo
-      ? readProject(
-          canvas && owner ? () => canvas(channelId, owner) : undefined,
-          worksElsewhere(
-            reads ? this.folder(agent.key, key) : undefined,
-            sectionsOf(entry.handle, key),
-          ),
-        )
-      : Promise.resolve(undefined);
-    let earlier: readonly EventData[] = [];
-    // A chat its owner is still creating has nothing earlier to read.
-    if (reads && !summary?.starting && (thread || dm || topLevel))
-      try {
-        const budget = AbortSignal.timeout(CONVERSATION_READ_TIMEOUT_MS);
-        const events = await reads.read(
-          thread && !topLevel
-            ? [
-                {
-                  ids: [...new Set([rootId, ...(route ? [route.parent] : [])])],
-                  "#h": [channelId],
-                  limit: route ? 2 : 1,
-                },
-                { kinds: CHAT, "#h": [channelId], "#e": [rootId], limit: 200 },
-              ]
-            : [{ kinds: CHAT, "#h": [channelId], limit: CONTEXT_LIMIT + 1 }],
-          budget,
-        );
-        earlier = events
-          .filter(
-            (item) =>
-              CHAT.includes(item.kind) &&
-              item.tags.some(
-                ([key, value]) => key === "h" && value === channelId,
-              ) &&
-              item.id !== event.id &&
-              item.created_at <= event.created_at,
+    // Read alongside the conversation: only a Solo chat's Canvas is handed over.
+    const [conversation, loadedProject, folders] = await Promise.all([
+      readConversation(reads, {
+        label: "Claude",
+        event,
+        channelId,
+        channel: summary,
+        topLevel,
+        route,
+        unseen: unseenAfter(seen, agent.pubkey),
+      }),
+      solo
+        ? readProject(
+            reads,
+            owner,
+            channelId,
+            worksElsewhere(
+              reads ? this.folder(agent.key, key) : undefined,
+              sectionsOf(entry.handle, key),
+            ),
           )
-          .sort((a, b) => a.created_at - b.created_at);
-        if (route && event.id !== route.parent) {
-          earlier = (
-            await readSubthread(
-              earlier,
-              { channel: channelId, root: route.root, anchor: route.parent },
-              CHAT,
-              (filters) => reads.read(filters, budget),
-            )
-          ).events;
-        }
-      } catch (error) {
-        earlier = [];
-        console.warn("Claude could not read the conversation", error);
-      }
-    const unseen = earlier.filter(
-      (item) =>
-        item.created_at > seen && (!seen || item.pubkey !== agent.pubkey),
-    );
-    const signingAuthority = reads?.workflowAuthority();
-    const [names, loadedProject, folders] = await Promise.all([
-      readAuthorNames(
-        reads,
-        [event, ...unseen.slice(-CONTEXT_LIMIT)],
-        signingAuthority,
-      ),
-      reading,
+        : undefined,
       referencedFolders(event, owner, reads?.scope),
     ]);
     const commit = current();
@@ -2435,6 +2569,7 @@ export class ClaudeRuntime {
     ]
       .filter(Boolean)
       .join("\n\n");
+    const promptBase = await this.promptBase(entry, agent, key);
     return {
       key,
       event,
@@ -2453,12 +2588,12 @@ export class ClaudeRuntime {
         : thread
           ? { thread }
           : {}),
-      context: unseen,
+      ...conversation,
       contextRoot,
-      total: earlier.length + 1,
-      names,
+      memory,
+      recentNotes: notes,
+      promptBase,
       owner,
-      ...(signingAuthority ? { signingAuthority } : {}),
       ...(section ? { project: section } : {}),
       ...(scope === "community" && project
         ? { acceptProject: () => entry.project.resolve(channelId, project) }
@@ -2523,9 +2658,7 @@ export class ClaudeRuntime {
                 );
               return entry.sessions.captureProtectionContext(conversation);
             },
-            relayAuthor: this.reads(agent)?.relayAuthor?.(),
-            signingAuthority: relayKeyOf(this.reads(agent)),
-            searchFrom: this.reads(agent)?.searchFrom?.(),
+            ...this.community.options(agent),
             read: (path) =>
               this.target
                 ? this.target.readFile(path, { cwd })
@@ -2538,9 +2671,6 @@ export class ClaudeRuntime {
                       handle.protection.processProtection,
                     )
                   : this.native.readFile(path, cwd),
-            memories: (slug, strong) =>
-              this.memories(agent, slug, undefined, strong),
-            remembered: () => this.forget(agent),
             signal,
             callSignal: signal,
           });
@@ -2648,18 +2778,24 @@ export class ClaudeRuntime {
           entry.config.effort,
           entry.config.compactAt,
           entry.config.workspace,
-          entry.config.instructions,
-          entry.config.scope,
           mcpOf(entry.config, entry.handle),
           mcpGeneration(pubkeyOf(agent)),
-          entry.team,
-          entry.name,
-          entry.memory,
           addedKey(this.added()),
           this.credentials,
+          ...(entry.protected
+            ? [
+                entry.config.instructions,
+                entry.config.scope,
+                entry.team,
+                entry.name,
+                entry.memory,
+              ]
+            : []),
         ]),
-      // A change gives the session the new prompt at its next turn.
-      sections: (key) => replacedSections(sectionsOf(entry.handle, key)),
+      // Protected agents restart for section changes; protection can change
+      // while an entry is alive, so evaluate it for each comparison.
+      sections: (key) =>
+        entry.protected ? replacedSections(sectionsOf(entry.handle, key)) : "",
       launch: async (key) => {
         const { workspace, instructions, scope } = entry.config;
         const gate = entry.handle?.protection;
@@ -2672,20 +2808,34 @@ export class ClaudeRuntime {
         const resolve = this.host.resolveDirectory?.bind(this.host);
         const folder = assigned && (await existingFolder(resolve, assigned));
         const home = folder && (await resolve?.(workspace));
-        // Notes are read once per process: a new note doesn't restart a
-        // session, and a slow read starts it without them. Core memory is the
-        // copy the fingerprint holds, once a turn has read it.
+        // Reuse the memory and notes read with the turn that starts this
+        // process. A one-off launch reads them here instead.
         const [memory, notes] = await Promise.all([
           "memory" in entry ? entry.memory : this.core(agent),
-          recentNotesSection((slug) =>
-            this.memories(agent, slug, AbortSignal.timeout(NOTES_WAIT_MS)),
-          ),
+          "notes" in entry
+            ? (entry.notes ?? "")
+            : entry.notesRead
+              ? ""
+              : recentNotesSection((slug) =>
+                  this.community.memories(agent, slug, {
+                    stop: AbortSignal.timeout(NOTES_WAIT_MS),
+                  }),
+                ),
         ]);
         const shared = key ? entry.directories.get(key) : undefined;
         const directories = home ? [home, ...(shared ?? [])] : shared;
         const cwd = folder || workspace;
         const handle = entry.handle;
         const sections = sectionsOf(handle, key);
+        const repositories = this.repositories(this.reads(agent)?.scope);
+        const facts = {
+          scope,
+          ...(home ? { ownFolder: home } : {}),
+          place: placeOf(key),
+        };
+        const base = composeBase(facts, sections);
+        const baseUpdates = (previous: PromptContextBase | undefined) =>
+          claudeBaseSectionUpdates(previous, facts, sections);
         // Read once: for the names the agent's servers can't take, and for
         // the definitions the process copies.
         // A protected launch reads none.
@@ -2734,7 +2884,7 @@ export class ClaudeRuntime {
             scope,
             cwd,
             ...(home ? { workspace: home } : {}),
-            repositories: this.repositories(this.reads(agent)?.scope),
+            repositories,
             ...(entry.name
               ? { agent: { name: entry.name, pubkey: pubkeyOf(agent) } }
               : {}),
@@ -2745,35 +2895,29 @@ export class ClaudeRuntime {
             sections,
             place: placeOf(key),
           }),
+          ...(!gate
+            ? {
+                promptContext: promptContext(
+                  entry,
+                  pubkeyOf(agent),
+                  entry.team,
+                  memory,
+                  notes,
+                  base.text,
+                  cwd,
+                  startedSections(base.parts),
+                  baseUpdates,
+                  repositories,
+                  // The launched copy: a save since then is still unsent.
+                  instructions,
+                ),
+              }
+            : {}),
         };
       },
     });
     this.agents.set(agent, entry);
     return entry;
-  }
-
-  /** The agent's memory, or only entry `slug`, as its community's reads give
-   * it. `stop` ends the read sooner than its own limit. */
-  private memories(
-    agent: AgentKey,
-    slug?: string,
-    stop?: AbortSignal,
-    strong?: boolean,
-  ) {
-    const reads = this.reads(agent);
-    if (!reads) return Promise.reject(new Error("Buzz is not connected"));
-    const limit = AbortSignal.timeout(READ_TIMEOUT_MS);
-    return this.memoryReads.read(
-      reads,
-      pubkeyOf(agent),
-      stop ? AbortSignal.any([limit, stop]) : limit,
-      slug,
-      strong,
-    );
-  }
-  private forget(agent: AgentKey) {
-    const reads = this.reads(agent);
-    if (reads) this.memoryReads.forget(reads.connection, pubkeyOf(agent));
   }
 }
 

@@ -674,6 +674,7 @@ it("reads a growing rollout on from where it stopped, and whole again once rewri
       end: number,
       prefix?: string,
     ) => {
+      if (start === 0) whole.push(basename(file));
       const contents = await readFile(file);
       const hash = createHash("sha256").update(contents.subarray(0, start));
       if (hash.copy().digest("hex") !== prefix)
@@ -767,6 +768,27 @@ it("reads a growing rollout on from where it stopped, and whole again once rewri
     (await read({ spawn, readFile: host.readFile }))?.observations,
   ).toHaveLength(2);
   expect(whole).toHaveLength(beforeRewrite + 2);
+
+  // Stopped in the first of its pages: it asks for no other, nor for the file.
+  write(() => writeFileSync(path, history + pad.repeat(600)));
+  const stop = new AbortController();
+  const pages: number[] = [];
+  const readPage: typeof host.readFilePage = async (file, start, ...rest) => {
+    pages.push(start);
+    stop.abort();
+    return host.readFilePage(file, start, ...rest);
+  };
+  await expect(
+    readUsage(
+      { ...host, readFilePage: readPage },
+      { ...sol, name: "Sol" },
+      hour - HOUR,
+      stop.signal,
+    ),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(pages).toEqual([0]);
+  expect(whole).toHaveLength(beforeRewrite + 3);
 });
 
 it("counts records across pages of a large rollout, including a split UTF-8 model name, and rescans when changed", async () => {
@@ -988,7 +1010,6 @@ it("switches between warm and paged checkpoints across 50 MiB, preserving unrela
   const host = {
     spawn,
     readFile: async (path: string) => {
-      wholeReads += 1;
       if (readError) throw readError;
       if (file.length > limit) throw new Error(`${path} is larger than 50 MB`);
       return file;
@@ -1005,8 +1026,10 @@ it("switches between warm and paged checkpoints across 50 MiB, preserving unrela
       prefix?: string,
     ) => {
       if (prefix !== undefined) {
+        if (readError) throw readError;
         if (start > file.length || file.length > limit)
           throw new Error("Transcript size changed");
+        if (start === 0) wholeReads += 1;
         const hash = createHash("sha256").update(file.subarray(0, start));
         if (hash.copy().digest("hex") !== prefix)
           throw new Error("Transcript prefix changed");
@@ -1088,7 +1111,7 @@ it("switches between warm and paged checkpoints across 50 MiB, preserving unrela
   expect(shrunk?.observations.map(({ tokens }) => tokens.input)).toEqual([11]);
   expect(wholeReads).toBe(wholeBeforeShrink + 1);
 
-  // Unrelated readFile errors propagate without falling back to unverified pages.
+  // Unrelated read errors propagate without falling back to unverified pages.
   file = encoder.encode("rewritten\n");
   const statBeforeReadError = statCalls;
   const pagesBeforeReadError = unverifiedPages;

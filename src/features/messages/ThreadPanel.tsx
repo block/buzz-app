@@ -24,9 +24,11 @@ import {
   isVerifiedRelay,
   relayedRuns,
 } from "./activity-groups";
+import { WorkspacePluginRequests } from "../conversation/WorkspacePluginRequests";
 import { useWorkPlaces } from "../conversation/typing-presentation";
 import { RelayedRunPreview } from "./RelayedRunPreview";
 import { GutterMarkRun } from "./GutterMarkRun";
+import { useGutterArrivalPreview } from "./use-gutter-arrival-preview";
 import { useThreadTitlePresentation } from "./thread-title-preference";
 import { rememberAgentsPreference } from "./mention-preferences";
 import { DayDivider } from "./MessageTimestamp";
@@ -80,6 +82,7 @@ import {
 import { useProfileGeneration, useRowProfiles } from "../relay/react";
 import { diffPreview, rowProfileIds } from "../relay/membership";
 import { plainText } from "../markdown/plain-text";
+import { mediaTimeTargets, parseMediaTimeReply } from "./media-timecode";
 import { createMediaSeek, type MediaSeek } from "./collapsed-media";
 import type { DetailsState } from "./DetailsMessage";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
@@ -136,6 +139,11 @@ import {
   useRowMountPins,
   useThreadVirtualizer,
 } from "./thread-virtualizer/use-thread-virtualizer";
+
+export type MediaBranch = {
+  subthreadId: string;
+  sourceThreadId: string | undefined;
+};
 
 export type ThreadPanelProps = {
   intro?: ReactNode;
@@ -221,6 +229,7 @@ export type ThreadPanelProps = {
     seconds: number,
     hasComments?: boolean,
     attachments?: ChannelMessage["attachments"],
+    branch?: MediaBranch,
   ): void;
   canOpenLink?: ((target: string) => boolean) | undefined;
 };
@@ -989,7 +998,11 @@ function ThreadMessages({
     () => replyTree(snapshot.replies, snapshot.root?.id),
     [snapshot.replies, snapshot.root?.id],
   );
-  const titlePresentation = useThreadTitlePresentation(scope, channelId);
+  const titlePresentation = useThreadTitlePresentation(
+    scope,
+    channelId,
+    conversationKind,
+  );
   const leaves = useMemo(
     () =>
       (tree.children.get(undefined) ?? []).filter(
@@ -1566,15 +1579,60 @@ function ThreadMessages({
     () => new Set(topLevelGutterRuns.flatMap((run) => run.ids)),
     [topLevelGutterRuns],
   );
-  const foldedGutterIds = useMemo(
+  const foldedGutterRuns = useMemo(
     () =>
-      new Set(
-        topLevelGutterRuns
-          .filter((run) => !run.ids.some((id) => expandedActivity.has(id)))
-          .flatMap((run) => run.ids),
+      topLevelGutterRuns.filter(
+        (run) => !run.ids.some((id) => expandedActivity.has(id)),
       ),
     [topLevelGutterRuns, expandedActivity],
   );
+  const foldedGutterIds = useMemo(
+    () => new Set(foldedGutterRuns.flatMap((run) => run.ids)),
+    [foldedGutterRuns],
+  );
+  const previewArrivals =
+    titlePresentation === "gutter" &&
+    !body &&
+    (composerShown ?? active ?? true);
+  // A background repair can add history to an already ready thread. Only
+  // live deliveries and local sends can start a preview. Minimized plugin
+  // cards can share a mark with relays but keep their own presentation.
+  const incomingRelays = useRef(new Set<string>());
+  const sourceRoot = snapshot.root?.threadRootId ?? resolvedRoot;
+  useLayoutEffect(() => {
+    if (!previewArrivals || !sourceRoot) return;
+    const pending = incomingRelays.current;
+    const stop = session.subscribeIncoming?.((messages) => {
+      for (const message of messages) {
+        if (
+          message.channelId === channelId &&
+          message.threadRootId === sourceRoot &&
+          message.relayedFrom
+        )
+          pending.add(message.messageId);
+      }
+    });
+    return () => {
+      stop?.();
+      pending.clear();
+    };
+  }, [previewArrivals, session, channelId, sourceRoot]);
+  const arrivalRows = useMemo(() => {
+    if (!previewArrivals || !snapshot.root) return [];
+    // Anchor the hook's history cutoff at the root. Two live deliveries
+    // can arrive in reverse timestamp order.
+    const rows = [snapshot.root];
+    for (const reply of snapshot.replies) {
+      if (
+        !previousReplies.current.ids.has(reply.id) &&
+        isVerifiedRelay(reply) &&
+        !minimized.has(reply.id) &&
+        (reply.delivery || incomingRelays.current.has(reply.id))
+      )
+        rows.push(reply);
+    }
+    return rows;
+  }, [previewArrivals, snapshot.root, snapshot.replies, minimized]);
   // Relays hidden inside an unexpanded gutter mark start closed when that mark
   // is plain-clicked open later, while open relays leaving an expanded tray
   // (e.g. when their first nested reply arrives) stay expanded inline.
@@ -1809,6 +1867,73 @@ function ThreadMessages({
     },
   });
   const { controller } = virtual;
+  const {
+    active: activeArrival,
+    exiting: exitingArrival,
+    pulse,
+    reducedMotion,
+    getProgress,
+    subscribeProgress,
+    dismiss: dismissArrival,
+    setPaused,
+  } = useGutterArrivalPreview({
+    enabled: previewArrivals,
+    runs: foldedGutterRuns,
+    rows: arrivalRows,
+    windowStatus: countsArrivals(snapshot) ? "ready" : "loading",
+    awaitingHead: !!snapshot.recovering,
+    loadingOlder:
+      snapshot.readKind === "older" && snapshot.status === "loading",
+    detached: false,
+    scrollerRef: scroller,
+    // Closing a tray can leave the reader at the bottom without restoring follow.
+    isAtBottom: () =>
+      controller.positioned &&
+      (controller.following || controller.nearBottom()),
+    viewer: session.viewer,
+    compact: density === "compact",
+    expandedIds: expandedActivity,
+  });
+  // Only observe scrolling while a card is visible. Keep virtual list
+  // movement out of the panel's render path.
+  useLayoutEffect(() => {
+    if (!activeArrival) return;
+    const dismissIfAway = () => {
+      if (controller.getSnapshot().showJump) dismissArrival();
+    };
+    dismissIfAway();
+    return controller.subscribe(dismissIfAway);
+  }, [activeArrival, controller, dismissArrival]);
+  const arrivalFor = useCallback(
+    (runId: string | undefined) => {
+      if (!runId) return;
+      const active = activeArrival?.runId === runId ? activeArrival : undefined;
+      const exiting =
+        exitingArrival?.runId === runId ? exitingArrival : undefined;
+      const pulseSide = pulse?.runId === runId ? pulse.side : undefined;
+      if (!active && !exiting && !pulseSide) return;
+      return {
+        active,
+        exiting,
+        pulseSide,
+        reducedMotion,
+        getProgress,
+        subscribeProgress,
+        onDismiss: () => dismissArrival(runId),
+        onPauseChange: setPaused,
+      };
+    },
+    [
+      activeArrival,
+      exitingArrival,
+      pulse,
+      reducedMotion,
+      getProgress,
+      subscribeProgress,
+      dismissArrival,
+      setPaused,
+    ],
+  );
   const openedDetails = useCallback(
     (id: string) => {
       if (id !== latestId.current || handledAutoOpen.has(id)) return;
@@ -2346,50 +2471,71 @@ function ThreadMessages({
         seconds,
         hasMediaComments,
         attachments,
+        ...(subthreadId ? [{ subthreadId, sourceThreadId }] : []),
       );
     },
-    [rootId, onOpenMediaReview, hasMediaComments],
+    [rootId, onOpenMediaReview, hasMediaComments, subthreadId, sourceThreadId],
   );
-  // Without a selected viewer, bare timecodes need one unambiguous video.
-  const videoUrls = new Set(
-    [snapshot.root, snapshot.target, ...snapshot.replies].flatMap(
-      (row) =>
-        row?.attachments
-          .filter((item) => item.kind === "video")
-          .map((item) => item.url) ?? [],
-    ),
+  const targetFor = useMemo(
+    () =>
+      mediaTimeTargets(
+        snapshot.target ? [...rows, snapshot.target] : rows,
+        rootId,
+      ),
+    [rows, snapshot.target, rootId],
   );
-  const videoOwner =
-    videoUrls.size === 1
-      ? [snapshot.root, snapshot.target, ...snapshot.replies].find((row) =>
-          row?.attachments.some((item) => item.kind === "video"),
-        )
-      : undefined;
-  const videoAttachment = videoOwner?.attachments.find(
-    (item) => item.kind === "video",
-  );
-  const canSeekVideo =
-    !!videoAttachment && (videoOwner?.id === rootId || !!onOpenMediaReview);
-  const handleMediaTime = useCallback(
-    (seconds: number) => {
-      if (!videoOwner || !videoAttachment) return;
-      if (onOpenMediaReview) {
-        // Open the connected video at the comment, including root attachments.
-        openRootMedia(videoOwner.id, videoAttachment, Math.max(0, seconds - 3));
-        return;
+  const viewerAvailable = !localOnly && !!onOpenMediaReview && !!rootId;
+  const inline =
+    snapshot.root?.attachments.filter((item) => item.kind === "video")
+      .length === 1;
+  // A reply can outlive its video's owner. Resolve again on click against
+  // the committed thread, without changing callbacks on every arrival.
+  const currentTarget = useRef(targetFor);
+  useLayoutEffect(() => {
+    currentTarget.current = targetFor;
+  }, [targetFor]);
+  const seekHandler = useMemo(() => {
+    const handlers = new WeakMap<ChannelMessage, (seconds: number) => void>();
+    return (comment: ChannelMessage) => {
+      let seek = handlers.get(comment);
+      if (!seek) {
+        seek = (seconds: number) => {
+          const target = currentTarget.current(comment);
+          if (!target) return;
+          const { owner, attachment } = target;
+          if (viewerAvailable)
+            openRootMedia(owner.id, attachment, Math.max(0, seconds - 3));
+          else if (inline && owner.id === rootId)
+            setMediaSeek((current) =>
+              createMediaSeek(
+                scope,
+                owner,
+                seconds,
+                (current?.request ?? 0) + 1,
+              ),
+            );
+        };
+        handlers.set(comment, seek);
       }
-      setMediaSeek((current) =>
-        createMediaSeek(
-          scope,
-          videoOwner,
-          seconds,
-          (current?.request ?? 0) + 1,
-        ),
-      );
+      return seek;
+    };
+  }, [viewerAvailable, openRootMedia, inline, rootId, scope]);
+  const seekFor = useCallback(
+    (comment: ChannelMessage) => {
+      const target = targetFor(comment);
+      if (
+        !target ||
+        comment.diff ||
+        !parseMediaTimeReply(comment.forward?.note ?? comment.content)
+      )
+        return;
+      if (!viewerAvailable && (!inline || target.owner.id !== rootId)) return;
+      return seekHandler(comment);
     },
-    [scope, videoOwner, videoAttachment, onOpenMediaReview, openRootMedia],
+    [targetFor, viewerAvailable, inline, rootId, seekHandler],
   );
   useLayoutEffect(() => {
+    incomingRelays.current.clear();
     const previous = previousReplies.current;
     const complete = countsArrivals(snapshot);
     // Initial traversal has no baseline. Once complete, retain the last
@@ -2793,6 +2939,7 @@ function ThreadMessages({
       ) => {
         const recordedActivity = presentation.byRow.get(entry.id);
         const requestId = presentation.replyRequests.get(entry.id);
+        const onMediaTime = seekFor(entry);
         return (
           <MessageRow
             localOnly={localOnly}
@@ -2847,7 +2994,7 @@ function ThreadMessages({
             detailsState={detailsState}
             latest={!inside && entry.id === lastMessage?.id}
             conversationKind={conversationKind}
-            {...(canSeekVideo ? { onMediaTime: handleMediaTime } : {})}
+            {...(onMediaTime ? { onMediaTime } : {})}
             {...(!localOnly && onOpenMediaReview && rootId
               ? { onOpenMediaReview: openRootMedia }
               : {})}
@@ -2905,6 +3052,7 @@ function ThreadMessages({
                 <GutterMarkRun
                   minimized={minimized}
                   run={group}
+                  arrival={arrivalFor(group.ids[0])}
                   renderMembership={() => null}
                   gutterMarks={extensions?.gutterMarks}
                   session={session}
@@ -3034,6 +3182,7 @@ function ThreadMessages({
       );
     },
     [
+      arrivalFor,
       stableActivity,
       anchoredAgents,
       workPlaces,
@@ -3062,8 +3211,7 @@ function ThreadMessages({
       detailsState,
       lastMessage?.id,
       conversationKind,
-      canSeekVideo,
-      handleMediaTime,
+      seekFor,
       onOpenMediaReview,
       rootId,
       openRootMedia,
@@ -3351,7 +3499,7 @@ function ThreadMessages({
   const latestReply = newestReply(() => true);
   const latestPublic = newestReply((row) => row.audience !== "agents");
   return (
-    <MessageEditScope>
+    <MessageEditScope threadRootId={knownRoot}>
       {!body && !localOnly && (
         <Reading
           session={session}
@@ -3384,6 +3532,9 @@ function ThreadMessages({
         />
       )}
       {body?.(snapshot.replies.slice(-WORKSPACE_BODY_RECENT_ROWS))}
+      {body && !localOnly && extensions?.messages && (
+        <WorkspacePluginRequests registry={extensions.messages} rows={rows} />
+      )}
       {body && unavailableNotice}
       {body && readStatus}
 
@@ -3411,9 +3562,13 @@ function ThreadMessages({
           data-positioning={positioning || undefined}
           data-trailing={trailing ? "" : undefined}
           onFocus={(event) => {
-            const focusedRow =
-              event.target.closest<HTMLElement>("[data-message-id]");
-            const id = focusedRow?.dataset.messageId;
+            // Keep the mark mounted so dismissing a focused preview can
+            // return focus to it even after a jump outside the viewport.
+            const focusedRow = event.target.closest<HTMLElement>(
+              "[data-message-id], [data-arrival-item]",
+            );
+            const id =
+              focusedRow?.dataset.messageId ?? focusedRow?.dataset.arrivalItem;
             setFocusedMessageId(id && kept.has(id) ? id : undefined);
             controller.setPortalFocus(
               focusedRow && id && !rowsRef.current?.contains(focusedRow)

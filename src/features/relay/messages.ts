@@ -566,6 +566,7 @@ export function createMessages(
     attachments: readonly UploadedAttachment[],
     references: readonly string[],
     picks: MentionPicks,
+    threadTitle = false,
   ) => {
     if (!channelId) throw new Error("A channel is required");
     const message = attachmentMessage(content, attachments, relayOrigin);
@@ -574,6 +575,7 @@ export function createMessages(
       content: text(message.content),
       tags: [
         ["h", channelId],
+        ...(threadTitle ? [["thread-title", "1"]] : []),
         ...mentionTags(channelId, withDmAgents(channelId, mentions)),
         ...referenceTags(references),
         ...pickTags(channelId, mentions, picks),
@@ -697,6 +699,7 @@ export function createMessages(
       recovery?: OutboxRecovery,
       references: readonly string[] = [],
       picks: MentionPicks = {},
+      threadTitle?: boolean,
     ) {
       const out = writer(9, channelId);
       return out.send(
@@ -707,6 +710,7 @@ export function createMessages(
           attachments,
           references,
           picks,
+          threadTitle,
         ),
         ...(recovery ? [recovery] : []),
       );
@@ -719,6 +723,7 @@ export function createMessages(
       attachments: readonly UploadedAttachment[] = [],
       references: readonly string[] = [],
       picks: MentionPicks = {},
+      threadTitle?: boolean,
     ) {
       if (!canWrite(channelId))
         throw new Error("You don’t have write access to this conversation.");
@@ -729,6 +734,7 @@ export function createMessages(
         attachments,
         references,
         picks,
+        threadTitle,
       );
     },
     /** Forward only the reconciled row supplied by an authorized source reader. */
@@ -1029,6 +1035,24 @@ export function createMessages(
         row.attachmentSourceId,
       );
       if (!decision.content.trim()) throw new Error("Message is empty");
+      // Recheck after the relay reads. A newer title would supersede even
+      // a refused edit, because Retry sends the same signed event.
+      if (
+        outbox
+          .snapshot()
+          .some(
+            ({ event, delivery }) =>
+              event.kind === 40003 &&
+              delivery !== "accepted" &&
+              delivery !== "seen" &&
+              event.tags.some(
+                ([name, id]) => name === "e" && id === original.id,
+              ),
+          )
+      )
+        throw new Error(
+          "Finish or discard the pending edit before changing the message display.",
+        );
       return outbox.send({
         kind: 40003,
         content: decision.content,

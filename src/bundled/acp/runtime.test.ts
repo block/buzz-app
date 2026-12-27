@@ -17,7 +17,7 @@ import { pubkeyOf } from "../../features/agents/membership";
 import { type AgentReads, ownerReads } from "../../features/agents/reads";
 import { localOwed, localSessions } from "./sessions";
 import { localStore, type AgentStore } from "../../features/agents/store";
-import type { RelayEvent } from "../../features/relay/events";
+import type { ReadFilter, RelayEvent } from "../../features/relay/events";
 import { mcpFailureNote, mcpFailures } from "../../features/agents/mcp-servers";
 
 vi.mock("../../features/agents/mcp-servers", async (importOriginal) => ({
@@ -111,11 +111,14 @@ function setup(
     gone = [],
     viewer = alice,
     ownListing,
+    ownDm = false,
   }: {
     /** Who the community session is signed in as. */
     viewer?: string;
     /** The memory of the agent connected as itself, through its own reads. */
     ownListing?: AgentReads["memoryListing"];
+    /** The channel is a DM that only the agent is in. */
+    ownDm?: boolean;
     /** Folders that no longer exist. */
     gone?: readonly string[];
     /** Agent storage, which desktop keeps apart from `storage`. */
@@ -155,17 +158,18 @@ function setup(
         return () => listeners.delete(listener);
       },
       list: () => ({
-        ...(loading ? { status: "loading" } : {}),
-        channels: loading
-          ? []
-          : [
-              {
-                id: channel,
-                name: "general",
-                channelType: solo ? "solo" : dm ? "dm" : "stream",
-                members: [],
-              },
-            ],
+        ...(loading ? { status: "loading" } : ownDm ? { status: "ready" } : {}),
+        channels:
+          loading || ownDm
+            ? []
+            : [
+                {
+                  id: channel,
+                  name: "general",
+                  channelType: solo ? "solo" : dm ? "dm" : "stream",
+                  members: [],
+                },
+              ],
       }),
     },
     relayAuthor: "relay-author",
@@ -236,8 +240,20 @@ function setup(
     storage,
     agentStore,
     (key) => {
-      const reads = ownListing && ownerReads(relay, pubkeyOf(key));
-      return reads && { ...reads, memoryListing: ownListing };
+      const reads =
+        ownListing || ownDm ? ownerReads(relay, pubkeyOf(key)) : undefined;
+      return (
+        reads && {
+          ...reads,
+          ...(ownListing ? { memoryListing: ownListing } : {}),
+          ...(ownDm
+            ? {
+                channel: async () => ({ dm: true, members: [] }),
+                channelLabel: () => ({ name: "", channelType: "dm" }),
+              }
+            : {}),
+        }
+      );
     },
   );
   const published: { content: string; tags: string[][] }[] = [];
@@ -328,6 +344,20 @@ async function reported(
     });
   });
 }
+
+/** A relay read that answers only what its filters ask for. */
+const honouring =
+  (seen: RelayEvent[]) =>
+  async (filters: { ids?: string[]; "#e"?: string[] }[]) =>
+    seen.filter((event) =>
+      filters.some((f) =>
+        f.ids
+          ? f.ids.includes(event.id)
+          : f["#e"]
+            ? event.tags.some((t) => t[0] === "e" && t[1] === f["#e"]?.[0])
+            : true,
+      ),
+    );
 
 describe("AcpRuntime", () => {
   it("runs an owner's mention in the confirmed harness, with Buzz tools over HTTP MCP", async () => {
@@ -994,6 +1024,51 @@ describe("AcpRuntime", () => {
     );
   });
 
+  it("shows a DM that only the agent is in as one conversation", async () => {
+    const config = await confirmed();
+    const earlier = { ...message("1", "Ship it on Friday"), created_at: 1 };
+    const { fake, deliver, sync } = setup(
+      {},
+      { ownDm: true, read: async () => [earlier] },
+    );
+    sync(config);
+    await deliver(message("2", "@Opal when?"), config).run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+    expect(fake.harnesses[0]?.turns[0]?.text).toContain("Ship it on Friday");
+  });
+
+  it("fills a deleted message's place in the prompt with an older one", async () => {
+    const config = await confirmed();
+    const earlier = Array.from({ length: 13 }, (_, i) => ({
+      ...message(String(i + 10), `Note ${i + 1}.`),
+      created_at: i + 1,
+    }));
+    const deletion = {
+      ...message("98", ""),
+      kind: 5,
+      tags: [
+        ["h", channel],
+        ["e", earlier[12]?.id ?? ""],
+      ],
+    };
+    const { fake, deliver, sync } = setup(
+      {},
+      {
+        dm: true,
+        read: async ([filter]) =>
+          (filter as Partial<ReadFilter>).kinds?.includes(5)
+            ? [deletion]
+            : earlier,
+      },
+    );
+    sync(config);
+    await deliver(message("99", "@Opal hello"), config).run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+    const prompt = fake.harnesses[0]?.turns[0]?.text;
+    expect(prompt).toContain('"Note 1."');
+    expect(prompt).not.toContain('"Note 13."');
+  });
+
   it("runs an addressed wake in its thread, with its own prompt", async () => {
     const config = await confirmed();
     const { fake, runtime, sync, workingUntil } = setup();
@@ -1050,7 +1125,7 @@ describe("AcpRuntime", () => {
     );
     const { fake, sync, deliver } = setup(
       { hold: true },
-      { read: async () => [a, aLater, b, bDone, bFix] },
+      { read: honouring([a, aLater, b, bDone, bFix]) },
     );
     sync(config);
     const resume = (event: RelayEvent) =>
@@ -1624,20 +1699,6 @@ describe("AcpRuntime", () => {
       ...event,
       tags: [...event.tags, ["e", root.repeat(64).slice(0, 64), "", "reply"]],
     });
-    /** A relay that honours id, thread and channel filters over `seen`. */
-    const honouring =
-      (seen: RelayEvent[]) =>
-      async (filters: { ids?: string[]; "#e"?: string[] }[]) =>
-        seen.filter((event) =>
-          filters.some((f) =>
-            f.ids
-              ? f.ids.includes(event.id)
-              : f["#e"]
-                ? event.tags.some((t) => t[0] === "e" && t[1] === f["#e"]?.[0])
-                : true,
-          ),
-        );
-
     it("keeps a thread-scoped session to its own thread's messages", async () => {
       const config = await confirmed({ scope: "thread" });
       const b = under("1", at(message("3", "@Opal late b"), 90));
@@ -1876,6 +1937,7 @@ describe("AcpRuntime", () => {
     );
     const [row] = runtime.conversations(self);
     expect(row?.replayable).toBe(true);
+    expect(runtime.readableRows(self, row ? [row] : [])).toEqual([row]);
     const before = fake.harnesses.length;
     await runtime.transcript(
       self,
@@ -2119,6 +2181,27 @@ describe("AcpRuntime", () => {
     }
   });
 
+  it.each([
+    ["claude-x", [["buzz:model-unavailable", "claude-x"]]],
+    // Not its owner's pick, so it may be anything the harness said.
+    ["SENTINEL", []],
+  ])("tags a failed reply with only its own model (%s)", async (id, tags) => {
+    const config = await confirmed({ model: "claude-x" });
+    const { runtime, deliver, sync, published, workingUntil } = setup({
+      promptError: {
+        code: -32603,
+        message: `The model \`${id}\` does not exist`,
+      },
+    });
+    sync(config);
+    await deliver(message("1", "@Opal hello"), config).run;
+    await reported(runtime, workingUntil);
+    expect(published).toHaveLength(1);
+    expect(
+      published[0]?.tags.filter(([name]) => name === "buzz:model-unavailable"),
+    ).toEqual(tags);
+  });
+
   it("retires an agent once its sessions and processes have stopped", async () => {
     const config = await confirmed();
     const { fake, deliver, sync, runtime } = setup({
@@ -2140,6 +2223,33 @@ describe("AcpRuntime", () => {
     await retiring;
     expect(await joined).toBe(true);
     expect(runtime.sessions(self)).toEqual([]);
+  });
+
+  it("shows a conversation only while the owner can read its channel", async () => {
+    const { runtime, storage, sync, listed } = setup(
+      {
+        capabilities: { mcpCapabilities: { http: true }, loadSession: true },
+        replay: [
+          {
+            sessionUpdate: "user_message_chunk",
+            content: { type: "text", text: "Ship it on Friday" },
+          },
+        ],
+      },
+      { listing: true },
+    );
+    sync(await confirmed());
+    localSessions(storage, self).set(channel, { at: 1, id: "old" });
+    const read = () =>
+      runtime.transcript(self, channel, new AbortController().signal);
+    const rows = runtime.conversations(self);
+    expect(rows).toHaveLength(1);
+    expect(runtime.readableRows(self, rows)).toEqual([]);
+    expect((await read())?.turns).toEqual([]);
+    listed();
+    // The same cached list, checked again.
+    expect(runtime.readableRows(self, rows)).toEqual(rows);
+    expect(JSON.stringify(await read())).toContain("Ship it on Friday");
   });
 
   it("names a replayed request's author as the community knows them", async () => {

@@ -164,11 +164,14 @@ export type {
 } from "../features/panels/service";
 export type { PanelSplit } from "../features/panels/usePanelSplit";
 export type { MarkdownProps } from "../features/messages/PluginMarkdown";
+export type { TypingIndicatorProps } from "../features/conversation/EmbeddedTypingIndicator";
 export type { MessageBubbleProps } from "../features/messages/MessageBubble";
 export type { MessageBodyProps } from "../features/messages/PluginMessageBody";
 export type { SmallCardProps } from "../features/messages/SmallCard";
 export type { ImageViewerProps } from "../features/messages/ImageViewer";
 export type { Conversation } from "../features/conversation/service";
+export type { DraftMessage } from "../features/messages/draft-message";
+export type { MentionDraft } from "../features/messages/mention-draft";
 export type { ChannelMembersDialogProps } from "../bundled/channels/ChannelMembersDialog";
 export type {
   ChannelGeneralAccessProps,
@@ -232,6 +235,7 @@ export type {
   DetailsPolicy,
   DetailsPolicyContext,
   OutgoingMessage,
+  OutgoingTitlePolicy,
   SendGate,
   TargetOpener,
 } from "../features/conversation/contracts";
@@ -313,6 +317,18 @@ export type {
   NavigationToolbarContentProps,
   NavigationToolbar,
 } from "../features/navigation/toolbar";
+export type {
+  RegisteredWorkflowPageView,
+  WorkflowControlParts,
+  WorkflowPageItem,
+  WorkflowPageView,
+  WorkflowPageViewProps,
+  WorkflowPageViews,
+} from "../features/workflows/page-views";
+export type {
+  WorkflowDefinition,
+  WorkflowReference,
+} from "../features/workflows/types";
 export type {
   OpenTarget,
   NavigationScope,

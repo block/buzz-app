@@ -910,6 +910,30 @@ it("shows the card's connection and read failures with their recovery", async ()
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
+it("asks again for a card name whose read failed when the channel list refreshes", async () => {
+  let offline = true;
+  let failed = 0;
+  const h = fixture({
+    beforeQuery(filter) {
+      if (!offline || !filter.kinds?.includes(0)) return;
+      failed++;
+      throw new Error("profiles offline");
+    },
+  });
+  h.addEvent(profile(h.late, { name: "Late person" }));
+  h.addEvent(
+    message(h.late, "room", "Late mention", 30, [["p", h.viewer.pubkey]]),
+  );
+  render(previewAt(h));
+  await waitFor(() => expect(previewRows()).toHaveLength(3));
+  await waitFor(() => expect(failed).toBeGreaterThan(0));
+  await act(async () => {});
+  expect(screen.queryByText(/Late person/)).not.toBeInTheDocument();
+  offline = false;
+  act(() => h.owner.session.channels.refreshList?.());
+  expect(await screen.findByText(/Late person/)).toBeInTheDocument();
+});
+
 it("refreshes the card's failed activity once its roster Retry recovers", async () => {
   const h = fixture();
   render(previewAt(h));
@@ -3415,6 +3439,7 @@ it.each([false, true])(
       {
         target: { kind: "thread", channelId: "room", rootId: root.id },
         messageId: child.id,
+        wholeItem: true,
       },
     ]);
     const release = h.holdSave();
@@ -4484,8 +4509,10 @@ it("a Solo chat row previewing unfinished workflow output that is not its eviden
   // Fill the bounded addressed page so the row's own mention stays settled.
   h.events.unshift(
     output,
-    ...Array.from({ length: 49 }, (_, i) =>
-      message(h.viewer, "room", `Note ${i}`, 1 + i, [["p", h.viewer.pubkey]]),
+    ...Array.from({ length: 499 }, (_, i) =>
+      message(h.viewer, "room", `Note ${i}`, 1 + (i % 49), [
+        ["p", h.viewer.pubkey],
+      ]),
     ),
   );
   const release = h.holdAux();
@@ -5685,7 +5712,7 @@ it("Undo returns the row unread even after Activity has closed", async () => {
     hidden: true,
   });
   await waitFor(() => expect(rows()).toHaveLength(0));
-  const unread = vi.spyOn(h.session.unread, "markUnreadLocal");
+  const unread = vi.spyOn(h.session.unread, "undoMessageRead");
   view.rerender(<ToastProvider>{null}</ToastProvider>);
   expect(screen.queryByRole("list", { name: "Activity" })).toBeNull();
   fireEvent.click(undo);
@@ -5720,7 +5747,7 @@ it("Undo runs while another read is still saving", async () => {
   await waitFor(() => expect(rows()).toHaveLength(1));
   const [thread] = rows();
   if (!thread) throw new Error("Missing thread row");
-  const unread = vi.spyOn(h.session.unread, "markUnreadLocal");
+  const unread = vi.spyOn(h.session.unread, "undoMessageRead");
   const release = h.holdSave();
   try {
     fireEvent.click(
@@ -5753,7 +5780,7 @@ it("a failed Undo says it couldn't mark the row unread", async () => {
     name: "Undo",
     hidden: true,
   });
-  vi.spyOn(h.session.unread, "markUnreadLocal").mockRejectedValue(
+  vi.spyOn(h.session.unread, "undoMessageRead").mockRejectedValue(
     Error("disk full"),
   );
   fireEvent.click(undo);

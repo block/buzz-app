@@ -20,7 +20,15 @@ import {
   CheckIcon,
   RobotIcon,
 } from "../../shared/design-system/icons/index";
-import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useTeamMentions } from "./use-team-mentions";
 import { useAgentRecovery, useMentionChoices } from "./use-mention-choices";
 import {
@@ -52,6 +60,8 @@ import styles from "./Mentions.module.css";
 import type { ComposerToolProps } from "../../features/conversation/contracts";
 import type { InsertTeam } from "../../features/conversation/insert-team";
 import { avatarMedia } from "../../shared/avatar-source";
+
+const noSubscribe = () => () => {};
 
 type PickerLoadIssue = {
   state: "error" | "reconnecting";
@@ -218,7 +228,7 @@ export function MentionPicker({
   const rosterRetrying = useSyncExternalStore(
     full?.live && open && !draftRoster && list.error
       ? full.live.subscribe
-      : noAudienceSubscribe,
+      : noSubscribe,
     () =>
       !!full?.live &&
       !!full.recovery &&

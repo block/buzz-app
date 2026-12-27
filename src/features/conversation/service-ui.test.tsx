@@ -934,6 +934,31 @@ function workingBubble(session: RelaySession) {
   return TypingIndicator;
 }
 
+it.each([
+  { owner: "an owned", pubkey: agent, hiddenUntilProfile: false },
+  { owner: "a non-owned", pubkey: "f".repeat(64), hiddenUntilProfile: true },
+])(
+  "the raised bubble loads the profile of $owner agent while typing",
+  async ({ pubkey, hiddenUntilProfile }) => {
+    const f = fixture(pubkey);
+    const Bubble = workingBubble(f.session);
+    const view = render(
+      <Bubble channelId="channel" threadRootId={root} agentPubkey={pubkey} />,
+    );
+    expect(f.ensure).not.toHaveBeenCalled();
+    f.update([entry(pubkey)]);
+    if (hiddenUntilProfile) expect(view.container).toBeEmptyDOMElement();
+    expect(f.ensure).toHaveBeenCalledWith([pubkey], "background", {
+      live: true,
+    });
+    f.publishProfile(pubkey, { name: "Finch", isAgent: true });
+    expect(screen.getByRole("button", { name: /Finch working/ })).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("Finch is working"),
+    );
+  },
+);
+
 it("limits the raised bubble and keyboard Stop to the selected agent and conversation", async () => {
   const f = fixture();
   const interrupt = vi.fn(() => new Promise<void>(() => {}));

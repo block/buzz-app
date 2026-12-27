@@ -307,6 +307,16 @@ export function promptChannel(sections: readonly PromptSection[]) {
   }
 }
 
+/** Keep confirmed channel scope (null) when one source lacks evidence.
+ * A known thread always takes precedence over a channel prompt. */
+export function turnScope(
+  primary: TranscriptTurn["threadRootId"],
+  fallback: TranscriptTurn["threadRootId"],
+) {
+  if (typeof primary === "string") return primary;
+  return fallback === undefined ? primary : fallback;
+}
+
 /** Older harnesses supplied thread scope only in the captured ACP prompt. */
 export function activityPromptThread(payload: unknown) {
   const request = object(payload);

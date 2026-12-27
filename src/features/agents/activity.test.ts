@@ -6,6 +6,8 @@ import {
   createAgentActivity,
 } from "./activity";
 import type { LiveSnapshot } from "../relay/live";
+import { currentActivity } from "./current-activity";
+import { conversationWorkStops, requestStopRoot } from "./work-stop";
 import { requestWork } from "./request-work";
 import { createLocalAgentActivity } from "./local-activity";
 import { isStableArray, publishStable } from "../../shared/freeze-array";
@@ -82,6 +84,74 @@ it("publishes a channel's records and turns as stable arrays in a production bui
   expect(isStableArray(channel.turns)).toBe(true);
   f.activity.dispose();
 });
+it("keeps confirmed channel work and Stop after the prompt is evicted", async () => {
+  const f = fixture();
+  const agents = {
+    interruptible: () => true,
+    interrupt: vi.fn(async () => true),
+  };
+  const bubble = () =>
+    currentActivity(
+      f.snapshot(),
+      [],
+      new Set(),
+      "a",
+      undefined,
+      false,
+      undefined,
+      true,
+    ).get(agent);
+  const stops = () =>
+    conversationWorkStops(
+      f.snapshot(),
+      agent,
+      "a",
+      undefined,
+      f.activity.queries,
+      agents,
+    );
+  const request = "1".repeat(64);
+  f.send(
+    f.item("turn_started", "one", {
+      payload: { triggeringEventIds: [request] },
+    }),
+  );
+  expect(bubble()).toBeUndefined();
+  expect(stops()).toHaveLength(0);
+  f.send(
+    f.item("acp_write", "one", {
+      seq: 2,
+      payload: {
+        method: "session/prompt",
+        params: {
+          prompt: [
+            { type: "text", text: "<context>\nScope: channel\n</context>" },
+          ],
+        },
+      },
+    }),
+  );
+  expect(bubble()?.roots).toEqual([null]);
+  expect(stops()).toHaveLength(1);
+  for (let i = 0; i <= ACTIVITY_RECORD_LIMIT; i++)
+    f.send(f.item("turn_liveness", "one", { seq: i + 3 }));
+  expect(
+    f.snapshot().records.every((record) => record.kind === "turn_liveness"),
+  ).toBe(true);
+  expect(bubble()?.roots).toEqual([null]);
+  expect(stops()).toHaveLength(1);
+  const [work] = requestWork(f.snapshot(), "a", request);
+  if (!work) throw new Error("Missing request work");
+  expect(requestStopRoot(work, work.selected.records, "a", request)).toBeNull();
+  await stops()[0]?.control.interrupt();
+  expect(agents.interrupt).toHaveBeenCalledWith(
+    agent,
+    { channelId: "a", threadRootId: null },
+    f.activity.queries,
+  );
+  f.activity.dispose();
+});
+
 it("does not settle an aggregate after its other linked lifecycle turn was evicted", () => {
   const f = fixture();
   const request = "1".repeat(64);

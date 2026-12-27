@@ -2385,12 +2385,106 @@ describe("AcpRuntime", () => {
 
     await vi.waitFor(() => expect(published).toHaveLength(5));
     expect(published.map((post) => [rootOf(post), post.content])).toEqual([
-      [second.id, "second done"],
       [first.id, FAILED],
+      [second.id, "second done"],
       [third.id, "third done"],
       [fourth.id, "fourth done"],
       [sixth.id, FAILED],
     ]);
+  });
+
+  it("settles a limit stop before a same-thread follow-up starts so its activity is not superseded", async () => {
+    const config = await confirmed();
+    const { fake, deliver, published, sync, workingUntil } = setup({
+      hold: true,
+    });
+    sync(config);
+    const first = message("1", "@Opal first");
+    const followup: RelayEvent = {
+      ...message("2", "@Opal followup"),
+      tags: [
+        ["h", channel],
+        ["p", self],
+        ["e", first.id, "", "reply"],
+      ],
+    };
+    const supersededFirst = vi.fn();
+    await deliver(first, config, undefined, {
+      step: vi.fn(),
+      acknowledged: vi.fn(),
+      superseded: supersededFirst,
+    }).run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+    await deliver(followup, config, undefined, {
+      step: vi.fn(),
+      acknowledged: vi.fn(),
+      superseded: vi.fn(),
+    }).run;
+
+    const harness = fake.harnesses[0];
+    harness?.turns[0]?.finish("max_tokens");
+    // First settles with its limit error before the follow-up finishes, and is never superseded.
+    await expect(workingUntil.mock.calls[0]?.[0]).resolves.toEqual({
+      ok: false,
+      error: "OpenCode stopped after reaching its output token limit",
+      limitStop: true,
+    });
+    await vi.waitFor(() => expect(harness?.turns).toHaveLength(2));
+    expect(supersededFirst).not.toHaveBeenCalled();
+
+    const secondTurn = harness?.turns[1];
+    if (!harness || !secondTurn) throw new Error("Missing second turn");
+    await harness.mcp(secondTurn.sessionId, "tools/call", {
+      name: "send",
+      arguments: { text: "followup done", audience: "everyone", final: true },
+    });
+    secondTurn.finish("end_turn");
+    await expect(workingUntil.mock.calls[1]?.[0]).resolves.toEqual({
+      ok: true,
+      answered: true,
+    });
+    await vi.waitFor(() => expect(published).toHaveLength(2));
+    expect(published.map((post) => post.content)).toEqual([
+      FAILED,
+      "followup done",
+    ]);
+  });
+
+  it("preserves an earlier signed-out error and retires the process when a queued prompt hits a limit", async () => {
+    const config = await confirmed({ scope: "channel" });
+    const { fake, deliver, published, sync, workingUntil } = setup({
+      hold: true,
+    });
+    sync(config);
+    await deliver(message("1", "@Opal first"), config).run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+    await deliver(message("2", "@Opal second"), config).run;
+
+    const firstHarness = fake.harnesses[0];
+    firstHarness?.turns[0]?.fail(-32000, "Sign in first");
+    await vi.waitFor(() => expect(firstHarness?.turns).toHaveLength(2));
+    firstHarness?.turns[1]?.finish("max_tokens");
+
+    await expect(workingUntil.mock.calls[0]?.[0]).resolves.toMatchObject({
+      ok: false,
+      error: "Sign in first",
+      code: -32000,
+    });
+    await expect(workingUntil.mock.calls[1]?.[0]).resolves.toEqual({
+      ok: false,
+      error: "OpenCode stopped after reaching its output token limit",
+      limitStop: true,
+    });
+    await vi.waitFor(() => expect(published).toHaveLength(2));
+    expect(published[0]?.content).toContain("Sign in to OpenCode");
+
+    // The next request launches a fresh harness instead of reusing the signed-out one.
+    await deliver(message("3", "@Opal third"), config).run;
+    await vi.waitFor(() => expect(fake.harnesses).toHaveLength(2));
+    fake.harnesses[1]?.turns[0]?.finish("end_turn");
+    await expect(workingUntil.mock.calls[2]?.[0]).resolves.toEqual({
+      ok: true,
+    });
   });
 
   it("deduplicates automatic resume after max_tokens while allowing explicit retry without replaying context", async () => {
@@ -2417,6 +2511,16 @@ describe("AcpRuntime", () => {
       limitStop: true,
     });
 
+    // Live automatic resume on the original runtime (where `limited` holds req) still deduplicates.
+    await deliver(req, config, undefined, {
+      trigger: { type: "mention", event: req, resumed: true },
+    }).run;
+    await expect(workingUntil.mock.calls[1]?.[0]).resolves.toEqual({
+      ok: true,
+      undelivered: true,
+    });
+    expect(firstHarness?.turns).toHaveLength(1);
+
     // Automatic resume after a restart loads the persisted session and skips the already-ingested request.
     const reloaded = setup(
       {
@@ -2442,13 +2546,13 @@ describe("AcpRuntime", () => {
     expect(firstHarness?.turns[1]?.text).toContain("@Opal answer this");
     expect(firstHarness?.turns[1]?.text).not.toContain("background note");
     firstHarness?.turns[1]?.finish("end_turn");
-    await expect(workingUntil.mock.calls[1]?.[0]).resolves.toEqual({
+    await expect(workingUntil.mock.calls[2]?.[0]).resolves.toEqual({
       ok: true,
     });
 
     // Once the retry succeeds, the request is covered again.
     await deliver(req, config).run;
-    await expect(workingUntil.mock.calls[2]?.[0]).resolves.toEqual({
+    await expect(workingUntil.mock.calls[3]?.[0]).resolves.toEqual({
       ok: true,
       undelivered: true,
     });

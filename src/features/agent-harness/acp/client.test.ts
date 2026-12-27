@@ -1159,7 +1159,7 @@ describe("a session without hooks", () => {
     },
   );
 
-  it("fails an in-flight steer accepted into a limit-stopped turn, and runs a rejected steer normally", async () => {
+  it("routes limit failures for accepted, post-final, in-flight and rejected steers", async () => {
     let settleSteer!: (accept: boolean) => void;
     const hooks: AcpHooks = {
       ...HOOKS,
@@ -1178,7 +1178,11 @@ describe("a session without hooks", () => {
     const harness = fakeHarness({ hold: true });
     const acp = await AcpProcess.start(harness.spawn, hooks, { cwd: "/work" });
     try {
-      const session = await acp.open({ cwd: "/work", systemPrompt: "" });
+      const session = await acp.open({
+        cwd: "/work",
+        systemPrompt: "",
+        choice: () => ({ provider: "p", model: "default" }),
+      });
 
       // Accepted in-flight steer shares the limited turn's failure.
       const first = session.send("first");
@@ -1211,6 +1215,27 @@ describe("a session without hooks", () => {
         limitStop: true,
       });
       await expect(queued).resolves.toEqual({ ok: true });
+
+      // Steer accepted after a final send (while another prompt preceded it)
+      // clears `finalized` so a subsequent limit stop is still reported.
+      const prior = session.send("prior");
+      await vi.waitFor(() => expect(harness.turns).toHaveLength(4));
+      const fourth = session.send("fourth", {}, "other-model");
+      harness.turns[3]?.finish();
+      await vi.waitFor(() => expect(harness.turns).toHaveLength(5));
+      session.finished("final-call");
+      const lateSteer = session.send("late", {}, "other-model");
+      await flush();
+      settleSteer(true);
+      await flush();
+      harness.turns[4]?.finish(undefined, "max_tokens");
+      await expect(prior).resolves.toEqual({ ok: true });
+      await expect(fourth).resolves.toEqual({ ok: false });
+      await expect(lateSteer).resolves.toEqual({
+        ok: false,
+        error: "Harness stopped after reaching its output token limit",
+        limitStop: true,
+      });
     } finally {
       await acp.stop();
     }

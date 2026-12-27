@@ -660,6 +660,8 @@ type OwnConnection = Pick<Binding, "attending" | "controlling"> & {
   scope: string;
   /** When its listener started; a same-scope replacement keeps it. */
   start: number;
+  /** Where its mention catch-up starts, when before `start`. */
+  mentionStart?: number | undefined;
   /** Aborts when the connection closes. */
   controller: AbortController;
   close: () => void;
@@ -804,6 +806,9 @@ type OwnLive = Readonly<{
   /** False when the relay lacks NIP-AP attention support, though it may
    * still sync config: its attention then neither syncs nor saves there. */
   attentionSupported?: boolean;
+  /** Catch up on mentions from where this agent's connection listened
+   * before the program restarted, checked against its saved checkpoint. */
+  recoverMentions?: true;
 }>;
 type OwnAgent = Pick<Member, "key" | "owner" | "pubkey">;
 let bindOwn: (
@@ -1147,6 +1152,18 @@ export class AgentsService extends Service implements Agents {
 
   private readonly protection: AgentProtectionService;
   private readonly mentionListeners: MentionListeners;
+  /** Where each agent's own connection last listened from, for a host that
+   * restarts; made only when one asks to recover its mentions. */
+  #ownListeners: MentionListeners | undefined;
+  private ownListeners() {
+    this.#ownListeners ??= new MentionListeners(
+      this.storage,
+      true,
+      "buzz.agents.own-mention-listeners.v1",
+      "buzz.agents.own-restart-listeners.v1",
+    );
+    return this.#ownListeners;
+  }
   constructor(
     ctx: Context,
     private readonly communities: AgentCommunities,
@@ -9028,11 +9045,25 @@ export class AgentsService extends Service implements Agents {
     const previous = own.get(agent.key);
     // Like an owner reload, a replacement listens from where the replaced
     // connection did, so replay and catch-up keep what was posted between.
-    const start =
-      previous?.scope === live.scope
-        ? previous.start
-        : Math.floor(Date.now() / 1000);
-    const connection: Connection = { epoch: 0, start };
+    const replacing = previous?.scope === live.scope;
+    const start = replacing ? previous.start : Math.floor(Date.now() / 1000);
+    // As an owner reload does, a restart answers what was posted while it
+    // was down from the saved checkpoint; live replay still starts now.
+    const mentionStart = replacing
+      ? previous.mentionStart
+      : live.recoverMentions &&
+        this.ownListeners().recover(agent.key, agent.pubkey, live.scope, start);
+    if (live.recoverMentions)
+      this.ownListeners().remember(agent.key, {
+        viewer: agent.pubkey,
+        scope: live.scope,
+        start: mentionStart ?? start,
+      });
+    const connection: Connection = {
+      epoch: 0,
+      start,
+      ...(mentionStart !== undefined && { mentionStart }),
+    };
     const community = {
       origin: live.origin,
       scope: live.scope,
@@ -9080,6 +9111,7 @@ export class AgentsService extends Service implements Agents {
       attentionSupported: live.attentionSupported,
       scope: live.scope,
       start,
+      mentionStart,
       controller: community.controller,
       close,
       stop: () => {

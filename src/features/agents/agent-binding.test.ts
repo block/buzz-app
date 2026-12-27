@@ -26,6 +26,17 @@ import { memoryStorage } from "./test-fakes";
 import type { RelayData } from "../relay/service";
 import type { RelayEvent } from "../relay/events";
 
+// Events a test marks as the relay signed them, as catch-up keeps only those.
+const proven = vi.hoisted(() => new WeakSet<object>());
+vi.mock("../relay/events", async (original) => {
+  const actual = await original<typeof import("../relay/events")>();
+  return {
+    ...actual,
+    hasEventProof: (event: object) =>
+      proven.has(event) || actual.hasEventProof(event as never),
+  };
+});
+
 const origin = "https://relay.example.test";
 const agents = [bot, sibling].map((pubkey, index) => ({
   pubkey,
@@ -893,4 +904,104 @@ it("ends an operation on an agent's own connection once its owner can't read the
     mine.fake.socket("connected");
   });
   await expect(call).rejects.toThrow();
+});
+
+it.each(["history first", "replay first"])(
+  "answers a mention posted while its host was down once, and none it answered (%s)",
+  async (order) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const storage = memoryStorage() as AgentStore;
+      const agent = { key: bot, owner: viewer, pubkey: bot };
+      const ids = (run: {
+        mock: { calls: readonly { trigger: unknown }[][] };
+      }) =>
+        run.mock.calls.map(([job]) => {
+          const trigger = job?.trigger as { type: string; event: RelayEvent };
+          return trigger.type === "mention"
+            ? trigger.event.id.replace(/0+$/, "")
+            : trigger.type;
+        });
+      const proof = (item: RelayEvent) => {
+        proven.add(item);
+        return item;
+      };
+      const posted = (id: string, created_at: number) =>
+        proof(
+          event(id, {
+            pubkey: viewer,
+            created_at,
+            tags: [
+              ["h", channel],
+              ["p", bot],
+            ],
+          }),
+        );
+      const stop = Math.floor(Date.now() / 1000);
+      // The host answers A live, then stops in the same second.
+      const first = await setup({
+        storage,
+        identities: agents.slice(0, 1).map((a) => ({ ...a })),
+      });
+      await vi.waitFor(() =>
+        expect(first.service.snapshot().running).toHaveLength(1),
+      );
+      const before = own(bot);
+      connectAgent(first.service, agent, { ...before, recoverMentions: true });
+      const a = posted("a", stop);
+      before.fake.emit({ events: [a] });
+      await vi.waitFor(() => expect(ids(first.run)).toEqual(["a"]));
+      await first.ctx.fiber.dispose();
+      // B is posted while it is down; it starts again 30 seconds later.
+      const b = posted("b", stop + 10);
+      vi.setSystemTime((stop + 30) * 1000);
+      const second = await setup({
+        storage,
+        identities: agents.slice(0, 1).map((a) => ({ ...a })),
+        // Plugins still starting, as on the host before it connects its agents.
+        starting: true,
+        attention: false,
+      });
+      await vi.waitFor(() =>
+        expect(second.service.snapshot().running).toHaveLength(1),
+      );
+      const after = own(bot);
+      after.fake.history.push(a, b);
+      const replay = () => after.fake.emit({ events: [a, b], replay: true });
+      second.settleStartup();
+      connectAgent(second.service, agent, { ...after, recoverMentions: true });
+      // Catch-up reads B from history; the relay replays A and B too.
+      if (order === "history first")
+        await vi.waitFor(() => expect(ids(second.run)).toEqual(["b"]));
+      replay();
+      await vi.waitFor(() => expect(ids(second.run)).toEqual(["b"]));
+      for (let i = 0; i < 5; i++)
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      expect([...ids(first.run), ...ids(second.run)]).toEqual(["a", "b"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("starts an agent's own connection from now unless it recovers mentions", async () => {
+  const f = await setup({
+    identities: agents.slice(0, 1).map((a) => ({ ...a })),
+  });
+  await vi.waitFor(() => expect(f.service.snapshot().running).toHaveLength(1));
+  const mine = own(bot);
+  mine.fake.history.push(
+    event("old", {
+      pubkey: viewer,
+      created_at: Math.floor(Date.now() / 1000) - 30,
+      tags: [
+        ["h", channel],
+        ["p", bot],
+      ],
+    }),
+  );
+  connectAgent(f.service, { key: bot, owner: viewer, pubkey: bot }, mine);
+  for (let i = 0; i < 5; i++)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(f.run).not.toHaveBeenCalled();
 });

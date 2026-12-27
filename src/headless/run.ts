@@ -233,6 +233,7 @@ export async function run(root: string) {
         ...live,
         memoryListing: native.memoryListing(agent.pubkey),
         attentionSupported: onRelay,
+        recoverMentions: true,
       },
     );
     let stopped: Promise<void> | undefined;

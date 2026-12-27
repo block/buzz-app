@@ -151,6 +151,9 @@ export async function completeJoin({
   covered?: () => string | undefined;
 }): Promise<boolean> {
   let transaction = entry;
+  // A first join counts for the sign-in that covered it from start to finish:
+  // one that changes meanwhile mustn't get credit for another's join.
+  const coveredAtStart = covered();
   let next: PersonalProfile;
   // Whether the member had no profile in this community before this join.
   let fresh = !found.exists;
@@ -205,7 +208,7 @@ export async function completeJoin({
   if (viewer && signIn) {
     // A configured ID resolves to its relay, as the session's scope does.
     const scope = relayPartition(communityDestination(community).url, viewer);
-    recordCoveredJoin(scope, signIn);
+    if (signIn === coveredAtStart) recordCoveredJoin(scope, signIn);
     if (freshJoinsHeld()) holdDefaultChannel(scope, DEFAULT_HOLD_MS);
   }
   communities.joined(

@@ -446,10 +446,12 @@ it("holds Messages' default for a fresh profile's join while first conversations
 });
 
 it.each([
-  ["signs in", false, true],
-  ["signs out", true, false],
+  ["signs in", undefined, "signup-session"],
+  ["signs out", "signup-session", undefined],
+  ["signs in as another account", "earlier-session", "signup-session"],
+  ["stays signed in", "signup-session", "signup-session"],
 ])(
-  "asks whether an account covers the community as the membership is saved, when the member %s during publication",
+  "asks whether an account covers the community as the membership is saved, crediting the join only to a sign-in that covered all of it, when the member %s during publication",
   async (_, before, after) => {
     const stop = holdFreshJoins();
     const scope = relayPartition(relayOrigin(community), viewer);
@@ -477,11 +479,11 @@ it.each([
             >,
         },
         current: () => true,
-        covered: () => (signedIn ? "signup-session" : undefined),
+        covered: () => signedIn,
       });
-      expect(defaultHeldUntil(scope) !== undefined).toBe(after);
+      expect(defaultHeldUntil(scope) !== undefined).toBe(after !== undefined);
       expect(coveredJoinSignIn(scope)).toBe(
-        after ? "signup-session" : undefined,
+        before === after ? after : undefined,
       );
     } finally {
       stop();

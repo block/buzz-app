@@ -3,7 +3,14 @@ import {
   SettingsGroupExpand,
 } from "../../shared/design-system/ui/SettingsGroup";
 import { SwitchPreferenceRow } from "../../shared/design-system/ui/SwitchPreferenceRow";
-import { type Grant, GRANTS, grantOf, NO_TARGET, withGrant } from "./grant";
+import {
+  type Grant,
+  GRANTS,
+  grantOf,
+  grantOffered,
+  NO_TARGET,
+  withGrant,
+} from "./grant";
 import type { Config } from "./runtime";
 
 const ROWS: Readonly<Record<Grant, readonly [string, string]>> = {
@@ -46,6 +53,10 @@ export function ToolGrant({
   onChange: (value: Config) => void;
 }) {
   const grant = protectedAgent ? undefined : grantOf(value);
+  // A build that doesn't offer the setting shows only a grant saved before,
+  // which it holds, to turn off.
+  const offered = grantOffered();
+  if (!offered && !grantOf(value)) return null;
   return (
     <SettingsGroup>
       <SwitchPreferenceRow
@@ -55,10 +66,14 @@ export function ToolGrant({
             ? "A protected agent's tools are set by its protection."
             : remote
               ? NO_TARGET
-              : "On this computer, Claude Code starts with only Buzz's conversation tools, this agent's MCP servers and what you turn on here. It can't use anything else, and your own Claude Code settings, CLAUDE.md files, hooks, commands and MCP servers don't load."
+              : !offered
+                ? "This version of Buzz holds the agent to these tools, and here you can only turn that off."
+                : "On this computer, Claude Code starts with only Buzz's conversation tools, this agent's MCP servers and what you turn on here. It can't use anything else, and your own Claude Code settings, CLAUDE.md files, hooks, commands and MCP servers don't load."
         }
         checked={!!grant}
-        disabled={disabled || !!protectedAgent || (remote && !grant)}
+        disabled={
+          disabled || !!protectedAgent || ((remote || !offered) && !grant)
+        }
         onCheckedChange={(on) =>
           onChange(withGrant(value, on ? [] : undefined))
         }
@@ -70,7 +85,7 @@ export function ToolGrant({
             label={ROWS[name][0]}
             description={ROWS[name][1]}
             checked={!!grant?.includes(name)}
-            disabled={disabled}
+            disabled={disabled || !offered}
             onCheckedChange={(on) =>
               onChange(
                 withGrant(

@@ -199,6 +199,7 @@ afterEach(() => {
     rmSync(home, { recursive: true, force: true });
   cleanup();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   localStorage.clear();
   vi.restoreAllMocks();
 });
@@ -3643,6 +3644,7 @@ it("keeps focus on Save when a keyboard save clears the field", async () => {
 });
 
 it("uses target model settings for remote Claude without a local catalog or a target allocation", async () => {
+  vi.stubEnv("VITE_BUZZ_GRANTED_TOOLS", "1");
   const { type, spawn, execution } = installed({ remote: true });
   const Settings = tab(type, 0);
   const save = vi.fn(async () => {});

@@ -54,6 +54,14 @@ export function grantOf(
   return GRANTS.filter((grant) => words.includes(grant));
 }
 
+/** Whether this build lets an owner turn the setting on. A build without the
+ * reader above starts an agent saved with a grant with every tool, so no
+ * release build saves a new one until Stable holds a saved grant (Beta →
+ * Stable in AGENTS.md). A grant already saved is held here like any other, and
+ * its owner can turn it off. */
+export const grantOffered = () =>
+  import.meta.env.DEV && import.meta.env.VITE_BUZZ_GRANTED_TOOLS === "1";
+
 /** `config` granted `grants`, or with every tool when undefined. */
 export const withGrant = <C extends { tools?: string }>(
   config: C,

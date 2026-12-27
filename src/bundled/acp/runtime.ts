@@ -460,6 +460,7 @@ export class AcpRuntime {
     step,
     acknowledged,
     superseded,
+    accepted,
     interruptible,
     model,
     effort,
@@ -661,6 +662,7 @@ export class AcpRuntime {
       ...(superseded ? { superseded } : {}),
       accepted: () => {
         sent = true;
+        accepted?.();
       },
     });
     // The whole error reaches the turn's local activity through `done`.

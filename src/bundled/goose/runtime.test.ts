@@ -2049,8 +2049,15 @@ describe("GooseRuntime", () => {
       model: "route:auto-balanced",
     };
     const route = vi.fn(async () => ({ model: "o3" }));
+    const accepted = vi.fn();
     const done = f.runtime.runOnce({
-      delivery: { agent: f.agent, channelId: channel, config, route },
+      delivery: {
+        agent: f.agent,
+        channelId: channel,
+        config,
+        route,
+        accepted,
+      },
       key: "timer/daily",
       signal: new AbortController().signal,
       prompt: async () => "Post the daily summary.",
@@ -2065,6 +2072,7 @@ describe("GooseRuntime", () => {
           data.includes('"o3"'),
       ),
     ).toBe(true);
+    expect(accepted).toHaveBeenCalledTimes(1);
     f.goose()?.turns[0]?.finish();
     await done;
   });
@@ -7563,8 +7571,10 @@ it.each([
 it("interrupts an executing community wake when its deadline expires", async () => {
   const f = setup({ hold: true, scope: "community" });
   const abort = new AbortController();
+  const accepted = vi.fn();
   const done = f.runtime.runOnce({
     delivery: {
+      accepted,
       agent: f.agent,
       config: { ...DEFAULT_CONFIG, scope: "community" },
       current: () => true,
@@ -7576,6 +7586,7 @@ it("interrupts an executing community wake when its deadline expires", async () 
   void done.catch(() => {});
   try {
     await vi.waitFor(() => expect(f.goose()?.turns).toHaveLength(1));
+    expect(accepted).toHaveBeenCalledTimes(1);
     abort.abort(new Error("deadline"));
     await vi.waitFor(() => expect(f.goose()?.cancelled).toHaveLength(1));
   } finally {

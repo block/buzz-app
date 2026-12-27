@@ -4075,13 +4075,16 @@ it("runs a watch's one-off turn on its model route's choice", async () => {
   if (base.trigger.type !== "mention") throw new Error("Expected mention");
   const event = { ...base.trigger.event, pubkey: "f".repeat(64) };
   const route = vi.fn(async () => ({ model: "deep-model", effort: "xhigh" }));
+  const accepted = vi.fn();
   f.wake({
     ...base,
     route,
+    accepted,
     trigger: { type: "watch", event, slug: "watch/deploys", watch },
   });
   await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
   expect(route).toHaveBeenCalledTimes(1);
+  expect(accepted).toHaveBeenCalledTimes(1);
   expect(f.starts()[0]?.params).toMatchObject({
     model: "deep-model",
     effort: "xhigh",
@@ -13009,14 +13012,16 @@ it("waits for native completion after a community wake deadline", async () => {
   const cleaned = deferred<void>();
   f.delayedInterruptCompletions.add("turn-1");
   f.held.set("thread/backgroundTerminals/clean", cleaned.promise);
+  const accepted = vi.fn();
   const once = f.runtime.runOnce({
-    delivery: { ...base, config },
+    delivery: { ...base, config, accepted },
     key: "watch",
     signal: abort.signal,
     prompt: async () => "check",
   });
   try {
     await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    expect(accepted).toHaveBeenCalled();
     await f.runtime.run({ ...f.delivery("next text"), config });
     abort.abort(new Error("deadline"));
     await expect(once).resolves.toEqual({ ok: false, error: "deadline" });

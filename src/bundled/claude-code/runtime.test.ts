@@ -1785,9 +1785,16 @@ it("runs a watch's standalone turn on its model route's pick, not its synced eff
   const config = { ...DEFAULT_CONFIG, model: "haiku", effort: "medium" };
   runtime.sync([{ pubkey: self, config } as Agent]);
   const route = vi.fn(async () => ({ model: "opus", effort: "high" }));
+  const accepted = vi.fn();
   await expect(
     runtime.runOnce({
-      delivery: { agent, config, synced: { effort: "medium" }, route },
+      delivery: {
+        agent,
+        config,
+        synced: { effort: "medium" },
+        route,
+        accepted,
+      },
       key: "watch",
       signal: new AbortController().signal,
       prompt: () => "check the build",
@@ -1797,6 +1804,7 @@ it("runs a watch's standalone turn on its model route's pick, not its synced eff
   expect(ran?.models).toEqual([expect.stringContaining("opus")]);
   expect(ran?.efforts).toEqual(["high"]);
   expect(route).toHaveBeenCalledTimes(1);
+  expect(accepted).toHaveBeenCalledTimes(1);
   runtime.dispose();
 });
 it("sends nothing for a watch that went stale while its model route chose", async () => {
@@ -1807,15 +1815,23 @@ it("sends nothing for a watch that went stale while its model route chose", asyn
     valid = false;
     return { model: "opus" };
   });
+  const accepted = vi.fn();
   await expect(
     runtime.runOnce({
-      delivery: { agent, config: DEFAULT_CONFIG, route, current: () => valid },
+      delivery: {
+        agent,
+        config: DEFAULT_CONFIG,
+        route,
+        accepted,
+        current: () => valid,
+      },
       key: "watch",
       signal: new AbortController().signal,
       prompt: () => "check the build",
     } as unknown as Parameters<typeof runtime.runOnce>[0]),
   ).resolves.toMatchObject({ ok: true });
   expect(route).toHaveBeenCalledTimes(1);
+  expect(accepted).not.toHaveBeenCalled();
   expect(claudes().flatMap((process) => process.prompts)).toEqual([]);
   runtime.dispose();
 });
@@ -5586,9 +5602,16 @@ it("keeps community wake attribution on the shared session and reports a fallbac
   );
   const config = { ...DEFAULT_CONFIG, scope: "community" as const };
   f.runtime.sync([{ pubkey: self, config } as Agent]);
+  const accepted = vi.fn();
   const turn = (route: Partial<Delivery>) =>
     f.runtime.runOnce({
-      delivery: { agent: f.agent, config, current: () => true, ...route },
+      delivery: {
+        agent: f.agent,
+        config,
+        current: () => true,
+        accepted,
+        ...route,
+      },
       key: "watch",
       signal: new AbortController().signal,
       prompt: () => "check the build",
@@ -5600,6 +5623,7 @@ it("keeps community wake attribution on the shared session and reports a fallbac
       turn({ gatewayFallback: { reason: "readiness_pending", notice } }),
     ).resolves.toMatchObject({ ok: true });
     await expect(turn(dispatched(null))).resolves.toMatchObject({ ok: true });
+    expect(accepted).toHaveBeenCalledTimes(3);
 
     const workers = f.claudes().filter((claude) => claude.prompts.length);
     expect(workers).toHaveLength(1);

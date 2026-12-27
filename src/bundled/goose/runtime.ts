@@ -1446,6 +1446,9 @@ export class GooseRuntime {
         title: sessionTitle(entry.name, key),
         signal,
         ...(kept ? { kept } : {}),
+        ...(delivery.accepted
+          ? { activity: { accepted: delivery.accepted } }
+          : {}),
       });
       this.notify();
       return done.finally(() => this.notify());

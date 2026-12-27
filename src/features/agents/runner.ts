@@ -6072,6 +6072,9 @@ export class AgentRunners {
       let harnessStop: (() => Promise<void>) | undefined;
       let selecting = false;
       let chosen: Promise<TurnPick | undefined> | undefined;
+      // A wake can go stale while its route chooses, so its pick is recorded
+      // only once the harness takes the prompt.
+      let unpublished: (() => void) | undefined;
       // Asked by the harness as the turn starts, once: Stop meanwhile ends
       // the choice, and the request with it.
       const route =
@@ -6086,11 +6089,16 @@ export class AgentRunners {
               await harnessStop?.().catch(() => {});
             });
             try {
-              const { routed, ended, ...pick } = await choose(
+              const { routed, publish, ...pick } = await choose(
                 AbortSignal.any([lifetime, stop.signal]),
               );
-              // The conversation's last routed turn ends with its work.
-              if (ended) void working.settled.then(ended, ended);
+              const record = () => {
+                const ended = publish?.();
+                // The conversation's last routed turn ends with its work.
+                if (ended) void working.settled.then(ended, ended);
+              };
+              if (addressed(trigger)) record();
+              else unpublished = record;
               // The turn's activity says what its route chose, and why.
               if (routed)
                 job.work?.notice(
@@ -6267,7 +6275,15 @@ export class AgentRunners {
         ...(route ? { route } : {}),
         ...(team ? { team } : {}),
         signal,
-        ...(job.guardedWake ? { accepted: job.guardedWake.accepted } : {}),
+        ...(job.guardedWake || (route && !addressed(trigger))
+          ? {
+              accepted: () => {
+                unpublished?.();
+                unpublished = undefined;
+                job.guardedWake?.accepted();
+              },
+            }
+          : {}),
         workingUntil: working.hold,
         ...(job.work
           ? {

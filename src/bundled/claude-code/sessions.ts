@@ -870,6 +870,7 @@ export class AgentSessions {
     attribute?: Attribute,
     pick: () => Promise<TurnPick | undefined> = async () => ({}),
     current?: () => boolean,
+    accepted?: () => void,
   ): Promise<Settled> {
     if (this.disposed) return { ok: false, error: "Claude was stopped" };
     if (signal?.aborted) return { ok: false, error: message(signal.reason) };
@@ -917,7 +918,10 @@ export class AgentSessions {
       if (current?.() === false) return { ok: true, undelivered: true };
       preparingInput = false;
       return await abortable(
-        live.process.send(note ? `${note}\n\n${text}` : text, chosen),
+        live.process.send(note ? `${note}\n\n${text}` : text, {
+          ...chosen,
+          ...(accepted ? { accepted } : {}),
+        }),
         signal,
       );
     } catch (error) {

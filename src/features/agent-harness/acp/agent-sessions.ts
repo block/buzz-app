@@ -1236,9 +1236,11 @@ export class AgentSessions<S = unknown> {
       effort,
       kept,
       route,
+      accepted,
     }: Readonly<{
       signal?: AbortSignal;
       current?: () => boolean;
+      accepted?: () => void;
       title?: string;
       model?: string;
       effort?: string;
@@ -1282,7 +1284,10 @@ export class AgentSessions<S = unknown> {
         await abortable(
           live.session.send(
             text,
-            { ...(current ? { current } : {}) },
+            {
+              ...(current ? { current } : {}),
+              ...(accepted ? { accepted } : {}),
+            },
             turn.model,
             turn.effort,
             kept,

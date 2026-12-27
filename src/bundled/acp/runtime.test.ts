@@ -1074,8 +1074,10 @@ describe("AcpRuntime", () => {
     const { fake, runtime, sync, workingUntil } = setup();
     sync(config);
     const ignored = vi.fn();
+    const accepted = vi.fn();
     const root = "d".repeat(64);
     await runtime.run({
+      accepted,
       trigger: {
         type: "attention",
         id: "e".repeat(64),
@@ -1099,6 +1101,7 @@ describe("AcpRuntime", () => {
     } as unknown as Delivery);
     await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
     expect(ignored).not.toHaveBeenCalled();
+    expect(accepted).toHaveBeenCalledTimes(1);
     const text = fake.harnesses[0]?.turns[0]?.text ?? "";
     expect(text).toContain("The watched PR merged.");
     expect(runtime.sessions(self).map((view) => view.key)).toEqual([
@@ -2038,10 +2041,12 @@ describe("AcpRuntime", () => {
 
   it("runs a standalone wake on its model route's pick", async () => {
     const route = vi.fn(async () => ({ model: "b", effort: "high" }));
+    const accepted = vi.fn();
     await expect(
-      standaloneSteps({ model: "a", effort: "low" }, { route }),
+      standaloneSteps({ model: "a", effort: "low" }, { route, accepted }),
     ).resolves.toEqual(["b", "high", "prompt"]);
     expect(route).toHaveBeenCalledTimes(1);
+    expect(accepted).toHaveBeenCalledTimes(1);
   });
 
   it("runs a standalone wake on a synced model route's pick, checked as the turn's own", async () => {

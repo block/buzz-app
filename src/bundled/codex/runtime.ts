@@ -3670,6 +3670,7 @@ export class CodexRuntime {
         // Its route chooses as the turn begins, as for a message's turn.
         ...ownPick(delivery),
         ...(delivery.route ? { route: delivery.route } : {}),
+        ...(delivery.accepted ? { accepted: delivery.accepted } : {}),
         ...(delivery.synced ? { synced: delivery.synced } : {}),
         ...(delivery.gateway ? { gateway: delivery.gateway } : {}),
         ...(delivery.gatewayFallback
@@ -3823,6 +3824,7 @@ export class CodexRuntime {
       const mcp = await mcpContext(rpc, once.threadId, signal);
       signal.throwIfAborted();
       if (!delivery.current()) return { ok: true };
+      delivery.accepted?.();
       const turnStarted = await rpc.request<{ turn: { id: string } }>(
         "turn/start",
         {

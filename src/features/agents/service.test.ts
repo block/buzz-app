@@ -11,7 +11,10 @@ import { forwardRef, lazy, memo } from "react";
 import { GOOSE } from "../../bundled/goose/goose";
 import { fakeSpawn } from "../../bundled/goose/goose-testing";
 import { bundledOwner, issuedOwner } from "../../plugins/provenance";
-import type { ModelRouteRequest } from "./model-routes";
+import {
+  type ModelRouteRequest,
+  resetModelRoutesForTests,
+} from "./model-routes";
 import { UnattestedProfile } from "../relay/identity-archives";
 import { createSidebarPreferencesStore } from "../relay/sidebar-preferences-store";
 import type {
@@ -4867,8 +4870,10 @@ it("lets the owner stop a model route while it chooses, running nothing", async 
 });
 
 /** Two timers of an agent on a model route, each run as a standalone turn
- * that asks its route, as a harness does, once it starts. */
-async function routedTimers(scope: "thread" | "community") {
+ * that asks its route, as a harness does, once it starts. `takes` is whether
+ * the harness then takes the prompt. */
+async function routedTimers(scope: "thread" | "community", takes = true) {
+  resetModelRoutesForTests();
   vi.useFakeTimers({ now: 1_000_000 });
   const turns: StandaloneTurn<Config>[] = [];
   const { service, ctx, run } = await setup({
@@ -4881,6 +4886,7 @@ async function routedTimers(scope: "thread" | "community") {
     runOnce: async (turn) => {
       turns.push(turn);
       await turn.delivery.route?.();
+      if (takes) turn.delivery.accepted?.();
       return { ok: true };
     },
   });
@@ -4935,7 +4941,7 @@ it("lets a model route choose for a timer run as a standalone turn", async () =>
     expect(requests[0]).toMatchObject({
       harness: "echo",
       route: "auto",
-      prompt: "Check the build",
+      prompt: "Check the build\n\nInstructions for this Interest:\nBe brief.",
     });
     await expect(requests[0]?.context()).resolves.toMatchObject({
       trigger: "timer",
@@ -4959,6 +4965,52 @@ it("gives a community-scoped agent's timer route the shared session's last route
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("forgets a timer's route pick when the harness never takes its prompt", async () => {
+  try {
+    const { requests } = await routedTimers("community", false);
+    await expect(requests[1]?.context()).resolves.not.toHaveProperty(
+      "previous",
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("gives a model route a watch's Interest instructions beside its event", async () => {
+  const { service, run, emit, ctx } = await setup({
+    currentModel: "route:auto",
+  });
+  const select = vi.fn(async (_request: ModelRouteRequest) => ({
+    model: "deep",
+  }));
+  ctx
+    .extend({
+      pluginOwner: bundledOwner(
+        Object.freeze({ id: "org.example", revision: "bundled" }),
+      ),
+    })
+    .agents.registerModelRouter({
+      id: "router",
+      routes: (harness) =>
+        harness === "echo"
+          ? { routes: [{ id: "auto", label: "Auto" }] }
+          : undefined,
+      select,
+    });
+  await service.create({ type: "example/echo", name: "Echo" });
+  await service.save(bot, { attentionEnabled: true });
+  run.mockImplementation(async (delivery) => {
+    await delivery.route?.();
+    delivery.accepted?.();
+  });
+  const watched = deploy("w");
+  emit({ events: [watched], channelId: channel });
+  await vi.waitFor(() => expect(select).toHaveBeenCalledTimes(1));
+  expect(select.mock.calls[0]?.[0].prompt).toBe(
+    `${watched.content}\n\nInstructions for this Interest:\nBe brief.`,
+  );
 });
 
 it("gives a model route the turn's context and its conversation's last routed turn", async () => {

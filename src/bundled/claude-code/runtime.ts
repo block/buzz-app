@@ -2181,11 +2181,13 @@ export class ClaudeRuntime {
                               notes,
                             ),
                         }),
-                    accepted: () =>
+                    accepted: () => {
                       entry.contexts.set(COMMUNITY_SESSION, {
                         context: {},
                         handle: agent,
-                      }),
+                      });
+                      delivery.accepted?.();
+                    },
                     delivered: () =>
                       entry.project.resolve(undefined, NO_PROJECT),
                     // A new turn in the shared session is routed; one
@@ -2217,6 +2219,7 @@ export class ClaudeRuntime {
             this.attribution(agent.key, delivery.gateway, "standalone", warned),
             standalonePick(delivery),
             delivery.current,
+            delivery.accepted,
           );
     this.notify();
     return done.finally(() => this.notify());

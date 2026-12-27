@@ -7,7 +7,7 @@ export const STANDALONE_DEADLINE_MS = 5 * 60_000;
 
 type Picks = Pick<
   Delivery,
-  "model" | "effort" | "route" | "synced" | "current"
+  "model" | "effort" | "route" | "synced" | "current" | "accepted"
 >;
 
 /** The model and effort the owner picked for the triggering message. */
@@ -31,13 +31,14 @@ export const standalonePick =
 export const keptEffort = ({ model, effort, route, synced }: Picks) =>
   model || effort || route ? undefined : synced?.effort;
 
-/** A standalone turn's `model`, `effort`, `route` and `kept`, as a session
- * that takes them as options does. */
+/** A standalone turn's `model`, `effort`, `route`, `kept` and `accepted`, as
+ * a session that takes them as options does. */
 export function standaloneOptions(delivery: Picks) {
   const kept = keptEffort(delivery);
   return {
     ...ownPick(delivery),
     ...(delivery.route ? { route: delivery.route } : {}),
     ...(kept ? { kept } : {}),
+    ...(delivery.accepted ? { accepted: delivery.accepted } : {}),
   };
 }

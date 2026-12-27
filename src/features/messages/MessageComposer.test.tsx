@@ -23260,17 +23260,22 @@ function folderChips() {
   bundledContribution(provider);
   const providers = [provider];
   const folder = { kind: "folder" as const, id: "/notes", label: "@notes" };
+  /** Takes the folder for the `@` query at the caret. */
+  const pick = (h: Pick<ReturnType<typeof mount>, "input">) => {
+    act(() => {
+      publishes.at(-1)?.({
+        items: [{ id: "notes", label: "notes", edit: { token: folder } }],
+      } as unknown as CompletionResult);
+    });
+    fireEvent.keyDown(h.input(), { key: "Enter" });
+  };
   return {
     folder,
     completions: { snapshot: () => providers, subscribe: () => () => {} },
+    pick,
     type(h: Pick<ReturnType<typeof mount>, "fill" | "input">, text: string) {
       h.fill(text);
-      act(() => {
-        publishes.at(-1)?.({
-          items: [{ id: "notes", label: "notes", edit: { token: folder } }],
-        } as unknown as CompletionResult);
-      });
-      fireEvent.keyDown(h.input(), { key: "Enter" });
+      pick(h);
     },
   };
 }
@@ -29201,6 +29206,12 @@ it("adds and changes a plugin chip beside a folder chip the text holds twice, an
       }),
     ).toBe(true);
   });
+  // Completion still adds a chip there too, even the same one again.
+  appendToEdit(h, " @no");
+  chips.pick(h);
+  expect(
+    within(h.input()).getAllByRole("img", { name: "Folder @notes" }),
+  ).toHaveLength(3);
   h.submit();
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
   expect(signed[0]).toEqual(

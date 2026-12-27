@@ -2204,9 +2204,6 @@ export function EditableInput({
     const accepts = (
       doc: EditorNode,
       row: readonly ComposerToken[] = current.current.rowChips?.() ?? [],
-      inText: (tokens: readonly ComposerToken[]) => readonly ComposerToken[] = (
-        tokens,
-      ) => tokens,
     ) => {
       let chips = row.length;
       const text: ComposerToken[] = [];
@@ -2216,7 +2213,9 @@ export function EditableInput({
         const token = composerToken(node.attrs.semantic);
         if (token) text.push(token);
       });
-      const tokens = [...row, ...inText(text)];
+      // The text may repeat a folder or skill chip, which a send signs once;
+      // the row itself can't repeat one.
+      const tokens = [...row, ...distinctTokens(text)];
       return (
         chips <= 32 &&
         fits(doc) &&
@@ -4133,10 +4132,8 @@ export function EditableInput({
       insertToken: { configurable: true, value: insertToken },
       chipsFit: {
         configurable: true,
-        // The text may repeat a folder or skill chip, which a send signs
-        // once; the row itself can't repeat one.
         value: (row: readonly ComposerToken[]) =>
-          accepts(editor.state.doc, row, distinctTokens),
+          accepts(editor.state.doc, row),
       },
       toggleFormat: { configurable: true, value: toggleFormat },
       insertLineBreak: {

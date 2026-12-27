@@ -306,11 +306,16 @@
   display: flex;
   align-items: center;
   min-block-size: var(--size-row);
+  margin: 0;
   padding-inline: var(--space-control-inset);
   color: var(--text-subtle);
   font-size: var(--text-caption);
   line-height: var(--text-caption--line-height);
   letter-spacing: var(--text-caption--letter-spacing);
+}
+/* In the composer's tool menu, inset like MenuItem so the count aligns with the avatars. */
+.spendMenuMore {
+  padding-inline: var(--space-3);
 }
 .spendFooter {
   display: flex;

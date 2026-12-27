@@ -5,11 +5,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { bundledPoster } from "../../features/agents/avatar-packs";
-import type { Agent } from "../../features/agents/service";
-import { relayOrigin } from "../../features/communities/destination";
+import type { Agent, Agents } from "../../features/agents/service";
 import type { ComposerMenuRowProps } from "../../features/conversation/contracts";
-import type { Navigation } from "../../features/navigation/controller";
-import type { RelayData } from "../../features/relay/service";
 import { avatarMedia, identityPicture } from "../../shared/avatar-source";
 import { ChartBarIcon } from "../../shared/design-system/icons";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
@@ -27,7 +24,6 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "../../shared/design-system/ui/Popover";
-import { agentTarget } from "../agents/routes";
 import { cost } from "./format";
 import type { Stats, Total } from "./stats";
 import type { TodayStore } from "./today";
@@ -50,26 +46,21 @@ const spoken = (total: Total) =>
     : `${total.partial ? "about " : ""}${cost(total.value)}`;
 const agentLabel = (name: string, total: Total) =>
   `${name}, ${spoken(total)}. Open in Agents`;
-/** Where an agent's own things open: as its owner, in its community. */
-const scopeOf = (agent: Agent) => ({
-  viewer: agent.owner,
-  communityOrigin: relayOrigin(agent.relay),
-});
 
-export type AgentRelayLookup = (agent: Agent) => RelayData | undefined;
+type SpendAgents = Pick<Agents, "relay">;
 
 /** Today's estimated spend of the viewer's agents on this computer, in the
  * composer, with each agent's share a click away. */
 export function TodaySpend({
   store,
-  open: navigate,
+  agents,
+  openAgent,
   openUsage,
-  relayOf,
 }: {
   store: TodayStore;
-  open: Navigation["open"];
+  agents: SpendAgents;
+  openAgent: (agent: Agent) => void;
   openUsage: () => void;
-  relayOf?: AgentRelayLookup | undefined;
 }) {
   const today = useSyncExternalStore(store.subscribe, store.get, store.get);
   const [open, setOpen] = useState(false);
@@ -85,12 +76,9 @@ export function TodaySpend({
     setOpen(false);
     openUsage();
   };
-  const openAgent = (agent: Agent) => {
+  const selectAgent = (agent: Agent) => {
     setOpen(false);
-    void navigate({
-      ...agentTarget(agent.pubkey),
-      scope: scopeOf(agent),
-    });
+    openAgent(agent);
   };
   return (
     <PopoverRoot
@@ -119,8 +107,8 @@ export function TodaySpend({
         </div>
         <SpendList
           result={result}
-          relayOf={relayOf}
-          onSelectAgent={openAgent}
+          agents={agents}
+          onSelectAgent={selectAgent}
         />
         <div className={styles.spendFooter}>
           <span className={styles.label}>Estimated at list prices</span>
@@ -137,15 +125,15 @@ export function TodaySpend({
  * beside it. */
 export function TodaySpendRow({
   store,
-  open: navigate,
+  agents,
+  openAgent,
   openUsage,
-  relayOf,
   Row,
 }: {
   store: TodayStore;
-  open: Navigation["open"];
+  agents: SpendAgents;
+  openAgent: (agent: Agent) => void;
   openUsage: () => void;
-  relayOf?: AgentRelayLookup | undefined;
   Row: ComponentType<ComposerMenuRowProps>;
 }) {
   const today = useSyncExternalStore(store.subscribe, store.get, store.get);
@@ -154,12 +142,6 @@ export function TodaySpendRow({
   }, [store]);
   if (!today?.agents) return null;
   const { result } = today;
-  const openAgent = (agent: Agent) => {
-    void navigate({
-      ...agentTarget(agent.pubkey),
-      scope: scopeOf(agent),
-    });
-  };
   return (
     <Row
       label="Today"
@@ -170,7 +152,7 @@ export function TodaySpendRow({
           <MenuSection>
             <SpendList
               result={result}
-              relayOf={relayOf}
+              agents={agents}
               onSelectAgent={openAgent}
               menu
             />
@@ -187,14 +169,8 @@ export function TodaySpendRow({
 
 /** Resolves an agent's avatar through its own community session so protected
  * relay media loads across communities, falling back to its initial squircle. */
-function AgentAvatar({
-  agent,
-  relayOf,
-}: {
-  agent: Agent;
-  relayOf?: AgentRelayLookup | undefined;
-}) {
-  const relay = relayOf?.(agent);
+function AgentAvatar({ agent, agents }: { agent: Agent; agents: SpendAgents }) {
+  const relay = agents.relay(agent.key);
   const session = useSyncExternalStore(
     relay?.subscribe ?? emptySubscribe,
     () => relay?.snapshot().session,
@@ -223,12 +199,12 @@ function AgentAvatar({
 /** Each agent's share, the first few by spend. */
 function SpendList({
   result,
-  relayOf,
+  agents,
   onSelectAgent,
   menu,
 }: {
   result: Stats;
-  relayOf?: AgentRelayLookup | undefined;
+  agents: SpendAgents;
   onSelectAgent: (agent: Agent) => void;
   menu?: boolean;
 }) {
@@ -245,7 +221,7 @@ function SpendList({
             aria-label={agentLabel(entry.agent.name, entry.cost)}
             onClick={() => onSelectAgent(entry.agent)}
           >
-            <AgentAvatar agent={entry.agent} relayOf={relayOf} />
+            <AgentAvatar agent={entry.agent} agents={agents} />
             <span className={styles.spendName}>{entry.agent.name}</span>
             <MenuTrailing>
               <span
@@ -256,7 +232,11 @@ function SpendList({
             </MenuTrailing>
           </MenuItem>
         ))}
-        {more > 0 && <MenuNote>{more} more</MenuNote>}
+        {more > 0 && (
+          <p className={`${styles.spendMore} ${styles.spendMenuMore}`}>
+            {more} more
+          </p>
+        )}
       </>
     );
   }
@@ -268,7 +248,7 @@ function SpendList({
           className={styles.spendItem}
         >
           <NavigationItem
-            icon={<AgentAvatar agent={entry.agent} relayOf={relayOf} />}
+            icon={<AgentAvatar agent={entry.agent} agents={agents} />}
             label={entry.agent.name}
             trailing={
               <span className={styles.spendAmount}>{shown(entry.cost)}</span>

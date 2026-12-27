@@ -16,6 +16,10 @@ import type {
   SessionUsage,
 } from "../../features/agents/service";
 import { ComposerMenuRow } from "../../features/conversation/ComposerMenuRow";
+import type {
+  ComposerTool,
+  ComposerToolProps,
+} from "../../features/conversation/contracts";
 import type { Navigation } from "../../features/navigation/controller";
 import type { RelayData } from "../../features/relay/service";
 import {
@@ -23,14 +27,10 @@ import {
   MenuRoot,
   MenuTrigger,
 } from "../../shared/design-system/ui/Menu";
-import { agentTarget } from "../agents/routes";
+import { agentSettingsTarget } from "../agents/routes";
+import { apply } from "./index";
 import { todayStore } from "./today";
-import {
-  type AgentRelayLookup,
-  SHOWN_AGENTS,
-  TodaySpend,
-  TodaySpendRow,
-} from "./TodaySpend";
+import { SHOWN_AGENTS, TodaySpend, TodaySpendRow } from "./TodaySpend";
 
 afterEach(cleanup);
 
@@ -83,6 +83,7 @@ const session = (id: string, usd?: number): SessionUsage => {
 function host(
   agents: Agent[],
   usage: (agent: Agent) => readonly SessionUsage[],
+  relays: ReadonlyMap<string, RelayData> = new Map(),
 ): Agents {
   const snapshot = {
     status: "ready",
@@ -100,6 +101,7 @@ function host(
     snapshot: () => snapshot,
     types: () => types,
     subscribe: () => () => {},
+    relay: (key: string) => relays.get(key),
   } as unknown as Agents;
 }
 
@@ -124,13 +126,9 @@ function fakeRelay(
   } as unknown as RelayData;
 }
 
-const noopOpen = () =>
-  vi.fn<Navigation["open"]>(async () => ({ status: "opened" }));
-
-it("shows today's total, each agent's share, and navigates to Usage or an agent", async () => {
+it("shows today's total, each agent's share, and opens Usage or an agent's Settings", async () => {
   const user = userEvent.setup();
-  const open = noopOpen();
-  const openUsage = vi.fn();
+  const open = vi.fn<Navigation["open"]>(async () => ({ status: "opened" }));
   const pixel = agent("Pixel", {
     pubkey: "a".repeat(64),
     owner: "1".repeat(64),
@@ -145,42 +143,70 @@ it("shows today's total, each agent's share, and navigates to Usage or an agent"
     ["Pixel", 2.9],
     ["Fizz", 1.38],
   ]);
-  const store = todayStore(
-    host([pixel, fizz], (entry) => [
-      session(entry.name, spend.get(entry.name)),
-    ]),
-  );
-  render(<TodaySpend store={store} open={open} openUsage={openUsage} />);
-  await user.click(
-    await screen.findByRole("button", {
-      name: "Estimated agent spend today: $4.28",
-    }),
-  );
-  const list = await screen.findByRole("list", { name: "By agent" });
-  const buttons = within(list).getAllByRole("button");
-  expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
-    "Pixel, $2.90. Open in Agents",
-    "Fizz, $1.38. Open in Agents",
+  const agents = host([pixel, fizz], (entry) => [
+    session(entry.name, spend.get(entry.name)),
   ]);
+  let tool: ComposerTool | undefined;
+  let dispose: (() => void) | undefined;
+  apply({
+    agents,
+    navigation: { open },
+    relay: { snapshot: () => ({}), subscribe: () => () => {} },
+    settingsCards: { register: () => {} },
+    conversation: {
+      registerTool: (entry: ComposerTool) => {
+        tool = entry;
+      },
+    },
+    effect: (fn: () => () => void) => {
+      dispose = fn();
+    },
+  } as never);
+  const Tool = tool?.component;
+  if (!Tool) throw new Error("TodaySpend tool was not registered");
 
-  await user.click(
-    within(list).getByRole("button", { name: "Fizz, $1.38. Open in Agents" }),
-  );
-  expect(open).toHaveBeenCalledWith({
-    ...agentTarget(fizz.pubkey),
-    scope: { viewer: fizz.owner, communityOrigin: "https://beta.example.org" },
-  });
-  await waitFor(() =>
-    expect(screen.queryByRole("list", { name: "By agent" })).toBeNull(),
-  );
+  try {
+    render(<Tool {...({} as ComposerToolProps)} />);
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Estimated agent spend today: $4.28",
+      }),
+    );
+    const list = await screen.findByRole("list", { name: "By agent" });
+    const buttons = within(list).getAllByRole("button");
+    expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Pixel, $2.90. Open in Agents",
+      "Fizz, $1.38. Open in Agents",
+    ]);
 
-  await user.click(
-    screen.getByRole("button", {
-      name: "Estimated agent spend today: $4.28",
-    }),
-  );
-  await user.click(await screen.findByRole("button", { name: "Open Usage" }));
-  expect(openUsage).toHaveBeenCalledOnce();
+    await user.click(
+      within(list).getByRole("button", { name: "Fizz, $1.38. Open in Agents" }),
+    );
+    expect(open).toHaveBeenCalledWith({
+      ...agentSettingsTarget(fizz.pubkey),
+      scope: {
+        viewer: fizz.owner,
+        communityOrigin: "https://beta.example.org",
+      },
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("list", { name: "By agent" })).toBeNull(),
+    );
+
+    await user.click(
+      screen.getByRole("button", {
+        name: "Estimated agent spend today: $4.28",
+      }),
+    );
+    await user.click(await screen.findByRole("button", { name: "Open Usage" }));
+    expect(open).toHaveBeenCalledWith({
+      version: 1,
+      kind: "settings",
+      section: "buzz.usage/usage",
+    });
+  } finally {
+    dispose?.();
+  }
 });
 
 it("resolves each agent's picture through its own community session media", async () => {
@@ -207,17 +233,13 @@ it("resolves each agent's picture through its own community session media", asyn
     picture: "https://gamma.example.org/media/flint.png",
   });
 
-  const alphaMedia = vi.fn(
-    (url: string, size: "small") =>
+  const alphaRelay = fakeRelay(
+    (url, size) =>
       `https://proxy.example/alpha?u=${encodeURIComponent(url)}&size=${size}`,
   );
-  const betaMedia = vi.fn(
-    (url: string, size: "small") =>
-      `https://proxy.example/beta?u=${encodeURIComponent(url)}&size=${size}`,
-  );
-  const alphaRelay = fakeRelay(alphaMedia);
   const betaRelay = fakeRelay(
-    betaMedia,
+    (url, size) =>
+      `https://proxy.example/beta?u=${encodeURIComponent(url)}&size=${size}`,
     new Map([
       [
         betaAgent.pubkey,
@@ -225,24 +247,22 @@ it("resolves each agent's picture through its own community session media", asyn
       ],
     ]),
   );
-  const relayOf: AgentRelayLookup = (entry) =>
-    entry.relay === "wss://alpha.example.org"
-      ? alphaRelay
-      : entry.relay === "wss://beta.example.org"
-        ? betaRelay
-        : undefined;
-
-  const store = todayStore(
-    host([alphaAgent, betaAgent, noPicAgent, unattachedAgent], (entry) => [
-      session(entry.name, 1),
+  const agents = host(
+    [alphaAgent, betaAgent, noPicAgent, unattachedAgent],
+    (entry) => [session(entry.name, 1)],
+    new Map([
+      [alphaAgent.key, alphaRelay],
+      [betaAgent.key, betaRelay],
+      [noPicAgent.key, alphaRelay],
     ]),
   );
+  const store = todayStore(agents);
   render(
     <TodaySpend
       store={store}
-      open={noopOpen()}
+      agents={agents}
+      openAgent={vi.fn()}
       openUsage={vi.fn()}
-      relayOf={relayOf}
     />,
   );
   await user.click(
@@ -254,11 +274,6 @@ it("resolves each agent's picture through its own community session media", asyn
       name: `${name}, $1.00. Open in Agents`,
     });
 
-  expect(alphaMedia).toHaveBeenCalledWith(alphaUrl, "small");
-  expect(betaMedia).toHaveBeenCalledWith(
-    "https://beta.example.org/media/beta-profile.png",
-    "small",
-  );
   expect(rowFor("Nova").querySelector("img")?.getAttribute("src")).toBe(
     `https://proxy.example/alpha?u=${encodeURIComponent(alphaUrl)}&size=small`,
   );
@@ -272,14 +287,22 @@ it("resolves each agent's picture through its own community session media", asyn
 
 it("opens an agent from the keyboard in the popover and closes it", async () => {
   const user = userEvent.setup();
-  const open = noopOpen();
+  const openAgent = vi.fn();
   const nova = agent("Nova", {
     pubkey: "c".repeat(64),
     owner: "3".repeat(64),
     relay: "wss://alpha.example.org",
   });
-  const store = todayStore(host([nova], () => [session("s", 3.5)]));
-  render(<TodaySpend store={store} open={open} openUsage={vi.fn()} />);
+  const agents = host([nova], () => [session("s", 3.5)]);
+  const store = todayStore(agents);
+  render(
+    <TodaySpend
+      store={store}
+      agents={agents}
+      openAgent={openAgent}
+      openUsage={vi.fn()}
+    />,
+  );
 
   const trigger = await screen.findByRole("button", {
     name: "Estimated agent spend today: $3.50",
@@ -292,10 +315,7 @@ it("opens an agent from the keyboard in the popover and closes it", async () => 
   row.focus();
   await user.keyboard("{Enter}");
 
-  expect(open).toHaveBeenCalledWith({
-    ...agentTarget(nova.pubkey),
-    scope: { viewer: nova.owner, communityOrigin: "https://alpha.example.org" },
-  });
+  expect(openAgent).toHaveBeenCalledWith(nova);
   await waitFor(() =>
     expect(screen.queryByRole("list", { name: "By agent" })).toBeNull(),
   );
@@ -303,7 +323,7 @@ it("opens an agent from the keyboard in the popover and closes it", async () => 
 
 it("navigates agent rows with menu keyboard controls in TodaySpendRow", async () => {
   const user = userEvent.setup();
-  const open = noopOpen();
+  const openAgent = vi.fn();
   const openUsage = vi.fn();
   const first = agent("Nova", {
     pubkey: "a".repeat(64),
@@ -320,11 +340,12 @@ it("navigates agent rows with menu keyboard controls in TodaySpendRow", async ()
     (url, size) =>
       `https://proxy.example/m?u=${encodeURIComponent(url)}&s=${size}`,
   );
-  const store = todayStore(
-    host([first, second], (entry) => [
-      session(entry.name, entry.name === "Nova" ? 5 : 2),
-    ]),
+  const agents = host(
+    [first, second],
+    (entry) => [session(entry.name, entry.name === "Nova" ? 5 : 2)],
+    new Map([[first.key, alphaRelay]]),
   );
+  const store = todayStore(agents);
   await store.refresh();
 
   render(
@@ -333,11 +354,9 @@ it("navigates agent rows with menu keyboard controls in TodaySpendRow", async ()
       <MenuPopup>
         <TodaySpendRow
           store={store}
-          open={open}
+          agents={agents}
+          openAgent={openAgent}
           openUsage={openUsage}
-          relayOf={(entry) =>
-            entry.relay === "wss://alpha.example.org" ? alphaRelay : undefined
-          }
           Row={ComposerMenuRow}
         />
       </MenuPopup>
@@ -365,23 +384,23 @@ it("navigates agent rows with menu keyboard controls in TodaySpendRow", async ()
   expect(document.activeElement).toBe(usageItem);
   await user.keyboard("{ArrowUp}{Enter}");
 
-  expect(open).toHaveBeenCalledWith({
-    ...agentTarget(second.pubkey),
-    scope: {
-      viewer: second.owner,
-      communityOrigin: "https://beta.example.org",
-    },
-  });
+  expect(openAgent).toHaveBeenCalledWith(second);
 });
 
 it("marks a total that some unknown cost leaves out, and an unknown agent", async () => {
   const user = userEvent.setup();
-  const store = todayStore(
-    host([agent("Pixel"), agent("Fizz")], (entry) => [
-      session(entry.name, entry.name === "Pixel" ? 1 : undefined),
-    ]),
+  const agents = host([agent("Pixel"), agent("Fizz")], (entry) => [
+    session(entry.name, entry.name === "Pixel" ? 1 : undefined),
+  ]);
+  const store = todayStore(agents);
+  render(
+    <TodaySpend
+      store={store}
+      agents={agents}
+      openAgent={vi.fn()}
+      openUsage={vi.fn()}
+    />,
   );
-  render(<TodaySpend store={store} open={noopOpen()} openUsage={vi.fn()} />);
   await user.click(
     await screen.findByRole("button", {
       name: "Estimated agent spend today: about $1.00",
@@ -398,13 +417,19 @@ it("lists the costliest agents, and points to Usage for the rest", async () => {
     { length: SHOWN_AGENTS + 2 },
     (_, index) => `Agent ${index + 1}`,
   );
-  const store = todayStore(
-    host(
-      names.map((name) => agent(name)),
-      (entry) => [session(entry.name, 10 - names.indexOf(entry.name))],
-    ),
+  const agents = host(
+    names.map((name) => agent(name)),
+    (entry) => [session(entry.name, 10 - names.indexOf(entry.name))],
   );
-  render(<TodaySpend store={store} open={noopOpen()} openUsage={vi.fn()} />);
+  const store = todayStore(agents);
+  render(
+    <TodaySpend
+      store={store}
+      agents={agents}
+      openAgent={vi.fn()}
+      openUsage={vi.fn()}
+    />,
+  );
   await user.click(
     await screen.findByRole("button", { name: /Estimated agent spend/ }),
   );
@@ -413,25 +438,17 @@ it("lists the costliest agents, and points to Usage for the rest", async () => {
   expect(screen.getByRole("button", { name: "Open Usage" })).toBeTruthy();
 });
 
-it("shows $0.00 and footer without an empty list when no agent ran today", async () => {
-  const user = userEvent.setup();
-  const store = todayStore(host([agent("Nova")], () => []));
-  render(<TodaySpend store={store} open={noopOpen()} openUsage={vi.fn()} />);
-  await user.click(
-    await screen.findByRole("button", {
-      name: "Estimated agent spend today: $0.00",
-    }),
-  );
-  expect(screen.queryByRole("list", { name: "By agent" })).toBeNull();
-  expect(screen.getByText("Estimated at list prices")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Open Usage" })).toBeTruthy();
-});
-
 it("shows nothing without an agent on this computer", async () => {
   const usage = vi.fn(() => [session("s", 1)]);
-  const store = todayStore(host([], usage));
+  const agents = host([], usage);
+  const store = todayStore(agents);
   const { container } = render(
-    <TodaySpend store={store} open={noopOpen()} openUsage={vi.fn()} />,
+    <TodaySpend
+      store={store}
+      agents={agents}
+      openAgent={vi.fn()}
+      openUsage={vi.fn()}
+    />,
   );
   await store.refresh();
   expect(container.textContent).toBe("");

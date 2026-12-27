@@ -12,6 +12,7 @@ import {
   historyRoute,
   historyTarget,
   agentMemoryRoute,
+  agentSettingsRoute,
   teamRoute,
   teamsTabRoute,
 } from "./routes";
@@ -440,14 +441,20 @@ export function AgentsPage({
       });
   };
   // Opened for one of your agents, such as from a card sent in chat, or on
-  // its Memory tab, such as from a plugin showing its memory.
+  // its Memory or Settings tab.
   const routedMemory =
     routed && navigation.target.kind === "page"
       ? agentMemoryRoute(navigation.target.route?.params)
       : undefined;
+  const routedSettings =
+    routed && navigation.target.kind === "page"
+      ? agentSettingsRoute(navigation.target.route?.params)
+      : undefined;
   const routedAgent =
     routed && navigation.target.kind === "page"
-      ? (agentRoute(navigation.target.route?.params) ?? routedMemory)
+      ? (agentRoute(navigation.target.route?.params) ??
+        routedMemory ??
+        routedSettings)
       : undefined;
   const routedEntry = navigation?.entryId;
   // Opened for one of your teams, such as from a version link.
@@ -839,6 +846,9 @@ export function AgentsPage({
         key={selected.pubkey}
         memoryRequest={
           routedMemory === selected.pubkey ? routedEntry : undefined
+        }
+        settingsRequest={
+          routedSettings === selected.pubkey ? routedEntry : undefined
         }
         agents={agents}
         agent={selected}

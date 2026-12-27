@@ -161,6 +161,16 @@ impl Store {
             |r| Ok(json!({"observer":r.get::<_,bool>(0)?,"observerDays":r.get::<_,u32>(1)?,"metrics":r.get::<_,bool>(2)?,"revision":r.get::<_,i64>(3)?,"location":"device","path":self.path.to_string_lossy(),"bytes":r.get::<_,i64>(4)?})),
         ))
     }
+    fn with_full_sync<T>(&mut self, work: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        database(self.connection.execute_batch("PRAGMA synchronous=FULL"))?;
+        let result = work(self);
+        let restore = database(self.connection.execute_batch("PRAGMA synchronous=NORMAL"));
+        match (result, restore) {
+            (Ok(value), Ok(())) => Ok(value),
+            (Err(error), _) => Err(error),
+            (Ok(_), Err(error)) => Err(error),
+        }
+    }
     pub(super) fn configure(
         &mut self,
         viewer: &str,
@@ -177,20 +187,23 @@ impl Store {
         if !(1..=90).contains(&days) {
             return Err("Observer retention must be 1 to 90 days".into());
         }
-        let transaction = database(
-            self.connection
-                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate),
-        )?;
-        let changed = database(transaction.execute("UPDATE archive_partitions SET revision=revision+1 WHERE viewer=?1 AND community=?2 AND revision=?3",params![viewer,community,revision]))?;
-        if changed != 1 {
-            return Err("Archive settings changed; reload and retry".into());
-        }
-        database(transaction.execute("UPDATE archive_subscriptions SET enabled=?3, days=?4 WHERE viewer=?1 AND community=?2 AND name='observer'", params![viewer,community,observer,days]))?;
-        database(transaction.execute("UPDATE archive_subscriptions SET enabled=?3 WHERE viewer=?1 AND community=?2 AND name='metrics'",params![viewer,community,metrics]))?;
-        database(transaction.commit())?;
-        self.last_pruned = 0;
-        self.prune(now)?;
-        self.settings(viewer, community)
+        self.with_full_sync(|store| {
+            let transaction = database(
+                store
+                    .connection
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate),
+            )?;
+            let changed = database(transaction.execute("UPDATE archive_partitions SET revision=revision+1 WHERE viewer=?1 AND community=?2 AND revision=?3",params![viewer,community,revision]))?;
+            if changed != 1 {
+                return Err("Archive settings changed; reload and retry".into());
+            }
+            database(transaction.execute("UPDATE archive_subscriptions SET enabled=?3, days=?4 WHERE viewer=?1 AND community=?2 AND name='observer'", params![viewer,community,observer,days]))?;
+            database(transaction.execute("UPDATE archive_subscriptions SET enabled=?3 WHERE viewer=?1 AND community=?2 AND name='metrics'",params![viewer,community,metrics]))?;
+            database(transaction.commit())?;
+            store.last_pruned = 0;
+            store.prune(now)?;
+            store.settings(viewer, community)
+        })
     }
     fn vacuum(&self, pages: u32) -> Result<()> {
         // This pragma yields one row per reclaimed page. execute_batch steps it
@@ -287,25 +300,28 @@ impl Store {
         if let Some(kind) = kind {
             valid_kind(kind)?;
         }
-        let transaction = database(
-            self.connection
-                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate),
-        )?;
-        database(transaction.execute(
-            "UPDATE archive_partitions SET revision=revision+1 WHERE viewer=?1 AND community=?2",
-            params![viewer, community],
-        ))?;
-        database(transaction.execute("DELETE FROM archive_events WHERE viewer=?1 AND community=?2 AND (?3 IS NULL OR kind=?3)",params![viewer,community,kind]))?;
-        database(transaction.commit())?;
-        // The delete has committed. Optional space reclamation cannot undo it
-        // or truthfully turn this into a failed clear; prune will retry vacuum.
-        let _ = self.vacuum(0);
-        // Move the shrunken database out of WAL before returning; an active
-        // reader may defer this, so reclamation cannot decide delete success.
-        let _ = self
-            .connection
-            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
-        Ok(())
+        self.with_full_sync(|store| {
+            let transaction = database(
+                store
+                    .connection
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate),
+            )?;
+            database(transaction.execute(
+                "UPDATE archive_partitions SET revision=revision+1 WHERE viewer=?1 AND community=?2",
+                params![viewer, community],
+            ))?;
+            database(transaction.execute("DELETE FROM archive_events WHERE viewer=?1 AND community=?2 AND (?3 IS NULL OR kind=?3)",params![viewer,community,kind]))?;
+            database(transaction.commit())?;
+            // The delete has committed. Optional space reclamation cannot undo it
+            // or truthfully turn this into a failed clear; prune will retry vacuum.
+            let _ = store.vacuum(0);
+            // Move the shrunken database out of WAL before returning; an active
+            // reader may defer this, so reclamation cannot decide delete success.
+            let _ = store
+                .connection
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+            Ok(())
+        })
     }
     pub(super) fn agents(&self, viewer: &str, community: &str, kind: u16) -> Result<Vec<String>> {
         let mut statement = database(self.connection.prepare("SELECT DISTINCT agent FROM archive_events WHERE viewer=?1 AND community=?2 AND kind=?3 ORDER BY agent LIMIT 256"))?;
@@ -414,5 +430,150 @@ mod contention_tests {
         blocker.execute_batch("ROLLBACK").unwrap();
         let _ = work.await.unwrap();
         assert!(signed.expect("SQLite blocked identity signing").is_ok());
+    }
+
+    fn sample_event(id_byte: &str, created_at: u64) -> AgentEvent {
+        AgentEvent {
+            id: id_byte.repeat(64),
+            pubkey: "a".repeat(64),
+            sig: "b".repeat(128),
+            created_at,
+            kind: 24200,
+            tags: vec![],
+            content: "event".into(),
+        }
+    }
+
+    fn synchronous_level(store: &Store) -> i64 {
+        store
+            .connection
+            .query_row("PRAGMA synchronous", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn open_uses_wal_with_normal_sync_and_caches_partition_seeding() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("archive.sqlite3");
+        let mut store = Store::open(path.clone()).unwrap();
+
+        let journal_mode: String = store
+            .connection
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        assert_eq!(synchronous_level(&store), 1);
+
+        let viewer = "1".repeat(64);
+        store.seed(&viewer, "https://a.test").unwrap();
+
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        store
+            .connection
+            .busy_timeout(std::time::Duration::ZERO)
+            .unwrap();
+
+        assert!(store.seed(&viewer, "https://a.test").is_ok());
+        assert!(store.seed(&viewer, "https://b.test").is_err());
+
+        blocker.execute_batch("ROLLBACK").unwrap();
+        store.seed(&viewer, "https://b.test").unwrap();
+    }
+
+    #[test]
+    fn configure_and_clear_run_under_full_sync_while_ingest_stays_normal() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("durability.sqlite3");
+        let mut store = Store::open(path).unwrap();
+        let viewer = "2".repeat(64);
+        let community = "https://a.test";
+        store.seed(&viewer, community).unwrap();
+
+        store
+            .connection
+            .execute_batch(
+                "CREATE TEMP TABLE sync_audit (op TEXT NOT NULL, level INTEGER NOT NULL);
+                 CREATE TEMP TRIGGER audit_partition_update
+                   AFTER UPDATE ON archive_partitions
+                   BEGIN
+                     INSERT INTO sync_audit(op, level)
+                     SELECT 'partition', synchronous FROM pragma_synchronous;
+                   END;
+                 CREATE TEMP TRIGGER audit_event_insert
+                   AFTER INSERT ON archive_events
+                   BEGIN
+                     INSERT INTO sync_audit(op, level)
+                     SELECT 'ingest', synchronous FROM pragma_synchronous;
+                   END;",
+            )
+            .unwrap();
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let updated = store
+            .configure(
+                &viewer,
+                community,
+                CaptureSettings {
+                    observer: true,
+                    metrics: false,
+                    days: 14,
+                    revision: 0,
+                },
+                now,
+            )
+            .unwrap();
+        assert_eq!(updated["revision"], 1);
+        assert_eq!(synchronous_level(&store), 1);
+
+        let stale = store.configure(
+            &viewer,
+            community,
+            CaptureSettings {
+                observer: true,
+                metrics: true,
+                days: 30,
+                revision: 0,
+            },
+            now,
+        );
+        assert!(stale.is_err());
+        assert_eq!(synchronous_level(&store), 1);
+
+        let event = sample_event("c", now as u64);
+        store.ingest(&viewer, community, &event, 1, now).unwrap();
+        assert_eq!(synchronous_level(&store), 1);
+        let (before_clear, before_revision) =
+            store.read(&viewer, community, 24200, None, None).unwrap();
+        assert_eq!(before_clear.len(), 1);
+        assert_eq!(before_revision, 1);
+
+        store.clear(&viewer, community, Some(24200)).unwrap();
+        assert_eq!(synchronous_level(&store), 1);
+
+        let (rows, revision) = store.read(&viewer, community, 24200, None, None).unwrap();
+        assert!(rows.is_empty());
+        assert_eq!(revision, 2);
+
+        let mut statement = store
+            .connection
+            .prepare("SELECT op, level FROM sync_audit ORDER BY rowid")
+            .unwrap();
+        let observed: Vec<(String, i64)> = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect();
+        assert_eq!(
+            observed,
+            vec![
+                ("partition".to_string(), 2),
+                ("ingest".to_string(), 1),
+                ("partition".to_string(), 2),
+            ]
+        );
     }
 }

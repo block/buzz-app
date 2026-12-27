@@ -1375,6 +1375,7 @@ it("keeps buffered rows mounted on layout adjustment without blocking a follow-u
     c.viewport.scrollHeight += 40;
     c.viewport.dispatchEvent(new Event("virtua-scroll-adjust"));
     scroll(1540);
+    expect(c.store.T()).toBe(false);
     // Neither buffered side unmounts.
     expect(c.store.$(400)[0]).toBe(rangeBefore[0]);
     if (delay) vi.advanceTimersByTime(delay);

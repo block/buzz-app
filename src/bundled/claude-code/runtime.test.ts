@@ -5257,9 +5257,10 @@ const settled = (f: ReturnType<typeof setup>) =>
   Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
 
 it.each([
-  ["names the session it branched from", true],
-  ["names no parent without a saved session", false],
-])("on a routed subthread %s", async (_, saved) => {
+  ["names the session it branched from", true, false],
+  ["names no parent without a saved session", false, false],
+  ["names no parent in the subthread's own session", true, true],
+])("on a routed subthread %s", async (_, saved, own) => {
   const f = setup([], { env: onGateway });
   const { root, reply } = threadPair();
   const name = "x-gw-ctx-parent-session";
@@ -5285,12 +5286,15 @@ it.each([
     { type: "mention", event: reply },
     {
       ...gatewayed(reply.id),
-      routeConversation: async () => ({ root: root.id, parent: reply.id }),
+      routeConversation: async () => ({
+        root: root.id,
+        parent: own ? root.id : reply.id,
+      }),
     },
   );
   await settled(f);
   const routed = f.claudes().at(-1);
-  expect(header(routed?.headers.at(-1), name)).toBe(parent);
+  expect(header(routed?.headers.at(-1), name)).toBe(own ? undefined : parent);
   expect(header(routed?.headers.at(-1), roles.message_id)).toBe(reply.id);
 });
 

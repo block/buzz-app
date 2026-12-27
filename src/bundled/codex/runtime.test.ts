@@ -15268,9 +15268,10 @@ describe("gateway turns", () => {
   };
 
   it.each([
-    ["names the thread it branched from", true],
-    ["names no parent without a saved thread", false],
-  ])("on a routed subthread %s", async (_, saved) => {
+    ["names the thread it branched from", true, false],
+    ["names no parent without a saved thread", false, false],
+    ["names no parent in the subthread's own thread", true, true],
+  ])("on a routed subthread %s", async (_, saved, own) => {
     const { f, gatewayed, move } = routed();
     const header = "x-gw-ctx-parent-session";
     move({
@@ -15296,10 +15297,13 @@ describe("gateway turns", () => {
     expect(parentThread !== undefined).toBe(saved);
     await f.runtime.run({
       ...gatewayed("In the subthread"),
-      routeConversation: async () => ({ root, parent: "d".repeat(64) }),
+      routeConversation: async () => ({
+        root,
+        parent: own ? root : "d".repeat(64),
+      }),
     });
     await vi.waitFor(() => expect(f.starts()).toHaveLength(saved ? 2 : 1));
-    expect(headed()?.[header]).toBe(parentThread);
+    expect(headed()?.[header]).toBe(own ? undefined : parentThread);
   });
 
   it.each(["plugin", "typed"] as const)(

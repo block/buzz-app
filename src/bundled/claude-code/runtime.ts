@@ -1607,9 +1607,12 @@ export class ClaudeRuntime {
       ? scopedSessionKey("thread", channel, route.parent)
       : native.key;
     // A routed subthread's parent is the session the mention would have used.
+    // Under the same key that session is this one, so it has no parent.
     const gateway = underParent(
       delivery.gateway,
-      route && this.savedSessions(agent.key).get(native.key)?.id,
+      key === native.key
+        ? undefined
+        : this.savedSessions(agent.key).get(native.key)?.id,
     );
     const source = route
       ? { channelId: channel, root: route.parent }

@@ -13,6 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Agent, AgentViewProps } from "../../features/agents/service";
+import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import type { RelayData } from "../../features/relay/service";
 import { approve, approved, type Config, DEFAULT_CONFIG } from "./config";
 import { READY } from "./harness";
@@ -524,6 +525,94 @@ it("says when an open transcript is missing earlier sessions", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Transcript" }));
   expect(await screen.findByText(/this history is incomplete/)).toBeTruthy();
 });
+
+it.each(["inline", "tabbed"])(
+  "hides an open %s transcript while the owner can't read its channel, and shows it again without moving focus",
+  async (host) => {
+    const rows: Conversation[] = [
+      { key: "c1", channelId: "c1", title: "Plans", at: 1, replayable: true },
+    ];
+    let readable = true;
+    let changed = () => {};
+    const { HistoryTab } = createTabs({
+      check: vi.fn(),
+      cache: modelCache(localStorage),
+      runtime: fakeRuntime({
+        conversations: () => rows,
+        readableRows: (_, all) => (readable ? all : []),
+        subscribeChannels: (_, listener) => {
+          changed = listener;
+          return () => {};
+        },
+        transcript: async () => ({
+          turns: [
+            {
+              turnId: "t1",
+              channelId: "c1",
+              threadRootId: null,
+              triggeringEventIds: [],
+              startedAt: 1,
+              endedAt: 2,
+              outcome: "ended",
+              newSession: false,
+              partial: false,
+              config: [],
+              items: [{ id: "a", at: 1, type: "message", text: "Two files." }],
+            },
+          ],
+        }),
+      }),
+    });
+    const history = (
+      <HistoryTab
+        agent={
+          {
+            key: "p1",
+            pubkey: "p1",
+            name: "Sol",
+            config: start,
+          } as Agent<Config>
+        }
+        save={async () => {}}
+      />
+    );
+    render(
+      <>
+        <textarea aria-label="Message" />
+        {host === "tabbed" ? (
+          <PanelWorkspace
+            value="profile"
+            select={() => {}}
+            items={[{ id: "profile", label: "Sol", content: history }]}
+          />
+        ) : (
+          history
+        )}
+      </>,
+    );
+    const access = (next: boolean) =>
+      act(() => {
+        readable = next;
+        changed();
+      });
+    const text = () => screen.queryAllByText("Two files.");
+    await userEvent.click(screen.getByRole("button", { name: "Transcript" }));
+    await waitFor(() => expect(text()).not.toHaveLength(0));
+    const message = screen.getByRole("textbox", { name: "Message" });
+    await userEvent.click(message);
+    access(false);
+    expect(text()).toHaveLength(0);
+    expect(screen.queryAllByText(/Plans/)).toHaveLength(0);
+    access(true);
+    await waitFor(() => expect(text()).not.toHaveLength(0));
+    expect(message).toHaveFocus();
+    if (host === "tabbed")
+      expect(screen.getByRole("tab", { name: "Plans" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+  },
+);
 
 it("mounts Settings and History on the real runtime, which React calls unbound", () => {
   const runtime = new AcpRuntime(

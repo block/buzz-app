@@ -835,29 +835,35 @@ export function createTabs({
         {shown && (
           <PanelSubview
             key={shown.key}
-            title={label(shown)}
+            title={openRow ? label(shown) : "Transcript"}
             backLabel="Back to profile"
             onBack={transcript.back}
           >
-            <TranscriptPanel
-              agent={agent}
-              read={(signal) =>
-                runtime.transcript(agent.key, shown.key, signal)
-              }
-              readKey={`${agent.key}\u0000${shown.key}`}
-              readAgain={openRow?.session ?? ""}
-              working={working}
-              refreshWhileWorking={false}
-              openConversation={openConversation}
-              reading="Reading the transcript…"
-              failed="Could not read the transcript"
-              missing={<p>This harness can't replay its transcripts.</p>}
-              notes={(transcript) =>
-                !!transcript.missing && (
-                  <p className="m-0 text-body-sm text-subtle">{MISSING}</p>
-                )
-              }
-            />
+            {/* Only the contents go while the owner can't read it, as during a
+                reconnect: opening the panel again would take focus. */}
+            {openRow ? (
+              <TranscriptPanel
+                agent={agent}
+                read={(signal) =>
+                  runtime.transcript(agent.key, shown.key, signal)
+                }
+                readKey={`${agent.key}\u0000${shown.key}`}
+                readAgain={openRow.session ?? ""}
+                working={working}
+                refreshWhileWorking={false}
+                openConversation={openConversation}
+                reading="Reading the transcript…"
+                failed="Could not read the transcript"
+                missing={<p>This harness can't replay its transcripts.</p>}
+                notes={(transcript) =>
+                  !!transcript.missing && (
+                    <p className="m-0 text-body-sm text-subtle">{MISSING}</p>
+                  )
+                }
+              />
+            ) : (
+              <p>You can't read this conversation right now.</p>
+            )}
           </PanelSubview>
         )}
       </>

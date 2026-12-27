@@ -1281,6 +1281,15 @@ export class AgentRunners {
       for (const runner of this.runners.values()) void this.drain(runner);
     };
   }
+  /** Writes what has been heard, for a restart that holds no agent. Rejects
+   * when a write fails, so the restart does not read back past it. */
+  async saveProgress() {
+    // A failed write rewinds what the next one compares with.
+    await Promise.allSettled(this.checkpointWrites);
+    await this.writeCheckpoints();
+    for (const result of await Promise.allSettled(this.checkpointWrites))
+      if (result.status === "rejected") throw result.reason;
+  }
   /** Freezes relay progress and refuses new wakes until Quit or release. */
   async holdForRestart() {
     if (this.restartHeld || this.hasPendingWork()) return null;

@@ -19275,6 +19275,8 @@ it.each(["relaunch", "cancel"])(
 it.each([
   ["an update", "install", ["late mention"]],
   ["an ordinary quit", "quit", []],
+  ["an update after progress saves failed", "healed", ["late mention"]],
+  ["an update that cannot save progress", "failing", []],
 ])(
   "answers a mention sent during a restart once after %s",
   async (_, restart, answered) => {
@@ -19282,8 +19284,16 @@ it.each([
     onTestFinished(() => {
       vi.useRealTimers();
     });
-    const { open } = sharedFiles();
-    const first = await setup({ storage: open(), identities: [echo] });
+    const { disk, open } = sharedFiles();
+    const storage = open();
+    let broken = false;
+    const write = disk.set.bind(disk);
+    vi.spyOn(disk, "set").mockImplementation((key, value) => {
+      if (broken && key.startsWith(CATCH_UP_PREFIX))
+        throw new Error("Disk full");
+      return write(key, value);
+    });
+    const first = await setup({ storage, identities: [echo] });
     let disposed = false;
     const quit = async () => {
       disposed = true;
@@ -19299,6 +19309,7 @@ it.each([
     first.run.mockImplementation(() =>
       ran++ ? new Promise<void>(() => {}) : undefined,
     );
+    broken = restart === "healed" || restart === "failing";
     const sent = ["answered", "running", "queued"].map((text) =>
       ownerMessage(channel, text, nowSeconds(), [["p", bot]]),
     );
@@ -19309,7 +19320,8 @@ it.each([
     }
     expect(heard(first.run)).toEqual(["answered", "running"]);
 
-    if (restart === "install") {
+    if (restart === "healed") broken = false;
+    if (restart !== "quit") {
       const updates = createUpdates({
         desktop: true,
         check: async () => ({

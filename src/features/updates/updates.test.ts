@@ -780,6 +780,65 @@ it("does not let a late old-handle close failure replace the new channel's resul
   expect(state()).toBe("up-to-date");
 });
 
+it("marks the restart before installing, and drops it on a late refusal", async () => {
+  const updates = start();
+  const calls: string[] = [];
+  let saved = false;
+  updates.keepOnRestart({
+    save: async () => {
+      saved = true;
+      calls.push("save");
+    },
+    clear: async () => {
+      calls.push("clear");
+    },
+  });
+  const { update, download, install } = handle();
+  update.install.mockImplementation(() => {
+    calls.push("install");
+    return install.promise;
+  });
+  (await check(0)).resolve(update);
+  download.resolve();
+  await vi.waitFor(() => expect(state()).toBe("ready"));
+  platform.check.mockResolvedValueOnce(null);
+  await updates.installAndRelaunch(updates.snapshot(), () => !saved);
+  expect(calls).toEqual(["save", "clear"]);
+  expect(state()).toBe("ready");
+
+  install.resolve();
+  platform.check.mockResolvedValueOnce(null);
+  await updates.installAndRelaunch(updates.snapshot());
+  expect(calls.slice(2)).toEqual(["save", "install"]);
+});
+
+it("drops a mark that was still saving when the install failed", async () => {
+  const updates = start();
+  const saving = deferred();
+  let marked = false;
+  updates.keepOnRestart({
+    save: async () => {
+      await saving.promise;
+      marked = true;
+    },
+    clear: async () => {
+      marked = false;
+    },
+  });
+  const { update, download } = handle();
+  update.install.mockRejectedValue(new Error("Bad package"));
+  (await check(0)).resolve(update);
+  download.resolve();
+  await vi.waitFor(() => expect(state()).toBe("ready"));
+  platform.check.mockResolvedValueOnce(null);
+  const installing = updates.installAndRelaunch(updates.snapshot());
+  await vi.advanceTimersByTimeAsync(RESTART_MARK_TIMEOUT_MS);
+  await installing;
+  saving.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(marked).toBe(false);
+});
+
 it.each(["save fails", "save stalls", "install fails", "restart fails"])(
   "keeps the update going and the restart mark honest when the %s",
   async (failure) => {

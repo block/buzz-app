@@ -876,7 +876,11 @@ export class AgentsService extends Service implements Agents {
     bindOwn = (service, agent, live) => service.#connectAgent(agent, live);
     prepareAgentRestart = (service) => service.#holdForRestart();
     restartMarkOf = (service) => ({
-      save: () => service.mentionListeners.prepareRestart(),
+      // Progress first: a saved start time alone reads back over heard mentions.
+      save: async () => {
+        await runnersOf(service).saveProgress();
+        await service.mentionListeners.prepareRestart();
+      },
       clear: () => service.mentionListeners.cancelRestart(),
     });
   }

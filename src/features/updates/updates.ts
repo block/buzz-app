@@ -339,17 +339,26 @@ export function createUpdates(
   const markRestart = async () => {
     const mark = restartMark;
     if (!mark) return () => {};
-    const warn = (error: unknown) =>
-      console.warn("The update restart mark was not saved", error);
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const saving = mark.save().catch((error: unknown) => {
+      console.warn("The update restart mark was not saved", error);
+    });
     await Promise.race([
-      mark.save().catch(warn),
-      new Promise((resolve) => {
-        timer = setTimeout(resolve, RESTART_MARK_TIMEOUT_MS);
+      saving.then(() => clearTimeout(timer)),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          console.warn("Saving the update restart mark timed out");
+          resolve();
+        }, RESTART_MARK_TIMEOUT_MS);
       }),
     ]);
-    clearTimeout(timer);
-    return () => void mark.clear().catch(warn);
+    // After the save settles, so a late one cannot outlive the clear.
+    return () =>
+      void saving
+        .then(() => mark.clear())
+        .catch((error: unknown) => {
+          console.warn("The update restart mark was not cleared", error);
+        });
   };
 
   /** The version an unattended install put in place, until Buzz restarts. */

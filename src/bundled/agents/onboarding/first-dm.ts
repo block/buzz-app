@@ -73,25 +73,26 @@ async function verifiedDm(
   );
 }
 
-/** Whether `scope` is the first community this device joined under the
- * signed-in account's own signup, as its provider verified it: a fresh join
- * completed under that very sign-in, never a community restored or joined
- * before it. The first such join is kept for that account, so its retries
- * answer yes and any other community no. A failed lookup throws, so it can be
- * asked again; only a no is final. */
-async function signupJoin(type: RegisteredAgentType, scope: string) {
-  const ask = type.remote?.welcome?.signup;
-  if (!ask) return false;
-  const signup = await ask({
+/** The signed-in account and sign-in, when its provider verified that
+ * sign-in as the account's own signup. A failed lookup throws. */
+function currentSignup(type: RegisteredAgentType) {
+  return type.remote?.welcome?.signup?.({
     signal: AbortSignal.timeout(FIRST_AGENT_TIMEOUT_MS),
   });
-  if (!signup) return false;
+}
+
+/** The signup `scope` is the first community this device joined under, as
+ * its provider verified it: a fresh join completed under that very sign-in,
+ * never a community restored or joined before it. Once its agent is made
+ * there, that join is kept for the account, so its retries answer it and any
+ * other community nothing. A failed lookup throws, so it can be asked again;
+ * only no answer is final. */
+async function signupJoin(type: RegisteredAgentType, scope: string) {
+  const signup = await currentSignup(type);
+  if (!signup) return undefined;
   const joined = readView<string | null>(signupKey, signup.account, null);
-  if (joined) return joined === scope;
-  if (coveredJoinSignIn(scope) !== signup.signIn) return false;
-  if (!writeView(signupKey, signup.account, scope))
-    throw new Error("Your agent’s setup couldn’t be saved on this device.");
-  return true;
+  if (joined) return joined === scope ? signup : undefined;
+  return coveredJoinSignIn(scope) === signup.signIn ? signup : undefined;
 }
 
 /** Moves a first agent an earlier version greeted onto its own onboarding:
@@ -176,18 +177,26 @@ export async function setUpFirstDm({
     : true;
   if (record?.opened && record.greeted) return upgraded;
   if (!record) {
-    if (!(await signupJoin(type, scope))) {
+    const signup = await signupJoin(type, scope);
+    if (!signup) {
       writeView(scope, checkedKey, true);
       throw new SetupStopped("Not the first join of a new account’s signup.");
     }
+    const config = await firstAgentConfig(
+      type,
+      AbortSignal.timeout(FIRST_AGENT_TIMEOUT_MS),
+    );
+    // The agent is made under whoever is signed in now: only that signup.
+    const still = await currentSignup(type);
+    if (still?.account !== signup.account || still.signIn !== signup.signIn)
+      throw new SetupStopped("You signed in again before your agent was made.");
+    if (!writeView(signupKey, signup.account, scope))
+      throw new Error("Your agent’s setup couldn’t be saved on this device.");
     const made = await agents.create({
       type: type.key,
       name: FIRST_AGENT_NAME,
       picture: randomAgentAvatar().url,
-      config: await firstAgentConfig(
-        type,
-        AbortSignal.timeout(FIRST_AGENT_TIMEOUT_MS),
-      ),
+      config,
       community: origin,
     });
     record = { agent: made.pubkey };

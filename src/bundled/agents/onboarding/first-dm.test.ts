@@ -34,6 +34,7 @@ const dm = "11111111-1111-4111-8111-111111111111";
 const ACCOUNT = "auth0|new-account";
 const SIGN_IN = "signup-session";
 const SIGNUP = { account: ACCOUNT, signIn: SIGN_IN };
+const signupKey = "onboarding-signup-join.v1";
 
 /** A provider, account and relay where the first join is a new customer's,
  * the agent is made, the DM opens with the two of them, and the greeting
@@ -395,6 +396,14 @@ it("sets up the signup's first join when it comes later, after a restored commun
   await expect(fixture().run()).rejects.toThrow("Not the first join");
 });
 
+it("makes nothing when another sign-in takes over while the agent's settings are chosen", async () => {
+  const signups = [SIGNUP, { account: "auth0|other", signIn: "other-sign-in" }];
+  const f = fixture({ signup: async () => signups.shift() });
+  await expect(f.run()).rejects.toThrow("signed in again");
+  expect(f.create).not.toHaveBeenCalled();
+  expect(readView(signupKey, ACCOUNT, null)).toBeNull();
+});
+
 it("keeps a signup's first join for its retries after a failed setup there", async () => {
   let failing = true;
   const f = fixture({
@@ -586,10 +595,11 @@ it("with the app's navigation, retries a failed DM open once without greeting ag
 it("keeps Messages from its default channel through a slow eligible join until the DM opens, ready to type", async () => {
   vi.useFakeTimers();
   let answer = (_signup: typeof SIGNUP | undefined) => {};
-  const f = fixture({
-    signup: () =>
-      new Promise<typeof SIGNUP | undefined>((resolve) => (answer = resolve)),
-  });
+  // One slow answer, the same on every ask.
+  const answered = new Promise<typeof SIGNUP | undefined>(
+    (resolve) => (answer = resolve),
+  );
+  const f = fixture({ signup: () => answered });
   const stop = f.start();
   await vi.advanceTimersByTimeAsync(0);
   expect(defaultHeldUntil(scope)).toBeDefined();
@@ -631,10 +641,11 @@ it("lets Messages go on a setup that stops for good, and doesn't take over once 
 
   localStorage.clear();
   let answer = (_signup: typeof SIGNUP | undefined) => {};
-  const late = fixture({
-    signup: () =>
-      new Promise<typeof SIGNUP | undefined>((resolve) => (answer = resolve)),
-  });
+  // One slow answer, the same on every ask.
+  const answered = new Promise<typeof SIGNUP | undefined>(
+    (resolve) => (answer = resolve),
+  );
+  const late = fixture({ signup: () => answered });
   const stopped = late.start();
   await vi.advanceTimersByTimeAsync(25_000);
   expect(defaultHeldUntil(scope)).toBeUndefined();

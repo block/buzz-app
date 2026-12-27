@@ -223,6 +223,13 @@ export function PanelWorkspace({
     );
   }, []);
   const [locals, setLocals] = useState<Local[]>([]);
+  // Ahead of the state, so `activate` finds a tab by the label it took in the
+  // same commit.
+  const latestLocals = useRef(locals);
+  const updateLocals = useCallback((change: (tabs: Local[]) => Local[]) => {
+    latestLocals.current = change(latestLocals.current);
+    setLocals(latestLocals.current);
+  }, []);
   const [localSelection, setLocalSelection] = useState<string>();
   const [slots, setSlots] = useState(new Map<string, HTMLDivElement>());
   const root = useRef<HTMLDivElement>(null);
@@ -235,27 +242,33 @@ export function PanelWorkspace({
   // Content that mounts after its tab is chosen takes that focus once ready.
   const awaitContent = useRef<() => void>(undefined);
   useLayoutEffect(() => () => awaitContent.current?.(), []);
-  const register = useCallback((tab: Local) => {
-    setLocals((current) => [
-      ...current.filter((item) => item.id !== tab.id),
-      tab,
-    ]);
-    setLocalSelection(tab.id);
-    focusTab.current = true;
-    return () => {
-      setLocals((current) => current.filter((item) => item.id !== tab.id));
-      setLocalSelection((current) =>
-        current === tab.id ? undefined : current,
+  const register = useCallback(
+    (tab: Local) => {
+      updateLocals((current) => [
+        ...current.filter((item) => item.id !== tab.id),
+        tab,
+      ]);
+      setLocalSelection(tab.id);
+      focusTab.current = true;
+      return () => {
+        updateLocals((current) => current.filter((item) => item.id !== tab.id));
+        setLocalSelection((current) =>
+          current === tab.id ? undefined : current,
+        );
+      };
+    },
+    [updateLocals],
+  );
+  const relabel = useCallback(
+    (id: string, label: string) => {
+      updateLocals((current) =>
+        current.some((item) => item.id === id && item.label !== label)
+          ? current.map((item) => (item.id === id ? { ...item, label } : item))
+          : current,
       );
-    };
-  }, []);
-  const relabel = useCallback((id: string, label: string) => {
-    setLocals((current) =>
-      current.some((item) => item.id === id && item.label !== label)
-        ? current.map((item) => (item.id === id ? { ...item, label } : item))
-        : current,
-    );
-  }, []);
+    },
+    [updateLocals],
+  );
   const setSlot = useCallback((id: string, element: HTMLDivElement | null) => {
     setSlots((current) => {
       if (current.get(id) === element || (!element && !current.has(id)))
@@ -269,17 +282,14 @@ export function PanelWorkspace({
   const owned = locals.filter((tab) =>
     items.some((item) => item.id === tab.owner),
   );
-  const activate = useCallback(
-    (owner: string, label: string) => {
-      const tab = locals.find(
-        (tab) => tab.owner === owner && tab.label === label,
-      );
-      if (!tab) return false;
-      setLocalSelection(tab.id);
-      return true;
-    },
-    [locals],
-  );
+  const activate = useCallback((owner: string, label: string) => {
+    const tab = latestLocals.current.find(
+      (tab) => tab.owner === owner && tab.label === label,
+    );
+    if (!tab) return false;
+    setLocalSelection(tab.id);
+    return true;
+  }, []);
   const selectedLocal = owned.find(
     (tab) => tab.id === localSelection && tab.owner === value,
   );

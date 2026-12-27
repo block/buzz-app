@@ -324,8 +324,20 @@ it("selects the transcript asked for while another, or its old name, is open beh
   await user.click(tab("Profile"));
   view.rerender(profile("renamed", 3));
   expect(tab(/^renamed/)).toHaveAttribute("aria-selected", "true");
-  // Later renames leave the reader where they are.
+  // Opened just as it is renamed. Later renames, even back to the name it was
+  // opened by, leave the reader where they are.
+  await user.click(
+    screen.getByRole("button", { name: "Close renamed · channel tab" }),
+  );
+  const opener = screen.getByRole("button", {
+    name: /^View transcript: renamed/,
+  });
+  act(() => {
+    opener.click();
+    view.rerender(profile("new", 3));
+  });
+  expect(tab(/^new/)).toHaveAttribute("aria-selected", "true");
   await user.click(tab("Profile"));
-  view.rerender(profile("again", 3));
-  expect(tab(/^again/)).toHaveAttribute("aria-selected", "false");
+  view.rerender(profile("renamed", 3));
+  expect(tab(/^renamed/)).toHaveAttribute("aria-selected", "false");
 });

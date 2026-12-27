@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChannelCanvas } from "../../features/channel-templates/capability";
 import { createProfileDirectory } from "../../features/relay/profile-directory";
@@ -17,8 +18,8 @@ import {
   CANVAS_DIFF_TIMEOUT_MS,
   canvasDiffRows,
 } from "./CanvasDiff";
+import { CanvasEditor } from "./CanvasEditor";
 import { CanvasHistory } from "./CanvasHistory";
-import { CanvasRevisionMenu } from "./CanvasRevisionMenu";
 
 afterEach(cleanup);
 
@@ -33,15 +34,26 @@ it.each([
   "canvas %s opened readOnly=%s then readOnly=%s rereads %i author reads after an access purge",
   async (surface, initialReadOnly, afterReadOnly, rereads) => {
     const author = keypair();
+    const olderAuthor = keypair();
     const revision = signed(author, {
       kind: 40100,
       content: "Saved",
       tags: [["h", "x"]],
+      created_at: 2,
+    });
+    const older = signed(olderAuthor, {
+      kind: 40100,
+      content: "Earlier",
+      tags: [["h", "x"]],
+      created_at: 1,
     });
     const canvas = {
+      available: true,
+      read: vi.fn().mockResolvedValue(revision),
+      save: vi.fn().mockResolvedValue(revision),
       history: vi
         .fn()
-        .mockResolvedValue({ revisions: [revision], next: undefined }),
+        .mockResolvedValue({ revisions: [revision, older], next: undefined }),
     } as unknown as ChannelCanvas;
     const wire = scriptedTransport(keypair().pubkey, keypair().pubkey);
     const reader = createRelayReader(wire.transport);
@@ -61,27 +73,46 @@ it.each([
           onUseRevision={() => {}}
         />
       ) : (
-        <CanvasRevisionMenu
-          head={revision}
+        <CanvasEditor
+          canvas={canvas}
+          channelId="x"
+          scope="canvas-history-test"
           profiles={directory.queries}
-          disabled={false}
           readOnly={readOnly}
-          read={() => canvas.history("x")}
-          onSelect={() => {}}
         />
       );
     try {
+      const profilesByPubkey = new Map([
+        [author.pubkey, profile(author, { name: "Author" })],
+        [olderAuthor.pubkey, profile(olderAuthor, { name: "Earlier Author" })],
+      ]);
+      const respondNext = () => {
+        const next = wire.next();
+        const requested = next.filters.flatMap(
+          (filter) => filter.authors ?? [],
+        );
+        next.respond(
+          requested.flatMap((id) => {
+            const event = profilesByPubkey.get(id);
+            return event ? [event] : [];
+          }),
+        );
+      };
       const view = render(show(initialReadOnly));
       await vi.waitFor(() => expect(wire.pending).toHaveLength(1));
-      wire.next().respond([profile(author, { name: "Author" })]);
+      respondNext();
       if (surface === "history") {
-        expect(await screen.findAllByText(/Author/)).not.toHaveLength(0);
+        expect(await screen.findByText(/Earlier Author/)).toBeVisible();
+        expect(screen.getAllByText(/Author/)).not.toHaveLength(0);
       } else {
-        await vi.waitFor(() =>
-          expect(directory.queries.snapshot().get(author.pubkey)?.name).toBe(
-            "Author",
-          ),
-        );
+        const trigger = screen.getByRole("button", { name: "Version history" });
+        await vi.waitFor(() => expect(trigger).toBeEnabled());
+        const user = userEvent.setup();
+        await user.click(trigger);
+        await vi.waitFor(() => expect(wire.pending).toHaveLength(1));
+        respondNext();
+        expect(await screen.findByText(/Earlier Author/)).toBeVisible();
+        expect(screen.getAllByText(/Author/)).not.toHaveLength(0);
       }
 
       // Losing the channel leaves its history/menu mounted read-only, then purges.
@@ -89,10 +120,18 @@ it.each([
       act(() => directory.clear());
       await act(flush);
       expect(wire.pending).toHaveLength(rereads);
+      if (rereads === 1) {
+        const authors = wire.pending[0]?.filters.flatMap(
+          (filter) => filter.authors ?? [],
+        );
+        expect(authors).toContain(author.pubkey);
+        expect(authors).toContain(olderAuthor.pubkey);
+      }
     } finally {
       cleanup();
       directory.dispose();
       reader.dispose();
+      localStorage.clear();
     }
   },
 );

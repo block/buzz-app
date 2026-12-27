@@ -315,8 +315,10 @@ export function useProfileGeneration(queries: ProfileQueries | undefined) {
  * Subscribe to the profiles of `ids` and background-load any missing ones,
  * re-requesting them after an access purge. Pass `ensure: false` to observe
  * already-loaded profiles without triggering reads, an array of ids to
- * restrict background loading to a subset, or `reloadOnPurge: false` to load
- * initial/changed ids without re-reading them after a cache purge.
+ * restrict background loading to a subset, `reloadOnPurge: false` to load
+ * initial/changed ids without re-reading them after a cache purge, or
+ * `retain: false` only for large offscreen lists where letting the cache evict
+ * names that are on screen is acceptable.
  */
 export function useProfiles(
   queries: ProfileQueries | null | undefined,

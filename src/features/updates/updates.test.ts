@@ -3,6 +3,7 @@ import {
   BACKGROUND_UPDATE_CHECK_INTERVAL_MS,
   createUpdates,
   MOVE_TO_APPLICATIONS,
+  RESTART_MARK_TIMEOUT_MS,
   UPDATE_DOWNLOAD_TIMEOUT_MS,
   type UpdateHandle,
   type UpdatePlatform,
@@ -778,3 +779,36 @@ it("does not let a late old-handle close failure replace the new channel's resul
   await closing.promise.catch(() => {});
   expect(state()).toBe("up-to-date");
 });
+
+it.each(["save fails", "save stalls", "install fails", "restart fails"])(
+  "keeps the update going and the restart mark honest when the %s",
+  async (failure) => {
+    const updates = start();
+    let marked = false;
+    updates.keepOnRestart({
+      save: async () => {
+        if (failure === "save fails") throw new Error("Disk full");
+        if (failure === "save stalls") await new Promise(() => {});
+        marked = true;
+      },
+      clear: async () => {
+        marked = false;
+      },
+    });
+    const { update, download, install } = handle();
+    (await check(0)).resolve(update);
+    download.resolve();
+    await vi.waitFor(() => expect(state()).toBe("ready"));
+    if (failure === "restart fails")
+      platform.relaunch.mockRejectedValueOnce(new Error("No restart"));
+    platform.check.mockResolvedValueOnce(null);
+    const installing = updates.installAndRelaunch(updates.snapshot());
+    if (failure === "install fails") install.reject(new Error("Bad package"));
+    else install.resolve();
+    await vi.advanceTimersByTimeAsync(RESTART_MARK_TIMEOUT_MS);
+    await installing;
+    expect(marked).toBe(false);
+    expect(update.install).toHaveBeenCalledOnce();
+    expect(state()).toBe(failure.startsWith("save") ? "installing" : "error");
+  },
+);

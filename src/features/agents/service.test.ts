@@ -131,6 +131,7 @@ import { CHANNEL_KINDS } from "../relay/live";
 import { fileStore, loadAgentStorage, type AgentStore } from "./state";
 import * as agentState from "./state";
 import { MentionListeners } from "./mention-listeners";
+import { createUpdates } from "../updates/updates";
 import { attentionWakes } from "./attention-spend";
 import {
   INTERRUPTED_PREFIX,
@@ -19268,6 +19269,77 @@ it.each(["relaunch", "cancel"])(
         "watch with clock skew",
       ]);
     }
+  },
+);
+
+it.each([
+  ["an update", "install", ["late mention"]],
+  ["an ordinary quit", "quit", []],
+])(
+  "answers a mention sent during a restart once after %s",
+  async (_, restart, answered) => {
+    vi.useFakeTimers({ now: 1_700_000_000_000 });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { open } = sharedFiles();
+    const first = await setup({ storage: open(), identities: [echo] });
+    let disposed = false;
+    const quit = async () => {
+      disposed = true;
+      await first.ctx.fiber.dispose();
+    };
+    onTestFinished(async () => {
+      if (!disposed) await quit();
+    });
+    await first.service.save(bot, {});
+    await vi.advanceTimersByTimeAsync(30_000);
+    // One answered, one running and one queued behind it when Buzz restarts.
+    let ran = 0;
+    first.run.mockImplementation(() =>
+      ran++ ? new Promise<void>(() => {}) : undefined,
+    );
+    const sent = ["answered", "running", "queued"].map((text) =>
+      ownerMessage(channel, text, nowSeconds(), [["p", bot]]),
+    );
+    for (const event of sent) {
+      first.history.push(event);
+      first.emit({ channelId: channel, events: [event] });
+      await vi.advanceTimersByTimeAsync(2_000);
+    }
+    expect(heard(first.run)).toEqual(["answered", "running"]);
+
+    if (restart === "install") {
+      const updates = createUpdates({
+        desktop: true,
+        check: async () => ({
+          version: "1.2.3",
+          download: async () => {},
+          install: async () => {},
+          close: async () => {},
+        }),
+        relaunch: quit,
+      });
+      onTestFinished(() => updates.dispose());
+      updates.keepOnRestart(agentRestartControls(first.service).restartMark);
+      await vi.advanceTimersByTimeAsync(0);
+      await updates.installAndRelaunch(updates.snapshot());
+      expect(disposed).toBe(true);
+    } else await quit();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    first.history.push(
+      ownerMessage(channel, "late mention", nowSeconds(), [["p", bot]]),
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    const next = await setup({
+      storage: open(),
+      identities: [echo],
+      history: first.history,
+    });
+    onTestFinished(() => next.ctx.fiber.dispose());
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(heard(next.run)).toEqual(answered);
   },
 );
 

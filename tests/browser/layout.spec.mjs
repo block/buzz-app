@@ -225,12 +225,16 @@ scroll(
     });
     await settle(page);
     const initialOffset = await history.evaluate((el) => el.scrollTop);
+    // Follow a message on screen: scrollTop also moves when rows resize.
+    const reading = await anchor(page);
     await history.hover();
     await wheel(page, -300);
     await expect
       .poll(() => history.evaluate((el) => el.scrollTop))
       .toBeLessThan(initialOffset - 100);
     await settle(page);
+    // The whole wheel lands: opening must not leave a state that cuts it short.
+    expect((await anchor(page, reading.id)).y - reading.y).toBeGreaterThan(290);
     expect(await box(shell)).toEqual(bounds);
 
     // Workflows has no overflowing content: gestures must leave the shell in place.

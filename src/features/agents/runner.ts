@@ -668,6 +668,22 @@ type Runner = {
     watches: readonly CompiledWatch[];
   };
 };
+/** A turn as it is saved (`interrupted.ts`). `native` is whether it kept its
+ * native placement. */
+const turnEntry = (
+  channel: string,
+  native: boolean,
+  given: InterruptedMention | undefined,
+): InterruptedTurns[string] =>
+  given
+    ? {
+        channel,
+        ...(native ? {} : { placement: "pending" as const }),
+        mention: given,
+      }
+    : native
+      ? channel
+      : { channel, placement: "pending" };
 /** Whether a runner has a job in a lane or a turn still working. */
 const hasWork = (runner: Runner) => runner.busy.size > 0 || runner.working > 0;
 
@@ -5505,16 +5521,44 @@ export class AgentRunners {
     job.attentionFire = crypto.randomUUID();
     this.host.attentionFired(key, job.matched.object, job.attentionFire);
   }
-  /** Drops the queued mentions. `forget` forgets the resumed ones saved as
-   * working too; otherwise they stay saved for the copy that runs the agent. */
+  /** Saves the mentions left waiting, as turns are, so the next start gives
+   * them again. One that starts at once is saved by its turn alone. */
+  private saveWaiting(runner: Runner) {
+    if (!runner.type?.resumes) return;
+    const { key } = runner;
+    const waiting = runner.queues.mention.flatMap((job) => {
+      const { trigger, note } = job;
+      if (
+        trigger.type !== "mention" ||
+        this.turns[key]?.[trigger.event.id] !== undefined
+      )
+        return [];
+      const entry = turnEntry(
+        job.channelId ?? channelOf(trigger.event) ?? "",
+        !!job.nativePlacement,
+        job.placed ?? (note ? { notes: [note] } : undefined),
+      );
+      return [[trigger.event.id, entry] as const];
+    });
+    if (waiting.length)
+      void this.saveTurns(key, {
+        ...this.turns,
+        [key]: { ...this.turns[key], ...Object.fromEntries(waiting) },
+      });
+  }
+  /** Drops the queued mentions. `forget` forgets the ones saved too;
+   * otherwise they stay saved for the copy that runs the agent. */
   private dropMentions(runner: Runner, forget = false) {
-    const resumed = runner.queues.mention.flatMap(({ trigger }) =>
-      trigger.type === "mention" && trigger.resumed ? [trigger.event.id] : [],
+    const saved = runner.queues.mention.flatMap(({ trigger }) =>
+      trigger.type === "mention" &&
+      this.turns[runner.key]?.[trigger.event.id] !== undefined
+        ? [trigger.event.id]
+        : [],
     );
     for (const job of [...runner.queues.mention])
       job.guardedWake?.drop("unavailable");
     runner.queues.mention.length = 0;
-    if (forget && resumed.length) this.unmark(runner.key, resumed);
+    if (forget && saved.length) this.unmark(runner.key, saved);
   }
 
   private showWork(runner: Runner, job: Job, destination?: ConversationWake) {
@@ -5697,9 +5741,11 @@ export class AgentRunners {
       for (const queued of runner.queues.watch)
         if (!queued.attentionFire && this.current(runner, agent, queued))
           this.recordFire(runner.key, queued);
-      if (this.startHolds > 0) break;
-      const next = this.next(runner, agent);
-      if (!next) break;
+      const next = this.startHolds > 0 ? undefined : this.next(runner, agent);
+      if (!next) {
+        this.saveWaiting(runner);
+        break;
+      }
       // Taking a job made room: held and backlogged work may go in now.
       this.admit(runner);
       if (next.job) this.start(runner, agent, type, run, next.lane, next.job);
@@ -6734,18 +6780,13 @@ export class AgentRunners {
     let routedTo: string | undefined;
     // What a plugin gave it, saved with it so it resumes with them.
     let given = job.placed;
-    const entry = (native: boolean): InterruptedTurns[string] =>
-      given
-        ? {
-            channel: channel ?? "",
-            ...(native ? {} : { placement: "pending" as const }),
-            mention: given,
-          }
-        : native
-          ? (channel ?? "")
-          : { channel: channel ?? "", placement: "pending" };
+    const entry = (native: boolean) => turnEntry(channel ?? "", native, given);
     if (resumable) this.mark(runner.key, resumable, entry(!!nativePlacement));
-    else if (trigger.type === "mention" && trigger.resumed)
+    // It waited under a harness that resumes, or was being resumed.
+    else if (
+      trigger.type === "mention" &&
+      (trigger.resumed || this.turns[runner.key]?.[trigger.event.id])
+    )
       this.unmark(runner.key, [trigger.event.id]);
     const beginTyping = () => {
       if (typing || !event || !channel) return;

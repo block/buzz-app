@@ -1456,67 +1456,20 @@ export type AgentType<Config = unknown> = {
  * must be safe to repeat. `community` is the agent's `wss://` community. */
 export type RemoteAgentType = Readonly<{
   /** Makes the agent and resolves with its pubkey and the picture it was
-   * made with, which a retried creation keeps. Not yet its owner's. For a
-   * `firstAgent`, a provider that reserves one per owner and community may
-   * instead throw `AdoptExistingAgent` with the winner's key, having made
-   * nothing. */
+   * made with, which a retried creation keeps. Not yet its owner's. */
   provision(
     input: Readonly<{
       name: string;
       /** An HTTPS image URL. */
       picture?: string;
       community: string;
-      firstAgent?: true;
       config?: unknown;
       signal: AbortSignal;
     }>,
-  ): Promise<
-    Readonly<{
-      pubkey: string;
-      picture?: string;
-      /** The provider replayed a first agent's request that an ordinary
-       * creation did not ask for, so the agent is the owner's first. */
-      firstAgent?: true;
-    }>
-  >;
-  /** Asks the provider again for an ordinary creation of `name` whose
-   * response was lost, replaying its original request, and resolves with the
-   * agent it made; with none pending it asks nothing and resolves without
-   * one. A first agent's request recovers it first, so it isn't made twice. */
-  recover?(
-    input: Readonly<{
-      name: string;
-      community: string;
-      signal: AbortSignal;
-    }>,
-  ): Promise<Readonly<{ pubkey: string; picture?: string }> | undefined>;
-  /** Tells the provider that `pubkey`'s recovered setup is durably saved, so
-   * the replay record it kept for the request, which the setup no longer
-   * needs, goes while it still holds that request's key. A record that holds
-   * another key stays, and a first agent's request then waits for it. */
-  release?(input: Readonly<{ pubkey: string }>): void;
-  /** Retires the first agent's request saved in `community`, under whatever
-   * name it was submitted with and which may have registered without its
-   * response arriving, once that community's first agent was adopted from
-   * another device instead. It names no agent to wait for, so nothing
-   * is left to keep it pending. */
-  retire?(input: Readonly<{ community: string }>): void;
-  /** Ends the signed-in account's pending adoptions of `pubkey` in
-   * `community`, once that agent opened here, so the same name creates
-   * again. Another account's are left alone. */
-  opened?(input: Readonly<{ pubkey: string; community: string }>): void;
-  /** Whether this device's records tie `pubkey`, whose setup has finished and
-   * which is listed in `community`, to the owner's first-agent request there
-   * by that request's key, as when an older build finished a setup this build
-   * provisioned. It answers true once, retiring that evidence; a name alone
-   * never counts. Never asked for an unfinished setup. */
-  provenance?(input: Readonly<{ pubkey: string; community: string }>): boolean;
+  ): Promise<Readonly<{ pubkey: string; picture?: string }>>;
   /** Hands over the owner's attestation (NIP-OA), which the agent attaches to
    * what it signs. The provider publishes its profile with the name and
-   * picture it was made with, and starts it. For a first agent that lost the
-   * reservation it throws `AdoptExistingAgent` with the winner's key instead,
-   * and leaves this agent for the provider to expire. It throws `AgentNotFound`
-   * when the provider no longer has the agent. */
+   * picture it was made with, and starts it. */
   activate(
     input: Readonly<{
       pubkey: string;
@@ -1527,22 +1480,6 @@ export type RemoteAgentType = Readonly<{
       signal: AbortSignal;
     }>,
   ): Promise<void>;
-  /** Asks the provider again for the first agent an unfinished setup was
-   * made as, before it is attested, and resolves with the agent that
-   * registration now names: the same `pubkey`, or a new one when that agent
-   * is gone and no other device holds the reservation. It throws
-   * `AdoptExistingAgent` when another device does. A setup that was not a
-   * first agent resolves with its own `pubkey`, asking nothing. A first
-   * agent's resolves with `firstAgent`, which a build that dropped it from
-   * the saved setup restores. */
-  reregister?(
-    input: Readonly<{
-      pubkey: string;
-      name: string;
-      community: string;
-      signal: AbortSignal;
-    }>,
-  ): Promise<Readonly<{ pubkey: string; firstAgent?: true }>>;
   /** Publishes its profile with this name, this picture (an HTTPS image URL),
    * or both; the provider keeps whichever is left out. */
   profile(
@@ -1588,7 +1525,7 @@ export type RemoteAgentType = Readonly<{
     ): Promise<void>;
   }>;
   /** A new customer's first agent: whether the provider sets it up without
-   * asking, and the greeting it starts in their private Solo. A provider
+   * asking, and the greeting it starts in their private chat. A provider
    * without it, or that fails, only means no automatic setup or greeting. */
   welcome?: Readonly<{
     /** Whether the provider confirms the owner is a new customer whose first
@@ -1599,12 +1536,11 @@ export type RemoteAgentType = Readonly<{
     firstJoin?(
       input: Readonly<{ community: string; signal: AbortSignal }>,
     ): Promise<boolean>;
-    /** Has the owner's first agent `pubkey` greet them in their private Solo
-     * `solo`, once for every device: the answer names the agent and Solo the
-     * greeting is for, which may be another device's. Without `solo`, it only
-     * names the Solo already recorded, if any. With `afterAvatar`, once the
-     * greeting has started there, the agent continues onboarding there after
-     * its owner saved its avatar, with the same turn on every retry. */
+    /** Has the owner's agent `pubkey` greet them in their private chat
+     * `solo`, once. Without `solo`, it only names the chat already recorded
+     * for that agent, if any. With `afterAvatar`, once the greeting has
+     * started there, the agent continues onboarding there after its owner
+     * saved its avatar, with the same turn on every retry. */
     greet?(
       input: Readonly<{
         pubkey: string;
@@ -1669,12 +1605,12 @@ export type HostedToolCall = Readonly<{
   name: string;
   args: Readonly<Record<string, unknown>>;
 }>;
-/** What a first greeting came to: `started` now or earlier, `existing` when
- * another agent or Solo holds it, `not-ready` while the Solo is not yet the
- * private two-member chat, `ineligible` for a returning customer and `denied`
- * when the agent's turn was not admitted. */
+/** What a first greeting came to: `started` now or earlier, `not-ready`
+ * while the chat is not yet the private two-member chat, `ineligible` for a
+ * returning customer or when another agent or chat holds the greeting, and
+ * `denied` when the agent's turn was not admitted. */
 export type FirstGreeting = Readonly<{
-  status: "started" | "existing" | "not-ready" | "ineligible" | "denied";
+  status: "started" | "not-ready" | "ineligible" | "denied";
   agent?: string;
   solo?: string;
 }>;
@@ -1921,12 +1857,6 @@ export type NewAgent = Readonly<{
   /** Its starting config, from the type's `Create`; else the type's defaults.
    * Hosted setup retains it until the provider has applied it. */
   config?: unknown;
-  /** Onboarding an owner's first agent: a hosted provider may reserve it per
-   * owner and community, so a second device ends in `AdoptExistingAgent`. */
-  firstAgent?: true;
-  /** Aborts when the caller no longer wants the first agent, so one still to
-   * be requested isn't. Its request is kept to recover later. */
-  signal?: AbortSignal;
   /** The community the caller prepared it for, such as where `picture` was
    * uploaded. `create` writes nothing, with `CommunityChanged`, if another
    * one is selected. */
@@ -2339,19 +2269,8 @@ export type Agents = {
     id: string,
     input: Pick<Team, "name" | "instructions">,
   ): Promise<void>;
-  /** Continues an unfinished hosted agent's setup. When another device's
-   * agent is its owner's first one, it ends in `AdoptExistingAgent` once that
-   * agent is a choice here; until then its setup stays to try again. When
-   * its provider names a replacement key, `replaced` hears it as soon as the
-   * setup is listed under it, while the setup goes on. */
-  finish(pubkey: string, replaced?: (pubkey: string) => void): Promise<Agent>;
-  /** Hears the owner's first agent in the community with view `scope`, once
-   * a setup made as their first ends on it: the agent it set up, or another
-   * device's it adopted. A listener answers false when it could not keep what
-   * it needs of that, which leaves the setup to finish again. */
-  onFirstAgent(
-    listener: (scope: string, pubkey: string) => boolean | undefined,
-  ): () => void;
+  /** Continues an unfinished hosted agent's setup. */
+  finish(pubkey: string): Promise<Agent>;
   /** Identities earlier agent systems saved on this machine that are not
    * Agents yet, old Buzz's teams with all their members, and which of those
    * members are already in Yours. */

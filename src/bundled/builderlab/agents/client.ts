@@ -5,12 +5,6 @@ import { abortable } from "../../../features/agent-harness/session-scope";
 import { invoke } from "@tauri-apps/api/core";
 import { nativeIdentityEnabled } from "../../../features/identity/service";
 import type { FirstGreeting } from "../../../features/agents/service";
-import {
-  AdoptExistingAgent,
-  AgentNotFound,
-  pendingAdoption,
-  rememberAdoption,
-} from "../../../features/agents/adopt-existing-agent";
 import type {
   HostResponse,
   NipOaAuthorization,
@@ -31,10 +25,7 @@ import {
   type Credential,
 } from "../session";
 import {
-  retainForAdoption,
   clearRegistration,
-  firstAgentHoldingSlot,
-  pendingFirstAgent,
   registrationIntent,
   type RegistrationIntent,
 } from "./registration";
@@ -109,7 +100,6 @@ function modelSelectionStatus(
   }
 }
 
-const PUBKEY = /^[0-9a-f]{64}$/;
 const named = (value: unknown) =>
   typeof value === "string" && value ? value : undefined;
 
@@ -141,23 +131,9 @@ const statusIs = (value: unknown, number: number, suffix: string) =>
 const GREETING_STATUSES = [
   [1, "STARTED", "started"],
   [2, "NOT_ELIGIBLE", "ineligible"],
-  [3, "USE_EXISTING", "existing"],
   [4, "SOLO_NOT_READY", "not-ready"],
   [5, "DENIED", "denied"],
 ] as const;
-
-const USE_EXISTING = 7;
-const FIRST_AGENT_TAKEN = 12;
-const AGENT_NOT_FOUND = 3;
-
-/** The agent that already won a first agent's reservation, from a response
- * that names it. */
-function existingAgent(result: Record<string, unknown>, request?: string) {
-  const pubkey = result.agent_pubkey;
-  if (typeof pubkey !== "string" || !/^[0-9a-f]{64}$/.test(pubkey))
-    throw new Error("Builderlab returned an invalid existing agent.");
-  return new AdoptExistingAgent(pubkey, request);
-}
 
 function agentStatus(value: unknown): RemoteAgent["status"] {
   const status = String(value ?? "")
@@ -456,12 +432,6 @@ export function createAgentClient(
       },
       signal,
     );
-    if (statusIs(result.status, FIRST_AGENT_TAKEN, "FIRST_AGENT_TAKEN"))
-      throw existingAgent(result);
-    if (statusIs(result.status, AGENT_NOT_FOUND, "AGENT_NOT_FOUND"))
-      throw new AgentNotFound(
-        `Agent setup was not confirmed (${result.status}). Retry setup in Agents.`,
-      );
     if (![1, "ACTIVE"].includes(resultStatus(result.status)))
       throw new Error(
         `Agent setup was not confirmed (${
@@ -735,9 +705,7 @@ export function createAgentClient(
         throw reason;
       }
     },
-    /** Starts the owner's first agent's greeting in their private Solo, once:
-     * the provider names the agent and Solo it greets in, which may be
-     * another device's. */
+    /** Starts the owner's agent's greeting in their private chat, once. */
     async startFirstGreeting(
       greeting: Readonly<{
         pubkey: string;
@@ -763,13 +731,9 @@ export function createAgentClient(
       )?.[2];
       const agent = named(result.agent_pubkey);
       const solo = named(result.solo_id);
-      if (!status || (agent !== undefined && !PUBKEY.test(agent)))
+      if (!status || (agent !== undefined && !/^[0-9a-f]{64}$/.test(agent)))
         throw new Error("Builderlab returned an invalid greeting.");
-      return {
-        status,
-        ...(agent ? { agent } : {}),
-        ...(solo ? { solo } : {}),
-      };
+      return { status, ...(agent ? { agent } : {}), ...(solo ? { solo } : {}) };
     },
     async delete(
       agent: Pick<RemoteAgent, "id">,
@@ -856,22 +820,9 @@ export function createAgentClient(
       retainRegistration: (
         agent: RemoteAgent,
         intent: RegistrationIntent,
-        first?: Readonly<{ community: string }>,
       ) => void,
       picture?: string,
-      /** Onboarding an owner's first agent in `community`, which Builderlab
-       * may already have one for. */
-      first?: Readonly<{ community: string }>,
-      /** The saved request to replay, kept by its agent after a failed
-       * replay clears the name's pending one. */
-      replay?: RegistrationIntent,
-      /** Where an ordinary creation is made, so only a first agent's request
-       * lost in that community is recovered by it. */
-      inCommunity?: string,
-    ): Promise<
-      RemoteAgent &
-        Readonly<{ picture?: string; first?: Readonly<{ community: string }> }>
-    > {
+    ): Promise<RemoteAgent & Readonly<{ picture?: string }>> {
       signal.throwIfAborted();
       const agentName = name.trim();
       if (!AGENT_NAME.test(agentName)) throw new Error(INVALID_NAME);
@@ -879,43 +830,12 @@ export function createAgentClient(
       const { account } = credential;
       // The server this account is on, read with it.
       check(credential, signal);
-      const target = sessionTarget(session);
-      // A first agent's request whose response was lost is recovered, not
-      // duplicated, when the same name is created without onboarding.
-      const asFirst =
-        first ??
-        (replay || inCommunity === undefined
-          ? undefined
-          : pendingFirstAgent(target, account.subject, agentName, inCommunity));
-      if (!first && !replay && inCommunity !== undefined) {
-        const winner = pendingAdoption([
-          target,
-          account.subject,
-          agentName,
-          inCommunity,
-        ]);
-        if (winner) throw winner;
-      }
-      if (!first && !asFirst && !replay) {
-        const holder = firstAgentHoldingSlot(
-          target,
-          account.subject,
-          agentName,
-        );
-        if (holder)
-          throw new Error(
-            "A first agent with this name is still being created in another community. Finish it there, or choose a different name.",
-          );
-      }
-      const intent =
-        replay ??
-        registrationIntent(
-          target,
-          account.subject,
-          agentName,
-          picture,
-          asFirst,
-        );
+      const intent = registrationIntent(
+        sessionTarget(session),
+        account.subject,
+        agentName,
+        picture,
+      );
       let result: Record<string, unknown>;
       try {
         result = await request(
@@ -923,9 +843,6 @@ export function createAgentClient(
           {
             agent_name: agentName,
             ...(intent.picture ? { agent_picture_url: intent.picture } : {}),
-            ...(asFirst
-              ? { first_agent: true, community_url: asFirst.community }
-              : {}),
             idempotency_key: intent.key,
           },
           signal,
@@ -943,25 +860,6 @@ export function createAgentClient(
           );
         }
         throw error;
-      }
-      if (asFirst && statusIs(result.status, USE_EXISTING, "USE_EXISTING")) {
-        const winner = existingAgent(result, intent.key);
-        // The same name again, from Agents or a card, must adopt the winner
-        // too, not register another agent, so it is kept until adopted, before
-        // either replay record goes. The request stays to be replayed while
-        // that can't be saved.
-        if (
-          !rememberAdoption(
-            [target, account.subject, agentName, asFirst.community],
-            winner.pubkey,
-            intent.key,
-          )
-        )
-          throw new Error(
-            "Could not save the existing agent to adopt. Retry the same name.",
-          );
-        retainForAdoption(intent, asFirst.community);
-        throw winner;
       }
       const status = resultStatus(result.status);
       const rejected = new Map<string | number, string>([
@@ -1002,12 +900,11 @@ export function createAgentClient(
       };
       // Hosted provisioning keeps replay until Agents has durably saved setup.
       check(credential, signal);
-      retainRegistration(agent, intent, asFirst);
+      retainRegistration(agent, intent);
       // A replay registers the first picture, not the one passed this time.
       return {
         ...agent,
         ...(intent.picture ? { picture: intent.picture } : {}),
-        ...(asFirst ? { first: asFirst } : {}),
       };
     },
     async list(signal: AbortSignal): Promise<readonly RemoteAgent[]> {

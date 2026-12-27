@@ -11,7 +11,6 @@ import type {
 } from "../../features/agents/service";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
-import type { AdoptExistingAgent } from "../../features/agents/adopt-existing-agent";
 import { AgentCreateDialog } from "./AgentCreateDialog";
 
 type Loaded =
@@ -27,7 +26,6 @@ export function AgentCardCreate({
   community,
   onClose,
   onCreated,
-  onAdopted,
 }: {
   card: string;
   agents: Agents;
@@ -35,7 +33,6 @@ export function AgentCardCreate({
   community?: string | undefined;
   onClose(): void;
   onCreated(agent: Agent): void;
-  onAdopted(adopted: AdoptExistingAgent): void | Promise<void>;
 }) {
   const [loaded, setLoaded] = useState<Loaded>();
   const [attempt, setAttempt] = useState(0);
@@ -66,7 +63,6 @@ export function AgentCardCreate({
         draft={current.draft}
         onClose={onClose}
         onCreated={onCreated}
-        onAdopted={onAdopted}
       />
     );
   return (

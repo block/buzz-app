@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { AdoptExistingAgent } from "../../../features/agents/adopt-existing-agent";
 import type { Agents } from "../../../features/agents/service";
 import type { RegisteredAgentType } from "../../../features/agents/types";
 import type { RelaySession } from "../../../features/relay/session";
@@ -300,19 +299,13 @@ it.each([
   vi.useRealTimers();
 });
 
-it("stops, greeting nothing, when another device's first agent won or the greeting started elsewhere", async () => {
-  const adopted = fixture({
-    created: async () => {
-      throw new AdoptExistingAgent(other, "request-1");
-    },
-  });
-  await expect(adopted.run()).rejects.toThrow("set up on another device");
-  expect(adopted.greet).not.toHaveBeenCalled();
-  expect(firstDm(scope)).toBeUndefined();
+it("stops, marking nothing greeted, when the greeting is recorded for another chat", async () => {
   const elsewhere = fixture({
     greetsIn: "22222222-2222-4222-8222-222222222222",
   });
-  await expect(elsewhere.run()).rejects.toThrow("set up on another device");
+  await expect(elsewhere.run()).rejects.toThrow(
+    "can’t be greeted in this chat",
+  );
   expect(firstDm(scope)?.greeted).toBeUndefined();
 });
 

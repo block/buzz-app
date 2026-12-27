@@ -131,9 +131,7 @@ export function openOwnerSolo({
 
 /** Whether `greeting` is, or may still become, `agent`'s. */
 const greets = (greeting: FirstGreeting, agent: string) =>
-  (greeting.status === "started" ||
-    greeting.status === "existing" ||
-    greeting.status === "not-ready") &&
+  (greeting.status === "started" || greeting.status === "not-ready") &&
   greeting.agent === agent;
 
 const sameMembers = (

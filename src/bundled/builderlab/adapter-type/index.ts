@@ -10,24 +10,10 @@ import {
   type CreationConfig,
 } from "./Create";
 import type { AgentType } from "../../../features/agents/service";
-import {
-  AdoptExistingAgent,
-  adoptionOpened,
-  pendingAdoption,
-  rememberAdoption,
-} from "../../../features/agents/adopt-existing-agent";
 import type { RelayData } from "../../../features/relay/service";
 import type { AgentClient } from "../agents/client";
 import {
   clearRegistration,
-  releaseAdoptions,
-  retainForAdoption,
-  firstAgentRequest,
-  pendingOrdinary,
-  registrationExpired,
-  requestFirstAgent,
-  retireFirstAgent,
-  legacyReadable,
   type RegistrationIntent,
 } from "../agents/registration";
 import { sessionTarget, type BuilderlabSession } from "../session";
@@ -38,9 +24,6 @@ type Identity = {
   subject: string;
   id: string;
   registration?: RegistrationIntent;
-  /** Set while a first agent's setup is unfinished: the community its
-   * registration reserved, kept with `registration` to replay it. */
-  first?: Readonly<{ community: string }>;
 };
 
 /** Bridge Agents' lifecycle and provider settings to Beekeeper. */
@@ -59,14 +42,11 @@ export function builderlabType(
     pubkey: string,
     id: string,
     registration?: RegistrationIntent,
-    first?: Identity["first"],
   ) {
     // Retain the backend ID for delete replay, including after backend removal.
     // This contains neither a credential nor an owner proof.
     const saved: Identity = { ...scope(), id };
-    if (registration)
-      saved.registration = first ? legacyReadable(registration) : registration;
-    if (first) saved.first = first;
+    if (registration) saved.registration = registration;
     localStorage.setItem(PREFIX + pubkey, JSON.stringify(saved));
     return saved;
   }
@@ -179,15 +159,11 @@ export function builderlabType(
         subject: login.account.subject,
       };
     },
-    // Instructions brought to a new agent, as from an agent card, and taken
-    // along when its creation moves to another harness.
+    // Instructions brought to a new agent, as from an agent card.
     adopt: (carry, saved) => ({
       ...(saved as CreationConfig),
       instructions:
         carry.instructions ?? (saved as CreationConfig).instructions,
-    }),
-    carry: (config) => ({
-      instructions: (config as CreationConfig).instructions,
     }),
     ...createCreationFields(client, session),
     CreateAction: createCreationAction(session),
@@ -213,80 +189,21 @@ export function builderlabType(
       },
     ],
     remote: {
-      provision: ({ name, picture, config, community, firstAgent, signal }) =>
+      provision: ({ name, picture, config, signal }) =>
         pinned(signal, async (signal) => {
           await validateCreation(config, signal);
-          const first = firstAgent ? { community } : undefined;
-          const agent = await client.register(
-            name,
-            signal,
-            ({ pubkey, id }, intent, effective) =>
-              remember(pubkey, id, intent, effective),
-            picture,
-            first,
-            undefined,
-            community,
-          );
-          return {
-            pubkey: agent.pubkey,
-            ...(agent.picture ? { picture: agent.picture } : {}),
-            ...(agent.first ? { firstAgent: true as const } : {}),
-          };
-        }),
-      recover: ({ name, signal }) =>
-        pinned(signal, async (signal) => {
-          await session.ensureSignedIn(signal);
-          const { target, subject } = scope();
-          const pending = pendingOrdinary(target, subject, name.trim());
-          if (!pending) return undefined;
           const agent = await client.register(
             name,
             signal,
             ({ pubkey, id }, intent) => remember(pubkey, id, intent),
-            undefined,
-            undefined,
-            pending,
+            picture,
           );
           return {
             pubkey: agent.pubkey,
             ...(agent.picture ? { picture: agent.picture } : {}),
           };
         }),
-      retire: ({ community }) => {
-        const { target, subject } = scope();
-        retireFirstAgent(target, subject, community);
-      },
-      opened: ({ pubkey, community }) => {
-        // Signed out, the record waits until the account is known again.
-        let account: ReturnType<typeof scope>;
-        try {
-          account = scope();
-        } catch {
-          return;
-        }
-        adoptionOpened([account.target, account.subject], pubkey, community);
-        releaseAdoptions(account.target, account.subject);
-      },
-      provenance: ({ pubkey, community }) => {
-        let saved: Identity | undefined;
-        try {
-          saved = identity(pubkey);
-        } catch {
-          return false;
-        }
-        if (!saved?.registration) return false;
-        const first = saved.first ?? requestFirstAgent(saved.registration);
-        if (first?.community !== community) return false;
-        clearRegistration(saved.registration);
-        remember(pubkey, saved.id, undefined, first);
-        return true;
-      },
-      release: ({ pubkey }) => {
-        const saved = identity(pubkey);
-        if (saved?.registration && !saved.first)
-          clearRegistration(saved.registration);
-      },
-      activate: ({ pubkey, name, auth, community, config, signal }) =>
+      activate: ({ pubkey, auth, community, config, signal }) =>
         pinned(signal, async (signal) => {
           await session.ensureSignedIn(signal);
           const saved = identity(pubkey);
@@ -296,86 +213,10 @@ export function builderlabType(
               : await validateCreation(config, signal);
           // Agents persisted unfinished setup before invoking activation.
           // Until here, a failed setup write must still replay the original
-          // provision. A first agent's is kept until attestation, since
-          // another agent may hold the reservation by then.
-          if (saved?.registration && !saved.first)
-            clearRegistration(saved.registration);
-          try {
-            await client.activate(pubkey, auth, community, signal);
-          } catch (error) {
-            if (saved?.registration && error instanceof AdoptExistingAgent) {
-              // Kept until the winner is adopted, so the same name adopts it
-              // instead of registering another agent, once the dialog that
-              // saw the winner is gone. While it can't be saved, the request
-              // stays to be replayed.
-              const { target, subject } = scope();
-              if (
-                !rememberAdoption(
-                  [target, subject, name.trim(), community],
-                  error.pubkey,
-                  saved.registration.key,
-                )
-              )
-                throw new Error(
-                  "Could not save the existing agent to adopt. Retry setup in Agents.",
-                );
-              retainForAdoption(saved.registration, community);
-              throw new AdoptExistingAgent(
-                error.pubkey,
-                saved.registration.key,
-              );
-            }
-            throw error;
-          }
-          // Attested, it is never registered again, but stays the first
-          // agent until its setup finishes, since Stable drops that from it.
-          if (saved?.first) {
-            if (saved.registration) clearRegistration(saved.registration);
-            remember(pubkey, saved.id, undefined, saved.first);
-          }
+          // provision.
+          if (saved?.registration) clearRegistration(saved.registration);
+          await client.activate(pubkey, auth, community, signal);
           if (draft) await client.configure(pubkey, draft, signal);
-        }),
-      reregister: ({ pubkey, name, community, signal }) =>
-        pinned(signal, async (signal) => {
-          await session.ensureSignedIn(signal);
-          const saved = identity(pubkey);
-          // Stable records a first agent's request it replayed as an ordinary
-          // one, so the first agent's own record of that request names it.
-          const first =
-            saved?.first ??
-            (saved?.registration &&
-              firstAgentRequest(
-                saved.target,
-                saved.subject,
-                name.trim(),
-                saved.registration.key,
-              ));
-          if (!saved || !first) return { pubkey };
-          const firstAgent = true as const;
-          if (!saved.registration) return { pubkey, firstAgent };
-          // Kept with the agent, so its activation keeps the status too.
-          if (!saved.first)
-            remember(pubkey, saved.id, saved.registration, first);
-          const adopting = pendingAdoption([
-            saved.target,
-            saved.subject,
-            name.trim(),
-            community,
-          ]);
-          if (adopting?.request === saved.registration.key) throw adopting;
-          // Past Beekeeper's replay window its key can't be replayed, and a
-          // new key could make a second agent: attest the one it made.
-          if (registrationExpired(saved.registration))
-            return { pubkey, firstAgent };
-          const agent = await client.register(
-            name,
-            signal,
-            ({ pubkey: made, id }, intent) => remember(made, id, intent, first),
-            undefined,
-            first,
-            saved.registration,
-          );
-          return { pubkey: agent.pubkey, firstAgent };
         }),
       profile: ({ signal, ...profile }) =>
         pinned(signal, async (signal) => {
@@ -446,7 +287,6 @@ export function builderlabType(
           const saved = await resolve(pubkey, signal);
           await client.delete(saved, signal);
           if (saved.registration) clearRegistration(saved.registration);
-          releaseAdoptions(saved.target, saved.subject);
         }),
     },
   };

@@ -10,8 +10,8 @@ selection store.
 Bestie starts On for fresh local installs. Upgrades preserve existing saved
 choices and retain Off for existing profiles without a saved Bestie choice.
 The browser and native plugin storage owners persist that decision; a deliberate
-plugin-settings reset uses the current On default. On its own this enables the destination; the first-join setup below is the only
-automatic agent creation. See [plugin defaults](../../../docs/plugin-defaults.md).
+plugin-settings reset uses the current On default. This enables the destination,
+not automatic agent creation or messaging. See [plugin defaults](../../../docs/plugin-defaults.md).
 
 ### Pinned conversation
 
@@ -258,36 +258,12 @@ known beginning of history on the pinned page after sending or reopening. It is
 hidden while older history remains. Ordinary DM entry points do not add it.
 Unavailable local storage omits this optional decoration without blocking creation.
 
-**First join.** When an owner with no saved or removed Bestie choice joins a
-community, and a hosted type whose provider offers `remote.welcome` and
-`startingConfig` is ready for their account (Builderlab: signed in and allowed
-to use remote agents), Buzz opens this page once for that community and account
-(`first-agent.ts`) if the provider confirms the join as a new customer's first.
-Its chooser then sets the first agent up with no form, choice or confirmation.
-An owner with agents already gets the one the provider holds as their first
-there, when it names one, and chooses otherwise. Without agents, it creates one
-on that type with the settings its creation form would suggest (the type's
-`startingConfig`; for Builderlab, the model catalog's recommended model), a
-pack avatar and the name “Your agent”, as a first agent, and saves it as Bestie,
-so its private conversation opens. An agent another device wins the first-agent
-registration with is adopted the same way, shown as Bestie once available, else
-with the inline error and **Try again**. Until the provider is known to be ready
-the page says the agent is being set up; a failure shows its error and **Try
-again**, which resumes the same request rather than making another. Owners whose
-provider isn't ready, with only local harnesses, or with a Bestie choice get the
-chooser as before. Onboarding text calls the agent “your agent” until it is
-named.
-
 **First greeting.** The greeting is the provider's: Buzz sends no hello and
-shows no local welcome for a first agent this setup made or adopted. When the
-type offers `remote.welcome.greet`, Bestie asks the provider for the Solo it
-already greets the owner in, from any device, and opens it; only when there is
-none does it make one, under an id it keeps on this device for retries, and
-ask the provider to greet there. The provider names the agent and Solo it
-greets in, so every device converges on one. A provider without it, or one
-naming another agent or declining, leaves the DM. Only a first agent this setup
-made, or adopted from another device, is greeted so: one an older build made
-keeps its local welcome and is never sent to the provider.
+shows no local welcome for a first agent the provider greets. When the type
+offers `remote.welcome.greet`, Bestie asks the provider for the Solo it already
+greets that agent in and opens it; only when there is none does it make one,
+under an id it keeps on this device for retries, and ask the provider to greet
+there. A provider without it, or one declining, leaves the DM.
 Otherwise **Choose your bestie agent** lets the owner search eligible existing
 agents with avatars, names and short public-key labels, or open the same form.
 Known hosted agents and agents on another device remain eligible, but require

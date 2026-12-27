@@ -50,7 +50,7 @@ import {
 import { inCommunity, savedBestie } from "./saved";
 
 /** The agents a tab saves to, and finds to know which are remote. */
-type TabAgents = FeatureAgents & Pick<Agents, "find" | "types">;
+type TabAgents = FeatureAgents & Pick<Agents, "find">;
 type TabCards = Pick<SettingsCards, "subscribe" | "has">;
 
 /** The Bestie tab, on the agent saved as Bestie in its community. */
@@ -207,7 +207,11 @@ function BestieTab({
 }) {
   const { session, scope } = useRelayConnection(relay);
   // A remote agent is asked about before it is made Bestie.
-  const bestie = useBestieChoice(session, scope ?? "", agents);
+  const bestie = useBestieChoice(
+    session,
+    scope ?? "",
+    (pubkey) => agents.find(pubkey)?.place,
+  );
   // One save at a time: each switch saves from the instructions it shows.
   const [saving, setSaving] = useState(false);
   const { shown, hosted } = useHostedInstructions(agents, agent);

@@ -479,7 +479,7 @@ async function fixture({
   let greetedIn: string | undefined;
   const greet = vi.fn<NonNullable<OwnerWelcome["greet"]>>(
     async ({ pubkey, solo: id }) => {
-      if (pubkey !== pollen) return { status: "existing", agent: pollen };
+      if (pubkey !== pollen) return { status: "ineligible" };
       if (greetedIn)
         return { status: "started", agent: pollen, solo: greetedIn };
       if (!id) return { status: "not-ready", agent: pollen };
@@ -807,11 +807,11 @@ describe("a first hosted agent", () => {
       expect(readView(f.scope, "solo:default-agent", null)).toBe(pollen);
     });
 
-    it("never replaces the saved Bestie when the provider names another agent for the Solo, which falls back to the DM", async () => {
+    it("never replaces the saved Bestie when the provider greets no Solo for it, which falls back to the DM", async () => {
       const f = await fixture({ hosted: true, solo: true });
       rememberFirstAgent(f.scope, pollen);
       await chooseDefaultAgent(f.session, f.scope, pollen);
-      f.greet.mockResolvedValue({ status: "existing", agent: fizz });
+      f.greet.mockResolvedValue({ status: "ineligible" });
       f.mount();
       await screen.findByRole("textbox", { name: "Message Pollen" }, slow);
       await waitFor(() => expect(f.open).toHaveBeenCalled());

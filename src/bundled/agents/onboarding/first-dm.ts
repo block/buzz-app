@@ -5,7 +5,6 @@ import {
 } from "../../../features/agents/first-dm";
 import type { Agents } from "../../../features/agents/service";
 import type { RegisteredAgentType } from "../../../features/agents/types";
-import { AdoptExistingAgent } from "../../../features/agents/adopt-existing-agent";
 import { randomAgentAvatar } from "../../../features/agents/avatar-packs";
 import { wssOrigin } from "../../../features/communities/destination";
 import type { Navigation } from "../../../features/navigation/controller";
@@ -40,7 +39,7 @@ const save = (scope: string, record: FirstDm) => {
 };
 
 const ELSEWHERE =
-  "Your first agent was set up on another device, so this one starts nothing.";
+  "Your agent can’t be greeted in this chat, so this setup starts nothing.";
 
 /** Whether `dm` is, by a strong read of the relay's roster, the viewer's
  * unarchived direct message with exactly `agent`; undefined while the roster
@@ -171,23 +170,16 @@ export async function setUpFirstDm({
       writeView(scope, checkedKey, true);
       throw new SetupStopped("Not a new customer’s first join.");
     }
-    const made = await agents
-      .create({
-        type: type.key,
-        name: FIRST_AGENT_NAME,
-        picture: randomAgentAvatar().url,
-        config: await firstAgentConfig(
-          type,
-          AbortSignal.timeout(FIRST_AGENT_TIMEOUT_MS),
-        ),
-        firstAgent: true,
-        community: origin,
-      })
-      .catch((reason: unknown) => {
-        if (reason instanceof AdoptExistingAgent)
-          throw new SetupStopped(ELSEWHERE);
-        throw reason;
-      });
+    const made = await agents.create({
+      type: type.key,
+      name: FIRST_AGENT_NAME,
+      picture: randomAgentAvatar().url,
+      config: await firstAgentConfig(
+        type,
+        AbortSignal.timeout(FIRST_AGENT_TIMEOUT_MS),
+      ),
+      community: origin,
+    });
     record = { agent: made.pubkey };
     save(scope, record);
   }

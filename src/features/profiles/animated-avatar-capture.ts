@@ -15,6 +15,7 @@
 
 import type { ImageSegmenter } from "@mediapipe/tasks-vision";
 import UPNG from "upng-js";
+import { avatarAnimationFit } from "./avatar-animation";
 import wasmLoaderPath from "@mediapipe/tasks-vision/vision_wasm_internal.js?url&no-inline";
 import wasmBinaryPath from "@mediapipe/tasks-vision/vision_wasm_internal.wasm?url&no-inline";
 import modelAssetPath from "./assets/selfie_segmenter.tflite?url&no-inline";
@@ -641,6 +642,32 @@ export function buildPingPongAvatarFrames<T>(frames: T[]): T[] {
 
 /** Encode composed frames as an infinitely looping ping-pong animated PNG. */
 export function encodeAvatarAnimation(frames: ImageData[]): Uint8Array {
+  const original = encodeFrames(frames, ANIMATED_AVATAR_SIZE);
+  const fit = avatarAnimationFit(original);
+  if (fit === "plays") return original;
+  if (fit === "too-large") {
+    // Even 70 uncompressed RGBA frames at 112px leave room for PNG
+    // overhead under 3.5 MiB. Keep the timing, alpha and full-size poster.
+    const size = 112;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = size;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) throw new Error("Could not create a drawing context.");
+    const smaller = frames.map((frame) => {
+      context.clearRect(0, 0, size, size);
+      context.drawImage(frameToCanvas(frame), 0, 0, size, size);
+      return context.getImageData(0, 0, size, size);
+    });
+    const compact = encodeFrames(smaller, size);
+    if (avatarAnimationFit(compact) === "plays") return compact;
+    throw new Error(
+      "This animation is too large to play. Try recording against a simpler background.",
+    );
+  }
+  throw new Error("This animation could not be played. Try recording again.");
+}
+
+function encodeFrames(frames: ImageData[], size: number): Uint8Array {
   const animationFrames = buildPingPongAvatarFrames(frames);
   const buffers = animationFrames.map(
     (frame) =>
@@ -650,13 +677,7 @@ export function encodeAvatarAnimation(frames: ImageData[]): Uint8Array {
       ) as ArrayBuffer,
   );
   const delays = animationFrames.map(() => ANIMATED_AVATAR_FRAME_DELAY_MS);
-  const encoded = UPNG.encode(
-    buffers,
-    ANIMATED_AVATAR_SIZE,
-    ANIMATED_AVATAR_SIZE,
-    APNG_COLOR_COUNT,
-    delays,
-  );
+  const encoded = UPNG.encode(buffers, size, size, APNG_COLOR_COUNT, delays);
   return new Uint8Array(encoded);
 }
 

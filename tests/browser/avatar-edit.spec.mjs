@@ -535,6 +535,23 @@ async function installAvatarCameraFixture(page) {
       export async function recordAnimatedAvatarFrames(video, {onProgress}) {
         onProgress(0.5);
         await new Promise(resolve => { window.finishAvatarRecording = resolve; });
+        // Full-length, detailed footage exercises the playback byte limit.
+        if (window.noisyAvatar) {
+          let seed = 17;
+          return { backgroundRemoved: true, frames: Array.from({length: 36}, (_, frame) => {
+            const image = new ImageData(256, 256);
+            for (let i = 0; i < image.data.length; i += 4) {
+              const x = (i / 4) % 256, y = Math.floor(i / 1024);
+              const light = 90 + 40 * Math.sin((x + frame) / 18) + y / 6;
+              for (let c = 0; c < 3; c++) {
+                seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+                image.data[i + c] = light + (seed >>> 26) - c * 15;
+              }
+              image.data[i + 3] = 255;
+            }
+            return image;
+          }) };
+        }
         return { backgroundRemoved: true, frames: [0, 1, 2].map(index => {
           const canvas = document.createElement('canvas'); canvas.width = canvas.height = 256;
           const context = canvas.getContext('2d'); context.fillStyle = ['red', 'green', 'blue'][index];
@@ -614,6 +631,9 @@ test("human animation encodes, uploads both assets and saves a mobile-compatible
 }) => {
   await installAvatarCameraFixture(page);
   await page.goto("/tests/fixtures/profile-settings.html");
+  await page.evaluate(() => {
+    window.noisyAvatar = true;
+  });
   await page
     .getByRole("button", { name: "Edit human profile", exact: true })
     .click();
@@ -732,11 +752,11 @@ test("human animation encodes, uploads both assets and saves a mobile-compatible
     expect(Math.abs(last.x + last.width - row.x - row.width)).toBeLessThan(1);
   }
   await scrubber.click({
-    position: { x: bounds.width / 2, y: bounds.height / 2 },
+    position: { x: bounds.width / 2 + 2, y: bounds.height / 2 },
   });
-  await expect(scrubber).toHaveValue("1");
+  await expect(scrubber).toHaveValue("18");
   await scrubber.press("End");
-  await expect(scrubber).toHaveValue("2");
+  await expect(scrubber).toHaveValue("35");
   await page.getByRole("button", { name: "Done", exact: true }).click();
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByText("Profile updated", { exact: true }).waitFor();
@@ -747,6 +767,15 @@ test("human animation encodes, uploads both assets and saves a mobile-compatible
           .content,
       ).picture,
   );
+  const fit = await page.evaluate(async (value) => {
+    const { avatarAnimationFit } = await import(
+      "/src/features/profiles/avatar-animation.ts"
+    );
+    const url = decodeURIComponent(value.split("#buzz-anim=")[1]);
+    const file = window.avatarProfileFixture.media.display(url);
+    return avatarAnimationFit(new Uint8Array(await file.arrayBuffer()));
+  }, picture);
+  expect(fit).toBe("plays");
   expect(picture).toMatch(
     /^https:\/\/relay.example.test\/media\/.*#buzz-anim=https%3A%2F%2Frelay.example.test%2Fmedia%2F/,
   );

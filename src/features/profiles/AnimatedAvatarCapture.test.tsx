@@ -113,7 +113,11 @@ it("uploads the poster and animation before applying the mobile-compatible URL",
   vi.mocked(capture.renderAvatarPosterPng).mockResolvedValue(
     new Uint8Array([1]),
   );
-  vi.mocked(capture.encodeAvatarAnimation).mockReturnValue(new Uint8Array([2]));
+  vi.mocked(capture.encodeAvatarAnimation)
+    .mockImplementationOnce(() => {
+      throw new Error("This animation is too large to play.");
+    })
+    .mockReturnValue(new Uint8Array([2]));
   const animationUpload = deferred<string>();
   vi.mocked(uploadAvatar)
     .mockResolvedValueOnce(
@@ -126,6 +130,12 @@ it("uploads the poster and animation before applying the mobile-compatible URL",
     await screen.findByRole("button", { name: "Record 3 seconds" }),
   );
   fireEvent.click(await screen.findByRole("button", { name: "Done" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "too large to play",
+  );
+  expect(uploadAvatar).not.toHaveBeenCalled();
+  expect(apply).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
   await waitFor(() => expect(uploadAvatar).toHaveBeenCalledTimes(2));
   expect(capture.stopAvatarCamera).toHaveBeenCalledWith(stream);
   expect(

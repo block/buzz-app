@@ -148,7 +148,9 @@ const accountActions = {
   snapshot: () => noActions,
 } as unknown as AccountActionsService;
 const communities = createCommunities(new Context(), true);
-Object.assign(window, { avatarProfileFixture: { profiles, communities } });
+Object.assign(window, {
+  avatarProfileFixture: { profiles, communities, media },
+});
 const samplePicture = avatarMedia(
   recording,
   (_url, size) =>

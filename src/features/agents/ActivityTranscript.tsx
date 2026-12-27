@@ -77,6 +77,7 @@ import {
   resumedTurns,
   segmentTurn,
   summarizeEditedFiles,
+  toolHeading,
   turnStatus,
   walkItems,
   type PromptOrigin,
@@ -92,15 +93,19 @@ import {
   known,
   NoResultLabel,
   RepliesShown,
+  scroller,
   Stamp,
   time,
+  TranscriptViewContext,
 } from "./transcript-primitives";
+import { type TranscriptChoice, useTranscriptChoice } from "./transcript-view";
 import { ToolRow } from "./TranscriptToolRow";
 
 export { duration };
 
 type TurnState = "working" | "unknown" | "ended";
 
+const EMPTY_SET: ReadonlySet<string> = new Set();
 const noSubscribe = () => () => {};
 const none = () => undefined;
 
@@ -156,19 +161,17 @@ function shows(item: TranscriptItem, event: string): boolean {
   }
 }
 
-/** The nearest ancestor that scrolls, which the host supplies. */
-function scroller(element: HTMLElement | null) {
-  for (let node = element?.parentElement; node; node = node.parentElement)
-    if (/auto|scroll/.test(getComputedStyle(node).overflowY)) return node;
-  return undefined;
-}
-
 /** How near the end still counts as reading the latest. */
 const END_SLACK = 32;
 
 /** Opens at the latest step and keeps it in view as the transcript grows,
  * unless the reader has scrolled up to read earlier turns. */
-function useFollowLatest(content: unknown, replies: unknown, enabled: boolean) {
+function useFollowLatest(
+  content: unknown,
+  replies: unknown,
+  choice: TranscriptChoice,
+  enabled: boolean,
+) {
   const timeline = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const restoredTop = useRef<number | undefined>(undefined);
@@ -185,38 +188,51 @@ function useFollowLatest(content: unknown, replies: unknown, enabled: boolean) {
     view.addEventListener("scroll", read, { passive: true });
     return () => view.removeEventListener("scroll", read);
   }, [enabled]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: content and replies are the changes to follow.
-  useLayoutEffect(() => {
+  const followLatest = useCallback(() => {
     const view = enabled && following.current && scroller(timeline.current);
     if (view) view.scrollTop = view.scrollHeight;
-  }, [content, replies, enabled]);
-  return { timeline, following, restoredTop };
+  }, [enabled]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: content, replies and view choice are the changes to follow.
+  useLayoutEffect(followLatest, [content, replies, choice, followLatest]);
+  return { timeline, following, restoredTop, followLatest };
 }
 
 type HistoryAnchor = {
   view: HTMLElement;
-  candidates: { row: HTMLElement; offset: number }[];
+  visibleTopOffset: number;
+  clampTop: boolean;
+  matchById: boolean;
+  candidates: {
+    row: HTMLElement;
+    entryId?: string | undefined;
+    offset: number;
+  }[];
 };
 
 /** Keeps the reader's visible row anchored when earlier history prepends above
- * a partial preview, and when every reply opens or folds. */
+ * a partial preview, when every reply opens or folds, and when the view changes. */
 class TranscriptTimeline extends Component<{
   scroll: ReturnType<typeof useFollowLatest>;
   partial: boolean;
   focused: boolean;
   replies: { open: boolean } | undefined;
+  choice: TranscriptChoice;
   children: ReactNode;
 }> {
   getSnapshotBeforeUpdate({
     partial,
     replies,
+    choice,
   }: {
     partial: boolean;
     replies: { open: boolean } | undefined;
+    choice: TranscriptChoice;
   }) {
     const repliesChanged = replies !== this.props.replies;
+    const choiceChanged = choice !== this.props.choice;
     if (
       !repliesChanged &&
+      !choiceChanged &&
       (!partial || this.props.partial || this.props.focused)
     )
       return null;
@@ -238,6 +254,7 @@ class TranscriptTimeline extends Component<{
       top,
       header?.getBoundingClientRect().bottom ?? top,
     );
+    const visibleTopOffset = visibleTop - top;
     const bottom = top + view.clientHeight;
     const visible = (rect: DOMRect) =>
       rect.bottom > visibleTop && rect.top < bottom;
@@ -245,11 +262,10 @@ class TranscriptTimeline extends Component<{
       ...body.querySelectorAll<HTMLElement>(":scope > article"),
     ].find((article) => visible(article.getBoundingClientRect()));
     if (!turn) return null;
-    // A long reply that folds comes back to the top instead of leaving view.
-    const least =
-      repliesChanged && !this.props.replies?.open
-        ? visibleTop - top
-        : Number.NEGATIVE_INFINITY;
+    // A long row that folds comes back to the top instead of leaving view.
+    const folding =
+      (repliesChanged && !this.props.replies?.open) || choiceChanged;
+    const least = folding ? visibleTopOffset : Number.NEGATIVE_INFINITY;
     const offset = (rect: DOMRect, folds: boolean) =>
       folds ? Math.max(rect.top - top, least) : rect.top - top;
     const candidates: HistoryAnchor["candidates"] = [];
@@ -259,14 +275,22 @@ class TranscriptTimeline extends Component<{
       if (visible(rect))
         candidates.push({
           row,
-          offset: offset(rect, row.hasAttribute("data-reply")),
+          entryId: row.dataset.entry,
+          offset: offset(rect, choiceChanged || row.hasAttribute("data-reply")),
         });
     }
     candidates.push({
       row: turn,
+      entryId: turn.dataset.entry,
       offset: offset(turn.getBoundingClientRect(), true),
     });
-    return { view, candidates };
+    return {
+      view,
+      visibleTopOffset,
+      clampTop: folding,
+      matchById: choiceChanged,
+      candidates,
+    };
   }
 
   // Before anything here or in the parent reads the rows' heights.
@@ -281,12 +305,38 @@ class TranscriptTimeline extends Component<{
   ) {
     flushOverflowChecks();
     if (!anchor) return;
+    const body = this.props.scroll.timeline.current;
     const top = anchor.view.getBoundingClientRect().top + anchor.view.clientTop;
-    const target = anchor.candidates.find(({ row }) => row.isConnected);
-    if (!target) return;
+    let targetRow: HTMLElement | undefined;
+    let targetOffset = 0;
+    for (const candidate of anchor.candidates) {
+      if (candidate.row.isConnected) {
+        targetRow = candidate.row;
+        targetOffset = candidate.offset;
+        break;
+      }
+      if (anchor.matchById && candidate.entryId && body) {
+        const matched = [
+          ...body.querySelectorAll<HTMLElement>("[data-entry]"),
+        ].find((node) => node.dataset.entry === candidate.entryId);
+        if (matched) {
+          targetRow = matched;
+          targetOffset = candidate.offset;
+          break;
+        }
+      }
+    }
+    if (!targetRow) return;
     const { restoredTop } = this.props.scroll;
-    anchor.view.scrollTop +=
-      target.row.getBoundingClientRect().top - top - target.offset;
+    const rect = targetRow.getBoundingClientRect();
+    let desiredOffset = targetOffset;
+    if (
+      anchor.clampTop &&
+      desiredOffset + rect.height <= anchor.visibleTopOffset
+    ) {
+      desiredOffset = anchor.visibleTopOffset;
+    }
+    anchor.view.scrollTop += rect.top - top - desiredOffset;
     restoredTop.current = anchor.view.scrollTop;
   }
 
@@ -376,11 +426,14 @@ function useShowFocused(
 
 /** Single owner of a turn's reader-opened state and stable cluster keys. All
  * mutations happen in event callbacks or layout effects, never during render. */
-function useTurnOpenState(turn: TranscriptTurn) {
+function useTurnOpenState(turn: TranscriptTurn, choice: TranscriptChoice) {
   const openedItems = useRef(new Set<string>());
   const pinnedItems = useRef(new Set<string>());
   const openClusters = useRef(new Set<string>());
   const itemToCluster = useRef(new Map<string, string>());
+  const appliedChoice = useRef(choice);
+  const choiceChanged = appliedChoice.current !== choice;
+  const keepThoughtsOut = choice.view === "thinking";
 
   const onToggleItem = useCallback(
     (id: string, open: boolean, pinStandalone = false) => {
@@ -399,9 +452,10 @@ function useTurnOpenState(turn: TranscriptTurn) {
     else openClusters.current.delete(id);
   }, []);
 
+  const activePinned = choiceChanged ? EMPTY_SET : pinnedItems.current;
   const { headerPrompt, segments: rawSegments } = useMemo(
-    () => segmentTurn(turn, pinnedItems.current),
-    [turn],
+    () => segmentTurn(turn, activePinned, { keepThoughtsOut }),
+    [turn, activePinned, keepThoughtsOut],
   );
 
   const resolved = useMemo(() => {
@@ -425,6 +479,7 @@ function useTurnOpenState(turn: TranscriptTurn) {
       const stableId = inherited ?? seg.id;
       usedKeys.add(stableId);
       const splitFromOpen =
+        !choiceChanged &&
         !inherited &&
         prevClusterId !== undefined &&
         openClusters.current.has(prevClusterId);
@@ -434,24 +489,32 @@ function useTurnOpenState(turn: TranscriptTurn) {
         ...seg,
         id: stableId,
         startOpen:
-          splitFromOpen ||
-          openClusters.current.has(stableId) ||
-          seg.items.some((i) => openedItems.current.has(i.id)),
+          !choiceChanged &&
+          (splitFromOpen ||
+            openClusters.current.has(stableId) ||
+            seg.items.some((i) => openedItems.current.has(i.id))),
       };
     });
     return { segments, nextItemMap, inheritedOpenIds };
-  }, [rawSegments]);
+  }, [rawSegments, choiceChanged]);
 
   useLayoutEffect(() => {
+    if (appliedChoice.current !== choice) {
+      appliedChoice.current = choice;
+      openedItems.current.clear();
+      pinnedItems.current.clear();
+      openClusters.current.clear();
+    }
     itemToCluster.current = resolved.nextItemMap;
     for (const id of resolved.inheritedOpenIds) openClusters.current.add(id);
-  }, [resolved]);
+  }, [choice, resolved]);
 
   return {
     headerPrompt,
     segments: resolved.segments,
     openedItems,
     openClusters,
+    choiceChanged,
     onToggleItem,
     onToggleCluster,
   };
@@ -488,7 +551,8 @@ export function ActivityTranscript({
   community?: string | undefined;
 }) {
   const partial = transcript.partial === true;
-  const scroll = useFollowLatest(transcript, replies, follow);
+  const choice = useTranscriptChoice();
+  const scroll = useFollowLatest(transcript, replies, choice, follow);
   const focused = useShowFocused(
     transcript,
     scroll.timeline,
@@ -523,6 +587,11 @@ export function ActivityTranscript({
     () => ({ picture: poster ?? picture, focused }),
     [poster, picture, focused],
   );
+  const { followLatest } = scroll;
+  const viewContext = useMemo(
+    () => ({ choice, followLatest }),
+    [choice, followLatest],
+  );
 
   const fullFrom = useMemo(
     () => firstTurnReadInFull(transcript.turns),
@@ -536,54 +605,57 @@ export function ActivityTranscript({
   return (
     <PeopleContext.Provider value={peopleContext}>
       <RowContext.Provider value={rowContext}>
-        <RepliesShown value={replies}>
-          <OverflowBatchContext value={true}>
-            <TranscriptTimeline
-              scroll={scroll}
-              partial={partial}
-              focused={focused !== undefined}
-              replies={replies}
-            >
-              {before}
-              {!transcript.turns.length && (
-                <p className="text-body text-secondary">
-                  No turns captured for this scope yet.
-                </p>
-              )}
-              {transcript.turns.map((turn, index) => (
-                <Fragment key={turn.turnId}>
-                  {(turn.newSession || turn.continued) && (
-                    <p className={`text-caption ${styles.session}`}>
-                      {turn.newSession
-                        ? "New session"
-                        : "Session continued; earlier turns not shown"}
-                    </p>
-                  )}
-                  <MemoizedTurn
-                    turn={turn}
-                    newest={index >= fullFrom}
-                    resumed={resumed.has(turn.turnId)}
-                    interrupted={interrupted.has(turn.turnId)}
-                    // Some harnesses date a turn's end while it still works.
-                    latestWorking={
-                      index === transcript.turns.length - 1 &&
-                      state(turn.turnId) === "working"
-                    }
-                    state={
-                      turn.endedAt ||
-                      turn.outcome ||
-                      interrupted.has(turn.turnId)
-                        ? "ended"
-                        : (state(turn.turnId) ?? "unknown")
-                    }
-                    agentName={agentName}
-                    openConversation={openConversation}
-                  />
-                </Fragment>
-              ))}
-            </TranscriptTimeline>
-          </OverflowBatchContext>
-        </RepliesShown>
+        <TranscriptViewContext.Provider value={viewContext}>
+          <RepliesShown value={replies}>
+            <OverflowBatchContext value={true}>
+              <TranscriptTimeline
+                scroll={scroll}
+                partial={partial}
+                focused={focused !== undefined}
+                replies={replies}
+                choice={choice}
+              >
+                {before}
+                {!transcript.turns.length && (
+                  <p className="text-body text-secondary">
+                    No turns captured for this scope yet.
+                  </p>
+                )}
+                {transcript.turns.map((turn, index) => (
+                  <Fragment key={turn.turnId}>
+                    {(turn.newSession || turn.continued) && (
+                      <p className={`text-caption ${styles.session}`}>
+                        {turn.newSession
+                          ? "New session"
+                          : "Session continued; earlier turns not shown"}
+                      </p>
+                    )}
+                    <MemoizedTurn
+                      turn={turn}
+                      newest={index >= fullFrom}
+                      resumed={resumed.has(turn.turnId)}
+                      interrupted={interrupted.has(turn.turnId)}
+                      // Some harnesses date a turn's end while it still works.
+                      latestWorking={
+                        index === transcript.turns.length - 1 &&
+                        state(turn.turnId) === "working"
+                      }
+                      state={
+                        turn.endedAt ||
+                        turn.outcome ||
+                        interrupted.has(turn.turnId)
+                          ? "ended"
+                          : (state(turn.turnId) ?? "unknown")
+                      }
+                      agentName={agentName}
+                      openConversation={openConversation}
+                    />
+                  </Fragment>
+                ))}
+              </TranscriptTimeline>
+            </OverflowBatchContext>
+          </RepliesShown>
+        </TranscriptViewContext.Provider>
       </RowContext.Provider>
     </PeopleContext.Provider>
   );
@@ -616,6 +688,7 @@ function Turn({
   // and a reply still opens when a turn that was working posts it.
   const [readsInFull] = useState(newest || state === "working");
   const { focused } = useContext(RowContext);
+  const { choice } = useContext(TranscriptViewContext);
   const { channelId, threadRootId } = turn;
   const openPlace =
     openConversation && channelId && threadRootId !== undefined
@@ -648,9 +721,10 @@ function Turn({
     segments,
     openedItems,
     openClusters,
+    choiceChanged,
     onToggleItem,
     onToggleCluster,
-  } = useTurnOpenState(turn);
+  } = useTurnOpenState(turn, choice);
 
   const hasHeader =
     state !== "working" ||
@@ -712,7 +786,9 @@ function Turn({
           {headerPrompt && (
             <PromptBody
               item={headerPrompt}
-              initialOpen={openedItems.current.has(headerPrompt.id)}
+              initialOpen={
+                choiceChanged ? false : openedItems.current.has(headerPrompt.id)
+              }
               onToggle={onToggleItem}
             />
           )}
@@ -750,6 +826,7 @@ function Turn({
                 segment={segment}
                 agentName={agentName}
                 openedItems={openedItems}
+                choiceChanged={choiceChanged}
                 onToggleItem={onToggleItem}
                 onToggleCluster={onToggleCluster}
               />
@@ -759,7 +836,11 @@ function Turn({
                 item={segment.item}
                 agentName={agentName}
                 isFinalAnswer={segment.isFinalAnswer}
-                initialOpen={openedItems.current.has(segment.item.id)}
+                initialOpen={
+                  choiceChanged
+                    ? false
+                    : openedItems.current.has(segment.item.id)
+                }
                 pinOnOpen={segment.item.type === "message"}
                 onToggle={onToggleItem}
               />
@@ -779,6 +860,11 @@ function Turn({
   );
 
   const isQuiet = Boolean(quietPreview && headerPrompt);
+  const quietHasThinking =
+    isQuiet &&
+    turn.items.some(
+      (item) => item.type === "thought" || item.type === "message",
+    );
 
   return (
     <article
@@ -799,9 +885,14 @@ function Turn({
         bodyClassName={isQuiet ? styles.quietTurnBody : styles.turnBody}
         collapsible={isQuiet}
         keepOpenOnCollapse={
-          openedItems.current.size > 0 ||
-          openClusters.current.size > 0 ||
-          quietContainsFocused
+          !choiceChanged &&
+          (openedItems.current.size > 0 ||
+            openClusters.current.size > 0 ||
+            quietContainsFocused)
+        }
+        viewOpen={
+          choice.view === "expanded" ||
+          (choice.view === "thinking" && quietHasThinking)
         }
         forceOpen={quietContainsFocused}
         unmountOnClose
@@ -897,12 +988,7 @@ function LiveWorkingBar({ turn }: { turn: TranscriptTurn }) {
   const activeTool = [...turn.items]
     .reverse()
     .find((i): i is ToolItem => i.type === "tool" && isToolRunning(i));
-  const detail = activeTool
-    ? (() => {
-        const h = humanizeTool(activeTool);
-        return h.target ? `${h.verb} ${h.target}` : h.verb;
-      })()
-    : undefined;
+  const detail = activeTool ? toolHeading(humanizeTool(activeTool)) : undefined;
   const elapsed =
     known(turn.startedAt) && Date.now() > turn.startedAt
       ? Date.now() - turn.startedAt
@@ -994,9 +1080,15 @@ function PromptBody({
   onToggle: (id: string, open: boolean, pinStandalone?: boolean) => void;
 }) {
   const { focused } = useContext(RowContext);
+  const { choice } = useContext(TranscriptViewContext);
   const readsInFull = useContext(ReadsInFull);
   const isFocused = focused === `item:${item.id}`;
   const origin = useMemo(() => describePromptOrigin(item), [item]);
+  const viewOpen =
+    choice.view === "expanded" ||
+    (choice.view === "thinking" &&
+      (origin.kind === "person" || origin.kind === "request")) ||
+    (choice.view === "summary" && readsInFull && origin.kind === "person");
   const handleOpenChange = useCallback(
     (open: boolean) => onToggle(item.id, open),
     [onToggle, item.id],
@@ -1007,8 +1099,8 @@ function PromptBody({
       dataType="prompt"
       summaryClassName={`text-body-sm ${styles.stepRow}`}
       bodyClassName={styles.nestedBox}
-      // A person's recent ask reads in full; automated prompts stay folded.
-      initialOpen={initialOpen || (readsInFull && origin.kind === "person")}
+      initialOpen={initialOpen}
+      viewOpen={viewOpen}
       isReply={origin.kind === "person"}
       forceOpen={isFocused}
       onOpenChange={handleOpenChange}
@@ -1051,6 +1143,8 @@ function Sections({
       entryId={entryId}
       summaryClassName={`text-caption text-subtle ${styles.stepRow}`}
       bodyClassName={styles.nestedBox}
+      // System prompts and prompt context stay closed across view changes.
+      viewOpen={false}
       summary={
         <>
           <Caret />
@@ -1075,6 +1169,7 @@ const WorkCluster = memo(function WorkCluster({
   segment,
   agentName,
   openedItems,
+  choiceChanged,
   onToggleItem,
   onToggleCluster,
 }: {
@@ -1083,10 +1178,12 @@ const WorkCluster = memo(function WorkCluster({
   };
   agentName: string;
   openedItems: { current: Set<string> };
+  choiceChanged: boolean;
   onToggleItem: (id: string, open: boolean, pinStandalone?: boolean) => void;
   onToggleCluster: (id: string, open: boolean) => void;
 }) {
   const { focused } = useContext(RowContext);
+  const { choice } = useContext(TranscriptViewContext);
   const containsFocused =
     focused !== undefined &&
     segment.items.some((i) => `item:${i.id}` === focused);
@@ -1098,6 +1195,7 @@ const WorkCluster = memo(function WorkCluster({
 
   return (
     <Disclosure
+      entryId={segment.clustered ? `cluster:${segment.id}` : undefined}
       dataType="cluster"
       className={segment.clustered ? styles.cluster : styles.flatRun}
       summaryClassName={
@@ -1111,6 +1209,7 @@ const WorkCluster = memo(function WorkCluster({
       collapsible={segment.clustered}
       keepOpenOnCollapse={segment.startOpen || containsFocused}
       initialOpen={segment.startOpen}
+      viewOpen={choice.view === "expanded"}
       forceOpen={containsFocused}
       unmountOnClose
       onOpenChange={handleClusterToggle}
@@ -1137,7 +1236,7 @@ const WorkCluster = memo(function WorkCluster({
           item={item}
           agentName={agentName}
           isFinalAnswer={false}
-          initialOpen={openedItems.current.has(item.id)}
+          initialOpen={choiceChanged ? false : openedItems.current.has(item.id)}
           pinOnOpen={item.type === "tool" && isSingletonFlat}
           onToggle={onToggleItem}
         />
@@ -1162,12 +1261,17 @@ function ItemViewInner({
   onToggle: (id: string, open: boolean, pinStandalone?: boolean) => void;
 }) {
   const { picture: avatarSource, focused } = useContext(RowContext);
+  const { choice } = useContext(TranscriptViewContext);
   const readsInFull = useContext(ReadsInFull);
   const isFocused = focused === `item:${item.id}`;
   const isReply = holdsReply(item);
+  const expanded = choice.view === "expanded";
+  const showsThoughts = choice.view === "thinking" || expanded;
+  const replyOpens =
+    isReply && (showsThoughts || (choice.view === "summary" && readsInFull));
   // A recent reply posted to Buzz is what a reader came for, so it opens,
   // including when the post is confirmed after the row first shows.
-  const opensReply = isFocused || (readsInFull && isReply);
+  const opensReply = isFocused || replyOpens;
   const handleOpenChange = useCallback(
     (open: boolean) => onToggle(item.id, open, pinOnOpen),
     [onToggle, item.id, pinOnOpen],
@@ -1219,6 +1323,7 @@ function ItemViewInner({
           summaryClassName={`text-body-sm ${styles.stepRow}`}
           bodyClassName={styles.nestedBox}
           initialOpen={initialOpen}
+          viewOpen={showsThoughts}
           forceOpen={isFocused}
           onOpenChange={handleOpenChange}
           summary={(open) => (
@@ -1246,6 +1351,8 @@ function ItemViewInner({
         <ToolRow
           item={item}
           initialOpen={initialOpen}
+          viewOpen={expanded || replyOpens}
+          lazyWhenBulkOpen={expanded}
           forceOpen={opensReply}
           isReply={isReply}
           pinOnOpen={pinOnOpen}
@@ -1264,6 +1371,7 @@ function ItemViewInner({
           summaryClassName={`text-body-sm ${styles.clusterHead}`}
           bodyClassName={styles.clusterBody}
           initialOpen={initialOpen}
+          viewOpen={showsThoughts}
           forceOpen={isFocused}
           onOpenChange={handleOpenChange}
           summary={
@@ -1312,6 +1420,7 @@ function ItemViewInner({
             summaryClassName={`text-body-sm ${styles.stepRow}`}
             bodyClassName={styles.nestedBox}
             initialOpen={initialOpen}
+            viewOpen={showsThoughts}
             forceOpen={isFocused}
             onOpenChange={handleOpenChange}
             summary={(open) => (
@@ -1342,6 +1451,7 @@ function ItemViewInner({
           summaryClassName={styles.answerSummary}
           bodyClassName={styles.answerBody}
           initialOpen={initialOpen}
+          viewOpen={showsThoughts || replyOpens}
           forceOpen={opensReply}
           isReply={isReply}
           onOpenChange={handleOpenChange}

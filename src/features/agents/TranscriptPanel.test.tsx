@@ -30,6 +30,7 @@ import {
   useLiveTranscript,
   withLatest,
 } from "./TranscriptPanel";
+import { DEFAULT_TRANSCRIPT_VIEW, setTranscriptView } from "./transcript-view";
 import type {
   Transcript,
   TranscriptItem,
@@ -39,6 +40,7 @@ import type {
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
   cleanup();
+  setTranscriptView(DEFAULT_TRANSCRIPT_VIEW);
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -1074,4 +1076,84 @@ it("opens the newest three turns' replies and prompts, and shows or folds them a
   expect(
     screen.getByRole("button", { name: "Show all replies" }),
   ).toBeInTheDocument();
+});
+
+it("keeps persisted view across session switches without leaking manual open state or stale summaries", async () => {
+  const sessionTurn = (label: string, thought: string): TranscriptTurn => ({
+    turnId: "shared-turn",
+    channelId: "ch",
+    threadRootId: null,
+    triggeringEventIds: [],
+    startedAt: 1,
+    endedAt: 2,
+    outcome: "ended",
+    newSession: false,
+    partial: false,
+    config: [],
+    items: [
+      { id: "shared-thought", at: 1, type: "thought", text: thought },
+      {
+        id: "shared-tool",
+        toolCallId: "shared-tool",
+        at: 2,
+        type: "tool",
+        title: `echo ${label}`,
+        kind: "execute",
+        status: "completed",
+        input: JSON.stringify({
+          command: `echo ${label}`,
+          description: `Run ${label}`,
+        }),
+        output: `output-${label}`,
+        paths: [],
+        diffs: [],
+        truncated: false,
+      },
+    ],
+  });
+  const { calls, read } = reads<Transcript>();
+  const tree = (key: string) => (
+    <TranscriptPanel
+      agent={{ key: "agent", name: "Atlas" } as never}
+      read={read(key)}
+      readKey={key}
+      working={false}
+      reading="Reading…"
+      missing="None"
+      failed="Failed"
+    />
+  );
+
+  const view = render(tree("session-a"));
+  await settle(nth(calls, 0), {
+    turns: [sessionTurn("alpha", "Thinking alpha")],
+  });
+
+  // Switch to Thinking view and manually open the tool in session A.
+  act(() => setTranscriptView("thinking"));
+  expect(screen.getByText("Thinking alpha")).toBeVisible();
+  expect(screen.getByText("Run alpha")).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: /replies/i }),
+  ).not.toBeInTheDocument();
+
+  const toolA = screen.getByText("Run alpha").closest("details");
+  if (!toolA) throw new Error("Missing tool A");
+  act(() => {
+    toolA.open = true;
+    fireEvent(toolA, new Event("toggle"));
+  });
+  expect(screen.getByText("output-alpha")).toBeVisible();
+
+  // Switch to session B with identical turnId/itemId: Thinking stays active,
+  // session A's manual tool open does not leak, and summary text belongs to B.
+  view.rerender(tree("session-b"));
+  await settle(nth(calls, 1), {
+    turns: [sessionTurn("beta", "Thinking beta")],
+  });
+  expect(screen.getByText("Thinking beta")).toBeVisible();
+  expect(screen.queryByText("Thinking alpha")).not.toBeInTheDocument();
+  expect(screen.getByText("Run beta")).toBeVisible();
+  expect(screen.queryByText("Run alpha")).not.toBeInTheDocument();
+  expect(screen.queryByText("output-beta")).not.toBeInTheDocument();
 });

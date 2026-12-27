@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AgentViewProps } from "../../features/agents/service";
 import { ActivityTranscript } from "../../features/agents/ActivityTranscript";
+import { TranscriptDebugMenu } from "../../features/agents/TranscriptDebugMenu";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Select } from "../../shared/design-system/ui/Select";
 import { meshAgentConfig, type MeshAgentConfig } from "./meshAgent";
@@ -82,7 +83,7 @@ export function createMeshTranscriptTab(
     }, [rows, selected, agent.key, workspace]);
     return (
       <div className="grid gap-4">
-        <div>
+        <div className="flex items-center gap-2">
           <Button
             variant="ghost"
             loading={loading}
@@ -90,6 +91,7 @@ export function createMeshTranscriptTab(
           >
             Refresh
           </Button>
+          <TranscriptDebugMenu />
         </div>
         {rows && rows.length > 0 && (
           <Select

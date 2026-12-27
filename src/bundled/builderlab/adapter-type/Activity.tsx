@@ -21,6 +21,7 @@ import {
   type TranscriptTurn,
 } from "../../../features/agents/activity-transcript";
 import { ActivityTranscript } from "../../../features/agents/ActivityTranscript";
+import { TranscriptDebugMenu } from "../../../features/agents/TranscriptDebugMenu";
 import { reuseTurns } from "../../../features/agents/TranscriptPanel";
 import { usePanelShown } from "../../../features/panels/pane-shown";
 import type {
@@ -228,9 +229,12 @@ function ActivityFeed({
       openConversation={!here || linked ? openConversation : undefined}
       before={
         <>
-          <Note>
-            {`Turns from ${here ? "this conversation" : "all of this agent's conversations"}, captured while Buzz has been open. Earlier turns aren't shown.`}
-          </Note>
+          <div className="flex items-start justify-between gap-2">
+            <Note>
+              {`Turns from ${here ? "this conversation" : "all of this agent's conversations"}, captured while Buzz has been open. Earlier turns aren't shown.`}
+            </Note>
+            <TranscriptDebugMenu />
+          </div>
           {conversation && (
             // An inline link wraps in a narrow pane at large text sizes.
             <p className="text-body-sm text-secondary">

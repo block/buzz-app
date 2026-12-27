@@ -263,6 +263,14 @@
   flex-shrink: 0;
 }
 
+.callDetail {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-subtle);
+}
+
 .stepText {
   flex: 1 1 0;
   min-width: min(8rem, 50%);
@@ -642,6 +650,15 @@ summary:is(:hover, :focus-visible) .stepMeta > time {
   white-space: nowrap;
   min-width: 0;
   flex: 1 1 auto;
+}
+
+.stepRow:has(.callDetail),
+.failureTop:has(.callDetail) {
+  align-items: flex-start;
+}
+.stepRow:has(.callDetail) > svg,
+.failureTop:has(.callDetail) > svg {
+  margin-block-start: var(--space-half);
 }
 
 /* ---------- Keyboard Focus, Container Adaptations & Arrival Wash ---------- */

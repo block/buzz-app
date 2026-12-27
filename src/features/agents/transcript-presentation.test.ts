@@ -10,7 +10,9 @@ import {
   computeDiffSummary,
   describePromptOrigin,
   extractFailureSummary,
+  humanizeTool,
   previewText,
+  segmentTurn,
   summarizeEditedFiles,
   unwrapShellCommand,
 } from "./transcript-presentation";
@@ -235,5 +237,179 @@ describe("transcript-presentation", () => {
       label: "Handoff",
       preview: "Continue verifying PR #42",
     });
+  });
+
+  it("leads shell commands with the agent's own description while keeping the command visible", () => {
+    expect(
+      humanizeTool(
+        tool({
+          title: "cd /repo && git status",
+          input: JSON.stringify({
+            command: "cd /repo && git status",
+            description: "Check repo state",
+          }),
+        }),
+      ),
+    ).toEqual({
+      verb: "",
+      target: "Check repo state",
+      detail: "git status",
+      cwd: "repo",
+      category: "execute",
+    });
+
+    // Even when an adapter sends the description as the title, keep input.command visible.
+    expect(
+      humanizeTool(
+        tool({
+          title: "Clean build output",
+          input: JSON.stringify({
+            command: "rm -rf build",
+            description: "Clean build output",
+          }),
+        }),
+      ),
+    ).toEqual({
+      verb: "",
+      target: "Clean build output",
+      detail: "rm -rf build",
+      category: "execute",
+    });
+
+    // Multiline commands show that additional lines ran beyond the first line.
+    expect(
+      humanizeTool(
+        tool({
+          title: 'git commit -m "use x << y"\ngit push --force',
+          input: JSON.stringify({
+            command: 'git commit -m "use x << y"\ngit push --force',
+            description: "Tidy up",
+          }),
+        }),
+      ),
+    ).toEqual({
+      verb: "",
+      target: "Tidy up",
+      detail: 'git commit -m "use x << y" (+1 line)',
+      category: "execute",
+    });
+
+    expect(
+      humanizeTool(
+        tool({ title: "export A=1\npnpm test\ngit status\n# done\n" }),
+      ),
+    ).toEqual({
+      verb: "Run",
+      target: "export A=1 (+2 lines)",
+      category: "execute",
+    });
+  });
+
+  it("summarizes bare exec scripts by their nested calls, filters encoded prose, and keeps long file paths", () => {
+    const children: TranscriptItem[] = [
+      tool({ id: "c1", title: "git diff" }),
+      tool({
+        id: "c2",
+        title: "docs.search",
+        kind: "other",
+        input: JSON.stringify({ q: "relay" }),
+      }),
+      { id: "c3", at: 1, type: "message", text: "All\n\ndone" },
+    ];
+    expect(
+      humanizeTool(tool({ title: "exec", input: "text(1)", children })),
+    ).toEqual({
+      verb: "",
+      target: "git diff · docs.search relay · Post “All done”",
+      category: "execute",
+    });
+
+    // Encoded ASCII blobs in prose fields are ignored; nested descriptions are ignored;
+    // long file paths (>100 chars without spaces) are preserved.
+    expect(
+      humanizeTool(
+        tool({
+          kind: "other",
+          title: "buzz.send",
+          input: JSON.stringify({ text: "gAAAA".repeat(40) }),
+        }),
+      ).target,
+    ).toBe("");
+    expect(
+      humanizeTool(
+        tool({
+          kind: "execute",
+          title: "ls",
+          input: JSON.stringify({
+            command: "ls",
+            description: "gAAAA".repeat(40),
+          }),
+        }),
+      ),
+    ).toEqual({ verb: "Run", target: "ls", category: "execute" });
+    expect(
+      humanizeTool(
+        tool({
+          kind: "other",
+          title: "custom.ask",
+          input: JSON.stringify({
+            questions: [{ options: [{ description: "Mature" }] }],
+          }),
+        }),
+      ).target,
+    ).toBe("");
+
+    const longPath = `/Users/dev/${"very-long-workspace-segment/".repeat(4)}ActivityTranscript.tsx`;
+    expect(longPath.length).toBeGreaterThan(100);
+    expect(
+      humanizeTool(
+        tool({
+          kind: "read",
+          title: "Read",
+          input: JSON.stringify({ file_path: longPath }),
+        }),
+      ).target,
+    ).toBe("ActivityTranscript.tsx");
+  });
+
+  it("keeps thoughts and notes outside work clusters when keepThoughtsOut is set while still clustering routine tools", () => {
+    const turn = {
+      turnId: "t",
+      channelId: null,
+      threadRootId: null,
+      triggeringEventIds: [],
+      newSession: false,
+      config: [],
+      startedAt: 1,
+      endedAt: 10,
+      partial: false,
+      items: [
+        { id: "th1", at: 1, type: "thought" as const, text: "Check files" },
+        tool({ id: "r1", kind: "read", title: "Read a.ts" }),
+        tool({ id: "r2", kind: "read", title: "Read b.ts" }),
+        tool({ id: "r3", kind: "search", title: "Search foo" }),
+        { id: "n1", at: 5, type: "message" as const, text: "Found it" },
+        tool({ id: "r4", kind: "read", title: "Read c.ts" }),
+        {
+          id: "m1",
+          at: 9,
+          type: "message" as const,
+          text: "Done",
+          posted: true,
+        },
+      ],
+    };
+
+    const grouped = segmentTurn(turn);
+    expect(grouped.segments.map((s) => s.kind)).toEqual(["work-group", "item"]);
+
+    const thinking = segmentTurn(turn, undefined, { keepThoughtsOut: true });
+    expect(
+      thinking.segments.map((s) =>
+        s.kind === "work-group"
+          ? `${s.clustered ? "cluster" : "flat"}:${s.items.length}`
+          : s.item.type,
+      ),
+    ).toEqual(["thought", "cluster:3", "message", "flat:1", "message"]);
   });
 });

@@ -26,6 +26,7 @@ import {
   humanizeTool,
   isToolOwnFailure,
   isToolRunning,
+  toolHeading,
 } from "./transcript-presentation";
 import {
   Caret,
@@ -36,6 +37,7 @@ import {
   known,
   NoResultLabel,
   Stamp,
+  TranscriptViewContext,
 } from "./transcript-primitives";
 
 const ICONS: Record<string, typeof WrenchIcon> = {
@@ -81,6 +83,7 @@ function ToolDetailBody({
   item: ToolItem;
   renderChild: (child: TranscriptItem) => ReactNode;
 }) {
+  const { choice } = useContext(TranscriptViewContext);
   const diffSummary = useMemo(() => computeDiffSummary(item), [item]);
   const humanized = useMemo(() => humanizeTool(item), [item]);
   const elapsed =
@@ -106,9 +109,7 @@ function ToolDetailBody({
 
   // Show the raw title whenever summarizing shortened or renamed it, so full
   // commands, search queries, paths and line ranges are always reachable.
-  const displayedSummary = humanized.target
-    ? `${humanized.verb} ${humanized.target}`
-    : humanized.verb;
+  const displayedSummary = toolHeading(humanized);
   const showRawTitle =
     Boolean(item.title) &&
     (!diffSummary.hunks.length || item.kind !== "edit") &&
@@ -194,6 +195,7 @@ function ToolDetailBody({
         <Disclosure
           summaryClassName={`text-caption text-subtle ${styles.stepRow}`}
           bodyClassName={styles.detailStack}
+          viewOpen={choice.view === "expanded"}
           summary={
             <>
               <Caret />
@@ -227,6 +229,8 @@ function ToolDetailBody({
 export const ToolRow = memo(function ToolRow({
   item,
   initialOpen,
+  viewOpen,
+  lazyWhenBulkOpen,
   forceOpen,
   isReply,
   pinOnOpen,
@@ -235,6 +239,8 @@ export const ToolRow = memo(function ToolRow({
 }: {
   item: ToolItem;
   initialOpen: boolean;
+  viewOpen: boolean;
+  lazyWhenBulkOpen: boolean;
   forceOpen: boolean;
   /** Whether it is a script that posted a reply. */
   isReply: boolean;
@@ -292,27 +298,31 @@ export const ToolRow = memo(function ToolRow({
         }
       />
       <span className={styles.stepText}>
-        <span
-          className={
-            ownFailed
-              ? "text-danger"
-              : isEdit
-                ? "text-secondary"
-                : "text-primary"
-          }
-        >
-          {h.verb}
-        </span>
+        {h.verb && (
+          <span
+            className={
+              ownFailed
+                ? "text-danger"
+                : isEdit
+                  ? "text-secondary"
+                  : "text-primary"
+            }
+          >
+            {h.verb}
+          </span>
+        )}
         {h.target && (
           <>
-            {" "}
+            {h.verb && " "}
             <span
               className={
-                item.kind === "execute"
+                item.kind === "execute" && h.verb
                   ? `${styles.mono} ${ownFailed ? "text-danger" : "text-secondary"}`
-                  : isEdit
-                    ? "text-primary"
-                    : "text-secondary"
+                  : ownFailed
+                    ? "text-danger"
+                    : isEdit || !h.verb
+                      ? "text-primary"
+                      : "text-secondary"
               }
             >
               {h.target}
@@ -323,6 +333,11 @@ export const ToolRow = memo(function ToolRow({
           <span className="text-danger">
             {" "}
             · {failedKids} failed {failedKids === 1 ? "call" : "calls"}
+          </span>
+        )}
+        {h.detail && (
+          <span className={`${styles.mono} ${styles.callDetail}`}>
+            {h.detail}
           </span>
         )}
       </span>
@@ -366,6 +381,8 @@ export const ToolRow = memo(function ToolRow({
       summaryClassName={summaryClass}
       bodyClassName={bodyClass}
       initialOpen={initialOpen}
+      viewOpen={viewOpen}
+      lazyWhenBulkOpen={lazyWhenBulkOpen}
       forceOpen={forceOpen}
       isReply={isReply}
       onOpenChange={handleOpenChange}

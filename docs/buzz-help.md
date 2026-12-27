@@ -628,7 +628,9 @@ if that desktop app is up and running.
   partway, such as when Buzz restarted, reads **Interrupted**, and the turn that
   carries it on reads **Resumed**. In a
   transcript's header, **Show all replies** opens every loaded prompt and reply,
-  and **Fold replies** closes them.
+  and **Fold replies** closes them. **Debug options** switches all transcripts
+  on this device between **Summary** (default), **Thinking** (thoughts and
+  replies open, tools closed), **Expand all** and **Collapse all**.
 - In a local agent's **Settings → Shared channels**, turn on **Minimize my
   mentions** to send top-level messages tagging that agent as thread titles
   when Buzz has loaded another person's profile in that channel. Otherwise,

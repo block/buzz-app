@@ -14,6 +14,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { AgentsContext } from "./react";
 import type { Agents } from "./service";
 import { ActivityTranscript, TranscriptFocus } from "./ActivityTranscript";
+import { TranscriptDebugMenu } from "./TranscriptDebugMenu";
+import { DEFAULT_TRANSCRIPT_VIEW, setTranscriptView } from "./transcript-view";
 import { PaneShownScope } from "../panels/pane-shown";
 import { readerInputs } from "../profiles/target";
 import type { ToolItem, TranscriptTurn } from "./activity-transcript";
@@ -29,7 +31,10 @@ import {
 } from "../../shared/clock-preference";
 import { formatTime } from "../../shared/datetime";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setTranscriptView(DEFAULT_TRANSCRIPT_VIEW);
+});
 
 it.each([
   ["completed", "Completed"],
@@ -224,10 +229,11 @@ it("shows a failed nested call on the collapsed script while preserving the scri
     />,
   );
   expect(screen.getByText("· 1 failed call")).toBeVisible();
-  const script = screen.getByText("exec", { exact: true }).closest("details");
+  // The heading says what the script ran.
+  const script = screen.getByText("false", { exact: true }).closest("details");
   expect(script).not.toHaveAttribute("open");
   expect(script).toHaveAttribute("data-status", "completed");
-  await userEvent.click(screen.getByText("exec", { exact: true }));
+  await userEvent.click(screen.getByText("false", { exact: true }));
   // The script and its nested call each carry their own time.
   expect(script?.querySelectorAll("time")).toHaveLength(2);
   expect(script?.parentElement?.querySelectorAll("time")).toHaveLength(2);
@@ -1275,7 +1281,7 @@ it("labels nested tool children with childrenLabel or the default script heading
       state={() => "ended"}
     />,
   );
-  await user.click(screen.getByText("exec", { exact: true }));
+  await user.click(screen.getByText("Read a.ts", { exact: true }));
   expect(
     screen.getByText("Calls recorded during this script", { exact: true }),
   ).toBeVisible();
@@ -2190,4 +2196,330 @@ it("pauses the live Working elapsed timer while the panel is covered", () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("switches between Summary, Thinking, Expand all, and Collapse all via Debug options and persists across mounts", async () => {
+  const turn = mkTurn(
+    [
+      {
+        id: "th1",
+        at: LIVE_AT + 1,
+        type: "thought",
+        text: "Plan\n\nThe reasoning",
+      },
+      mkTool("t1", {
+        title: "cd /repo && git status",
+        input: JSON.stringify({
+          command: "cd /repo && git status",
+          description: "Check repo state",
+        }),
+        output: "nothing to commit",
+      }),
+      mkTool("t2", { title: "Read a.ts", kind: "read", output: "file-a" }),
+      mkTool("t3", { title: "Read b.ts", kind: "read", output: "file-b" }),
+      {
+        id: "m1",
+        at: LIVE_AT + 5,
+        type: "message",
+        text: "All clear.\n\nReady to ship.",
+        posted: true,
+      },
+    ],
+    { turnId: "t-views", endedAt: LIVE_AT + 10 },
+  );
+  const view = (
+    <>
+      <TranscriptDebugMenu />
+      <ActivityTranscript
+        transcript={{ turns: [turn] }}
+        agentName="Sol"
+        state={() => "ended"}
+      />
+    </>
+  );
+  const user = userEvent.setup();
+  const choose = async (name: RegExp) => {
+    await user.click(screen.getByRole("button", { name: "Debug options" }));
+    await user.click(await screen.findByRole("menuitemradio", { name }));
+  };
+
+  const { unmount } = render(view);
+  // Summary (default) folds thought + 3 routine tools into one closed work cluster.
+  expect(screen.queryByText("The reasoning")).not.toBeInTheDocument();
+  expect(screen.getByText("Ready to ship.")).toBeVisible();
+
+  // Thinking surfaces thoughts open while keeping the 3 consecutive routine tools grouped and closed.
+  await choose(/Thinking/);
+  expect(screen.getByText("The reasoning")).toBeVisible();
+  expect(screen.getByText("Ready to ship.")).toBeVisible();
+  expect(screen.queryByText("nothing to commit")).not.toBeInTheDocument();
+  expect(screen.getByText(/2 reads · 1 command/)).toBeVisible();
+
+  // Opening the cluster and then the described tool shows both description, unwrapped command, and full command.
+  await user.click(screen.getByText(/2 reads · 1 command/));
+  expect(screen.getByText("Check repo state")).toBeVisible();
+  expect(screen.getByText("git status")).toBeVisible();
+  await user.click(screen.getByText("Check repo state"));
+  expect(screen.getByText("cd /repo && git status")).toBeVisible();
+  expect(screen.getByText("nothing to commit")).toBeVisible();
+
+  // Re-choosing Thinking resets what the reader opened since.
+  await choose(/Thinking/);
+  expect(screen.queryByText("nothing to commit")).not.toBeInTheDocument();
+  expect(screen.getByText("The reasoning")).toBeVisible();
+
+  // Expand all opens clusters and tools.
+  await choose(/Expand all/);
+  expect(screen.getByText("The reasoning")).toBeVisible();
+  expect(screen.getByText("nothing to commit")).toBeVisible();
+
+  // Collapse all folds everything to headings only.
+  await choose(/Collapse all/);
+  expect(screen.queryByText("The reasoning")).not.toBeInTheDocument();
+  expect(screen.getByText("Ready to ship.")).not.toBeVisible();
+
+  // Choice persists for the next transcript opened, and syncs from localStorage when reopened.
+  unmount();
+  const next = render(view);
+  expect(screen.queryByText("The reasoning")).not.toBeInTheDocument();
+  next.unmount();
+  localStorage.setItem("buzz-transcript-view.v1", "expanded");
+  render(view);
+  expect(screen.getByText("nothing to commit")).toBeVisible();
+});
+
+it("draws an expanded tool's body only once it nears the view, including on initial mount and across view switches", async () => {
+  const near: (() => void)[] = [];
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(report: (entries: { isIntersecting: boolean }[]) => void) {
+        near.push(() => report([{ isIntersecting: true }]));
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const flushToggle = () =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  const turn = mkTurn(
+    [mkTool("tool", { title: "ls", output: "the listing" })],
+    { turnId: "t-lazy", endedAt: LIVE_AT + 2 },
+  );
+  try {
+    // Mounting already in Expand all must ignore the native mount `toggle`.
+    setTranscriptView("expanded");
+    const first = render(
+      <ActivityTranscript
+        transcript={{ turns: [turn] }}
+        agentName="Sol"
+        state={() => "ended"}
+      />,
+    );
+    await flushToggle();
+    expect(screen.queryByText("the listing")).not.toBeInTheDocument();
+    first.unmount();
+
+    // Switching repeatedly between views also keeps tool bodies deferred until near view.
+    setTranscriptView("summary");
+    render(
+      <ActivityTranscript
+        transcript={{ turns: [turn] }}
+        agentName="Sol"
+        state={() => "ended"}
+      />,
+    );
+    for (const view of ["expanded", "collapsed", "expanded"] as const) {
+      act(() => setTranscriptView(view));
+      await flushToggle();
+    }
+    expect(screen.queryByText("the listing")).not.toBeInTheDocument();
+    act(() => near.at(-1)?.());
+    expect(screen.getByText("the listing")).toBeVisible();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps a focused tool and its cluster open after focus clears and more routine tools arrive", async () => {
+  const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  const eventId = "a".repeat(64);
+  const sent = mkTool("sent", {
+    title: "buzz.send",
+    kind: "other",
+    output: `sent ${eventId}`,
+  });
+  const renderWith = (
+    items: TranscriptTurn["items"],
+    focus?: { events: readonly string[]; inputs: number; done(): void },
+  ) => (
+    <TranscriptFocus.Provider value={focus}>
+      <ActivityTranscript
+        transcript={{ turns: [mkTurn(items, { turnId: "t-focus-live" })] }}
+        agentName="Sol"
+        state={() => "working"}
+      />
+    </TranscriptFocus.Provider>
+  );
+  const done = vi.fn();
+  try {
+    const { rerender } = render(
+      renderWith([sent], { events: [eventId], inputs: 0, done }),
+    );
+    // Let the native toggle event from forceOpen fire before focus clears.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(`sent ${eventId}`)).toBeVisible();
+
+    // Clear focus and add two more routine tools so the 3 items fold into a work cluster.
+    rerender(
+      renderWith([
+        sent,
+        mkTool("r1", { title: "Read a.ts", kind: "read" }),
+        mkTool("r2", { title: "Read b.ts", kind: "read" }),
+      ]),
+    );
+    expect(screen.getByText(`sent ${eventId}`)).toBeVisible();
+  } finally {
+    HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+  }
+});
+
+it("opens quiet automated turns with thoughts in Thinking view and closes manually opened System prompts on Collapse all", async () => {
+  const timerPrompt =
+    "<buzz-timer>\nTimer: Health\n</buzz-timer>\nCheck status";
+  const turn = mkTurn(
+    [
+      {
+        id: "sys",
+        at: LIVE_AT,
+        type: "system",
+        sections: [{ tag: "instructions", body: "System instructions body" }],
+      },
+      {
+        id: "p-timer",
+        at: LIVE_AT + 1,
+        type: "prompt",
+        text: timerPrompt,
+        sections: promptSections(timerPrompt),
+        steer: false,
+      },
+      {
+        id: "th-quiet",
+        at: LIVE_AT + 2,
+        type: "thought",
+        text: "Everything looks healthy",
+      },
+    ],
+    { turnId: "t-quiet-thought", endedAt: LIVE_AT + 5 },
+  );
+  const user = userEvent.setup();
+  render(
+    <>
+      <TranscriptDebugMenu />
+      <ActivityTranscript
+        transcript={{ turns: [turn] }}
+        agentName="Sol"
+        state={() => "ended"}
+      />
+    </>,
+  );
+
+  // Quiet automated turn starts folded in Summary.
+  expect(
+    screen.queryByText("Everything looks healthy"),
+  ).not.toBeInTheDocument();
+
+  // Thinking opens the quiet turn because it contains a thought.
+  await user.click(screen.getByRole("button", { name: "Debug options" }));
+  await user.click(
+    await screen.findByRole("menuitemradio", { name: /Thinking/ }),
+  );
+  expect(screen.getByText("Everything looks healthy")).toBeVisible();
+
+  // Manually open System prompt, then Collapse all closes it too.
+  await user.click(screen.getByText(/System prompt/));
+  expect(screen.getByText("System instructions body")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Debug options" }));
+  await user.click(
+    await screen.findByRole("menuitemradio", { name: /Collapse all/ }),
+  );
+  expect(
+    screen.queryByText("Everything looks healthy"),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByText("System instructions body"),
+  ).not.toBeInTheDocument();
+});
+
+it("updates tool description and thought text cleanly on late input and mid-turn redirect", () => {
+  setTranscriptView("thinking");
+  const baseTool = mkTool("t1", {
+    title: "cd /repo && git diff",
+    input: "{}",
+    status: "in_progress",
+    output: "",
+  });
+  const baseTurn = mkTurn(
+    [
+      { id: "th1", at: LIVE_AT + 1, type: "thought", text: "Initial plan" },
+      baseTool,
+    ],
+    { turnId: "t-live" },
+  );
+  const { rerender } = render(
+    <ActivityTranscript
+      transcript={{ turns: [baseTurn] }}
+      agentName="Sol"
+      state={() => "working"}
+    />,
+  );
+  expect(screen.getByText("Initial plan")).toBeVisible();
+  expect(screen.getByText("git diff")).toBeVisible();
+
+  // Late tool input adds description and a mid-turn steer adds a new thought.
+  const updatedTurn = mkTurn(
+    [
+      { id: "th1", at: LIVE_AT + 1, type: "thought", text: "Initial plan" },
+      {
+        ...baseTool,
+        status: "completed",
+        input: JSON.stringify({
+          command: "cd /repo && git diff",
+          description: "Inspect uncommitted diff",
+        }),
+      },
+      {
+        id: "steer",
+        at: LIVE_AT + 2,
+        type: "prompt",
+        author: "Alex",
+        text: "Focus on parser only",
+        sections: [],
+        steer: true,
+      },
+      {
+        id: "th2",
+        at: LIVE_AT + 3,
+        type: "thought",
+        text: "Switching to parser",
+      },
+    ],
+    { turnId: "t-live" },
+  );
+  rerender(
+    <ActivityTranscript
+      transcript={{ turns: [updatedTurn] }}
+      agentName="Sol"
+      state={() => "working"}
+    />,
+  );
+  expect(screen.getByText("Inspect uncommitted diff")).toBeVisible();
+  expect(screen.getByText("git diff")).toBeVisible();
+  expect(screen.getByText("Switching to parser")).toBeVisible();
 });

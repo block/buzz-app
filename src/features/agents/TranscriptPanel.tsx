@@ -25,6 +25,8 @@ import type {
 } from "./activity-transcript";
 import { AgentsContext } from "./react";
 import type { AgentViewProps } from "./service";
+import { TranscriptDebugMenu } from "./TranscriptDebugMenu";
+import { type TranscriptChoice, useTranscriptChoice } from "./transcript-view";
 
 /** How long after a read an open transcript is read again while its agent
  * works. */
@@ -552,7 +554,18 @@ export function TranscriptPanel<T extends Transcript>({
     onRefreshRequested,
   });
   const panel = useRef<HTMLDivElement>(null);
-  const [replies, setReplies] = useState<{ key: string; open: boolean }>();
+  const choice = useTranscriptChoice();
+  const [replies, setReplies] = useState<{
+    key: string;
+    choice: TranscriptChoice;
+    open: boolean;
+  }>();
+  const activeReplies =
+    choice.view === "summary" &&
+    replies?.key === readKey &&
+    replies.choice === choice
+      ? replies
+      : undefined;
   const holding = !working && Boolean(shown.working);
   const [holdExpired, setHoldExpired] = useState(false);
   useEffect(() => {
@@ -570,12 +583,15 @@ export function TranscriptPanel<T extends Transcript>({
           title="Transcript"
           actions={
             <>
-              <RepliesButton
-                key={readKey}
-                panel={panel}
-                transcript={transcript}
-                onShow={(open) => setReplies({ key: readKey, open })}
-              />
+              {choice.view === "summary" && (
+                <RepliesButton
+                  key={readKey}
+                  panel={panel}
+                  transcript={transcript}
+                  onShow={(open) => setReplies({ key: readKey, choice, open })}
+                />
+              )}
+              <TranscriptDebugMenu />
               <IconButton
                 hint="familiar"
                 aria-label="Refresh transcript"
@@ -610,7 +626,7 @@ export function TranscriptPanel<T extends Transcript>({
             community={agent.relay}
             state={() => (isWorking ? "working" : undefined)}
             before={notes?.(transcript)}
-            replies={replies?.key === readKey ? replies : undefined}
+            replies={activeReplies}
             openConversation={openConversation}
           />
         ) : (

@@ -30,12 +30,19 @@ type SummarizedPath = Readonly<{
 }>;
 
 export type HumanizedTool = Readonly<{
+  /** Action verb or tool name; empty when `target` stands alone. */
   verb: string;
   target: string;
+  /** Secondary monospace detail, such as the command behind a description. */
+  detail?: string;
   cwd?: string;
   rawName?: string;
   category: ToolCategory;
 }>;
+
+/** Single-line heading text for a humanized tool. */
+export const toolHeading = ({ verb, target }: HumanizedTool): string =>
+  verb ? (target ? `${verb} ${target}` : verb) : target;
 
 type FailureSummary = Readonly<{
   exitCode?: number;
@@ -108,7 +115,17 @@ export type PromptOrigin = Readonly<{
 const BARE_SEARCH_NAMES = new Set(["grep", "glob", "search"]);
 const BARE_FETCH_NAMES = new Set(["webfetch", "websearch", "fetch"]);
 const BARE_READ_NAMES = new Set(["read"]);
+const BARE_EXECUTE_NAMES = new Set(["exec", "bash", "shell", "run", "command"]);
+const LITERAL_ARG_KEYS = new Set(["file_path", "path", "url"]);
 const PREVIEW_SLICE_LIMIT = 4_096;
+const DESCRIPTION_MAX_LENGTH = 200;
+
+/** A long ASCII token without spaces is encoded data rather than prose. */
+const isReadableText = (value: string) =>
+  value.includes("://") || !/^[A-Za-z0-9+/=_.:-]{100,}$/.test(value.trim());
+
+const oneLine = (text: string, limit = DESCRIPTION_MAX_LENGTH): string =>
+  shortText(text.replace(/\s+/g, " ").trim(), limit);
 
 export function formatTokens(count: number): string {
   if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
@@ -270,8 +287,11 @@ function parseCdPrefix(
   return { cwd: parts.at(-1) || rawDir, rest: rest === "\\" ? "" : rest };
 }
 
-/** Unwraps multi-line `zsh -lc '...'` / `bash -lc "..."` wrappers and extracts leading `cd <dir>`. */
-export function unwrapShellCommand(raw: string): ParsedCommand {
+/** Unwraps multi-line `zsh -lc '...'` / `bash -lc "..."` wrappers, extracts leading `cd <dir>`,
+ * and counts any additional non-comment lines omitted from the single-line summary. */
+function unwrapShellCommandDetails(
+  raw: string,
+): ParsedCommand & { moreLines: number } {
   let command = raw.trim();
 
   const prefix = /^(?:(?:\/[\w.-]+)*\/)?(?:zsh|bash|sh)\s+-(?:l?c|c)\s+/.exec(
@@ -295,9 +315,14 @@ export function unwrapShellCommand(raw: string): ParsedCommand {
 
   let cwd: string | undefined;
   let first = "";
+  let moreLines = 0;
   for (const rawLine of command.split("\n")) {
     let line = rawLine.trim();
     if (!line || line.startsWith("#") || line === "\\") continue;
+    if (first) {
+      moreLines++;
+      continue;
+    }
     if (/^set\s+-[a-z]+(?:\s+(?:-o\s+)?\w+)*$/i.test(line)) continue;
     if (cwd) line = line.replace(/^(?:&&|;)\s*/, "").trim();
     const cd = parseCdPrefix(line);
@@ -305,13 +330,22 @@ export function unwrapShellCommand(raw: string): ParsedCommand {
       cwd = cd.cwd;
       if (!cd.rest) continue;
       first = cd.rest;
-      break;
+      continue;
     }
     first = line;
-    break;
   }
 
-  return { command: first || command.trim(), ...(cwd ? { cwd } : {}) };
+  return {
+    command: first || command.trim(),
+    ...(cwd ? { cwd } : {}),
+    moreLines,
+  };
+}
+
+/** Unwraps multi-line `zsh -lc '...'` / `bash -lc "..."` wrappers and extracts leading `cd <dir>`. */
+export function unwrapShellCommand(raw: string): ParsedCommand {
+  const { command, cwd } = unwrapShellCommandDetails(raw);
+  return { command, ...(cwd ? { cwd } : {}) };
 }
 
 /** Splits an absolute or deep file path into prominent filename + concise parent directory. */
@@ -368,20 +402,45 @@ function extractToolArgHint(
     "name",
     "slug",
     "tool_names",
+    "skill",
+    "title",
+    "text",
+    "message",
   ],
 ): string {
   const parsed = parseJsonInput(item.input);
   if (!parsed) return "";
   for (const key of keys) {
     const value = parsed[key];
-    if (typeof value === "string" && value.trim()) {
-      return value.length > 80 ? `${value.slice(0, 79)}…` : value;
+    const allow = (text: string) =>
+      LITERAL_ARG_KEYS.has(key) || isReadableText(text);
+    if (typeof value === "string" && value.trim() && allow(value)) {
+      return key === "file_path" || key === "path"
+        ? value.trim()
+        : oneLine(value, 80);
     }
     if (Array.isArray(value) && value.length > 0) {
-      return value.map(String).join(", ").slice(0, 80);
+      const joined = value.map(String).join(", ");
+      if (joined.trim() && allow(joined)) return oneLine(joined, 80);
     }
   }
   return "";
+}
+
+/** A call a script made, in a few words. */
+function describeChild(item: TranscriptItem): string | undefined {
+  if (item.type === "message") {
+    const text = oneLine(item.text);
+    return text ? `Post “${text}”` : undefined;
+  }
+  if (item.type !== "tool") return undefined;
+  const child = humanizeTool(item);
+  if (item.kind === "execute" && child.target) return child.target;
+  const combined =
+    child.verb && child.target && !child.verb.includes(child.target)
+      ? `${child.verb} ${child.target}`
+      : child.verb || child.target;
+  return combined ? oneLine(combined) : undefined;
 }
 
 /**
@@ -397,11 +456,56 @@ export function humanizeTool(item: ToolItem): HumanizedTool {
       ?.trim() ?? "";
 
   if (item.kind === "execute") {
-    const rawCmd = fullTitle.replace(/^Run(?:\s+|$)/i, "");
-    const parsed = unwrapShellCommand(rawCmd);
+    const parsedInput = parseJsonInput(item.input);
+    const rawDescription =
+      typeof parsedInput?.description === "string"
+        ? parsedInput.description.trim()
+        : "";
+    const description =
+      rawDescription && isReadableText(rawDescription)
+        ? oneLine(rawDescription)
+        : "";
+    const inputCommand =
+      typeof parsedInput?.command === "string" && parsedInput.command.trim()
+        ? parsedInput.command
+        : typeof parsedInput?.cmd === "string" && parsedInput.cmd.trim()
+          ? parsedInput.cmd
+          : "";
+    const titleCmd = fullTitle.replace(/^Run(?:\s+|$)/i, "").trim();
+    const isBareTitle =
+      !titleCmd || BARE_EXECUTE_NAMES.has(titleCmd.toLowerCase());
+    const rawCmd = inputCommand || titleCmd;
+    const parsed = unwrapShellCommandDetails(rawCmd);
+    const commandLabel =
+      parsed.command && parsed.moreLines > 0
+        ? `${parsed.command} (+${parsed.moreLines} ${parsed.moreLines === 1 ? "line" : "lines"})`
+        : parsed.command;
+    if (description) {
+      const detail =
+        commandLabel && commandLabel !== description ? commandLabel : undefined;
+      return {
+        verb: "",
+        target: description,
+        ...(detail ? { detail } : {}),
+        ...(parsed.cwd ? { cwd: parsed.cwd } : {}),
+        category: "execute",
+      };
+    }
+    if (isBareTitle && item.children?.length) {
+      const calls = item.children.flatMap(
+        (child) => describeChild(child) ?? [],
+      );
+      if (calls.length > 0) {
+        return {
+          verb: "",
+          target: oneLine([...new Set(calls)].join(" · ")),
+          category: "execute",
+        };
+      }
+    }
     return {
       verb: "Run",
-      target: parsed.command || "command",
+      target: commandLabel || "command",
       ...(parsed.cwd ? { cwd: parsed.cwd } : {}),
       category: "execute",
     };
@@ -936,10 +1040,12 @@ function summarizeWorkGroup(items: readonly TranscriptItem[]): {
 export function segmentTurn(
   turn: TranscriptTurn,
   pinnedIds?: ReadonlySet<string>,
+  options?: { keepThoughtsOut?: boolean },
 ): {
   headerPrompt?: Extract<TranscriptItem, { type: "prompt" }>;
   segments: TurnSegment[];
 } {
+  const keepThoughtsOut = options?.keepThoughtsOut === true;
   const items = turn.items;
   let headerPromptIndex = -1;
   if (!turn.partial) {
@@ -984,7 +1090,7 @@ export function segmentTurn(
         item.posted === true ||
         (index === lastMessageIndex &&
           !items.slice(index + 1).some((next) => next.type === "tool"));
-      if (!isFinalAnswer && !pinnedIds?.has(item.id)) {
+      if (!isFinalAnswer && !keepThoughtsOut && !pinnedIds?.has(item.id)) {
         pendingWork.push(item);
         return;
       }
@@ -1021,7 +1127,7 @@ export function segmentTurn(
       return;
     }
 
-    if (item.type === "thought") {
+    if (item.type === "thought" && !keepThoughtsOut) {
       pendingWork.push(item);
       return;
     }

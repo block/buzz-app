@@ -54,6 +54,8 @@ type Local = { id: string; label: string; owner: string; close: Close };
 const TabHost = createContext<{
   owner: string;
   register(tab: Local): () => void;
+  /** Renames an open tab without selecting it. */
+  relabel(id: string, label: string): void;
   activate(owner: string, label: string): boolean;
   title(owner: string, identity: Identity | undefined): void;
   slots: ReadonlyMap<string, HTMLDivElement>;
@@ -221,6 +223,13 @@ export function PanelWorkspace({
     );
   }, []);
   const [locals, setLocals] = useState<Local[]>([]);
+  // Ahead of the state, so `activate` finds a tab by the label it took in the
+  // same commit.
+  const latestLocals = useRef(locals);
+  const updateLocals = useCallback((change: (tabs: Local[]) => Local[]) => {
+    latestLocals.current = change(latestLocals.current);
+    setLocals(latestLocals.current);
+  }, []);
   const [localSelection, setLocalSelection] = useState<string>();
   const [slots, setSlots] = useState(new Map<string, HTMLDivElement>());
   const root = useRef<HTMLDivElement>(null);
@@ -233,20 +242,33 @@ export function PanelWorkspace({
   // Content that mounts after its tab is chosen takes that focus once ready.
   const awaitContent = useRef<() => void>(undefined);
   useLayoutEffect(() => () => awaitContent.current?.(), []);
-  const register = useCallback((tab: Local) => {
-    setLocals((current) => [
-      ...current.filter((item) => item.id !== tab.id),
-      tab,
-    ]);
-    setLocalSelection(tab.id);
-    focusTab.current = true;
-    return () => {
-      setLocals((current) => current.filter((item) => item.id !== tab.id));
-      setLocalSelection((current) =>
-        current === tab.id ? undefined : current,
+  const register = useCallback(
+    (tab: Local) => {
+      updateLocals((current) => [
+        ...current.filter((item) => item.id !== tab.id),
+        tab,
+      ]);
+      setLocalSelection(tab.id);
+      focusTab.current = true;
+      return () => {
+        updateLocals((current) => current.filter((item) => item.id !== tab.id));
+        setLocalSelection((current) =>
+          current === tab.id ? undefined : current,
+        );
+      };
+    },
+    [updateLocals],
+  );
+  const relabel = useCallback(
+    (id: string, label: string) => {
+      updateLocals((current) =>
+        current.some((item) => item.id === id && item.label !== label)
+          ? current.map((item) => (item.id === id ? { ...item, label } : item))
+          : current,
       );
-    };
-  }, []);
+    },
+    [updateLocals],
+  );
   const setSlot = useCallback((id: string, element: HTMLDivElement | null) => {
     setSlots((current) => {
       if (current.get(id) === element || (!element && !current.has(id)))
@@ -260,17 +282,14 @@ export function PanelWorkspace({
   const owned = locals.filter((tab) =>
     items.some((item) => item.id === tab.owner),
   );
-  const activate = useCallback(
-    (owner: string, label: string) => {
-      const tab = locals.find(
-        (tab) => tab.owner === owner && tab.label === label,
-      );
-      if (!tab) return false;
-      setLocalSelection(tab.id);
-      return true;
-    },
-    [locals],
-  );
+  const activate = useCallback((owner: string, label: string) => {
+    const tab = latestLocals.current.find(
+      (tab) => tab.owner === owner && tab.label === label,
+    );
+    if (!tab) return false;
+    setLocalSelection(tab.id);
+    return true;
+  }, []);
   const selectedLocal = owned.find(
     (tab) => tab.id === localSelection && tab.owner === value,
   );
@@ -624,6 +643,7 @@ export function PanelWorkspace({
               activate={activate}
               title={title}
               register={register}
+              relabel={relabel}
               slots={slots}
             >
               <div
@@ -673,12 +693,13 @@ function TabScope({
   activate,
   title,
   register,
+  relabel,
   slots,
   children,
 }: NonNullable<ReturnType<typeof usePanelTabHost>> & { children: ReactNode }) {
   const value = useMemo(
-    () => ({ owner, activate, title, register, slots }),
-    [owner, activate, title, register, slots],
+    () => ({ owner, activate, title, register, relabel, slots }),
+    [owner, activate, title, register, relabel, slots],
   );
   return (
     <TabHost value={value}>
@@ -727,17 +748,21 @@ export function PanelLocalTab({
   const id = useId();
   const onClose = useRef(close);
   onClose.current = close;
+  const label = useRef(title);
+  label.current = title;
   const register = host?.register;
+  const relabel = host?.relabel;
   const owner = host?.owner;
   useLayoutEffect(() => {
     if (!register || !owner) return;
     return register({
       id,
-      label: title,
+      label: label.current,
       owner,
       close: (options) => onClose.current(options),
     });
-  }, [register, owner, id, title]);
+  }, [register, owner, id]);
+  useLayoutEffect(() => relabel?.(id, title), [relabel, id, title]);
   const { selected, workspaceShown } = useContext(LocalTabShown);
   const slot = host?.slots.get(id);
   const tabShown = Boolean(workspaceShown && selected === id);

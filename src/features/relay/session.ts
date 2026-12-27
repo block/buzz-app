@@ -177,6 +177,7 @@ import {
   hasEventProof,
   hasTag,
   newer,
+  signedAsRequested,
   type ReadFilter,
   type RelayEvent,
   type EventData,
@@ -1725,8 +1726,13 @@ export function createRelaySession(
     transport
       ? inventoryReader(
           transport.readAgentLibrary ? requests.readAgentLibrary : undefined,
-          (signal) =>
-            readRelayLibrary(requests.reader, transport.viewer, signal),
+          (signal, priority) =>
+            readRelayLibrary(
+              requests.reader,
+              transport.viewer,
+              signal,
+              priority,
+            ),
         )
       : undefined,
     notify,
@@ -4298,6 +4304,24 @@ export function createRelaySession(
           },
         ),
         recoverable(
+          agentLibrary.subscribeRecovery,
+          () =>
+            agentLibrary.recoveryRetained()
+              ? loadState(agentLibrary.queries.snapshot())
+              : "settled",
+          () => {
+            if (agentLibrary.recoveryRetained())
+              void agentLibrary.queries.refresh({ recovery: true });
+          },
+          () => {
+            if (
+              agentLibrary.retained() &&
+              agentLibrary.queries.snapshot().status !== "idle"
+            )
+              void agentLibrary.queries.refresh({ fresh: true });
+          },
+        ),
+        recoverable(
           channelKit.capability.subscribe,
           () => loadState(channelKit.capability.snapshot()),
           () => void channelKit.capability.refresh(),
@@ -4568,7 +4592,7 @@ export function createRelaySession(
           lifetime.signal,
           AbortSignal.timeout(1_000),
         ]);
-        const event = await writer.sign(template, bounded);
+        const event = await writer.sign(structuredClone(template), bounded);
         if (
           bounded.aborted ||
           !available() ||
@@ -4576,13 +4600,7 @@ export function createRelaySession(
           generation !== liveGeneration
         )
           return;
-        if (
-          !validTypingTemplate(event) ||
-          event.pubkey !== transport?.viewer ||
-          event.created_at !== template.created_at ||
-          JSON.stringify(event.tags) !== JSON.stringify(template.tags)
-        )
-          return;
+        if (!signedAsRequested(event, template, transport?.viewer)) return;
         await publish(event, bounded);
       },
     },

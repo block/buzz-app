@@ -1,4 +1,4 @@
-import { useProfileGeneration } from "../../features/relay/react";
+import { useProfileGeneration, useProfiles } from "../../features/relay/react";
 import {
   AnimatePresence,
   motion,
@@ -27,7 +27,6 @@ import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import { isReactionShortcode } from "../../features/relay/emoji";
 import { CustomEmoji } from "../emoji/CustomEmoji";
-import { selectProfiles } from "../../features/relay/profile-selection";
 import { useChannelIdentityNames } from "../../features/identity-names/react";
 import { avatarMedia } from "../../shared/avatar-source";
 import { publicKeyLabels } from "../../shared/identity/public-key";
@@ -647,15 +646,7 @@ function WorkflowOwner({
   keyLabel: string;
   fallbackSurface: OwnerFallbackSurface;
 }) {
-  const selection = useMemo(
-    () => selectProfiles(session.profiles, [owner]),
-    [session, owner],
-  );
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
-  );
+  const profiles = useProfiles(session.profiles, [owner], { ensure: false });
   const name = useChannelIdentityNames(session, channelId);
   const profile = profiles.get(owner);
   const fallback = profile && !profile.nameIsFallback ? profile.name : keyLabel;

@@ -24,6 +24,7 @@ import {
   isVerifiedRelay,
   relayedRuns,
 } from "./activity-groups";
+import { WorkspacePluginRequests } from "../conversation/WorkspacePluginRequests";
 import { useWorkPlaces } from "../conversation/typing-presentation";
 import { RelayedRunPreview } from "./RelayedRunPreview";
 import { GutterMarkRun } from "./GutterMarkRun";
@@ -139,6 +140,11 @@ import {
   useThreadVirtualizer,
 } from "./thread-virtualizer/use-thread-virtualizer";
 
+export type MediaBranch = {
+  subthreadId: string;
+  sourceThreadId: string | undefined;
+};
+
 export type ThreadPanelProps = {
   intro?: ReactNode;
   body?: ConversationWorkspaceProps["body"];
@@ -223,6 +229,7 @@ export type ThreadPanelProps = {
     seconds: number,
     hasComments?: boolean,
     attachments?: ChannelMessage["attachments"],
+    branch?: MediaBranch,
   ): void;
   canOpenLink?: ((target: string) => boolean) | undefined;
 };
@@ -2464,9 +2471,10 @@ function ThreadMessages({
         seconds,
         hasMediaComments,
         attachments,
+        ...(subthreadId ? [{ subthreadId, sourceThreadId }] : []),
       );
     },
-    [rootId, onOpenMediaReview, hasMediaComments],
+    [rootId, onOpenMediaReview, hasMediaComments, subthreadId, sourceThreadId],
   );
   const targetFor = useMemo(
     () =>
@@ -3524,6 +3532,9 @@ function ThreadMessages({
         />
       )}
       {body?.(snapshot.replies.slice(-WORKSPACE_BODY_RECENT_ROWS))}
+      {body && !localOnly && extensions?.messages && (
+        <WorkspacePluginRequests registry={extensions.messages} rows={rows} />
+      )}
       {body && unavailableNotice}
       {body && readStatus}
 

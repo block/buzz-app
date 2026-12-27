@@ -464,6 +464,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup
+        with:
+          pnpm: "false"
       - uses: $/.github/actions/rust-cache
         with:
           key: browser-fixture

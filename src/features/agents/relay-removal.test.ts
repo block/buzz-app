@@ -699,36 +699,79 @@ it("falls back to the owner's removal when the handover is refused, which a rela
     solely: { [agent.pubkey]: "owner", [viewer.pubkey]: "member" },
     plain: { [agent.pubkey]: "bot", [viewer.pubkey]: "member" },
   });
-  makeOwner.mockRejectedValue(new Error("restricted: refused"));
+  makeOwner.mockRejectedValue(
+    new PublishRejected("blocked: you are banned from this community"),
+  );
   await expect(remove()).rejects.toThrow(
-    "It couldn't leave #solelyxx: restricted: actor not authorized",
+    "It couldn't leave #solelyxx: couldn't make you owner (blocked: the agent is banned from this community) and couldn't remove it (restricted: actor not authorized)",
   );
   expect(fixture.channels[channel("solely")]).toContain(agent.pubkey);
   expect(fixture.channels[channel("plain")]).toEqual([viewer.pubkey]);
 });
 
-it("removes a banned agent where its owner becomes owner as it is removed, and names the channel its owner isn't in", async () => {
-  const { fixture, instance, channel, makeOwner } = owned({
+/** A banned agent, which the relay refuses to let sign anything, solely
+ * owning a channel its owner is in and one they aren't, on a relay that makes
+ * the owner owner as it removes the agent. */
+function banned() {
+  const owner = owned({
     solely: { [agent.pubkey]: "owner", [viewer.pubkey]: "member" },
     outside: { [agent.pubkey]: "owner" },
   });
-  fixture.removal.promotes = true;
-  // The relay refuses everything the banned agent signs.
-  makeOwner.mockRejectedValue(new PublishRejected("blocked: banned"));
-  await expect(
+  owner.fixture.removal.promotes = true;
+  owner.makeOwner.mockRejectedValue(
+    new PublishRejected("blocked: you are banned from this community"),
+  );
+  const remove = (
+    session: Parameters<typeof removeAgentFromChannels>[0] = owner.instance
+      .session,
+  ) =>
     removeAgentFromChannels(
-      instance.session,
+      session,
       agent.pubkey,
       new AbortController().signal,
-      () => Promise.reject(new PublishRejected("blocked: banned")),
-      { owner: viewer.pubkey, publish: makeOwner },
-    ),
-  ).rejects.toThrow("#outsidex: blocked: banned");
+      () =>
+        Promise.reject(
+          new PublishRejected("blocked: you are banned from this community"),
+        ),
+      { owner: viewer.pubkey, publish: owner.makeOwner },
+    );
+  return { ...owner, remove };
+}
+
+it("confirms a banned agent's removal where its owner becomes owner, and names the channel its owner isn't in", async () => {
+  const { fixture, instance, channel, remove } = banned();
+  await expect(remove()).rejects.toThrow(
+    "It couldn't leave #outsidex: blocked: the agent is banned from this community",
+  );
   expect(fixture.channels[channel("solely")]).toEqual([viewer.pubkey]);
   expect(fixture.channelRoles[channel("solely")]).toEqual({
     [viewer.pubkey]: "owner",
   });
   expect(fixture.channels[channel("outside")]).toContain(agent.pubkey);
+  // The confirmed removal leaves nothing for a Retry to resend.
+  expect(instance.session.outbox?.snapshot()).toEqual([]);
+});
+
+it("reports every channel together when a fallback's ownership can't be read back", async () => {
+  const { instance, remove } = banned();
+  const { session } = instance;
+  await expect(
+    remove({
+      outbox: session.outbox,
+      channels: session.channels,
+      channelWrites: {
+        ...session.channelWrites,
+        memberRole: () =>
+          Promise.reject(
+            new Error(
+              "Could not refresh channel membership. Retry to continue.",
+            ),
+          ),
+      },
+    }),
+  ).rejects.toThrow(
+    "It couldn't leave #outsidex: blocked: the agent is banned from this community; #solelyxx: Could not refresh channel membership. Retry to continue",
+  );
 });
 
 it("waits for every handover it started when cancelled, and removes nothing", async () => {

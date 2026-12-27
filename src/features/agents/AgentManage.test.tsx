@@ -226,6 +226,7 @@ it("offers Remove from this device anyway after any failed Delete, and closes on
     name: "Remove from this device anyway",
   });
   await user.click(anyway);
+  expect(screen.queryByText(/You'll become the owner/)).toBeNull();
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Credential store refused",
   );

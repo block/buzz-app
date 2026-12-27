@@ -89,6 +89,14 @@ export function AgentDelete({
   const checking = agent.place === "here" && promotions === "checking";
   // Any failed Delete can still give up here.
   const abandonable = !!error && agent.place === "here";
+  // Once a Delete failed, until the dialog closes, even while retrying: its
+  // error says what is left, not what Delete would do.
+  const [hadError, setHadError] = useState(false);
+  useEffect(
+    () => setHadError((had) => confirming && (had || !!error)),
+    [confirming, error],
+  );
+  const failed = hadError || !!error;
   const remove = async () => {
     setRemoving(true);
     setError("");
@@ -152,9 +160,8 @@ export function AgentDelete({
     }
   };
   const known = typeof promotions === "object" ? promotions : undefined;
-  // The count once it is known; otherwise what Delete does in general. Once
-  // a Delete failed, its error says what is left instead.
-  const promoted = error
+  // The count once it is known; otherwise what Delete does in general.
+  const promoted = failed
     ? ""
     : known?.count
       ? ` You'll become the owner of ${known.count === 1 ? "1 channel" : `${known.count} channels`} only it owns.`
@@ -218,7 +225,7 @@ export function AgentDelete({
         alert ||
         unreachable.length ||
         forgot ||
-        (!error && known?.complete === false) ? (
+        (!failed && known?.complete === false) ? (
           <div className="flex flex-col gap-3">
             {several && (
               <ul
@@ -251,7 +258,7 @@ export function AgentDelete({
                 ))}
               </ul>
             )}
-            {!error && known?.complete === false && (
+            {!failed && known?.complete === false && (
               <p className="m-0 text-body-sm text-secondary">
                 Buzz couldn't check every channel, so you may also become the
                 owner of channels it owns.

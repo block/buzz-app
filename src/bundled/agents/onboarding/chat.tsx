@@ -230,6 +230,7 @@ export function onboardingAccessory(agents: Agents) {
     const pubkey = rollout && greetedFirstDmAgent(scope, channelId);
     return pubkey ? (
       <NameRefresh
+        key={`${scope}:${channelId}:${pubkey}`}
         agents={agents}
         session={session}
         channelId={channelId}
@@ -306,6 +307,10 @@ function nameChecker(agents: Agents, session: RelaySession, pubkey: string) {
   };
 }
 
+/** Each agent's name check under way, from any composer: one starts only
+ * once the one before it finished, as the agent takes one change at a time. */
+const nameAdoptions = new Map<string, Promise<unknown>>();
+
 async function refreshNames(
   agents: Agents,
   session: RelaySession,
@@ -313,7 +318,20 @@ async function refreshNames(
   alive: () => boolean,
 ) {
   try {
-    await agents.adoptPublishedProfile(pubkey);
+    for (
+      let earlier = nameAdoptions.get(pubkey);
+      earlier;
+      earlier = nameAdoptions.get(pubkey)
+    )
+      await earlier.catch(() => {});
+    if (!alive()) return false;
+    const adopting = agents.adoptPublishedProfile(pubkey);
+    nameAdoptions.set(pubkey, adopting);
+    try {
+      await adopting;
+    } finally {
+      if (nameAdoptions.get(pubkey) === adopting) nameAdoptions.delete(pubkey);
+    }
     if (!alive()) return false;
     await session.agentChoices.refresh(true, { fresh: true });
     return true;

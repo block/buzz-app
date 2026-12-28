@@ -296,16 +296,22 @@ function fixture(
           Offer={Offer}
         />,
       ),
-    mountAccessory: (channelId = dm) =>
-      render(
+    mountAccessory: (channelId = dm) => {
+      const composer = (current: RelaySession) => (
         <Accessory
-          session={session}
+          session={current}
           scope={scope}
           channelId={channelId}
           canOpen={() => false}
           open={() => false}
-        />,
-      ),
+        />
+      );
+      const view = render(composer(session));
+      return Object.assign(view, {
+        /** The same composer in a new session, as after reconnecting. */
+        renew: () => view.rerender(composer({ ...session } as RelaySession)),
+      });
+    },
   };
 }
 
@@ -578,6 +584,23 @@ it("shows a name the agent gave itself while the check on opening was still read
     row(viewer, "Call yourself Pip"),
     row(agent, "Pip it is, saved."),
   ]);
+  await settle();
+  release();
+  expect(await screen.findByText("Pip")).toBeVisible();
+});
+
+it("shows the name in a new session whose check waited for the previous session's, with no further message", async () => {
+  const f = fixture([
+    row(agent, "Hi! What should I call you?"),
+    row(viewer, "Call yourself Pip"),
+    row(agent, "Pip it is, saved."),
+  ]);
+  const release = f.holdReads();
+  const composer = f.mountAccessory();
+  f.mountName();
+  // The first session's check read the profile before it showed the name.
+  f.publish("Pip");
+  composer.renew();
   await settle();
   release();
   expect(await screen.findByText("Pip")).toBeVisible();

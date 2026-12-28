@@ -849,6 +849,10 @@ function OwnedThreadPanel({
     <MessageLoading label="Loading thread…" placeholders={false} />
   );
 }
+/** A modifier alone, or Tab, does nothing yet to the thread it is pressed in. */
+const isPassingKey = ({ key }: { key: string }) =>
+  ["Shift", "Control", "Alt", "Meta", "Tab"].includes(key);
+
 function ThreadMessages({
   localOnly,
   intro,
@@ -2091,9 +2095,9 @@ function ThreadMessages({
     const act = (event: Event) => {
       if (placedEarly.current === undefined) return;
       if (event instanceof KeyboardEvent) {
-        if (["Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
         // Tab acts where it lands, which its keyup tells.
-        if ((event.key === "Tab") !== (event.type === "keyup")) return;
+        const landed = event.type === "keyup" && event.key === "Tab";
+        if (!landed && (event.type === "keyup" || isPassingKey(event))) return;
       }
       placedEarly.current = null;
       controller.releaseLine();
@@ -3378,6 +3382,9 @@ function ThreadMessages({
             // Selection scrolls the scroller itself, so it moves from the
             // place the reader sees only after waiting commits position.
             const jump = prepareThreadScrollKey(event, controller);
+            // An early line outlasts a passing key.
+            if (isPassingKey(event) && placedEarly.current === intent.current)
+              placedEarly.current++;
             intent.current++;
             moveMessageSelection(event);
             if (event.defaultPrevented) {

@@ -327,7 +327,7 @@ it("opens an agent from By agent in Agents", async () => {
   });
 });
 
-it("waits for every agent before its totals, and shows each agent read meanwhile", async () => {
+it("marks totals as so far until every agent is read, keeping rows in place", async () => {
   const pixel = agent("Pixel");
   let finish = () => {};
   const slow = new Promise<void>((resolve) => {
@@ -340,7 +340,7 @@ it("waits for every agent before its totals, and shows each agent read meanwhile
         if (target === pixel) return [session("a", 750_000)];
         give = partial;
         await slow;
-        return [session("b", 250_000)];
+        return [session("b", 2_000_000)];
       })}
       open={vi.fn()}
     />,
@@ -355,8 +355,14 @@ it("waits for every agent before its totals, and shows each agent read meanwhile
     ),
   ).toBeTruthy();
   const hero = screen.getByRole("region", { name: "Estimated cost" });
-  expect(within(hero).getByText("—")).toBeTruthy();
-  expect(screen.getByText("Shown once every agent is read.")).toBeTruthy();
+  expect(within(hero).getByText("$3.00")).toBeTruthy();
+  expect(hero.textContent).toContain("Estimated cost so far");
+  expect(within(hero).getByText("Partial total: 1 agent left")).toBeTruthy();
+  const names = () =>
+    within(screen.getByRole("list", { name: "By agent" }))
+      .getAllByRole("listitem")
+      .map((item) => /Pixel|Relay/.exec(item.textContent ?? "")?.[0]);
+  expect(names()).toEqual(["Pixel", "Relay"]);
   const rows = screen
     .getAllByRole("listitem")
     .map((row) => row.textContent ?? "");
@@ -383,24 +389,26 @@ it("waits for every agent before its totals, and shows each agent read meanwhile
   ]);
   await act(async () => {});
   expect(row()).toContain("Reading…");
-  // What Relay's read has so far shows for it as unfinished, not in the
-  // totals.
-  give?.([session("b", 125_000)]);
+  // What Relay's read has so far shows for it as unfinished, and counts.
+  give?.([session("b", 2_000_000)]);
   expect(
-    await screen.findByRole("button", { name: /^Relay, .*\$0\.50.* so far/ }),
+    await screen.findByRole("button", { name: /^Relay, .*\$8\.00.* so far/ }),
   ).toBeTruthy();
   expect(row()).toContain("Reading…");
-  expect(within(hero).getByText("—")).toBeTruthy();
+  expect(within(hero).getByText("$11.00")).toBeTruthy();
+  // Costlier by now, yet it stays where it was until the end.
+  expect(names()).toEqual(["Pixel", "Relay"]);
   finish();
   expect(
     await screen.findByText(
       summary(
-        "Your 2 agents ran 2 sessions in the last 30 days. Pixel accounts for 75% of the cost, mostly on Claude Opus 5.5.",
+        "Your 2 agents ran 2 sessions in the last 30 days. Relay accounts for 73% of the cost, mostly on Claude Opus 5.5.",
       ),
     ),
   ).toBeTruthy();
-  expect(within(hero).getByText("$4.00")).toBeTruthy();
+  expect(within(hero).getByText("$11.00")).toBeTruthy();
   expect(row()).not.toContain("Reading…");
+  expect(names()).toEqual(["Relay", "Pixel"]);
 });
 
 it("tries a failed read once more before reporting it", async () => {
@@ -925,7 +933,7 @@ it("waits for an agent read further back before showing a longer period's totals
   await vi.waitFor(() => expect(reads).toHaveLength(2));
   expect(
     within(screen.getByRole("region", { name: "Estimated cost" })).getByText(
-      "Waiting for every agent",
+      "Partial total: 1 agent left",
     ),
   ).toBeTruthy();
 });
@@ -1005,7 +1013,7 @@ it("shows what it read at once on reopening while an agent is still read", async
   render(<UsagePage agents={agents} open={vi.fn()} viewScope={scope} />);
   expect(
     screen.getByRole("region", { name: "Estimated cost" }).textContent,
-  ).toContain("Waiting for every agent");
+  ).toContain("Partial total: 1 agent left");
 });
 
 it("keeps showing what it read before when a refresh fails", async () => {

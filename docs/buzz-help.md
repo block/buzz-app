@@ -1120,6 +1120,8 @@ cost. It is an estimate, not your bill. While Usage is on, today's total shows
 beside Send and climbs as an agent works, settling when its turn ends; select it
 to see each agent's share, and **Open Usage** for sessions, models and dates.
 Hosted agents and agents on other devices are not counted. Only you see it.
+The page opens with the results it last showed while it reads again; totals
+marked **so far** are still being read.
 
 ## Saved
 

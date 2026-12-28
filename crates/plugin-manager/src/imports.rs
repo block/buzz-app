@@ -840,7 +840,6 @@ struct Git {
     ssh_auth_sock: Option<PathBuf>,
     /// Repository URL and its NIP-98 token. Git sends the header only to that URL prefix.
     authorization: Option<(String, String)>,
-    federated_header: Option<String>,
     proxy_config: Option<ConfigureGitProxy>,
     retired: Option<Box<dyn Fn() -> bool + Send>>,
     /// Blobs may be absent and are fetched on demand by Git's own follow-up fetches, which
@@ -868,7 +867,6 @@ impl Git {
             deadline: Instant::now() + Duration::from_secs(60),
             ssh_auth_sock: None,
             authorization: None,
-            federated_header: None,
             proxy_config: None,
             retired: None,
             promisor: false,
@@ -928,12 +926,6 @@ impl Git {
                 format!("http.{url}.extraHeader"),
                 format!("Authorization: Nostr {token}"),
             ));
-            if let Some(header) = &self.federated_header {
-                settings.push((
-                    format!("http.{url}.extraHeader"),
-                    format!("Nostr-Federated-Identity: {header}"),
-                ));
-            }
         }
         // No redirects, so a header never follows the request to another URL, and a read
         // with no review comes only from the address the person installed from.
@@ -1023,7 +1015,7 @@ impl Git {
                     return Ok((false, vec![]));
                 }
                 if !status.success() {
-                    if self.federated_header.is_some() {
+                    if self.proxy_config.is_some() {
                         return Err("Git could not read the protected repository".into());
                     }
                     let text = read_output(errors, 4096)?;
@@ -1483,8 +1475,6 @@ pub fn prepare_git(
         None,
         None,
         authorization,
-        None,
-        None,
         &crate::access::built_in(),
     )
 }
@@ -1501,19 +1491,16 @@ pub fn repository_folder(path: &str) -> Result<Option<&str>> {
     Ok(Some(path))
 }
 
-/// Native FI remains native: headers are scoped to this repository through environment config.
+/// Scope authorization to this repository through environment config.
 /// `path` limits listing to that folder. `required` is read directly and must be reachable
 /// from the reference; a pin is the only case where the installed commit is recorded in the
 /// saved source.
-#[allow(clippy::too_many_arguments)]
 pub fn prepare_git_authorized(
     repository: &str,
     reference: &str,
     path: Option<&str>,
     required: Option<RequiredCommit<'_>>,
     authorization: Option<&str>,
-    federated_header: Option<&str>,
-    retired: Option<Box<dyn Fn() -> bool + Send>>,
     access: &AccessRules,
 ) -> Result<PreparedImport> {
     prepare_git_with(
@@ -1522,8 +1509,7 @@ pub fn prepare_git_authorized(
         path,
         required,
         authorization,
-        federated_header,
-        retired,
+        None,
         access,
         false,
         None,
@@ -1559,7 +1545,6 @@ pub fn prepare_git_proxy(
         path,
         required,
         None,
-        None,
         retired,
         access,
         false,
@@ -1582,7 +1567,6 @@ pub fn prepare_git_branch(
         None,
         None,
         None,
-        None,
         access,
         true,
         None,
@@ -1596,7 +1580,6 @@ fn prepare_git_with(
     path: Option<&str>,
     required: Option<RequiredCommit<'_>>,
     authorization: Option<&str>,
-    federated_header: Option<&str>,
     retired: Option<Box<dyn Fn() -> bool + Send>>,
     access: &AccessRules,
     branch_only: bool,
@@ -1620,16 +1603,6 @@ fn prepare_git_with(
             return Err("Invalid repository authorization".into());
         }
         git.authorization = Some((url.clone(), token.into()));
-    }
-    if let Some(header) = federated_header {
-        if authorization.is_none()
-            || header.len() > 8192
-            || !header.starts_with("Bearer ")
-            || header.chars().any(|c| c.is_control())
-        {
-            return Err("Invalid federated repository authorization".into());
-        }
-        git.federated_header = Some(header.into());
     }
     git.retired = retired;
     // Without a home directory `~/` sockets cannot be found, so no rule applies.
@@ -3557,6 +3530,51 @@ mod tests {
             .contains("unsigned"));
     }
     #[test]
+    fn refused_proxy_clone_hides_the_loopback_url_and_ssh_advice() {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let local = format!("http://{}/repo", server.local_addr().unwrap());
+        let refusal = thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with("GET /repo/info/refs?service=git-upload-pack "));
+            while !line.ends_with("\r\n\r\n") {
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            }
+            stream
+                .write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+        });
+        let error = prepare_git_proxy(
+            "https://example.org/team/repo",
+            "",
+            None,
+            None,
+            None,
+            &crate::access::built_in(),
+            &local,
+            Box::new(|_| {
+                [
+                    ("http.followRedirects".into(), "false".into()),
+                    ("credential.helper".into(), String::new()),
+                ]
+            }),
+        )
+        .err()
+        .expect("the clone should be refused");
+        assert!(
+            !error.contains("127.0.0.1"),
+            "loopback address exposed: {error}"
+        );
+        assert!(!error.contains("SSH"), "unexpected SSH advice: {error}");
+        refusal.join().unwrap();
+    }
+
+    #[test]
     fn authorization_reaches_only_its_repository_and_never_follows_a_redirect() {
         use std::io::{BufRead, BufReader, Write};
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3585,18 +3603,15 @@ mod tests {
         let mut git = Git::new().unwrap();
         let repository = format!("{base}/git/{}/plugin", "a".repeat(64));
         git.authorization = Some((repository.clone(), "dG9rZW4=".into()));
-        git.federated_header = Some("Bearer fixture-assertion".into());
         for url in [
             repository,
             format!("{base}/git/{}/plugin-other", "a".repeat(64)),
         ] {
-            let error = git
-                .run(
-                    &["-c", "protocol.http.allow=always", "ls-remote", "--", &url],
-                    LIMIT,
-                )
-                .unwrap_err();
-            assert_eq!(error, "Git could not read the protected repository");
+            git.run(
+                &["-c", "protocol.http.allow=always", "ls-remote", "--", &url],
+                LIMIT,
+            )
+            .unwrap_err();
         }
         let seen = requests.join().unwrap();
         let authorization = |head: &Vec<String>| {
@@ -3605,13 +3620,6 @@ mod tests {
         };
         assert!(seen[0][0].contains("/plugin/info/refs"), "{:?}", seen[0]);
         assert!(authorization(&seen[0]));
-        assert_eq!(
-            seen[0]
-                .iter()
-                .filter(|line| *line == "Nostr-Federated-Identity: Bearer fixture-assertion")
-                .count(),
-            1
-        );
         // A sibling whose name shares the prefix is a different repository.
         assert!(
             seen[1][0].contains("/plugin-other/info/refs"),
@@ -3619,9 +3627,6 @@ mod tests {
             seen[1]
         );
         assert!(!authorization(&seen[1]));
-        assert!(!seen[1]
-            .iter()
-            .any(|line| line.starts_with("Nostr-Federated-Identity:")));
     }
     #[test]
     fn a_branch_read_never_follows_a_redirect() {
@@ -3736,8 +3741,6 @@ mod tests {
             None,
             None,
             None,
-            None,
-            None,
             &access,
         ) {
             Ok(_) => panic!("git.invalid cannot be read"),
@@ -3758,8 +3761,6 @@ mod tests {
             None,
             None,
             None,
-            None,
-            None,
             &access,
         ) {
             Ok(_) => panic!("git.invalid cannot be read"),
@@ -3773,8 +3774,6 @@ mod tests {
             None,
             None,
             Some("dG9rZW4="),
-            None,
-            None,
             &access,
         ) {
             Ok(_) => panic!("git.invalid cannot be read"),

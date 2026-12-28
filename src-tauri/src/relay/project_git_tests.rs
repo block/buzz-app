@@ -618,3 +618,84 @@ async fn cancelled_reads_remove_repositories_held_by_descendants() {
         "a cancelled read left its repository behind"
     );
 }
+
+#[tokio::test]
+async fn community_read_bypasses_the_forward_proxy() {
+    use crate::federated_identity::testing::{community, reply};
+
+    // Isolate Git's environment from other tests in this process.
+    const PROBE: &str = "BUZZ_TEST_COMMUNITY_GIT_READ";
+    if std::env::var_os(PROBE).is_none() {
+        let forward = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "relay::project_git::tests::community_read_bypasses_the_forward_proxy",
+            ])
+            .env(PROBE, "1")
+            .env(
+                "http_proxy",
+                format!("http://{}", forward.local_addr().unwrap()),
+            )
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .kill_on_drop(true);
+        let output = tokio::select! {
+            biased;
+            connection = forward.accept() => {
+                use tokio::io::{AsyncBufReadExt, BufReader};
+                let (stream, _) = connection.unwrap();
+                let mut line = String::new();
+                tokio::time::timeout(Duration::from_secs(3), BufReader::new(stream).read_line(&mut line))
+                    .await.unwrap().unwrap();
+                panic!("Forward proxy received {}", line.trim_end());
+            },
+            result = child.output() => result.unwrap(),
+        };
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    // Keep the fixture's plain HTTP issuer out of this Git proxy test.
+    let community = community(false).await;
+    let credentials = CredentialService::test_fixture(community.host.clone(), community.fi.clone());
+    let server = community.serve(vec![
+        reply(
+            "200 OK",
+            r#"{"supported_extensions":["buzz-git-exact-proof"]}"#,
+        ),
+        reply("200 OK", "000eversion 2\n000cls-refs\n0000").replace(
+            "application/json",
+            "application/x-git-upload-pack-advertisement",
+        ),
+        reply("200 OK", "0000").replace("application/json", "application/x-git-upload-pack-result"),
+    ]);
+    let read = read(json!({"owner": OWNER, "dtag": "repo"})).unwrap();
+    let url = community
+        .origin
+        .join(&format!("/git/{}/repo", read.owner))
+        .unwrap();
+    let (_cancel, cancelled) = oneshot::channel();
+    let response = read_repository(
+        &community.host,
+        &community.fi,
+        &credentials,
+        url.as_str(),
+        &read,
+        cancelled,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status, 200);
+    let heads = server.heads().await;
+    assert_eq!(heads.len(), 3);
+    for head in &heads[1..] {
+        community.assert_carried(head);
+    }
+}

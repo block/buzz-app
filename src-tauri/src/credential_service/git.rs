@@ -27,38 +27,45 @@ const UPLOAD_PACK: &str = "git-upload-pack";
 
 // Only completed NIP-11 reads are cached. Each proxy snapshots its choice so
 // discovery and pack requests cannot switch proof forms mid-operation.
+type Capability = std::sync::Arc<tokio::sync::Mutex<Option<(Instant, bool)>>>;
+
 #[derive(Default)]
-pub(super) struct Capabilities(
-    Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::OnceCell<bool>>>>,
-);
+pub(super) struct Capabilities(Mutex<std::collections::HashMap<String, Capability>>);
 
 impl Capabilities {
     async fn exact(&self, origin: &str) -> bool {
-        let cell = self
+        let entry = self
             .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .entry(origin.to_owned())
             .or_default()
             .clone();
-        cell.get_or_try_init(|| async {
-            let info =
-                tokio::time::timeout(Duration::from_secs(3), crate::relay::relay_info(origin))
-                    .await
-                    .map_err(|_| "Git discovery timed out")??;
-            if !info.is_object() {
-                return Err("Invalid relay information".to_owned());
+        // Waiting behind another lookup consumes the same budget as discovery.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let mut cached = entry.lock().await;
+            if let Some((expires, exact)) = *cached {
+                if Instant::now() < expires {
+                    return exact;
+                }
             }
-            Ok(info["supported_extensions"]
+            let Ok(info) = crate::relay::relay_info(origin).await else {
+                return false;
+            };
+            if !info.is_object() {
+                return false;
+            }
+            let exact = info["supported_extensions"]
                 .as_array()
                 .is_some_and(|extensions| {
                     extensions
                         .iter()
                         .any(|entry| entry == "buzz-git-exact-proof")
-                }))
+                });
+            *cached = Some((Instant::now() + Duration::from_secs(60), exact));
+            exact
         })
         .await
-        .copied()
         .unwrap_or(false)
     }
 }
@@ -182,7 +189,11 @@ impl CredentialService {
         lease: Authorization,
     ) -> Result<git_carrier::Proxy, String> {
         let (scope, signer) = self.native_git_signer(repository, lease).await?;
-        git_carrier::start(scope, signer).await
+        #[cfg(not(test))]
+        let root = None;
+        #[cfg(test)]
+        let root = Some(crate::federated_identity::testing::trusted_root());
+        git_carrier::start_trusting(scope, signer, root).await
     }
 
     async fn native_git_signer(
@@ -454,18 +465,44 @@ mod tests {
     use buzz_git_carrier::Signer;
 
     #[tokio::test]
-    async fn legacy_capability_is_cached() {
+    async fn git_capability_refreshes_after_expiry() {
         let community = community(false).await;
-        let server = community.serve(vec![reply("200 OK", "{}")]);
+        let exact = reply(
+            "200 OK",
+            r#"{"supported_extensions":["buzz-git-exact-proof"]}"#,
+        );
+        let server = community.serve(vec![reply("200 OK", "{}"), exact, reply("200 OK", "{}")]);
         let capabilities = Capabilities::default();
         let origin = community.origin.origin().ascii_serialization();
         assert!(!capabilities.exact(&origin).await);
-        assert!(
-            !tokio::time::timeout(Duration::from_secs(1), capabilities.exact(&origin))
-                .await
-                .unwrap()
-        );
-        assert_eq!(server.heads().await.len(), 1);
+        assert!(!capabilities.exact(&origin).await);
+        for expected in [true, false] {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(61)).await;
+            tokio::time::resume();
+            assert_eq!(capabilities.exact(&origin).await, expected);
+            assert_eq!(capabilities.exact(&origin).await, expected);
+        }
+        assert_eq!(server.heads().await.len(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn git_discovery_budget_includes_waiting_for_another_lookup() {
+        let capabilities = Capabilities::default();
+        let entry = Capability::default();
+        let _lookup = entry.lock().await;
+        let origin = "https://example.invalid";
+        capabilities
+            .0
+            .lock()
+            .unwrap()
+            .insert(origin.into(), entry.clone());
+        let start = Instant::now();
+        let exact = tokio::time::timeout(Duration::from_secs(4), capabilities.exact(origin))
+            .await
+            .expect("queued discovery exceeded its budget");
+        assert!(!exact);
+        assert_eq!(start.elapsed(), Duration::from_secs(3));
     }
 
     #[tokio::test]

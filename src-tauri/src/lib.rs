@@ -519,8 +519,6 @@ async fn plugin_import_git(
                 path.as_deref(),
                 required,
                 authorization.as_deref(),
-                None,
-                None,
                 &access,
             )
         }

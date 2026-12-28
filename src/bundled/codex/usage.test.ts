@@ -461,7 +461,7 @@ it("remembers settled threads across restarts in the usage cache", async () => {
 it("saves over nothing when its usage cache cannot be loaded, then takes what it holds and saves the rest", async () => {
   const base = mkdtempSync(join(tmpdir(), "codex-usage-"));
   home = base;
-  const threads = ["held", "fresh"].map((id) => {
+  const threads = ["held", "fresh", "moved"].map((id) => {
     const path = join(base, `${id}.jsonl`);
     writeFileSync(
       path,
@@ -488,12 +488,22 @@ it("saves over nothing when its usage cache cannot be loaded, then takes what it
     stamp: JSON.stringify([["held", threads[0]?.path, (hour + 1000) / 1000]]),
     value: { id: "held", lastAt: hour + 1000, gaps: [], observations: [] },
   };
+  // Saved before the thread's last update.
+  const old = {
+    stamp: "earlier",
+    value: { id: "moved", lastAt: hour, gaps: [], observations: [] },
+  };
   const save = vi.fn();
   const usage = {
     load: vi
       .fn()
       .mockRejectedValueOnce(new Error("aborted"))
-      .mockResolvedValue(new Map([[`${sol.key}/held`, kept]])),
+      .mockResolvedValue(
+        new Map([
+          [`${sol.key}/held`, kept],
+          [`${sol.key}/moved`, old],
+        ]),
+      ),
     save,
   };
   const read = () =>
@@ -507,10 +517,17 @@ it("saves over nothing when its usage cache cannot be loaded, then takes what it
       hour - HOUR,
       new AbortController().signal,
     );
-  expect(await read()).toHaveLength(2);
+  expect(await read()).toHaveLength(3);
   expect(save).not.toHaveBeenCalled();
-  expect(await read()).toContain(kept.value);
-  expect(save.mock.calls.map(([, key]) => key)).toEqual([`${sol.key}/fresh`]);
+  // What the first read found of an updated thread outlives its rollout.
+  rmSync(join(base, "moved.jsonl"));
+  const again = await read();
+  expect(again).toContain(kept.value);
+  expect(again.find(({ id }) => id === "moved")?.observations).toHaveLength(1);
+  expect(save.mock.calls.map(([, key]) => key).sort()).toEqual([
+    `${sol.key}/fresh`,
+    `${sol.key}/moved`,
+  ]);
 });
 
 it("upgrades a settled cached thread missing prompt once, and preserves cached subagent usage when a child rollout is gone across restart", async () => {

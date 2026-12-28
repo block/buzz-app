@@ -214,6 +214,9 @@ type Queue = {
   saving: Map<string, Promise<void>>;
   purging: Promise<void>;
   generation: number;
+  /** Resolved by the next purge: saves it drops stop waiting for loads. */
+  dropped: Promise<void>;
+  drop: () => void;
 };
 const queues = new Map<string, Queue>();
 /** The loads under way, of every scope: all share one store, so a write of any
@@ -221,6 +224,13 @@ const queues = new Map<string, Queue>();
 const loads = new Set<Promise<unknown>>();
 const loadsEnded = async () => {
   while (loads.size) await Promise.allSettled(loads);
+};
+const nextDrop = () => {
+  let drop = () => {};
+  const dropped = new Promise<void>((resolve) => {
+    drop = resolve;
+  });
+  return { dropped, drop };
 };
 const queueOf = (scope: string) => {
   const queue: Queue = queues.get(scope) ?? {
@@ -230,6 +240,7 @@ const queueOf = (scope: string) => {
     saving: new Map(),
     purging: Promise.resolve(),
     generation: 0,
+    ...nextDrop(),
   };
   queues.set(scope, queue);
   return queue;
@@ -248,17 +259,18 @@ export const usageCacheGeneration = (scope: string) =>
 
 function scopeCache(scope: string): UsageCache {
   const queue = queueOf(scope);
-  const { generation } = queue;
+  const { generation, dropped } = queue;
   const current = () => generation === queue.generation;
   // IndexedDB holds a load made after a write until every load before that
   // write ends. So a write waits for the loads under way before it is made,
-  // and a small load made meanwhile runs beside them.
+  // and a small load made meanwhile runs beside them. A purged write is not
+  // waited for: it would hold up the purge.
   const write = (
     work: (store: IDBObjectStore, then: CacheThen) => void,
     written?: () => void,
   ) =>
     (queue.writing = queue.writing
-      .then(loadsEnded)
+      .then(() => Promise.race([loadsEnded(), dropped]))
       .then(() =>
         current()
           ? usageDatabase()
@@ -354,6 +366,8 @@ function scopeCache(scope: string): UsageCache {
 export async function purgeUsageCache(scope: string) {
   const queue = queueOf(scope);
   queue.generation += 1;
+  queue.drop();
+  Object.assign(queue, nextDrop());
   caches.delete(scope);
   clearTimeout(queue.timer);
   queue.timer = undefined;

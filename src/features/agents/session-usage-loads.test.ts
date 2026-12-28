@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
-import { usageCache } from "./session-usage";
+import { purgeUsageCache, usageCache } from "./session-usage";
 
 /** A database that orders transactions as IndexedDB does: reads run beside
  * each other, and a write runs alone, after all made before it. */
@@ -137,4 +137,27 @@ it("deletes an entry kept too long, unless it was saved again meanwhile", async 
   expect([...found.keys()]).toEqual(["live"]);
   await settle();
   expect(db.deleted).toEqual(["gone"]);
+});
+
+it("purges once the loads under way end, not waiting for one made later", async () => {
+  const leaving = cacheOf("leaving");
+  const staying = cacheOf("staying");
+  db.hold = true;
+  void staying.load("goose", "");
+  await settle();
+  const releaseFirst = db.release;
+  // A save the purge drops, waiting for that load.
+  leaving.save("goose", "a", "1", {});
+  await settle();
+  const purged = vi.fn();
+  const scope = `https://leaving.example:${"f".repeat(64)}`;
+  void purgeUsageCache(scope).then(purged);
+  await settle();
+  db.hold = true;
+  void staying.load("claude-code", "");
+  await settle();
+  releaseFirst();
+  await settle();
+  expect(purged).toHaveBeenCalled();
+  db.release();
 });

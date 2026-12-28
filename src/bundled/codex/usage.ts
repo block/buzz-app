@@ -686,6 +686,14 @@ export async function readUsage(
     if (!waiting || error !== PROCESS_LIMIT) throw error;
     return roomTurn(() => withServer(withRoom, signal, listed));
   });
+  const stampOf = ({ thread, subagents }: (typeof queue)[number]) =>
+    JSON.stringify(
+      [thread, ...subagents].map(({ id, path, updatedAt }) => [
+        id,
+        path,
+        updatedAt,
+      ]),
+    );
   const rollout = rolloutReader(
     host,
     agent,
@@ -706,19 +714,25 @@ export async function readUsage(
         missed = true;
         return undefined;
       });
-    // What a read without the cache found was not saved: save what it lacks.
-    // What it holds is taken over what was read without it.
+    // What a read without the cache found was not saved. What the cache holds
+    // is taken over it, unless only the read is of the thread as it is listed
+    // now. Save what the cache does not replace.
+    const listedNow = new Map(
+      queue.map((next) => [next.thread.id, stampOf(next)]),
+    );
+    const held = new Map<string, Read>();
+    for (const [key, { stamp, value }] of saved ?? []) {
+      const id = key.slice(prefix.length);
+      const listed = listedNow.get(id);
+      const newer =
+        !!listed && stamp !== listed && earlier?.get(id)?.stamp === listed;
+      if (!newer) held.set(id, { stamp, session: value, cached: true });
+    }
     if (saved && !host.usage?.purged)
       for (const [id, { stamp, session }] of earlier ?? [])
-        if (!saved.has(prefix + id))
+        if (!held.has(id))
           host.usage?.save(HARNESS, prefix + id, stamp, session);
-    earlier = new Map<string, Read>([
-      ...(earlier ?? []),
-      ...Array.from(saved ?? [], ([key, { stamp, value }]): [string, Read] => [
-        key.slice(prefix.length),
-        { stamp, session: value, cached: true },
-      ]),
-    ]);
+    earlier = new Map([...(earlier ?? []), ...held]);
   }
   const missingPrompt = (session: SessionUsage | undefined) =>
     session?.observations.some(
@@ -734,9 +748,7 @@ export async function readUsage(
     for (let next = queue.shift(); next; next = queue.shift()) {
       signal.throwIfAborted();
       const threads = [next.thread, ...next.subagents];
-      const stamp = JSON.stringify(
-        threads.map(({ id, path, updatedAt }) => [id, path, updatedAt]),
-      );
+      const stamp = stampOf(next);
       let read = earlier.get(next.thread.id);
       const staleCached =
         read?.stamp === stamp && !!read.cached && missingPrompt(read.session);

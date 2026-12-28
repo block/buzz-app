@@ -258,6 +258,13 @@ const records = vi.hoisted(() => ({
   removeAgent: vi.fn(),
   unshare: vi.fn(),
 }));
+/** What `publishAgentRecord` resolves with, for a record sent now. */
+const written = (supersedes = 0) => ({
+  head: {
+    created_at: Math.max(Math.floor(Date.now() / 1000), supersedes + 1),
+    id: crypto.randomUUID(),
+  },
+});
 vi.mock("../solo/default-agent", async (original) => ({
   ...(await original<typeof import("../solo/default-agent")>()),
   clearDeletedDefaultAgent: vi.fn(async () => false),
@@ -347,7 +354,9 @@ beforeEach(() => {
   leaveChannels.mockReset();
   leaveChannels.mockImplementation(async () => void steps.push("channels"));
   records.publish.mockReset();
-  records.publish.mockImplementation(async () => {});
+  records.publish.mockImplementation(async (_session, entry) =>
+    written(entry.supersedes),
+  );
   records.remove.mockReset();
   records.remove.mockImplementation(async () => void steps.push("record"));
   records.removeAgent.mockReset();
@@ -22511,6 +22520,22 @@ const record = (pubkey: string, patch: Partial<RelayEvent> = {}) =>
   });
 const hostedKey = "e".repeat(64);
 const otherHostedKey = "f".repeat(64);
+/** A cloud agent's record. */
+const hosted = (
+  id: string,
+  created_at: number,
+  name: string,
+  pubkey = hostedKey,
+) =>
+  record(pubkey, {
+    id,
+    created_at,
+    content: JSON.stringify({ name }),
+    tags: [
+      ["d", pubkey],
+      ["runtime", "example/cloud"],
+    ],
+  });
 function cloud() {
   const remote = {
     provision: vi.fn(
@@ -22558,7 +22583,7 @@ function cloud() {
 }
 
 it("lists each agent here in the owner's agent records, with its type as the runtime", async () => {
-  const { service, session } = await setup();
+  const { service, session, emit } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });
   await vi.waitFor(() =>
     expect(records.publish).toHaveBeenCalledWith(
@@ -22576,10 +22601,35 @@ it("lists each agent here in the owner's agent records, with its type as the run
   await vi.waitFor(() =>
     expect(records.publish).toHaveBeenLastCalledWith(
       session,
-      { pubkey: bot, name: "Echo Two", runtime: "example/echo" },
+      {
+        pubkey: bot,
+        name: "Echo Two",
+        runtime: "example/echo",
+        supersedes: expect.any(Number),
+      },
       expect.any(AbortSignal),
     ),
   );
+  // One replaces a record from a device whose clock is ahead too, with a
+  // single write. The refusal would end any repeats.
+  const ahead = Math.floor(Date.now() / 1000) + 30;
+  records.publish
+    .mockImplementationOnce(async (_session, entry) =>
+      written(entry.supersedes),
+    )
+    .mockRejectedValue(new Error("Listed again"));
+  emit({
+    events: [
+      record(bot, {
+        created_at: ahead,
+        content: JSON.stringify({ name: "Elsewhere" }),
+      }),
+    ],
+  });
+  await service.save(bot, { name: "Echo Three" });
+  await settle();
+  expect(records.publish).toHaveBeenCalledTimes(3);
+  expect(service.find(bot)?.name).toBe("Echo Three");
 });
 
 it("leaves an agent already listed under its name and type as it is", async () => {
@@ -22722,10 +22772,12 @@ it("reads the owner's agent records again on a fresh refresh, so a hosted agent 
 it("keeps a hosted agent it just set up when a lagging replica still lacks its record", async () => {
   const { service, plugin, session, listed } = await setup();
   plugin.agents.register(cloud().type);
-  const written: RelayEvent[] = [];
+  const kept: RelayEvent[] = [];
   vi.mocked(records.publish).mockImplementation(async (_, row) => {
-    written.push(
+    const sent = written(row.supersedes);
+    kept.push(
       record(row.pubkey, {
+        ...sent.head,
         content: JSON.stringify({ name: row.name }),
         tags: [
           ["d", row.pubkey],
@@ -22733,11 +22785,10 @@ it("keeps a hosted agent it just set up when a lagging replica still lacks its r
         ],
       }),
     );
+    return sent;
   });
   vi.mocked(session.read).mockImplementation(async (filters) =>
-    filters[0]?.consistency === "strong"
-      ? [...listed, ...written]
-      : [...listed],
+    filters[0]?.consistency === "strong" ? [...listed, ...kept] : [...listed],
   );
   vi.mocked(session.agentChoices.refresh).mockImplementation(() =>
     service.refresh({ fresh: true }),
@@ -22745,6 +22796,172 @@ it("keeps a hosted agent it just set up when a lagging replica still lacks its r
   const agent = await service.create({ type: "example/cloud", name: "Sky" });
   expect(agent).toMatchObject({ pubkey: hostedKey, place: "hosted" });
   expect(service.find(hostedKey)).toMatchObject({ name: "Sky" });
+});
+
+/** Holds each read of the agent list open; call one to settle it. */
+function holdListingReads(session: RelaySession) {
+  const read = vi.mocked(session.read);
+  const previous = read.getMockImplementation() as NonNullable<
+    ReturnType<typeof read.getMockImplementation>
+  >;
+  const reads: ((events: RelayEvent[] | Promise<never>) => void)[] = [];
+  read.mockImplementation((filters, settings) =>
+    filters[0]?.kinds?.includes(30177)
+      ? new Promise<RelayEvent[]>((resolve) => reads.push(resolve))
+      : previous(filters, settings),
+  );
+  return reads;
+}
+
+it("adds and updates hosted agents from live kind 30177 records, ignoring older replays and other authors", async () => {
+  const { service, plugin, emit } = await setup();
+  plugin.agents.register(cloud().type);
+  expect(service.find(hostedKey)).toBeUndefined();
+
+  // Another author's record is ignored.
+  emit({
+    events: [{ ...hosted("foreign", 200, "NotMine"), pubkey: other }],
+  });
+  expect(service.find(hostedKey)).toBeUndefined();
+
+  // A new hosted agent created elsewhere arrives live.
+  emit({
+    events: [hosted("live-1", 200, "Sky")],
+  });
+  expect(service.find(hostedKey)).toMatchObject({
+    name: "Sky",
+    type: "example/cloud",
+    place: "hosted",
+  });
+
+  // A newer record updates the listing; an older replay does not overwrite it.
+  emit({
+    events: [hosted("live-2", 300, "Sky Renamed")],
+  });
+  expect(service.find(hostedKey)?.name).toBe("Sky Renamed");
+
+  emit({
+    events: [hosted("stale-replay", 150, "Old Sky")],
+    replay: true,
+  });
+  expect(service.find(hostedKey)?.name).toBe("Sky Renamed");
+});
+
+it("skips rereading the agent list on a continuous reconnect, and rereads without clearing hosted agents after a cut replay", async () => {
+  const initial = hosted("init-1", 100, "Sky");
+  const addedElsewhere = hosted("added-2", 200, "Far", sibling);
+  const { service, plugin, session, connect, recover, resettleProfiles } =
+    await setup({
+      listed: [initial],
+    });
+  plugin.agents.register(cloud().type);
+  await vi.waitFor(() => expect(service.find(hostedKey)?.name).toBe("Sky"));
+
+  const reads = holdListingReads(session);
+
+  // The first report needs no reread, and a continuous profiles replay already
+  // covered its gap.
+  resettleProfiles(false);
+  recover(true);
+  await settle();
+  expect(reads).toHaveLength(0);
+  expect(service.find(hostedKey)?.name).toBe("Sky");
+
+  // A non-continuous reconnect re-reads listings without hiding Sky in flight.
+  recover(false);
+  await vi.waitFor(() => expect(reads).toHaveLength(1));
+  expect(service.find(hostedKey)?.name).toBe("Sky");
+
+  reads.at(-1)?.([addedElsewhere]);
+  await vi.waitFor(() => {
+    expect(service.find(sibling)).toMatchObject({
+      name: "Far",
+      place: "hosted",
+    });
+    expect(service.find(hostedKey)).toBeUndefined();
+  });
+
+  // The route settles cut again on the same connection: that gap is read too.
+  resettleProfiles(false);
+  await settle();
+  expect(reads).toHaveLength(2);
+  // Cut again while that read is under way: one more read follows it, however
+  // many gaps it covers.
+  resettleProfiles(false);
+  resettleProfiles(false);
+  await settle();
+  expect(reads).toHaveLength(2);
+  reads.at(-1)?.([addedElsewhere]);
+  await settle();
+  expect(reads).toHaveLength(3);
+  reads.at(-1)?.([initial, addedElsewhere]);
+  await vi.waitFor(() => expect(service.find(hostedKey)?.name).toBe("Sky"));
+  resettleProfiles(true);
+  await settle();
+  expect(reads).toHaveLength(3);
+
+  // A gap reported while a new session's first read is under way: same.
+  connect(false);
+  connect(true);
+  await settle();
+  expect(reads).toHaveLength(4);
+  resettleProfiles(true);
+  resettleProfiles(false);
+  await settle();
+  expect(reads).toHaveLength(4);
+  reads.at(-1)?.([initial]);
+  await settle();
+  expect(reads).toHaveLength(5);
+  reads.at(-1)?.([initial, addedElsewhere]);
+  await settle();
+  expect(service.find(sibling)?.name).toBe("Far");
+
+  // A session already live when it is bound: its next report is a gap.
+  connect(false);
+  connect(true, true);
+  await settle();
+  expect(reads).toHaveLength(6);
+  reads.at(-1)?.([initial]);
+  await settle();
+  resettleProfiles(false);
+  await settle();
+  expect(reads).toHaveLength(7);
+  // That read fails, so the next report reads again, even a continuous one.
+  reads.at(-1)?.(Promise.reject(new Error("Read failed")));
+  await settle();
+  recover(true);
+  await settle();
+  expect(reads).toHaveLength(8);
+  reads.at(-1)?.([initial, addedElsewhere]);
+  await settle();
+  expect(service.find(sibling)?.name).toBe("Far");
+});
+
+it("keeps newer live listings when a reconnect read returns older ones", async () => {
+  const initial = hosted("init-1", 100, "Sky");
+  const liveRenamed = hosted("live-3", 300, "Sky Live");
+  const staleRead = hosted("stale-2", 200, "Sky Stale");
+  const farStale = hosted("far-1", 100, "Far Stale", sibling);
+  const { service, plugin, session, recover, emit } = await setup({
+    listed: [initial],
+  });
+  plugin.agents.register(cloud().type);
+  await vi.waitFor(() => expect(service.find(hostedKey)?.name).toBe("Sky"));
+
+  const reads = holdListingReads(session);
+
+  // One newer record is listed before the read starts, the other during it.
+  emit({ events: [hosted("far-3", 300, "Far Live", sibling)] });
+  recover();
+  await vi.waitFor(() => expect(reads).toHaveLength(1));
+  emit({ events: [liveRenamed] });
+  expect(service.find(hostedKey)?.name).toBe("Sky Live");
+
+  // Reconnect read settles with an older snapshot; newer live heads win.
+  reads.at(-1)?.([staleRead, farStale]);
+  await settle();
+  expect(service.find(hostedKey)?.name).toBe("Sky Live");
+  expect(service.find(sibling)?.name).toBe("Far Live");
 });
 
 it("creates a hosted agent through its provider, attesting the key it returns", async () => {
@@ -23034,7 +23251,7 @@ it("makes a hosted agent without a picture that is not an HTTPS image URL", asyn
 });
 
 it("renames a hosted agent through its provider and relists it as its provider published it; its settings are the provider's", async () => {
-  const { service, plugin, session } = await setup();
+  const { service, plugin, session, emit } = await setup();
   const { type, remote } = cloud();
   plugin.agents.register(type);
   await service.create({ type: "example/cloud", name: "Sky" });
@@ -23060,6 +23277,7 @@ it("renames a hosted agent through its provider and relists it as its provider p
       name: "Sea",
       picture: "https://example.test/sea.png",
       runtime: "example/cloud",
+      supersedes: expect.any(Number),
     },
     expect.any(AbortSignal),
   );
@@ -23070,6 +23288,22 @@ it("renames a hosted agent through its provider and relists it as its provider p
   await expect(service.save(hostedKey, { config: {} })).rejects.toThrow(
     /through its provider/,
   );
+  // A reconnect replays the name it had before, then a newer one from another
+  // device: only the newer one replaces the name saved here.
+  const now = Math.floor(Date.now() / 1000);
+  for (const [name, created_at, shown] of [
+    ["Sky", now - 60, "Sea"],
+    ["Lake", now + 30, "Lake"],
+  ] as const) {
+    emit({
+      events: [hosted(name, created_at, name)],
+      replay: true,
+    });
+    expect(service.find(hostedKey)?.name).toBe(shown);
+  }
+  // A name saved here then replaces that one, whose clock is ahead.
+  await service.save(hostedKey, { name: "Bay" });
+  expect(service.find(hostedKey)?.name).toBe("Bay");
 });
 
 it("refuses to remove a hosted agent's picture, but still renames one that has none", async () => {
@@ -23109,8 +23343,10 @@ function keepListings(listed: RelayEvent[]) {
       event.tags.some(([tag, value]) => tag === "d" && value === row.pubkey),
     );
     if (at >= 0) listed.splice(at, 1);
+    const sent = written(row.supersedes);
     listed.push(
       record(row.pubkey, {
+        ...sent.head,
         content: JSON.stringify({
           name: row.name,
           ...(row.picture ? { picture: row.picture } : {}),
@@ -23121,6 +23357,7 @@ function keepListings(listed: RelayEvent[]) {
         ],
       }),
     );
+    return sent;
   });
 }
 
@@ -23165,7 +23402,12 @@ it("lists a name a hosted agent gave itself through its provider before any save
   await service.adoptPublishedProfile(hostedKey);
   expect(records.publish).toHaveBeenLastCalledWith(
     session,
-    { pubkey: hostedKey, name: "Juniper", runtime: "example/cloud" },
+    {
+      pubkey: hostedKey,
+      name: "Juniper",
+      runtime: "example/cloud",
+      supersedes: expect.any(Number),
+    },
     expect.any(AbortSignal),
   );
   expect(service.find(hostedKey)).toMatchObject({ name: "Juniper" });
@@ -23186,7 +23428,13 @@ it("lists a name a hosted agent gave itself through its provider before any save
   });
   expect(records.publish).toHaveBeenLastCalledWith(
     session,
-    { pubkey: hostedKey, name: "Juniper", picture, runtime: "example/cloud" },
+    {
+      pubkey: hostedKey,
+      name: "Juniper",
+      picture,
+      runtime: "example/cloud",
+      supersedes: expect.any(Number),
+    },
     expect.any(AbortSignal),
   );
   expect(service.find(hostedKey)).toMatchObject({ name: "Juniper", picture });
@@ -23480,6 +23728,36 @@ it("relists a rename kept before a restart as soon as its owner's late listing a
   warn.mockRestore();
 });
 
+it("keeps showing an acknowledged rename over live records and reconnect reads until its profile confirms it", async () => {
+  const { service, plugin, session, listed, emit, recover } = await setup();
+  keepListings(listed);
+  plugin.agents.register(cloud().type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  // A replica that hasn't seen the rename yet, so the listing waits.
+  publishProfile(session, { name: "Sky" });
+  await service.save(hostedKey, { name: "Sea" });
+  expect(service.find(hostedKey)).toMatchObject({ name: "Sea" });
+  const now = Math.floor(Date.now() / 1000);
+  // A newer record delivered live, and an older replay, both still lack it.
+  emit({ events: [hosted("live-newer", now + 30, "Sky")] });
+  expect(service.find(hostedKey)?.name).toBe("Sea");
+  emit({ events: [hosted("replay-older", now - 60, "Old Sky")], replay: true });
+  expect(service.find(hostedKey)?.name).toBe("Sea");
+  // A reconnect's read of the records shows it over what it lists too.
+  recover(false);
+  await settle();
+  expect(service.find(hostedKey)?.name).toBe("Sea");
+  // Once its profile shows the rename, a refresh lists it.
+  publishProfile(session, { name: "Sea" });
+  await service.refresh({ fresh: true });
+  expect(service.find(hostedKey)?.name).toBe("Sea");
+  expect(records.publish).toHaveBeenLastCalledWith(
+    session,
+    expect.objectContaining({ pubkey: hostedKey, name: "Sea" }),
+    expect.any(AbortSignal),
+  );
+});
+
 it("keeps showing an acknowledged rename while the relay still shows the profile from before it", async () => {
   const { service, plugin, session, listed } = await setup();
   keepListings(listed);
@@ -23537,6 +23815,7 @@ it("saves only a hosted agent's new name, listing the picture its provider store
       name: "Sea",
       picture: stored,
       runtime: "example/cloud",
+      supersedes: expect.any(Number),
     },
     expect.any(AbortSignal),
   );
@@ -24999,6 +25278,7 @@ it("keeps an earlier system's settings when it lists an agent here under that re
         name: "Echo",
         runtime: "example/echo",
         prior: { content, tags },
+        supersedes: expect.any(Number),
       },
       expect.any(AbortSignal),
     ),
@@ -25312,9 +25592,9 @@ it("lists a rename made while the agent's earlier record was being written", asy
   let release = () => {};
   records.publish.mockImplementationOnce(
     () =>
-      new Promise<undefined>((resolve) => {
-        release = () => resolve(undefined);
-      }) as never,
+      new Promise((resolve) => {
+        release = () => resolve(written());
+      }),
   );
   await service.create({ type: "example/echo", name: "Echo" });
   await vi.waitFor(() => expect(records.publish).toHaveBeenCalledTimes(1));

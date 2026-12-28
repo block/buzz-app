@@ -259,6 +259,7 @@ export type AcpHooks = Readonly<{
     open: Readonly<{
       title?: string;
       provider: string;
+      model: string;
       platform?: PlatformTools;
       tags?: Readonly<Record<string, string>>;
       /** Only the Buzz tools: the harness loads none of its own. */

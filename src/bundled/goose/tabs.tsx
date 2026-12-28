@@ -316,7 +316,7 @@ export function createTabs({
             value={
               current?.model ||
               listing.value?.providers.find((item) => item.id === id)
-                ?.defaultModel ||
+                ?.configuredModel ||
               ""
             }
             modelLabelPrefixes={
@@ -478,8 +478,8 @@ export function createTabs({
     const named = (key: string | undefined) =>
       providers?.providers.find((item) => item.id === key)?.name ?? key;
     const modelDefault = value.provider
-      ? provider?.defaultModel
-      : (providers?.defaults.model ?? provider?.defaultModel);
+      ? provider?.configuredModel
+      : (providers?.defaults.model ?? provider?.configuredModel);
     const providerChoices = [
       ...(!deviceDefaults
         ? [
@@ -609,7 +609,15 @@ export function createTabs({
               ? { description: `Available once ${provider.name} is set up.` }
               : models.status === "error"
                 ? { description: `Could not list models: ${models.error}` }
-                : {})}
+                : deviceDefaults &&
+                    !value.model &&
+                    !modelDefault &&
+                    provider.suggestedModel &&
+                    models.value?.some(
+                      ({ id }) => id === provider.suggestedModel,
+                    )
+                  ? { description: `Suggested: ${provider.suggestedModel}` }
+                  : {})}
             disabled={disabled || !provider.configured}
             onChange={(model) => onChange({ ...value, model })}
           />
@@ -1218,7 +1226,7 @@ export function createTabs({
     const fallback =
       (current.provider
         ? listing.value?.providers.find((item) => item.id === provider)
-            ?.defaultModel
+            ?.configuredModel
         : listing.value?.defaults.model) || "";
     const selectedModel = current.model || fallback;
     const ready =

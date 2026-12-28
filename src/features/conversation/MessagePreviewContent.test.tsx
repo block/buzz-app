@@ -22,6 +22,15 @@ const renderer = (id: string, preview: MessageRenderer["preview"]) =>
     preview,
   }) as unknown as Contribution<MessageRenderer>;
 
+const mic = "b".repeat(64);
+const profiles = new Map([[mic, { name: "Mic" }]]);
+const channels = { channels: [] };
+const session = {
+  scope: "https://relay.example.com:viewer",
+  profiles: { subscribe: () => () => {}, snapshot: () => profiles },
+  channels: { list: () => channels, subscribeList: () => () => {} },
+} as unknown as RelaySession;
+
 const item = {
   id: "row",
   channelId: "room",
@@ -35,14 +44,17 @@ const item = {
   manual: false,
 } as unknown as InboxItem;
 
-function showRow(renderers: readonly Contribution<MessageRenderer>[]) {
+function showRow(
+  renderers: readonly Contribution<MessageRenderer>[],
+  shown = item,
+) {
   const messages = { snapshot: () => renderers, subscribe: () => () => {} };
   render(
     <MessagePreviewProvider messages={messages}>
       <InboxRowButton
-        item={item}
+        item={shown}
         identity={{ sender: "Sender", context: "DM", profile: undefined }}
-        session={{} as unknown as RelaySession}
+        session={session}
         feed={{ incomplete: [] } as unknown as InboxFeedSnapshot}
         time="now"
       />
@@ -51,7 +63,7 @@ function showRow(renderers: readonly Contribution<MessageRenderer>[]) {
 }
 
 it("shows a renderer's preview text in an Activity row and follows its changes", () => {
-  let name = "Lunch";
+  let name = "Loading";
   let changed = () => {};
   showRow([
     // Registered first, but its key sorts last.
@@ -62,9 +74,13 @@ it("shows a renderer's preview text in an Activity row and follows its changes",
       },
     }),
     renderer("poll", {
-      text: ({ content }) =>
-        content === "original text" ? `**Poll:** ${name}` : undefined,
+      text: ({ content, scope }) =>
+        content === "original text" && scope === session.scope
+          ? `**Poll:** ${name}`
+          : undefined,
       subscribe: (listener) => {
+        // Became ready after the first draw, before anyone was listening.
+        name = "Lunch";
         changed = listener;
         return () => {};
       },
@@ -74,6 +90,15 @@ it("shows a renderer's preview text in an Activity row and follows its changes",
   name = "Dinner";
   act(() => changed());
   expect(screen.getByText("Poll: Dinner")).toBeInTheDocument();
+});
+
+it("doesn't bind the message's mentions in a renderer's text", () => {
+  showRow([renderer("poll", { text: () => "@Mic started a poll" })], {
+    ...item,
+    preview: "@Mic lunch?",
+    previewMentions: { content: "@Mic lunch?", mentions: [mic] },
+  });
+  expect(screen.getByText("@Mic started a poll")).toBeInTheDocument();
 });
 
 it("keeps the message's own text when no renderer answers", () => {

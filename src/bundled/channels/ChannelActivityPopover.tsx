@@ -45,12 +45,8 @@ import { AgentActivityRow } from "../../features/agents/AgentActivityRow";
 import { workingAgentDetails } from "./working-agents";
 import { isSteppingConversation } from "./conversation-rows";
 import { avatarMedia } from "../../shared/avatar-source";
-import { useMessagePreviewContent } from "../../features/conversation/MessagePreviewContent";
-import { incompletePreview, rowPreview } from "../inbox/InboxRow";
-import {
-  PreviewText,
-  withMentionedIds,
-} from "../../features/messages/PreviewText";
+import { incompletePreview, RowPreviewText } from "../inbox/InboxRow";
+import { withMentionedIds } from "../../features/messages/PreviewText";
 import { shortRelativeTimestamp } from "../../shared/relative-timestamp";
 
 const workingDuration = (startedAt: number, now: number) => {
@@ -105,7 +101,6 @@ function ActivityRow({
     session.inboxFeed.snapshot,
     session.inboxFeed.snapshot,
   );
-  const previewContent = useMessagePreviewContent();
   const incomplete = incompletePreview(feed, [previewId]);
   const descriptionId = useId();
   const isAgent =
@@ -167,21 +162,18 @@ function ActivityRow({
               </span>
               <span id={descriptionId} className={styles.activityItemPreview}>
                 {incomplete ?? (
-                  <PreviewText
-                    text={rowPreview(
-                      previewContent({
-                        messageId:
-                          "messageId" in item
-                            ? item.messageId
-                            : item.latestMessageId,
-                        channelId: item.channelId,
-                        authorId: item.authorId,
-                        content: item.preview,
-                      }),
-                    )}
+                  <RowPreviewText
+                    message={{
+                      messageId:
+                        "messageId" in item
+                          ? item.messageId
+                          : item.latestMessageId,
+                      channelId: item.channelId,
+                      authorId: item.authorId,
+                      content: item.preview,
+                    }}
                     mentions={item.previewMentions ?? noMentions}
                     session={session}
-                    channelId={item.channelId}
                   />
                 )}
               </span>

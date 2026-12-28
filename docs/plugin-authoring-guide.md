@@ -1043,10 +1043,16 @@ ctx.conversation.registerMessage({
 });
 ```
 
-- `text` receives `{ messageId, channelId, authorId, content }`, not a full
-  message, and `matches` isn't called. Return `undefined` for messages that
+- `text` receives `{ scope, messageId, channelId, authorId, content }`, not a
+  full message, and `matches` isn't called. Return `undefined` for messages that
   aren't yours. In contribution-key order, the first non-blank string wins; a
   throw counts as no answer.
+- `scope` is the message's community and viewer, the same string as
+  `session.scope`. Look up per-community state by it, not by the selected
+  community: notifications cover every community Buzz has open.
+- `content` is what that surface would preview, so it can differ between them.
+  An ordinary text message's is its body. A details message gives its brief, and
+  attachments can be Markdown or a label such as "Image".
 - Read local state synchronously. Buzz calls it for every preview it draws.
 - Buzz flattens the string as Markdown, hides spoilers and cuts it. Mentions
   and links in it stay plain text.

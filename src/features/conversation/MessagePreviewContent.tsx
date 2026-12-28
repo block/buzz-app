@@ -14,14 +14,14 @@ import type {
   MessageRenderer,
 } from "./contracts";
 
-type PreviewContent = (message: MessagePreviewSource) => string;
+type PreviewText = (message: MessagePreviewSource) => string | undefined;
 
-/** The message's preview source text: the first renderer's non-blank answer in
- * contribution-key order, otherwise the message's own content. */
-export function messagePreviewContent(
+/** The first renderer's non-blank answer in contribution-key order; undefined
+ * leaves the message's own text. */
+export function messagePreviewText(
   renderers: readonly Contribution<MessageRenderer>[],
   message: MessagePreviewSource,
-): string {
+): string | undefined {
   const ordered = [...renderers].sort((a, b) =>
     a.key < b.key ? -1 : a.key > b.key ? 1 : 0,
   );
@@ -33,7 +33,7 @@ export function messagePreviewContent(
       // A broken optional preview leaves the message's own text.
     }
   }
-  return message.content;
+  return undefined;
 }
 
 function subscribePreviews(
@@ -47,6 +47,8 @@ function subscribePreviews(
       return undefined;
     }
   });
+  // Catch a change between drawing and installing the listeners.
+  if (stops.some(Boolean)) listener();
   return () => {
     for (const stop of stops) {
       try {
@@ -58,10 +60,10 @@ function subscribePreviews(
   };
 }
 
-const ownContent: PreviewContent = (message) => message.content;
-const MessagePreviewContext = createContext<PreviewContent>(ownContent);
+const ownText: PreviewText = () => undefined;
+const MessagePreviewContext = createContext<PreviewText>(ownText);
 
-export const useMessagePreviewContent = () => useContext(MessagePreviewContext);
+export const useMessagePreviewText = () => useContext(MessagePreviewContext);
 
 /** Gives list previews the active renderers' text, and draws them again when a
  * renderer comes, goes or reports a change. */
@@ -80,11 +82,9 @@ export function MessagePreviewProvider({
   const [revision, changed] = useReducer((count: number) => count + 1, 0);
   useEffect(() => subscribePreviews(renderers, changed), [renderers]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: A new function per revision is what redraws memoized rows.
-  const content = useMemo<PreviewContent>(
-    () => (message) => messagePreviewContent(renderers, message),
+  const text = useMemo<PreviewText>(
+    () => (message) => messagePreviewText(renderers, message),
     [renderers, revision],
   );
-  return (
-    <MessagePreviewContext value={content}>{children}</MessagePreviewContext>
-  );
+  return <MessagePreviewContext value={text}>{children}</MessagePreviewContext>;
 }

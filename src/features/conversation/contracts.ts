@@ -559,9 +559,15 @@ export type MinimizationPolicy = Readonly<{
 /** What every text preview knows about its message. Lists and notifications
  * often hold no loaded row, so this is not a `ChannelMessage`. */
 export type MessagePreviewSource = Readonly<{
+  /** The message's community and viewer, the same string as its session's
+   * `scope`. A notification can be for a community that isn't selected. */
+  scope: string;
   messageId: string;
   channelId: string;
   authorId: string;
+  /** The text this surface would preview, which can differ between surfaces.
+   * An ordinary text message's is its body. A details message gives its brief,
+   * and attachments can be Markdown or a label such as "Image". */
   content: string;
 }>;
 

@@ -128,8 +128,8 @@ export function bindMessageNotifications(
   notifications: NotificationsService,
   communities: Communities,
   localActivity?: LocalAgentSource,
-  previewContent: (message: MessagePreviewSource) => string = (message) =>
-    message.content,
+  pluginText: (message: MessagePreviewSource) => string | undefined = () =>
+    undefined,
 ) {
   let closed = false;
   type Bound = { session: RelaySession; viewer: string; stop: () => void };
@@ -332,17 +332,18 @@ export function bindMessageNotifications(
             // not cancel the alert; a read row no longer in view stays quiet.
             return attention.unread || (whileViewing && attention.viewing);
           },
-          () =>
-            messageNotificationText(
-              {
-                ...message,
-                previewContent: previewContent({
-                  messageId: message.messageId,
-                  channelId: message.channelId,
-                  authorId: author(),
-                  content: message.previewContent,
-                }),
-              },
+          () => {
+            const { teams: _teams, ...sent } = message;
+            const text = pluginText({
+              scope: relayPartition(origin, viewer),
+              messageId: message.messageId,
+              channelId: message.channelId,
+              authorId: author(),
+              content: message.previewContent,
+            });
+            return messageNotificationText(
+              // The message's tagged teams don't belong to a plugin's text.
+              text === undefined ? message : { ...sent, previewContent: text },
               category,
               owned.channels
                 .list()
@@ -360,7 +361,8 @@ export function bindMessageNotifications(
               ),
               owned.profiles.snapshot(),
               owned.agentLibrary.snapshot().identities,
-            ),
+            );
+          },
         );
       }
     };

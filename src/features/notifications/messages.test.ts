@@ -22,6 +22,7 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
 import { bindMessageNotifications } from "./messages";
 import { cleanups, setup } from "./messages-testing";
+import { relayPartition } from "../relay/partition";
 import { createQuietAgentRegistry } from "../relay/quiet-agents";
 
 afterEach(async () => {
@@ -1913,7 +1914,7 @@ it("drops a waiting alert once its sender's profile says another person's agent"
   expect(h.show).not.toHaveBeenCalled();
 });
 
-it("shows a renderer's preview text, given the whole message and a relayed one's agent", async () => {
+it("shows a renderer's preview text, given the whole message, its community and a relayed one's agent", async () => {
   const quiet = quietRoom();
   quiet.count();
   const h = await setup(
@@ -1931,10 +1932,13 @@ it("shows a renderer's preview text, given the whole message and a relayed one's
       h.notifications,
       h.communities,
       undefined,
-      ({ authorId, content }) =>
+      ({ authorId, content, scope }) =>
         authorId === mine.pubkey
           ? "From my agent"
-          : `Poll: ${content.slice(-5)}`,
+          : scope ===
+              relayPartition("https://other.example.com", h.viewer.pubkey)
+            ? "@Pinky @Ada voted"
+            : `Poll: ${content.slice(-5)}`,
     ),
   );
   h.emit([h.make(`${"x".repeat(5_000)}Lunch`)], "live");
@@ -1955,4 +1959,19 @@ it("shows a renderer's preview text, given the whole message and a relayed one's
   );
   await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(2));
   expect(h.show.mock.calls[1]?.[0].body).toBe("From my agent");
+  // Another community's message, whose tagged team stays out of the text.
+  const other = h.other();
+  other.emit([
+    profile(h.peer, { display_name: "Pinky" }),
+    profile(h.viewer, { display_name: "Ada" }),
+  ]);
+  other.emit([
+    message(h.peer, "room", "@Pinky @Ada", Math.floor(Date.now() / 1000), [
+      ["p", h.viewer.pubkey],
+      ["mention", h.peer.pubkey],
+      ["buzz:team", "Crew", h.peer.pubkey, h.viewer.pubkey],
+    ]),
+  ]);
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(3));
+  expect(h.show.mock.calls[2]?.[0].body).toBe("@Pinky @Ada voted");
 });

@@ -103,6 +103,7 @@ function mount(
     onEditLink?: EditableInputProps["onEditLink"];
     keepsAgent?: EditableInputProps["keepsAgent"];
     currentTeam?: EditableInputProps["currentTeam"];
+    markdownMode?: EditableInputProps["markdownMode"];
   } = {},
 ) {
   const ref = createRef<ComposerInputElement>();
@@ -144,6 +145,9 @@ function mount(
         {...(options.onEditLink ? { onEditLink: options.onEditLink } : {})}
         keepsAgent={options.keepsAgent}
         currentTeam={options.currentTeam}
+        {...(options.markdownMode
+          ? { markdownMode: options.markdownMode }
+          : {})}
         onFormatsChange={(active) => {
           formats = active;
         }}
@@ -178,7 +182,8 @@ function mount(
       return next.current;
     },
     user: userEvent.setup(),
-    markdown: () => composerMarkdown(draft),
+    markdown: () =>
+      composerMarkdown(draft, { mode: options.markdownMode ?? "chat" }),
     draft: () => draft,
     /** The formats last reported to the toolbar. */
     formats: () => formats,

@@ -60,7 +60,7 @@ it("saves the steps bound to the Solo over empty instructions, confirms them by 
   expect(fresh.held()).toBe(text);
 });
 
-it("stops without writing on another Solo, other instructions, a missing capability or a failed read-back", async () => {
+it("stops without writing on another Solo, other instructions or a failed read-back", async () => {
   const bound = hosted(onboardingInstructions(community, solo));
   await expect(bind(bound, other)).rejects.toThrow(
     "Your agent already has other instructions",
@@ -72,9 +72,6 @@ it("stops without writing on another Solo, other instructions, a missing capabil
   );
   expect(owned.instructions.set).not.toHaveBeenCalled();
   expect(owned.held()).toBe("Answer in French.");
-  await expect(bind(hosted("", { missing: true }))).rejects.toThrow(
-    "Your agent’s onboarding can’t be set up from here.",
-  );
   localStorage.clear();
   await expect(bind(hosted("", { lose: true }))).rejects.toThrow(
     "Your agent’s onboarding couldn’t be saved. Try again.",

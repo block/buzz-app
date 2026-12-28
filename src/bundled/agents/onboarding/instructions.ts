@@ -42,11 +42,10 @@ export async function bindOnboardingInstructions({
   chat,
   signal,
 }: Binding) {
+  // Unread yet after a restart, its listing is read soon: a retry binds them.
   const instructions = agents.hostedInstructions(agent);
   if (!instructions)
-    throw new SetupStopped(
-      "Your agent’s onboarding can’t be set up from here.",
-    );
+    throw new Error("Your agent is still loading. Try again in a moment.");
 
   const wanted = onboardingInstructions(wssOrigin(community), chat);
   const current = await instructions.get(signal);

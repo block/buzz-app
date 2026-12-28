@@ -79,6 +79,7 @@ function fixture({
   const readinessListeners = new Set<() => void>();
   let inRollout = rollout;
   let held = instructions;
+  let listed = true;
   const greet = vi.fn(
     async ({
       solo,
@@ -150,13 +151,16 @@ function fixture({
       agentListeners.add(listener);
       return () => agentListeners.delete(listener);
     },
-    hostedInstructions: () => ({
-      get: async () => held,
-      set: async (text: string, base: string) => {
-        if (held !== base) throw new Error("changed");
-        held = text;
-      },
-    }),
+    hostedInstructions: () =>
+      listed
+        ? {
+            get: async () => held,
+            set: async (text: string, base: string) => {
+              if (held !== base) throw new Error("changed");
+              held = text;
+            },
+          }
+        : undefined,
   } as unknown as Agents;
   const open = vi.fn(async () => dm);
   const session = {
@@ -233,6 +237,14 @@ function fixture({
     navigation,
     type,
     held: () => held,
+    /** The agent's listing, through which its instructions are reached,
+     * not read yet, as just after a restart. */
+    unlist: () => {
+      listed = false;
+    },
+    list: () => {
+      listed = true;
+    },
     /** The next creation fails after its agent was made: before its setup
      * finished, or after it was listed. */
     failNextCreate: (when: "unfinished" | "listed") => {
@@ -371,6 +383,24 @@ it("greets the same agent in the same DM once the provider is ready, after it sa
   ]);
   expect(f.open).toHaveBeenCalledOnce();
   expect(firstDm(scope)?.greeted).toBe(true);
+});
+
+it("binds and greets a saved DM once its agent's listing is read after a restart", async () => {
+  writeView(scope, firstDmKey, { agent, dm });
+  const f = fixture();
+  f.unlist();
+  const failure = await f.run().catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(Error);
+  expect(failure).not.toBeInstanceOf(SetupStopped);
+  expect(f.greet).not.toHaveBeenCalled();
+  f.list();
+  await f.run();
+  expect(f.held()).toContain(
+    `only in your direct message ${dm} with the owner`,
+  );
+  expect(f.greet).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ pubkey: agent, solo: dm }),
+  );
 });
 
 it.each([

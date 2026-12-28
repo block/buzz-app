@@ -356,6 +356,63 @@ it("keeps Try again for the named community when selection changes after failure
   }
 });
 
+it("retries the latest username after a community switch interrupts its lookup over a failed link", async () => {
+  let finish!: () => void;
+  const t = harness(
+    ready,
+    [usernameLink.replace("Avery", "Morgan")],
+    async (link, _viewer, _signal, retry) => {
+      if (link.username !== "avery") return { fail: "unavailable" };
+      if (!retry)
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      return { open: usernameDm };
+    },
+  );
+  const nav = t.host.navigation;
+  try {
+    await vi.waitFor(() => expect(nav.snapshot().retryable).toBe(true));
+    t.arrive(usernameLink);
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    t.become({ selected: elsewhere });
+    finish();
+    await settle();
+    expect(nav.snapshot().retryable).toBe(true);
+    await expect(nav.retry()).resolves.toMatchObject({ status: "opened" });
+    expect(nav.snapshot().entry.target).toEqual(usernameDm);
+  } finally {
+    t.stop();
+  }
+});
+
+it("keeps Try again after Keep editing cancels a username link departure", async () => {
+  const t = harness(ready, [], async (_link, _viewer, _signal, retry) =>
+    retry ? { open: usernameDm } : { fail: "unavailable" },
+  );
+  const nav = t.host.navigation;
+  try {
+    await nav.open({ version: 1, kind: "settings" });
+    t.arrive(usernameLink);
+    await vi.waitFor(() => expect(nav.snapshot().retryable).toBe(true));
+    let decide!: (proceed: boolean) => void;
+    const unguard = t.controller.guardDeparture((_target, decision) => {
+      decide = decision;
+      return true;
+    });
+    const pending = nav.retry();
+    await vi.waitFor(() => expect(decide).toBeDefined());
+    decide(false);
+    await expect(pending).resolves.toMatchObject({ status: "cancelled" });
+    expect(nav.snapshot().entry.target.kind).toBe("settings");
+    unguard();
+    await expect(nav.retry()).resolves.toMatchObject({ status: "opened" });
+    expect(nav.snapshot().entry.target).toEqual(usernameDm);
+  } finally {
+    t.stop();
+  }
+});
+
 function pendingUsernameLookup() {
   let finishLookup!: () => void;
   const t = harness(

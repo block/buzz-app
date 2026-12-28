@@ -193,14 +193,13 @@ export function bindDeepLinks(
     held = undefined;
     resolving?.controller.abort();
   }
-  // A change of selection or a pending discard cancels the lookup. If the
-  // failure card stays on screen, its Retry still owns the original link.
+  // A new link can be resolving over an older failure card. While that
+  // card remains retryable, keep the latest link for explicit Retry only.
   function interruptLookup() {
-    if (!held?.reported) return clearHeld();
-    if (!held.resolving) return;
-    const { resolving, ...retryable } = held;
-    held = retryable;
-    resolving.controller.abort();
+    if (!held || !host.navigation.snapshot().retryable) return clearHeld();
+    const { resolving, ...link } = held;
+    held = { ...link, reported: true };
+    resolving?.controller.abort();
   }
   let attempt = host.navigation.snapshot().attempt;
   let client = communities.snapshot();
@@ -289,10 +288,9 @@ export function bindDeepLinks(
     }
     const finish = (step: DeepLinkStep): Promise<OpenResult> => {
       if (held !== incoming) return Promise.resolve({ status: "cancelled" });
-      if ("open" in step) {
-        clearHeld();
-        return host.navigation.open(step.open);
-      }
+      // A discard guard can cancel the open. The navigation subscription
+      // clears the link when the new attempt actually starts.
+      if ("open" in step) return host.navigation.open(step.open);
       if (step.fail === "invalid-target")
         return reject(client, incoming.launch);
       if (step.fail === "unavailable" || step.fail === "timeout") {

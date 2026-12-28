@@ -184,18 +184,9 @@
     transition: none;
   }
 }
-.agentKeyValue {
-  display: block;
-  overflow-wrap: anywhere;
-  user-select: text;
-  font-family: var(--font-sans);
-}
 .keyValue {
   display: block;
   overflow-wrap: anywhere;
   user-select: text;
-  font-family: var(--font-mono);
-  font-size: var(--text-mono);
-  line-height: var(--text-mono--line-height);
-  letter-spacing: var(--text-mono--letter-spacing);
+  font-family: var(--font-sans);
 }

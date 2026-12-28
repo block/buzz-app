@@ -1,6 +1,6 @@
 import { test, expect } from "./source-fixture.mjs";
 
-test("verified profiles offer the username without a public key or identity controls", async ({
+test("verified profiles offer both username and npub without identity controls", async ({
   page,
 }) => {
   await page.goto("/tests/fixtures/profiles.html?verified-name&no-full-name");
@@ -17,7 +17,7 @@ test("verified profiles offer the username without a public key or identity cont
   await expect(
     panel.getByRole("button", { name: "Copy username" }),
   ).toBeVisible();
-  await expect(panel.getByRole("button", { name: "Copy npub" })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Copy npub" })).toBeVisible();
   await expect(
     panel.getByRole("button", { name: "Identity details" }),
   ).toHaveCount(0);

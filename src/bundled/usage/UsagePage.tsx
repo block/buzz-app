@@ -176,7 +176,7 @@ const readKey = (agent: Agent) =>
   JSON.stringify([keyOf(agent), agent.name, agent.config]);
 
 /** Where an agent's own things open: as its owner, in its community. */
-const scopeOf = (agent: Agent) => ({
+export const scopeOf = (agent: Agent) => ({
   viewer: agent.owner,
   communityOrigin: relayOrigin(agent.relay),
 });

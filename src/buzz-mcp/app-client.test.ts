@@ -253,6 +253,31 @@ it("keeps a relay with no key apart from a key it can't tell", () => {
   expect(
     "searchFrom" in appClient(agent, { ...options, searchFrom: undefined }),
   ).toBe(false);
+  expect(
+    "archives" in appClient(agent, { ...options, archives: undefined }),
+  ).toBe(false);
+});
+
+it("forwards shared archives and withholds their result when the owning turn ends", async () => {
+  const pending = gate<{ status: "ready"; archived: readonly string[] }>();
+  const read = vi.fn(() => pending.promise);
+  let live = true;
+  const client = appClient({ pubkey: "agent" } as AgentHandle, {
+    read: vi.fn(),
+    memories: async () => ({ entries: [], partial: false }),
+    archives: { supported: true, read },
+    check: () => {
+      if (!live) throw new Error("retired");
+    },
+  });
+  expect(client.archives?.supported).toBe(true);
+  const inflight = client.archives?.read();
+  expect(read).toHaveBeenCalledOnce();
+  live = false;
+  pending.resolve({ status: "ready", archived: [] });
+  await expect(inflight).rejects.toThrow("retired");
+  await expect(client.archives?.read()).rejects.toThrow("retired");
+  expect(read).toHaveBeenCalledOnce();
 });
 
 it("withholds a query result when the owning turn ends during the read", async () => {

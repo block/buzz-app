@@ -31,14 +31,14 @@ export function ProfilePublicMetadata({
  * a copy reverts after 1.5 seconds, a refused copy stays until the next
  * attempt. The status repeats it for assistive technology. */
 export function ProfileCopyField({
-  agentKey = false,
+  publicKey = false,
   label,
   value,
   copyLabel,
   hint,
   children = <span className="break-all">{value}</span>,
 }: {
-  agentKey?: boolean;
+  publicKey?: boolean;
   label: string;
   value: string;
   /** The button's accessible name, which stays the same in every state. */
@@ -53,7 +53,7 @@ export function ProfileCopyField({
       <Button
         size="compact"
         variant="ghost"
-        data-idle={(agentKey && !copied && !failed) || undefined}
+        data-idle={(publicKey && !copied && !failed) || undefined}
         aria-label={copyLabel}
         title={hint}
         onClick={() => void copy(() => writeClipboardText(value))}
@@ -68,7 +68,7 @@ export function ProfileCopyField({
       <CopyStatus copied={copied} failed={failed} />
     </>
   );
-  if (agentKey)
+  if (publicKey)
     return (
       <div className={`${styles.tile} ${styles.keyRow}`}>
         <span className={styles.icon}>

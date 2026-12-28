@@ -224,6 +224,8 @@ export type {
   GutterMark,
   MessageRenderer,
   MinimizationPolicy,
+  MessagePreviewPresentation,
+  MessagePreviewSource,
   MinimizedMessageContext,
   MinimizedMessagePresentation,
   MessageAction,

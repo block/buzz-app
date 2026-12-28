@@ -45,11 +45,8 @@ import { AgentActivityRow } from "../../features/agents/AgentActivityRow";
 import { workingAgentDetails } from "./working-agents";
 import { isSteppingConversation } from "./conversation-rows";
 import { avatarMedia } from "../../shared/avatar-source";
-import { incompletePreview, rowPreview } from "../inbox/InboxRow";
-import {
-  PreviewText,
-  withMentionedIds,
-} from "../../features/messages/PreviewText";
+import { incompletePreview, RowPreviewText } from "../inbox/InboxRow";
+import { withMentionedIds } from "../../features/messages/PreviewText";
 import { shortRelativeTimestamp } from "../../shared/relative-timestamp";
 
 const workingDuration = (startedAt: number, now: number) => {
@@ -158,11 +155,18 @@ function ActivityRow({
               </span>
               <span id={descriptionId} className={styles.activityItemPreview}>
                 {incomplete ?? (
-                  <PreviewText
-                    text={rowPreview(item.preview)}
+                  <RowPreviewText
+                    message={{
+                      messageId:
+                        "messageId" in item
+                          ? item.messageId
+                          : item.latestMessageId,
+                      channelId: item.channelId,
+                      authorId: item.authorId,
+                      content: item.preview,
+                    }}
                     mentions={item.previewMentions ?? noMentions}
                     session={session}
-                    channelId={item.channelId}
                   />
                 )}
               </span>

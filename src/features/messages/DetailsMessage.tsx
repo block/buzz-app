@@ -132,7 +132,7 @@ export function DetailsMessage({
   expandOnClick?: boolean;
   scrollOnFold?: boolean;
   /** Expanding or folding, which is reading intent. */
-  onExpand?: (() => void) | undefined;
+  onExpand?: ((messageId: string, expanded: boolean) => void) | undefined;
   /** Drawn expanded as the latest, before the list places it. */
   onAutoOpen?: ((messageId: string) => void) | undefined;
   /** Where a list that unmounts rows keeps what each one shows. */
@@ -205,7 +205,7 @@ export function DetailsMessage({
     if (autoOpen) onAutoOpen?.(messageId);
   }, [autoOpen, messageId]);
   const toggle = (next: boolean) => {
-    onExpand?.();
+    onExpand?.(messageId, next);
     setToggled(next);
   };
   const id = useId();

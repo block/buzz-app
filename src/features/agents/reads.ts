@@ -194,6 +194,31 @@ export function ownerReads(
   });
 }
 
+/** Tells `listener` when what `reads` lists may differ: the community's channel
+ * list changed, or the connection it is read through did, which brings another
+ * list. The listener follows that connection, whose changes `subscribeRelay`
+ * tells, as it comes, goes and is replaced. */
+export function followChannels(
+  reads: () => AgentReads | undefined,
+  subscribeRelay: (listener: () => void) => () => void,
+  listener: () => void,
+) {
+  let followed = reads();
+  let stop = followed?.subscribeChannels(listener);
+  const stopFollowing = subscribeRelay(() => {
+    const current = reads();
+    if (current?.connection === followed?.connection) return;
+    stop?.();
+    followed = current;
+    stop = current?.subscribeChannels(listener);
+    listener();
+  });
+  return () => {
+    stop?.();
+    stopFollowing();
+  };
+}
+
 /** Whether a mention says a workflow wrote it, rather than the owner. The
  * marker only decides whether a turn waits for its community; the permission
  * check still decides whether it runs. */

@@ -132,6 +132,27 @@ function Expression({
   );
 }
 
+function secretDescription(
+  provider: WebhookGatewayProvider,
+  reset: boolean,
+  saved: boolean,
+) {
+  if (provider.provider === "buildkite") {
+    if (saved) return;
+    const steps =
+      "In Buildkite, enable HMAC signatures and select only build.finished. Paste the webhook token here.";
+    return reset
+      ? `${steps} Saving replaces the current secret immediately.`
+      : `${steps} To finish later, reopen this webhook and choose Reset secret.`;
+  }
+  const vendor = isVendor(provider);
+  if (reset)
+    return `${vendor ? `Paste the new secret from ${provider.name}.` : "Paste the new secret your sender signs its requests with."} Saving replaces the current secret immediately.`;
+  return vendor
+    ? `Paste the secret ${provider.name} shows after you create the subscription.`
+    : "Paste the secret your sender signs its requests with.";
+}
+
 function Secret({
   gateway,
   relay,
@@ -149,7 +170,6 @@ function Secret({
   onSaved?: ((settings: unknown) => void) | undefined;
   reset?: boolean;
 }) {
-  const vendor = isVendor(provider);
   const [editing, setEditing] = useState(!reset);
   const [revision, setRevision] = useState(initialRevision);
   const [secret, setSecret] = useState("");
@@ -243,22 +263,9 @@ function Secret({
     );
   return (
     <>
-      {provider.provider === "buildkite" && !reset && !saved && (
-        <p className={styles.help}>
-          Enable HMAC signatures in Buildkite and select only build.finished.
-          Save the webhook token below to verify deliveries. If you leave now,
-          reopen the webhook and choose Reset secret to finish setup.
-        </p>
-      )}
       <Field
         label={reset ? "New signing secret" : "Signing secret"}
-        description={
-          reset
-            ? `${vendor ? `Paste the new secret from ${provider.name}.` : "Paste the new secret your sender signs its requests with."} Saving replaces the current secret immediately.`
-            : vendor
-              ? `Paste the secret ${provider.name} shows after you create the subscription.`
-              : "Paste the secret your sender signs its requests with."
-        }
+        description={secretDescription(provider, reset, saved)}
       >
         <Input
           type="password"
@@ -660,6 +667,8 @@ function Form({
           expressions,
           revision: 1,
           ...(provider.secret === "required" && { secret: secret.trim() }),
+          // The gateway needs a secret before it issues a URL. Buildkite
+          // issues its token only after the owner enters that URL there.
           ...(provider.secret === "after" && {
             secret: crypto.randomUUID() + crypto.randomUUID(),
           }),
@@ -810,7 +819,7 @@ function Form({
           ) : (
             <p className={styles.help}>
               {provider.secret === "after"
-                ? "After creating the webhook, add its URL in Buildkite, select HMAC signatures and build.finished, then save its token here. Deliveries cannot be verified until the token is saved."
+                ? "Add the webhook URL to Buildkite after creation. Buzz can verify builds once you save the Buildkite webhook token here."
                 : isVendor(provider)
                   ? `${provider.name} shows a signing secret after you add the webhook there. Save it here right after you create the webhook.`
                   : "To have deliveries verified, save the secret your sender signs its requests with right after you create the webhook."}

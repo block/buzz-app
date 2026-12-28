@@ -4,7 +4,7 @@ Shows messages posted by a community's integrations as cards, so an incident or 
 
 ## Getting started
 
-1. When an integration posts a PagerDuty incident or a Datadog monitor alert, it appears as a card with its status, title and details.
+1. When an integration posts a PagerDuty incident, a Datadog monitor alert or a Buildkite completion, it appears as a card with its status, title and details.
 2. Choose a title or action marked ↗ to open it at the source. Hover to see the destination. When a simple alert's only action repeats the title link, its label appears in the title's hover hint.
 
 Other integrations can post their own cards by describing a layout of headers, text, fields and actions.
@@ -48,7 +48,9 @@ In the same communities, the Webhooks page creates a webhook for a provider such
 
 To offer Buildkite during creation, set `BUZZ_BUILDKITE_RELAYS` when building the app to a space- or comma-separated list of community origins (for example, `https://relay.example.org`). Add a community only after every gateway replica supports signed Buildkite deliveries. The default is an empty list. Existing integrations remain manageable. A future gateway capability response could replace this build-time list.
 
-For Buildkite, select **Buildkite** on a gateway that supports signed build notifications. Create the webhook, then use its URL in the [Buildkite webhook notification](https://buildkite.com/docs/apis/webhooks/pipelines). Enable HMAC signatures, select only `build.finished` and limit the pipelines there. Copy its token into Buzz and save it as the signing secret. Until the token is saved, deliveries cannot be verified. If you leave the creation screen, open the webhook and choose **Reset secret** to save the token. A ping signed with the new token returns HTTP 401 before the token is saved. An authenticated ping returns HTTP 400 because only `build.finished` is supported. Verify delivery with a completed build in a subscribed channel. The default posts one message per build completion even when no jobs ran.
+For **Buildkite**, create the webhook and use its URL in a [Buildkite webhook notification](https://buildkite.com/docs/apis/webhooks/pipelines). Enable HMAC signatures, select only `build.finished` and choose the pipelines there. Save the webhook token as the signing secret in Buzz. To finish later, reopen the webhook and choose **Reset secret**.
+
+Verify delivery by completing a build in a pipeline that posts to a subscribed channel. A ping signed with the new token returns HTTP 401 before you save it and HTTP 400 afterward because the gateway accepts only `build.finished`. The preset posts one card per completion, even when no jobs ran. Select the pipeline title to open the build. Paused builds show **Blocked** even when their state is `passed`.
 
 Under **Advanced formatting**, enter a **Message data expression** to preview the card. Choose **Edit sample payload** to try your own JSON. For GitHub, enter the `X-GitHub-Event` header value in **GitHub event name**. The preview combines it with the payload’s `action` when present, so `pull_request` and `opened` give `event.type` the value `pull_request.opened`. The preview runs locally, keeps the sample out of the webhook settings and disables links and action buttons.
 

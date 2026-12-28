@@ -18,6 +18,7 @@ import {
   type SignInServer,
 } from "./agent-keys";
 import { abbreviatedPublicKey } from "../../shared/identity/public-key";
+import { validateCardLayout } from "./card-layout";
 import { createTrigger } from "./create-trigger";
 import { type GatewayIntegration, PAGERDUTY_CARD_LAYOUT } from "./gateway";
 import { INTEGRATION_SOURCE_TAG } from "./message-data";
@@ -666,7 +667,7 @@ it.each(["Provider", "Delivery"])(
   },
 );
 
-it("registers Buildkite before saving its webhook token and a message for build events", async () => {
+it("registers Buildkite with a card and text fallback before saving its webhook token", async () => {
   vi.stubEnv("VITE_BUZZ_BUILDKITE_RELAYS", "https://relay.example.org");
   const { webhookGateway } = await setup();
   await ready();
@@ -695,29 +696,53 @@ it("registers Buildkite before saving its webhook token and a message for build 
     revision: 2,
     secret: "buildkite-token",
   });
-  const render = (build: Record<string, unknown>) =>
-    evaluatePreview({
-      expression: String(body.message_expr),
-      provider: "buildkite",
-      sample: JSON.stringify({
-        event: "build.finished",
-        build,
-        pipeline: { name: "Deploy" },
-      }),
+  const render = (build: Record<string, unknown>) => {
+    const sample = JSON.stringify({
+      event: "build.finished",
+      build,
+      pipeline: { name: "Deploy" },
     });
+    const evaluate = (expression: unknown) => {
+      const result = evaluatePreview({
+        expression: String(expression),
+        provider: "buildkite",
+        sample,
+      });
+      if ("error" in result) throw new Error(result.error);
+      return JSON.parse(result.messageData);
+    };
+    const data = evaluate(body.message_data_expr);
+    expect(data.schema).toBe("card-layout");
+    return {
+      text: evaluate(body.message_expr),
+      card: validateCardLayout(data.payload, data.version),
+    };
+  };
+  const url = "https://buildkite.example.org/build/42";
   expect(
-    render({
-      state: "passed",
-      number: 42,
-      branch: "main",
-      web_url: "https://buildkite.example.org/build/42",
-    }),
-  ).toEqual({
-    messageData:
-      '"Build Deploy #42 passed on main\\nhttps://buildkite.example.org/build/42"',
+    render({ state: "passed", number: 42, branch: "main", web_url: url }),
+  ).toMatchObject({
+    text: `Build Deploy #42 passed on main\n${url}`,
+    card: {
+      settled: true,
+      blocks: [
+        {
+          type: "header",
+          text: "Buildkite",
+          status: "Passed",
+          reference: "#42",
+        },
+        { type: "title", text: "Deploy", url },
+        { type: "fields", items: [{ label: "Branch", value: "main" }] },
+      ],
+    },
   });
-  expect(render({ state: "passed", blocked: true })).toEqual({
-    messageData: '"Build Deploy blocked"',
+  expect(render({ state: "passed", blocked: true })).toMatchObject({
+    text: "Build Deploy blocked",
+    card: {
+      settled: false,
+      blocks: [{ status: "Blocked" }, { text: "Deploy" }],
+    },
   });
 });
 

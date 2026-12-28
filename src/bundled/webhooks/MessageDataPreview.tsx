@@ -29,7 +29,7 @@ function samplePayload(provider: string) {
   if (provider === "buildkite")
     return {
       event: "build.finished",
-      pipeline: { id: "pipeline-1", name: "Example", slug: "example" },
+      pipeline: { id: "pipeline-1", name: "Deploy checkout", slug: "checkout" },
       build: {
         id: "build-42",
         number: 42,

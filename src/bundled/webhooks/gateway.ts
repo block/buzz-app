@@ -249,17 +249,63 @@ export const PAGERDUTY_CARD_LAYOUT = `{
   }
 }`;
 
+// Buildkite can report a paused build as passed with blocked set to true.
+// Share the CEL predicates so the card and its plain-text fallback agree.
+const buildBlocked =
+  '(has(payload.build.blocked) && payload.build.blocked || payload.build.state == "blocked")';
+const pipelineName =
+  '(has(payload.pipeline.name) && type(payload.pipeline.name) == string && payload.pipeline.name != "" ? payload.pipeline.name : payload.pipeline.slug)';
+const hasBuildNumber =
+  "has(payload.build.number) && payload.build.number != null";
+const hasBranch =
+  'has(payload.build.branch) && type(payload.build.branch) == string && payload.build.branch != ""';
+const hasBuildUrl =
+  'has(payload.build.web_url) && type(payload.build.web_url) == string && payload.build.web_url != ""';
+
+const BUILDKITE_CARD_LAYOUT = `{
+  "schema": "card-layout",
+  "version": "1",
+  "payload": {
+    "label": "Buildkite build",
+    "accent": ${buildBlocked} ? "warning"
+      : payload.build.state == "failed" ? "danger"
+      : payload.build.state == "passed" ? "success" : "neutral",
+    "settled": !${buildBlocked} && payload.build.state in ["passed", "canceled", "skipped"],
+    "blocks": [
+      {
+        "type": "header",
+        "text": "Buildkite",
+        "reference": ${hasBuildNumber} ? "#" + string(payload.build.number) : dyn(null),
+        "status": ${buildBlocked} ? "Blocked"
+          : payload.build.state == "failed" ? "Failed"
+          : payload.build.state == "passed" ? "Passed"
+          : payload.build.state == "canceled" ? "Canceled"
+          : payload.build.state == "skipped" ? "Skipped" : payload.build.state
+      },
+      {
+        "type": "title",
+        "text": ${pipelineName},
+        "url": ${hasBuildUrl} ? payload.build.web_url : null
+      },
+      {
+        "type": "fields",
+        "items": ${hasBranch} ? [{"label": "Branch", "value": payload.build.branch}] : []
+      }
+    ]
+  }
+}`;
+
 export const PROVIDER_DEFAULTS: Readonly<
   Record<string, Expressions & { behaviour: UpdateBehaviour }>
 > = {
   buildkite: {
     channel: "",
-    message: `'Build ' + (has(payload.pipeline.name) ? payload.pipeline.name : payload.pipeline.slug)
-      + (has(payload.build.number) ? ' #' + string(payload.build.number) : '')
-      + ' ' + (has(payload.build.blocked) && payload.build.blocked ? 'blocked' : payload.build.state)
-      + (has(payload.build.branch) ? ' on ' + payload.build.branch : '')
-      + (has(payload.build.web_url) ? '\\n' + payload.build.web_url : '')`,
-    messageData: "",
+    message: `'Build ' + ${pipelineName}
+      + (${hasBuildNumber} ? ' #' + string(payload.build.number) : '')
+      + ' ' + (${buildBlocked} ? 'blocked' : payload.build.state)
+      + (${hasBranch} ? ' on ' + payload.build.branch : '')
+      + (${hasBuildUrl} ? '\\n' + payload.build.web_url : '')`,
+    messageData: BUILDKITE_CARD_LAYOUT,
     groupId: "",
     behaviour: "new_message",
   },

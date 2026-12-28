@@ -4,6 +4,8 @@ import {
   clickSidebarHeadingAction,
   closeMenus,
   closeSettings,
+  isSidebarHeadQuery,
+  isSidebarPublish,
   moreActionsButton,
   openMenu,
   openPage,
@@ -590,7 +592,12 @@ appTest.describe("workspace composition", () => {
         await Promise.all([
           page.waitForResponse(
             (response) =>
-              new URL(response.url()).pathname.endsWith("/sidebar-star") &&
+              isSidebarPublish(response.request(), "channel-workspaces") &&
+              response.ok(),
+          ),
+          page.waitForResponse(
+            (response) =>
+              isSidebarHeadQuery(response.request(), "channel-stars") &&
               response.ok(),
           ),
           page.mouse.up(),

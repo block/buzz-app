@@ -213,9 +213,20 @@ const gooseHooks = (protectedProcess: boolean): AcpHooks => ({
   missing: "goose-acp is missing from this Buzz build.",
   env: ENV,
   clientCapabilities: { _meta: { goose: { customNotifications: true } } },
-  acceptSessionUpdate: (update) =>
-    (update._meta as { goose?: { liveTranscript?: unknown } } | undefined)
-      ?.goose?.liveTranscript !== true,
+  acceptSessionUpdate: (update) => {
+    const goose = (
+      update._meta as
+        | { goose?: { liveTranscript?: unknown; fallbackContent?: unknown } }
+        | undefined
+    )?.goose;
+    return (
+      goose?.liveTranscript !== true &&
+      !(
+        update.sessionUpdate === "agent_message_chunk" &&
+        goose?.fallbackContent === true
+      )
+    );
+  },
   // goose is asked to close every session, advertised or not.
   closeSession: "always",
   // A stopped voice interaction holds the session until goose has saved its

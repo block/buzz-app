@@ -202,7 +202,8 @@ export function useOutsideGroupMembers({
    * At send: adds the missing members of every group switched on, as send
    * just checked them (`verified`), together, each confirmed by the relay or
    * stored for the channel's membership authority to decide,
-   * and never anyone the sender didn't see (`confirm` asks first). Throws,
+   * and never anyone the sender didn't see (`confirm` asks first), or whose
+   * addition this send already asked for (`alreadyAsked`). Throws,
    * keeping the draft, when an addition fails or the draft or its switches
    * change meanwhile.
    */
@@ -210,6 +211,7 @@ export function useOutsideGroupMembers({
     signal: AbortSignal,
     current: () => boolean,
     verified: readonly VerifiedGroupMention[],
+    alreadyAsked: readonly string[] = [],
   ) {
     const captured = agreedRef.current;
     if (!Object.keys(captured).length) return;
@@ -221,8 +223,9 @@ export function useOutsideGroupMembers({
     const join = [
       ...new Set(
         verified.flatMap((group) =>
-          joining(group, channel.members).filter((key) =>
-            captured[group.id]?.includes(key),
+          joining(group, channel.members).filter(
+            (key) =>
+              captured[group.id]?.includes(key) && !alreadyAsked.includes(key),
           ),
         ),
       ),

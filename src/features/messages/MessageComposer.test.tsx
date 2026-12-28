@@ -22841,6 +22841,8 @@ function groupChips(
     add: (channel: string, key: string) => Promise<void | "requested">;
     /** NIP-MA: who decides the channel's member adds. */
     authority?: string;
+    /** Who the directory says is in the group. */
+    members?: readonly string[];
   }>,
 ) {
   const publishes: ComposerCompletionProps["publish"][] = [];
@@ -22866,7 +22868,14 @@ function groupChips(
   const id = "33333333-3333-4333-8333-333333333333";
   const listed = {
     status: "ready" as const,
-    groups: [{ id, name: "Design", handle: "design", members: [first.pubkey] }],
+    groups: [
+      {
+        id,
+        name: "Design",
+        handle: "design",
+        members: room?.members ?? [first.pubkey],
+      },
+    ],
   };
   const empty: [] = [];
   const none = { snapshot: () => empty, subscribe: () => () => {} };
@@ -23364,6 +23373,31 @@ it("counts someone whose addition is only requested as named, not notified, befo
   expect(await screen.findByText(QUIET_LIMIT)).toBeVisible();
   expect(add).not.toHaveBeenCalled();
   expect(over.h.messages.send).not.toHaveBeenCalled();
+});
+
+it("asks once for someone both their own switch and their group's would add", async () => {
+  const add = vi.fn(async () => "requested" as const);
+  const other = "d".repeat(64);
+  const g = groupChips(async () => [designGroup([first.pubkey, other])], {
+    add,
+    authority: "a".repeat(64),
+    members: [first.pubkey, other],
+  });
+  g.pick("Look @des");
+  await g.mention("Hon", first);
+  for (const name of [
+    "Add Honey when I send",
+    "Add the people in @design when I send",
+  ])
+    fireEvent.click(await screen.findByRole("switch", { name }));
+  g.h.submit();
+  await waitFor(() => expect(g.h.messages.send).toHaveBeenCalledOnce());
+  expect(add.mock.calls).toEqual([
+    ["channel", first.pubkey],
+    ["channel", other],
+  ]);
+  expect(g.h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+  expect(g.h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
 });
 
 it("says a quiet name may be notified through a group while the draft mentions one", async () => {

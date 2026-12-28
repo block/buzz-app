@@ -87,6 +87,8 @@ function joinsOnSend(
 export type OutsideDecision = {
   /** Keys sent as references. */
   references: readonly string[];
+  /** Those among them whose addition waits for the membership authority. */
+  requested?: readonly string[];
   /** Offers Undo for the agents this send added, once its message is out. */
   announce(messageId: string, threadRootId: string): void;
   /** The message never went out: names the agents it added, without Undo. */
@@ -440,6 +442,7 @@ export function useOutsideMentions({
     setChoice({ channelId, keys: none_ });
     return {
       references: [...references, ...requested.map((person) => person.pubkey)],
+      requested: requested.map((person) => person.pubkey),
       announce: announceAdded,
       release,
     };

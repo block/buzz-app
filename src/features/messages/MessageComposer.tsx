@@ -5198,6 +5198,9 @@ function Composer({
             broughtRequested = brought.requested;
             references = broughtRequested;
           }
+          // Whose addition waits for the membership authority: still absent,
+          // so the group step below must not ask again.
+          let asked = broughtRequested;
           const missing = named.filter(
             (person) =>
               !channel.members?.includes(person.pubkey) &&
@@ -5216,6 +5219,7 @@ function Composer({
               current,
             );
             references = [...broughtRequested, ...decision.references];
+            asked = [...broughtRequested, ...(decision.requested ?? [])];
             announceAdded = decision.announce;
             releaseAdded = decision.release;
           }
@@ -5224,7 +5228,7 @@ function Composer({
           if (outsideGroups.adding) {
             setSending(true);
             setError(undefined);
-            await outsideGroups.prepare(attempt.signal, current, groups);
+            await outsideGroups.prepare(attempt.signal, current, groups, asked);
           }
           recipients = recipients.filter((key) => !references.includes(key));
         }

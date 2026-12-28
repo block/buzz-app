@@ -32,10 +32,10 @@ fn check(entries: &str) -> anyhow::Result<()> {
             && !resolved
                 .externals
                 .iter()
-                .any(|spec| spec.name == plugin.name)
+                .any(|spec| spec.name == plugin.name && spec.openai_exchange_grant.is_some())
         {
             anyhow::bail!(
-                "plugin `{}` is disabled or its executable is missing",
+                "plugin `{}` cannot be granted: it is disabled, missing its executable, or built into Mesh",
                 plugin.name
             );
         }
@@ -148,7 +148,11 @@ mod tests {
         )
         .unwrap();
         let error = format!("{:#}", read(&path).unwrap_err());
-        assert!(error.contains("is disabled"), "{error}");
+        assert!(error.contains("it is disabled"), "{error}");
+        // A built-in resolves, but Mesh drops the grant.
+        std::fs::write(&path, GRANT.replace("buzz-test-absent", "mesh-moa")).unwrap();
+        let error = format!("{:#}", read(&path).unwrap_err());
+        assert!(error.contains("built into Mesh"), "{error}");
         std::env::remove_var("MESH_LLM_PLUGIN_DIR");
 
         // Mesh refuses both: an incomplete grant, and a plugin that is not installed.

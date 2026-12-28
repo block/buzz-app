@@ -17,8 +17,6 @@ export type Access =
   | { state: "notAdminApi" }
   | { state: "unreachable"; failure: StaffFailure };
 
-type Denied = (target: StaffTarget) => Promise<boolean>;
-
 type Discovery = {
   relay: string;
   origin: string | null | "pending" | "error";
@@ -33,7 +31,7 @@ export function createStaff(
   backend: RelayStaffBackend,
   target: () => StaffTarget | null,
   /** Spares the admin host a request it would refuse; see `relayDeniesStaff`. */
-  denied: Denied = async () => false,
+  denied: (target: StaffTarget) => Promise<boolean> = async () => false,
 ) {
   const listeners = new Set<() => void>();
   const access = new Map<string, Access>();
@@ -112,9 +110,10 @@ export function createStaff(
     return { relay: now.relay, origin, signer: now.signer };
   };
   const key = (context: StaffContext) => `${context.signer} ${context.origin}`;
+  const fullKey = (context: StaffContext) => `${key(context)} ${context.relay}`;
   const contextKey = () => {
     const now = context();
-    return now && `${key(now)} ${now.relay}`;
+    return now && fullKey(now);
   };
 
   /** The Settings check: one probe per context while Settings stays open. */
@@ -155,9 +154,20 @@ export function createStaff(
     const attempt = (attempts.get(id) ?? 0) + 1;
     attempts.set(id, attempt);
     emit();
-    const next = await ask(backend, denied, context);
+    const next = await ask(
+      backend,
+      denied,
+      context,
+      () => contextKey() === fullKey(context),
+    );
     if (disposed || attempts.get(id) !== attempt) return;
     probing.delete(id);
+    if (!next) {
+      // Selected again, it is checked again.
+      checked.delete(fullKey(context));
+      access.delete(id);
+      return;
+    }
     // An unchanged role keeps the same session, so its reads do not rerun.
     const previous = access.get(id);
     if (!sameAccess(previous, next)) access.set(id, next);
@@ -239,7 +249,7 @@ export function createStaff(
      * held write is resent unchanged and never under another identity or host.
      */
     writes(context: StaffContext) {
-      const id = `${key(context)} ${context.relay}`;
+      const id = fullKey(context);
       let held = writes.get(id);
       if (!held) {
         held = createWrites();
@@ -256,21 +266,22 @@ export function createStaff(
      * or another identity, admin host or relay is selected.
      */
     reprobe(context: StaffContext) {
-      const now = contextKey();
-      if (looking || !retained || now !== `${key(context)} ${context.relay}`)
-        return;
+      if (looking || !retained || contextKey() !== fullKey(context)) return;
       void probe(context, true);
     },
   };
 }
 export type Staff = ReturnType<typeof createStaff>;
 
+/** Null, with nothing sent to the admin host, once the context was left. */
 async function ask(
   backend: RelayStaffBackend,
-  denied: Denied,
+  denied: (target: StaffTarget) => Promise<boolean>,
   context: StaffContext,
-): Promise<Access> {
+  current: () => boolean,
+): Promise<Access | null> {
   if (await denied(context)) return { state: "denied" };
+  if (!current()) return null;
   return toAccess(await backend.request(context, { route: "probe" }));
 }
 

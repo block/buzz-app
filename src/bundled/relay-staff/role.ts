@@ -19,11 +19,12 @@ export async function relayDeniesStaff(
   if (!isConnectedAs(connection, target)) return false;
   const { session } = connection;
   try {
-    const [event] = await session.readRemote([
+    const [event, ...others] = await session.readRemote([
       { kinds: [STAFF_ROLE_KIND], "#p": [target.signer], limit: 1 },
     ]);
     return (
       !!event &&
+      !others.length &&
       isRoleOf(event, target.signer, session.relayAuthor) &&
       JSON.parse(event.content).role === null
     );
@@ -43,4 +44,10 @@ const isConnectedAs = (
 const isRoleOf = (event: EventData, signer: string, relayAuthor?: string) =>
   event.kind === STAFF_ROLE_KIND &&
   event.pubkey === relayAuthor &&
-  event.tags.some(([name, value]) => name === "p" && value === signer);
+  names(event, "d", signer) &&
+  names(event, "p", signer);
+
+const names = (event: EventData, tag: string, signer: string) => {
+  const values = event.tags.filter(([name]) => name === tag);
+  return values.length === 1 && values[0]?.[1] === signer;
+};

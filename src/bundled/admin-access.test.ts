@@ -86,7 +86,7 @@ function setup(available = true) {
     },
   };
   const probeGate = deferred<StaffOutcome<unknown>>();
-  const request = vi.fn(() => probeGate.promise);
+  const request = vi.fn((_context: { signer: string }) => probeGate.promise);
   const discover = vi.fn(async () => "https://admin.example");
   const access = createAdminAccess(relay, reader, {
     available,
@@ -372,8 +372,28 @@ it.each([
   ],
   [
     "answer is about someone else",
-    async () => [staffRole(null, { tags: [["p", authority]] })],
+    async () => [
+      staffRole(null, {
+        tags: [
+          ["d", authority],
+          ["p", viewer],
+        ],
+      }),
+    ],
   ],
+  [
+    "answer names two people",
+    async () => [
+      staffRole(null, {
+        tags: [
+          ["d", viewer],
+          ["p", viewer],
+          ["p", authority],
+        ],
+      }),
+    ],
+  ],
+  ["answers disagree", async () => [staffRole(null), staffRole("moderator")]],
 ])("lets the admin host decide when the relay's %s", async (_name, answer) => {
   const f = setup();
   f.staffRole.mockImplementation(answer);
@@ -382,5 +402,27 @@ it.each([
   await vi.waitFor(() =>
     expect(f.access.status("buzz.relay-staff")).toBe("allowed"),
   );
+  f.access.dispose();
+});
+
+it("sends nothing for an identity left during the check, and checks it again on return", async () => {
+  const f = setup();
+  const signers = () => f.request.mock.calls.map(([context]) => context.signer);
+  const answer = deferred<unknown[]>();
+  f.staffRole.mockReturnValueOnce(answer.promise);
+  f.access.staff.ensure();
+  await vi.waitFor(() => expect(f.staffRole).toHaveBeenCalledTimes(1));
+
+  f.switchClient({ viewer: authority });
+  answer.reject(new DOMException("Stale relay read", "AbortError"));
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(signers()).toEqual([authority]);
+
+  f.staffRole.mockResolvedValue([staffRole(null)]);
+  f.switchClient({ viewer });
+  await vi.waitFor(() =>
+    expect(f.access.status("buzz.relay-staff")).toBe("denied"),
+  );
+  expect(signers()).toEqual([authority]);
   f.access.dispose();
 });

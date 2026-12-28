@@ -404,6 +404,55 @@ test("media viewer virtualizes a long thread and jumps to an unmounted collapsed
     .toBe(true);
   // DOM remains bounded after jumping deep into the thread.
   expect(await comments.locator("[data-owner]").count()).toBeLessThan(60);
+
+  // Focusing a control inside an offscreen comment and pressing Tab must move
+  // focus to the next control in that row instead of unmounting it on focusout.
+  await comments.evaluate((pane) => {
+    pane.scrollTop = 0;
+  });
+  const firstComment = comments
+    .locator("[data-review-comment]")
+    .filter({ hasText: "Review comment 0" });
+  await expect(firstComment).toBeVisible();
+  const firstCommentId = await firstComment.getAttribute("data-review-comment");
+  expect(firstCommentId).toBeTruthy();
+  await hoverMessage(firstComment);
+  const copyLink = firstComment.getByRole("button", {
+    name: "Copy link",
+    exact: true,
+  });
+  await copyLink.focus();
+  await expect(copyLink).toBeFocused();
+  const portBox = await comments.boundingBox();
+  expect(portBox).not.toBeNull();
+  await page.mouse.move(
+    portBox.x + portBox.width / 2,
+    portBox.y + portBox.height / 2,
+  );
+  for (let i = 0; i < 6; i++) {
+    await page.mouse.wheel(0, 800);
+  }
+  await expect
+    .poll(() =>
+      comments.evaluate((pane, id) => {
+        const node = pane.querySelector(`[data-review-comment="${id}"]`);
+        if (!node) return null;
+        return {
+          scrollTop: pane.scrollTop,
+          aboveViewport:
+            node.getBoundingClientRect().bottom <
+            pane.getBoundingClientRect().top - 500,
+        };
+      }, firstCommentId),
+    )
+    .toEqual({ scrollTop: expect.any(Number), aboveViewport: true });
+  await page.keyboard.press("Tab");
+  await expect(
+    firstComment.getByRole("button", {
+      name: "More message actions",
+      exact: true,
+    }),
+  ).toBeFocused();
 });
 
 test.describe("public channel preview", () => {

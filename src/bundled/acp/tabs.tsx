@@ -576,7 +576,15 @@ export function createTabs({
           setSignInStatus(
             controller.signal.aborted ? "Sign-in cancelled." : "",
           );
-          if (controller.signal.aborted) setRefocus(methodId);
+          // Only from Cancel: someone who moved on keeps their place.
+          const active = document.activeElement;
+          if (
+            controller.signal.aborted &&
+            (!active ||
+              active === document.body ||
+              active.hasAttribute("data-sign-in-cancel"))
+          )
+            setRefocus(methodId);
         }
       }
     };
@@ -818,6 +826,7 @@ export function createTabs({
                   ))}
                   {signingIn && (
                     <Button
+                      data-sign-in-cancel
                       loading={cancelling}
                       onClick={() => {
                         setCancelling(true);

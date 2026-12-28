@@ -383,6 +383,36 @@ it("returns focus from Cancel to a method an edit has disabled, which can't sign
   expect(signIn).toHaveBeenCalledTimes(1);
 });
 
+it("leaves focus where it moved while a cancel settles", async () => {
+  const check = vi.fn(async (_: Config) => ({
+    signIn: [{ id: "oauth", name: "Google" }],
+  }));
+  let settle!: () => void;
+  const signIn = vi.fn(
+    (_: Config, _id: string, signal: AbortSignal) =>
+      new Promise<void>((_resolve, reject) =>
+        signal.addEventListener("abort", () => {
+          settle = () => reject(signal.reason);
+        }),
+      ),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Sign in: Google" }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  const args = screen.getByRole("textbox", { name: "Arguments" });
+  act(() => args.focus());
+  await act(async () => settle());
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull(),
+  );
+  expect(args).toHaveFocus();
+});
+
 it("ties Sign in to the launch Check offered it for", async () => {
   const initial = await approve(start);
   const check = vi.fn(async (_: Config) => ({

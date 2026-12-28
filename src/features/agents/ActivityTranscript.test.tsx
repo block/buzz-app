@@ -1609,6 +1609,81 @@ it("preserves full thought text, literal prompt XML, and running-to-failed DOM i
   expect(rowASummary).toHaveFocus();
 });
 
+it("keeps tool results visible in Expand all when a live run becomes a cluster", () => {
+  setTranscriptView("expanded");
+  const tools = [mkTool("a"), mkTool("b")];
+  const { rerender } = render(renderTurn(tools));
+  expect(screen.getByText("out-a")).toBeVisible();
+
+  rerender(renderTurn([...tools, mkTool("c")]));
+  expect(screen.getByText("out-a")).toBeVisible();
+  expect(screen.getByText("out-c")).toBeVisible();
+});
+
+it("keeps thoughts visible in Thinking when a live automated turn ends quietly", () => {
+  setTranscriptView("thinking");
+  const items: TranscriptTurn["items"] = [
+    timerPrompt("p"),
+    { type: "thought", id: "t", at: LIVE_AT, text: "Checking rollout" },
+  ];
+  const { rerender } = render(renderTurn(items));
+  expect(screen.getByText("Checking rollout")).toBeVisible();
+
+  rerender(renderTurn(items, "ended", { endedAt: LIVE_AT + 1000 }));
+  expect(screen.getByText("Checking rollout")).toBeVisible();
+});
+
+function renderScrolledTools(tools: ToolItem[]) {
+  setTranscriptView("expanded");
+  const view = document.body.appendChild(document.createElement("div"));
+  view.style.overflowY = "auto";
+  Object.defineProperty(view, "clientHeight", { value: 150 });
+  Object.defineProperty(view, "scrollHeight", { value: 1000 });
+  render(renderTurn(tools), { container: view });
+  const rect = (top: number, height: number) =>
+    new DOMRect(0, top - view.scrollTop, 100, height);
+  screen.getByRole("article").getBoundingClientRect = () => rect(0, 1000);
+  view.scrollTop = 200;
+  fireEvent.scroll(view);
+  return rect;
+}
+
+it("holds the visible tool inside a long work cluster when reselecting Expand all", () => {
+  const rect = renderScrolledTools([mkTool("a"), mkTool("b"), mkTool("c")]);
+  const first = screen.getByText("out-a").closest("details");
+  const reading = screen.getByText("out-b").closest("details");
+  const cluster = reading?.parentElement?.closest("details");
+  if (!first || !reading || !cluster) throw new Error("Missing tool rows");
+  cluster.getBoundingClientRect = () => rect(50, cluster.open ? 800 : 30);
+  first.getBoundingClientRect = () => rect(80, first.open ? 200 : 40);
+  reading.getBoundingClientRect = () => rect(first.open ? 280 : 120, 400);
+
+  // Reopening the earlier tool shifts the one being read within the cluster.
+  toggleDetails(first, false);
+  const offset = reading.getBoundingClientRect().top;
+  act(() => setTranscriptView("expanded"));
+  expect(first.open).toBe(true);
+  expect(reading.getBoundingClientRect().top).toBe(offset);
+
+  act(() => setTranscriptView("collapsed"));
+  expect(cluster.getBoundingClientRect().top).toBe(0);
+});
+
+it("anchors the script heading when Collapse all hides a nested call", () => {
+  const rect = renderScrolledTools([
+    mkTool("script", { children: [mkTool("nested")] }),
+  ]);
+  const script = screen.getByText("out-script").closest("details");
+  const nested = screen.getByText("out-nested").closest("details");
+  if (!script || !nested) throw new Error("Missing script or nested call");
+  script.getBoundingClientRect = () => rect(50, script.open ? 800 : 30);
+  nested.getBoundingClientRect = () => rect(150, 400);
+
+  act(() => setTranscriptView("collapsed"));
+  expect(script.open).toBe(false);
+  expect(script.getBoundingClientRect().top).toBe(0);
+});
+
 it("keeps a reader-opened work cluster open across live updates and unmounts its rows when closed", () => {
   const { container, rerender } = render(
     renderTurn(["a", "b", "c"].map((id) => mkTool(id))),

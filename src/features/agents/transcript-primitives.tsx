@@ -308,11 +308,12 @@ export function Disclosure({
           (sel?.anchorNode && el.contains(sel.anchorNode)) ||
             (sel?.focusNode && el.contains(sel.focusNode)),
         );
-      const keepOpen = hasFocus || hasSelection || keepOpenRef.current;
+      const readerKeepOpen = hasFocus || hasSelection || keepOpenRef.current;
+      const keepOpen = readerKeepOpen || targetViewOpen;
       setOpenDom(el, keepOpen);
       setIsOpen(keepOpen);
-      if (keepOpen) setDrawn(true);
-      onOpenChangeRef.current?.(keepOpen);
+      if (keepOpen && (!lazy || readerKeepOpen)) setDrawn(true);
+      onOpenChangeRef.current?.(readerKeepOpen);
     } else if (prevCollapsible.current && !collapsible) {
       setOpenDom(el, true);
       setIsOpen(true);

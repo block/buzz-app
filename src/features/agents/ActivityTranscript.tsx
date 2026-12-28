@@ -206,8 +206,20 @@ type HistoryAnchor = {
     row: HTMLElement;
     entryId?: string | undefined;
     offset: number;
+    wasOpen: boolean;
   }[];
 };
+
+// The turn's entry is the article around its disclosure.
+function entryOpen(row: HTMLElement) {
+  const disclosure = row.tagName === "ARTICLE" ? row.firstElementChild : row;
+  return disclosure instanceof HTMLDetailsElement && disclosure.open;
+}
+
+// A closed script can leave its nested calls mounted and measurable.
+function insideFoldedRow(row: HTMLElement) {
+  return row.parentElement?.closest("details:not([open])");
+}
 
 /** Keeps the reader's visible row anchored when earlier history prepends above
  * a partial preview, when every reply opens or folds, and when the view changes. */
@@ -262,32 +274,28 @@ class TranscriptTimeline extends Component<{
       ...body.querySelectorAll<HTMLElement>(":scope > article"),
     ].find((article) => visible(article.getBoundingClientRect()));
     if (!turn) return null;
-    // A long row that folds comes back to the top instead of leaving view.
-    const folding =
-      (repliesChanged && !this.props.replies?.open) || choiceChanged;
-    const least = folding ? visibleTopOffset : Number.NEGATIVE_INFINITY;
-    const offset = (rect: DOMRect, folds: boolean) =>
-      folds ? Math.max(rect.top - top, least) : rect.top - top;
     const candidates: HistoryAnchor["candidates"] = [];
+    const snapshot = (row: HTMLElement, rect: DOMRect) => ({
+      row,
+      entryId: row.dataset.entry,
+      offset: rect.top - top,
+      wasOpen: entryOpen(row),
+    });
     for (const row of turn.querySelectorAll<HTMLElement>("[data-entry]")) {
+      if (insideFoldedRow(row)) continue;
       const rect = row.getBoundingClientRect();
       if (rect.top >= bottom) break;
-      if (visible(rect))
-        candidates.push({
-          row,
-          entryId: row.dataset.entry,
-          offset: offset(rect, choiceChanged || row.hasAttribute("data-reply")),
-        });
+      if (!visible(rect)) continue;
+      // Put each child before its enclosing rows, keeping them as fallbacks.
+      let index = candidates.length;
+      while (index > 0 && candidates[index - 1]?.row.contains(row)) index--;
+      candidates.splice(index, 0, snapshot(row, rect));
     }
-    candidates.push({
-      row: turn,
-      entryId: turn.dataset.entry,
-      offset: offset(turn.getBoundingClientRect(), true),
-    });
+    candidates.push(snapshot(turn, turn.getBoundingClientRect()));
     return {
       view,
       visibleTopOffset,
-      clampTop: folding,
+      clampTop: choiceChanged || (repliesChanged && !this.props.replies?.open),
       matchById: choiceChanged,
       candidates,
     };
@@ -307,37 +315,30 @@ class TranscriptTimeline extends Component<{
     if (!anchor) return;
     const body = this.props.scroll.timeline.current;
     const top = anchor.view.getBoundingClientRect().top + anchor.view.clientTop;
-    let targetRow: HTMLElement | undefined;
-    let targetOffset = 0;
-    for (const candidate of anchor.candidates) {
-      if (candidate.row.isConnected) {
-        targetRow = candidate.row;
-        targetOffset = candidate.offset;
-        break;
+    for (const { row, entryId, offset, wasOpen } of anchor.candidates) {
+      let target = row;
+      if (!row.isConnected) {
+        if (!anchor.matchById || !entryId || !body) continue;
+        const matched = body.querySelector<HTMLElement>(
+          `[data-entry="${CSS.escape(entryId)}"]`,
+        );
+        if (!matched) continue;
+        target = matched;
       }
-      if (anchor.matchById && candidate.entryId && body) {
-        const matched = [
-          ...body.querySelectorAll<HTMLElement>("[data-entry]"),
-        ].find((node) => node.dataset.entry === candidate.entryId);
-        if (matched) {
-          targetRow = matched;
-          targetOffset = candidate.offset;
-          break;
-        }
-      }
+      if (insideFoldedRow(target)) continue;
+      const rect = target.getBoundingClientRect();
+      // Keep the reader's place inside tall rows unless the row actually
+      // folded or the old offset would put it entirely behind the header.
+      const folded = wasOpen && !entryOpen(target);
+      const hidden = offset + rect.height <= anchor.visibleTopOffset;
+      const desiredOffset =
+        anchor.clampTop && (folded || hidden)
+          ? Math.max(offset, anchor.visibleTopOffset)
+          : offset;
+      anchor.view.scrollTop += rect.top - top - desiredOffset;
+      this.props.scroll.restoredTop.current = anchor.view.scrollTop;
+      break;
     }
-    if (!targetRow) return;
-    const { restoredTop } = this.props.scroll;
-    const rect = targetRow.getBoundingClientRect();
-    let desiredOffset = targetOffset;
-    if (
-      anchor.clampTop &&
-      desiredOffset + rect.height <= anchor.visibleTopOffset
-    ) {
-      desiredOffset = anchor.visibleTopOffset;
-    }
-    anchor.view.scrollTop += rect.top - top - desiredOffset;
-    restoredTop.current = anchor.view.scrollTop;
   }
 
   render() {

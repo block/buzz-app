@@ -1,5 +1,5 @@
 import { relayOrigin } from "../communities/destination";
-import { createCacheDatabase } from "../relay/cache-idb";
+import { type CacheThen, createCacheDatabase } from "../relay/cache-idb";
 import { relayPartition } from "../relay/partition";
 import type { AgentKey } from "./membership";
 import type { Agent, SessionUsage, UsageObservation } from "./service";
@@ -166,9 +166,9 @@ const ENTRIES = "entries";
 /** How long an entry outlives its last write: a session whose transcript its
  * harness deleted still counts, for at most this long. */
 const KEEP_MS = 365 * 24 * 60 * 60 * 1000;
-/** Every agent loads hundreds of megabytes in turn, each load's time running
- * while it waits. Giving up costs far more than waiting: the sources are read
- * again, and what only the cache holds is missing. */
+/** Every agent loads hundreds of megabytes at once. Giving up costs far more
+ * than waiting: the sources are read again, and what only the cache holds is
+ * missing. */
 const LIMIT_MS = 60_000;
 
 type Entry = {
@@ -200,23 +200,32 @@ export function usageCache(agent: Pick<Agent, "relay" | "owner">) {
   return found;
 }
 
-/** Each scope's saves waiting to be written together, the work under way,
- * which reads, writes and purges follow in turn, and how many purges it has
- * had: a cache made before the latest writes nothing. */
+/** Each scope's saves waiting to be written together, the writes and purges
+ * under way, which follow in turn, and how many purges it has had: a cache
+ * made before the latest writes nothing. */
 type Queue = {
   entries: Entry[];
   /** Who to tell once the waiting entries are written. */
   written: (() => void)[];
   timer?: ReturnType<typeof setTimeout> | undefined;
   writing: Promise<void>;
+  /** The loads under way. */
+  loading: Set<Promise<unknown>>;
+  /** The write of each harness's latest saves, and the latest purge, which
+   * loads wait for so as to find what they left. */
+  saving: Map<string, Promise<void>>;
+  purging: Promise<void>;
   generation: number;
 };
 const queues = new Map<string, Queue>();
 const queueOf = (scope: string) => {
-  const queue = queues.get(scope) ?? {
+  const queue: Queue = queues.get(scope) ?? {
     entries: [],
     written: [],
     writing: Promise.resolve(),
+    loading: new Set(),
+    saving: new Map(),
+    purging: Promise.resolve(),
     generation: 0,
   };
   queues.set(scope, queue);
@@ -238,25 +247,49 @@ function scopeCache(scope: string): UsageCache {
   const queue = queueOf(scope);
   const { generation } = queue;
   const current = () => generation === queue.generation;
+  // IndexedDB holds a load made after a write until every load before that
+  // write ends. So a write begins only once the loads under way have ended,
+  // which is no later than it could run, and a small load made meanwhile
+  // runs beside them.
+  const write = (
+    work: (store: IDBObjectStore, then: CacheThen) => void,
+    written?: () => void,
+  ) =>
+    (queue.writing = queue.writing
+      .then(() => Promise.allSettled(queue.loading))
+      .then(() =>
+        current()
+          ? usageDatabase()
+              .transact<void>("readwrite", ENTRIES, (tx, _done, then) =>
+                work(tx.objectStore(ENTRIES), then),
+              )
+              .then(written)
+          : undefined,
+      )
+      .catch(() => {}));
   const flush = () => {
     queue.timer = undefined;
     const { entries, written } = queue;
     queue.entries = [];
     queue.written = [];
-    queue.writing = queue.writing.then(() =>
-      current()
-        ? usageDatabase()
-            .transact<void>("readwrite", ENTRIES, (tx) => {
-              const store = tx.objectStore(ENTRIES);
-              for (const entry of entries) store.put(entry);
-            })
-            .then(() => {
-              for (const tell of written) tell();
-            })
-            .catch(() => {})
-        : undefined,
+    const saved = write(
+      (store) => {
+        for (const entry of entries) store.put(entry);
+      },
+      () => {
+        for (const tell of written) tell();
+      },
     );
+    for (const { harness } of entries) queue.saving.set(harness, saved);
   };
+  // Looked at again, as a save since the load may have renewed an entry.
+  const forget = (keys: readonly IDBValidKey[], expired: number) =>
+    void write((store, then) => {
+      for (const key of keys)
+        then(store.get(key), (entry: Entry | undefined) => {
+          if (entry && entry.savedAt < expired) store.delete(key);
+        });
+    });
   return {
     purged: generation > 0,
     load: <T, P = T>(
@@ -264,21 +297,23 @@ function scopeCache(scope: string): UsageCache {
       prefix: string,
       pick: (value: T) => P = (value) => value as unknown as P,
     ) =>
-      queue.writing.then(() =>
-        usageDatabase().transact<Map<string, Saved<P>>>(
-          "readwrite",
+      Promise.all([queue.purging, queue.saving.get(harness)]).then(() => {
+        const expired = Date.now() - KEEP_MS;
+        const old: IDBValidKey[] = [];
+        // Read-only, so that loads run beside each other.
+        const loading = usageDatabase().transact<Map<string, Saved<P>>>(
+          "readonly",
           ENTRIES,
           (tx, done, then) => {
             const found = new Map<string, Saved<P>>();
             done(found);
-            const expired = Date.now() - KEEP_MS;
             const request = tx
               .objectStore(ENTRIES)
               .openCursor(range(scope, harness, prefix));
             then(request, (cursor: IDBCursorWithValue | null) => {
               if (!cursor) return;
               const entry = cursor.value as Entry;
-              if (entry.savedAt < expired) cursor.delete();
+              if (entry.savedAt < expired) old.push(cursor.primaryKey);
               else
                 found.set(entry.key, {
                   stamp: entry.stamp,
@@ -287,8 +322,15 @@ function scopeCache(scope: string): UsageCache {
               cursor.continue();
             });
           },
-        ),
-      ),
+        );
+        queue.loading.add(loading);
+        return loading
+          .finally(() => queue.loading.delete(loading))
+          .then((found) => {
+            if (old.length) forget(old, expired);
+            return found;
+          });
+      }),
     save(harness, key, stamp, value, written) {
       if (!current()) return;
       if (written) queue.written.push(written);
@@ -322,6 +364,7 @@ export async function purgeUsageCache(scope: string) {
     }),
   );
   queue.writing = deleted.catch(() => {});
+  queue.purging = queue.writing;
   await deleted;
 }
 

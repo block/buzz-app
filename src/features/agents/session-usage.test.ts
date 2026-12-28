@@ -162,19 +162,16 @@ it("drops a community's saves not yet written when it is purged, and deletes aft
   expect(next).not.toBe(cache);
   expect(next.purged).toBe(true);
   next.save("goose", "writing", "1", {}, () => written("writing"));
-  vi.runAllTimers();
-  await Promise.resolve();
+  await vi.runAllTimersAsync();
   const purged = purgeUsageCache(scope);
   // A read begun before the purge saves nothing after it.
   next.save("goose", "late", "1", {}, () => written("late"));
-  vi.runAllTimers();
-  await Promise.resolve();
+  await vi.runAllTimersAsync();
   expect(db.log).toEqual(["put writing"]);
   expect(written).not.toHaveBeenCalled();
   db.finish();
   await purged;
-  vi.runAllTimers();
-  await Promise.resolve();
+  await vi.runAllTimersAsync();
   expect(db.log).toEqual(["put writing", "written", "delete"]);
   expect(written.mock.calls).toEqual([["writing"]]);
   vi.useRealTimers();

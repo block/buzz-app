@@ -25,13 +25,17 @@ const noop = () => {};
 /**
  * A live view of the viewer's own messages: new sends arrive without a refresh. Raising
  * `limit` reads further back; `sent.limit` follows once that read lands, and until then the
- * messages already listed stay.
+ * messages already listed stay. `sent.full` says that read reached its limit, so there may
+ * be older messages. It outlasts rows leaving the view, which doesn't read more to replace them.
  */
 export function useSent(session: RelaySession, viewer: string, limit: number) {
-  const [sent, setSent] = useState<ViewState & { limit: number }>({
+  const [sent, setSent] = useState<
+    ViewState & { limit: number; full: boolean }
+  >({
     status: "loading",
     events: [],
     limit: SENT_LIMIT,
+    full: false,
   });
   const carried = useRef<readonly ReadEvent[]>([]);
   const refresh = useRef<() => void>(noop);
@@ -58,6 +62,10 @@ export function useSent(session: RelaySession, viewer: string, limit: number) {
         ...next,
         events,
         limit: ready ? limit : last.limit,
+        full: ready
+          ? (last.full && last.limit === limit) ||
+            events.filter((event) => event.kind === 9).length >= limit
+          : last.full,
       }));
     };
     const stop = view.subscribe(update);

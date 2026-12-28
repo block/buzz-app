@@ -554,9 +554,6 @@ function ScopedPage({
   const sentLoading =
     (sent.status === "loading" || sent.status === "idle") &&
     !sent.events.length;
-  // A full read may have more behind it. Counted before unlisted conversations are left out.
-  const sentFull =
-    sent.events.filter((event) => event.kind === 9).length >= sent.limit;
 
   /** In channel, a thread opens beside its root there, as other threads' links do. */
   async function open(entry: Entry, draft: boolean, inChannel = false) {
@@ -971,7 +968,7 @@ function ScopedPage({
                   />
                 )}
               </LoadingRegion>
-              {sentFull && (
+              {sent.full && (
                 <div className={`${styles.notice} ${styles.sectionCopy}`}>
                   <p className="text-caption text-subtle">
                     Showing your latest {sent.limit} messages.

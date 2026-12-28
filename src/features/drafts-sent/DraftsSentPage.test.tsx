@@ -602,6 +602,10 @@ it("loads older sent messages, keeping the listed ones until they arrive", () =>
       ),
     );
   expect(readsPast()).toBe(100);
+  // Losing access to a listed message leaves 99 of a full read; older ones remain.
+  act(() => h.emit(sent(100).slice(1)));
+  expect(rows()).toHaveLength(98);
+  expect(screen.getByRole("button", { name: "Load older" })).toBeVisible();
 
   // The wider view starts empty, then fails once: nothing listed goes away.
   act(() => h.emit(sent(100), "loading"));

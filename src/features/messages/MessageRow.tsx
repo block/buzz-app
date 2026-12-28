@@ -287,8 +287,7 @@ export type MessageRowProps = {
   layout?: "timeline" | "thread" | "continuation";
   /** A nested reply: the small avatar in bubbles, the chosen size in a flat list. */
   compactAvatar?: boolean;
-  /** The small avatar in every density, for rows beside other content such
-   * as media comments. */
+  /** Use the small avatar in every density for huddle discussions. */
   smallAvatar?: boolean;
   viewer?: string | undefined;
   stackPrevious?: boolean;

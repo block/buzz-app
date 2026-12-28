@@ -21,8 +21,6 @@ const neverUnread = () => false;
 
 export type ThreadReplyItemsOptions = Readonly<{
   root?: ChannelMessage | undefined;
-  /** Thread root id when the root row itself is not displayed (e.g. media review comments). */
-  rootId?: string | undefined;
   loadedRows: readonly ChannelMessage[];
   tree: ReturnType<typeof replyTree>;
   branchReplies?: ReadonlyMap<string, readonly ChannelMessage[]> | undefined;
@@ -56,7 +54,7 @@ export function projectThreadReplyItems(
   const { root, tree, expanded, lineRow } = options;
   const expandedActivity = options.expandedActivity ?? EMPTY_SET;
   const unread = options.unread ?? neverUnread;
-  const rootId = options.rootId ?? root?.id;
+  const rootId = root?.id;
   const ownerOf = new Map<string, string>();
   const activityGroups: ActivityPresentation[] = [];
   let previousReply: ChannelMessage | undefined = root;

@@ -347,6 +347,29 @@ it("signs in with a method Check offers, cancels it, and checks again after one 
   expect(check).toHaveBeenCalledTimes(2);
 });
 
+it("ties Sign in to the launch Check offered it for", async () => {
+  const initial = await approve(start);
+  const check = vi.fn(async (_: Config) => ({
+    signIn: [{ id: "oauth", name: "Google" }],
+  }));
+  const signIn = vi.fn(async () => {});
+  const { outside } = mount(check, initial, 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  const google = await screen.findByRole("button", { name: "Sign in: Google" });
+  // An unsaved harness choice can't sign in to the saved one.
+  await userEvent.click(screen.getByRole("combobox", { name: "Harness" }));
+  await userEvent.click(
+    await screen.findByRole("option", { name: "Custom command" }),
+  );
+  expect(google).toBeDisabled();
+  // A launch saved elsewhere drops the result checked for the old one.
+  outside(await approve({ ...start, args: ["acp", "--other"] }));
+  expect(screen.queryByRole("button", { name: "Sign in: Google" })).toBeNull();
+  expect(signIn).not.toHaveBeenCalled();
+});
+
 it("won't save a new launch while Check runs, so its result stays current", async () => {
   let finish!: (text: string) => void;
   const check = vi.fn(

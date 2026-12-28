@@ -699,20 +699,34 @@ export class AcpProcess {
   }
 
   /** Signs the user in with `methodId`, which can wait as long as they take.
-   * Once `signal` aborts it asks the harness to cancel the request and
-   * rejects with the signal's reason, whatever the harness answers later. */
+   * Once `signal` aborts it asks the harness to cancel the request, gives
+   * that a moment to be delivered and answered, and rejects with the
+   * signal's reason, whatever the harness answers. */
   async authenticate(methodId: string, signal: AbortSignal) {
     signal.throwIfAborted();
     const answer = this.request("authenticate", { methodId });
+    answer.catch(() => undefined);
     // `request` numbers its call before it returns.
     const requestId = this.requests;
-    const cancel = () => this.notify("$/cancel_request", { requestId });
-    signal.addEventListener("abort", cancel, { once: true });
     try {
       await abortable(answer, signal);
-    } finally {
-      signal.removeEventListener("abort", cancel);
-      answer.catch(() => undefined);
+    } catch (error) {
+      if (!signal.aborted) throw error;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.allSettled([
+          this.write({
+            jsonrpc: "2.0",
+            method: "$/cancel_request",
+            params: { requestId },
+          }),
+          answer,
+        ]),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, STOP_TIMEOUT_MS);
+        }),
+      ]).finally(() => clearTimeout(timer));
+      throw signal.reason;
     }
   }
 

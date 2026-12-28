@@ -171,6 +171,12 @@ export function fakeHarness(
           const message = JSON.parse(line) as Message;
           fake.received.push(message);
           const { id, method, params = {} } = message;
+          // A request it holds open answers its cancellation, as `agy` does.
+          if (method === "$/cancel_request")
+            send({
+              id: params.requestId as number,
+              error: { code: -32800, message: "Sign-in was cancelled." },
+            });
           if (!method || id === undefined || options.silent?.includes(method))
             continue;
           const error =

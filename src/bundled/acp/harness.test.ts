@@ -294,6 +294,39 @@ describe("sign-in", () => {
     expect(harness?.killed).toBe(true);
   });
 
+  it("writes Cancel before it stops a harness whose input is slow", async () => {
+    const fake = fakeHarness({ silent: ["authenticate"] });
+    let cancelledBeforeKill: boolean | undefined;
+    const spawn: typeof fake.spawn = async (id, options) => {
+      const process = await fake.spawn(id, options);
+      return {
+        ...process,
+        write: async (data) => {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          await process.write(data);
+        },
+        kill: async () => {
+          cancelledBeforeKill ??=
+            fake.harnesses[0]?.sent("$/cancel_request").length === 1;
+          await process.kill();
+        },
+      };
+    };
+    const controller = new AbortController();
+    const signing = signIn(
+      spawn,
+      await confirmed(),
+      "oauth",
+      controller.signal,
+    );
+    await vi.waitFor(() =>
+      expect(fake.harnesses[0]?.sent("authenticate")).toHaveLength(1),
+    );
+    controller.abort(new Error("Sign-in was cancelled"));
+    await expect(signing).rejects.toThrow("Sign-in was cancelled");
+    expect(cancelledBeforeKill).toBe(true);
+  });
+
   it("reports a sign-in the harness refuses", async () => {
     const fake = fakeHarness({
       errors: {

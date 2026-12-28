@@ -413,7 +413,9 @@ export function createTabs({
       setConfirming(undefined);
     const [confirmError, setConfirmError] = useState("");
     const [checking, setChecking] = useState(false);
-    const [checked, setChecked] = useState<{
+    const [lastCheck, setChecked] = useState<{
+      /** The saved launch it checked; another one's result is stale. */
+      launch: string;
       ready: boolean;
       text: string;
       signIn?: SignInNeeded["signIn"];
@@ -426,6 +428,7 @@ export function createTabs({
     const [signingIn, setSigningIn] = useState(false);
     const [signInError, setSignInError] = useState("");
     const savedLaunch = launchOf(saved);
+    const checked = lastCheck?.launch === savedLaunch ? lastCheck : undefined;
     useEffect(
       () => () => {
         if (signing.current?.launch === savedLaunch)
@@ -511,12 +514,14 @@ export function createTabs({
     const runCheck = async () => {
       setChecking(true);
       setChecked(undefined);
+      setSignInError("");
       try {
         const result = await check(saved);
         setChecked(
           typeof result === "string"
-            ? { ready: result === READY, text: result }
+            ? { launch: savedLaunch, ready: result === READY, text: result }
             : {
+                launch: savedLaunch,
                 ready: false,
                 text:
                   result.signIn.length > 0
@@ -526,7 +531,11 @@ export function createTabs({
               },
         );
       } catch (reason) {
-        setChecked({ ready: false, text: message(reason) });
+        setChecked({
+          launch: savedLaunch,
+          ready: false,
+          text: message(reason),
+        });
       } finally {
         setChecking(false);
       }
@@ -560,7 +569,11 @@ export function createTabs({
       );
     };
     return (
-      <SettingsForm form={form} onSubmit={submit} disabled={checking}>
+      <SettingsForm
+        form={form}
+        onSubmit={submit}
+        disabled={checking || signingIn}
+      >
         {identity && settingsHost?.typeControl?.(form.configChanged)}
         {launch && (
           <>
@@ -758,7 +771,14 @@ export function createTabs({
                   {checked.signIn.map((method) => (
                     <Button
                       key={method.id}
-                      disabled={signingIn || checking || form.unavailable}
+                      disabled={
+                        form.unavailable ||
+                        configChanged ||
+                        !current ||
+                        busy ||
+                        checking ||
+                        signingIn
+                      }
                       title={method.description}
                       onClick={() => void runSignIn(method.id)}
                     >

@@ -2141,6 +2141,136 @@ it("an untagged reply to your message or in a thread you follow asks the relay f
   expect(reads()).toBe(followed + 1);
 });
 
+it("a reply in a new DM's thread shows the thread when it arrives before the DM is listed", async () => {
+  vi.useFakeTimers();
+  const h = setup();
+  const root = message(h.peer, DM_UUID, "root", 20);
+  const dm = conversationRow(DM_UUID, { kind: "dm", preview: root.id });
+  for (let read = 0; read < 4; read++)
+    h.relay.read({ rows: [], totals: null, marker: "100.5" });
+  await vi.advanceTimersByTimeAsync(30_000);
+  // The read for the new DM is answered from before the reply.
+  const { request } = h.relay.host;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const replies = [
+    { rows: [dm], totals: totals({ dm: 1 }), marker: "100.6" },
+    {
+      rows: [dm, threadRow(root.id, DM_UUID)],
+      totals: totals({ dm: 1, thread: 1 }),
+      marker: "100.7",
+    },
+  ];
+  let reads = 0;
+  h.relay.host.request = async (path, body, signal) => {
+    if (body !== undefined || !path.startsWith("/me/activity"))
+      return request(path, body, signal);
+    const answer = replies[Math.min(reads++, 1)];
+    if (reads === 1) await held;
+    return new Response(JSON.stringify(answer));
+  };
+  h.receive([
+    roster(h.relayKey, DM_UUID, [h.viewer.pubkey, h.peer.pubkey], 19),
+    metadata(h.relayKey, DM_UUID, "dm", 19, [["t", "dm"]]),
+  ]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(reads).toBe(1);
+  const reply = message(h.peer, DM_UUID, "reply", 21, [
+    ["e", root.id, "", "root"],
+    ["e", root.id, "", "reply"],
+  ]);
+  h.receive([root, reply], { phase: "live", channelId: DM_UUID });
+  release();
+  await vi.advanceTimersByTimeAsync(5_000);
+  const rows = h.session.relayActivity?.snapshot().rows;
+  expect(rows?.has(`dm:${DM_UUID}`)).toBe(true);
+  expect(rows?.get(`thread:${root.id}`)?.unread).toBe(true);
+});
+
+it.each([
+  ["focus", true, 1],
+  ["slow focus", false, 1],
+  ["reply to me", false, 2],
+  ["burst", false, 1],
+  ["two focuses", true, 2],
+  ["two focuses", false, 2],
+] as const)(
+  "known DM thread after %s (DM listed: %s)",
+  async (scenario, listed, expected) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", new EventTarget());
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const h = setup();
+    const root = message(
+      scenario === "reply to me" ? h.viewer : h.peer,
+      DM_UUID,
+      "root",
+      20,
+    );
+    const reply = (at: number) =>
+      message(h.peer, DM_UUID, "reply", at, [
+        ["e", root.id, "", "root"],
+        ["e", root.id, "", "reply"],
+      ]);
+    const first = reply(21);
+    const latest = scenario === "burst" ? reply(22) : first;
+    const dm = conversationRow(DM_UUID, { kind: "dm", preview: root.id });
+    for (let i = 0; i < 4; i++)
+      h.relay.read({ rows: listed ? [dm] : [], totals: null, marker: "100.5" });
+    h.receive([
+      roster(h.relayKey, DM_UUID, [h.viewer.pubkey, h.peer.pubkey], 19),
+      metadata(h.relayKey, DM_UUID, "dm", 19, [["t", "dm"]]),
+    ]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(h.session.relayActivity?.snapshot().rows.has(`dm:${DM_UUID}`)).toBe(
+      listed,
+    );
+    let reads = 0;
+    const { request } = h.relay.host;
+    h.relay.host.request = async (path, body, signal) => {
+      if (body !== undefined || !path.startsWith("/me/activity"))
+        return request(path, body, signal);
+      reads++;
+      if (reads === 1 && scenario !== "burst")
+        await new Promise<void>((resolve) =>
+          setTimeout(resolve, scenario === "slow focus" ? 1100 : 500),
+        );
+      return new Response(
+        JSON.stringify({
+          rows: [dm, threadRow(root.id, DM_UUID, { preview: latest.id })],
+          totals: totals({ dm: 1, thread: 1 }),
+          marker: "100.6",
+        }),
+      );
+    };
+    const live = { phase: "live", channelId: DM_UUID } as const;
+    h.receive([root]);
+    h.receive([first], live);
+    if (scenario === "burst") {
+      await vi.advanceTimersByTimeAsync(600);
+      h.receive([latest], live);
+    } else {
+      await vi.advanceTimersByTimeAsync(100);
+      window.dispatchEvent(new Event("focus"));
+      if (scenario === "two focuses") {
+        await vi.advanceTimersByTimeAsync(200);
+        window.dispatchEvent(new Event("focus"));
+        await vi.advanceTimersByTimeAsync(500);
+        expect(reads).toBe(2);
+      }
+    }
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(
+      h.session.relayActivity?.snapshot().rows.get(`thread:${root.id}`)?.unread,
+    ).toBe(true);
+    expect(reads).toBe(expected);
+  },
+);
+
 // The roster reloads after a clear, and a joined channel reads the list.
 it("clearing the cache reads the relay list from page one again", async () => {
   vi.useFakeTimers();

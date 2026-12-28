@@ -6166,6 +6166,7 @@ export function createRelaySession(
         recent.peek(id)?.event ?? retainedEvent(id) ?? unread.event(id),
       author: (id) => findEvidence(id)?.pubkey,
       canParticipate: (id) => channels.canParticipate(id),
+      isDm: (id) => channelDms.get(id) === true,
       followed: (channelId, rootId) =>
         threadFollows.read().get(`${channelId}:${rootId}`) === true,
       followerMuted: followerMutedPreference,

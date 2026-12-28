@@ -251,6 +251,8 @@ export type LiveActivityMessage = Readonly<{
   relayed?: boolean;
   /** Whether the message tags the viewer with `p`. */
   mentionsViewer?: boolean;
+  /** A DM known from channel details, even before its Activity row loads. */
+  knownDm?: boolean;
   /** Someone else's reply to a message of yours, or in a thread you follow. */
   listsThread?: boolean;
 }>;
@@ -2366,7 +2368,10 @@ export class ActivityStore {
     const missingThread = !!rootId && !this.list.rows.has(`thread:${rootId}`);
     if (checkOwn || mentions || (missingThread && message.listsThread))
       this.scheduleCheck();
-    else if (missingThread && this.list.rows.has(`dm:${channelId}`))
+    else if (
+      missingThread &&
+      (message.knownDm || this.list.rows.has(`dm:${channelId}`))
+    )
       this.scheduleCheck(0, { channelId, rootId, id: message.id });
   }
 

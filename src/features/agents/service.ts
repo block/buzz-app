@@ -206,6 +206,7 @@ import {
   agentPageRecovered,
   agentStorage,
   executionStorage,
+  usingAgentStorageFallback,
   type AgentStore,
 } from "./state";
 import { MentionListeners } from "./mention-listeners";
@@ -293,6 +294,10 @@ import { agentKey, pubkeyOf, type AgentKey } from "./membership";
 import {
   readArchiveUnchecked,
   readRecords,
+  readSharedChannels,
+  sharedChannelsKey,
+  SHARED_CHANNELS_PREFIX,
+  type SharedChannels,
   recordKey,
   sameTimerState,
   savedTimerMoved,
@@ -849,6 +854,10 @@ export function connectAgent(
 let prepareAgentRestart: (
   service: AgentsService,
 ) => Promise<(() => Promise<void>) | null>;
+let restartMarkOf: (service: AgentsService) => {
+  save: () => Promise<void>;
+  clear: () => Promise<void>;
+};
 /** Restart admission belongs to the host. Cordis exposes service methods
  * to plugins, including methods omitted from the plugin's TypeScript type. */
 export function agentRestartControls(service: AgentsService) {
@@ -857,6 +866,8 @@ export function agentRestartControls(service: AgentsService) {
     hasPendingWork: () => runners.hasPendingWork(),
     holdStarts: () => runners.holdStarts(),
     holdForRestart: () => prepareAgentRestart(service),
+    /** For a restart a person chose, which holds no agent and so never waits. */
+    restartMark: restartMarkOf(service),
   };
 }
 
@@ -864,6 +875,14 @@ export class AgentsService extends Service implements Agents {
   static {
     bindOwn = (service, agent, live) => service.#connectAgent(agent, live);
     prepareAgentRestart = (service) => service.#holdForRestart();
+    restartMarkOf = (service) => ({
+      // Progress first: a saved start time alone reads back over heard mentions.
+      save: async () => {
+        await runnersOf(service).saveProgress();
+        await service.mentionListeners.prepareRestart();
+      },
+      clear: () => service.mentionListeners.cancelRestart(),
+    });
   }
   private readonly sessionAdmissions;
   readonly invocationSubthreads = true as const;
@@ -1029,6 +1048,7 @@ export class AgentsService extends Service implements Agents {
   /** Each membership's settings as saved, by key, and as the owner and the
    * agent see them. Its home record also keeps the agent's config. */
   private records: Record<AgentKey, AgentRecord>;
+  private readonly sharedChannels: Map<string, SharedChannels>;
   /** Each membership's last change in its queue, until it settles. */
   private readonly changes = new Map<AgentKey, Promise<void>>();
   /** How many changes other than timer progress each membership has queued. */
@@ -1253,6 +1273,7 @@ export class AgentsService extends Service implements Agents {
     void migrateWatchFilters(storage);
     void migrateWatchKeywords(storage);
     this.records = readRecords(storage);
+    this.sharedChannels = readSharedChannels(storage);
     void splitLegacyRecords(storage, this.records);
     void splitLegacyCheckpoints(storage);
     this.unfinished = freezeArray(readUnfinished(storage));
@@ -2246,6 +2267,7 @@ export class AgentsService extends Service implements Agents {
           interrupted: freezeArray([]),
           resumedAutomatically: freezeArray([]),
           syncsTeams: false,
+          agentsRead: false,
         });
         this.notify();
       };
@@ -5337,6 +5359,27 @@ export class AgentsService extends Service implements Agents {
       onRevision,
     );
   }
+  async setSharedChannels(key: AgentKey, value: SharedChannels) {
+    const agent = this.liveMember(key);
+    if (!agent || agent.protection || !this.liveAgent(key))
+      throw new Error("This agent's settings aren't available here");
+    this.refuseUnfinishedRemoval(key);
+    if (usingAgentStorageFallback())
+      throw new Error(
+        "Agent storage is unavailable. Restart Buzz before changing shared channel settings.",
+      );
+    const preference = sharedChannelsKey(agent);
+    const saved = Object.freeze({
+      minimizeMentions: value.minimizeMentions === true,
+      keepExpandedForOwner: value.keepExpandedForOwner === true,
+    });
+    await this.queued(agent.pubkey, async () => {
+      await this.storage.set(preference, JSON.stringify(saved));
+      this.sharedChannels.set(preference, saved);
+      this.update();
+    });
+  }
+
   async setMcp(key: AgentKey, list: McpList) {
     const agent = this.liveAgent(key);
     if (!agent) throw new Error("This agent isn't here");
@@ -8869,6 +8912,13 @@ export class AgentsService extends Service implements Agents {
     else if (!next) {
       if (this.storage.get(recordKey(key)) !== null)
         await removeRecord(this.storage, key);
+      // The home record lasts until the last membership is removed.
+      for (const preference of this.sharedChannels.keys()) {
+        if (!preference.startsWith(`${SHARED_CHANNELS_PREFIX}${key}:`))
+          continue;
+        await this.storage.set(preference, null);
+        this.sharedChannels.delete(preference);
+      }
       await removeSessionPrompts(this.storage, key);
       await removeStandaloneSessions(this.storage, key);
       await removeAttentionWakes(this.storage, key);
@@ -9305,6 +9355,18 @@ export class AgentsService extends Service implements Agents {
       },
     };
   }
+  private sharedChannelsFor(agent: Agent | Member) {
+    return agent.protection
+      ? undefined
+      : this.sharedChannels.get(sharedChannelsKey(agent));
+  }
+  private withSharedChannels(agent: Agent): Agent {
+    const sharedChannels = this.sharedChannelsFor(agent);
+    // Keep the same config object so an open form retains its draft.
+    return agent.sharedChannels === sharedChannels
+      ? agent
+      : Object.freeze({ ...agent, sharedChannels });
+  }
   private view(identity: Member, record: AgentRecord): Agent {
     const editor = this.editorConfig(identity, record.config as object);
     const executionBinding = this.executions.read(identity.key);
@@ -9332,6 +9394,7 @@ export class AgentsService extends Service implements Agents {
       }),
       ...(attentionProblem && { attentionProblem }),
       config: editor?.config ?? record.config,
+      sharedChannels: this.sharedChannelsFor(identity),
       ...(editor && { configBase: editor.base }),
       ...(editor?.problem && { configProblem: editor.problem }),
       ...(this.archiveUnchecked(identity.key) && { archiveUnchecked: true }),
@@ -10254,7 +10317,8 @@ export class AgentsService extends Service implements Agents {
         connection.since = now ? Math.floor(Date.now() / 1000) : undefined;
         if (!now) connection.dropped = Math.floor(Date.now() / 1000);
       }
-      if (now && !connected) {
+      const reconnected = now && !connected;
+      if (reconnected) {
         this.sync();
         this.refreshCore(heard);
         void this.moveTeams(origin, true);
@@ -10264,7 +10328,7 @@ export class AgentsService extends Service implements Agents {
       const wasProven = proven;
       proven = now && !session.live.snapshot().checking;
       if (proven && !wasProven) runnersOf(this).tick();
-      runnersOf(this).catchUp(false);
+      runnersOf(this).catchUp(false, reconnected ? heard : undefined);
       runnersOf(this).relayChanged();
     });
     // A roster the relay confirms decides the events held for it.
@@ -10313,6 +10377,7 @@ export class AgentsService extends Service implements Agents {
       }
       alive.push(
         prior &&
+          prior.owner === identity.owner &&
           prior.name === identity.name &&
           prior.picture === identity.picture &&
           prior.type === identity.type &&
@@ -10333,7 +10398,7 @@ export class AgentsService extends Service implements Agents {
           prior.configProblem === editor?.problem &&
           prior.archiveUnchecked === this.archiveUnchecked(identity.key) &&
           prior.deleting === identity.deleting
-          ? prior
+          ? this.withSharedChannels(prior)
           : this.view(identity, record),
       );
     }
@@ -10372,12 +10437,14 @@ export class AgentsService extends Service implements Agents {
       next.length === prior.length &&
       next.every((agent, index) => agent === prior[index]);
     const syncsTeams = !!selected && this.communityConfigs.has(selected);
+    const agentsRead = !!selected && this.listings.has(selected);
     if (
       !same(agents, this.state.agents) ||
       !same(running, this.state.running) ||
       interruptedChanged ||
       !same(interrupted, this.state.interrupted) ||
-      syncsTeams !== !!this.state.syncsTeams
+      syncsTeams !== !!this.state.syncsTeams ||
+      agentsRead !== !!this.state.agentsRead
     ) {
       this.state = Object.freeze({
         ...this.state,
@@ -10385,6 +10452,7 @@ export class AgentsService extends Service implements Agents {
         running: freezeArray(running),
         interrupted: freezeArray(interrupted),
         syncsTeams,
+        agentsRead,
       });
       this.notify();
       notified = true;

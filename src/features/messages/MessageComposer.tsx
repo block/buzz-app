@@ -87,7 +87,12 @@ import {
   messageEditDraft,
   messageEditText,
 } from "./message-edit";
-import { MEDIA_TARGET_TAG, type ChannelMessage } from "../relay/contracts";
+import {
+  MEDIA_TARGET_TAG,
+  type ChannelMessage,
+  type ChannelSummary,
+} from "../relay/contracts";
+import { channelAt } from "../relay/list-index";
 import { useListedChannel } from "../relay/listed-channel";
 import { FileDropOverlay } from "./FileDropOverlay";
 import { useFileDrop } from "./use-file-drop";
@@ -171,7 +176,7 @@ import {
 } from "./background-upload";
 import { BackgroundUploadStatus } from "./BackgroundUploadStatus";
 import { splitPartition } from "../relay/partition";
-import { selectProfiles } from "../relay/profile-selection";
+import { useProfiles } from "../relay/react";
 import {
   attachmentMarkdown,
   imetaAttachments,
@@ -195,13 +200,9 @@ import {
 } from "react";
 import { fullSession, type ComposerSession } from "./composer-session";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
-import {
-  draftTokens,
-  messageTokenTags,
-  signMessageTokens,
-} from "./message-tokens";
+import { signMessageTokens } from "./message-tokens";
+import { draftChips, draftReferences } from "./draft-message";
 import { chipLabel } from "./composer-token";
-import { teamMentionTags } from "../relay/team-mentions";
 import type { RelaySession } from "../relay/session";
 import {
   conflictDraftKey,
@@ -221,7 +222,7 @@ import styles from "./Messages.module.css";
 import { messageViewKey } from "./view-key";
 import { isEmojiOnly, usesLargeEmojiPresentation } from "./emoji-size";
 import {
-  draftTeams,
+  hasDraftContent,
   withoutSpans,
   legacyFollowupDraft,
   MAX_DRAFT_GIFS,
@@ -255,7 +256,14 @@ import {
 import { ComposerLinkDialog } from "./ComposerLinkDialog";
 import { ComposerLinkMenu } from "./ComposerLinkMenu";
 import { ComposerFormattingTools } from "./ComposerFormattingTools";
-import { AttachRow, ComposerToolMenu, FormattingRow } from "./ComposerToolMenu";
+import {
+  AttachRow,
+  ComposerToolMenu,
+  FormattingRow,
+  InstalledToolRows,
+} from "./ComposerToolMenu";
+import { PluginDialogFocus } from "../plugin-ui/dialog-focus";
+import { useInstalledTools } from "./useInstalledTools";
 import { type FoldSlot, useToolbarFold } from "./useToolbarFold";
 import { useMarkdownAsTypedPreference } from "./markdown-input-preference";
 import { AgentsContext, useSessionState } from "../agents/react";
@@ -305,7 +313,7 @@ import { avatarMedia } from "../../shared/avatar-source";
 import { followUpBehaviorPreference } from "./follow-up-preference";
 import { followUpQueue } from "./follow-up-queue";
 import { followUpMessage } from "./follow-up-message";
-import { heldBySendGate } from "./outgoing-message";
+import { heldBySendGate, requestOutgoingTitle } from "./outgoing-message";
 import { QueuedFollowUps } from "./QueuedFollowUps";
 import {
   carryHeldDraft,
@@ -334,6 +342,8 @@ const noChannels: ReturnType<ComposerSession["channels"]["list"]> = {
 const noSubscription = () => () => {};
 const noAgents: readonly string[] = [];
 const cannotOpen = () => false;
+const writableChannel = (channel: ChannelSummary | undefined) =>
+  !!channel && !channel.readOnly && !channel.archived;
 
 type DraftSaveResult = "saved" | "changed" | "failed";
 type FlushDraft = () => DraftSaveResult | undefined;
@@ -583,6 +593,9 @@ export type MessageComposerProps = {
     unsaved?: ((held: boolean) => void) | undefined;
     /** Hears each edit, whether or not saving it succeeded. */
     onDraftChange?: ((draft: MentionDraft) => void) | undefined;
+    /** Hears the draft a composer opens with, when it has content: a saved,
+     * recovered or initial one. `onDraftChange` doesn't report it. */
+    onDraftRestore?: ((draft: MentionDraft) => void) | undefined;
     /** False when the host's own button submits: Enter still does. */
     sendButton?: false;
     /** Below the composer's own limit when the host's payload is smaller. */
@@ -874,11 +887,7 @@ function Composer({
   const listed =
     session.channels?.get || soloConversation ? session.channels : undefined;
   const channels = () => (listed?.list() ?? noChannels).channels;
-  const writable = useListedChannel(
-    listed,
-    channelId,
-    (channel) => !!channel && !channel.readOnly && !channel.archived,
-  );
+  const writable = useListedChannel(listed, channelId, writableChannel);
   const readOnly = !submission && !!session.channels?.get && !writable;
   const { cached, readingOnly } = useComposerWrites(
     session,
@@ -1219,6 +1228,16 @@ function Composer({
       : { value: saved, applied, automatic: false };
   });
   const [value, updateDraft] = useState(initial.value);
+  // Effects run again when a hidden <Activity> is shown, but `initial` is then
+  // older than the draft, so report it only once.
+  const restoreReported = useRef(false);
+  const reportRestored = useEffectEvent(() => {
+    if (restoreReported.current) return;
+    restoreReported.current = true;
+    if (hasDraftContent(initial.value))
+      submission?.onDraftRestore?.(initial.value);
+  });
+  useEffect(() => reportRestored(), []);
   // The seed applied, or settled by the user's edit, for this draft key and
   // message, and whether content the user put in has closed seeding, each
   // until the composer is shown again.
@@ -4615,10 +4634,7 @@ function Composer({
     let releaseAdded = () => {};
     let handedOff = false;
     try {
-      const tokens = draftTokens(captured);
-      messageTokenTags(tokens);
-      const teams = draftTeams(captured);
-      teamMentionTags(teams);
+      const { tokens, teams } = draftChips(captured);
       if (command && onCommand) {
         const handled = onCommand(command, attempt.signal);
         if (handled !== false) {
@@ -4885,30 +4901,25 @@ function Composer({
           recipients = recipients.filter((key) => !references.includes(key));
         }
       }
-      // A quiet name is a reference, unless the message also tags them: a
-      // key in both lists is addressed (mentions README §8).
-      references = [
-        ...new Set([
-          ...references,
-          ...quietNamed
-            .map((person) => person.pubkey)
-            .filter((key) => !recipients.includes(key)),
-        ]),
-      ];
-      if (references.length > MAX_QUIET) throw new Error(QUIET_LIMIT);
-      attempt.signal.throwIfAborted();
-      if (sendingFiles().some((item) => item.status === "error")) return;
-      if (
-        valueRef.current !== captured ||
-        !sameAttachmentSelection(sendingFiles(), capturedAttachments)
-      )
-        return;
-      const preparedRevision = viewRevision(scope, draftKey);
-      if (preparedRevision !== savedRevision) {
+      // A quiet name is a reference, unless the message also tags them
+      // (mentions README §8).
+      references = draftReferences(captured, recipients, references);
+      const draftReady = () => {
+        attempt.signal.throwIfAborted();
+        if (sendingFiles().some((item) => item.status === "error"))
+          return false;
+        if (
+          valueRef.current !== captured ||
+          !sameAttachmentSelection(sendingFiles(), capturedAttachments)
+        )
+          return false;
+        const preparedRevision = viewRevision(scope, draftKey);
+        if (preparedRevision === savedRevision) return true;
         diagnose("send-prepare-conflict", savedRevision, preparedRevision);
         reportConflict();
-        return;
-      }
+        return false;
+      };
+      if (!draftReady()) return;
       const content =
         threadRootId && mediaTimeSeconds !== undefined
           ? mediaTimeReply(mediaTimeSeconds, composerMarkdown(captured))
@@ -4952,6 +4963,21 @@ function Composer({
         }
         if (!current()) return;
       }
+      const threadTitle =
+        !threadRootId && !captured.forward && !replaced && host
+          ? requestOutgoingTitle(
+              extensions?.outgoingTitlePolicies,
+              host,
+              channelId,
+              recipients,
+            )
+          : undefined;
+      // A contribution can synchronously change drafts or permissions.
+      if (
+        threadTitle !== undefined &&
+        (!draftReady() || !writableChannel(channelAt(channels(), channelId)))
+      )
+        return;
       // Every prompt passed, so this message goes out to who was declined.
       oldAgents.decline(declinedImports);
       // The reader keeps the reply this draft is aimed at beside the draft. A
@@ -5028,6 +5054,7 @@ function Composer({
                 uploaded,
                 references,
                 sentPicks,
+                ...(threadTitle ? [true] : []),
               );
           if (replaced)
             return main.scheduledSends
@@ -5161,7 +5188,7 @@ function Composer({
               ...(mediaTargetUrl || broadcast ? [mediaTargetUrl] : []),
               ...(broadcast ? [true] : []),
             )
-          : references.length || tuned
+          : references.length || tuned || threadTitle
             ? sender.messages.send(
                 channelId,
                 content,
@@ -5169,7 +5196,8 @@ function Composer({
                 uploaded,
                 undefined,
                 references,
-                ...(tuned ? [sentPicks] : []),
+                ...(tuned || threadTitle ? [sentPicks] : []),
+                ...(threadTitle ? [true] : []),
               )
             : sender.messages.send(channelId, content, recipients, uploaded);
       }
@@ -5215,6 +5243,7 @@ function Composer({
                   ? { parentId: replyParentId }
                   : {}),
                 ...(broadcast ? { broadcast: true } : {}),
+                ...(threadTitle ? { threadTitle: true } : {}),
                 text: content,
                 recipients,
                 references,
@@ -5715,7 +5744,9 @@ function Composer({
     return () => {
       if (!held) return;
       held = false;
-      setMenuHolds((count) => count - 1);
+      // Let the closing popup hand focus back to More tools first. If
+      // the row then unfolds, the toolbar can return focus to the draft.
+      queueMicrotask(() => setMenuHolds((count) => count - 1));
     };
   }, []);
   // Four or more tagged people add a last step, down to one face and a count.
@@ -5752,10 +5783,28 @@ function Composer({
   const hasProject = !!project;
   const rowTools = useComposerToolOrder(extensions?.tools);
   const sendTools = useComposerToolOrder(extensions?.tools, "send");
+  const installedTools = useMemo(
+    () =>
+      new Set(
+        [...rowTools, ...sendTools]
+          .filter((tool) => tool.installed)
+          .map((tool) => tool.key),
+      ),
+    [rowTools, sendTools],
+  );
+  const {
+    out: toolsInUse,
+    rows: toolButtons,
+    press: pressTool,
+    dialogFocus,
+    focusToolbar,
+  } = useInstalledTools(toolbarRow, installedTools.size > 0, input);
   const foldSlots = useMemo(() => {
     // The row's own order, left to right, past the recipients.
     const row = [
-      ...rowTools.filter((tool) => tool.folds),
+      ...rowTools.filter(
+        (tool) => tool.folds && !toolsInUse.includes(tool.key),
+      ),
       ...(canAttach ? [{ key: "attach", order: attachOrder }] : []),
       ...(!markdownAsTyped
         ? [{ key: "formatting", order: formattingOrder }]
@@ -5769,7 +5818,9 @@ function Composer({
       ...(models.shown ? ["model"] : []),
       ...(hasProject ? ["workspace"] : []),
       ...(!editing.target
-        ? sendTools.filter((tool) => tool.folds).map((tool) => tool.key)
+        ? sendTools
+            .filter((tool) => tool.folds && !toolsInUse.includes(tool.key))
+            .map((tool) => tool.key)
         : []),
     ].reverse();
     const slots: FoldSlot[] = order.map((id) => ({ id, kind: "control" }));
@@ -5783,6 +5834,7 @@ function Composer({
   }, [
     rowTools,
     sendTools,
+    toolsInUse,
     canAttach,
     markdownAsTyped,
     scheduled,
@@ -5796,15 +5848,10 @@ function Composer({
     toolbarRow,
     foldSlots,
     voice.capturing || schedulePicker || menuHolds > 0,
-    // Folded, the menu's button stands in for what left; unfolded, the draft.
-    (folded) => {
-      const more = folded.size
-        ? toolbarRow.current?.querySelector<HTMLElement>("[data-tool-menu]")
-        : undefined;
-      if (more) more.focus();
-      else input.current?.focus();
-    },
+    (folded) => focusToolbar(folded.size > 0),
     menuRows,
+    toolsInUse.length > 0,
+    toolButtons,
   );
   const folded = foldSlots.some(
     (slot) => slot.kind === "control" && hidden.has(slot.id),
@@ -5812,12 +5859,29 @@ function Composer({
   const compact = hidden.has("compact");
   const facesFloor = hidden.has("faces");
   const foldSlot = useCallback(
-    (id: string, node: ReactNode) => (
-      <span className={styles.foldSlot} data-fold-slot={id}>
-        {node}
-      </span>
-    ),
-    [],
+    (id: string, node: ReactNode) => {
+      const parked = hidden.has(id) && !toolsInUse.includes(id);
+      const installed = installedTools.has(id);
+      return (
+        <span
+          className={styles.foldSlot}
+          data-fold-slot={id}
+          data-installed-tool={installed ? "" : undefined}
+          data-fold-out={toolsInUse.includes(id) ? "" : undefined}
+          data-fold-parked={parked ? "" : undefined}
+          inert={parked || undefined}
+        >
+          {installed ? (
+            <PluginDialogFocus value={() => dialogFocus(id)}>
+              {node}
+            </PluginDialogFocus>
+          ) : (
+            node
+          )}
+        </span>
+      );
+    },
+    [installedTools, toolsInUse, hidden, dialogFocus],
   );
   const menuSlot = useCallback(
     (id: string, node: ReactNode) => (
@@ -5826,6 +5890,17 @@ function Composer({
       </span>
     ),
     [],
+  );
+  const installedRow = useCallback(
+    (id: string, title: string) =>
+      !toolsInUse.includes(id) && (
+        <InstalledToolRows
+          title={title}
+          buttons={toolButtons.get(id) ?? []}
+          press={(button) => pressTool(id, button)}
+        />
+      ),
+    [toolsInUse, toolButtons, pressTool],
   );
   const renderLeadingTools = useCallback(
     (tools: ReactNode) => (
@@ -6799,6 +6874,7 @@ function Composer({
                                     menu
                                     hidden={hidden}
                                     slot={menuSlot}
+                                    installedRow={installedRow}
                                     host={[
                                       {
                                         key: "attach",
@@ -6846,6 +6922,7 @@ function Composer({
                                     menu
                                     hidden={hidden}
                                     slot={menuSlot}
+                                    installedRow={installedRow}
                                     {...toolProps}
                                   />
                                 ),
@@ -7234,15 +7311,10 @@ function RecipientAvatars({
     ...new Map(recipients.map((item) => [item.pubkey, item])).values(),
   ];
   // Only the chips' own profiles: others arriving must not redraw the bar.
-  const key = unique.map((item) => item.pubkey).join(":");
-  const selection = useMemo(
-    () => selectProfiles(session.profiles, key ? key.split(":") : []),
-    [session.profiles, key],
-  );
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
+  const profiles = useProfiles(
+    session.profiles,
+    unique.map((item) => item.pubkey),
+    { ensure: false },
   );
   const agentPubkeys = useKnownAgentPubkeys(session, profiles);
   const mentioned = (pubkey: string) =>

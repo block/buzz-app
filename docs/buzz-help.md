@@ -132,9 +132,10 @@ if that desktop app is up and running.
   plugin page with its own conversation, only **X** does: Back leaves the page). **Move to
   side panel** on the sheet moves its content into a tab on the right. To open them as tabs
   instead, set **Settings → Appearance → Open threads in** to **Side pane** or
-  **Main pane**. A thread opened from the side pane, as from a link in a thread
-  or canvas there or from **Pinned messages**, opens as a tab in its channel's
-  side pane, not as a sheet, and a sheet already open stays. A link in a
+  **Main pane**. A thread opened from the side pane, as from a link in a thread,
+  canvas or pinned message there, opens as a tab in its channel's side pane, not
+  as a sheet, and a sheet already open stays; **Go to message** in the **Pinned**
+  tab follows **Open threads in**. A link in a
   conversation to a thread in another channel opens that thread over the
   conversation you are in. A page with a conversation of its own, such as one a
   plugin adds, shows its threads, and messages it opens, in a sheet over its own
@@ -147,7 +148,12 @@ if that desktop app is up and running.
   available. The side pane keeps its selection and whether it was shown or
   hidden. The main pane starts on the conversation unless you open a thread
   link. Closed tabs stay closed; inline sheets do not reopen. Calls and apps
-  always open as tabs on the right.
+  always open as tabs on the right. The **X** at the top right of the side pane
+  closes all of its tabs; tabs in the main pane stay open, and unsent drafts
+  are kept.
+  A thread tab you rename keeps that name on this device after you close
+  it, and takes it again when the thread reopens. A tab opened from a link
+  to a reply takes its name, and can be renamed, once its thread has loaded.
 - **Canvas**: a channel with Canvas content shows **View canvas** in its
   header. Use **Channel actions → View canvas** to start one. Choose **Editing**
   for formatting tools. In Editing, toggle **Markdown source** to edit the
@@ -194,7 +200,8 @@ if that desktop app is up and running.
     repositories folder, cache, **New Solo chats** lifetime), **Mobile app**
     (or **Pair mobile**) and **Leave or remove**. Mobile pairing is built into
     Settings and also available in **Personal space**.
-  - **Community admin**: **Membership** for owners and admins.
+  - **Community admin**: **Membership** for owners and admins: members,
+    roles and, on relays that support it, **Make maintainer**.
   - **Buzz**: **Identity**, **Security** (desktop only), **Appearance**,
     **Notifications**, **Shortcuts**, **Agent setup**, **Decisions API**,
     **Speech to text**, **External apps** and **Software updates**. In the
@@ -345,11 +352,14 @@ if that desktop app is up and running.
   **Find on screen** and text selection cover only the part currently rendered.
 - **Thread replies.** Select **Also send to channel** above the toolbar when
   writing a direct reply to show it in the channel as well as in the thread.
-- **Minimized messages.** In a channel or conversation **…**
-  menu, choose **Gutter marks** (the default) or **Compact rows** for
-  thread titles, verified agent relays and supported plugin cards, including
-  relays and cards in first-level thread replies. This choice is local to your
-  device and channel.
+- **Minimize a message.** On your own top-level channel message, choose
+  **… → Minimize** to show it as a thread title for everyone. Choose
+  **… → Show in full** on the title to restore the message.
+- **Minimized messages.** In the **…** menu for a chat or channel, choose
+  how thread titles, verified agent relays and supported plugin cards appear,
+  including relays and cards in first-level thread replies. Solo chats default
+  to **Compact rows**. Other conversations default to **Gutter marks**.
+  Buzz remembers your choice for each conversation on this device.
   Click a thread title in a row or preview to open its thread. In Solo, a
   title without replies expands in place so you can see attachments and
   respond. Titles with replies still open their threads. Click a relay or
@@ -361,10 +371,11 @@ if that desktop app is up and running.
   in order with any membership notices. Press Escape to dismiss the preview
   or close the rows. Click the mark again to close the rows. Command- or
   Control-click a single-message mark to open that message directly.
-  Newly arriving messages briefly pop out beside their
-  mark (in full when short, or as a two-line preview when longer or with
-  attachments) before tucking back into the mark. Hover or focus the card or
-  mark to pause dismissal silently, click an item to open it, click the mark to
+  New messages briefly pop out beside their mark. This includes verified
+  agent relays that arrive while you're at the bottom of an open thread.
+  Short messages appear in full. Longer messages and those with attachments
+  show a two-line preview. Hover or focus the card or mark to pause dismissal
+  silently, click an item to open it, click the mark to
   show its rows inline, or press Escape to dismiss it. Previews appear while
   Buzz is visible, even when another window has focus. Arrivals settle straight
   into their mark when you scroll up, hide the conversation, or load history.
@@ -422,8 +433,9 @@ if that desktop app is up and running.
   narrow for all of it, buttons move into **More tools** (**⋯**) one at a time from the right:
   today's agent spend, the workspace, the model control, **Schedule send**,
   issues and pull requests, voice notes, formatting, attaching files and, last,
-  emoji. They come back in reverse as it widens. If buttons that can't move
-  into the menu still don't fit, the toolbar wraps, with Send at the end.
+  emoji. They come back in reverse as it widens. Installed plugins' buttons
+  move there too, listed by name; picking one brings its button back while
+  you use it. If the toolbar still doesn't fit, it wraps, with Send at the end.
   **Also send to channel** sits on its own line above the toolbar in threads.
 - **Schedule send.** Where the community supports it, the clock button after
   the issues and pull requests button posts the message later, even if your
@@ -514,6 +526,10 @@ if that desktop app is up and running.
   messages. Right-click one to mark it read or unread, or to follow or
   unfollow its thread.
   **Mute** on a conversation silences everything but mentions.
+- **Mark as unread** on a message keeps it unread while you stay in the
+  conversation. When read state comes from the relay, its channel or thread
+  also shows unread on your other devices, until you read it again on any of
+  them.
 - **Message alerts.** Clicking a mention, DM, thread reply or Solo chat alert
   opens the message with the cursor in its composer, or in the thread's reply
   box for a thread reply. Alerts come from every community Buzz is connected
@@ -613,6 +629,16 @@ if that desktop app is up and running.
   carries it on reads **Resumed**. In a
   transcript's header, **Show all replies** opens every loaded prompt and reply,
   and **Fold replies** closes them.
+- In a local agent's **Settings → Shared channels**, turn on **Minimize my
+  mentions** to send top-level messages tagging that agent as thread titles
+  when Buzz has loaded another person's profile in that channel. Otherwise,
+  Buzz sends the full message without waiting for profiles to load.
+  Open the thread for the full text.
+  **Keep expanded for me** shows those messages in full in your timeline.
+  Older clients may show multiline messages in full. Both switches start
+  off and apply only on this device. Disabling the Agents
+  plugin pauses both settings until you enable it again. DMs, Solo chats,
+  Huddles and replies stay unchanged.
 - **Harness** in an agent's settings moves a local agent to another harness
   when you save. Saving stops whatever it is working on, in every community,
   and Buzz asks whether to resume the requests it stopped: **Resume** gives each
@@ -855,7 +881,8 @@ Each spoken line posts to the transcript after a second of quiet.
 Workflows are a plugin, off by default. A workflow belongs to a channel and
 runs on a message, reaction, schedule or webhook. It starts disabled, and only
 its author can edit, enable or run it. Your agents follow only workflows that
-you or your agents own.
+you or your agents own. Plugins can add other views of the Workflows page, and
+Buzz remembers which one you pick.
 
 ### Webhook workflows
 
@@ -879,8 +906,10 @@ Open **All plugins** and choose the **Explore plugins** gear beside **Your plugi
 Choose **Installed**, where you can turn plugins off, update them, or add a plugin
 from a Git repository or a local folder. This view shows plugins you added and
 bundled plugins you have on. When a repository or folder contains multiple plugins, you can select
-several (or choose **Select all**) to review and install them together. Agents can ask to install or enable a plugin, which
-you approve or decline.
+several (or choose **Select all**) to review and install them together.
+When an agent asks for a plugin change, choose **Review** or **Decline** in
+its message on the device that received the request. If a plugin replaces
+the channel or thread history, waiting requests appear above the composer.
 
 Without a marketplace, **All** lists every bundled plugin directly. Sort by
 category or alphabetically. When a publisher catalog is configured, **All** keeps category shortcuts at the top, followed
@@ -1050,7 +1079,9 @@ pause or delete each item there. Every wake-up costs model tokens. Agents see
 how often each watch woke them in the last 7 days, and, while **Usage** is on,
 the cost of the turns it ran on its own.
 An agent watching a pull request hears about a failed check without waiting for
-the others to finish, and once more when they have. Plugins can name checks that
+the others to finish, and once more when they have. Checks can finish before the
+rest are listed, so when they finished only moments ago the agent hears that CI
+is done a minute or two later. Plugins can name checks that
 wait on a person, such as an approval gate. When only those are left, the agent
 hears whether CI passed and what it still waits on, and the pull request isn't
 called ready to merge yet.

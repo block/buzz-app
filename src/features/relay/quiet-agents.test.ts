@@ -28,6 +28,7 @@ import {
   threadRow,
   totals,
   firstPage,
+  scriptedRelay,
   memoryStorage,
   applied,
 } from "./activity-relay-fixture";
@@ -108,6 +109,8 @@ function setup(
     activity?: (channelIds: readonly string[]) => Promise<RelayEvent[]>;
     /** Messages a read by id finds, as a background lookup asks. */
     stored?: readonly RelayEvent[];
+    /** Script the relay replies to read actions. */
+    writes?: ReturnType<typeof scriptedRelay>;
     /** Enable relay Activity mode so local tags auto-follow threads. */
     relayPage?: ReturnType<typeof firstPage>;
   } = {},
@@ -119,6 +122,7 @@ function setup(
     stranger = keypair(),
     mine = keypair();
   const lists = contributions();
+  let failSave = false;
   let journal: ReadJournal | undefined = newReadJournal();
   let receive: LiveCallbacks["receive"] = () => {};
   const owner = createRelaySession(
@@ -134,12 +138,14 @@ function setup(
       ...(options.relayPage
         ? {
             activityApi: {
-              request: async (_path: string, body?: unknown) =>
-                body
-                  ? Response.json(
-                      applied((body as { intents: unknown[] }).intents.length),
-                    )
-                  : Response.json(options.relayPage),
+              request: async (path, body, signal) => {
+                if (!body) return Response.json(options.relayPage);
+                if (options.writes)
+                  return options.writes.host.request(path, body, signal);
+                return Response.json(
+                  applied((body as { intents: unknown[] }).intents.length),
+                );
+              },
             },
           }
         : {}),
@@ -173,6 +179,10 @@ function setup(
       readStateStorage: {
         capture: async () => journal && readJournal(journal, viewer.pubkey),
         async update(change) {
+          if (failSave) {
+            failSave = false;
+            throw new Error("disk full");
+          }
           journal = readJournal(change(journal), viewer.pubkey);
           return journal;
         },
@@ -191,6 +201,9 @@ function setup(
     ]);
   const unread = owner.session.unread;
   return {
+    failSave: () => {
+      failSave = true;
+    },
     session: owner.session,
     unread,
     lists,
@@ -738,6 +751,223 @@ it("a thread and a Solo chat marked unread elsewhere show in Activity when your 
       .sort(),
   ).toEqual(["room", "solo"]);
 });
+
+it("Retry keeps a Solo reminder synced after a failed save unread", async () => {
+  const rows: Record<string, unknown>[] = [];
+  const relay = scriptedRelay();
+  const relayPage = firstPage(rows, { totals: totals({ solo: 1 }) });
+  const h = setup({ relayPage, writes: relay });
+  const shown = message(h.person, "solo", "result", 11);
+  const quiet = message(h.agent, "solo", "status", 12);
+  const first = "e".repeat(64);
+  const later = "f".repeat(64);
+  const row = conversationRow("solo", { kind: "solo", preview: quiet.id });
+  rows.push({ ...row, unread_from: first });
+  h.emit([
+    roster(h.relay, "solo", [h.viewer.pubkey]),
+    metadata(h.relay, "solo", "Solo", 1_700_000_000, [
+      ["t", "stream"],
+      ["t", SOLO_LABEL],
+    ]),
+  ]);
+  await h.profiles();
+  h.lists.add("example-ci", [{ channelId: "solo" }]);
+  await h.unread.ensure();
+  h.emit([shown, quiet]);
+  const current = () =>
+    h.session.relayActivity?.snapshot().rows.get("solo:solo");
+  const item = () => h.unread.inbox().items.find((entry) => entry.timeline);
+  await vi.waitFor(() => expect(current()?.unreadFrom).toBe(first));
+  const clicked = item();
+  assert(clicked);
+  const save = h.unread.prepareTimelineRead("solo", clicked.messageIds);
+  h.failSave();
+  await expect(save()).rejects.toThrow("disk full");
+  expect(relay.writes()).toEqual([]);
+  const revision = h.unread.revision();
+  // Joining another room refreshes Activity, including a mark from another device.
+  rows[0] = { ...row, unread_from: later };
+  relayPage.marker = "101.0";
+  h.emit([
+    roster(h.relay, "joined", [h.viewer.pubkey]),
+    metadata(h.relay, "joined", "Joined", 1_700_000_000, [["t", "stream"]]),
+  ]);
+  await vi.waitFor(() => expect(current()?.unreadFrom).toBe(later));
+  expect(h.unread.revision()).toBe(revision);
+  relay.write(
+    applied(2, [
+      { ...row, unread_from: later, read_through: { id: first, at: 13 } },
+    ]),
+  );
+  await save();
+  await vi.waitFor(() =>
+    expect(relay.writes()[0]?.body).toMatchObject({
+      intents: [shown.id, first].map((message_id) => ({
+        type: "mark_through",
+        message_id,
+      })),
+    }),
+  );
+  await vi.waitFor(() => expect(current()?.readAt).toBe(13));
+  expect(current()?.unreadFrom).toBe(later);
+  expect(item()?.unreadCount).toBeGreaterThan(0);
+});
+
+it.each([
+  ["thread", "older"],
+  ["solo", "older"],
+  ["thread", "root"],
+  ["thread", "quiet"],
+  ["solo", "quiet"],
+  ["thread", "deleted"],
+  ["solo", "deleted"],
+  ["thread", "missing"],
+  ["solo", "missing"],
+  ["thread", "own"],
+  ["solo", "own"],
+  ["thread", "ordinary"],
+  ["solo", "ordinary"],
+  ["thread", "mention"],
+  ["thread", "direct"],
+  ["thread", "same"],
+] as const)(
+  "Activity reads a %s with the %s reminder case",
+  async (kind, scenario) => {
+    const rows: Record<string, unknown>[] = [];
+    const relay = scriptedRelay();
+    const solo = kind === "solo";
+    const relayPage = firstPage(rows, {
+      totals: totals(solo ? { solo: 1 } : { thread: 1 }),
+    });
+    const h = setup({ relayPage, writes: relay });
+    const channelId = solo ? "solo" : "room";
+    const root = message(h.viewer, channelId, "question", 10);
+    const tags = solo ? [] : [["e", root.id, "", "reply"]];
+    const reply = message(h.person, channelId, "answer", 11, tags);
+    // Outside the Solo skew window. The marked reply arrived after this
+    // newer-written one, so reading only through this one would miss it.
+    const newer = message(h.person, channelId, "update", 2000, [
+      ...tags,
+      ["p", h.viewer.pubkey],
+    ]);
+    const quiet = message(h.agent, channelId, "status", 2001, tags);
+    let preview = scenario === "ordinary" ? newer.id : quiet.id;
+    const mark = {
+      root: root.id,
+      quiet: quiet.id,
+      deleted: quiet.id,
+      missing: "f".repeat(64),
+      same: newer.id,
+      older: reply.id,
+      own: "f".repeat(64),
+      ordinary: reply.id,
+      mention: reply.id,
+      direct: reply.id,
+    }[scenario];
+    const row = solo
+      ? conversationRow(channelId, { kind, preview })
+      : threadRow(root.id, channelId, { preview });
+    if (scenario === "own") {
+      const own = message(h.viewer, channelId, "thanks", 2001, tags);
+      preview = own.id;
+      row.preview = {
+        id: preview,
+        pubkey: own.pubkey,
+        created_at: own.created_at,
+      };
+    }
+    rows.push({ ...row, unread_from: mark });
+    if (solo)
+      h.emit([
+        roster(h.relay, channelId, [h.viewer.pubkey]),
+        metadata(h.relay, channelId, "Solo", 1_700_000_000, [
+          ["t", "stream"],
+          ["t", SOLO_LABEL],
+        ]),
+      ]);
+    await h.profiles();
+    if (scenario !== "own") h.lists.add("example-ci", [{ channelId }]);
+    await h.unread.ensure();
+    h.emit(
+      scenario === "ordinary" || scenario === "own"
+        ? [root, reply, newer]
+        : [root, newer, reply, quiet],
+    );
+    relay.write(applied(1, rows));
+    await h.unread.markMessageRead(channelId, newer.id);
+    await vi.waitFor(() => expect(relay.writes()).toHaveLength(1));
+    relay.write(applied(1, rows));
+    await h.unread.markMessageRead(channelId, reply.id);
+    await vi.waitFor(() => expect(relay.writes()).toHaveLength(2));
+    const unread = () =>
+      h.unread.inbox().items.filter((item) => item.unreadCount);
+    if (scenario === "deleted") {
+      h.emit(
+        [
+          signed(h.agent, {
+            kind: 5,
+            content: "",
+            tags: [
+              ["e", quiet.id],
+              ["h", channelId],
+            ],
+          }),
+        ],
+        { phase: "live", channelId },
+      );
+      const later = message(h.agent, channelId, "later status", 2002, tags);
+      h.emit([later], { phase: "live", channelId });
+      preview = later.id;
+      row.preview = { id: preview, pubkey: h.agent.pubkey, created_at: 2002 };
+    }
+    const item = unread()[0];
+    assert(item);
+    const extra = !["ordinary", "mention", "direct", "same"].includes(scenario);
+    const expected = extra ? [newer.id, mark] : [newer.id];
+    // A later quiet preview can keep the relay unread after the mark clears.
+    const through = ["older", "missing", "quiet", "deleted", "own"].includes(
+      scenario,
+    )
+      ? mark
+      : newer.id;
+    const stillUnread = scenario !== "own" && through !== preview;
+    relay.write(
+      applied(expected.length, [
+        {
+          ...row,
+          unread: stillUnread,
+          read_through: { id: through, at: 2002 },
+        },
+      ]),
+    );
+    if (scenario === "mention") {
+      assert(item.mention);
+      await h.unread.markReadThrough(item.mention.readThrough);
+    } else if (scenario === "direct")
+      await h.unread.markThrough(item.target, newer.id);
+    else if (item.timeline)
+      await h.unread.markTimelineRead(channelId, item.messageIds);
+    else
+      for (const save of h.unread.prepareReadThrough(item.readThrough))
+        await save();
+    await vi.waitFor(() =>
+      expect(relay.writes()[2]?.body).toMatchObject({
+        intents: expected.map((message_id) => ({
+          type: "mark_through",
+          message_id,
+        })),
+      }),
+    );
+    const key = solo ? "solo:solo" : `thread:${root.id}`;
+    const current = () => h.session.relayActivity?.snapshot().rows.get(key);
+    await vi.waitFor(() => expect(current()?.readAt).toBe(2002));
+    expect(current()?.readThrough).toBe(through);
+    expect(current()?.unreadFrom).toBeUndefined();
+    expect(current()?.unread).toBe(stillUnread);
+    expect(current()?.preview?.id).toBe(preview);
+    expect(unread()).toEqual([]);
+  },
+);
 
 it("a Solo chat's row never shows a quiet agent message", async () => {
   const h = setup();

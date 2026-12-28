@@ -256,6 +256,8 @@ import TablerHandStopIcon from "@tabler/icons-react/dist/esm/icons/IconHandStop.
 export const HandStopIcon = defineIcon("tabler", TablerHandStopIcon);
 import TablerHashIcon from "@tabler/icons-react/dist/esm/icons/IconHash.mjs";
 export const HashIcon = defineIcon("tabler", TablerHashIcon);
+import TablerKeyIcon from "@tabler/icons-react/dist/esm/icons/IconKey.mjs";
+export const KeyIcon = defineIcon("tabler", TablerKeyIcon);
 import TablerKeyboardIcon from "@tabler/icons-react/dist/esm/icons/IconKeyboard.mjs";
 export const KeyboardIcon = defineIcon("tabler", TablerKeyboardIcon);
 import TablerLightningIcon from "@tabler/icons-react/dist/esm/icons/IconBolt.mjs";
@@ -610,6 +612,11 @@ export const FileSpreadsheetIcon = defineIcon(
 import TablerPhoneEndIcon from "@tabler/icons-react/dist/esm/icons/IconPhoneEnd.mjs";
 export const PhoneEndIcon = defineIcon("tabler", TablerPhoneEndIcon);
 
+import TablerArrowsDiagonalIcon from "@tabler/icons-react/dist/esm/icons/IconArrowsDiagonal.mjs";
+export const ArrowsDiagonalIcon = defineIcon(
+  "tabler",
+  TablerArrowsDiagonalIcon,
+);
 import TablerArrowsDiagonalMinimize2Icon from "@tabler/icons-react/dist/esm/icons/IconArrowsDiagonalMinimize2.mjs";
 export const ArrowsDiagonalMinimize2Icon = defineIcon(
   "tabler",
@@ -626,6 +633,3 @@ export const UnfoldIcon = defineIcon("tabler", TablerUnfoldIcon);
 
 import TablerCircleDottedIcon from "@tabler/icons-react/dist/esm/icons/IconCircleDotted.mjs";
 export const CircleDottedIcon = defineIcon("tabler", TablerCircleDottedIcon);
-
-import TablerSubtaskIcon from "@tabler/icons-react/dist/esm/icons/IconSubtask.mjs";
-export const SubtaskIcon = defineIcon("tabler", TablerSubtaskIcon);

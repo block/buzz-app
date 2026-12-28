@@ -76,6 +76,11 @@
   scrollbar-gutter: stable;
   scrollbar-width: thin;
 }
+/* A page of folded messages can shrink below the viewport as it measures.
+   Keep the latest row at the end even when there is no room to scroll. */
+.feed:has(> .edge[data-history-space="paged"]) {
+  align-content: safe end;
+}
 /* The details sheet adds room after the last row without resizing history. */
 .feed::after {
   content: "";
@@ -1052,8 +1057,11 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
    and holds the sheets opened from the view's rows, drawn around it. */
 .composerDock {
   --composer-radius: calc(var(--radius-icon-button) + var(--space-1h) + 1px);
-  position: relative;
   z-index: 2;
+}
+.workspaceRequests,
+.composerDock {
+  position: relative;
   box-sizing: border-box;
   min-width: 0;
   min-height: 0;
@@ -1068,10 +1076,12 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   /* Beside a docked workspace aside, centered in the history's width. */
   inset-inline-start: calc(var(--timeline-aside-width, 0px) / -2);
 }
-:where(html[data-message-density="compact"]) .composerDock {
+:where(html[data-message-density="compact"])
+  :is(.composerDock, .workspaceRequests) {
   width: calc(100% - var(--timeline-aside-width, 0px) - 2 * var(--space-4));
 }
 @media (max-width: 40.625rem) {
+  .workspaceRequests,
   .composerDock {
     width: min(
       calc(100% - 2 * var(--space-3)),
@@ -1079,6 +1089,16 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
     );
     margin: 0 auto var(--space-3);
   }
+}
+.workspaceRequests {
+  flex: none;
+  max-height: 40%;
+  overflow-y: auto;
+  gap: var(--space-2);
+  margin-block: var(--space-2);
+}
+.workspaceRequests:empty {
+  display: none;
 }
 /* Notices above the composer keep their height; the composer gives up its own. */
 .composerDock > :not(.composer) {
@@ -1217,6 +1237,18 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
 .foldSlot {
   display: contents;
 }
+/* A folded tool of an installed plugin: out of sight, focus and the row, but
+ * not `display: none`, so its own shortcut still finds its button there.
+ * `collapse` hides like `hidden`, which it leaves for what the tool hides
+ * itself; see `drawn` in useInstalledTools.ts. */
+.foldSlot[data-fold-parked] {
+  display: block;
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  visibility: collapse;
+}
 .foldSlot > * {
   flex-shrink: 0;
 }
@@ -1254,7 +1286,7 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   gap: var(--space-2);
 }
 /* The safety net: when all that can fold has and the row still doesn't fit
- * (tools that can't fold fill it), it wraps, with Send at the end of the
+ * (what stays fills it), it wraps, with Send at the end of the
  * last line. */
 .composer:not([data-chat-presentation])
 .composerActions[data-wraps]:not([data-measuring]) {
@@ -3969,12 +4001,13 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 .previewBody > :is(.text, .plainText) {
   margin: 0;
 }
-/* The caller measures and clips the whole preview. No nested scrollers. */
+/* Default previews leave clipping to the caller. Collapsible previews
+   keep the document's horizontal scrolling for wide tables. */
 .previewBody .text pre code {
   max-height: none;
   overflow: visible;
 }
-.previewBody .text table {
+.previewBody:not([data-collapsible]) .text table {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   overflow: clip;
@@ -5027,6 +5060,7 @@ html[data-keyboard-navigation] .activityExpansion {
 }
 
 /* The painted bubble and its interactive area must have the same bounds. */
+.raisedBubble:has(> .activityBubbleControls),
 .messageBubble:has(> :is(.activityBubbleTrigger, .activityBubbleControls)) {
   padding: 0;
 }
@@ -5630,7 +5664,7 @@ html[data-keyboard-navigation]
   align-self: stretch;
   min-width: 0;
 }
-.detailsPreview[data-clipped] .detailsClip {
+.detailsPreview[data-expand-on-click] .detailsClip {
   cursor: pointer;
 }
 .detailsClip .text > * {
@@ -5640,7 +5674,16 @@ html[data-keyboard-navigation]
     var(--text-message) *
     var(--text-message--line-height)
   );
-  overflow: hidden;
+  overflow: var(--details-overflow, hidden);
+}
+/* Focusing a clipped link can scroll its block before the preview opens.
+   Clip without creating a scroll container so the brief starts at the top
+   when folded again. Tables still need sideways scrolling. */
+.detailsClip .previewBody {
+  --details-overflow: clip;
+}
+.detailsClip .previewBody .text > table {
+  overflow-x: auto;
 }
 .detailsClip .text > p {
   display: -webkit-box;
@@ -5648,7 +5691,8 @@ html[data-keyboard-navigation]
   -webkit-line-clamp: var(--details-lines);
 }
 /* Past a parse limit, the body is one block of text: its first lines show. */
-.detailsClip > .plainText {
+.detailsClip > .plainText,
+.detailsClip > .previewBody > .plainText {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: var(--details-lines);
@@ -5657,7 +5701,7 @@ html[data-keyboard-navigation]
     var(--text-message) *
     var(--text-message--line-height)
   );
-  overflow: hidden;
+  overflow: var(--details-overflow, hidden);
 }
 .detailsPreview .detailsClip .text > :is(h1, h2, h3, h4, h5, h6) {
   margin-bottom: 0;
@@ -5672,6 +5716,10 @@ html[data-keyboard-navigation]
   + * {
   margin-top: 0;
 }
+/* After a note, peek at the forwarded label. Without a note, the label
+   is the brief and the copy supplies the peek. */
+.detailsClip .previewBody > blockquote:not(:only-child),
+.detailsClip .previewBody > blockquote:only-child > :last-child,
 .detailsClip
   .text
   > :is(
@@ -5680,13 +5728,22 @@ html[data-keyboard-navigation]
   ) {
   max-height: calc(var(--text-message) * var(--text-message--line-height));
   margin-block: var(--space-2) 0;
+  overflow: var(--details-overflow, hidden);
   mask-image: linear-gradient(to bottom, black, transparent);
 }
 .detailsClip
   .text
   > :not(:first-child):not(:first-child + *):not(
     :is(h1, h2, h3, h4, h5, h6):first-child + * + *
-  ) {
+  ),
+/* A note with its own peek already fills the brief. */
+  .detailsClip
+  .previewBody
+  > .text:has(
+    > :first-child:not(:is(h1, h2, h3, h4, h5, h6)) + *,
+    > :is(h1, h2, h3, h4, h5, h6):first-child + * + *
+  )
+  + blockquote {
   display: none;
 }
 .detailsMore {

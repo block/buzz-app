@@ -252,7 +252,9 @@ export type MessageRowProps = {
   /** Pins this row in a virtualized list; returns the release. */
   keepMounted?: ((messageId: string) => () => void) | undefined;
   /** A details message in this row expanded or folded in place. */
-  onExpandDetails?: (() => void) | undefined;
+  onExpandDetails?:
+    | ((messageId: string, expanded: boolean) => void)
+    | undefined;
   /** A details message in this row drew itself expanded as the latest. */
   onAutoOpenDetails?: ((messageId: string) => void) | undefined;
   /** Where a list that unmounts rows keeps whether each details message is

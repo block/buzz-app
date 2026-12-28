@@ -135,6 +135,7 @@ import { CHANNEL_KINDS } from "../relay/live";
 import { fileStore, loadAgentStorage, type AgentStore } from "./state";
 import * as agentState from "./state";
 import { MentionListeners } from "./mention-listeners";
+import { createUpdates } from "../updates/updates";
 import { attentionWakes } from "./attention-spend";
 import {
   INTERRUPTED_PREFIX,
@@ -14669,6 +14670,236 @@ describe("a turn closing or reloading the app stopped", () => {
     expect(third.run).not.toHaveBeenCalled();
   });
 
+  /** A running app whose harness has not taken its first turn yet, so the
+   * mentions after it wait in Buzz's own queue. */
+  const handingOver = async () => {
+    const app = await setup({ identities: [echo], resumes: true });
+    let taken!: () => void;
+    app.run.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (taken = resolve)),
+    );
+    const at = nowSeconds();
+    const first = ownerMessage(channel, "Echo, do X", at - 2, [["p", bot]]);
+    app.emit({ events: [first], channelId: channel });
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+    const next = ownerMessage(channel, "Echo, do Y", at - 1, [["p", bot]]);
+    app.emit({ events: [next], channelId: channel });
+    const saved = () => Object.keys(readInterrupted(app.storage)[bot] ?? {});
+    await vi.waitFor(() => expect(saved()).toEqual([first.id, next.id]));
+    return { app, first, next, at, saved, taken: () => taken() };
+  };
+
+  it.each([
+    ["its owner resumes them", false],
+    ["resuming is automatic", true],
+  ])(
+    "gives the mentions still waiting again, oldest first, when %s",
+    async (_, automatic) => {
+      const { app, first, next, at, saved } = await handingOver();
+      let deliver!: NonNullable<Agents["deliverMention"]>;
+      await app.ctx
+        .extend({ pluginOwner: { id: "router", revision: "one" } })
+        .plugin((plugin) => {
+          const bound = plugin.agents.deliverMention;
+          if (!bound) throw new Error("Expected deliverMention");
+          deliver = bound.bind(plugin.agents);
+        })
+        .await();
+      const sent = ownerMessage(channel, "Do Z", at);
+      await deliver(bot, sent, { note: "Picked you." });
+      await vi.waitFor(() => expect(saved()).toHaveLength(3));
+      expect(app.run).toHaveBeenCalledOnce();
+      expect(readInterrupted(app.storage)[bot]?.[sent.id]).toEqual({
+        channel,
+        placement: "pending",
+        mention: { notes: ["Picked you."] },
+      });
+      app.connect(false);
+
+      const storage = reopen(app.storage);
+      if (automatic) storage.setItem(AUTO_RESUME_KEY, "on");
+      const second = await setup({
+        storage,
+        identities: [echo],
+        resumes: true,
+        history: [first, next, sent],
+      });
+      if (!automatic) {
+        await settle();
+        const [agent] = second.service.snapshot().interrupted;
+        if (!agent) throw new Error("Nothing is offered");
+        expect(
+          second.service.interruptedTurns(agent).map(({ id }) => id),
+        ).toEqual([first.id, next.id, sent.id]);
+        second.service.resumeInterrupted();
+      }
+      await vi.waitFor(() => expect(second.run).toHaveBeenCalledTimes(3));
+      expect(resumedOf(second.run)).toEqual([
+        "Echo, do X (resumed)",
+        "Echo, do Y (resumed)",
+        "Do Z (resumed)",
+      ]);
+      expect(
+        second.run.mock.calls[2]?.[0].agent.notes?.(channel, sent.id),
+      ).toEqual(["Picked you."]);
+      await vi.waitFor(() =>
+        expect(readInterrupted(second.storage)).toEqual({}),
+      );
+    },
+  );
+
+  it("leaves the saved record of a resumed mention as it is while it waits", async () => {
+    const at = nowSeconds();
+    const first = ownerMessage(channel, "Echo, do X", at - 1, [["p", bot]]);
+    const next = ownerMessage(channel, "Echo, do Y", at, [["p", bot]]);
+    const storage = memoryStorage();
+    const cutOff = { channel, cutOff: {} };
+    await writeInterrupted(storage, bot, {
+      [first.id]: cutOff,
+      [next.id]: cutOff,
+    });
+    const app = await setup({
+      storage,
+      identities: [echo],
+      resumes: true,
+      history: [first, next],
+    });
+    app.run.mockImplementation(() => working());
+    await settle();
+    app.service.resumeInterrupted();
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+    await settle();
+    expect(readInterrupted(app.storage)[bot]?.[next.id]).toEqual(cutOff);
+  });
+
+  it("saves nothing for a waiting mention its harness can't resume", async () => {
+    const app = await setup({ identities: [echo] });
+    agentRestartControls(app.service).holdStarts();
+    app.emit({ events: [mention()], channelId: channel });
+    await settle();
+    expect(readInterrupted(app.storage)).toEqual({});
+  });
+
+  it("forgets a waiting mention once its own turn finishes", async () => {
+    const { app, taken } = await handingOver();
+    taken();
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(readInterrupted(app.storage)).toEqual({}));
+  });
+
+  /** Moves Echo to a harness whose plugin the test can stop. */
+  const leaving = async (app: Awaited<ReturnType<typeof setup>>) => {
+    const scope = app.plugin.plugin((plugin) => {
+      plugin.agents.register({ ...app.type, id: "leaving", title: "Leaving" });
+    });
+    await scope.await();
+    await app.service.retype(bot, "example/leaving");
+    return scope;
+  };
+
+  it("forgets a waiting mention once its harness goes away", async () => {
+    const app = await setup({ identities: [echo], resumes: true });
+    const scope = await leaving(app);
+    agentRestartControls(app.service).holdStarts();
+    app.emit({ events: [mention()], channelId: channel });
+    await vi.waitFor(() =>
+      expect(readInterrupted(app.storage)).not.toEqual({}),
+    );
+    await scope.dispose();
+    await vi.waitFor(() => expect(readInterrupted(app.storage)).toEqual({}));
+  });
+
+  it("keeps a resumed mention saved if its harness goes away while it waits", async () => {
+    const at = nowSeconds();
+    const first = ownerMessage(channel, "Echo, do X", at - 1, [["p", bot]]);
+    const next = ownerMessage(channel, "Echo, do Y", at, [["p", bot]]);
+    const storage = memoryStorage();
+    await writeInterrupted(storage, bot, {
+      [first.id]: channel,
+      [next.id]: channel,
+    });
+    const app = await setup({
+      storage,
+      identities: [echo],
+      resumes: true,
+      history: [first, next],
+    });
+    const scope = await leaving(app);
+    app.run.mockImplementation(() => working());
+    await settle();
+    app.service.resumeInterrupted();
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+    await settle();
+    await scope.dispose();
+    await settle();
+    expect(readInterrupted(app.storage)[bot]?.[next.id]).toBeDefined();
+  });
+
+  it("keeps a waiting mention saved when another copy takes the agent", async () => {
+    const app = await setup({ identities: [echo], resumes: true });
+    agentRestartControls(app.service).holdStarts();
+    const asked = mention();
+    app.emit({ events: [asked], channelId: channel });
+    const saved = () => Object.keys(readInterrupted(app.storage)[bot] ?? {});
+    await vi.waitFor(() => expect(saved()).toEqual([asked.id]));
+    app.native.claim.mockResolvedValue(false);
+    app.emit({
+      events: [ownerMessage(channel, "Echo, also", nowSeconds(), [["p", bot]])],
+      channelId: channel,
+    });
+    await settle();
+    expect(saved()).toEqual([asked.id]);
+  });
+
+  it("saves a plugin's note before the mention's place is decided", async () => {
+    const app = await setup({ identities: [echo], resumes: true });
+    let deliver!: NonNullable<Agents["deliverMention"]>;
+    await app.ctx
+      .extend({ pluginOwner: { id: "router", revision: "one" } })
+      .plugin((plugin) => {
+        plugin.agents.registerMentionPlacement?.({
+          id: "where",
+          place: () => new Promise<never>(() => {}),
+        });
+        const bound = plugin.agents.deliverMention;
+        if (!bound) throw new Error("Expected deliverMention");
+        deliver = bound.bind(plugin.agents);
+      })
+      .await();
+    // Untagged: deliverMention drops a tagged one.
+    const sent = ownerMessage(channel, "Do Z", nowSeconds());
+    await expect(deliver(bot, sent, { note: "Picked you." })).resolves.toEqual({
+      status: "delivered",
+    });
+    await settle();
+    expect(app.run).not.toHaveBeenCalled();
+    expect(readInterrupted(app.storage)[bot]?.[sent.id]).toMatchObject({
+      mention: { notes: ["Picked you."] },
+    });
+  });
+
+  it.each([
+    ["its agent is removed", true],
+    ["it runs on a harness that can't resume", false],
+  ])("forgets a mention held for an update once %s", async (_, removed) => {
+    const app = await setup({ identities: [echo], resumes: true });
+    const release = agentRestartControls(app.service).holdStarts();
+    app.emit({ events: [mention()], channelId: channel });
+    await vi.waitFor(() =>
+      expect(readInterrupted(app.storage)).not.toEqual({}),
+    );
+    if (removed) await app.service.remove(bot);
+    else {
+      const { resumes: _resumes, ...plain } = app.type;
+      app.plugin.agents.register({ ...plain, id: "plain", title: "Plain" });
+      await app.service.retype(bot, "example/plain");
+    }
+    release();
+    await settle();
+    expect(app.run).toHaveBeenCalledTimes(removed ? 0 : 1);
+    await vi.waitFor(() => expect(readInterrupted(app.storage)).toEqual({}));
+  });
+
   describe("when its harness was signed out", () => {
     /** A type whose sign-in the test renews by calling `renew`. */
     const renewable = () => {
@@ -19609,6 +19840,89 @@ it.each(["relaunch", "cancel"])(
         "watch with clock skew",
       ]);
     }
+  },
+);
+
+it.each([
+  ["an update", "install", ["late mention"]],
+  ["an ordinary quit", "quit", []],
+  ["an update after progress saves failed", "healed", ["late mention"]],
+  ["an update that cannot save progress", "failing", []],
+])(
+  "answers a mention sent during a restart once after %s",
+  async (_, restart, answered) => {
+    vi.useFakeTimers({ now: 1_700_000_000_000 });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { disk, open } = sharedFiles();
+    const storage = open();
+    let broken = false;
+    const write = disk.set.bind(disk);
+    vi.spyOn(disk, "set").mockImplementation((key, value) => {
+      if (broken && key.startsWith(CATCH_UP_PREFIX))
+        throw new Error("Disk full");
+      return write(key, value);
+    });
+    const first = await setup({ storage, identities: [echo] });
+    let disposed = false;
+    const quit = async () => {
+      disposed = true;
+      await first.ctx.fiber.dispose();
+    };
+    onTestFinished(async () => {
+      if (!disposed) await quit();
+    });
+    await first.service.save(bot, {});
+    await vi.advanceTimersByTimeAsync(30_000);
+    // One answered, one running and one queued behind it when Buzz restarts.
+    let ran = 0;
+    first.run.mockImplementation(() =>
+      ran++ ? new Promise<void>(() => {}) : undefined,
+    );
+    broken = restart === "healed" || restart === "failing";
+    const sent = ["answered", "running", "queued"].map((text) =>
+      ownerMessage(channel, text, nowSeconds(), [["p", bot]]),
+    );
+    for (const event of sent) {
+      first.history.push(event);
+      first.emit({ channelId: channel, events: [event] });
+      await vi.advanceTimersByTimeAsync(2_000);
+    }
+    expect(heard(first.run)).toEqual(["answered", "running"]);
+
+    if (restart === "healed") broken = false;
+    if (restart !== "quit") {
+      const updates = createUpdates({
+        desktop: true,
+        check: async () => ({
+          version: "1.2.3",
+          download: async () => {},
+          install: async () => {},
+          close: async () => {},
+        }),
+        relaunch: quit,
+      });
+      onTestFinished(() => updates.dispose());
+      updates.keepOnRestart(agentRestartControls(first.service).restartMark);
+      await vi.advanceTimersByTimeAsync(0);
+      await updates.installAndRelaunch(updates.snapshot());
+      expect(disposed).toBe(true);
+    } else await quit();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    first.history.push(
+      ownerMessage(channel, "late mention", nowSeconds(), [["p", bot]]),
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    const next = await setup({
+      storage: open(),
+      identities: [echo],
+      history: first.history,
+    });
+    onTestFinished(() => next.ctx.fiber.dispose());
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(heard(next.run)).toEqual(answered);
   },
 );
 

@@ -301,6 +301,7 @@ export function createServices() {
   // An automatic install also waits for queued agent work, and holds new
   // turns from starting between its last check and the restart.
   const agentRestart = agentRestartControls(agents);
+  updates.keepOnRestart(agentRestart.restartMark);
   const automaticInstalls = createAutomaticInstalls(
     updates,
     {

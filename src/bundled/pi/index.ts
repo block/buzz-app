@@ -59,7 +59,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
     upstreamFor(HARNESS) ? GATEWAY_SEAM : undefined,
     (agent, signal, channelId, what) =>
       readyAgentReads(
-        () => agents.relay(agent.key),
+        {
+          current: () => agents.relay(agent.key),
+          subscribe: (listener) => agents.subscribe(listener),
+        },
         agent,
         signal,
         channelId,

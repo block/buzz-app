@@ -1450,7 +1450,7 @@ export class AgentsService extends Service implements Agents {
         const reloading = this.reloading(agent.key);
         if (reloading)
           await readyAgentReads(
-            () => this.relay(agent.key),
+            { current: () => this.relay(agent.key), subscribe: this.subscribe },
             agent,
             AbortSignal.any([signal, AbortSignal.timeout(RELOAD_WAIT_MS)]),
           ).catch(() => {});
@@ -2653,6 +2653,7 @@ export class AgentsService extends Service implements Agents {
       {
         ownModels: this.ownModels,
         relay: (key) => this.relay(key),
+        subscribe: this.subscribe,
         channelOf: (target, event) => this.channelOf(target, event),
         sessionPlace: (target, targetType, targetPlace) =>
           this.sessionPlace(target, targetType, targetPlace),

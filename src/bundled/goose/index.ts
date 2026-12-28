@@ -78,6 +78,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     agents.conversationReads,
   );
   runtime.usageOn = usageOn(ctx.settingsCards);
+  runtime.changes = (listener) => agents.subscribe(listener);
   const desktop =
     host.spawn && host.resolveDirectory
       ? {

@@ -251,7 +251,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
     undefined,
     (agent, signal, channelId) =>
       readyAgentReads(
-        () => agents.relay(agent.key),
+        {
+          current: () => agents.relay(agent.key),
+          subscribe: (listener) => agents.subscribe(listener),
+        },
         agent,
         signal,
         channelId,

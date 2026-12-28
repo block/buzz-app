@@ -345,6 +345,8 @@ export class GooseRuntime {
   /** Whether the Usage plugin is on, asked as each one-off turn starts: only
    * then is the turn's key kept with its session, for Usage. */
   usageOn: () => boolean = () => false;
+  /** Tells when an agent's connection may have changed (`Agents.subscribe`). */
+  changes: (listener: () => void) => () => void = () => () => {};
 
   constructor(
     private readonly host: Host,
@@ -984,7 +986,7 @@ export class GooseRuntime {
       const ready = workflowMarked(trigger.event, agent.owner);
       const reads = ready
         ? await readyAgentReads(
-            () => this.relay(agent.key),
+            { current: () => this.relay(agent.key), subscribe: this.changes },
             agent,
             signal,
             channelId ?? trigger.event.tags.find((tag) => tag[0] === "h")?.[1],
@@ -1028,7 +1030,7 @@ export class GooseRuntime {
     // waits, as a workflow's mention does, rather than answer a Solo chat or
     // a DM as a thread. A community that knows it answers at once.
     await readyAgentReads(
-      () => this.relay(agent.key),
+      { current: () => this.relay(agent.key), subscribe: this.changes },
       agent,
       signal,
       channel,

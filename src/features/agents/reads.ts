@@ -249,16 +249,25 @@ const OWN_RETRY_MAX_MS = 15_000;
  * disconnected or fails in a way the service does not recover from by itself,
  * or when `signal` aborts first. It waits for the service's own notifications
  * and never reconnects. Its errors name what waits, `what`. */
+/** The agent's connection as it is now, and what tells when it's replaced. */
+export type RelayLookup = Readonly<{
+  current(): RelayData | undefined;
+  subscribe(listener: () => void): () => void;
+}>;
+
 export function readyAgentReads(
   // A lookup follows the agent's connection when it is replaced meanwhile.
-  relayOf: RelayData | undefined | (() => RelayData | undefined),
+  relayOf: RelayData | undefined | RelayLookup,
   agent: Readonly<{ relay: string; owner: string; pubkey: string }>,
   signal: AbortSignal,
   channelId?: string,
   what = "Workflow request",
   agentReads?: () => AgentReads | undefined,
 ): Promise<AgentReads> {
-  const current = typeof relayOf === "function" ? relayOf : () => relayOf;
+  const lookup = relayOf && "current" in relayOf ? relayOf : undefined;
+  const current = lookup
+    ? () => lookup.current()
+    : () => relayOf as RelayData | undefined;
   const unavailable = () =>
     new Error(`${what} could not start: its community is no longer connected.`);
   let origin: string;
@@ -349,11 +358,13 @@ export function readyAgentReads(
   return new Promise((resolve, reject) => {
     let stop = () => {};
     let stopList = () => {};
+    let stopSwap = () => {};
     let listed: object | undefined;
     let watching: RelayData | undefined;
     const finish = () => {
       stop();
       stopList();
+      stopSwap();
       finished = true;
       stopOwn();
       clearTimeout(retryOwn);
@@ -394,6 +405,7 @@ export function readyAgentReads(
     // Subscribe before reading, so a change in between is not missed.
     watching = current();
     stop = watching?.subscribe(check) ?? stop;
+    stopSwap = lookup?.subscribe(() => check()) ?? stopSwap;
     check();
   });
 }

@@ -98,6 +98,8 @@ function promptOf(trigger: Trigger) {
 export type ModelRoutingDeps = Readonly<{
   ownModels: ReadonlyMap<string, (agent: Agent) => Models | Promise<Models>>;
   relay(key: AgentKey): RelayData | undefined;
+  /** Tells when an agent's connection may have changed. */
+  subscribe(listener: () => void): () => void;
   channelOf(
     agent: Agent,
     event: Pick<RelayEvent, "tags">,
@@ -210,7 +212,7 @@ async function ownerMention(
     // A workflow's mention waits out a reconnect, as the harness's does.
     const reads = workflowMarked(event, agent.owner)
       ? await readyAgentReads(
-          () => deps.relay(agent.key),
+          { current: () => deps.relay(agent.key), subscribe: deps.subscribe },
           agent,
           signal,
           channelId,

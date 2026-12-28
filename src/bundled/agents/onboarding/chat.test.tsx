@@ -22,6 +22,7 @@ import {
   onboardingAccessory,
 } from "./chat";
 import { firstDmKey } from "../../../features/agents/first-dm";
+import { useAgent } from "../../../features/agents/react";
 
 // The picker as it behaves: Save writes the picture once, then waits for
 // what follows a save and stays open, showing why, when that fails; saving
@@ -142,12 +143,14 @@ function fixture(
   ];
   // Lists the agent under its published name, as the service does.
   let published: string | undefined;
+  let listedAgent = true;
   const adopt = vi.fn(async () => {
     if (published) named = { ...named, name: published } as Agent;
     for (const listener of listeners) listener();
   });
   const agents = {
-    find: (pubkey: string) => (pubkey === agent ? named : undefined),
+    find: (pubkey: string) =>
+      pubkey === agent && listedAgent ? named : undefined,
     types: () => types,
     adoptPublishedProfile: adopt,
     subscribe: (listener: () => void) => {
@@ -198,6 +201,18 @@ function fixture(
     adopt,
     refreshChoices,
     ensure,
+    /** The agent listing not read yet, as just after launch. */
+    unlist() {
+      listedAgent = false;
+    },
+    relist() {
+      listedAgent = true;
+      act(() => {
+        for (const listener of listeners) listener();
+      });
+    },
+    /** The agent's name as Agents and the composer show it. */
+    mountName: () => render(<Name agents={agents} />),
     /** The provider publishing a name the agent gave itself. */
     publish(name: string) {
       published = name;
@@ -261,6 +276,10 @@ function fixture(
         />,
       ),
   };
+}
+
+function Name({ agents }: { agents: Agents }) {
+  return <p>{useAgent(agents, agent)?.agent?.name}</p>;
 }
 
 function Rows({
@@ -467,31 +486,55 @@ it("retries only the go-ahead after a saved picture, across a failure, a close a
 it("lists a name the agent gave itself once its next message arrives in the open DM, and only while it is listed with its first name", async () => {
   const f = fixture([row(agent, "Hi! What should I call you?")]);
   f.mountAccessory();
-  expect(f.adopt).not.toHaveBeenCalled();
+  // Opened, it checks once; the agent hasn't named itself yet.
+  await waitFor(() => expect(f.adopt).toHaveBeenCalledOnce());
+  expect(f.agents.find(agent)?.name).toBe(FIRST_AGENT_NAME);
   f.show([
     ...f.session.channels.window(dm).rows,
     row(viewer, "Call yourself Pip"),
   ]);
-  expect(f.adopt).not.toHaveBeenCalled();
+  expect(f.adopt).toHaveBeenCalledOnce();
   f.publish("Pip");
   f.show([
     ...f.session.channels.window(dm).rows,
     row(agent, "Pip it is, saved."),
   ]);
-  expect(f.adopt).toHaveBeenCalledExactlyOnceWith(agent);
+  expect(f.adopt).toHaveBeenCalledTimes(2);
   // The composer's choices read the new listing.
   await waitFor(() =>
-    expect(f.refreshChoices).toHaveBeenCalledExactlyOnceWith(true, {
-      fresh: true,
-    }),
+    expect(f.refreshChoices).toHaveBeenCalledWith(true, { fresh: true }),
   );
   expect(f.agents.find(agent)?.name).toBe("Pip");
   f.show([
     ...f.session.channels.window(dm).rows,
     row(agent, "Want an avatar?"),
   ]);
-  expect(f.adopt).toHaveBeenCalledOnce();
+  expect(f.adopt).toHaveBeenCalledTimes(2);
 });
+
+it.each([
+  ["already listed", false],
+  ["listed late", true],
+])(
+  "shows the name the agent gave itself while its owner was elsewhere when the DM reopens with its reply loaded, %s",
+  async (_, late) => {
+    const f = fixture([
+      row(agent, "Hi! What should I call you?"),
+      row(viewer, "Call yourself Pip"),
+      row(agent, "Pip it is, saved."),
+    ]);
+    f.publish("Pip");
+    if (late) f.unlist();
+    f.mountAccessory();
+    f.mountName();
+    if (late) {
+      expect(f.adopt).not.toHaveBeenCalled();
+      f.relist();
+    }
+    expect(await screen.findByText("Pip")).toBeVisible();
+    expect(f.adopt).toHaveBeenCalledOnce();
+  },
+);
 
 it("lists nothing new from a first DM greeted while the rollout was on, once it is off", () => {
   const f = fixture([row(agent, "Hi! What should I call you?")], {

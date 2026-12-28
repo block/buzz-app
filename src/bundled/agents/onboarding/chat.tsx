@@ -253,12 +253,15 @@ function NameRefresh({
   const window = useChannelWindow(session.channels, channelId);
   const agent = useAgent(agents, pubkey)?.agent;
   const said = window.rows.filter((row) => row.authorId === pubkey).at(-1)?.id;
-  const seen = useRef(said);
+  // The message last checked for a new name; none yet on entry, so a name
+  // given while the owner was elsewhere is checked once the listing shows
+  // the agent with its first name.
+  const checked = useRef<{ said: string | undefined }>(undefined);
   const unnamed = !!agent && agent.name === FIRST_AGENT_NAME;
   useEffect(() => {
-    if (said === seen.current) return;
-    seen.current = said;
-    if (unnamed) void refreshNames(agents, session, pubkey);
+    if (!unnamed || (checked.current && checked.current.said === said)) return;
+    checked.current = { said };
+    void refreshNames(agents, session, pubkey);
   }, [said, unnamed, agents, session, pubkey]);
   return null;
 }

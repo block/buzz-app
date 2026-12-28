@@ -134,6 +134,7 @@ import { CHANNEL_KINDS } from "../relay/live";
 import { fileStore, loadAgentStorage, type AgentStore } from "./state";
 import * as agentState from "./state";
 import { MentionListeners } from "./mention-listeners";
+import { createUpdates } from "../updates/updates";
 import { attentionWakes } from "./attention-spend";
 import {
   INTERRUPTED_PREFIX,
@@ -248,6 +249,13 @@ const records = vi.hoisted(() => ({
   removeAgent: vi.fn(),
   unshare: vi.fn(),
 }));
+/** What `publishAgentRecord` resolves with, for a record sent now. */
+const written = (supersedes = 0) => ({
+  head: {
+    created_at: Math.max(Math.floor(Date.now() / 1000), supersedes + 1),
+    id: crypto.randomUUID(),
+  },
+});
 vi.mock("../solo/default-agent", async (original) => ({
   ...(await original<typeof import("../solo/default-agent")>()),
   clearDeletedDefaultAgent: vi.fn(async () => false),
@@ -367,7 +375,9 @@ beforeEach(() => {
   leaveChannels.mockReset();
   leaveChannels.mockImplementation(async () => void steps.push("channels"));
   records.publish.mockReset();
-  records.publish.mockImplementation(async () => {});
+  records.publish.mockImplementation(async (_session, entry) =>
+    written(entry.supersedes),
+  );
   records.remove.mockReset();
   records.remove.mockImplementation(async () => void steps.push("record"));
   records.removeAgent.mockReset();
@@ -14569,6 +14579,236 @@ describe("a turn closing or reloading the app stopped", () => {
     expect(third.run).not.toHaveBeenCalled();
   });
 
+  /** A running app whose harness has not taken its first turn yet, so the
+   * mentions after it wait in Buzz's own queue. */
+  const handingOver = async () => {
+    const app = await setup({ identities: [echo], resumes: true });
+    let taken!: () => void;
+    app.run.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (taken = resolve)),
+    );
+    const at = nowSeconds();
+    const first = ownerMessage(channel, "Echo, do X", at - 2, [["p", bot]]);
+    app.emit({ events: [first], channelId: channel });
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+    const next = ownerMessage(channel, "Echo, do Y", at - 1, [["p", bot]]);
+    app.emit({ events: [next], channelId: channel });
+    const saved = () => Object.keys(readInterrupted(app.storage)[bot] ?? {});
+    await vi.waitFor(() => expect(saved()).toEqual([first.id, next.id]));
+    return { app, first, next, at, saved, taken: () => taken() };
+  };
+
+  it.each([
+    ["its owner resumes them", false],
+    ["resuming is automatic", true],
+  ])(
+    "gives the mentions still waiting again, oldest first, when %s",
+    async (_, automatic) => {
+      const { app, first, next, at, saved } = await handingOver();
+      let deliver!: NonNullable<Agents["deliverMention"]>;
+      await app.ctx
+        .extend({ pluginOwner: { id: "router", revision: "one" } })
+        .plugin((plugin) => {
+          const bound = plugin.agents.deliverMention;
+          if (!bound) throw new Error("Expected deliverMention");
+          deliver = bound.bind(plugin.agents);
+        })
+        .await();
+      const sent = ownerMessage(channel, "Do Z", at);
+      await deliver(bot, sent, { note: "Picked you." });
+      await vi.waitFor(() => expect(saved()).toHaveLength(3));
+      expect(app.run).toHaveBeenCalledOnce();
+      expect(readInterrupted(app.storage)[bot]?.[sent.id]).toEqual({
+        channel,
+        placement: "pending",
+        mention: { notes: ["Picked you."] },
+      });
+      app.connect(false);
+
+      const storage = reopen(app.storage);
+      if (automatic) storage.setItem(AUTO_RESUME_KEY, "on");
+      const second = await setup({
+        storage,
+        identities: [echo],
+        resumes: true,
+        history: [first, next, sent],
+      });
+      if (!automatic) {
+        await settle();
+        const [agent] = second.service.snapshot().interrupted;
+        if (!agent) throw new Error("Nothing is offered");
+        expect(
+          second.service.interruptedTurns(agent).map(({ id }) => id),
+        ).toEqual([first.id, next.id, sent.id]);
+        second.service.resumeInterrupted();
+      }
+      await vi.waitFor(() => expect(second.run).toHaveBeenCalledTimes(3));
+      expect(resumedOf(second.run)).toEqual([
+        "Echo, do X (resumed)",
+        "Echo, do Y (resumed)",
+        "Do Z (resumed)",
+      ]);
+      expect(
+        second.run.mock.calls[2]?.[0].agent.notes?.(channel, sent.id),
+      ).toEqual(["Picked you."]);
+      await vi.waitFor(() =>
+        expect(readInterrupted(second.storage)).toEqual({}),
+      );
+    },
+  );
+
+  it("leaves the saved record of a resumed mention as it is while it waits", async () => {
+    const at = nowSeconds();
+    const first = ownerMessage(channel, "Echo, do X", at - 1, [["p", bot]]);
+    const next = ownerMessage(channel, "Echo, do Y", at, [["p", bot]]);
+    const storage = memoryStorage();
+    const cutOff = { channel, cutOff: {} };
+    await writeInterrupted(storage, bot, {
+      [first.id]: cutOff,
+      [next.id]: cutOff,
+    });
+    const app = await setup({
+      storage,
+      identities: [echo],
+      resumes: true,
+      history: [first, next],
+    });
+    app.run.mockImplementation(() => working());
+    await settle();
+    app.service.resumeInterrupted();
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+    await settle();
+    expect(readInterrupted(app.storage)[bot]?.[next.id]).toEqual(cutOff);
+  });
+
+  it("saves nothing for a waiting mention its harness can't resume", async () => {
+    const app = await setup({ identities: [echo] });
+    agentRestartControls(app.service).holdStarts();
+    app.emit({ events: [mention()], channelId: channel });
+    await settle();
+    expect(readInterrupted(app.storage)).toEqual({});
+  });
+
+  it("forgets a waiting mention once its own turn finishes", async () => {
+    const { app, taken } = await handingOver();
+    taken();
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(readInterrupted(app.storage)).toEqual({}));
+  });
+
+  /** Moves Echo to a harness whose plugin the test can stop. */
+  const leaving = async (app: Awaited<ReturnType<typeof setup>>) => {
+    const scope = app.plugin.plugin((plugin) => {
+      plugin.agents.register({ ...app.type, id: "leaving", title: "Leaving" });
+    });
+    await scope.await();
+    await app.service.retype(bot, "example/leaving");
+    return scope;
+  };
+
+  it("forgets a waiting mention once its harness goes away", async () => {
+    const app = await setup({ identities: [echo], resumes: true });
+    const scope = await leaving(app);
+    agentRestartControls(app.service).holdStarts();
+    app.emit({ events: [mention()], channelId: channel });
+    await vi.waitFor(() =>
+      expect(readInterrupted(app.storage)).not.toEqual({}),
+    );
+    await scope.dispose();
+    await vi.waitFor(() => expect(readInterrupted(app.storage)).toEqual({}));
+  });
+
+  it("keeps a resumed mention saved if its harness goes away while it waits", async () => {
+    const at = nowSeconds();
+    const first = ownerMessage(channel, "Echo, do X", at - 1, [["p", bot]]);
+    const next = ownerMessage(channel, "Echo, do Y", at, [["p", bot]]);
+    const storage = memoryStorage();
+    await writeInterrupted(storage, bot, {
+      [first.id]: channel,
+      [next.id]: channel,
+    });
+    const app = await setup({
+      storage,
+      identities: [echo],
+      resumes: true,
+      history: [first, next],
+    });
+    const scope = await leaving(app);
+    app.run.mockImplementation(() => working());
+    await settle();
+    app.service.resumeInterrupted();
+    await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+    await settle();
+    await scope.dispose();
+    await settle();
+    expect(readInterrupted(app.storage)[bot]?.[next.id]).toBeDefined();
+  });
+
+  it("keeps a waiting mention saved when another copy takes the agent", async () => {
+    const app = await setup({ identities: [echo], resumes: true });
+    agentRestartControls(app.service).holdStarts();
+    const asked = mention();
+    app.emit({ events: [asked], channelId: channel });
+    const saved = () => Object.keys(readInterrupted(app.storage)[bot] ?? {});
+    await vi.waitFor(() => expect(saved()).toEqual([asked.id]));
+    app.native.claim.mockResolvedValue(false);
+    app.emit({
+      events: [ownerMessage(channel, "Echo, also", nowSeconds(), [["p", bot]])],
+      channelId: channel,
+    });
+    await settle();
+    expect(saved()).toEqual([asked.id]);
+  });
+
+  it("saves a plugin's note before the mention's place is decided", async () => {
+    const app = await setup({ identities: [echo], resumes: true });
+    let deliver!: NonNullable<Agents["deliverMention"]>;
+    await app.ctx
+      .extend({ pluginOwner: { id: "router", revision: "one" } })
+      .plugin((plugin) => {
+        plugin.agents.registerMentionPlacement?.({
+          id: "where",
+          place: () => new Promise<never>(() => {}),
+        });
+        const bound = plugin.agents.deliverMention;
+        if (!bound) throw new Error("Expected deliverMention");
+        deliver = bound.bind(plugin.agents);
+      })
+      .await();
+    // Untagged: deliverMention drops a tagged one.
+    const sent = ownerMessage(channel, "Do Z", nowSeconds());
+    await expect(deliver(bot, sent, { note: "Picked you." })).resolves.toEqual({
+      status: "delivered",
+    });
+    await settle();
+    expect(app.run).not.toHaveBeenCalled();
+    expect(readInterrupted(app.storage)[bot]?.[sent.id]).toMatchObject({
+      mention: { notes: ["Picked you."] },
+    });
+  });
+
+  it.each([
+    ["its agent is removed", true],
+    ["it runs on a harness that can't resume", false],
+  ])("forgets a mention held for an update once %s", async (_, removed) => {
+    const app = await setup({ identities: [echo], resumes: true });
+    const release = agentRestartControls(app.service).holdStarts();
+    app.emit({ events: [mention()], channelId: channel });
+    await vi.waitFor(() =>
+      expect(readInterrupted(app.storage)).not.toEqual({}),
+    );
+    if (removed) await app.service.remove(bot);
+    else {
+      const { resumes: _resumes, ...plain } = app.type;
+      app.plugin.agents.register({ ...plain, id: "plain", title: "Plain" });
+      await app.service.retype(bot, "example/plain");
+    }
+    release();
+    await settle();
+    expect(app.run).toHaveBeenCalledTimes(removed ? 0 : 1);
+    await vi.waitFor(() => expect(readInterrupted(app.storage)).toEqual({}));
+  });
+
   describe("when its harness was signed out", () => {
     /** A type whose sign-in the test renews by calling `renew`. */
     const renewable = () => {
@@ -19512,6 +19752,89 @@ it.each(["relaunch", "cancel"])(
   },
 );
 
+it.each([
+  ["an update", "install", ["late mention"]],
+  ["an ordinary quit", "quit", []],
+  ["an update after progress saves failed", "healed", ["late mention"]],
+  ["an update that cannot save progress", "failing", []],
+])(
+  "answers a mention sent during a restart once after %s",
+  async (_, restart, answered) => {
+    vi.useFakeTimers({ now: 1_700_000_000_000 });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { disk, open } = sharedFiles();
+    const storage = open();
+    let broken = false;
+    const write = disk.set.bind(disk);
+    vi.spyOn(disk, "set").mockImplementation((key, value) => {
+      if (broken && key.startsWith(CATCH_UP_PREFIX))
+        throw new Error("Disk full");
+      return write(key, value);
+    });
+    const first = await setup({ storage, identities: [echo] });
+    let disposed = false;
+    const quit = async () => {
+      disposed = true;
+      await first.ctx.fiber.dispose();
+    };
+    onTestFinished(async () => {
+      if (!disposed) await quit();
+    });
+    await first.service.save(bot, {});
+    await vi.advanceTimersByTimeAsync(30_000);
+    // One answered, one running and one queued behind it when Buzz restarts.
+    let ran = 0;
+    first.run.mockImplementation(() =>
+      ran++ ? new Promise<void>(() => {}) : undefined,
+    );
+    broken = restart === "healed" || restart === "failing";
+    const sent = ["answered", "running", "queued"].map((text) =>
+      ownerMessage(channel, text, nowSeconds(), [["p", bot]]),
+    );
+    for (const event of sent) {
+      first.history.push(event);
+      first.emit({ channelId: channel, events: [event] });
+      await vi.advanceTimersByTimeAsync(2_000);
+    }
+    expect(heard(first.run)).toEqual(["answered", "running"]);
+
+    if (restart === "healed") broken = false;
+    if (restart !== "quit") {
+      const updates = createUpdates({
+        desktop: true,
+        check: async () => ({
+          version: "1.2.3",
+          download: async () => {},
+          install: async () => {},
+          close: async () => {},
+        }),
+        relaunch: quit,
+      });
+      onTestFinished(() => updates.dispose());
+      updates.keepOnRestart(agentRestartControls(first.service).restartMark);
+      await vi.advanceTimersByTimeAsync(0);
+      await updates.installAndRelaunch(updates.snapshot());
+      expect(disposed).toBe(true);
+    } else await quit();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    first.history.push(
+      ownerMessage(channel, "late mention", nowSeconds(), [["p", bot]]),
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    const next = await setup({
+      storage: open(),
+      identities: [echo],
+      history: first.history,
+    });
+    onTestFinished(() => next.ctx.fiber.dispose());
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(heard(next.run)).toEqual(answered);
+  },
+);
+
 it("refuses restart when an outstanding checkpoint save fails", async () => {
   const entered = runnerGate();
   const finish = runnerGate();
@@ -22232,6 +22555,22 @@ const record = (pubkey: string, patch: Partial<RelayEvent> = {}) =>
     ...patch,
   });
 const hostedKey = "e".repeat(64);
+/** A cloud agent's record. */
+const hosted = (
+  id: string,
+  created_at: number,
+  name: string,
+  pubkey = hostedKey,
+) =>
+  record(pubkey, {
+    id,
+    created_at,
+    content: JSON.stringify({ name }),
+    tags: [
+      ["d", pubkey],
+      ["runtime", "example/cloud"],
+    ],
+  });
 function cloud() {
   const remote = {
     provision: vi.fn(
@@ -22265,7 +22604,7 @@ function cloud() {
 }
 
 it("lists each agent here in the owner's agent records, with its type as the runtime", async () => {
-  const { service, session } = await setup();
+  const { service, session, emit } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });
   await vi.waitFor(() =>
     expect(records.publish).toHaveBeenCalledWith(
@@ -22283,10 +22622,35 @@ it("lists each agent here in the owner's agent records, with its type as the run
   await vi.waitFor(() =>
     expect(records.publish).toHaveBeenLastCalledWith(
       session,
-      { pubkey: bot, name: "Echo Two", runtime: "example/echo" },
+      {
+        pubkey: bot,
+        name: "Echo Two",
+        runtime: "example/echo",
+        supersedes: expect.any(Number),
+      },
       expect.any(AbortSignal),
     ),
   );
+  // One replaces a record from a device whose clock is ahead too, with a
+  // single write. The refusal would end any repeats.
+  const ahead = Math.floor(Date.now() / 1000) + 30;
+  records.publish
+    .mockImplementationOnce(async (_session, entry) =>
+      written(entry.supersedes),
+    )
+    .mockRejectedValue(new Error("Listed again"));
+  emit({
+    events: [
+      record(bot, {
+        created_at: ahead,
+        content: JSON.stringify({ name: "Elsewhere" }),
+      }),
+    ],
+  });
+  await service.save(bot, { name: "Echo Three" });
+  await settle();
+  expect(records.publish).toHaveBeenCalledTimes(3);
+  expect(service.find(bot)?.name).toBe("Echo Three");
 });
 
 it("leaves an agent already listed under its name and type as it is", async () => {
@@ -22396,6 +22760,172 @@ it("shows hosted agents while a slow background read holds the relay's backgroun
     release?.([]);
     await background;
   }
+});
+
+/** Holds each read of the agent list open; call one to settle it. */
+function holdListingReads(session: RelaySession) {
+  const read = vi.mocked(session.read);
+  const previous = read.getMockImplementation() as NonNullable<
+    ReturnType<typeof read.getMockImplementation>
+  >;
+  const reads: ((events: RelayEvent[] | Promise<never>) => void)[] = [];
+  read.mockImplementation((filters, settings) =>
+    filters[0]?.kinds?.includes(30177)
+      ? new Promise<RelayEvent[]>((resolve) => reads.push(resolve))
+      : previous(filters, settings),
+  );
+  return reads;
+}
+
+it("adds and updates hosted agents from live kind 30177 records, ignoring older replays and other authors", async () => {
+  const { service, plugin, emit } = await setup();
+  plugin.agents.register(cloud().type);
+  expect(service.find(hostedKey)).toBeUndefined();
+
+  // Another author's record is ignored.
+  emit({
+    events: [{ ...hosted("foreign", 200, "NotMine"), pubkey: other }],
+  });
+  expect(service.find(hostedKey)).toBeUndefined();
+
+  // A new hosted agent created elsewhere arrives live.
+  emit({
+    events: [hosted("live-1", 200, "Sky")],
+  });
+  expect(service.find(hostedKey)).toMatchObject({
+    name: "Sky",
+    type: "example/cloud",
+    place: "hosted",
+  });
+
+  // A newer record updates the listing; an older replay does not overwrite it.
+  emit({
+    events: [hosted("live-2", 300, "Sky Renamed")],
+  });
+  expect(service.find(hostedKey)?.name).toBe("Sky Renamed");
+
+  emit({
+    events: [hosted("stale-replay", 150, "Old Sky")],
+    replay: true,
+  });
+  expect(service.find(hostedKey)?.name).toBe("Sky Renamed");
+});
+
+it("skips rereading the agent list on a continuous reconnect, and rereads without clearing hosted agents after a cut replay", async () => {
+  const initial = hosted("init-1", 100, "Sky");
+  const addedElsewhere = hosted("added-2", 200, "Far", sibling);
+  const { service, plugin, session, connect, recover, resettleProfiles } =
+    await setup({
+      listed: [initial],
+    });
+  plugin.agents.register(cloud().type);
+  await vi.waitFor(() => expect(service.find(hostedKey)?.name).toBe("Sky"));
+
+  const reads = holdListingReads(session);
+
+  // The first report needs no reread, and a continuous profiles replay already
+  // covered its gap.
+  resettleProfiles(false);
+  recover(true);
+  await settle();
+  expect(reads).toHaveLength(0);
+  expect(service.find(hostedKey)?.name).toBe("Sky");
+
+  // A non-continuous reconnect re-reads listings without hiding Sky in flight.
+  recover(false);
+  await vi.waitFor(() => expect(reads).toHaveLength(1));
+  expect(service.find(hostedKey)?.name).toBe("Sky");
+
+  reads.at(-1)?.([addedElsewhere]);
+  await vi.waitFor(() => {
+    expect(service.find(sibling)).toMatchObject({
+      name: "Far",
+      place: "hosted",
+    });
+    expect(service.find(hostedKey)).toBeUndefined();
+  });
+
+  // The route settles cut again on the same connection: that gap is read too.
+  resettleProfiles(false);
+  await settle();
+  expect(reads).toHaveLength(2);
+  // Cut again while that read is under way: one more read follows it, however
+  // many gaps it covers.
+  resettleProfiles(false);
+  resettleProfiles(false);
+  await settle();
+  expect(reads).toHaveLength(2);
+  reads.at(-1)?.([addedElsewhere]);
+  await settle();
+  expect(reads).toHaveLength(3);
+  reads.at(-1)?.([initial, addedElsewhere]);
+  await vi.waitFor(() => expect(service.find(hostedKey)?.name).toBe("Sky"));
+  resettleProfiles(true);
+  await settle();
+  expect(reads).toHaveLength(3);
+
+  // A gap reported while a new session's first read is under way: same.
+  connect(false);
+  connect(true);
+  await settle();
+  expect(reads).toHaveLength(4);
+  resettleProfiles(true);
+  resettleProfiles(false);
+  await settle();
+  expect(reads).toHaveLength(4);
+  reads.at(-1)?.([initial]);
+  await settle();
+  expect(reads).toHaveLength(5);
+  reads.at(-1)?.([initial, addedElsewhere]);
+  await settle();
+  expect(service.find(sibling)?.name).toBe("Far");
+
+  // A session already live when it is bound: its next report is a gap.
+  connect(false);
+  connect(true, true);
+  await settle();
+  expect(reads).toHaveLength(6);
+  reads.at(-1)?.([initial]);
+  await settle();
+  resettleProfiles(false);
+  await settle();
+  expect(reads).toHaveLength(7);
+  // That read fails, so the next report reads again, even a continuous one.
+  reads.at(-1)?.(Promise.reject(new Error("Read failed")));
+  await settle();
+  recover(true);
+  await settle();
+  expect(reads).toHaveLength(8);
+  reads.at(-1)?.([initial, addedElsewhere]);
+  await settle();
+  expect(service.find(sibling)?.name).toBe("Far");
+});
+
+it("keeps newer live listings when a reconnect read returns older ones", async () => {
+  const initial = hosted("init-1", 100, "Sky");
+  const liveRenamed = hosted("live-3", 300, "Sky Live");
+  const staleRead = hosted("stale-2", 200, "Sky Stale");
+  const farStale = hosted("far-1", 100, "Far Stale", sibling);
+  const { service, plugin, session, recover, emit } = await setup({
+    listed: [initial],
+  });
+  plugin.agents.register(cloud().type);
+  await vi.waitFor(() => expect(service.find(hostedKey)?.name).toBe("Sky"));
+
+  const reads = holdListingReads(session);
+
+  // One newer record is listed before the read starts, the other during it.
+  emit({ events: [hosted("far-3", 300, "Far Live", sibling)] });
+  recover();
+  await vi.waitFor(() => expect(reads).toHaveLength(1));
+  emit({ events: [liveRenamed] });
+  expect(service.find(hostedKey)?.name).toBe("Sky Live");
+
+  // Reconnect read settles with an older snapshot; newer live heads win.
+  reads.at(-1)?.([staleRead, farStale]);
+  await settle();
+  expect(service.find(hostedKey)?.name).toBe("Sky Live");
+  expect(service.find(sibling)?.name).toBe("Far Live");
 });
 
 it("creates a hosted agent through its provider, attesting the key it returns", async () => {
@@ -22638,7 +23168,7 @@ it("makes a hosted agent without a picture that is not an HTTPS image URL", asyn
 });
 
 it("renames a hosted agent through its provider and relists it; its settings are the provider's", async () => {
-  const { service, plugin, session } = await setup();
+  const { service, plugin, session, emit } = await setup();
   const { type, remote } = cloud();
   plugin.agents.register(type);
   await service.create({ type: "example/cloud", name: "Sky" });
@@ -22660,6 +23190,7 @@ it("renames a hosted agent through its provider and relists it; its settings are
       name: "Sea",
       picture: "https://example.test/sea.png",
       runtime: "example/cloud",
+      supersedes: expect.any(Number),
     },
     expect.any(AbortSignal),
   );
@@ -22670,6 +23201,22 @@ it("renames a hosted agent through its provider and relists it; its settings are
   await expect(service.save(hostedKey, { config: {} })).rejects.toThrow(
     /through its provider/,
   );
+  // A reconnect replays the name it had before, then a newer one from another
+  // device: only the newer one replaces the name saved here.
+  const now = Math.floor(Date.now() / 1000);
+  for (const [name, created_at, shown] of [
+    ["Sky", now - 60, "Sea"],
+    ["Lake", now + 30, "Lake"],
+  ] as const) {
+    emit({
+      events: [hosted(name, created_at, name)],
+      replay: true,
+    });
+    expect(service.find(hostedKey)?.name).toBe(shown);
+  }
+  // A name saved here then replaces that one, whose clock is ahead.
+  await service.save(hostedKey, { name: "Bay" });
+  expect(service.find(hostedKey)?.name).toBe("Bay");
 });
 
 it("refuses to remove a hosted agent's picture, but still renames one that has none", async () => {
@@ -24140,6 +24687,7 @@ it("keeps an earlier system's settings when it lists an agent here under that re
         name: "Echo",
         runtime: "example/echo",
         prior: { content, tags },
+        supersedes: expect.any(Number),
       },
       expect.any(AbortSignal),
     ),
@@ -24453,9 +25001,9 @@ it("lists a rename made while the agent's earlier record was being written", asy
   let release = () => {};
   records.publish.mockImplementationOnce(
     () =>
-      new Promise<undefined>((resolve) => {
-        release = () => resolve(undefined);
-      }) as never,
+      new Promise((resolve) => {
+        release = () => resolve(written());
+      }),
   );
   await service.create({ type: "example/echo", name: "Echo" });
   await vi.waitFor(() => expect(records.publish).toHaveBeenCalledTimes(1));

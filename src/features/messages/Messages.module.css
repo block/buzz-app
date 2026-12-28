@@ -76,6 +76,11 @@
   scrollbar-gutter: stable;
   scrollbar-width: thin;
 }
+/* A page of folded messages can shrink below the viewport as it measures.
+   Keep the latest row at the end even when there is no room to scroll. */
+.feed:has(> .edge[data-history-space="paged"]) {
+  align-content: safe end;
+}
 /* The details sheet adds room after the last row without resizing history. */
 .feed::after {
   content: "";
@@ -2211,6 +2216,11 @@ button.mediaPreview {
   min-height: 0;
   overflow-y: auto;
   padding: 0 var(--space-4);
+  /* ThreadScrollController owns layout-shift corrections here; native
+     scroll anchoring would double-apply them, and scroll-correction.ts
+     hides overflow for one task so the gutter must stay reserved. */
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
   scrollbar-width: thin;
 }
 .mediaReviewThreadHeading {

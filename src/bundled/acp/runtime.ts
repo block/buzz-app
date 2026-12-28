@@ -605,8 +605,13 @@ export class AcpRuntime {
         const unpaid = owed.get(key).filter((id) => !from.ids.includes(id));
         owed.set(key, unpaid);
         // Only a request a prompt delivered as its own is answered; one shown
-        // as another prompt's context still is.
-        if (from.requests?.includes(event.id)) return undefined;
+        // as another prompt's context still is. An explicit Retry after a limit
+        // stop is allowed through, while automatic resume still deduplicates.
+        const retrying =
+          !resumed &&
+          !!from.requests?.includes(event.id) &&
+          !!from.limited?.includes(event.id);
+        if (from.requests?.includes(event.id) && !retrying) return undefined;
         const turn = await this.turn(
           agent.key,
           event,
@@ -633,6 +638,7 @@ export class AcpRuntime {
           channelLevel: topLevel && !solo,
           ...(wake ? { wake: { ...wake, text: wakePrompt ?? wake.text } } : {}),
         });
+        const carried = turn.context.slice(-CONTEXT_LIMIT);
         return {
           text: this.review(
             entry,
@@ -641,8 +647,12 @@ export class AcpRuntime {
             notes,
             resumed ? `${prompt}\n\n${RESUMED_PROMPT}` : prompt,
           ),
+          // Reopen a retried limit-stopped request on disk before the prompt
+          // runs, so an interrupted Retry still resumes after a restart.
+          ...(retrying ? { starting: reopen(from, event.id) } : {}),
           // Only what the prompt shows counts as seen.
-          through: cover(from, turn.context.slice(-CONTEXT_LIMIT), event),
+          through: cover(from, carried, event),
+          limited: cover(from, carried, event, true),
         };
       },
       signal,
@@ -1255,18 +1265,40 @@ export function cover(
   from: Mark,
   context: readonly EventData[],
   request: EventData,
+  limitStop = false,
 ): Mark {
   const carried = [...context, request];
   const added = new Set(carried.map((item) => item.id));
+  const requests = [
+    ...(from.requests ?? []).filter((id) => id !== request.id),
+    request.id,
+  ].slice(-COVERED_IDS);
+  const limited = [
+    ...(from.limited ?? []).filter((id) => id !== request.id),
+    ...(limitStop ? [request.id] : []),
+  ]
+    .filter((id) => requests.includes(id))
+    .slice(-COVERED_IDS);
   return {
     at: Math.max(from.at, ...carried.map((item) => item.created_at)),
     ids: [...from.ids.filter((id) => !added.has(id)), ...added].slice(
       -COVERED_IDS,
     ),
-    requests: [
-      ...(from.requests ?? []).filter((id) => id !== request.id),
-      request.id,
-    ].slice(-COVERED_IDS),
+    requests,
+    ...(limited.length ? { limited } : {}),
+  };
+}
+
+/** Drops `requestId` from the answered and limit-stopped sets while keeping its
+ * seen ids, so a retried turn stays resumable without replaying earlier context. */
+function reopen(from: Mark, requestId: string): Mark {
+  const requests = (from.requests ?? []).filter((id) => id !== requestId);
+  const limited = (from.limited ?? []).filter((id) => id !== requestId);
+  return {
+    at: from.at,
+    ids: from.ids,
+    ...(requests.length ? { requests } : {}),
+    ...(limited.length ? { limited } : {}),
   };
 }
 

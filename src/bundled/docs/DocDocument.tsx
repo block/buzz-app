@@ -96,7 +96,7 @@ export function DocDocument({
   onUnavailable = nothing,
   view,
   onViewChange,
-  initialEditing = true,
+  dialogVisits = true,
   active = true,
   autoFocus = true,
   headerActionsTarget,
@@ -112,8 +112,8 @@ export function DocDocument({
   onUnavailable?(address: DocAddress): void;
   view?: DocumentView | undefined;
   onViewChange?: ((view: DocumentView) => void) | undefined;
-  /** Initial mode when the host does not control `view`, e.g. a side panel link. */
-  initialEditing?: boolean;
+  /** False when `view` is local panel state rather than a navigation visit. */
+  dialogVisits?: boolean;
   active?: boolean;
   /** A side panel leaves opening focus with its host's main conversation. */
   autoFocus?: boolean;
@@ -132,8 +132,7 @@ export function DocDocument({
   );
   const markdownBytes = useMemo(() => docTextBytes(markdown), [markdown]);
   const overSizeLimit = markdownBytes > MAX_DOC_BYTES;
-  const [localEditing, setLocalEditing] = useState(initialEditing);
-  const prevInitialEditing = useRef(initialEditing);
+  const [localEditing, setLocalEditing] = useState(true);
   const [source, setSource] = useState(created?.source ?? false);
   const { images, notice } = useDocImages({
     session: workspace.session,
@@ -196,13 +195,6 @@ export function DocDocument({
   );
   const edited = !!doc && hasEdits(doc, { title, markdown });
   const dirty = !!doc && (awaitingReceipt || edited);
-  const hasUnsaved = useRef(dirty || !!restoreFrom);
-  hasUnsaved.current = dirty || !!restoreFrom;
-  useEffect(() => {
-    if (prevInitialEditing.current === initialEditing) return;
-    prevInitialEditing.current = initialEditing;
-    if (!hasUnsaved.current) setLocalEditing(initialEditing);
-  }, [initialEditing]);
   useEffect(() => {
     if (
       draftSizeRejected.current &&
@@ -740,7 +732,7 @@ export function DocDocument({
           if (!overSizeLimit && (saveError || restoreFrom)) void save();
         }}
         linkOpen={dialog === "link"}
-        linkVisit={view?.dialog === "link"}
+        linkVisit={dialogVisits && view?.dialog === "link"}
         onLinkOpenChange={(open) => setDialog(open ? "link" : undefined)}
         headerActionsTarget={headerActionsTarget}
         heading={heading}
@@ -917,7 +909,7 @@ export function DocDocument({
           doc={doc}
           workspace={workspace}
           trigger={shareTrigger}
-          visit={view?.dialog === "share"}
+          visit={dialogVisits && view?.dialog === "share"}
           onClose={() => setDialog(undefined)}
         />
       )}
@@ -932,7 +924,7 @@ export function DocDocument({
           error={restoreError?.inHistory ? restoreError.message : ""}
           trigger={actionsTrigger}
           selection={view ?? historySelection ?? {}}
-          visit={view?.dialog === "history"}
+          visit={dialogVisits && view?.dialog === "history"}
           onClose={() => setDialog(undefined)}
           onRestore={(revision) => void save(revision)}
         />
@@ -940,7 +932,7 @@ export function DocDocument({
       {doc && !unavailable && dialog === "delete" && (
         <Dialog
           open
-          visit={view?.dialog === "delete"}
+          visit={dialogVisits && view?.dialog === "delete"}
           onOpenChange={(open) => {
             if (!open) setDialog(undefined);
           }}

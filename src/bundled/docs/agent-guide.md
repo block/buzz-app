@@ -26,7 +26,8 @@ Short conversational answers can stay in the message.
    beside the conversation; it does not embed a frozen copy of the document body.
 4. On follow-up edits, reuse that Doc's link. Read it again, merge the requested
    changes into its latest Markdown, and call `doc_set` with its `id`, `channel`,
-   exact `revision`, title and full replacement contents. Verify and reply with
+   exact `revision`, title and full replacement contents (and pass `mode: "view"`
+   again when preserving a reading-mode link). Verify and reply with
    the same Doc link. Do not create a new Doc for every revision. Open viewers
    receive accepted updates live; each tool save is a complete revision, not a
    token-by-token stream.
@@ -56,7 +57,8 @@ Pass the complete link to the tool; these are not published-note names or messag
 3. Read its `markdown`, `title`, `deleted` and `revision`. A deleted doc's
    current content is empty; use `doc_history` for retained contents.
 4. Apply the requested edit and call `doc_set` with the returned `id` and `channel`, the exact
-   revision just read, the title and the full replacement Markdown:
+   revision just read, the title and the full replacement Markdown (include
+   `mode: "view"` when keeping a reading-mode link):
 
    ```json
    {"id":"<id from doc_get>","channel":"<channel from doc_get>","revision":"<revision from doc_get>","title":"Doc title","text":"Full updated Markdown"}

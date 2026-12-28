@@ -1045,6 +1045,25 @@ it("emits and reads view-mode links through doc_set and doc_get", async () => {
   expect(verified.message).toBe(`[Weekly summary](<${expected}>)`);
   expect(verified.markdown).toBe("Digest body");
 
+  const updated = JSON.parse(
+    String(
+      await set.call(
+        client,
+        {},
+        {
+          id: created.id,
+          channel: created.channel,
+          revision: created.revision,
+          title: "Weekly summary",
+          text: "Updated digest body",
+          mode: "view",
+        },
+      ),
+    ),
+  );
+  expect(updated.link).toBe(expected);
+  expect(updated.message).toBe(`[Weekly summary](<${expected}>)`);
+
   await expect(
     set.call(
       client,
@@ -1052,9 +1071,9 @@ it("emits and reads view-mode links through doc_set and doc_get", async () => {
       {
         id: created.id,
         channel: created.channel,
-        revision: created.revision,
+        revision: updated.revision,
         title: "Weekly summary",
-        text: "Updated body",
+        text: "Invalid mode",
         mode: "read",
       },
     ),

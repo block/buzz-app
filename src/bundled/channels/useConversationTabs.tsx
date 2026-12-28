@@ -513,13 +513,16 @@ export function useConversationTabs({
       if (!panelActive(entry)) return false;
       const next = panels.resolve(target);
       if (!next) return false;
+      const candidate = { ...entry, panel: next, target };
       const existing = entryList.current.find(
-        (item) => item.panel === next && item.target === target,
+        (item) => panelTabId(item) === panelTabId(candidate),
       );
       // An open tab takes this panel's context, as a link's does in `open`.
-      const wanted = reopening(existing, { ...entry, panel: next, target });
+      const wanted = reopening(existing, candidate);
       const replacement =
-        existing && sameContext(existing, wanted) ? existing : wanted;
+        existing && existing.target === target && sameContext(existing, wanted)
+          ? existing
+          : wanted;
       if (historyPanel(replacement))
         panelHistory.current.onVisitPanel?.(replacement);
       entryList.current = entryList.current

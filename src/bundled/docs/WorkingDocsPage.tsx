@@ -57,6 +57,7 @@ import styles from "./WorkingDocs.module.css";
 import {
   workingRoute,
   workingTarget,
+  type DocumentView,
   type WorkingRoute,
 } from "./working-route";
 
@@ -626,6 +627,22 @@ function DocPanelContents({
   context: PanelProps["context"];
 }) {
   const [title, setTitle] = useState("Doc");
+  const requestedEdit = initial.edit !== false;
+  const [view, setView] = useState<DocumentView>(() => ({
+    edit: requestedEdit,
+  }));
+  const prevRequestedEdit = useRef(requestedEdit);
+  const dirtyRef = useRef(false);
+  useEffect(() => {
+    if (prevRequestedEdit.current === requestedEdit) return;
+    prevRequestedEdit.current = requestedEdit;
+    if (!dirtyRef.current)
+      setView((current) =>
+        current.edit === requestedEdit
+          ? current
+          : { ...current, edit: requestedEdit },
+      );
+  }, [requestedEdit]);
   const communityOrigin = workspace.session.scope.replace(/:[0-9a-f]{64}$/, "");
   const viewer = workspace.session.viewer ?? "";
   const openInDocs = useCallback(
@@ -648,9 +665,14 @@ function DocPanelContents({
     },
     [navigator, viewer, communityOrigin],
   );
+  const currentEdit = view.edit;
   const showInDocs = useCallback(
-    () => openInDocs(initial),
-    [openInDocs, initial],
+    () =>
+      openInDocs({
+        ...docAddress(initial),
+        ...(currentEdit === false ? { edit: false as const } : {}),
+      }),
+    [openInDocs, initial, currentEdit],
   );
   const tabActions = useMemo(
     () => [{ label: "Open in Docs", run: showInDocs }],
@@ -668,8 +690,13 @@ function DocPanelContents({
       <DocDocument
         address={initial}
         workspace={workspace}
-        initialEditing={initial.edit !== false}
+        view={view}
+        onViewChange={setView}
+        dialogVisits={false}
         autoFocus={false}
+        onDirty={(dirty) => {
+          dirtyRef.current = dirty;
+        }}
         onChange={(doc) => setTitle(docDisplayTitle(doc))}
         onUnavailable={() => setTitle("Doc")}
         onOpen={open}

@@ -22,6 +22,7 @@ import {
   profileHistoryBase,
   profilePanelKey,
 } from "../../features/profiles/target";
+import { PLUGIN_ID, docLink, parseDocLink } from "../docs/links";
 
 export type ConversationTab =
   | {
@@ -157,13 +158,20 @@ export const profileContentPanel = (entry: PanelOpening) =>
   )?.profileHistory === true &&
     !!(profilePanelKey(entry.target) ?? profileActivityViewKey(entry.target)));
 
-/** A version inspector changes the address within one profile, not its tab. */
-export const panelContentTarget = (entry: PanelOpening) =>
-  profileContentPanel(entry) &&
-  profileHistoryActive(entry.target) &&
-  profilePanelKey(entry.target)
-    ? (entry.target.split("#")[0] as string)
-    : entry.target;
+/** Addresses that inspect the same content share one tab. */
+export const panelContentTarget = (entry: PanelOpening) => {
+  if (
+    profileContentPanel(entry) &&
+    profileHistoryActive(entry.target) &&
+    profilePanelKey(entry.target)
+  )
+    return entry.target.split("#")[0] as string;
+  if (entry.panel.key === `${PLUGIN_ID}/doc`) {
+    const doc = parseDocLink(entry.target);
+    if (doc) return docLink(doc, doc.community);
+  }
+  return entry.target;
+};
 export const panelTabId = (entry: PanelOpening) =>
   `${entry.panel.key}:${panelContentTarget(entry)}`;
 /** Which pane a panel tab is in, given its state's main-pane ids. */

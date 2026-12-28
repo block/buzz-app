@@ -15,7 +15,7 @@ import {
   messageTokenTags,
   tokensTextDigest,
 } from "../features/messages/message-tokens";
-import { eventDto } from "../features/relay/events";
+import { eventDto, type RelayEvent } from "../features/relay/events";
 import { foldMessages } from "../features/relay/fold";
 import { createIdentityArchives } from "../features/relay/identity-archives";
 import { keypair, signed } from "../features/relay/testing";

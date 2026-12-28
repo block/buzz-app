@@ -43,9 +43,8 @@ type TextNode = {
   identifier?: string;
   children?: TextNode[];
 };
-/** A link's text in place of a URL that reads as itself, or undefined to keep
- * the URL. */
-type LinkText = (url: string) => string | undefined;
+type LinkText = (url: string, label: string) => string | undefined;
+type Links = { render: LinkText; definitions: ReadonlyMap<string, string> };
 
 /** Each run of text between placeholder characters. */
 const placeholderRuns = new RegExp(`[^${placeholderCharacters}]+`, "g");
@@ -61,7 +60,7 @@ function textLinks(value: string, link: LinkText) {
       // Only a URL that reads as itself; a labelled or wrapped one keeps its
       // text.
       if (run.slice(start, end) !== url) return;
-      const text = link(url);
+      const text = link(url, url);
       if (text === undefined) return;
       result += value.slice(at, offset + start) + text;
       at = offset + end;
@@ -69,11 +68,7 @@ function textLinks(value: string, link: LinkText) {
   return result + value.slice(at);
 }
 
-function prose(
-  node: TextNode,
-  link?: LinkText,
-  footnotes?: Set<string>,
-): string {
+function prose(node: TextNode, link?: Links, footnotes?: Set<string>): string {
   if (node.type === "spoiler") return footnotes ? " " : "[Spoiler]";
   if (footnotes && node.type === "footnoteDefinition") return "";
   if (footnotes && node.type === "footnoteReference") {
@@ -86,12 +81,13 @@ function prose(
     return footnotes ? " " : "[Image]";
   if (node.type === "break" || node.type === "thematicBreak") return " ";
   if (link && node.type === "text" && node.value !== undefined)
-    return textLinks(node.value, link);
+    return textLinks(node.value, link.render);
   if (node.value !== undefined) return node.value;
   if (link && (node.type === "link" || node.type === "linkReference")) {
-    // A label is its own text; only a link that reads as its URL resolves.
     const text = (node.children ?? []).map((child) => prose(child)).join("");
-    return (text === node.url && link(text)) || text;
+    const url =
+      node.url ?? link.definitions.get(node.identifier?.toLowerCase() ?? "");
+    return url ? (link.render(url, text) ?? text) : text;
   }
   const separator = [
     "paragraph",
@@ -322,7 +318,7 @@ function redactedProse(
   tree: TextNode,
   delimiter: string,
   truncated: boolean,
-  link?: LinkText,
+  link?: Links,
 ) {
   return prose(spoilerTree(tree, delimiter, truncated), link);
 }
@@ -410,17 +406,17 @@ export function spoilerText(
   options: Readonly<{
     truncated?: boolean;
     limit?: number | undefined;
-    /** Text for a URL that reads as itself, outside code; the URL when
-     * undefined. */
+    /** Replace a link outside code, or return undefined to keep its label. */
     link?: LinkText | undefined;
   }> = {},
 ) {
-  const { tree, tooDeep } = scanMarkdown(source);
+  const { tree, tooDeep, definitions } = scanMarkdown(source);
   if (tooDeep) return "";
+  const link = options.link && { render: options.link, definitions };
   if (!source.includes(delimiter))
-    return shortText(prose(tree, options.link), options.limit ?? 200);
+    return shortText(prose(tree, link), options.limit ?? 200);
   return shortText(
-    redactedProse(tree, delimiter, options.truncated ?? false, options.link),
+    redactedProse(tree, delimiter, options.truncated ?? false, link),
     options.limit ?? 200,
   );
 }

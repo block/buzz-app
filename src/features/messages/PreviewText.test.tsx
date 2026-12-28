@@ -97,6 +97,7 @@ const preview = (
     full?: string;
     start?: number;
     matches?: readonly number[];
+    session?: RelaySession;
   } = {},
 ) =>
   render(
@@ -106,7 +107,7 @@ const preview = (
       start={shown.start}
       mentions={{ ...signed, content: body }}
       matches={shown.matches}
-      session={session}
+      session={shown.session ?? session}
       channelId="room"
     />,
   ).container;
@@ -196,6 +197,59 @@ it("does not chip a name the message does not mention, or an edited body", () =>
   const edited = preview("hey @tomb", { mentions: [tomb], edited: true });
   expect(chips(edited)).toEqual([]);
   expect(edited).toHaveTextContent("hey @tomb");
+});
+
+const namedSession = {
+  ...session,
+  names: {
+    snapshot: () => 0,
+    subscribe: () => () => {},
+    resolve: (id: string, fallback: string) =>
+      profiles.get(id)?.name ?? fallback,
+  },
+} as unknown as RelaySession;
+
+it("shows edited profile links by current identity and keeps cuts in label coordinates", () => {
+  const content = `📝 [@Former Name](${profileTarget(viewer)}) and [@Old](${profileTarget(tomb)}) @me`;
+  const signed = { mentions: [viewer], edited: true };
+  expect(withMentionedIds([], [{ ...signed, content }])).toEqual([
+    viewer,
+    tomb,
+  ]);
+  const full = plainText(content);
+  const view = preview(content, signed, {
+    session: namedSession,
+    text: full,
+    matches: [5],
+  });
+  expect(chips(view)).toEqual(["me", "tomb"]);
+  expect(view.querySelector("mark [data-mention-self]")).toHaveTextContent(
+    "me",
+  );
+  expect(view.querySelector("[data-mention-reference]")).toHaveTextContent(
+    "tomb",
+  );
+  expect(view.querySelector("button, a")).toBeNull();
+  expect(view).toHaveTextContent("📝 me and tomb @me");
+  const cut = preview(content, signed, {
+    full,
+    start: 5,
+    text: "…ormer Name and @O…",
+  });
+  expect(chips(cut)).toEqual([]);
+  expect(cut).toHaveTextContent("…ormer Name and @O…");
+});
+
+it("keeps untagged profile links separate from bare names, code and spoilers", () => {
+  const link = `[Alias](${profileTarget(tomb)})`;
+  const body = `[Alias][person] @tomb \`${link}\` ||${link}||\n\n[person]: ${profileTarget(tomb)}`;
+  const view = preview(
+    body,
+    { mentions: [] },
+    { session: namedSession, text: plainText(body) },
+  );
+  expect(chips(view)).toEqual(["tomb"]);
+  expect(view).toHaveTextContent(`tomb @tomb ${link} [Spoiler]`);
 });
 
 it("does not chip a body that its conversation shows as text past the table budget", () => {

@@ -47,6 +47,20 @@ export function profileKey(target: string): string | undefined {
   }
 }
 
+const explicitProfileLinks = /nostr:npub1[023456789acdefghjklmnpqrstuvwxyz]+/g;
+
+/** Profile lookup candidates only. Markdown decides which links render. */
+export function explicitProfileIds(content: string): string[] {
+  const ids: string[] = [];
+  if (content.includes("nostr:npub1")) {
+    for (const [target] of content.matchAll(explicitProfileLinks)) {
+      const key = profileKey(target);
+      if (key) ids.push(key);
+    }
+  }
+  return ids;
+}
+
 /** App-local Activity destination, never a public identity or authority
  * claim. An agent has one, so its Activity tab is reused however it opens; an
  * opener that knows the conversation asks for its transcript with

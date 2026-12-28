@@ -1,5 +1,6 @@
 import { test, expect } from "./fixture.mjs";
 import { closeSettings, openSettings } from "./navigation.mjs";
+import { open } from "./timeline.mjs";
 
 test.use({ historyCounts: { alpha: 1, beta: 0 } });
 
@@ -51,4 +52,89 @@ test("Settings → Close releases the unmounted Settings DOM", async ({
   } finally {
     await cdp.detach();
   }
+});
+
+test.describe("a long session", () => {
+  test.use({
+    productionBroker: true,
+    readState: true,
+    threadUnread: true,
+    historyCounts: { alpha: 20, beta: 20 },
+  });
+
+  // Callbacks from one render share its whole scope. One that outlives the
+  // render can hold an older one, and so on, keeping every render since launch.
+  test("closed threads and left channels are released", async ({
+    page,
+    app,
+    browserName,
+  }) => {
+    test.skip(
+      browserName !== "chromium",
+      "Post-GC object counts need CDP, which only Chromium exposes.",
+    );
+    await open(page, app);
+
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      // Each thread leaves its container element, each visit its abort signals.
+      const live = async (type) => {
+        const { result: prototype } = await cdp.send("Runtime.evaluate", {
+          expression: `${type}.prototype`,
+          objectGroup: "leak",
+        });
+        // Collects garbage first.
+        const { objects } = await cdp.send("Runtime.queryObjects", {
+          prototypeObjectId: prototype.objectId,
+          objectGroup: "leak",
+        });
+        const { result } = await cdp.send("Runtime.callFunctionOn", {
+          objectId: objects.objectId,
+          functionDeclaration:
+            "function () { return this.filter((item) => !(item instanceof Element) || 'tabHost' in item.dataset).length; }",
+          returnByValue: true,
+        });
+        await cdp.send("Runtime.releaseObjectGroup", { objectGroup: "leak" });
+        return result.value;
+      };
+      const threads = page.getByRole("button", { name: /^View thread:/ });
+      const thread = page.getByRole("complementary", {
+        name: "Thread",
+        exact: true,
+      });
+      const openThread = async () => {
+        await threads.last().click();
+        await expect(thread).toBeVisible();
+        await page
+          .locator(
+            '.buzz-tabs-item:has([data-tab-value^="thread:"][aria-selected="true"]) > button:not([role="tab"]), button[aria-label="Close thread"]',
+          )
+          .click();
+        await expect(thread).toBeHidden();
+      };
+      const switchChannels = async () => {
+        await page.locator('button[data-channel-id="beta"]').click();
+        await expect(
+          page.getByRole("textbox", { name: "Message #Beta", exact: true }),
+        ).toBeVisible();
+        await page.locator('button[data-channel-id="alpha"]').click();
+        await expect(composer(page)).toBeVisible();
+      };
+
+      for (let i = 0; i < 3; i++) await openThread();
+      const containers = await live("HTMLDivElement");
+      for (let i = 0; i < 8; i++) await openThread();
+      const keptContainers = (await live("HTMLDivElement")) - containers;
+
+      for (let i = 0; i < 3; i++) await switchChannels();
+      const signals = await live("AbortSignal");
+      for (let i = 0; i < 8; i++) await switchChannels();
+      const keptSignals = (await live("AbortSignal")) - signals;
+
+      expect(keptContainers).toBeLessThan(4);
+      expect(keptSignals).toBeLessThan(8);
+    } finally {
+      await cdp.detach();
+    }
+  });
 });

@@ -1764,8 +1764,16 @@ function Timeline({
       ? [index]
       : [],
   );
+  // Stable, reading the latest rows: if it changed with them, it and
+  // fillViewport would each hold a render holding an older copy of the other,
+  // keeping every render this timeline ever had.
+  const shownRows = useRef({ rows, noticeIds });
+  useLayoutEffect(() => {
+    shownRows.current = { rows, noticeIds };
+  }, [rows, noticeIds]);
   const recordPosition = useCallback(
     (element: HTMLElement, layoutOwned = false) => {
+      const { rows, noticeIds } = shownRows.current;
       // A delayed membership event can replace a group's rendered representative.
       // Keep the restored event anchored through that change until reader input.
       const anchor = restoredAnchor.current;
@@ -1872,7 +1880,7 @@ function Timeline({
         viewport: element.clientHeight,
       };
     },
-    [rows, noticeIds],
+    [],
   );
   const updateJumpToLatest = useCallback(
     (element: HTMLElement, followingLayout = false) => {

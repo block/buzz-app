@@ -157,6 +157,19 @@ it("leaves Edit link out when the draft can't edit links", async () => {
   expect(screen.queryByRole("menuitem", { name: "Edit link" })).toBeNull();
 });
 
+it("leaves Edit link out for a link the draft can't edit", async () => {
+  render(
+    <Draft canEditLink={() => false} onEditLink={() => false}>
+      <a href="https://docs.example/guide">Guide</a>
+    </Draft>,
+  );
+  fireEvent.contextMenu(screen.getByText("Guide"));
+  expect(
+    await screen.findByRole("menuitem", { name: "Copy link" }),
+  ).toBeVisible();
+  expect(screen.queryByRole("menuitem", { name: "Edit link" })).toBeNull();
+});
+
 it("returns focus to the draft when the link can no longer be edited", async () => {
   render(
     <Draft onEditLink={() => false}>

@@ -6035,6 +6035,7 @@ function Composer({
               panels={extensions?.linkPanels}
               communityOrigin={splitPartition(scope)?.communityOrigin}
               canOpenLink={canOpenLink}
+              canEditLink={(link) => !!input.current?.editLink(link)}
               onEditLink={
                 editingDisabled
                   ? undefined

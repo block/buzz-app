@@ -77,6 +77,7 @@ export function ComposerLinkMenu({
   communityOrigin,
   canOpenLink,
   onOpenLink,
+  canEditLink,
   onEditLink,
   children,
 }: {
@@ -87,12 +88,16 @@ export function ComposerLinkMenu({
   communityOrigin?: string | undefined;
   canOpenLink?: ((url: string) => boolean) | undefined;
   onOpenLink?: ((url: string) => boolean) | undefined;
+  /** Whether the draft can edit this link, checked as the menu opens. Some,
+   * such as issue chips and image links, are edited only as source. */
+  canEditLink?: ((link: Element) => boolean) | undefined;
   /** Opens the link dialog for the link element; false when it can't. */
   onEditLink?: ((link: Element) => boolean) | undefined;
   children: ReactNode;
 }) {
   const [target, setTarget] = useState<
     LinkTarget & {
+      editable: boolean;
       anchor: { getBoundingClientRect(): DOMRect };
     }
   >();
@@ -116,6 +121,7 @@ export function ComposerLinkMenu({
     opening.current = undefined;
     setTarget({
       ...destination,
+      editable: canEditLink?.(destination.link) ?? true,
       anchor: { getBoundingClientRect: () => rect },
     });
     setOpen(true);
@@ -284,7 +290,7 @@ export function ComposerLinkMenu({
                 Open in browser
               </MenuLinkItem>
             )}
-            {onEditLink && (
+            {onEditLink && target.editable && (
               <MenuItem
                 onClick={() => {
                   opening.current = "edit";

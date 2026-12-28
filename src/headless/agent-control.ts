@@ -2,14 +2,13 @@
 // checks the desktop's native control commands make (NIP-AO).
 import { nip19 } from "nostr-tools";
 import { decrypt, encrypt, getConversationKey } from "nostr-tools/nip44";
-import { verifyEvent } from "nostr-tools/pure";
 import { hexToBytes } from "nostr-tools/utils";
 import { communityDestination } from "../features/communities/destination";
 import type {
   ControlAnswer,
   ControlRequest,
 } from "../features/agents/remote-stop";
-import type { RelayEvent } from "../features/relay/events";
+import { eventDto, type RelayEvent } from "../features/relay/events";
 import { agentSigner } from "./agent-signer";
 import type { HostedAgent } from "./native";
 import { postEvent } from "./profiles";
@@ -74,8 +73,13 @@ export function hostControl(
       const at = now();
       const { agent, owner, secret } = find(member.pubkey);
       const pubkey = agent.pubkey;
+      // A fresh copy, so no cached verification from earlier carries over.
+      try {
+        eventDto(event);
+      } catch {
+        throw invalid();
+      }
       if (
-        !verifyEvent({ ...event, tags: event.tags.map((tag) => [...tag]) }) ||
         event.kind !== KIND ||
         event.pubkey !== owner ||
         pubkey === owner ||

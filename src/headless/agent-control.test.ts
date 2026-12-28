@@ -119,7 +119,8 @@ it("test_thread_stop_decodes_its_thread", async () => {
 
 it("test_bad_frames_are_rejected", async () => {
   const { decodeControl } = control();
-  const forged = { ...frame(), content: frame().content.replace(/.$/, "A") };
+  // Only the signature changes, so the ciphertext still decrypts.
+  const forged = { ...frame(), sig: "0".repeat(128) };
   const cases: [string, RelayEvent, RegExp][] = [
     ["bad signature", forged as RelayEvent, /Invalid/],
     ["wrong signer", frame({ signer: generateSecretKey() }), /Invalid/],

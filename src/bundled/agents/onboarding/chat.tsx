@@ -210,8 +210,9 @@ function AvatarOffer({
 
 /** Keeps the first agent's name current wherever it shows: a name it gave
  * itself is listed, and shows in Agents and the composer as in the open DM,
- * once its next message there arrives, without reopening. Only while it is
- * listed with the name it was made with. */
+ * once its next message there arrives, without reopening. Only in its greeted
+ * first DM while the rollout is on, and only while it is listed with the
+ * name it was made with; any other composer reads nothing. */
 export function onboardingAccessory(agents: Agents) {
   return function OnboardingAccessory({
     session,
@@ -223,21 +224,40 @@ export function onboardingAccessory(agents: Agents) {
       () => viewRevision(scope, firstDmKey),
     );
     const rollout = useFirstAgentRollout(agents);
-    const pubkey = (rollout && greetedFirstDmAgent(scope, channelId)) || "";
-    const window = useChannelWindow(session.channels, channelId);
-    const agent = useAgent(agents, pubkey)?.agent;
-    const said = pubkey
-      ? window.rows.filter((row) => row.authorId === pubkey).at(-1)?.id
-      : undefined;
-    const seen = useRef(said);
-    const unnamed = !!agent && agent.name === FIRST_AGENT_NAME;
-    useEffect(() => {
-      if (said === seen.current) return;
-      seen.current = said;
-      if (unnamed) void refreshNames(agents, session, pubkey);
-    }, [said, unnamed, session, pubkey]);
-    return null;
+    const pubkey = rollout && greetedFirstDmAgent(scope, channelId);
+    return pubkey ? (
+      <NameRefresh
+        agents={agents}
+        session={session}
+        channelId={channelId}
+        pubkey={pubkey}
+      />
+    ) : null;
   };
+}
+
+function NameRefresh({
+  agents,
+  session,
+  channelId,
+  pubkey,
+}: {
+  agents: Agents;
+  session: RelaySession;
+  channelId: string;
+  pubkey: string;
+}) {
+  const window = useChannelWindow(session.channels, channelId);
+  const agent = useAgent(agents, pubkey)?.agent;
+  const said = window.rows.filter((row) => row.authorId === pubkey).at(-1)?.id;
+  const seen = useRef(said);
+  const unnamed = !!agent && agent.name === FIRST_AGENT_NAME;
+  useEffect(() => {
+    if (said === seen.current) return;
+    seen.current = said;
+    if (unnamed) void refreshNames(agents, session, pubkey);
+  }, [said, unnamed, agents, session, pubkey]);
+  return null;
 }
 
 async function refreshNames(

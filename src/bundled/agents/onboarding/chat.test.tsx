@@ -164,13 +164,15 @@ function fixture(
   const windowListeners = new Set<() => void>();
   const send = vi.fn(() => "e".repeat(64));
   const refreshChoices = vi.fn(async () => {});
+  // Making a channel current, as reading its window does.
+  const ensure = vi.fn(() => () => {});
   const session = {
     scope,
     viewer,
     media: () => undefined,
     channels: {
       window: () => history,
-      ensure: () => () => {},
+      ensure,
       subscribeWindow: (_id: string, listener: () => void) => {
         windowListeners.add(listener);
         return () => windowListeners.delete(listener);
@@ -194,6 +196,7 @@ function fixture(
     renderer,
     adopt,
     refreshChoices,
+    ensure,
     /** The provider publishing a name the agent gave itself. */
     publish(name: string) {
       published = name;
@@ -239,12 +242,12 @@ function fixture(
           Offer={Offer}
         />,
       ),
-    mountAccessory: () =>
+    mountAccessory: (channelId = dm) =>
       render(
         <Accessory
           session={session}
           scope={scope}
-          channelId={dm}
+          channelId={channelId}
           canOpen={() => false}
           open={() => false}
         />,
@@ -460,4 +463,20 @@ it("lists nothing new from a first DM greeted while the rollout was on, once it 
     row(agent, "Pip it is, saved."),
   ]);
   expect(f.adopt).not.toHaveBeenCalled();
+});
+
+it.each([
+  { case: "with the rollout off", options: { rollout: false }, at: dm },
+  { case: "before the DM is greeted", options: { greeted: false }, at: dm },
+  { case: "in another chat", options: {}, at: "other-channel" },
+])("reads no channel from a composer $case", ({ options, at }) => {
+  const f = fixture([row(agent, "Hi! What should I call you?")], options);
+  f.mountAccessory(at);
+  expect(f.ensure).not.toHaveBeenCalled();
+});
+
+it("reads the greeted first DM from its own composer", () => {
+  const f = fixture([row(agent, "Hi! What should I call you?")]);
+  f.mountAccessory();
+  expect(f.ensure).toHaveBeenCalledWith(dm);
 });

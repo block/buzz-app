@@ -90,6 +90,13 @@ function mount(
   };
 }
 
+it("shows a preset only a newer build lists as a custom command", () => {
+  mount(undefined, { ...start, preset: "from-a-newer-build" });
+  expect(screen.getByRole("combobox", { name: "Harness" })).toHaveTextContent(
+    "Custom command",
+  );
+});
+
 it("confirms the exact launch without showing env values other than PATH", async () => {
   const { saves, check } = mount();
   expect(screen.getByRole("button", { name: "Check" })).toBeDisabled();

@@ -310,7 +310,7 @@ export function createTabs({
         <Select
           label="Harness"
           variant="field"
-          value={value.preset}
+          value={preset(value.preset)?.id ?? CUSTOM}
           disabled={disabled}
           groups={PRESET_GROUPS}
           onValueChange={(id) => onChange(withPreset(value, id))}
@@ -531,7 +531,7 @@ export function createTabs({
             <Select
               label="Harness"
               variant="field"
-              value={draft.preset}
+              value={preset(draft.preset)?.id ?? CUSTOM}
               groups={PRESET_GROUPS}
               onValueChange={choosePreset}
             />

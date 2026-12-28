@@ -8546,7 +8546,6 @@ export class AgentsService extends Service implements Agents {
       this.listings.set(origin, freezeArray([...read, ...written]));
       this.showAcknowledged(origin);
       this.edits.delete(origin);
-      this.reconcileRestored();
       // Listings read, config up and reconnect each start a run; `moving`
       // makes their overlap safe, on purpose.
       void this.moveTeams(origin);
@@ -8567,6 +8566,8 @@ export class AgentsService extends Service implements Agents {
     }
     this.update();
     this.list(origin, binding);
+    // After the update, which shows the agents it lists as hosted here.
+    this.reconcileRestored();
   }
   /** The community's listings: as read, or until the first read finishes,
    * those written since. */

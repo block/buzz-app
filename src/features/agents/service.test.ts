@@ -23439,6 +23439,47 @@ it("relists a rename kept before a restart once its owner's listing is read and 
   );
 });
 
+it("relists a rename kept before a restart as soon as its owner's late listing arrives, with its type already installed", async () => {
+  const storage = memoryStorage();
+  const first = await setup({ storage });
+  keepListings(first.listed);
+  first.plugin.agents.register(cloud().type);
+  await first.service.create({ type: "example/cloud", name: "Sky" });
+  publishProfile(first.session, { name: "Sky" });
+  await first.service.save(hostedKey, { name: "Sea" });
+  records.publish.mockClear();
+
+  const again = await setup({ storage, listed: first.listed });
+  keepListings(again.listed);
+  // The community's records can't be read once it reconnects.
+  const read = vi.mocked(again.session.read);
+  const relay = read.getMockImplementation();
+  let reachable = false;
+  read.mockImplementation(async (filters, options) => {
+    if (!reachable && filters[0]?.kinds?.includes(30177))
+      throw new Error("offline");
+    return (await relay?.(filters, options)) ?? [];
+  });
+  publishProfile(again.session, { name: "Sea" });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  again.connect(false);
+  again.connect(true);
+  await settle();
+  again.plugin.agents.register(cloud().type);
+  await settle();
+  expect(records.publish).not.toHaveBeenCalled();
+  reachable = true;
+  await again.service.refresh();
+  await vi.waitFor(() =>
+    expect(records.publish).toHaveBeenCalledExactlyOnceWith(
+      again.session,
+      expect.objectContaining({ pubkey: hostedKey, name: "Sea" }),
+      expect.any(AbortSignal),
+    ),
+  );
+  warn.mockRestore();
+});
+
 it("keeps showing an acknowledged rename while the relay still shows the profile from before it", async () => {
   const { service, plugin, session, listed } = await setup();
   keepListings(listed);

@@ -573,6 +573,55 @@ it("sent groups by day, updates live, and opens the exact message", async () => 
   expect(h.view.refresh).toHaveBeenCalledTimes(2);
 });
 
+it("loads older sent messages, keeping the listed ones until they arrive", () => {
+  const h = harness();
+  const sent = (count: number) =>
+    Array.from({ length: count }, (_, i) =>
+      event({
+        id: String(i).padStart(64, "0"),
+        content: `Update ${i}`,
+        created_at: NOW / 1000 - i * 60,
+        // An unlisted conversation in a full read doesn't hide Load older.
+        tags: [["h", i === 1 ? "room" : "team"]],
+      }),
+    );
+  h.emit(sent(100));
+  const Page = h.page.component;
+  render(<Page />);
+  fireEvent.click(screen.getByRole("tab", { name: "Sent" }));
+  const rows = () => screen.getAllByRole("button", { name: /View message/ });
+  expect(rows()).toHaveLength(99);
+  const readsPast = () =>
+    Math.max(
+      ...h.session.observe.mock.calls.flatMap(([filters]) =>
+        filters.flatMap((f) =>
+          (f.kinds as number[]).includes(9) && f.authors
+            ? [f.limit as number]
+            : [],
+        ),
+      ),
+    );
+  expect(readsPast()).toBe(100);
+
+  // The wider view starts empty, then fails once: nothing listed goes away.
+  act(() => h.emit(sent(100), "loading"));
+  fireEvent.click(screen.getByRole("button", { name: "Load older" }));
+  expect(readsPast()).toBeGreaterThan(100);
+  act(() => h.emit([], "loading"));
+  expect(rows()).toHaveLength(99);
+  act(() => h.emit([], "error"));
+  expect(rows()).toHaveLength(99);
+  const refreshes = h.view.refresh.mock.calls.length;
+  fireEvent.click(screen.getByRole("button", { name: "Load older" }));
+  expect(h.view.refresh).toHaveBeenCalledTimes(refreshes + 1);
+
+  act(() => h.emit(sent(250)));
+  expect(rows()).toHaveLength(249);
+  expect(screen.getByText("Update 249")).toBeInTheDocument();
+  // The read came back short, so there is nothing older to offer.
+  expect(screen.queryByRole("button", { name: "Load older" })).toBeNull();
+});
+
 it("clears identity-scoped content and releases the views on unmount", async () => {
   saved("draft:team", "Draft one");
   const h = harness();

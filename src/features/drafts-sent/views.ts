@@ -12,12 +12,7 @@ import {
   deletionFilters,
   retentionFloor,
 } from "./context";
-import {
-  SENT_LIMIT,
-  UPDATE_KINDS,
-  UPDATE_LIMIT,
-  type ReadEvent,
-} from "./model";
+import { SENT_LIMIT, UPDATE_KINDS, updateLimit, type ReadEvent } from "./model";
 
 type View = ReturnType<RelaySession["observe"]>;
 export type ViewState = {
@@ -27,26 +22,44 @@ export type ViewState = {
 };
 const noop = () => {};
 
-/** A live view of the viewer's own messages: new sends arrive without a refresh. */
-export function useSent(session: RelaySession, viewer: string) {
-  const [sent, setSent] = useState<ViewState>({
+/**
+ * A live view of the viewer's own messages: new sends arrive without a refresh. Raising
+ * `limit` reads further back; `sent.limit` follows once that read lands, and until then the
+ * messages already listed stay.
+ */
+export function useSent(session: RelaySession, viewer: string, limit: number) {
+  const [sent, setSent] = useState<ViewState & { limit: number }>({
     status: "loading",
     events: [],
+    limit: SENT_LIMIT,
   });
+  const carried = useRef<readonly ReadEvent[]>([]);
   const refresh = useRef<() => void>(noop);
   useEffect(() => {
     let view: View;
     try {
       // Own edits and deletions ride along, so each message reads as it does in Buzz now.
       view = session.observe([
-        { kinds: [9], authors: [viewer], limit: SENT_LIMIT },
-        { kinds: UPDATE_KINDS, authors: [viewer], limit: UPDATE_LIMIT },
+        { kinds: [9], authors: [viewer], limit },
+        { kinds: UPDATE_KINDS, authors: [viewer], limit: updateLimit(limit) },
       ]);
     } catch {
-      setSent({ status: "error", events: [], error: "unavailable" });
+      setSent((last) => ({ ...last, status: "error", error: "unavailable" }));
       return;
     }
-    const update = () => setSent(view.snapshot());
+    const update = () => {
+      const next = view.snapshot();
+      const ready = next.status === "ready";
+      if (ready) carried.current = [];
+      const events = carried.current.length
+        ? [...carried.current, ...next.events]
+        : next.events;
+      setSent((last) => ({
+        ...next,
+        events,
+        limit: ready ? limit : last.limit,
+      }));
+    };
     const stop = view.subscribe(update);
     update();
     refresh.current = () => void view.refresh();
@@ -54,9 +67,10 @@ export function useSent(session: RelaySession, viewer: string) {
     return () => {
       refresh.current = noop;
       stop();
+      carried.current = [...carried.current, ...view.snapshot().events];
       view.dispose();
     };
-  }, [session, viewer]);
+  }, [session, viewer, limit]);
   return { sent, refresh };
 }
 

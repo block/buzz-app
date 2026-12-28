@@ -67,7 +67,15 @@ import {
   type Shape,
 } from "./context";
 import { clearDraft, useDrafts } from "./drafts";
-import { SENT_LIMIT, matches, preview, sentEntries, type Entry } from "./model";
+import {
+  SENT_LIMIT,
+  SENT_MAX,
+  SENT_STEP,
+  matches,
+  preview,
+  sentEntries,
+  type Entry,
+} from "./model";
 import { listed, scopeOf } from "./scope";
 import { useActivity, useDeletions, useSent } from "./views";
 import styles from "./DraftsSent.module.css";
@@ -265,7 +273,8 @@ function ScopedPage({
   );
   const [notice, setNotice] = useState<string>();
   const searchInput = useRef<HTMLInputElement>(null);
-  const { sent, refresh: refreshSent } = useSent(session, viewer);
+  const [sentLimit, setSentLimit] = useState(SENT_LIMIT);
+  const { sent, refresh: refreshSent } = useSent(session, viewer, sentLimit);
 
   const byId = useMemo(
     () => new Map(channels.map((channel) => [channel.id, channel])),
@@ -373,15 +382,20 @@ function ScopedPage({
   const shownDrafts = entries.filter(shown);
   const sentList = useMemo(
     () =>
-      sentEntries(sent.events, viewer).filter(
+      sentEntries(sent.events, viewer, sent.limit).filter(
         (entry) =>
           byId.has(entry.channelId) && listed(byId.get(entry.channelId)),
       ),
-    [sent.events, viewer, byId],
+    [sent.events, sent.limit, viewer, byId],
   );
 
+  // Reply status covers the latest messages; older ones list without it, so loading them
+  // neither adds conversation reads nor takes the latest ones' share of them.
   const { threads, rooms } = contextFilters(
-    [...sentList, ...shownDrafts.filter((entry) => entry.threadRootId)],
+    [
+      ...sentList.slice(0, SENT_LIMIT),
+      ...shownDrafts.filter((entry) => entry.threadRootId),
+    ],
     isRoom,
   );
   const context = useActivity(session, threads, rooms);
@@ -540,6 +554,9 @@ function ScopedPage({
   const sentLoading =
     (sent.status === "loading" || sent.status === "idle") &&
     !sent.events.length;
+  // A full read may have more behind it. Counted before unlisted conversations are left out.
+  const sentFull =
+    sent.events.filter((event) => event.kind === 9).length >= sent.limit;
 
   /** In channel, a thread opens beside its root there, as other threads' links do. */
   async function open(entry: Entry, draft: boolean, inChannel = false) {
@@ -933,7 +950,7 @@ function ScopedPage({
                   <EmptyState
                     icon={<SendIcon size={24} />}
                     title={`No sent messages match “${search.trim()}”`}
-                    description={`Search covers your latest ${SENT_LIMIT} messages.`}
+                    description={`Search covers your latest ${sent.limit} messages.`}
                     action={
                       <Button
                         size="sm"
@@ -954,10 +971,27 @@ function ScopedPage({
                   />
                 )}
               </LoadingRegion>
-              {sentRows.length >= SENT_LIMIT && (
-                <p className={`text-caption text-subtle ${styles.sectionCopy}`}>
-                  Showing your latest {SENT_LIMIT} messages.
-                </p>
+              {sentFull && (
+                <div className={`${styles.notice} ${styles.sectionCopy}`}>
+                  <p className="text-caption text-subtle">
+                    Showing your latest {sent.limit} messages.
+                  </p>
+                  {sent.limit < SENT_MAX && (
+                    <Button
+                      size="sm"
+                      loading={
+                        sent.limit < sentLimit && sent.status !== "error"
+                      }
+                      onClick={() =>
+                        sent.limit < sentLimit
+                          ? refreshSent.current()
+                          : setSentLimit(sentLimit + SENT_STEP)
+                      }
+                    >
+                      Load older
+                    </Button>
+                  )}
+                </div>
               )}
             </div>
           </div>

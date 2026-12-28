@@ -19,8 +19,12 @@ export type Entry = {
 };
 
 export const SENT_LIMIT = 100;
+/** How many more messages each Load older reads. */
+export const SENT_STEP = 300;
+/** The most events the relay returns for one filter, so the most Sent can list. */
+export const SENT_MAX = 1000;
 /** Recent own edits and deletions read alongside Sent. */
-export const UPDATE_LIMIT = 500;
+export const updateLimit = (limit: number) => Math.min(limit * 5, SENT_MAX);
 /** Kinds that change an own message after it's sent: deletions and edits. */
 export const UPDATE_KINDS = [5, 9005, 40003];
 
@@ -86,6 +90,7 @@ function current(events: readonly ReadEvent[], viewer: string) {
 export function sentEntries(
   events: readonly ReadEvent[],
   viewer: string,
+  limit = SENT_LIMIT,
 ): Entry[] {
   const entries = new Map<string, Entry>();
   const now = current(events, viewer);
@@ -116,7 +121,7 @@ export function sentEntries(
       (a, b) =>
         (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0) || compareIds(b.id, a.id),
     )
-    .slice(0, SENT_LIMIT);
+    .slice(0, limit);
 }
 
 /** One readable line: spoilers hidden, Markdown and media reduced to their words. */

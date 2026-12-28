@@ -76,7 +76,7 @@ export async function retryStaffRead<T>(
 export type Session = {
   staff: Staff;
   context: StaffContext;
-  /** False when the relay runs with admin auth disabled: the console is read-only. */
+  /** False on an older relay with admin auth disabled: the console is read-only. */
   canMutate: boolean;
   isOperator: boolean;
   /** Writes for this context; see `Staff.writes`. */

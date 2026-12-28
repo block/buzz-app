@@ -349,15 +349,22 @@ const staffAnswer = (content: object, over = {}) => ({
 const staffRole = (role: string | null, over = {}) =>
   staffAnswer({ role }, over);
 
-it("takes each role from the relay, on every opening, and asks the admin host nothing", async () => {
+const staffRead = { route: "listReports", query: { limit: 1 } };
+const readable: StaffOutcome<unknown> = { ok: true, value: [] };
+const refusal = (failure: object) =>
+  ({ ok: false, failure }) as StaffOutcome<unknown>;
+
+it("takes each role from the relay, on every opening, and asks the admin host only for staff", async () => {
   const f = setup();
   const { staff } = f.access;
-  for (const [role, status, operator] of [
-    [null, "denied", false],
-    ["moderator", "allowed", false],
-    ["operator", "allowed", true],
-    [null, "denied", false],
+  f.probeGate.resolve(readable);
+  for (const [role, status, operator, requests] of [
+    [null, "denied", false, []],
+    ["moderator", "allowed", false, [staffRead]],
+    ["operator", "allowed", true, [staffRead]],
+    [null, "denied", false, []],
   ] as const) {
+    f.request.mockClear();
     f.staffRole.mockResolvedValue([staffRole(role)]);
     const close = staff.ensure();
     await vi.waitFor(() =>
@@ -366,35 +373,38 @@ it("takes each role from the relay, on every opening, and asks the admin host no
         staff.operatorVisible(),
       ]).toEqual([status, operator]),
     );
+    expect(f.request.mock.calls.map(([, request]) => request)).toEqual(
+      requests,
+    );
     close();
   }
-  expect(f.request).not.toHaveBeenCalled();
   f.access.dispose();
 });
 
-const gatewayPage = {
-  ok: false,
-  failure: { category: "intercepted", status: 403, authLost: true },
-} as StaffOutcome<unknown>;
-
 it.each([
-  ["shows a read-only console to who", { ok: true, value: [] }, "allowed"],
-  ["shows no console to who can't", gatewayPage, "error"],
+  ["can't be reached", { category: "network", status: null }, "error"],
+  [
+    "is behind a sign-in page",
+    { category: "intercepted", status: 403, authLost: true },
+    "error",
+  ],
+  [
+    "refuses the key",
+    { category: "forbidden", status: 403, authLost: true },
+    "denied",
+  ],
 ] as const)(
-  "with admin auth disabled, %s can read from the admin host",
-  async (_name, outcome, expected) => {
+  "shows an operator no entries when the admin host %s",
+  async (_name, failure, status) => {
     const f = setup();
-    f.staffRole.mockResolvedValue([staffAnswer({ auth_mode: "disabled" })]);
-    f.probeGate.resolve(outcome as StaffOutcome<unknown>);
+    f.staffRole.mockResolvedValue([staffRole("operator")]);
+    f.probeGate.resolve(refusal(failure));
     f.access.staff.ensure();
     await vi.waitFor(() =>
-      expect(f.access.status("buzz.relay-staff")).toBe(expected),
+      expect(f.access.status("buzz.relay-staff")).toBe(status),
     );
-    expect(f.request.mock.calls.map(([, request]) => request)).toEqual([
-      { route: "listReports", query: { limit: 1 } },
-    ]);
-    if (expected === "allowed")
-      expect(f.access.staff.operatorVisible()).toBe(false);
+    expect(f.access.staff.visible()).not.toBe(true);
+    expect(f.access.staff.operatorVisible()).not.toBe(true);
     f.access.dispose();
   },
 );
@@ -471,34 +481,69 @@ it("sends nothing for an identity left during the check, and checks it again on 
   f.access.dispose();
 });
 
+const other = "https://other.example";
+/** Selects a community that advertises the same admin host. */
+const select = (f: ReturnType<typeof setup>, community: string) => {
+  f.switchRelay({ scope: `${community}:${viewer}` });
+  f.switchClient({ selected: community });
+};
+
 it.each([
   ["moderator", "allowed"],
   [null, "denied"],
 ])(
-  "settles after a brief visit to another community on the same admin host, for role %s",
+  "keeps role %s after a brief visit to another community on the same admin host",
   async (role, expected) => {
     const f = setup();
-    const select = (community: string) => {
-      f.switchRelay({ scope: `${community}:${viewer}` });
-      f.switchClient({ selected: community });
-    };
     const settled = () =>
       vi.waitFor(() =>
         expect(f.access.status("buzz.relay-staff")).toBe(expected),
       );
+    f.probeGate.resolve(readable);
     f.staffRole.mockResolvedValue([staffRole(role)]);
-    f.probeGate.resolve({ ok: true, value: probe });
     f.access.staff.ensure();
     await settled();
 
     const interrupted = deferred<unknown[]>();
     f.staffRole.mockReturnValueOnce(interrupted.promise);
-    select("https://other.example");
+    select(f, other);
     await vi.waitFor(() => expect(f.staffRole).toHaveBeenCalledTimes(2));
-    select(origin);
+    select(f, origin);
     interrupted.reject(new DOMException("Stale relay read", "AbortError"));
-    await vi.waitFor(() => expect(f.staffRole).toHaveBeenCalledTimes(3));
     await settled();
+    expect(f.staffRole).toHaveBeenCalledTimes(2);
+    f.access.dispose();
+  },
+);
+
+it.each(["before", "after"])(
+  "never takes one community's word for another on the same admin host, answered %s the return",
+  async (answered) => {
+    const f = setup();
+    const { staff } = f.access;
+    const shown = () => [
+      f.access.status("buzz.relay-staff"),
+      staff.visible(),
+      staff.operatorVisible(),
+    ];
+    const denied = ["denied", false, false];
+    f.probeGate.resolve(readable);
+    f.staffRole.mockResolvedValueOnce([staffRole(null)]);
+    staff.ensure();
+    await vi.waitFor(() => expect(shown()).toEqual(denied));
+
+    const answer = deferred<unknown[]>();
+    f.staffRole.mockReturnValueOnce(answer.promise);
+    select(f, other);
+    await vi.waitFor(() => expect(f.staffRole).toHaveBeenCalledTimes(2));
+    if (answered === "before") {
+      answer.resolve([staffRole("operator")]);
+      await vi.waitFor(() => expect(shown()).toEqual(["allowed", true, true]));
+    }
+    select(f, origin);
+    answer.resolve([staffRole("operator")]);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(shown()).toEqual(denied);
     f.access.dispose();
   },
 );
@@ -515,12 +560,10 @@ it("probes again after Settings closed during a check that was left", async () =
   if (!context) throw new Error("no staff context");
   close();
 
-  f.switchRelay({ scope: `https://other.example:${viewer}` });
-  f.switchClient({ selected: "https://other.example" });
+  select(f, other);
   interrupted.reject(new DOMException("Stale relay read", "AbortError"));
   await vi.waitFor(() => expect(staff.access(context)).toBeNull());
-  f.switchRelay({ scope: `${origin}:${viewer}` });
-  f.switchClient({ selected: origin });
+  select(f, origin);
   await vi.waitFor(() => expect(staff.context()).toEqual(context));
   await staff.probe(context);
   expect(staff.access(context)?.state).toBe("authorized");

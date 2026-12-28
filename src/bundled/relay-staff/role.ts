@@ -8,11 +8,10 @@ import type { StaffTarget } from "./staff";
 const STAFF_ROLE_KIND = 39012;
 
 /**
- * What the community relay says about the signer. `authDisabled`: the admin
- * host lets whoever can reach it read, and keys have no role. `unknown`: an
- * older relay, a lost connection or any other answer.
+ * What the community relay says about the signer. `unknown`: an older relay, a
+ * lost connection or any other answer.
  */
-export type RoleAnswer = StaffRole | "notStaff" | "authDisabled" | "unknown";
+export type RoleAnswer = StaffRole | "notStaff" | "unknown";
 
 export async function readStaffRole(
   relay: RelayData,
@@ -35,12 +34,9 @@ export async function readStaffRole(
 }
 
 function parseAnswer(content: string): RoleAnswer {
-  const { role, auth_mode } = JSON.parse(content);
+  const { role } = JSON.parse(content);
   if (role === null) return "notStaff";
-  if (role === "operator" || role === "moderator") return role;
-  return role === undefined && auth_mode === "disabled"
-    ? "authDisabled"
-    : "unknown";
+  return role === "operator" || role === "moderator" ? role : "unknown";
 }
 
 const isConnectedAs = (

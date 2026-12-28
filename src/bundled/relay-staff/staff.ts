@@ -15,7 +15,7 @@ export type StaffTarget = { relay: string; signer: string };
 
 export type Access =
   | { state: "probing" }
-  /** A null role: admin auth is disabled on the relay, so the console is read-only. */
+  /** A null role: an older relay with admin auth disabled, so the console is read-only. */
   | { state: "authorized"; role: StaffRole | null }
   | { state: "denied" }
   | { state: "notAdminApi" }
@@ -29,7 +29,8 @@ type Discovery = {
 /**
  * Discovery and authorization for the selected relay. While Settings is open,
  * each signing context is checked once, so only staff see the entries; opening
- * Settings again re-checks. Access is remembered per (signer, origin).
+ * Settings again re-checks. Access is remembered per signer, admin host and
+ * relay, so one relay's word never counts for another on the same host.
  */
 export function createStaff(
   backend: RelayStaffBackend,
@@ -46,7 +47,7 @@ export function createStaff(
   let disposed = false;
   /** Contexts checked since Settings last opened. */
   const checked = new Set<string>();
-  /** Latest check per access key; an older one's result is dropped. */
+  /** Latest check per context; an older one's result is dropped. */
   const attempts = new Map<string, number>();
   const probing = new Set<string>();
   const emit = () => {
@@ -114,11 +115,11 @@ export function createStaff(
     if (origin === "pending" || origin === "error") return null;
     return { relay: now.relay, origin, signer: now.signer };
   };
-  const key = (context: StaffContext) => `${context.signer} ${context.origin}`;
-  const fullKey = (context: StaffContext) => `${key(context)} ${context.relay}`;
+  const key = ({ signer, origin, relay }: StaffContext) =>
+    `${signer} ${origin} ${relay}`;
   const contextKey = () => {
     const now = context();
-    return now && fullKey(now);
+    return now && key(now);
   };
 
   /** The Settings check: one per context while Settings stays open. */
@@ -162,7 +163,7 @@ export function createStaff(
       backend,
       readRole,
       context,
-      () => latest() && contextKey() === fullKey(context),
+      () => latest() && contextKey() === key(context),
     );
     if (!latest()) return;
     probing.delete(id);
@@ -170,7 +171,9 @@ export function createStaff(
       // An unchanged role keeps the same session, so its reads do not rerun.
       if (!sameAccess(access.get(id), next)) access.set(id, next);
     } else {
-      abandon(id, access, checked);
+      // Left unfinished, so it may run again. A finished result stays until then.
+      if (access.get(id)?.state === "probing") access.delete(id);
+      checked.delete(id);
       check();
     }
     emit();
@@ -251,7 +254,7 @@ export function createStaff(
      * held write is resent unchanged and never under another identity or host.
      */
     writes(context: StaffContext) {
-      const id = fullKey(context);
+      const id = key(context);
       let held = writes.get(id);
       if (!held) {
         held = createWrites();
@@ -268,7 +271,7 @@ export function createStaff(
      * or another identity, admin host or relay is selected.
      */
     reprobe(context: StaffContext) {
-      if (looking || !retained || contextKey() !== fullKey(context)) return;
+      if (looking || !retained || contextKey() !== key(context)) return;
       void probe(context, true);
     },
   };
@@ -276,22 +279,9 @@ export function createStaff(
 export type Staff = ReturnType<typeof createStaff>;
 
 /**
- * Lets a check that was left unfinished run again, for every relay that shares
- * its access. A finished result stays on screen until then.
- */
-function abandon(
-  id: string,
-  access: Map<string, Access>,
-  checked: Set<string>,
-) {
-  if (access.get(id)?.state === "probing") access.delete(id);
-  for (const seen of checked)
-    if (seen.startsWith(`${id} `)) checked.delete(seen);
-}
-
-/**
- * The community relay's answer settles it when it names a role. Null, with
- * nothing sent to the admin host, once the check is out of date.
+ * The community relay names the role, and the admin host must answer too, so
+ * staff who can't reach it see no entries. Someone who isn't staff sends it
+ * nothing. Null, with nothing sent, once the check is out of date.
  */
 async function ask(
   backend: RelayStaffBackend,
@@ -301,22 +291,19 @@ async function ask(
 ): Promise<Access | null> {
   const answer = await readRole(context);
   if (answer === "notStaff") return { state: "denied" };
-  if (answer === "operator" || answer === "moderator")
-    return { state: "authorized", role: answer };
   if (!current()) return null;
-  // The relay tells every member this, so only a read shows who can get in.
-  if (answer === "authDisabled")
-    return toAccess(
-      await backend.request(context, {
-        route: "listReports",
-        query: { limit: 1 },
-      }),
-      () => null,
-    );
   // Relays without NIP-SR.
+  if (answer === "unknown")
+    return toAccess(
+      await backend.request(context, { route: "probe" }),
+      probedRole,
+    );
   return toAccess(
-    await backend.request(context, { route: "probe" }),
-    probedRole,
+    await backend.request(context, {
+      route: "listReports",
+      query: { limit: 1 },
+    }),
+    () => answer,
   );
 }
 

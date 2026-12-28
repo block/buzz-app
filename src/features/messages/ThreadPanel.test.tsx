@@ -3223,7 +3223,7 @@ it("inline Inbox reveal opts into exact reader and composes origin action withou
   expect(h.thread).toHaveBeenCalledWith("channel", row.id, {
     exact: true,
     reading: true,
-    toUnread: true,
+    toUnread: false,
     latestOwn: expect.any(Function),
   });
   const thread = screen.getByRole("complementary", { name: "Thread" });
@@ -3889,7 +3889,7 @@ it("a retained reader reveals its exact selected message, again for each new req
   expect(h.thread).toHaveBeenCalledWith("channel", reply.id, {
     exact: true,
     reading: true,
-    toUnread: true,
+    toUnread: false,
     latestOwn: expect.any(Function),
   });
   const revealedReply = () =>
@@ -4110,6 +4110,12 @@ it.each([
   const h = messagesHarness(visit("thread-visit", true));
   h.snapshot.replies = present ? [parent, child] : [parent];
   h.render();
+  // It shows no unread line, so its read has no need to go back to one.
+  expect(h.thread).toHaveBeenCalledWith(
+    "channel",
+    row.id,
+    expect.objectContaining({ toUnread: false }),
+  );
   const anchor = present ? child : parent;
   expect(
     h.element.querySelector(`[data-message-id="${anchor.id}"]`),

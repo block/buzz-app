@@ -447,6 +447,8 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
   );
   const differentThread = useRef(props.onDifferentThread);
   differentThread.current = props.onDifferentThread;
+  const opensAtLatest = useRef(false);
+  opensAtLatest.current = !!props.latestRequest;
   const {
     session,
     channelId,
@@ -607,7 +609,8 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
           exact,
           openedRoot: openedRoot(navigation, threadRootId),
           reading: true,
-          toUnread: true,
+          toUnread:
+            !exact && !opensAtLatest.current && !returnsToPlace(navigation),
           latestOwn: replyBox,
           ...(localOnly && { localOnly }),
         });
@@ -751,7 +754,7 @@ function OwnedThreadPanel({
         exact,
         openedRoot: openedRoot(navigation, threadRootId),
         reading: true,
-        toUnread: true,
+        toUnread: !exact && !returnsToPlace(navigation),
         latestOwn: replyBox,
         ...(localOnly && { localOnly }),
         ...(subthreadId ? { subthread: true } : {}),
@@ -851,9 +854,9 @@ function OwnedThreadPanel({
     <MessageLoading label="Loading thread…" placeholders={false} />
   );
 }
-/** A modifier alone, or Tab, does nothing yet to the thread it is pressed in. */
-const isPassingKey = ({ key }: { key: string }) =>
-  ["Shift", "Control", "Alt", "Meta", "Tab"].includes(key);
+/** Back or Forward to a visit with a recorded place shows no unread line. */
+const returnsToPlace = (navigation: PageNavigation | undefined) =>
+  !!navigation?.traversal && navigation.position(THREAD_PLACE) !== undefined;
 
 function ThreadMessages({
   localOnly,
@@ -1087,9 +1090,7 @@ function ThreadMessages({
   // replaying its opening, unless that place can no longer be shown.
   const [lostPlace, setLostPlace] = useState<AbortSignal>();
   const returning =
-    !!navigation?.traversal &&
-    lostPlace !== navigation.signal &&
-    navigation.position(THREAD_PLACE) !== undefined;
+    returnsToPlace(navigation) && lostPlace !== navigation?.signal;
   const [expandedActivity, setExpandedActivity] = useState<ReadonlySet<string>>(
     new Set(),
   );
@@ -1323,9 +1324,6 @@ function ThreadMessages({
   const positionedLatestRequest = useRef<AbortSignal | undefined>(undefined);
   const readingSettled = useRef(false);
   const [initialPositioned, setInitialPositioned] = useState(false);
-  /** The intent the view was placed at an early unread line with, or null once
-   * the reader has acted in the thread. */
-  const placedEarly = useRef<number | null>(undefined);
   const rowsRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLOListElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -1488,10 +1486,11 @@ function ThreadMessages({
     id?: string | null;
     failed?: true;
     shown?: string | null | undefined;
-    /** The replies a closed view showed, when `shown` is where they put the
-     * line. This view's own rows still decide it, and nothing is read until
-     * they have. */
-    early?: ThreadSnapshot["replies"] | undefined;
+    /** The replies on screen before this view's own read, when `shown` is
+     * where they put the line, or null once that read has failed and taken
+     * them away. The read still decides the line, and nothing is read until
+     * it has. */
+    early?: Set<string> | null | undefined;
   }>(() => ({ opening, ...(localOnly && { id: null }) }));
   // A route can arrive after its opening already showed a line; keep that line
   // on screen until the new decision replaces it, rather than blinking it out.
@@ -1502,7 +1501,8 @@ function ThreadMessages({
         : { opening, shown: boundary.id },
     );
   const unreadBoundary = boundary.id;
-  const early = unreadBoundary === undefined && !!boundary.early;
+  const onScreen = unreadBoundary === undefined ? boundary.early : undefined;
+  const early = onScreen !== undefined;
   const shownBoundary =
     unreadBoundary === undefined ? boundary.shown : unreadBoundary;
   // The line stays with a reply that moved under its late parent.
@@ -2091,27 +2091,14 @@ function ThreadMessages({
       document.removeEventListener("keydown", interact, true);
     };
   }, []);
-  // Once the reader acts in the thread, an early line can move without the view.
   useLayoutEffect(() => {
-    const panel = scroller.current?.closest("[data-reading-surface]");
-    if (!early || !panel) return;
-    const act = (event: Event) => {
-      if (placedEarly.current === undefined) return;
-      if (event instanceof KeyboardEvent) {
-        // Tab acts where it lands, which its keyup tells.
-        const landed = event.type === "keyup" && event.key === "Tab";
-        if (!landed && (event.type === "keyup" || isPassingKey(event))) return;
-      }
-      placedEarly.current = null;
-      controller.releaseLine();
-    };
-    const inputs = ["pointerdown", "keydown", "keyup"];
-    for (const input of inputs) panel.addEventListener(input, act, true);
-    return () => {
-      for (const input of inputs) panel.removeEventListener(input, act, true);
-      placedEarly.current = undefined;
-    };
-  }, [controller, early]);
+    if (!onScreen) return;
+    // The read's own rows show page by page too, so only the stream can tell
+    // which replies it did not find.
+    return session.subscribeIncoming?.((messages) => {
+      for (const { messageId } of messages) onScreen.add(messageId);
+    });
+  }, [session, onScreen]);
   useEffect(() => {
     // Attention and read marks change without a new thread snapshot.
     void threadUnread;
@@ -2141,9 +2128,11 @@ function ThreadMessages({
       setBoundary({ ...boundary, id: null });
       return;
     }
-    // A read that fails takes the rows an early line was placed in with it.
-    if (early && snapshot.status === "error") placedEarly.current = undefined;
-    if (early && (snapshot.status !== "ready" || snapshot.recovering)) return;
+    if (early && (snapshot.status !== "ready" || snapshot.recovering)) {
+      if (onScreen && snapshot.status === "error")
+        setBoundary({ ...boundary, early: null });
+      return;
+    }
     // A read waiting on recovery may wait long: show what is loaded.
     if (snapshot.status === "error" || snapshot.recovering) {
       setBoundary({ ...boundary, id: null, failed: true });
@@ -2201,7 +2190,11 @@ function ThreadMessages({
     // unread known, this view's own rows decide it.
     if (known && snapshot.resumed) {
       if (first && !early)
-        setBoundary({ ...boundary, shown: first.id, early: snapshot.replies });
+        setBoundary({
+          ...boundary,
+          shown: first.id,
+          early: new Set(snapshot.replies.map(({ id }) => id)),
+        });
       return;
     }
     // With unread known in the thread, only a thread-wide read reaching the
@@ -2238,29 +2231,29 @@ function ThreadMessages({
     }
     const revealed = shown ?? (since !== undefined && first && nested(first));
     if (revealed) reveal(revealed);
-    const next = { ...boundary, id: first?.id ?? null };
-    // An early line leaves the view as it is once the reader has acted, or when
-    // it stays where it was. Then only a view at the end is put back there: the
-    // browser can clamp it while the rows are replaced. But the end reads every
-    // reply, so a view there goes to the line if the read found unread ones.
-    const missed =
-      controller.following &&
-      snapshot.replies.some(
+    const next = { opening: boundary.opening, id: first?.id ?? null };
+    // The view leaves an early line's place only for unread replies the read
+    // found, and then wherever the reader is: those can load out of sight,
+    // where reading on would mark them read.
+    if (
+      onScreen &&
+      placed.current === boundary &&
+      !snapshot.replies.some(
         ({ id }) =>
-          !boundary.early?.some((row) => row.id === id) &&
-          session.unread.attention(channelId, id).unread,
-      );
-    if (placedEarly.current !== undefined && !missed) {
-      if (placedEarly.current !== intent.current) placed.current = next;
-      else if (next.id === boundary.shown) {
-        placed.current = next;
-        if (controller.following) controller.repinBottom();
-      }
+          !onScreen.has(id) &&
+          session.unread.attention(channelId, id, since).unread,
+      )
+    ) {
+      placed.current = next;
+      if (next.id !== boundary.shown) controller.releaseLine();
+      // The browser can clamp a view at the end while the rows are replaced.
+      if (controller.following) controller.repinBottom();
     }
     setBoundary(next);
   }, [
     boundary,
     early,
+    onScreen,
     active,
     localOnly,
     unreadRequest,
@@ -2803,7 +2796,6 @@ function ThreadMessages({
             focused === document.getElementById("main-content"))
         )
           element.focus({ preventScroll: true });
-        if (early) placedEarly.current = intent.current;
         if (!routePending) controller.markLanded();
         return;
       }
@@ -3393,9 +3385,6 @@ function ThreadMessages({
             // Selection scrolls the scroller itself, so it moves from the
             // place the reader sees only after waiting commits position.
             const jump = prepareThreadScrollKey(event, controller);
-            // An early line outlasts a passing key.
-            if (isPassingKey(event) && placedEarly.current === intent.current)
-              placedEarly.current++;
             intent.current++;
             moveMessageSelection(event);
             if (event.defaultPrevented) {

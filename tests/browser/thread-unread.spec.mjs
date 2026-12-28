@@ -1,6 +1,7 @@
 import { pauseClock } from "./clock.mjs";
 import { openChannelDetails } from "./channel-details.mjs";
 import { test, expect } from "./fixture.mjs";
+import { hoverMessage } from "./message-actions.mjs";
 import { clickRow, open, virtuaIdle, wheel } from "./timeline.mjs";
 import {
   holdReadingFocus,
@@ -1193,6 +1194,8 @@ test.describe("a thread left for another channel", () => {
     ["scrolls", 6],
     ["types", 6],
     ["sends", 6],
+    ["answers one reply", 6],
+    ["goes to the end", 0],
     ["is moved by a script", 0],
   ])
     test(`returns at its unread before its read ends, for a reader who ${act}`, async ({
@@ -1292,7 +1295,16 @@ test.describe("a thread left for another channel", () => {
         await history.evaluate((node) => {
           node.scrollTop = 0;
         });
-      if (act === "sends") {
+      if (act === "goes to the end") await wheel(page, 5000, history);
+      if (act === "answers one reply") {
+        await wheel(page, 5000, history);
+        const row = history.locator("[data-message-id]", {
+          hasText: "While away 20",
+        });
+        await hoverMessage(row);
+        await row.getByRole("button", { name: "Reply", exact: true }).click();
+      }
+      if (["sends", "answers one reply"].includes(act)) {
         // Their reply is the newest one.
         await page.clock.setSystemTime((at + 5) * 1000);
         await panel.getByRole("textbox").press("Enter");
@@ -1331,13 +1343,12 @@ test.describe("a thread left for another channel", () => {
       );
       // Reading starts once the line is decided.
       await expect.poll(unread).toBeLessThan(21);
-      // The end, where sending took the reader, would read the lost ones too.
-      if (["waits", "retries a failed read", "sends"].includes(act))
-        await expect(text("Lost on the way 1")).toBeInViewport();
+      // Out of sight, the lost ones could be read unseen.
+      if (lost) await expect(text("Lost on the way 1")).toBeInViewport();
       else expect(Math.abs((await top()) - left)).toBeLessThan(2);
       await expect(text("While it reads")).toHaveCount(1);
       await expect(text("Half a reply")).toHaveCount(1);
-      await wheel(page, 5000, history);
+      if (act !== "goes to the end") await wheel(page, 5000, history);
       await expect.poll(unread).toBe(0);
     });
 

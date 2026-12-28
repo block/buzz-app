@@ -340,9 +340,10 @@ it("shows the messages before a gutter run that people joined in before any row 
   expect(h.row(h.last.id)).not.toBeNull();
 });
 
-it("leaves room for every gutter mark before any row is measured", async () => {
+it("shows the messages between gutter marks together before any row is measured", async () => {
   const h = await mount({ gutter: true, marks: 10, measure: false });
   expect(h.row(h.first.id)).not.toBeNull();
-  // Marks given no height would let the whole channel mount.
-  expect(h.row(h.last.id)).toBeNull();
+  // A closed mark's own row has no height: giving each one room would push
+  // the last message out, and take that room back once the marks measure.
+  expect(h.row(h.last.id)).not.toBeNull();
 });

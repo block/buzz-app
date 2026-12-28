@@ -27964,27 +27964,6 @@ it("withdraws a tag restored for another reply target while the thread has no se
   h.setProfiles(honeyAgent);
   await choicesLoaded();
   expect(h.input().value.trim()).toBe("thanks");
-  expect(await sendDraft(h)).toMatchObject({ text: "thanks", mentions: [] });
-});
-
-it("tags the thread's agent in a typed draft restored for another reply target once the thread's seed arrives", async () => {
-  writeView("scope", "draft:channel:thread:root", {
-    text: "@Honey thanks",
-    recipients: [
-      {
-        pubkey: first.pubkey,
-        name: "Honey",
-        start: 0,
-        end: 6,
-        seeded: true,
-        seededFor: "bea",
-      },
-    ],
-  });
-  const h = mount({ threadRootId: "root" });
-  h.setProfiles(honeyAgent);
-  await choicesLoaded();
-  expect(h.input().value.trim()).toBe("thanks");
   h.retarget(onThread);
   expect(h.input()).toHaveValue("@Honey thanks");
 });

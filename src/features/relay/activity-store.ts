@@ -1398,6 +1398,13 @@ export class ActivityStore {
           page: undefined,
           dropped: true as const,
         };
+      // Capture the relay preview before live replies can replace it.
+      const dm = this.dmCheck;
+      const dmKey = dm && filled.keyFor(dm);
+      const coveredDm =
+        dmKey && filled.rows.get(dmKey)?.preview?.id === dm?.id
+          ? dm
+          : undefined;
       if (live.size) {
         for (const update of live.values()) {
           const key = filled.keyFor(update.target);
@@ -1411,6 +1418,7 @@ export class ActivityStore {
       }
       return {
         list: filled,
+        coveredDm,
         sinceSeq: undefined,
         readSeq,
         page: undefined,
@@ -1471,15 +1479,16 @@ export class ActivityStore {
     this.deletedDuringRead = deleted;
     this.recheckDuringRead = false;
     try {
-      const { list, sinceSeq, readSeq, page, dropped } = await this.readOnce(
-        this.list,
-        isCheck,
-        checkMentionTotals,
-        () =>
-          this.closed ||
-          epoch !== this.epoch ||
-          (isCheck && this.writeSeq !== writeSeqAtStart),
-      );
+      const { list, sinceSeq, readSeq, page, dropped, coveredDm } =
+        await this.readOnce(
+          this.list,
+          isCheck,
+          checkMentionTotals,
+          () =>
+            this.closed ||
+            epoch !== this.epoch ||
+            (isCheck && this.writeSeq !== writeSeqAtStart),
+        );
       // Cleared or closed meanwhile: this read was for what came before.
       if (this.closed || epoch !== this.epoch) return;
       if (dropped) {
@@ -1518,6 +1527,8 @@ export class ActivityStore {
         for (const row of [...page.rows, ...page.removed])
           this.rowReadSeq.set(activityRowKey(row), readSeq);
       } else {
+        if (coveredDm && coveredDm === this.dmCheck)
+          this.clearPendingSyncTimer();
         this.rowReadSeq.clear();
         for (const row of this.list.rows.values())
           this.rowReadSeq.set(activityRowKey(row), readSeq);

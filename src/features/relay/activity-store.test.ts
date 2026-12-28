@@ -812,6 +812,48 @@ test.each([
   expect(relay.reads().slice(1)).toHaveLength(reads);
 });
 
+test.each(["matching", "stale"])(
+  "a retried full load with a %s DM preview only reads again for an uncovered reply",
+  async (preview) => {
+    vi.useFakeTimers();
+    const relay = scriptedRelay();
+    const store = createTestStore({
+      host: relay.host,
+      storage: memoryStorage(),
+      postWriteSyncDebounceMs: 1000,
+    });
+    relay.read({}, { status: 503, headers: { "retry-after": "10" } });
+    await store.sync();
+    const reply = { ...message, channelId: DM, rootId: ROOT, knownDm: true };
+    const latest = preview === "matching" ? reply : { ...reply, id: hex("d") };
+    relay.read(firstPage([threadRow(ROOT, DM, { preview: reply.id })]));
+    relay.read({
+      rows: [threadRow(ROOT, DM, { preview: latest.id })],
+      marker: "101.0",
+    });
+    await vi.advanceTimersByTimeAsync(9500);
+    store.observe(reply);
+    const { request } = relay.host;
+    const gate = holdReads(relay);
+    await vi.advanceTimersByTimeAsync(500);
+    await gate.arrived();
+    relay.host.request = request;
+    if (preview === "stale") store.observe(latest);
+    gate.release();
+    await store.whenRead();
+    // A live overlay makes the two local previews indistinguishable.
+    expect(store.snapshot().rows.get(`thread:${ROOT}`)).toMatchObject({
+      preview: { id: latest.id },
+    });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(relay.reads().map(({ path }) => path)).toEqual([
+      "/me/activity?limit=500",
+      "/me/activity?limit=500",
+      ...(preview === "stale" ? ["/me/activity?since=100.5"] : []),
+    ]);
+  },
+);
+
 test("a message sent here reads an unread row at once, then checks with the relay in case it was manually unread", async () => {
   const mine = {
     ...message,

@@ -276,6 +276,7 @@ test.describe("large thread opening", () => {
                 const bounds = row.getBoundingClientRect();
                 return (
                   bounds.height > 0 &&
+                  row.checkVisibility({ opacityProperty: true }) &&
                   bounds.bottom > rect.top &&
                   bounds.top < rect.bottom
                 );

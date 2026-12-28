@@ -603,6 +603,11 @@ export class ThreadScrollController {
     }
   }
 
+  /** Holds a visible message in place instead of the unread line. */
+  releaseLine(): void {
+    if (this.anchor?.line) this.capture();
+  }
+
   placeRow(
     messageId: string,
     desiredTop: number,

@@ -424,7 +424,6 @@ it("allocates only after commit and disposes distinct owned views under StrictMo
       row.id,
       {
         exact: false,
-        atPlace: true,
         reading: true,
         latestOwn: expect.any(Function),
       },
@@ -434,7 +433,6 @@ it("allocates only after commit and disposes distinct owned views under StrictMo
       row.id,
       {
         exact: false,
-        atPlace: true,
         reading: true,
         latestOwn: expect.any(Function),
       },
@@ -1641,13 +1639,14 @@ it("shows a visible inactive preview and read resumed rows at once, without a li
 });
 it("opens resumed rows at their unread line, but lets nothing be read until its own read decides the line", () => {
   const h = messagesHarness();
-  const { reply, unread } = unreadReplies(h);
+  const { reply, unread, asOf } = unreadReplies(h);
   const [read, lost, arrived] = [
     reply("read", 2),
     reply("lost", 3),
     reply("arrived", 4),
   ];
   unread.add(lost.id).add(arrived.id);
+  asOf.set(2, unread);
   h.snapshot.direction = "older";
   h.snapshot.replies = [read, arrived];
   h.snapshot.resumed = true;
@@ -1672,9 +1671,19 @@ it("opens resumed rows at their unread line, but lets nothing be read until its 
   expect(follows(arrived.id)).toBe(true);
   h.snapshot.recovering = undefined;
   h.render();
+  // Opening the thread again there still waits for the read, which fails.
+  Object.assign(h.props as ThreadPanelProps, {
+    unreadRequest: { readThrough: 2 },
+  });
+  h.rerenderProps();
+  h.snapshot.resumed = undefined;
+  h.snapshot.status = "error";
+  h.render();
+  h.snapshot.status = "loading";
+  h.render();
   expect(readable).not.toHaveBeenCalled();
 
-  h.snapshot.resumed = undefined;
+  h.snapshot.status = "ready";
   h.snapshot.replies = [read, lost, arrived];
   h.render();
   expect(follows(lost.id)).toBe(true);
@@ -3189,7 +3198,6 @@ it("inline Inbox reveal opts into exact reader and composes origin action withou
   );
   expect(h.thread).toHaveBeenCalledWith("channel", row.id, {
     exact: true,
-    atPlace: false,
     reading: true,
     latestOwn: expect.any(Function),
   });
@@ -3855,7 +3863,6 @@ it("a retained reader reveals its exact selected message, again for each new req
   h.render();
   expect(h.thread).toHaveBeenCalledWith("channel", reply.id, {
     exact: true,
-    atPlace: false,
     reading: true,
     latestOwn: expect.any(Function),
   });

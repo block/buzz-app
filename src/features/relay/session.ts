@@ -217,10 +217,8 @@ import { foldMessages, messageAuthor } from "./fold";
 import {
   createThreadView,
   deletionTargets,
-  PAGE_SIZE,
   resumeAfter,
   type ThreadResume,
-  type ThreadView,
 } from "./threads";
 import { ByteLru } from "./budget";
 import { runtimePerformance } from "../developer/runtime-performance";
@@ -5186,8 +5184,6 @@ export function createRelaySession(
         subthread?: boolean;
         /** A person reads this view: see createThreadView's `recover`. */
         reading?: boolean;
-        /** Return to where the thread's last view was left: see `place`. */
-        atPlace?: boolean;
         /** Whether to look up the viewer's latest message when it is not
          * loaded, for a reply box that starts from it. Asked each time. See
          * `ThreadSnapshot.earlierOwn`. */
@@ -5195,7 +5191,7 @@ export function createRelaySession(
         /** Project held history from local evidence without starting relay reads. */
         localOnly?: boolean;
       },
-    ): ThreadView {
+    ) {
       if (closed || views.size >= 64)
         throw new Error("Relay view capacity unavailable");
       if (!/^[0-9a-f]{64}$/.test(messageId))
@@ -5237,10 +5233,6 @@ export function createRelaySession(
           ? undefined
           : resumes.get(`${channelId}:${resumeId}`);
       const resume = saved && resumeAfter(saved, localHistory ?? retained);
-      const place = options?.atPlace ? resume?.place : undefined;
-      const placed =
-        resume &&
-        [resume.root, ...resume.replies].find((row) => row.id === place?.id);
       const thread = createThreadView({
         channelId,
         messageId,
@@ -5261,8 +5253,7 @@ export function createRelaySession(
         admit: options?.exact ? (events) => accept(events, false) : undefined,
         seed,
         resume,
-        // The panel places a return at its first unread reply, else where the
-        // reader left it.
+        // The panel places a reader at the first unread reply.
         resumeThrough: options?.reading
           ? () =>
               unreadCapability.snapshot({
@@ -5271,7 +5262,7 @@ export function createRelaySession(
                 rootId: messageId,
               }).observedCount
                 ? unreadCapability.threadReadThrough(channelId, messageId)
-                : (placed?.createdAt ?? Infinity)
+                : Infinity
           : undefined,
         localHistory,
         local: localViews,
@@ -5320,14 +5311,8 @@ export function createRelaySession(
             !closed && !cacheClearing && canAccess(channelId)
               ? thread.resume()
               : undefined;
-          const left = resume === "keep" ? resumes.get(key) : resume;
-          // A place further back than a page opens at the latest reply.
-          const near = left && [left.root, ...left.replies].slice(-PAGE_SIZE);
-          const place = near?.some((row) => row.id === view.place?.id)
-            ? view.place
-            : undefined;
-          if (left) resumes.set(key, { ...left, place });
-          else resumes.delete(key);
+          if (typeof resume === "object") resumes.set(key, resume);
+          else if (!resume) resumes.delete(key);
         }
         thread.view.dispose();
         unsubscribe?.();
@@ -5343,8 +5328,7 @@ export function createRelaySession(
         threadRecovery();
       };
       views.set(dispose, thread.purge);
-      const view = { ...thread.view, place, dispose };
-      return view;
+      return { ...thread.view, dispose };
     },
     channels: channelQueries,
     names: identityNames,

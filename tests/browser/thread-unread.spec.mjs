@@ -1187,8 +1187,15 @@ for (const { paneOpen, width } of [
 // own read still decides the line, and nothing is marked read before it has.
 test.describe("a thread left for another channel", () => {
   test.use({ sendChannels: ["alpha"] });
-  for (const act of ["waits", "scrolls", "sends"])
-    test(`returns at its unread before its read ends, and a reader who ${act} keeps their view`, async ({
+  for (const [act, lost] of [
+    ["waits", 6],
+    ["retries a failed read", 6],
+    ["scrolls", 6],
+    ["types", 6],
+    ["sends", 6],
+    ["is moved by a script", 0],
+  ])
+    test(`returns at its unread before its read ends, for a reader who ${act}`, async ({
       page,
       app,
     }) => {
@@ -1223,8 +1230,8 @@ test.describe("a thread left for another channel", () => {
       await expect(
         page.getByRole("textbox", { name: "Message #Beta", exact: true }),
       ).toBeFocused();
-      // Newer than the replies just read.
-      let at = Math.floor(Date.now() / 1000) + 10;
+      // Newer than the replies just read, the lost ones by another minute.
+      let at = Math.floor(Date.now() / 1000) - 60;
       const reply = (content, live = true) =>
         app.append(
           "primary",
@@ -1237,10 +1244,11 @@ test.describe("a thread left for another channel", () => {
           [],
           at++,
         );
-      reply("Lost on the way", false);
+      for (let n = 1; n <= lost; n++) reply(`Lost on the way ${n}`, false);
+      at += 70;
       // More than the thread's first page holds.
-      for (let n = 1; n <= 14; n++) reply(`While away ${n}`);
-      await expect.poll(unread).toBe(14);
+      for (let n = 1; n <= 20; n++) reply(`While away ${n}`);
+      await expect.poll(unread).toBe(20);
       const held = { first: [], older: [] };
       await page.route("**/api/relay/primary/query", async (route) => {
         const page = route
@@ -1248,14 +1256,15 @@ test.describe("a thread left for another channel", () => {
           .postDataJSON()
           ?.find?.((f) => f.thread_window && f["#e"]?.[0] === root.id);
         const waiting = page && held[page.until ? "older" : "first"];
-        if (waiting) await new Promise((resolve) => waiting.push(resolve));
-        await route.fallback();
+        if (waiting && (await new Promise((resolve) => waiting.push(resolve))))
+          await route.fulfill({ json: [] });
+        else await route.fallback();
       });
-      const release = async (page) => {
+      const release = async (page, fail = false) => {
         await expect.poll(() => held[page].length).toBe(1);
         const [resolve] = held[page];
         held[page] = undefined;
-        resolve();
+        resolve(fail);
       };
       // Longer than a visible reply takes to be read.
       const staysUnread = async (count) => {
@@ -1268,9 +1277,14 @@ test.describe("a thread left for another channel", () => {
         /Unread reply 1.*New messages.*While away 1/s,
       );
       await expect(panel.getByRole("textbox")).toHaveText("Half a reply");
-      await staysUnread(14);
+      await staysUnread(20);
       await history.hover();
       if (act === "scrolls") await wheel(page, 120, history);
+      if (act === "types") await panel.getByRole("textbox").press("End");
+      if (act === "is moved by a script")
+        await history.evaluate((node) => {
+          node.scrollTop = 0;
+        });
       if (act === "sends") {
         // Their reply is the newest one.
         await page.clock.setSystemTime((at + 5) * 1000);
@@ -1278,10 +1292,21 @@ test.describe("a thread left for another channel", () => {
       }
       reply("While it reads");
       await expect(history).toContainText("While it reads");
-      await staysUnread(15);
+      await staysUnread(21);
       await release("first");
       await expect.poll(() => held.older.length).toBe(1);
-      await staysUnread(15);
+      await staysUnread(21);
+      if (act === "retries a failed read") {
+        await release("older", true);
+        const retry = panel.getByRole("button", { name: "Retry thread" });
+        await expect(retry).toBeVisible();
+        await staysUnread(21);
+        held.older = [];
+        // Without scrolling to it, which would leave the line for the end.
+        await retry.dispatchEvent("click");
+        await expect.poll(() => held.older.length).toBe(1);
+        await staysUnread(21);
+      }
       const top = () =>
         text("While away 9").evaluate((row) =>
           Math.round(row.getBoundingClientRect().top),
@@ -1289,10 +1314,14 @@ test.describe("a thread left for another channel", () => {
       const left = await top();
       await release("older");
       await expect(history).toContainText(
-        /Unread reply 1.*New messages.*Lost on the way.*While away 1/s,
+        lost
+          ? /New messages.*Lost on the way 1.*While away 1/s
+          : /New messages.*While away 1/s,
       );
-      if (act === "waits")
-        await expect(text("Lost on the way")).toBeInViewport();
+      // Reading starts once the line is decided.
+      await expect.poll(unread).toBeLessThan(21);
+      if (act === "waits" || act === "retries a failed read")
+        await expect(text("Lost on the way 1")).toBeInViewport();
       else expect(Math.abs((await top()) - left)).toBeLessThan(2);
       await expect(text("While it reads")).toHaveCount(1);
       await expect(text("Half a reply")).toHaveCount(1);

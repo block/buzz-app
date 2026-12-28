@@ -5361,9 +5361,7 @@ export function createRelaySession(
             left ? () => undefined : thread.view.subscribe(() => listener()),
           async refresh(selection) {
             if (left) return;
-            const { status, root } = thread.view.snapshot();
-            // Without its root, only a read can say what became of the thread.
-            const fresh = current && status === "ready" && root;
+            const fresh = current && thread.view.snapshot().status === "ready";
             current = false;
             if (!fresh) return thread.view.refresh(selection);
             const { observedCount } = unreadCapability.snapshot({
@@ -5415,7 +5413,10 @@ export function createRelaySession(
           watch(1);
           latestOwn = next;
           thread.pause(false);
-          return open(true);
+          if (thread.view.snapshot().root) return open(true);
+          // Only an ordinary opening can say what became of its root.
+          dispose();
+          return;
         },
       };
       return open();

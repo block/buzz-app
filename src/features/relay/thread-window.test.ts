@@ -1983,16 +1983,17 @@ it.each([
   },
 );
 
-it("reports a thread whose root was deleted while its read view was closed", async () => {
+it("opens a thread afresh when its root was deleted while its read view was closed", async () => {
+  const rows = Array.from({ length: 120 }, (_, n) => filler(n));
   let deleted = false;
-  const h = await setup((f) => (deleted ? [] : serving([filler(0)])(f)));
+  const h = await setup((f) => (deleted && f.ids ? [] : serving(rows)(f)));
   h.view.dispose();
   h.traffic.established(channel);
   const open = () => h.session.thread(channel, root.id, { reading: true });
   const first = open();
   await first.refresh();
+  await first.loadMore();
   first.dispose();
-  deleted = true;
   h.traffic.receive([
     signed(author, {
       kind: 5,
@@ -2003,6 +2004,13 @@ it("reports a thread whose root was deleted while its read view was closed", asy
       ],
     }),
   ]);
+  // A lookup from before the deletion can still answer with the root.
+  const sent = h.requests.length;
+  const stale = open();
+  await stale.refresh();
+  expect(windows(h.requests.slice(sent))).toEqual([10]);
+  stale.dispose();
+  deleted = true;
   const view = open();
   await view.refresh();
   expect(view.snapshot()).toMatchObject({ status: "error", root: undefined });

@@ -148,7 +148,7 @@ function fixture(
   // lists the profile as it read it.
   let adopting = false;
   let hold: Promise<void> | undefined;
-  const adopt = vi.fn(async () => {
+  const adopt = async () => {
     if (adopting) throw new Error("Wait for the agent's last change to finish");
     adopting = true;
     try {
@@ -161,7 +161,7 @@ function fixture(
     } finally {
       adopting = false;
     }
-  });
+  };
   const agents = {
     find: (pubkey: string) =>
       pubkey === agent && listedAgent ? named : undefined,
@@ -184,12 +184,12 @@ function fixture(
   // The composer's agent choices, read from the listing when refreshed.
   let choices = [{ pubkey: agent, name }];
   const choiceListeners = new Set<() => void>();
-  const refreshChoices = vi.fn(async () => {
+  const refreshChoices = async () => {
     choices = [{ pubkey: agent, name: named.name }];
     act(() => {
       for (const listener of choiceListeners) listener();
     });
-  });
+  };
   const lifetime = new AbortController();
   const session = {
     scope,
@@ -227,8 +227,6 @@ function fixture(
     send,
     session,
     renderer,
-    adopt,
-    refreshChoices,
     /** Holds the next profile reads until released, as a slow relay does. */
     holdReads() {
       let release = () => {};
@@ -557,9 +555,13 @@ it("retries only the go-ahead after a saved picture, across a failure, a close a
 
 it("lists a name the agent gave itself once its next message arrives in the open DM, and only while it is listed with its first name", async () => {
   const f = fixture([row(agent, "Hi! What should I call you?")]);
+  f.mountPicker();
+  const picker = screen.getByRole("list", { name: "Agents" });
   f.mountAccessory();
   f.mountName();
-  expect(await screen.findByText(FIRST_AGENT_NAME)).toBeVisible();
+  expect(
+    await screen.findByText(FIRST_AGENT_NAME, { selector: "p" }),
+  ).toBeVisible();
   f.show([
     ...f.session.channels.window(dm).rows,
     row(viewer, "Call yourself Pip"),
@@ -569,11 +571,9 @@ it("lists a name the agent gave itself once its next message arrives in the open
     ...f.session.channels.window(dm).rows,
     row(agent, "Pip it is, saved."),
   ]);
-  expect(await screen.findByText("Pip")).toBeVisible();
-  // The composer's choices read the new listing.
-  await waitFor(() =>
-    expect(f.refreshChoices).toHaveBeenCalledWith(true, { fresh: true }),
-  );
+  expect(await screen.findByText("Pip", { selector: "p" })).toBeVisible();
+  // The composer's picker shows the new name too.
+  expect(await within(picker).findByText("Pip")).toBeVisible();
   // Named now, a later profile isn't listed over it from here.
   f.publish("Pippa");
   f.show([
@@ -581,7 +581,8 @@ it("lists a name the agent gave itself once its next message arrives in the open
     row(agent, "Want an avatar?"),
   ]);
   await settle();
-  expect(screen.getByText("Pip")).toBeVisible();
+  expect(screen.getByText("Pip", { selector: "p" })).toBeVisible();
+  expect(within(picker).getByText("Pip")).toBeVisible();
 });
 
 it.each([
@@ -667,12 +668,14 @@ it.each([
   },
 );
 
-it("refreshes no choices once the composer closed and the agent's listing went while its check was reading", async () => {
+it("keeps the picker's choice once the composer closed and the agent's listing went while its check was reading", async () => {
   const f = fixture([
     row(agent, "Hi! What should I call you?"),
     row(viewer, "Call yourself Pip"),
     row(agent, "Pip it is, saved."),
   ]);
+  f.mountPicker();
+  const picker = screen.getByRole("list", { name: "Agents" });
   f.publish("Pip");
   const release = f.holdReads();
   const composer = f.mountAccessory();
@@ -681,13 +684,15 @@ it("refreshes no choices once the composer closed and the agent's listing went w
   release();
   await settle();
   await settle();
-  expect(f.refreshChoices).not.toHaveBeenCalled();
+  expect(within(picker).getByText(FIRST_AGENT_NAME)).toBeVisible();
 });
 
 it.each(["the rollout turns off", "the composer closes"])(
-  "checks no name and refreshes no choices once %s while the check on opening is still reading",
+  "lists no name in the DM or picker once %s while the check on opening is still reading",
   async (ending) => {
     const f = fixture([row(agent, "Hi! What should I call you?")]);
+    f.mountPicker();
+    const picker = screen.getByRole("list", { name: "Agents" });
     const release = f.holdReads();
     const composer = f.mountAccessory();
     f.mountName();
@@ -701,23 +706,10 @@ it.each(["the rollout turns off", "the composer closes"])(
     release();
     await settle();
     await settle();
-    expect(screen.getByText(FIRST_AGENT_NAME)).toBeVisible();
-    expect(f.refreshChoices).not.toHaveBeenCalled();
+    expect(screen.getByText(FIRST_AGENT_NAME, { selector: "p" })).toBeVisible();
+    expect(within(picker).getByText(FIRST_AGENT_NAME)).toBeVisible();
   },
 );
-
-it("lists nothing new from a first DM greeted while the rollout was on, once it is off", () => {
-  const f = fixture([row(agent, "Hi! What should I call you?")], {
-    rollout: false,
-  });
-  f.mountAccessory();
-  f.publish("Pip");
-  f.show([
-    ...f.session.channels.window(dm).rows,
-    row(agent, "Pip it is, saved."),
-  ]);
-  expect(f.adopt).not.toHaveBeenCalled();
-});
 
 it.each([
   { case: "with the rollout off", options: { rollout: false }, at: dm },

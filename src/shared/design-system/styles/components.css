@@ -1045,31 +1045,43 @@
     color: inherit;
   }
 
-  /* A card in content that opens one destination: the panel surface with a
-     hairline edge and no lift, so it reads as its own object without
-     competing with the messages around it. */
+  /* The panel surface and a hairline edge separate a card from nearby
+     messages. Only a card that opens one destination reacts to hover. */
   .buzz-content-card {
-    --content-card-inner-radius: calc(var(--radius-container) - var(--space-2));
+    --content-card-inset: var(--space-2);
+    --content-card-inner-radius: calc(
+      var(--radius-container) -
+      var(--content-card-inset)
+    );
     display: block;
     box-sizing: border-box;
     width: 24rem;
     max-width: 100%;
-    padding: var(--space-2);
+    padding: var(--content-card-inset);
     border: 1px solid var(--border-standard);
     border-radius: var(--radius-container);
     background: var(--surface-panel);
     color: var(--text-standard);
+  }
+  section.buzz-content-card {
+    --content-card-inset: var(--space-3);
+    width: fit-content;
+  }
+  a.buzz-content-card {
     text-decoration: none;
     cursor: pointer;
   }
 
   @media (hover: hover) and (pointer: fine) {
-    .buzz-content-card:hover {
+    a.buzz-content-card:hover {
       background: var(--affordance-subtle-hover);
     }
   }
 
-  html[data-keyboard-navigation] .buzz-content-card:focus-visible {
+  html[data-keyboard-navigation] a.buzz-content-card:focus-visible,
+  html[data-keyboard-navigation]
+    section.buzz-content-card
+    a:not([data-buzz-ui]):focus-visible {
     outline: 2px solid var(--border-focus);
     outline-offset: 2px;
   }
@@ -1260,6 +1272,13 @@
     background: transparent;
   }
 
+  /* A cutout play hides the initials under it, and their fill with them. */
+  .buzz-avatar[data-artwork-surface="transparent"]:has(
+    > img[data-avatar-animation]:not([data-ending])
+  ) {
+    background: transparent;
+  }
+
   /* Matches reply-stack artwork inside its 24px slot and 1.5px ring. */
   .buzz-avatar[data-size="compact"] {
     @apply text-caption;
@@ -1295,7 +1314,7 @@
     border-radius: inherit;
   }
 
-  .buzz-avatar img {
+  .buzz-avatar :is(img, canvas) {
     position: absolute;
     inset: 0;
     width: 100%;
@@ -1304,10 +1323,47 @@
     opacity: 0;
   }
 
-  .buzz-avatar img[data-loaded="true"] {
+  .buzz-avatar :is(img, canvas)[data-loaded="true"] {
     opacity: var(--avatar-artwork-opacity, 1);
     transition: opacity var(--avatar-transition-duration, 0ms)
       var(--easing-state);
+  }
+
+  /* One play of an animated picture, over its still. The play mounts already
+     decoded and the still hides in the same frame, so a transparent animation
+     never shows the still through it; at the end the two crossfade. */
+  .buzz-avatar img[data-avatar-animation] {
+    opacity: var(--avatar-artwork-opacity, 1);
+    transition: opacity var(--duration-settle) var(--easing-enter);
+  }
+
+  .buzz-avatar img[data-avatar-animation][data-ending] {
+    opacity: 0;
+  }
+
+  .buzz-avatar:has(> img[data-avatar-animation]:not([data-ending]))
+    > img[data-loaded="true"]:not([data-avatar-animation]),
+  .buzz-avatar:has(> img[data-avatar-animation]:not([data-ending]))
+    > [data-avatar-fallback] {
+    opacity: 0;
+    transition: none;
+  }
+
+  .buzz-avatar:has(> img[data-avatar-animation][data-ending])
+    > img[data-loaded="true"]:not([data-avatar-animation]),
+  .buzz-avatar:has(> img[data-avatar-animation][data-ending])
+    > [data-avatar-fallback] {
+    transition: opacity var(--duration-settle) var(--easing-enter);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .buzz-avatar img[data-avatar-animation],
+    .buzz-avatar:has(> img[data-avatar-animation][data-ending])
+      > img[data-loaded="true"]:not([data-avatar-animation]),
+    .buzz-avatar:has(> img[data-avatar-animation][data-ending])
+      > [data-avatar-fallback] {
+      transition: none;
+    }
   }
 
   .buzz-avatar-status {
@@ -2909,6 +2965,10 @@
     transition: var(--navigation-item-transition);
   }
 
+  .navigation-item:is([data-disabled], :disabled) {
+    cursor: default;
+  }
+
   .navigation-item[data-spring-loaded] {
     --navigation-item-transition: color 0s, background-color 0s;
   }
@@ -3065,6 +3125,16 @@
     background: var(--affordance-subtle);
     color: var(--text-subtle);
     white-space: nowrap;
+  }
+  .buzz-badge[data-truncate] {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .buzz-badge-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .buzz-badge[data-tone="success"] {
     background: var(--surface-categorical-green);
@@ -3475,6 +3545,18 @@
     flex: 0 0 auto;
     color: var(--text-subtle);
   }
+  /* A value on a submenu row sits beside its arrow, so values line up. */
+  .buzz-menu-trailing + .buzz-menu-submenu-arrow {
+    margin-inline-start: 0;
+  }
+  /* A current choice gives way first, then the label. */
+  .buzz-menu-trailing[data-value] {
+    flex: 0 1000 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .buzz-menu-group-label {
     padding: var(--space-2) var(--space-3) var(--space-1);
     color: var(--text-subtle);
@@ -3553,6 +3635,12 @@
   }
   .buzz-popover-popup[data-padding="list"] .navigation-item {
     border-radius: var(--floating-inner-radius);
+  }
+  /* A list popover's rows are actions, so an unavailable one reads like an
+     unavailable menu item. */
+  .buzz-popover-popup[data-padding="list"]
+  .navigation-item[data-variant="row"]:is([data-disabled], :disabled) {
+    --navigation-item-text: var(--text-unavailable);
   }
   /* A fit list sizes from its rows, so its rows can't size from it: a
      percentage width there is circular, and WebKit keeps a wider earlier

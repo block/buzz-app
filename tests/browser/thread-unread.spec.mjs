@@ -1,7 +1,7 @@
 import { pauseClock } from "./clock.mjs";
 import { openChannelDetails } from "./channel-details.mjs";
 import { test, expect } from "./fixture.mjs";
-import { clickRow, open, threadReads, virtuaIdle } from "./timeline.mjs";
+import { clickRow, open, virtuaIdle } from "./timeline.mjs";
 import {
   holdReadingFocus,
   readJournal,
@@ -1181,89 +1181,6 @@ for (const { paneOpen, width } of [
         .getByRole("button", { name: /^View thread:/ }),
     ).toHaveAccessibleName(/Observed unread replies/);
   });
-
-// The thread's data stays live behind the next channel: nothing there marks it
-// read. Coming back shows it at once, but marks nothing read before a read
-// of what the live stream may have lost.
-test("a reply to a thread left open in another channel stays unread until return", async ({
-  page,
-  app,
-}) => {
-  await page.clock.install();
-  await open(page, app, { cold: true });
-  const root = app.histories
-    .get("primary/alpha")
-    .find((row) => row.content === "Thread root 1");
-  const panel = page.getByRole("complementary", {
-    name: "Thread",
-    exact: true,
-  });
-  const unread = () =>
-    page.evaluate(
-      (rootId) =>
-        window.fixtureRelay.snapshot().session.unread.snapshot({
-          kind: "thread",
-          channelId: "alpha",
-          rootId,
-        }).observedCount,
-      root.id,
-    );
-  await page
-    .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
-    .getByRole("button", { name: /^View thread:/ })
-    .click();
-  await expect.poll(unread).toBe(0);
-  const reads = threadReads(page, root.id);
-  let release;
-  const held = new Promise((resolve) => {
-    release = resolve;
-  });
-  await page.route("**/api/relay/primary/query", async (route) => {
-    const filters = route.request().postDataJSON();
-    if (filters?.some?.((f) => f.since && f["#e"]?.[0] === root.id)) await held;
-    await route.fallback();
-  });
-  await panel.getByRole("textbox").fill("Half a reply");
-  await page.locator("button[data-channel-id=beta]").click();
-  await expect(
-    page.getByRole("textbox", { name: "Message #Beta", exact: true }),
-  ).toBeFocused();
-  // Newer than the replies just read; the first never reaches the live stream.
-  const now = Math.floor(Date.now() / 1000);
-  for (const [content, live, at] of [
-    ["Lost on the way", false, now + 10],
-    ["While away", true, now + 20],
-  ])
-    app.append(
-      "primary",
-      "alpha",
-      content,
-      live,
-      false,
-      root.id,
-      undefined,
-      [],
-      at,
-    );
-  await expect.poll(unread).toBe(1);
-  // Longer than a visible reply takes to be read.
-  await page.clock.runFor(1500);
-  expect(await unread()).toBe(1);
-  await page.locator("button[data-channel-id=alpha]").click();
-  await expect(panel.getByText("While away", { exact: true })).toBeInViewport();
-  await expect(panel.getByLabel("Thread messages")).toContainText(
-    /Unread reply 1.*New messages.*While away/s,
-  );
-  await expect(panel.getByRole("textbox")).toHaveText("Half a reply");
-  await page.clock.runFor(1500);
-  expect(await unread()).toBe(1);
-  release();
-  await expect(panel.getByLabel("Thread messages")).toContainText(
-    /Unread reply 1.*New messages.*Lost on the way.*While away/s,
-  );
-  await expect.poll(unread).toBe(0);
-  expect(reads).toEqual([]);
-});
 
 // A link to a message reads only the conversation it focuses: the channel's
 // already-open thread stays unread until the person goes there.

@@ -219,7 +219,6 @@ import {
   deletionTargets,
   resumeAfter,
   type ThreadResume,
-  type ThreadView,
 } from "./threads";
 import { ByteLru } from "./budget";
 import { runtimePerformance } from "../developer/runtime-performance";
@@ -328,14 +327,6 @@ function isOwnReadStateFilter(filter: ReadFilter, viewer: string | undefined) {
   );
 }
 
-/** How many closed threads stay live for a return. */
-const KEPT_THREADS = 2;
-type KeptThread = {
-  place: ThreadView["place"];
-  /** Shows the view again, or disposes it if it missed a read. */
-  open(latestOwn?: () => boolean): ThreadView | undefined;
-  dispose(): void;
-};
 /** Compose once per relay/viewer. Plugins get one interface; the host owns disposal. */
 type AgentMessageAddress = Readonly<{
   channel: string;
@@ -560,17 +551,6 @@ export function createRelaySession(
   /** Recently closed threads, so reopening one shows it at once. Memory only;
    * dropped with any access change. */
   const resumes = new ByteLru<ThreadResume>(32, 8 * 1024 * 1024);
-  /** The last `KEPT_THREADS` threads closed settled, oldest first. */
-  const keptThreads = new Map<string, KeptThread>();
-  const dropKeptThreads = () => {
-    for (const kept of [...keptThreads.values()]) kept.dispose();
-  };
-  /** Room for one more view, which a kept thread gives up to it. */
-  const admitView = () => {
-    if (views.size >= 64) keptThreads.values().next().value?.dispose();
-    if (closed || views.size >= 64)
-      throw new Error("Relay view capacity unavailable");
-  };
   const writer = transport?.writer;
   const ownerMentionStore =
     transport && writer
@@ -992,7 +972,6 @@ export function createRelaySession(
       channelActivity.retain(canReadRemote);
       activityRosterKey = undefined;
       workflows.clear();
-      dropKeptThreads();
       for (const purge of views.values()) purge();
       ownMessages?.purge();
       // The relay reapplies access to a new sync; nothing held survives.
@@ -1011,7 +990,6 @@ export function createRelaySession(
       purgeRecent(visibility());
       // Losing a pending chat's provisional access does not retire other reads
       // or writes. Only the observed projections need to recheck what they hold.
-      dropKeptThreads();
       for (const recheck of observedRechecks) recheck();
       commit();
     });
@@ -2951,9 +2929,6 @@ export function createRelaySession(
     transient?: boolean;
     retryAt?: number;
   };
-  /** Wanted channels whose own route has been established since the stream
-   * dropped. */
-  const streamed = new Set<string>();
   const catchups = new Map<string, Catchup>();
   let liveGeneration = 0;
   /** Suspended-preview metadata rechecks in flight. */
@@ -5207,9 +5182,7 @@ export function createRelaySession(
         openedRoot?: string | undefined;
         priority?: Priority;
         subthread?: boolean;
-        /** A person reads this view: see createThreadView's `recover`. Closing
-         * one that shows a whole thread keeps it live, unshown and unread, for
-         * the next: that one opens ready, and its first refresh reads nothing. */
+        /** A person reads this view: see createThreadView's `recover`. */
         reading?: boolean;
         /** Whether to look up the viewer's latest message when it is not
          * loaded, for a reply box that starts from it. Asked each time. See
@@ -5218,21 +5191,11 @@ export function createRelaySession(
         /** Project held history from local evidence without starting relay reads. */
         localOnly?: boolean;
       },
-    ): ThreadView {
+    ) {
+      if (closed || views.size >= 64)
+        throw new Error("Relay view capacity unavailable");
       if (!/^[0-9a-f]{64}$/.test(messageId))
         throw new Error("Thread needs a valid message ID");
-      const key = `${channelId}:${messageId}`;
-      const keeps =
-        options?.reading &&
-        !options.exact &&
-        !options.subthread &&
-        !options.localOnly &&
-        !options.priority;
-      if (keeps) {
-        const view = keptThreads.get(key)?.open(options.latestOwn);
-        if (view) return view;
-      }
-      admitView();
       const canDisplay = () => {
         if (closed || !canAccess(channelId)) return false;
         if (!options?.localOnly) return true;
@@ -5270,14 +5233,13 @@ export function createRelaySession(
           ? undefined
           : resumes.get(`${channelId}:${resumeId}`);
       const resume = saved && resumeAfter(saved, localHistory ?? retained);
-      let latestOwn = options?.latestOwn;
       const thread = createThreadView({
         channelId,
         messageId,
         relayAuthor: transport?.relayAuthor ?? "",
         signingAuthority: transport?.archiveAuthority,
         viewer: transport?.viewer,
-        latestOwn: () => !!latestOwn?.(),
+        latestOwn: options?.latestOwn,
         agentOwner: profiles.queries.owner,
         reader: options?.exact ? targetReader : verified,
         targetReader,
@@ -5307,13 +5269,7 @@ export function createRelaySession(
       });
       if (recheck) thread.invalidateDiscovery();
       threads.add(thread);
-      // Nobody sees a kept view, so its conversation is a background one.
-      const watch = (change: 1 | -1) => {
-        const open = (threadChannels.get(channelId) ?? 0) + change;
-        if (open) threadChannels.set(channelId, open);
-        else threadChannels.delete(channelId);
-      };
-      watch(1);
+      threadChannels.set(channelId, (threadChannels.get(channelId) ?? 0) + 1);
       localEpoch++;
       // Without its root retained, a first open admits none of these; a view
       // shown from a resume must not either, or a reply the relay no longer
@@ -5334,92 +5290,34 @@ export function createRelaySession(
       const unsubscribeOwner = profiles.queries.subscribe(thread.ownersChanged);
       let disposed = false;
       const dispose = () => {
+        // Navigation cancellation and effect cleanup may both dispose.
         if (disposed) return;
         disposed = true;
-        if (keptThreads.get(key) === kept) keptThreads.delete(key);
-        else watch(-1);
+        // Exact views neither use nor replace an ordinary thread's resume.
+        if (!options?.exact && !options?.localOnly) {
+          const key = `${channelId}:${messageId}`;
+          const resume =
+            !closed && !cacheClearing && canAccess(channelId)
+              ? thread.resume()
+              : undefined;
+          if (typeof resume === "object") resumes.set(key, resume);
+          else if (!resume) resumes.delete(key);
+        }
         thread.view.dispose();
         unsubscribe?.();
         unsubscribeOwner();
         observations.delete(receive);
         threads.delete(thread);
         threadRemovals++;
+        const open = (threadChannels.get(channelId) ?? 1) - 1;
+        if (open) threadChannels.set(channelId, open);
+        else threadChannels.delete(channelId);
         localEpoch++;
         views.delete(dispose);
         threadRecovery();
       };
       views.set(dispose, thread.purge);
-      const settled = () => streamed.has(channelId) && thread.settled();
-      const open = (current = false): ThreadView => {
-        // A left opening no longer acts on the view, which may be another's.
-        let left = false;
-        const view: ThreadView = {
-          ...thread.view,
-          place: kept.place,
-          subscribe: (listener) =>
-            // Its own function, so a late unsubscribe spares the next opening's.
-            left ? () => undefined : thread.view.subscribe(() => listener()),
-          async refresh(selection) {
-            if (left) return;
-            const fresh = current && thread.view.snapshot().status === "ready";
-            current = false;
-            if (!fresh) return thread.view.refresh(selection);
-            const { observedCount } = unreadCapability.snapshot({
-              kind: "thread",
-              channelId,
-              rootId: messageId,
-            });
-            if (observedCount) return thread.catchUp();
-          },
-          loadMore: async (through) =>
-            left ? undefined : thread.view.loadMore(through),
-          retarget: async (id, signal) =>
-            left ? "cancelled" : thread.view.retarget(id, signal),
-          dispose() {
-            // Navigation cancellation and effect cleanup may both dispose.
-            if (left || disposed) return;
-            left = true;
-            // Exact views neither use nor replace an ordinary thread's resume.
-            if (options?.exact || options?.localOnly) return dispose();
-            const resume =
-              !closed && !cacheClearing && canAccess(channelId)
-                ? thread.resume()
-                : undefined;
-            if (typeof resume === "object") resumes.set(key, resume);
-            else if (!resume) resumes.delete(key);
-            if (!keeps || typeof resume !== "object" || !settled())
-              return dispose();
-            keptThreads.get(key)?.dispose();
-            thread.pause(true);
-            watch(-1);
-            kept.place = view.place;
-            keptThreads.set(key, kept);
-            if (keptThreads.size > KEPT_THREADS)
-              keptThreads.values().next().value?.dispose();
-          },
-        };
-        return view;
-      };
-      const kept: KeptThread = {
-        place: undefined,
-        dispose,
-        open(next) {
-          // One that missed a read costs less opened afresh.
-          if (!canDisplay() || !settled()) {
-            dispose();
-            return;
-          }
-          keptThreads.delete(key);
-          watch(1);
-          latestOwn = next;
-          thread.pause(false);
-          if (thread.view.snapshot().root) return open(true);
-          // Only an ordinary opening can say what became of its root.
-          dispose();
-          return;
-        },
-      };
-      return open();
+      return { ...thread.view, dispose };
     },
     channels: channelQueries,
     names: identityNames,
@@ -5680,7 +5578,8 @@ export function createRelaySession(
         throw new Error(
           "Observed views do not support ranked search/feed filters; use session.read() instead",
         );
-      admitView();
+      if (closed || views.size >= 64)
+        throw new Error("Relay view capacity unavailable");
       const filters: readonly ReadFilter[] = JSON.parse(JSON.stringify(input));
       let remote: readonly RelayEvent[] = retainEvents(
         recent.entries().flatMap(([, { event }]) => {
@@ -6173,7 +6072,6 @@ export function createRelaySession(
     resolveAttended();
     const wanted = new Set(ids);
     for (const id of catchups.keys()) if (!wanted.has(id)) catchups.delete(id);
-    for (const id of streamed) if (!wanted.has(id)) streamed.delete(id);
     try {
       traffic?.prioritize?.(channels.demandedChannels());
       traffic?.update(ids, joined);
@@ -6933,7 +6831,6 @@ export function createRelaySession(
         agentLibrary.clear();
         workflows.interrupt();
         streamDropped = true;
-        streamed.clear();
         channels.staleHeads();
         channels.staleMetadata();
         for (const thread of threads) thread.stale();
@@ -6957,10 +6854,6 @@ export function createRelaySession(
       )
         refreshRoster();
       liveSnapshot = snapshot;
-      // One channel's route can fail while the stream stays up.
-      for (const route of snapshot.routes)
-        if (route.channelId && route.status !== "live")
-          streamed.delete(route.channelId);
       // Only live profiles traffic keeps unwatched authors' statuses current.
       statuses.live(
         snapshot.status === "connected" &&
@@ -7032,7 +6925,6 @@ export function createRelaySession(
         ? [channelId]
         : channelId) {
         if (!channels.canAccess(id)) continue;
-        streamed.add(id);
         // The replay delivered every event in the channel since the dropped
         // connection last heard the relay: a view live at the drop is
         // contiguous again with no read. Any other view catches up.
@@ -7171,7 +7063,6 @@ export function createRelaySession(
         // New windows must not yield to or receive errors from retired owners.
         catchups.clear();
         catchupQueue.clear();
-        dropKeptThreads();
         for (const clear of views.values()) clear(true);
         ownMessages?.purge(true);
         for (const view of artifactSyncs) view.restart();

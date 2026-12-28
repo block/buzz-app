@@ -15,7 +15,7 @@ import { listByteSize } from "./budget";
 import { foldMessages } from "./fold";
 import { compareMessages, MessageClock } from "./message-order";
 import { shareMessageRows } from "./row-identity";
-import { LIVE_RESUME_LAG, RESUME_READ_AGE } from "./live";
+import { RESUME_READ_AGE } from "./live";
 import { freezeArray } from "../../shared/freeze-array.ts";
 
 const AUX = new Set([5, 7, 9005, 40003, 39005, 39006]);
@@ -55,9 +55,6 @@ export type ThreadSnapshot = Readonly<{
   /** Rows include a closed view's resumed rows, until this view's first
    * refresh settles either way. */
   resumed?: true | undefined;
-  /** A kept view was opened again with unread, and what the live stream may
-   * have lost is still being read: a reply missing here can be unread too. */
-  catchingUp?: true | undefined;
   /** History not read yet may hold the parent of a reply shown without it. */
   seeking?: true | undefined;
   /** A read failed and waits on session recovery, which retries it. */
@@ -131,8 +128,6 @@ export type ThreadView = {
   loadMore(through?: () => number): Promise<void>;
   /** Change exact selection only when verified ancestry belongs to this thread. */
   retarget(messageId: string, signal: AbortSignal): Promise<ThreadRetarget>;
-  /** Where a kept view's reader left it: see `RelaySession.thread`'s `reading`. */
-  place?: { id: string; top: number; ancestors: readonly string[] } | undefined;
   dispose(): void;
 };
 /** Why an exact read can't show its target: this channel holds no such message
@@ -329,12 +324,8 @@ export function createThreadView({
   /** When the refresh whose replies the view holds started. */
   let readAt = -Infinity;
   let catchingUp: AbortController | undefined;
-  let paused = false;
-  /** A paused view has evidence it has not published. */
-  let unpublished = false;
   let controller: AbortController | undefined;
-  /** A refresh requested while a read runs or the view is paused; the stream's
-   * return carries over. Only a view that stays open runs it. */
+  /** A refresh requested while a read runs; the stream's return carries over. */
   let again: false | "refresh" | "established" = false;
   /** An older page asked for while a read runs or a quiet failure waits, read
    * after it: `true`, or the frontier to read to. */
@@ -367,8 +358,6 @@ export function createThreadView({
   let ownLookup: AbortController | undefined;
   /** The lookup ended, with or without an answer. */
   let ownSettled = false;
-  /** The lookup running now: one asked again stays settled while it does. */
-  let ownReading: AbortController | undefined;
   /** What a closed view of this thread last answered, until this one does. */
   let ownResumed: ThreadResume["earlierOwn"];
   /** At the last publish: whether the loaded rows leave the question open, and
@@ -648,7 +637,11 @@ export function createThreadView({
         ? snapshot.replies
         : freezeArray(nextReplies);
     const { canLoadMore, limited } = { ...snapshot, ...patch };
-    ownWanted = wantsOwn({ replies, canLoadMore, limited });
+    ownWanted =
+      !!viewer &&
+      (canLoadMore || limited) &&
+      !replies.some(settlesOwn) &&
+      latestOwn();
     ownRow = foldedRows.find((row) => row.id === earlier?.id);
     if (
       own === "none" ||
@@ -676,20 +669,6 @@ export function createThreadView({
     // settled it, starts the lookup.
     if (ownWanted && !ownLookup && !ownSettled) queueMicrotask(lookUpOwn);
   }
-  /** Whether the loaded rows leave open what the viewer last sent here, for a
-   * reply box that asks. */
-  function wantsOwn({
-    replies,
-    canLoadMore,
-    limited,
-  }: Pick<ThreadSnapshot, "replies" | "canLoadMore" | "limited">) {
-    return (
-      !!viewer &&
-      (canLoadMore || limited) &&
-      !replies.some(settlesOwn) &&
-      latestOwn()
-    );
-  }
   /** A loaded reply of the viewer's, directly in this thread, that no unloaded
    * one can follow. A selected target older than the loaded range is not. */
   function settlesOwn(row: ChannelMessage) {
@@ -709,7 +688,6 @@ export function createThreadView({
     const level = subthreadId ?? root;
     if (
       disposed ||
-      paused ||
       !viewer ||
       !root ||
       !level ||
@@ -721,7 +699,7 @@ export function createThreadView({
     )
       return;
     const owned = new AbortController();
-    ownLookup = ownReading = owned;
+    ownLookup = owned;
     const { signal } = owned;
     try {
       const read = (filters: readonly ReadFilter[]) =>
@@ -797,7 +775,6 @@ export function createThreadView({
       if (isTransientThreadError(error)) ownLookup = undefined;
     } finally {
       if (!signal.aborted) ownStaged = [];
-      if (ownReading === owned) ownReading = undefined;
     }
     ownSettled = true;
     publish();
@@ -848,13 +825,9 @@ export function createThreadView({
     const incoming = related(fresh);
     if (!incoming.length) return;
     if (retain(union(remote, incoming))) {
-      changed();
+      publish();
       advance();
     }
-  }
-  function changed() {
-    if (paused) unpublished = true;
-    else publish();
   }
   /** Reads the next older page once no read runs or waits on recovery: one
    * asked for, else, in the background, one that may hold the parent of a
@@ -986,7 +959,6 @@ export function createThreadView({
         ? "Thread read interrupted. Refresh to continue."
         : "This channel is no longer available.",
       readKind: undefined,
-      catchingUp: undefined,
     });
     recover?.();
   }
@@ -1124,7 +1096,7 @@ export function createThreadView({
     id: string,
     signal: AbortSignal,
   ): Promise<ThreadRetarget> {
-    if (disposed || paused || localHistory || signal.aborted || !canAccess())
+    if (disposed || localHistory || signal.aborted || !canAccess())
       return "cancelled";
     if (!/^[0-9a-f]{64}$/.test(id)) return "unavailable";
     // A route hint is never evidence that two messages belong to one thread.
@@ -1183,13 +1155,12 @@ export function createThreadView({
   }
   /** A hinted opening's early reads can miss what reached the thread before
    * the view knew its root, which live traffic drops until then. Admitting
-   * anything about the thread since they started recovers it. False: it
-   * failed. */
+   * anything about the thread since they started recovers it. */
   function catchUp(root: string, rows: readonly string[], since: number) {
     catchingUp?.abort();
     const owned = new AbortController();
     catchingUp = owned;
-    return reader
+    reader
       .read(
         [
           {
@@ -1205,12 +1176,8 @@ export function createThreadView({
       )
       .then((events) => {
         if (!disposed && !owned.signal.aborted && canAccess()) admit(events);
-        return true;
       })
-      .catch(() => owned.signal.aborted)
-      .finally(() => {
-        if (catchingUp === owned) catchingUp = undefined;
-      });
+      .catch(() => undefined);
   }
   async function run(
     replace: boolean,
@@ -1221,13 +1188,13 @@ export function createThreadView({
   ) {
     if (disposed || localHistory) return;
     // A read someone asked for takes the place of one for a missing parent.
-    if (paused || (controller && controller !== seek)) {
+    if (controller && controller === seek) controller.abort();
+    else if (controller) {
       if (established) again = "established";
       else if (replace) again ||= "refresh";
       else older = through ?? (older || true);
       return;
     }
-    controller?.abort();
     if (!canAccess()) {
       purge();
       return;
@@ -1591,7 +1558,7 @@ export function createThreadView({
       });
       void lookUpOwn();
       if (confirmed)
-        void catchUp(
+        catchUp(
           threadRoot,
           [
             messageId,
@@ -1784,7 +1751,7 @@ export function createThreadView({
         next.length !== localInputs.length ||
         next.some((item, index) => item !== localInputs[index])
       )
-        changed();
+        publish();
     },
     /** For session recovery: a transient failure waits for `retry`. */
     recovery: (): RecoveryStatus =>
@@ -1816,39 +1783,7 @@ export function createThreadView({
     /** Profiles change the rows only through an owner the fold looked up. */
     ownersChanged() {
       for (const [pubkey, owner] of owners)
-        if (agentOwner?.(pubkey) !== owner) return changed();
-    },
-    /** Ready, with no read running, due or failed. A paused view no longer is
-     * once it misses a read. */
-    settled: () =>
-      snapshot.status === "ready" &&
-      !controller &&
-      !selectionController &&
-      !catchingUp &&
-      !failed &&
-      !again &&
-      !ownReading &&
-      (!!ownLookup || !ownWanted),
-    /** For a kept view opened again with unread: the relay can drop a live
-     * reply without a notice, so this reads what came since the last refresh.
-     * It only adds to the rows; a refresh takes over if it fails. */
-    async catchUp() {
-      if (!rootId) return run(true);
-      publishStatus({ catchingUp: true });
-      const since = Math.floor(readAt / 1000) - LIVE_RESUME_LAG;
-      const read = await catchUp(rootId, [], since);
-      const refreshed = read ? undefined : run(true);
-      publish({ catchingUp: undefined });
-      await refreshed;
-    },
-    /** For a settled view nobody shows: it keeps taking live evidence, but
-     * folds, publishes and reads nothing until it resumes. */
-    pause(next: boolean) {
-      paused = next;
-      if (paused) return listeners.clear();
-      if (unpublished || wantsOwn(snapshot) !== ownWanted) publish();
-      unpublished = false;
-      advance();
+        if (agentOwner?.(pubkey) !== owner) return publish();
     },
     view: {
       snapshot: () => snapshot,

@@ -27862,14 +27862,18 @@ it("keeps an unsaved swap unsaved, and the saved tag, after a scheduled edit is 
   });
 });
 
-it("leaves a reply's tag alone in a thread composer whose host names no seed, as the media viewer's", async () => {
+it("leaves a reply's tag alone in a composer told to keep seeded tags, as the media viewer's", async () => {
   const a = mount({ threadRootId: "root", ...onHoney });
   a.setProfiles(honeyAgent);
   await a.user.type(a.input(), "thanks");
   act(() => a.input().blur());
   await settle();
   // The viewer's comment box shares the thread's draft, with no reply target.
-  const b = mount({ session: a.session, threadRootId: "root" });
+  const b = mount({
+    session: a.session,
+    threadRootId: "root",
+    keepsSeededTags: true,
+  });
   b.setProfiles(honeyAgent);
   expect(b.input().value).toContain("@Honey");
   await b.user.type(b.input(), "!");
@@ -27939,4 +27943,48 @@ it("still tags the thread's agent after a cancel when Buzz itself took the tag o
   b.retarget(onThread);
   await settle();
   expect(b.input().value).toContain("@Honey");
+});
+
+it("withdraws a tag restored for another reply target while the thread has no seed yet, and tags the thread's agent once it does", async () => {
+  writeView("scope", "draft:channel:thread:root", {
+    text: "@Honey thanks",
+    recipients: [
+      {
+        pubkey: first.pubkey,
+        name: "Honey",
+        start: 0,
+        end: 6,
+        seeded: true,
+        seededFor: "bea",
+      },
+    ],
+  });
+  // The thread's own box, before its first page lands: no seed, no target.
+  const h = mount({ threadRootId: "root" });
+  h.setProfiles(honeyAgent);
+  await choicesLoaded();
+  expect(h.input().value.trim()).toBe("thanks");
+  expect(await sendDraft(h)).toMatchObject({ text: "thanks", mentions: [] });
+});
+
+it("tags the thread's agent in a typed draft restored for another reply target once the thread's seed arrives", async () => {
+  writeView("scope", "draft:channel:thread:root", {
+    text: "@Honey thanks",
+    recipients: [
+      {
+        pubkey: first.pubkey,
+        name: "Honey",
+        start: 0,
+        end: 6,
+        seeded: true,
+        seededFor: "bea",
+      },
+    ],
+  });
+  const h = mount({ threadRootId: "root" });
+  h.setProfiles(honeyAgent);
+  await choicesLoaded();
+  expect(h.input().value.trim()).toBe("thanks");
+  h.retarget(onThread);
+  expect(h.input()).toHaveValue("@Honey thanks");
 });

@@ -567,6 +567,10 @@ export type MessageComposerProps = {
    * `latest` is then the viewer's message, if any. */
   threadSeed?: ComposerSeed | undefined;
   replyParentId?: string | undefined;
+  /** For a composer that shares a thread's draft without knowing whom the
+   * reply answers, as the media viewer's comment box: a tag Buzz added for
+   * another composer's reply target is left alone. */
+  keepsSeededTags?: boolean;
   /** Bind a timecoded reply to the selected gallery attachment. */
   mediaTargetUrl?: string | undefined;
   replyContext?: ReactNode;
@@ -872,6 +876,7 @@ function Composer({
   autoFocus = false,
   focusRequest,
   hideMediaTimeIndicator = false,
+  keepsSeededTags = false,
   disabled: requestedDisabled = false,
   submission,
   soloConversation,
@@ -4169,12 +4174,11 @@ function Composer({
     );
     // Any one of them added for another target counts, as one an undo
     // brought back beside this target's own.
-    // A thread composer whose host names no seed, as the media viewer's, does
-    // not know whom its reply answers: a tag added elsewhere is left alone.
-    const tagged =
-      threadRootId && !threadSeed
-        ? []
-        : seededTags.filter((item) => item.seededFor !== undefined);
+    // A composer that does not know whom its reply answers leaves a tag added
+    // elsewhere alone.
+    const tagged = keepsSeededTags
+      ? []
+      : seededTags.filter((item) => item.seededFor !== undefined);
     const retargeted = tagged.length
       ? tagged.some((item) => (item.seededFor || undefined) !== replyParentId)
       : seedTarget.current !== replyParentId;

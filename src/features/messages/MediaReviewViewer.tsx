@@ -643,6 +643,7 @@ function ReviewShell({
                     editMessages={editMessages}
                     sourceRootId={sourceRootId}
                     replyParentId={sourceRootId ? rootId : undefined}
+                    keepsSeededTags
                     onSend={onSend}
                     {...(attachment.kind === "video" && includeTime
                       ? {

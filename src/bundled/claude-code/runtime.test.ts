@@ -5259,8 +5259,8 @@ const settled = (f: ReturnType<typeof setup>) =>
 it.each([
   ["names the session it branched from", true, false],
   ["names no parent without a saved session", false, false],
-  ["names no parent in the subthread's own session", true, true],
-])("on a routed subthread %s", async (_, saved, own) => {
+  ["names that session on a turn inside the subthread", true, true],
+])("on a routed subthread %s", async (_, saved, inside) => {
   const f = setup([], { env: onGateway });
   const { root, reply } = threadPair();
   const name = "x-gw-ctx-parent-session";
@@ -5282,20 +5282,28 @@ it.each([
   }
   const parent = localSessions(f.storage, self).list()[0]?.[1].id;
   expect(parent !== undefined).toBe(saved);
+  // As on a wake: the event's own thread is the subthread, not the source.
+  const anchor = "d".repeat(64);
+  const event = inside
+    ? message("4", "@Claude again", {
+        tags: [
+          ["h", channel],
+          ["e", anchor, "", "reply"],
+          ["p", self],
+        ],
+      })
+    : reply;
   await f.deliver(
-    { type: "mention", event: reply },
+    { type: "mention", event },
     {
-      ...gatewayed(reply.id),
-      routeConversation: async () => ({
-        root: root.id,
-        parent: own ? root.id : reply.id,
-      }),
+      ...gatewayed(event.id),
+      routeConversation: async () => ({ root: root.id, parent: anchor }),
     },
   );
   await settled(f);
   const routed = f.claudes().at(-1);
-  expect(header(routed?.headers.at(-1), name)).toBe(own ? undefined : parent);
-  expect(header(routed?.headers.at(-1), roles.message_id)).toBe(reply.id);
+  expect(header(routed?.headers.at(-1), name)).toBe(parent);
+  expect(header(routed?.headers.at(-1), roles.message_id)).toBe(event.id);
 });
 
 it("attributes each new turn, keeps a steer on its turn, and keeps the Buzz session", async () => {

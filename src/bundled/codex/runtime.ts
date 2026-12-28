@@ -3227,18 +3227,15 @@ export class CodexRuntime {
         ...(connectionLost ? { connectionLost: true } : {}),
       });
     delivery.workingUntil(replied);
-    // A routed subthread's parent is the thread the mention would have used.
-    // Under the same key that thread is this one, so it has no parent.
-    const nativeKey = scopedKey(
-      configuredSettings.scope,
-      channelId,
-      configuredSettings.scope === "thread" ? rootOf(event) : undefined,
-    );
+    // A routed subthread's parent is the Codex thread of the Buzz thread it
+    // branched from. `route.root` names that thread even on a turn woken inside
+    // the subthread, whose own event does not.
     const gateway = underParent(
       delivery.gateway,
-      route && nativeKey !== conversationKey
-        ? this.entry(agent.key, reads.scope).saved[nativeKey]?.threadId
-        : undefined,
+      route &&
+        this.entry(agent.key, reads.scope).saved[
+          scopedKey(configuredSettings.scope, channelId, route.root)
+        ]?.threadId,
     );
     // Codex makes one more model call after a final send before its turn
     // ends; the agent is done working on this request once it has replied.

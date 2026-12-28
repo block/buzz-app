@@ -191,8 +191,8 @@ descriptor is public routing data, version 2:
   that header. `parent_session` is also optional: when named, model requests
   from a goose delegate carry the session ID of the goose session that
   delegated it, and a Claude Code or Codex turn in a routed subthread carries
-  the session ID saved for the conversation the mention would otherwise have
-  used, when there is one. No other request carries it.
+  the session ID saved for the conversation the subthread branched from, when
+  there is one. No other request carries it.
 - `upstreams`: a base path per harness (`claude-code`, `goose`, `codex`, `pi`).
   A harness without one keeps the user's own setup. `pi-databricks` is a
   pass-through for Pi's Databricks provider: Pi sends that provider's own

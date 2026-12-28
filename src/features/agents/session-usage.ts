@@ -209,8 +209,6 @@ type Queue = {
   written: (() => void)[];
   timer?: ReturnType<typeof setTimeout> | undefined;
   writing: Promise<void>;
-  /** The loads under way. */
-  loading: Set<Promise<unknown>>;
   /** The write of each harness's latest saves, and the latest purge, which
    * loads wait for so as to find what they left. */
   saving: Map<string, Promise<void>>;
@@ -218,12 +216,17 @@ type Queue = {
   generation: number;
 };
 const queues = new Map<string, Queue>();
+/** The loads under way, of every scope: all share one store, so a write of any
+ * of them holds back the later loads of each. */
+const loads = new Set<Promise<unknown>>();
+const loadsEnded = async () => {
+  while (loads.size) await Promise.allSettled(loads);
+};
 const queueOf = (scope: string) => {
   const queue: Queue = queues.get(scope) ?? {
     entries: [],
     written: [],
     writing: Promise.resolve(),
-    loading: new Set(),
     saving: new Map(),
     purging: Promise.resolve(),
     generation: 0,
@@ -248,15 +251,14 @@ function scopeCache(scope: string): UsageCache {
   const { generation } = queue;
   const current = () => generation === queue.generation;
   // IndexedDB holds a load made after a write until every load before that
-  // write ends. So a write begins only once the loads under way have ended,
-  // which is no later than it could run, and a small load made meanwhile
-  // runs beside them.
+  // write ends. So a write waits for the loads under way before it is made,
+  // and a small load made meanwhile runs beside them.
   const write = (
     work: (store: IDBObjectStore, then: CacheThen) => void,
     written?: () => void,
   ) =>
     (queue.writing = queue.writing
-      .then(() => Promise.allSettled(queue.loading))
+      .then(loadsEnded)
       .then(() =>
         current()
           ? usageDatabase()
@@ -323,9 +325,9 @@ function scopeCache(scope: string): UsageCache {
             });
           },
         );
-        queue.loading.add(loading);
+        loads.add(loading);
         return loading
-          .finally(() => queue.loading.delete(loading))
+          .finally(() => loads.delete(loading))
           .then((found) => {
             if (old.length) forget(old, expired);
             return found;

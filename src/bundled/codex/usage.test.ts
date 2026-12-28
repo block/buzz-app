@@ -458,6 +458,61 @@ it("remembers settled threads across restarts in the usage cache", async () => {
   expect(load).toHaveBeenCalledTimes(2);
 });
 
+it("saves over nothing when its usage cache cannot be loaded, then takes what it holds and saves the rest", async () => {
+  const base = mkdtempSync(join(tmpdir(), "codex-usage-"));
+  home = base;
+  const threads = ["held", "fresh"].map((id) => {
+    const path = join(base, `${id}.jsonl`);
+    writeFileSync(
+      path,
+      [
+        instructions(),
+        model(2, "gpt-6.1-sol"),
+        prompt,
+        record(1000, 4, 0, 2),
+      ].join("\n"),
+    );
+    return {
+      id,
+      name: "Buzz #dev · Sol",
+      path,
+      updatedAt: (hour + 1000) / 1000,
+    };
+  });
+  const spawn = processes((params) => ({
+    data: params.parentThreadId ? [] : threads,
+    nextCursor: null,
+  }));
+  // What the cache holds says more than the rollout still does.
+  const kept = {
+    stamp: JSON.stringify([["held", threads[0]?.path, (hour + 1000) / 1000]]),
+    value: { id: "held", lastAt: hour + 1000, gaps: [], observations: [] },
+  };
+  const save = vi.fn();
+  const usage = {
+    load: vi
+      .fn()
+      .mockRejectedValueOnce(new Error("aborted"))
+      .mockResolvedValue(new Map([[`${sol.key}/held`, kept]])),
+    save,
+  };
+  const read = () =>
+    readUsage(
+      {
+        spawn,
+        usage,
+        readFile: async (file: string) => new Uint8Array(await readFile(file)),
+      },
+      { ...sol, name: "Sol" },
+      hour - HOUR,
+      new AbortController().signal,
+    );
+  expect(await read()).toHaveLength(2);
+  expect(save).not.toHaveBeenCalled();
+  expect(await read()).toContain(kept.value);
+  expect(save.mock.calls.map(([, key]) => key)).toEqual([`${sol.key}/fresh`]);
+});
+
 it("upgrades a settled cached thread missing prompt once, and preserves cached subagent usage when a child rollout is gone across restart", async () => {
   const base = mkdtempSync(join(tmpdir(), "codex-usage-"));
   home = base;

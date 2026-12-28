@@ -34,7 +34,7 @@ vi.mock("../relay/cache-idb", () => ({
       db.hold = false;
       let found: unknown;
       const store = {
-        put: () => {},
+        put: (row: { key: string; savedAt: number }) => db.rows.push(row),
         delete: (key: string) => db.deleted.push(key),
         get: (key: string) => ({ get: key }),
         openCursor: () => ({}),
@@ -77,30 +77,50 @@ const settle = () => new Promise((resolve) => setTimeout(resolve));
 const cacheOf = (name: string) =>
   usageCache({ relay: `wss://${name}.example`, owner: "f".repeat(64) });
 
-it("loads a small entry while large ones load, with another's save waiting", async () => {
-  const cache = cacheOf("busy");
-  db.hold = true;
-  const large = vi.fn();
-  void cache.load("claude-code", "").then(large);
-  await settle();
-  const written = vi.fn();
-  cache.save("codex", "a", "1", {}, written);
-  await settle();
-  const small = vi.fn();
-  const own = vi.fn();
-  void cache.load("usage-page", "").then(small);
-  // A load of what was just saved still waits to find it.
-  void cache.load("codex", "").then(own);
-  await settle();
-  expect(small).toHaveBeenCalledOnce();
-  expect(large).not.toHaveBeenCalled();
-  expect(own).not.toHaveBeenCalled();
-  db.release();
-  await settle();
-  expect(large).toHaveBeenCalledOnce();
-  expect(written).toHaveBeenCalledOnce();
-  expect(own).toHaveBeenCalledOnce();
-});
+it.each([
+  ["its own", "busy"],
+  ["another", "other"],
+])(
+  "loads a small entry while large ones load, with a save of %s community waiting",
+  async (_whose, name) => {
+    db.rows = [];
+    const cache = cacheOf(`${name}-reader`);
+    const saving = name === "busy" ? cache : cacheOf("saver");
+    db.hold = true;
+    const large = vi.fn();
+    void cache.load("claude-code", "").then(large);
+    await settle();
+    const releaseFirst = db.release;
+    const written = vi.fn();
+    saving.save("codex", "a", "1", {}, written);
+    await settle();
+    // One begun while the save waits holds that save back too.
+    db.hold = true;
+    const later = vi.fn();
+    void cache.load("goose", "").then(later);
+    await settle();
+    releaseFirst();
+    await settle();
+    const small = vi.fn();
+    const own = vi.fn();
+    void cache.load("usage-page", "").then(small);
+    // A load of what was just saved still waits to find it.
+    void saving.load("codex", "").then(own);
+    await settle();
+    expect(large).toHaveBeenCalledOnce();
+    expect(small).toHaveBeenCalledOnce();
+    expect(later).not.toHaveBeenCalled();
+    expect(written).not.toHaveBeenCalled();
+    expect(own).not.toHaveBeenCalled();
+    db.release();
+    await settle();
+    expect(later).toHaveBeenCalledOnce();
+    expect(written).toHaveBeenCalledOnce();
+    expect(own).toHaveBeenCalledWith(
+      new Map([["a", { stamp: "1", value: {} }]]),
+    );
+  },
+);
 
 it("deletes an entry kept too long, unless it was saved again meanwhile", async () => {
   const cache = cacheOf("old");

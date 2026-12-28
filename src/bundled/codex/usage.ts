@@ -696,8 +696,8 @@ export async function readUsage(
   cache.set(spawn, agents);
   const prefix = `${agent.key}/`;
   let earlier = agents.get(agent.key);
-  // Set when the cache could not be read: the next read loads it again, under
-  // what this one found.
+  // Set when the cache could not be read. This read then saves nothing, which
+  // could replace a richer saved session, and the next one loads again.
   let missed = false;
   if (!earlier || unrestored.has(earlier)) {
     const saved = await host.usage
@@ -706,12 +706,18 @@ export async function readUsage(
         missed = true;
         return undefined;
       });
+    // What a read without the cache found was not saved: save what it lacks.
+    // What it holds is taken over what was read without it.
+    if (saved && !host.usage?.purged)
+      for (const [id, { stamp, session }] of earlier ?? [])
+        if (!saved.has(prefix + id))
+          host.usage?.save(HARNESS, prefix + id, stamp, session);
     earlier = new Map<string, Read>([
+      ...(earlier ?? []),
       ...Array.from(saved ?? [], ([key, { stamp, value }]): [string, Read] => [
         key.slice(prefix.length),
         { stamp, session: value, cached: true },
       ]),
-      ...(earlier ?? []),
     ]);
   }
   const missingPrompt = (session: SessionUsage | undefined) =>
@@ -777,7 +783,7 @@ export async function readUsage(
           ({ updatedAt }) => updatedAt * 1000 < startedAt - SETTLE_MS,
         )
       ) {
-        if (refreshed)
+        if (refreshed && !missed)
           host.usage?.save(
             HARNESS,
             prefix + next.thread.id,

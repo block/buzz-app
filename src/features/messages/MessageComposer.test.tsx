@@ -27861,3 +27861,82 @@ it("keeps an unsaved swap unsaved, and the saved tag, after a scheduled edit is 
     parent: "bob",
   });
 });
+
+it("leaves a reply's tag alone in a thread composer whose host names no seed, as the media viewer's", async () => {
+  const a = mount({ threadRootId: "root", ...onHoney });
+  a.setProfiles(honeyAgent);
+  await a.user.type(a.input(), "thanks");
+  act(() => a.input().blur());
+  await settle();
+  // The viewer's comment box shares the thread's draft, with no reply target.
+  const b = mount({ session: a.session, threadRootId: "root" });
+  b.setProfiles(honeyAgent);
+  expect(b.input().value).toContain("@Honey");
+  await b.user.type(b.input(), "!");
+  act(() => b.input().blur());
+  await settle();
+  expect(threadDraft()).toMatchObject({
+    text: b.input().value,
+    recipients: [{ pubkey: first.pubkey, seededFor: "honey" }],
+  });
+  expect(a.input().value).toContain("@Honey");
+  await a.user.click(
+    within(a.container).getByRole("button", { name: "Send message" }),
+  );
+  expect(sentReply(a)).toMatchObject({
+    mentions: [first.pubkey],
+    parent: "honey",
+  });
+});
+
+const removeHoneyIn = (h: ReturnType<typeof mount>) =>
+  fireEvent.click(
+    within(h.container).getByRole("button", {
+      name: `Remove mention Honey ${first.pubkey}`,
+    }),
+  );
+
+it("keeps a tag the viewer removed in another window off when this one's reply is cancelled", async () => {
+  const a = mount({ threadRootId: "root", ...onHoney });
+  a.setProfiles(honeyAgent);
+  await a.user.type(a.input(), "thanks");
+  const b = mount({ session: a.session, threadRootId: "root", ...onBob });
+  b.setProfiles(honeyAgent);
+  act(() => a.input().blur());
+  await settle();
+  // Buzz took the tag out here, for Bob, without saving that.
+  expect(b.input().value.trim()).toBe("thanks");
+  removeHoneyIn(a);
+  act(() => a.input().blur());
+  await settle();
+  expect(threadDraft()).toMatchObject({ recipients: [] });
+  b.retarget(onThread);
+  await settle();
+  expect(b.input().value).not.toContain("@Honey");
+  await b.user.click(
+    within(b.container).getByRole("button", { name: "Send message" }),
+  );
+  expect(sentReply(a)).toMatchObject({ mentions: [] });
+});
+
+it("still tags the thread's agent after a cancel when Buzz itself took the tag out and the other window then typed", async () => {
+  const a = mount({ threadRootId: "root", ...onHoney });
+  a.setProfiles(honeyAgent);
+  await a.user.type(a.input(), "thanks");
+  const b = mount({ session: a.session, threadRootId: "root", ...onBob });
+  b.setProfiles(honeyAgent);
+  act(() => a.input().blur());
+  await settle();
+  // An edit here saves Buzz's swap for Bob, who tags no one.
+  await b.user.type(b.input(), "?");
+  act(() => b.input().blur());
+  await settle();
+  expect(threadDraft()).toMatchObject({ recipients: [] });
+  await a.user.type(a.input(), "!");
+  act(() => a.input().blur());
+  await settle();
+  expect(b.input().value).toContain("!");
+  b.retarget(onThread);
+  await settle();
+  expect(b.input().value).toContain("@Honey");
+});

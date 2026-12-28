@@ -2567,6 +2567,19 @@ function Composer({
     }
     cancelDraftSave();
     forgetConflict();
+    // A tag Buzz seeded that the saved draft held and this one lacks was taken
+    // out in another window, perhaps by the viewer: Buzz's own swap here no
+    // longer lets a later target tag again.
+    if (
+      draftAtRevision.current.recipients.some(
+        (item) =>
+          item.seeded &&
+          !next.recipients.some(
+            (other) => other.seeded && other.pubkey === item.pubkey,
+          ),
+      )
+    )
+      seedSwapped.current = undefined;
     revision.current = raw;
     draftAtRevision.current = next;
     savedCursor.current = draftRetirementCursor(scope, draftKey);
@@ -4156,7 +4169,12 @@ function Composer({
     );
     // Any one of them added for another target counts, as one an undo
     // brought back beside this target's own.
-    const tagged = seededTags.filter((item) => item.seededFor !== undefined);
+    // A thread composer whose host names no seed, as the media viewer's, does
+    // not know whom its reply answers: a tag added elsewhere is left alone.
+    const tagged =
+      threadRootId && !threadSeed
+        ? []
+        : seededTags.filter((item) => item.seededFor !== undefined);
     const retargeted = tagged.length
       ? tagged.some((item) => (item.seededFor || undefined) !== replyParentId)
       : seedTarget.current !== replyParentId;

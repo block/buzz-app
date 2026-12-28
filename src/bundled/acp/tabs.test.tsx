@@ -332,20 +332,21 @@ it("signs in with a method Check offers, cancels it, and checks again after one 
     "Sign in before this harness can run.",
   );
   const google = screen.getByRole("button", { name: "Sign in: Google" });
+  // The status node is there, empty, before sign-in starts.
+  const status = screen.getByRole("status");
+  expect(status).toBeEmptyDOMElement();
   await userEvent.click(google);
   expect(signIn).toHaveBeenCalledWith(expect.anything(), "oauth", signals[0]);
   // The pressed method keeps focus and shows it is waiting.
   expect(google).toHaveAttribute("aria-busy", "true");
   expect(google).toHaveFocus();
   expect(button).toBeDisabled();
-  expect(screen.getByRole("status")).toHaveTextContent(
-    "Waiting for you to finish signing in",
-  );
+  expect(status).toHaveTextContent("Waiting for you to finish signing in");
   await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(signals[0]?.aborted).toBe(true);
   await waitFor(() => expect(google).toHaveFocus());
   expect(google).not.toHaveAttribute("aria-busy", "true");
-  expect(screen.getByRole("status")).toHaveTextContent("Sign-in cancelled.");
+  expect(status).toHaveTextContent("Sign-in cancelled.");
   expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   expect(check).toHaveBeenCalledTimes(1);
   expect(screen.queryByText(/Sign-in failed/)).toBeNull();
@@ -353,6 +354,33 @@ it("signs in with a method Check offers, cancels it, and checks again after one 
   finish();
   expect(await screen.findByText(READY)).toHaveAttribute("role", "status");
   expect(check).toHaveBeenCalledTimes(2);
+});
+
+it("returns focus from Cancel to a method an edit has disabled, which can't sign in again", async () => {
+  const check = vi.fn(async (_: Config) => ({
+    signIn: [{ id: "oauth", name: "Google" }],
+  }));
+  const signIn = vi.fn(
+    (_: Config, _id: string, signal: AbortSignal) =>
+      new Promise<void>((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason)),
+      ),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  const google = await screen.findByRole("button", { name: "Sign in: Google" });
+  await userEvent.click(google);
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Arguments" }),
+    "{End}\n--force",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(google).toHaveFocus());
+  await userEvent.click(google);
+  await userEvent.keyboard("{Enter}");
+  expect(signIn).toHaveBeenCalledTimes(1);
 });
 
 it("ties Sign in to the launch Check offered it for", async () => {
@@ -371,7 +399,7 @@ it("ties Sign in to the launch Check offered it for", async () => {
   await userEvent.click(
     await screen.findByRole("option", { name: "Gemini CLI (unverified)" }),
   );
-  expect(google).toBeDisabled();
+  expect(google).toHaveAttribute("aria-disabled", "true");
   // A launch saved elsewhere drops the result checked for the old one.
   outside(await approve({ ...start, args: ["acp", "--other"] }));
   expect(screen.queryByRole("button", { name: "Sign in: Google" })).toBeNull();

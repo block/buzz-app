@@ -788,14 +788,20 @@ export function createTabs({
                     Sign-in failed: {signInError}
                   </p>
                 )}
-                {signInStatus && <p role="status">{signInStatus}</p>}
+                {/* Mounted empty with the methods, so its first text is
+                    announced. */}
+                <p role="status" className="empty:absolute">
+                  {signInStatus}
+                </p>
                 <div ref={signInRow} className="flex flex-wrap gap-2">
                   {checked.signIn.map((method) => (
                     <Button
                       key={method.id}
                       data-sign-in={method.id}
-                      // The pressed one stays focusable while it waits.
+                      // The pressed one stays focusable while it waits, and
+                      // each takes focus back from Cancel even when disabled.
                       loading={signingWith === method.id}
+                      focusableWhenDisabled
                       disabled={
                         form.unavailable ||
                         configChanged ||

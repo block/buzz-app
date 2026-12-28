@@ -553,6 +553,49 @@ describe("GooseSetup", () => {
     });
   });
 
+  it("treats an available provider not recorded under providers: as set up without pointless inventory refreshes", async () => {
+    const saved = new Map<string, Set<string>>();
+    const { fake, setup: goose } = setup({
+      saved,
+      providers: PROVIDERS.map((entry) =>
+        entry.providerId === "anthropic"
+          ? { ...entry, available: true, configured: false }
+          : entry,
+      ),
+      thinking: {
+        "claude-opus-5-5": {
+          current: "medium",
+          levels: ["low", "medium", "high"],
+        },
+      },
+    });
+    const anthropic = (await goose.providers()).providers.find(
+      (item) => item.id === "anthropic",
+    );
+    expect(anthropic).toMatchObject({ configured: true, needs: "" });
+    expect((await goose.models("anthropic")).map(({ id }) => id)).toEqual([
+      "claude-opus-5-5",
+      "claude-haiku-5-5",
+    ]);
+    expect(
+      await goose.offers({
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        effort: "high",
+      }),
+    ).toBe(true);
+
+    // Goose v1.64.0 skips inventory refresh while `configured` is false, so
+    // refreshModels returns false without spawning a refresh request.
+    const spawnsBeforeRefresh = fake.geese.length;
+    expect(await goose.refreshModels("anthropic")).toBe(false);
+    expect(fake.geese).toHaveLength(spawnsBeforeRefresh);
+
+    // Once saved in Goose Settings, Goose records the provider and refreshes it.
+    await goose.save("anthropic", { ANTHROPIC_API_KEY: "sk-ant-test" });
+    expect(await goose.refreshModels("anthropic")).toBe(true);
+  });
+
   it("lists only the workspace's and goose's own Databricks endpoints", async () => {
     const { setup: goose } = setup({
       providers: PROVIDERS.map((entry) =>

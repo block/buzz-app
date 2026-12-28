@@ -77,6 +77,7 @@ type Entry = {
   description?: string;
   defaultModel?: string;
   configured?: boolean;
+  available?: boolean;
   visibleInSetup?: boolean;
   deprecated?: boolean;
   acp?: boolean;
@@ -137,7 +138,9 @@ const TEST_PROMPT = "Reply with exactly: OK";
 const TEST_TIMEOUT_MS = 60_000;
 
 export class GooseSetup {
-  private listing: Promise<Providers> | undefined;
+  private listing:
+    | Promise<{ result: Providers; refreshable: ReadonlySet<string> }>
+    | undefined;
   private current: Promise<string | undefined> | undefined;
   private readonly live = new Map<string, Promise<readonly ModelChoice[]>>();
   private readonly thinking = new Map<string, Promise<Efforts>>();
@@ -329,35 +332,54 @@ export class GooseSetup {
     return current;
   }
 
+  private loadProviders(): Promise<{
+    result: Providers;
+    refreshable: ReadonlySet<string>;
+  }> {
+    if (!this.listing) {
+      const pending = this.with(async (goose) => {
+        const [{ entries }, defaults] = await Promise.all([
+          goose.request(
+            "_goose/unstable/providers/list",
+            { providerIds: [] },
+            REQUEST_TIMEOUT_MS,
+          ) as Promise<{ entries: Entry[] }>,
+          readDefaults(goose),
+        ]);
+        // Providers that are other agents (`claude-acp`, …) are not offered.
+        const offered = entries.filter(
+          (entry) => entry.visibleInSetup && !entry.deprecated && !entry.acp,
+        );
+        return {
+          result: {
+            providers: offered
+              .map(provider)
+              .sort((a, b) => a.name.localeCompare(b.name)),
+            defaults: {
+              ...(defaults.providerId ? { provider: defaults.providerId } : {}),
+              ...(defaults.modelId ? { model: defaults.modelId } : {}),
+            },
+          },
+          // Goose v1.64.0 skips inventory refresh unless the provider is
+          // recorded under `providers:` or is active (`entry.configured`).
+          refreshable: new Set(
+            offered
+              .filter((entry) => entry.configured)
+              .map((entry) => entry.providerId),
+          ),
+        };
+      });
+      pending.catch(() => {
+        if (this.listing === pending) this.listing = undefined;
+      });
+      this.listing = pending;
+    }
+    return this.listing;
+  }
+
   /** goose's providers, read once until something is saved. */
   providers(): Promise<Providers> {
-    this.listing ??= this.with(async (goose) => {
-      const [{ entries }, defaults] = await Promise.all([
-        goose.request(
-          "_goose/unstable/providers/list",
-          { providerIds: [] },
-          REQUEST_TIMEOUT_MS,
-        ) as Promise<{ entries: Entry[] }>,
-        readDefaults(goose),
-      ]);
-      return {
-        // Providers that are other agents (`claude-acp`, …) are not offered.
-        providers: entries
-          .filter(
-            (entry) => entry.visibleInSetup && !entry.deprecated && !entry.acp,
-          )
-          .map(provider)
-          .sort((a, b) => a.name.localeCompare(b.name)),
-        defaults: {
-          ...(defaults.providerId ? { provider: defaults.providerId } : {}),
-          ...(defaults.modelId ? { model: defaults.modelId } : {}),
-        },
-      };
-    });
-    this.listing.catch(() => {
-      this.listing = undefined;
-    });
-    return this.listing;
+    return this.loadProviders().then(({ result }) => result);
   }
 
   review(
@@ -635,17 +657,18 @@ export class GooseSetup {
   }
 
   async refreshModels(id: string) {
-    const listed = (await this.providers()).providers.find(
-      (item) => item.id === id,
-    );
-    if (!listed?.configured || listsLive(listed)) return false;
-    await this.with((goose) =>
+    const { result, refreshable } = await this.loadProviders();
+    const listed = result.providers.find((item) => item.id === id);
+    if (!listed?.configured || !refreshable.has(id) || listsLive(listed))
+      return false;
+    const { refreshed = [] } = (await this.with((goose) =>
       goose.request(
         "_goose/unstable/providers/inventory/refresh",
         { providerIds: [id] },
         REQUEST_TIMEOUT_MS,
       ),
-    );
+    )) as { refreshed?: string[] };
+    if (!refreshed.includes(id)) return false;
     this.listing = undefined;
     return true;
   }
@@ -753,7 +776,11 @@ function provider(entry: Entry): Provider {
     name: entry.providerName,
     description: entry.description ?? "",
     defaultModel: entry.defaultModel ?? "",
-    configured: Boolean(entry.configured),
+    // v1.64.0 restricts `configured` to the active provider and those recorded
+    // under `providers:` in config.yaml, without backfilling keys saved before
+    // v1.64.0; `available` keeps the credential/runtime check for non-ACP
+    // providers.
+    configured: Boolean(entry.available ?? entry.configured),
     keys: keys
       .filter((key) => !key.oauthFlow && !key.deviceCodeFlow)
       .map(({ name, required, secret, default: fallback }) => ({

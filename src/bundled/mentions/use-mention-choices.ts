@@ -830,3 +830,10 @@ export function useMentionChoices(
     complete,
   ]);
 }
+
+/** Hold recovery demand for the agent list while a chooser is actively shown. */
+export function useAgentRecovery(session: ComposerSession, active: boolean) {
+  useEffect(() => {
+    if (active) return session.agentChoices.retain({ recovery: true });
+  }, [session, active]);
+}

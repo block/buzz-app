@@ -61,6 +61,7 @@ import {
 } from "./membership";
 import { avatarMedia } from "../../shared/avatar-source";
 import { writeClipboardText } from "../../shared/clipboard";
+import { CopyLabel, useCopyFeedback } from "../../shared/CopyFeedback";
 import { NEVER_EXPIRES_REFUSAL } from "../../features/communities/admin-protocol";
 import { nativeIdentityEnabled } from "../../features/identity/service";
 import {
@@ -561,6 +562,52 @@ const ROLES_OFFERED = [
   { value: "admin", label: "Admin" },
 ];
 
+/** Copies the invite link, or retries one that could not be made. */
+function InviteLinkButton({
+  url,
+  pending,
+  failed,
+  locked,
+  onRetry,
+  onError,
+}: {
+  url: string | undefined;
+  pending: boolean;
+  failed: boolean;
+  locked: boolean;
+  onRetry(): void;
+  onError(message: string): void;
+}) {
+  const { copied, copy, status } = useCopyFeedback();
+  return (
+    <>
+      <Button
+        size="sm"
+        aria-label={failed ? undefined : "Copy link"}
+        loading={pending}
+        disabled={failed ? locked : !url}
+        // Copying with a pointer should not move focus into the field.
+        // Keyboard activation keeps the shared visible-focus treatment.
+        onMouseDown={(event) => {
+          if (event.button === 0) event.preventDefault();
+        }}
+        onClick={async () => {
+          if (failed) {
+            onRetry();
+            return;
+          }
+          if (!url) return;
+          if ((await copy(() => writeClipboardText(url))) === "failed")
+            onError("Could not copy the invite link.");
+        }}
+      >
+        {failed ? "Retry" : <CopyLabel label="Copy link" copied={copied} />}
+      </Button>
+      {status}
+    </>
+  );
+}
+
 function MembershipContent({
   children,
   busy,
@@ -604,7 +651,6 @@ function MembershipContent({
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [copied, setCopied] = useState(false);
   const [sharing, setSharing] = useState(false);
   // The QR code drawn for one link, or no svg when it failed; it never shows
   // for another link.
@@ -625,6 +671,8 @@ function MembershipContent({
     // The relay requires membership; the admin must confirm a permanent link.
     confirm?: boolean;
   } | null>(null);
+  // Counts choices: each discards the link, even when the value is unchanged.
+  const [choice, setChoice] = useState(0);
   // Generation counter: a completion from an older request is ignored.
   const minting = useRef(0);
   // StrictMode replays effects; never mint twice for the same settings.
@@ -643,7 +691,6 @@ function MembershipContent({
       requested.current = settings;
       const request = ++minting.current;
       setLink({ settings });
-      setCopied(false);
       setError("");
       mintInvite(
         community,
@@ -680,7 +727,7 @@ function MembershipContent({
       ++minting.current;
       requested.current = "";
       setLink(null);
-      setCopied(false);
+      setChoice((count) => count + 1);
       set(value);
     };
   }
@@ -691,7 +738,6 @@ function MembershipContent({
     requested.current = "";
     setLink(null);
     setQr(null);
-    setCopied(false);
     setError("");
   }, [open]);
   useEffect(() => {
@@ -700,11 +746,6 @@ function MembershipContent({
     if (!open || never || current || requested.current === settings) return;
     mint();
   }, [open, never, current, settings, mint]);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(timer);
-  }, [copied]);
   const url = current?.url;
   // New expiring settings have no link until the effect mints one; pending
   // holds the code's place so it never collapses, which scrolled the dialog.
@@ -889,30 +930,16 @@ function MembershipContent({
           <div className="flex min-w-0 flex-col gap-4">
             <InputGroup
               trailing={
-                <Button
-                  size="sm"
-                  loading={pending}
-                  disabled={current?.failed ? locked : !url}
-                  // Copying with a pointer should not move focus into the field.
-                  // Keyboard activation keeps the shared visible-focus treatment.
-                  onMouseDown={(event) => {
-                    if (event.button === 0) event.preventDefault();
-                  }}
-                  onClick={() => {
-                    if (current?.failed) {
-                      mint();
-                      return;
-                    }
-                    if (!url) return;
-                    writeClipboardText(url)
-                      .then(() => {
-                        setCopied(true);
-                      })
-                      .catch(() => setError("Could not copy the invite link."));
-                  }}
-                >
-                  {current?.failed ? "Retry" : copied ? "Copied" : "Copy link"}
-                </Button>
+                <InviteLinkButton
+                  // The next link has not been copied.
+                  key={choice}
+                  url={url}
+                  pending={pending}
+                  failed={!!current?.failed}
+                  locked={locked}
+                  onRetry={mint}
+                  onError={setError}
+                />
               }
             >
               <Input

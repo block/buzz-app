@@ -112,7 +112,7 @@ const offer = (content = "Want to pick an avatar for me?") =>
 
 function fixture(
   rows: readonly ChannelMessage[] = [],
-  { name = FIRST_AGENT_NAME, greeted = true } = {},
+  { name = FIRST_AGENT_NAME, greeted = true, rollout = true } = {},
 ) {
   writeView(scope, firstDmKey, {
     agent,
@@ -133,7 +133,12 @@ function fixture(
     solo,
   }));
   const listeners = new Set<() => void>();
-  const types = [{ key: "test/hosted", remote: { welcome: { greet } } }];
+  const types = [
+    {
+      key: "test/hosted",
+      remote: { welcome: { greet, rollout: () => rollout } },
+    },
+  ];
   // Lists the agent under its published name, as the service does.
   let published: string | undefined;
   const adopt = vi.fn(async () => {
@@ -307,6 +312,10 @@ it("draws the action only on an offer the first agent signed in the owner's gree
   localStorage.clear();
   const ungreeted = fixture([], { greeted: false });
   expect(ungreeted.renderer.matches(offer())).toBe(false);
+  // A DM greeted while the rollout was on draws nothing once it is off.
+  localStorage.clear();
+  const off = fixture([], { rollout: false });
+  expect(off.renderer.matches(offer())).toBe(false);
 });
 
 it("lets the owner choose from the newest open offer, whether or not they named the agent, and through replies after it", async () => {
@@ -438,4 +447,17 @@ it("lists a name the agent gave itself once its next message arrives in the open
     row(agent, "Want an avatar?"),
   ]);
   expect(f.adopt).toHaveBeenCalledOnce();
+});
+
+it("lists nothing new from a first DM greeted while the rollout was on, once it is off", () => {
+  const f = fixture([row(agent, "Hi! What should I call you?")], {
+    rollout: false,
+  });
+  f.mountAccessory();
+  f.publish("Pip");
+  f.show([
+    ...f.session.channels.window(dm).rows,
+    row(agent, "Pip it is, saved."),
+  ]);
+  expect(f.adopt).not.toHaveBeenCalled();
 });

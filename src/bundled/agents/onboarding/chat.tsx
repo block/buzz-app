@@ -6,6 +6,10 @@ import type {
 } from "../../../features/conversation/contracts";
 import type { Agents } from "../../../features/agents/service";
 import { useAgent } from "../../../features/agents/react";
+import {
+  firstAgentRollout,
+  useFirstAgentRollout,
+} from "../../../features/agents/first-agent-rollout";
 import type { ChannelMessage } from "../../../features/relay/contracts";
 import { useChannelWindow } from "../../../features/relay/react";
 import type { RelayData } from "../../../features/relay/service";
@@ -80,7 +84,11 @@ export function avatarOfferRenderer(
 ): MessageRenderer {
   const verified = (message: ChannelMessage) => {
     const { scope } = relay.snapshot();
-    const pubkey = scope && greetedFirstDmAgent(scope, message.channelId);
+    // A first DM greeted while the rollout was on draws nothing once it is off.
+    const pubkey =
+      scope &&
+      firstAgentRollout(agents) &&
+      greetedFirstDmAgent(scope, message.channelId);
     return (
       !!pubkey &&
       message.authorId === pubkey &&
@@ -214,7 +222,8 @@ export function onboardingAccessory(agents: Agents) {
       (listener) => subscribeView(scope, listener, firstDmKey),
       () => viewRevision(scope, firstDmKey),
     );
-    const pubkey = greetedFirstDmAgent(scope, channelId) ?? "";
+    const rollout = useFirstAgentRollout(agents);
+    const pubkey = (rollout && greetedFirstDmAgent(scope, channelId)) || "";
     const window = useChannelWindow(session.channels, channelId);
     const agent = useAgent(agents, pubkey)?.agent;
     const said = pubkey

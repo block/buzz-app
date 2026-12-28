@@ -1281,7 +1281,7 @@ it("links an owned agent whose type's plugin is off to Manage plugins", async ()
   }
 });
 
-it("keeps verified profiles compact through retries and restores key access when verification ends", async () => {
+it("keeps the key through retries and drops the username when verification ends", async () => {
   const { eventDto } = await import("../../features/relay/events");
   const person = keypair();
   const relayKey = keypair();
@@ -1400,18 +1400,19 @@ it("keeps verified profiles compact through retries and restores key access when
     expect(
       screen.getByRole("region", { name: "Profile details" }),
     ).toHaveFocus();
-    expect(screen.queryByRole("button", { name: "Copy npub" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy npub" })).toBeVisible();
     const username = screen.getByRole("button", { name: "Copy username" });
     expect(username).toBeVisible();
     act(() => live.state({ status: "connecting", routes: [] }));
     expect(username).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Copy npub" })).toBeNull();
     expect(screen.queryByText(/Cached verification/)).toBeNull();
     await act(async () => live.state({ status: "connected", routes: [] }));
-    expect(
-      await screen.findByRole("button", { name: "Copy npub" }),
-    ).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Copy username" })).toBeNull();
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Copy username" }),
+      ).toBeNull(),
+    );
+    expect(screen.getByRole("button", { name: "Copy npub" })).toBeVisible();
   } finally {
     for (const read of profileReads) read.resolve();
     cleanup();

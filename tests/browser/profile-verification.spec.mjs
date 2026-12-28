@@ -17,7 +17,7 @@ test("verified profiles offer the username without a public key or identity cont
   await expect(
     panel.getByRole("button", { name: "Copy username" }),
   ).toBeVisible();
-  await expect(panel.getByRole("button", { name: "Copy npub" })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Copy npub" })).toBeVisible();
   await expect(
     panel.getByRole("button", { name: "Identity details" }),
   ).toHaveCount(0);

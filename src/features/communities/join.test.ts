@@ -521,3 +521,67 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["by the same sign-in after a restart", none, "signup-session", true],
+  ["by another sign-in", none, "later-session", false],
+  [
+    "of a member whose profile predates the join",
+    held({ name: "Old", picture: "", about: "" }),
+    "signup-session",
+    false,
+  ],
+])(
+  "credits a first join whose profile was published but not confirmed only when retried %s",
+  async (_, before, retriedUnder, credited) => {
+    const scope = relayPartition(relayOrigin(community), viewer);
+    const next = { name: "Ada", picture: "", about: "" };
+    const service = {
+      ...communities(none.profile),
+      snapshot: () =>
+        ({ profile: none.profile, viewer }) as ReturnType<
+          Communities["snapshot"]
+        >,
+    };
+    // Published, then the confirming read is lost.
+    vi.mocked(inspectProfile)
+      .mockResolvedValueOnce(before)
+      .mockRejectedValueOnce(new Error("Relay read failed (503)"));
+    await expect(
+      completeJoin({
+        community,
+        membership: { id: community, name: "relay.example.com" },
+        found: before,
+        journal: createJoinJournal(viewer),
+        publish: next,
+        communities: service,
+        current: () => true,
+        covered: () => "signup-session",
+      }),
+    ).rejects.toThrow();
+    expect(publishProfile).toHaveBeenCalledOnce();
+    expect(coveredJoinSignIn(scope)).toBeUndefined();
+    // Retried from the journal, as a reopened dialog or relaunch does: the
+    // relay now shows the profile this join published.
+    const journal = createJoinJournal(viewer);
+    vi.mocked(inspectProfile).mockResolvedValue(held(next));
+    await expect(
+      completeJoin({
+        community,
+        membership: { id: community, name: "relay.example.com" },
+        found: held(next),
+        journal,
+        entry: journal.get(community),
+        publish: next,
+        communities: service,
+        current: () => true,
+        covered: () => retriedUnder,
+      }),
+    ).resolves.toBe(true);
+    expect(publishProfile).toHaveBeenCalledOnce();
+    expect(coveredJoinSignIn(scope)).toBe(
+      credited ? "signup-session" : undefined,
+    );
+    expect(entries()).toEqual([]);
+  },
+);

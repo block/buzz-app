@@ -161,7 +161,29 @@ export async function completeJoin({
     transaction = journal?.begin(community, publish);
     const read = await inspectProfile(community);
     if (!current(transaction)) return false;
-    fresh = !read.exists;
+    const viewer = communities.snapshot().viewer;
+    // A profile this join published before a lost confirmation is still its
+    // first, for the same viewer under the same covering sign-in; any other
+    // profile there predates the join.
+    const earlier = transaction?.fresh;
+    fresh =
+      !read.exists ||
+      (!!earlier &&
+        earlier.viewer === viewer &&
+        earlier.signIn === coveredAtStart);
+    // Kept before anything is published, so a retry or restart knows.
+    if (
+      !read.exists &&
+      transaction &&
+      journal &&
+      viewer &&
+      coveredAtStart &&
+      (earlier?.viewer !== viewer || earlier.signIn !== coveredAtStart)
+    )
+      transaction = journal.markFresh(transaction, {
+        signIn: coveredAtStart,
+        viewer,
+      });
     next =
       read.exists && profilesEqual(publish, read.profile)
         ? publish

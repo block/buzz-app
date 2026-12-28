@@ -1,7 +1,7 @@
 import { transientStatus } from "../../../features/relay/errors";
 import { terminalOutcome } from "../../../features/agents/observer";
 import { retryRead } from "../../../features/relay/read-retry";
-import { abortable } from "../../../features/agent-harness/session-scope";
+import { abortable } from "../../../shared/abortable";
 import { invoke } from "@tauri-apps/api/core";
 import { nativeIdentityEnabled } from "../../../features/identity/service";
 import type { FirstGreeting } from "../../../features/agents/service";

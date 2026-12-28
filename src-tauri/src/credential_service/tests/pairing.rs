@@ -497,8 +497,10 @@ async fn a_paired_token_signs_only_what_the_policy_allows() {
     assert!(message.contains("can't be signed by a local tool"));
 }
 
-const POSTING_KINDS: [u16; 8] = [7, 9, 1621, 30023, 40100, 43001, 45002, 46020];
-const NON_POSTING_KINDS: [u16; 6] = [20001, 24200, 30078, 30174, 30315, 41010];
+const POSTING_KINDS: [u16; 11] = [
+    7, 9, 1621, 9035, 30023, 30315, 40100, 41010, 43001, 45002, 46020,
+];
+const NON_POSTING_KINDS: [u16; 6] = [10000, 20001, 24200, 30078, 30174, 41012];
 
 async fn signs(fixture: &Fixture, token: &str, kind: u16) -> (StatusCode, Value) {
     ask(

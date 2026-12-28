@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Context } from "@deepseek-ai/cordis";
+import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PanelWorkspace } from "../panels/PanelWorkspace";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
@@ -743,6 +744,74 @@ it("applies each url's own park policy across simultaneous url changes and live 
   await waitFor(() =>
     expect(detaches).toEqual(["session-1", "session-3", "session-2"]),
   );
+});
+
+it("discards a stale parked guest when an unattached covered view uncovers with park false in the same commit", async () => {
+  const { platform, attaches, detaches } = recordingPlatform();
+  const sessions = new BrowserSessions(platform);
+  const first = render(
+    <BrowserHostView
+      url="https://app.example/report"
+      storage="app-storage"
+      platform={platform}
+      sessions={sessions}
+      pollInterval={50_000}
+    />,
+  );
+  await waitFor(() =>
+    expect(
+      first.container.querySelector('[data-browser-session="session-1"]'),
+    ).not.toBeNull(),
+  );
+  first.unmount();
+  await act(async () => {});
+  expect(detaches).toEqual([]);
+
+  let uncover!: () => void;
+  function Harness() {
+    const [covered, setCovered] = useState(true);
+    uncover = () => setCovered(false);
+    return (
+      <div data-covered={covered ? "" : undefined}>
+        <BrowserHostView
+          url="https://app.example/report"
+          storage="app-storage"
+          park={covered}
+          platform={platform}
+          sessions={sessions}
+          pollInterval={50_000}
+        />
+      </div>
+    );
+  }
+
+  const second = render(<Harness />);
+  await act(async () => {});
+  expect(second.container.querySelector("[data-browser-session]")).toBeNull();
+  expect(attaches).toHaveLength(1);
+
+  const actGlobal = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  const previousAct = actGlobal.IS_REACT_ACT_ENVIRONMENT;
+  actGlobal.IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    uncover();
+    await waitFor(() =>
+      expect(
+        second.container.querySelector('[data-browser-session="session-2"]'),
+      ).not.toBeNull(),
+    );
+  } finally {
+    if (previousAct === undefined) {
+      delete actGlobal.IS_REACT_ACT_ENVIRONMENT;
+    } else {
+      actGlobal.IS_REACT_ACT_ENVIRONMENT = previousAct;
+    }
+  }
+  expect(detaches).toEqual(["session-1"]);
+  expect(attaches).toHaveLength(2);
+
+  second.unmount();
+  await waitFor(() => expect(detaches).toEqual(["session-1", "session-2"]));
 });
 
 it("stays shown for a popup that does not reach over it", async () => {

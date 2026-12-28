@@ -167,9 +167,14 @@ export function BrowserHostView({
     return () => nameTab(tabOwner, undefined);
   }, [nameTab, tabOwner, tabLabel]);
 
-  const allowPark = useRef(park);
+  const attachPark = useRef(park);
+  useLayoutEffect(() => {
+    attachPark.current = park;
+  }, [park]);
+
+  const detachPark = useRef(park);
   useEffect(() => {
-    allowPark.current = park;
+    detachPark.current = park;
   }, [park]);
 
   useEffect(() => {
@@ -185,7 +190,6 @@ export function BrowserHostView({
       | undefined;
     let writingBounds = false;
     const storageKey = storage === undefined ? undefined : `${storage}\n${url}`;
-    const parkKey = () => (allowPark.current ? storageKey : undefined);
 
     const visible = (bounds: BrowserBounds) =>
       document.visibilityState === "visible" &&
@@ -292,7 +296,7 @@ export function BrowserHostView({
       if (!visible(initialBounds)) return;
       attachStarted = true;
       setStatus((previous) => ({ ...previous, loading: true }));
-      const key = parkKey();
+      const key = attachPark.current ? storageKey : undefined;
       sessions
         .attach(
           resumeUrl.current,
@@ -413,9 +417,11 @@ export function BrowserHostView({
       // the caller opted out of parking. A guest that failed to hide or go
       // quiet is closed; no view is left to report it.
       if (sessionId)
-        sessions.detach(sessionId, parkKey()).catch((error) => {
-          console.warn("Browser session detach failed", error);
-        });
+        sessions
+          .detach(sessionId, detachPark.current ? storageKey : undefined)
+          .catch((error) => {
+            console.warn("Browser session detach failed", error);
+          });
     };
   }, [
     builderlab,

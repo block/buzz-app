@@ -232,8 +232,10 @@ mod macos {
         Ok(())
     }
 
-    /// Named website data stores exist from macOS 14. Earlier, Wry falls
-    /// back to the default store, which the app's own webview also uses.
+    /// Named website data stores exist from macOS 14. Wry ignores its own
+    /// incognito and identifier settings when given a configuration, so
+    /// `guest_configuration` must always set a store (named on macOS 14+,
+    /// private before that) and never leave the default store.
     fn named_stores() -> bool {
         NSProcessInfo::processInfo()
             .operatingSystemVersion()

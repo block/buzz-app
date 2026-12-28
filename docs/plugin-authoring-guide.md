@@ -2288,7 +2288,9 @@ a live report or a read-only preview reopened after an edit:
 - `park={false}` closes any guest already parked for that `storage` and `url`,
   opens `url` fresh, and closes the guest on unmount instead of parking it.
 - Changing `park` on a mounted view updates its unmount policy without
-  reloading the live guest.
+  reloading the live guest. A page being replaced in the same update still uses
+  its previous `park` value, so to close an outgoing guest instead of parking
+  it, set `park={false}` first and change `url` or `key` in a later update.
 - `park` has no effect when `storage` is omitted.
 - Older hosts omit `ctx.browser.supportsPark` and ignore `park`, so
   `storage`-backed guests always park on unmount and remounts adopt the parked

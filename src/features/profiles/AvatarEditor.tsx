@@ -37,15 +37,19 @@ type Props = {
   name: string;
   community?: string | undefined;
   shape?: "circle" | "squircle";
+  editBadgeStyle?: "cutout" | "overlay";
   /** A person's own profile, which keeps an emoji avatar saved by Buzz mobile. */
   personal?: boolean;
-  size?: "compact" | "default";
+  size?: "small" | "compact" | "default";
   /** Reuse the active session's already-authorized cached thumbnail in compact previews. */
   thumbnailMedia?: (url: string, size: "small") => string | undefined;
   disabled?: boolean;
-  onChange(value: string): void;
+  allowRemoval?: boolean;
   onBusyChange?: ((busy: boolean) => void) | undefined;
-};
+} & (
+  | { onChange(value: string): void; onSave?: never }
+  | { onSave(value: string): Promise<void>; onChange?: never }
+);
 
 type DraftPreview = {
   picture: string;
@@ -89,11 +93,14 @@ const outsideEditor = (popup: HTMLElement | null, target: EventTarget | null) =>
   !popup?.contains(target) &&
   !target.closest("[data-emoji-position]");
 
-/** One draft editor for humans and agents; the enclosing form owns profile Save. */
+/** Edits a draft; a standalone picker can also save it without a parent form. */
 export function AvatarEditor(props: Props) {
   const setupAnchor = useRef<HTMLDivElement>(null);
+  const cutout = props.editBadgeStyle !== "overlay";
   const [open, setOpen] = useState(false);
   const [draftPreview, setDraftPreview] = useState<DraftPreview | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
   // Compact profile previews reuse the header's cached thumbnail; full-size
   // editors still request original artwork (see avatar-source.grit).
   const preview = useAvatarPreview(
@@ -144,15 +151,34 @@ export function AvatarEditor(props: Props) {
       document.removeEventListener("click", keepFocus, true);
     };
   }, [open, unsaved]);
+  async function apply(value: string) {
+    if (saving) return;
+    if (props.onChange) {
+      props.onChange(value);
+      setOpen(false);
+      return;
+    }
+    if (value === props.value) return;
+    setSaving(true);
+    setSaveError("");
+    try {
+      await props.onSave(value);
+      setOpen(false);
+    } catch (reason) {
+      setSaveError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setSaving(false);
+    }
+  }
   const draft = open && (
     <AvatarDraft
       key={props.community ?? "local"}
       {...props}
+      disabled={props.disabled || saving}
+      saving={saving}
+      saveError={saveError}
       onPreview={setDraftPreview}
-      done={(value) => {
-        props.onChange(value);
-        setOpen(false);
-      }}
+      done={(value) => void apply(value)}
     />
   );
   return (
@@ -160,6 +186,8 @@ export function AvatarEditor(props: Props) {
       <Popover.Root
         open={open}
         onOpenChange={(next, details) => {
+          if (saving && !next) return details.cancel();
+          if (next) setSaveError("");
           // Pressing or focusing the emoji preview moves the emoji, so it
           // never dismisses. An unsaved draft survives a press elsewhere.
           // Escape still discards it, and so does tabbing out onto a guard.
@@ -232,11 +260,12 @@ export function AvatarEditor(props: Props) {
                 preview={draftPreview}
                 emoji={draftPreview.emoji}
                 shape={props.shape ?? "circle"}
-                cutout
+                cutout={cutout}
               />
             ) : (
               <div
                 className={styles.avatarArtwork}
+                data-cutout={cutout || undefined}
                 data-shape={props.shape ?? "circle"}
               >
                 <Avatar
@@ -255,7 +284,7 @@ export function AvatarEditor(props: Props) {
                 render={
                   <IconButton
                     variant="solid"
-                    size="md"
+                    size={props.size === "small" ? "xs" : "md"}
                     shape="round"
                     style={{
                       width: "100%",
@@ -270,7 +299,10 @@ export function AvatarEditor(props: Props) {
                       draftPreview?.emoji ? (
                         <PencilSimpleIcon size={16} />
                       ) : (
-                        <PlusIcon size={16} />
+                        <PlusIcon
+                          size={16}
+                          className={cutout ? undefined : styles.overlayPlus}
+                        />
                       )
                     }
                     disabled={props.disabled}
@@ -402,7 +434,7 @@ function EmojiPreview({
       }}
     >
       {cutout ? (
-        <div className={styles.avatarArtwork} data-shape={shape}>
+        <div className={styles.avatarArtwork} data-cutout="" data-shape={shape}>
           {artwork}
         </div>
       ) : (
@@ -449,8 +481,14 @@ function AvatarDraft({
   personal,
   onPreview,
   disabled = false,
+  allowRemoval = true,
+  onSave,
+  saving,
+  saveError,
   done,
 }: Props & {
+  saving: boolean;
+  saveError: string;
   done(value: string): void;
   onPreview(value: DraftPreview | null): void;
 }) {
@@ -574,13 +612,17 @@ function AvatarDraft({
       }
     }
   }
+  const pictureRequired = !allowRemoval && !picture.trim();
   const pictureError = (personal ? profilePictureError : avatarPictureError)(
     picture,
+    allowRemoval,
   );
   // Validate late: show the URL error after blur or an attempt to apply it,
   // then keep it current so it clears as soon as the URL is fixed.
   // An invalid saved URL is not a new attempt, so it shows at once.
-  const [checkPicture, setCheckPicture] = useState(() => !!pictureError);
+  const [checkPicture, setCheckPicture] = useState(
+    () => !!value && !!pictureError,
+  );
   const applyPicture = () => {
     if (!pictureError) return done(picture);
     setCheckPicture(true);
@@ -589,8 +631,13 @@ function AvatarDraft({
   const doneButton = (
     <Button
       variant="prominent"
+      loading={saving}
       disabled={
-        disabled || busy || (mode !== "image" && (!community || !emoji.trim()))
+        (!saving && disabled) ||
+        busy ||
+        (mode === "image"
+          ? pictureRequired || (!!onSave && picture === value)
+          : !community || !emoji.trim())
       }
       onClick={() => {
         if (mode !== "image")
@@ -598,7 +645,7 @@ function AvatarDraft({
         else applyPicture();
       }}
     >
-      Done
+      {onSave ? "Save avatar" : "Done"}
     </Button>
   );
 
@@ -651,7 +698,7 @@ function AvatarDraft({
           }}
         />
         <Field
-          label="Picture URL (optional)"
+          label={allowRemoval ? "Picture URL (optional)" : "Picture URL"}
           labelVisibility="hidden"
           error={checkPicture ? pictureError : undefined}
         >
@@ -805,17 +852,30 @@ function AvatarDraft({
             can use a public HTTPS image URL.
           </p>
         )}
+        {saveError && (
+          <p role="alert" className="text-body-sm text-danger">
+            {saveError}
+          </p>
+        )}
         {!(mode === "background" && customColorOpen) && (
           <div ref={setFooter} className={styles.footer}>
             <ScrollEdgeMaterial edge="bottom" />
             <div className={styles.footerActions}>
-              <Button
-                variant="destructive"
-                disabled={(!value && !picture) || disabled || busy}
-                onClick={() => done("")}
-              >
-                Remove avatar
-              </Button>
+              {allowRemoval && (
+                <Button
+                  variant="destructive"
+                  disabled={(!value && !picture) || disabled || busy}
+                  onClick={() => {
+                    if (onSave) {
+                      setMode("image");
+                      setPicture("");
+                      setError("");
+                    } else done("");
+                  }}
+                >
+                  Remove avatar
+                </Button>
+              )}
               {doneButton}
             </div>
           </div>

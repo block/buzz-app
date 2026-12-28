@@ -17,14 +17,21 @@
   @apply size-20;
 }
 
-/* Match Buzz's profile geometry without clipping the edit control's focus. */
+.avatarFrame[data-size="small"] {
+  @apply size-10;
+}
+
 .avatarArtwork {
   width: 100%;
   height: 100%;
+}
+
+/* Match Buzz's profile geometry without clipping the edit control's focus. */
+.avatarArtwork[data-cutout] {
   mask: url("./avatar-edit-cutout.svg") center / 100% 100% no-repeat;
 }
 
-.avatarArtwork[data-shape="squircle"] {
+.avatarArtwork[data-cutout][data-shape="squircle"] {
   mask-image: url("../../shared/design-system/styles/avatar-status-squircle-cutout.svg");
 }
 
@@ -47,6 +54,16 @@
 .avatarFrame[data-size="compact"] .editBadge {
   width: var(--space-8);
   height: var(--space-8);
+}
+
+.avatarFrame[data-size="small"] .editBadge {
+  width: var(--space-6);
+  height: var(--space-6);
+}
+
+/* The open plus reads larger than the pencil at the same SVG size. */
+.overlayPlus {
+  scale: 0.8333;
 }
 
 .popup {

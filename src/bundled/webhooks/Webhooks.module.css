@@ -392,6 +392,16 @@ html[data-keyboard-navigation] .card :is(a, button):focus-visible {
   font-weight: var(--font-weight-semibold);
   line-height: var(--text-body-sm--line-height);
 }
+.avatarRow {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-5);
+}
+.avatarCopy {
+  display: grid;
+  gap: var(--space-1);
+}
 summary.sectionTitle {
   cursor: pointer;
 }

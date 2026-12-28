@@ -1875,6 +1875,33 @@ it("leaves a failed read view to its establishment refresh on reconnect, and to 
   }
 });
 
+it.each([
+  ["a page or less back", 30, [10, 50]],
+  ["further back", 60, [10]],
+])(
+  "opens a thread left %s where its reader was only if one more page reaches that row",
+  async (_, back, pages) => {
+    const rows = Array.from({ length: 120 }, (_, n) => filler(n));
+    const h = await setup(serving(rows));
+    h.view.dispose();
+    const first = h.session.thread(channel, root.id, { reading: true });
+    await first.refresh();
+    await first.loadMore();
+    await first.loadMore();
+    const id = rows.at(-back)?.id ?? "";
+    first.place = { id, top: 12, ancestors: [] };
+    first.dispose();
+    const sent = h.requests.length;
+    const view = h.session.thread(channel, root.id, {
+      reading: true,
+      atPlace: true,
+    });
+    expect(view.place?.id).toBe(pages.length > 1 ? id : undefined);
+    await view.refresh();
+    expect(windows(h.requests.slice(sent))).toEqual(pages);
+  },
+);
+
 it("reads a page a person asks for in place of a read view's read for a missing parent, once", async () => {
   const parent = filler(0);
   const rows = [

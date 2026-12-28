@@ -410,6 +410,28 @@ function useReplyBox({
   current.current = read;
   return useCallback(() => current.current(), []);
 }
+/** Whether someone just asked to open this thread, unlike one coming back with
+ * its channel: an opening takes focus or names a place. */
+function requested(
+  props: Pick<
+    ThreadPanelProps,
+    | "navigation"
+    | "opening"
+    | "focusRequest"
+    | "latestRequest"
+    | "unreadRequest"
+    | "revealSelected"
+  >,
+) {
+  return !!(
+    props.navigation ||
+    props.opening ||
+    props.focusRequest ||
+    props.latestRequest ||
+    props.unreadRequest ||
+    props.revealSelected
+  );
+}
 function RetainedThreadPanel(props: ThreadPanelProps) {
   const replyBox = useReplyBox(props);
   type Opening = {
@@ -605,6 +627,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
             navigation.target.threadRootId !== messageId);
         const view = session.thread(channelId, messageId, {
           exact,
+          atPlace: !prior && !requested(props),
           openedRoot: openedRoot(navigation, threadRootId),
           reading: true,
           latestOwn: replyBox,
@@ -748,6 +771,14 @@ function OwnedThreadPanel({
           navigation.target.threadRootId !== messageId);
       const owned = session.thread(channelId, subthreadId ?? messageId, {
         exact,
+        atPlace: !requested({
+          navigation,
+          opening,
+          focusRequest,
+          latestRequest,
+          unreadRequest,
+          revealSelected,
+        }),
         openedRoot: openedRoot(navigation, threadRootId),
         reading: true,
         latestOwn: replyBox,
@@ -1317,8 +1348,8 @@ function ThreadMessages({
   const positionedLatestRequest = useRef<AbortSignal | undefined>(undefined);
   const readingSettled = useRef(false);
   const [initialPositioned, setInitialPositioned] = useState(false);
-  /** The early unread line the view was placed at, and the intent then. */
-  const placedEarly = useRef<{ line: string; intent: number }>(undefined);
+  /** The intent the view was placed at an early unread line with. */
+  const placedEarly = useRef<number>(undefined);
   const rowsRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLOListElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -1494,6 +1525,8 @@ function ThreadMessages({
     });
   const unreadBoundary = boundary.id;
   const early = unreadBoundary === undefined && !!boundary.early;
+  const keptPlace =
+    unreadBoundary === null && !initialPositioned ? view.place : undefined;
   const shownBoundary =
     unreadBoundary === undefined ? boundary.shown : unreadBoundary;
   // The line stays with a reply that moved under its late parent.
@@ -1541,7 +1574,8 @@ function ThreadMessages({
   // relay does once its owner verifies, that group opens once to keep it shown;
   // the reader can close it again.
   const restoredRow = useRef<
-    { signal: AbortSignal; id: string; grouped: boolean } | undefined
+    | { signal: AbortSignal | undefined; id: string; grouped: boolean }
+    | undefined
   >(undefined);
   useLayoutEffect(() => {
     const restored = restoredRow.current;
@@ -2206,7 +2240,14 @@ function ThreadMessages({
     }
     const revealed = shown ?? (since !== undefined && first && nested(first));
     if (revealed) reveal(revealed);
-    setBoundary({ ...boundary, id: first?.id ?? null });
+    const next = { ...boundary, id: first?.id ?? null };
+    // A reader who has acted since an early line was placed keeps their view.
+    if (
+      placedEarly.current !== undefined &&
+      (placedEarly.current !== intent.current || opened.current.interacted)
+    )
+      placed.current = next;
+    setBoundary(next);
   }, [
     boundary,
     early,
@@ -2354,6 +2395,17 @@ function ThreadMessages({
       withdrawn.current = record;
     };
   }, [navigation, active, returning, rootTarget, revealed, controller]);
+  useLayoutEffect(
+    () => () => {
+      if (!controller.positioned) return;
+      const place = controller.currentPlace();
+      view.place = place && {
+        ...place,
+        ancestors: leftTree.current.ancestors(place.id),
+      };
+    },
+    [view, controller],
+  );
   const failure = threadFailure(snapshot, rootTarget);
   useEffect(() => {
     if (!navigation || navigation.signal.aborted || !failure) return;
@@ -2570,7 +2622,7 @@ function ThreadMessages({
   const savedPlace =
     returning && navigation
       ? (navigation.position(THREAD_PLACE) as ThreadPlace | undefined)
-      : undefined;
+      : { anchor: keptPlace };
   const returningDestId = savedPlace?.anchor
     ? [savedPlace.anchor.id, ...savedPlace.anchor.ancestors].find((id) =>
         projection.ownerOf.has(id),
@@ -2581,7 +2633,10 @@ function ThreadMessages({
       ? messageId === snapshot.root?.id
         ? undefined
         : messageId
-      : returning && navigation && restoredVisit.current !== navigation.signal
+      : keptPlace ||
+          (returning &&
+            navigation &&
+            restoredVisit.current !== navigation.signal)
         ? returningDestId
         : (unreadBoundary || early) && placed.current !== boundary
           ? (lineRow ?? undefined)
@@ -2667,12 +2722,14 @@ function ThreadMessages({
     // Back/Forward returns once to where this visit was left: its row, with
     // the branch holding it reopened, or else its nearest ancestor shown.
     // When neither is loaded the visit opens again as it first did.
-    if (
-      navigation &&
-      returning &&
-      restoredVisit.current !== navigation.signal
-    ) {
-      const { anchor } = navigation.position(THREAD_PLACE) as ThreadPlace;
+    const traversed =
+      returning && restoredVisit.current !== navigation?.signal
+        ? navigation
+        : undefined;
+    if (traversed || keptPlace) {
+      const anchor = traversed
+        ? (traversed.position(THREAD_PLACE) as ThreadPlace).anchor
+        : keptPlace;
       const closed = anchor
         ? tree.ancestors(anchor.id).filter((id) => !expanded.has(id))
         : [];
@@ -2704,22 +2761,23 @@ function ThreadMessages({
             return;
           }
         }
-        if (!restoredId) {
+        if (!restoredId && traversed) {
           revealed.current = undefined;
-          setLostPlace(navigation.signal);
+          setLostPlace(traversed.signal);
           return;
         }
-        restoredVisit.current = navigation.signal;
-        restoredRow.current = {
-          signal: navigation.signal,
-          id: restoredId,
-          grouped: !!foldedGroupOf(restoredId) || kept.has(restoredId),
-        };
+        if (restoredId)
+          restoredRow.current = {
+            signal: navigation?.signal,
+            id: restoredId,
+            grouped: !!foldedGroupOf(restoredId) || kept.has(restoredId),
+          };
+        else controller.followLatest();
       } else {
-        restoredVisit.current = navigation.signal;
         restoredRow.current = undefined;
         controller.followLatest();
       }
+      if (traversed) restoredVisit.current = traversed.signal;
       if (!routePending) controller.markLanded();
       return;
     }
@@ -2727,17 +2785,6 @@ function ThreadMessages({
     // follow only while the reader is at the bottom.
     // Each opening's line is placed once, when decided.
     const decided = unreadBoundary !== undefined || early;
-    const before = placedEarly.current;
-    // Rows that confirm an early line leave the view as it is, and so does a
-    // reader who has acted since.
-    if (
-      unreadBoundary &&
-      before &&
-      (before.line === unreadBoundary ||
-        before.intent !== intent.current ||
-        opened.current.interacted)
-    )
-      placed.current = boundary;
     const placing = decided && placed.current !== boundary;
     if (placing && shownBoundary) {
       const line = element.querySelector<HTMLElement>(
@@ -2746,11 +2793,7 @@ function ThreadMessages({
       if (line) {
         placed.current = boundary;
         controller.placeUnreadLine(line);
-        if (early)
-          placedEarly.current = {
-            line: shownBoundary,
-            intent: intent.current,
-          };
+        if (early) placedEarly.current = intent.current;
         // Like a revealed message, the line is where a first opening's reading
         // starts, so content-focused navigation moves focus in: from where the
         // opening or navigation left it, not from where the person has since
@@ -2824,6 +2867,7 @@ function ThreadMessages({
     unreadBoundary,
     shownBoundary,
     early,
+    keptPlace,
     restSheet,
   ]);
   // A reply-hold release remounts the composer below the history, and the

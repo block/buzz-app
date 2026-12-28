@@ -19,7 +19,7 @@ import { RESUME_READ_AGE } from "./live";
 import { freezeArray } from "../../shared/freeze-array.ts";
 
 const AUX = new Set([5, 7, 9005, 40003, 39005, 39006]);
-const PAGE_SIZE = 50;
+export const PAGE_SIZE = 50;
 const INITIAL_WINDOW_SIZE = 10;
 const MAX_PAGES = 50;
 /** Bounds the lookup of the viewer's latest message past their nested replies. */
@@ -79,6 +79,7 @@ export type ThreadResume = Readonly<{
   limited: boolean;
   /** The last answer about the viewer's latest message, until a new one. */
   earlierOwn?: ChannelMessage | "none" | undefined;
+  place?: ThreadView["place"];
 }>;
 /** Every ID a deletion among these events names, valid or not. */
 export function deletionTargets(events: Iterable<EventData>) {
@@ -128,6 +129,9 @@ export type ThreadView = {
   loadMore(through?: () => number): Promise<void>;
   /** Change exact selection only when verified ancestry belongs to this thread. */
   retarget(messageId: string, signal: AbortSignal): Promise<ThreadRetarget>;
+  /** Where the reader is, for the thread's next view to open at: undefined at
+   * the latest reply. */
+  place?: { id: string; top: number; ancestors: readonly string[] } | undefined;
   dispose(): void;
 };
 /** Why an exact read can't show its target: this channel holds no such message
@@ -180,6 +184,7 @@ export function createThreadView({
   discoveryResolved,
   seed,
   resume,
+  resumeThrough,
   localHistory,
   local,
   canAccess,
@@ -214,6 +219,9 @@ export function createThreadView({
   seed: RelayEvent | undefined;
   /** Ignored by exact views and by a view of a reply. */
   resume?: ThreadResume | undefined;
+  /** How far back the refresh behind a resume reads. The rows it shows are
+   * replaced once, when that is loaded, and not page by page. */
+  resumeThrough?: (() => number) | undefined;
   /** When present, the view displays only already admitted local history. */
   localHistory?: readonly RelayEvent[] | undefined;
   local: LocalEvents | undefined;
@@ -1213,6 +1221,7 @@ export function createThreadView({
     if (seek !== null) seek = sought ? owned : undefined;
     // A read for a missing parent yields to the reads a person waits on.
     const yielding = sought ? { priority: "background" as const } : {};
+    if (replace && shown) through ??= resumeThrough;
     const startedAt = now();
     const proofEpoch = rootProofEpoch;
     // A read after the drop can fail or replace the rows the stream kept live,

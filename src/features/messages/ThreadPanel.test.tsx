@@ -422,12 +422,22 @@ it("allocates only after commit and disposes distinct owned views under StrictMo
     [
       "channel",
       row.id,
-      { exact: false, reading: true, latestOwn: expect.any(Function) },
+      {
+        exact: false,
+        atPlace: true,
+        reading: true,
+        latestOwn: expect.any(Function),
+      },
     ],
     [
       "channel",
       row.id,
-      { exact: false, reading: true, latestOwn: expect.any(Function) },
+      {
+        exact: false,
+        atPlace: true,
+        reading: true,
+        latestOwn: expect.any(Function),
+      },
     ],
   ]);
   expect(h.views[0]).not.toBe(h.views[1]);
@@ -1628,6 +1638,47 @@ it("shows a visible inactive preview and read resumed rows at once, without a li
   expect(h.element).not.toHaveAttribute("data-positioning");
   expect(screen.queryByRole("separator", { name: "New messages" })).toBeNull();
   expect(h.element.scrollTop).toBe(4000 - 600);
+});
+it("opens resumed rows at their unread line, but lets nothing be read until its own read decides the line", () => {
+  const h = messagesHarness();
+  const { reply, unread } = unreadReplies(h);
+  const [read, lost, arrived] = [
+    reply("read", 2),
+    reply("lost", 3),
+    reply("arrived", 4),
+  ];
+  unread.add(lost.id).add(arrived.id);
+  h.snapshot.direction = "older";
+  h.snapshot.replies = [read, arrived];
+  h.snapshot.resumed = true;
+  h.render();
+  const readable = vi.fn();
+  h.element.addEventListener("reading-positioned", readable);
+  const follows = (id: string) =>
+    !!(
+      screen
+        .getByRole("separator", { name: "New messages" })
+        .compareDocumentPosition(
+          h.element.querySelector(`[data-message-id="${id}"]`) as Node,
+        ) & Node.DOCUMENT_POSITION_FOLLOWING
+    );
+  expect(h.element).not.toHaveAttribute("data-positioning");
+  expect(h.element.scrollTop).toBe(300);
+  expect(follows(read.id)).toBe(false);
+
+  // The connection drops during the read, then comes back.
+  h.snapshot.recovering = true;
+  h.render();
+  expect(follows(arrived.id)).toBe(true);
+  h.snapshot.recovering = undefined;
+  h.render();
+  expect(readable).not.toHaveBeenCalled();
+
+  h.snapshot.resumed = undefined;
+  h.snapshot.replies = [read, lost, arrived];
+  h.render();
+  expect(follows(lost.id)).toBe(true);
+  expect(readable).toHaveBeenCalledOnce();
 });
 it("waits for resumed rows to refresh and a failed read to recover before deciding the line", () => {
   const h = messagesHarness(ordinaryNavigation());
@@ -3138,6 +3189,7 @@ it("inline Inbox reveal opts into exact reader and composes origin action withou
   );
   expect(h.thread).toHaveBeenCalledWith("channel", row.id, {
     exact: true,
+    atPlace: false,
     reading: true,
     latestOwn: expect.any(Function),
   });
@@ -3803,6 +3855,7 @@ it("a retained reader reveals its exact selected message, again for each new req
   h.render();
   expect(h.thread).toHaveBeenCalledWith("channel", reply.id, {
     exact: true,
+    atPlace: false,
     reading: true,
     latestOwn: expect.any(Function),
   });

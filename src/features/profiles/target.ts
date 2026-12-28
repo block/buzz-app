@@ -50,15 +50,13 @@ export function profileKey(target: string): string | undefined {
 const explicitProfileLinks = /nostr:npub1[023456789acdefghjklmnpqrstuvwxyz]+/g;
 
 /** Profile lookup candidates only. Markdown decides which links render. */
-export function explicitProfileIds(content: string): string[] {
-  const ids: string[] = [];
+export function* explicitProfileIds(content: string) {
   if (content.includes("nostr:npub1")) {
     for (const [target] of content.matchAll(explicitProfileLinks)) {
       const key = profileKey(target);
-      if (key) ids.push(key);
+      if (key) yield key;
     }
   }
-  return ids;
 }
 
 /** App-local Activity destination, never a public identity or authority

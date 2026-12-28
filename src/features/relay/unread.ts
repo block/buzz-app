@@ -514,8 +514,8 @@ const previewText = (message: ChannelMessage) => {
 /** Only what a preview binds, so other changes to the message keep the
  * snapshot equal. */
 const rowPreviewMentions = (row: ChannelMessage): PreviewMentions => ({
-  content: row.content,
   // A patch shows as raw text, so it binds no one.
+  content: row.diff ? "" : row.content,
   mentions: row.diff ? [] : row.mentions,
   ...(row.mentionReferences && !row.diff
     ? { mentionReferences: row.mentionReferences }

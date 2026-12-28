@@ -106,7 +106,7 @@ export function searchText(event: { kind: number; content: string }) {
  * the thread a channel copy came from. A patch shows as raw text, so it
  * binds no one. */
 export function eventMentions(event: IndexedEvent): PreviewMentions {
-  if (event.kind === 40008) return { content: eventText(event), mentions: [] };
+  if (event.kind === 40008) return { content: "", mentions: [] };
   const keys = (pick: (tag: readonly string[]) => boolean) => [
     ...new Set(
       event.tags.flatMap((tag) =>

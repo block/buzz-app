@@ -82,6 +82,9 @@ export const mentionedIds = (mentioned: PreviewMentions) => [
   ...(mentioned.mentionReferences ?? []),
 ];
 
+// Reserve room for other rows when one body contains many profile links.
+const PROFILE_LINKS_PER_PREVIEW = 32;
+
 /** `ids`, then the identities `mentioned` previews name, within the profile
  * directory's default budget: a request over it reads nobody. */
 export const withMentionedIds = (
@@ -89,13 +92,18 @@ export const withMentionedIds = (
   mentioned: readonly PreviewMentions[],
 ) => {
   const named = new Set(ids);
-  return [
-    ...new Set([
-      ...named,
-      ...mentioned.flatMap(mentionedIds),
-      ...mentioned.flatMap(({ content }) => explicitProfileIds(content)),
-    ]),
-  ].slice(0, Math.max(named.size, PROFILE_CACHE_BASE));
+  const limit = Math.max(named.size, PROFILE_CACHE_BASE);
+  for (const id of mentioned.flatMap(mentionedIds)) named.add(id);
+  for (const { content } of mentioned) {
+    if (named.size >= limit) break;
+    if (content.length > LONGEST_BODY) continue;
+    const end = Math.min(limit, named.size + PROFILE_LINKS_PER_PREVIEW);
+    for (const id of explicitProfileIds(content)) {
+      named.add(id);
+      if (named.size >= end) break;
+    }
+  }
+  return [...named].slice(0, limit);
 };
 
 /** Each signed identity and the names it binds by, as the binder lists
@@ -266,14 +274,18 @@ function flatParts(
       // Keep the saved label for cuts and search offsets, even when the
       // profile now displays a different name.
       link: (url, text) => {
+        const padded = flatSpaces(text);
+        const label = padded.trim();
         if (
-          !text ||
+          !label ||
           (!profileKey(url) &&
             (url !== text || !channelLink(url, communityOrigin)))
         )
           return undefined;
-        protectedContent.parts.push({ text, target: url });
-        return `${protectedContent.prefix}${protectedContent.parts.length - 1}${placeholder.end}`;
+        // Collapse edge spaces with surrounding prose before restoring the chip.
+        protectedContent.parts.push({ text: label, target: url });
+        const token = `${protectedContent.prefix}${protectedContent.parts.length - 1}${placeholder.end}`;
+        return padded.replace(label, token);
       },
     },
   );
@@ -296,8 +308,7 @@ function flatParts(
     }
     if (plain) parts.push({ text: plain });
     parts.push({
-      text:
-        index < protectedCount ? flatChip(part.text) : flatSpaces(part.text),
+      text: index < protectedCount ? flatChip(part.text) : part.text,
       signed: index < protectedCount,
       target: part.target,
       emoji: image,

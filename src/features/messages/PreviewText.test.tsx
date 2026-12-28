@@ -211,7 +211,7 @@ const namedSession = {
 
 it("shows edited profile links by current identity and keeps cuts in label coordinates", () => {
   const content = `📝 [@Former Name](${profileTarget(viewer)}) and [@Old](${profileTarget(tomb)}) @me`;
-  const signed = { mentions: [viewer], edited: true };
+  const signed = { mentions: [viewer], edited: true as const };
   expect(withMentionedIds([], [{ ...signed, content }])).toEqual([
     viewer,
     tomb,
@@ -238,6 +238,17 @@ it("shows edited profile links by current identity and keeps cuts in label coord
   });
   expect(chips(cut)).toEqual([]);
   expect(cut).toHaveTextContent("…ormer Name and @O…");
+});
+
+it("collapses padding around links without shifting later chips", () => {
+  const body = `See [ @Old ](${profileTarget(tomb)}) [   ](${profileTarget(stranger)}) and [@Viewer](${profileTarget(viewer)})`;
+  const view = preview(
+    body,
+    { mentions: [] },
+    { session: namedSession, text: plainText(body) },
+  );
+  expect(chips(view)).toEqual(["tomb", "me"]);
+  expect(view).toHaveTextContent("See tomb and me");
 });
 
 it("keeps untagged profile links separate from bare names, code and spoilers", () => {
@@ -587,6 +598,26 @@ it("leads a joined channel's name with the icon its conversation link shows", ()
   expect(view.querySelector("a, button")).toBeNull();
 });
 
+it("bounds profile lookups per preview and skips oversized bodies", () => {
+  const links = Array.from({ length: 100 }, (_, i) =>
+    profileTarget(i.toString(16).padStart(64, "0")),
+  ).join(" ");
+  const read = withMentionedIds(
+    [],
+    [
+      {
+        content: `${profileTarget(stranger)} ${"x".repeat(16384)}`,
+        mentions: [],
+      },
+      { content: links, mentions: [] },
+      { content: `[Old](${profileTarget(tomb)})`, mentions: [] },
+    ],
+  );
+  expect(read).not.toContain(stranger);
+  expect(read).toHaveLength(33);
+  expect(read.at(-1)).toBe(tomb);
+});
+
 it("reads named identities before the optional mentioned ones, within budget", () => {
   const ids = ["a", "b"];
   const mentioned = Array.from({ length: 1100 }, (_, index) => ({
@@ -734,8 +765,22 @@ it("keeps a search hit's attachments in its text, and binds no one in a patch", 
   expect(searchText({ kind: 9, content: image })).toBe(
     "Architecture [Image] see @tomb",
   );
-  const patch = { kind: 40008, content: "+ ping @tomb", tags };
-  expect(eventMentions(patch).mentions).toEqual([]);
+  const patch = {
+    kind: 40008,
+    content: `+ ping @tomb [Old](${profileTarget(tomb)})`,
+    tags,
+  };
+  expect(withMentionedIds([], [eventMentions(patch)])).toEqual([]);
+  const view = render(
+    <PreviewText
+      text={searchText(patch)}
+      mentions={eventMentions(patch)}
+      session={namedSession}
+      channelId="room"
+    />,
+  ).container;
+  expect(chips(view)).toEqual([]);
+  expect(view).toHaveTextContent("ping @tomb Old");
 });
 
 /** A search hit's preview of `body`, read as search reads the event. */

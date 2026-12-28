@@ -1330,6 +1330,19 @@ function ThreadMessages({
   });
   const [newMessageCount, setNewMessageCount] = useState(0);
   const restoredVisit = useRef<AbortSignal | undefined>(undefined);
+  // Where the last reader of this kept view left it, for a channel return: an
+  // opening someone just asked for, which takes focus or names a place, and one
+  // with unread to show, do not return there.
+  const [leftPlace, setLeftPlace] = useState(
+    navigation ||
+      presented ||
+      focusRequest ||
+      revealSelected ||
+      latestRequest ||
+      unreadRequest
+      ? undefined
+      : view.place,
+  );
   const olderDemand = useRef(false);
   // The latest message, when it is details that drew themselves expanded.
   const autoOpened = useRef<string | undefined>(undefined);
@@ -1488,6 +1501,7 @@ function ThreadMessages({
       shown: boundary.id === undefined ? boundary.shown : boundary.id,
     });
   const unreadBoundary = boundary.id;
+  const keptPlace = unreadBoundary === null ? leftPlace : undefined;
   const shownBoundary =
     unreadBoundary === undefined ? boundary.shown : unreadBoundary;
   // The line stays with a reply that moved under its late parent.
@@ -1535,7 +1549,8 @@ function ThreadMessages({
   // relay does once its owner verifies, that group opens once to keep it shown;
   // the reader can close it again.
   const restoredRow = useRef<
-    { signal: AbortSignal; id: string; grouped: boolean } | undefined
+    | { signal: AbortSignal | undefined; id: string; grouped: boolean }
+    | undefined
   >(undefined);
   useLayoutEffect(() => {
     const restored = restoredRow.current;
@@ -2342,6 +2357,17 @@ function ThreadMessages({
       withdrawn.current = record;
     };
   }, [navigation, active, returning, rootTarget, revealed, controller]);
+  useLayoutEffect(
+    () => () => {
+      if (!controller.positioned) return;
+      const place = controller.currentPlace();
+      view.place = place && {
+        ...place,
+        ancestors: leftTree.current.ancestors(place.id),
+      };
+    },
+    [view, controller],
+  );
   const failure = threadFailure(snapshot, rootTarget);
   useEffect(() => {
     if (!navigation || navigation.signal.aborted || !failure) return;
@@ -2558,7 +2584,7 @@ function ThreadMessages({
   const savedPlace =
     returning && navigation
       ? (navigation.position(THREAD_PLACE) as ThreadPlace | undefined)
-      : undefined;
+      : { anchor: keptPlace };
   const returningDestId = savedPlace?.anchor
     ? [savedPlace.anchor.id, ...savedPlace.anchor.ancestors].find((id) =>
         projection.ownerOf.has(id),
@@ -2569,7 +2595,10 @@ function ThreadMessages({
       ? messageId === snapshot.root?.id
         ? undefined
         : messageId
-      : returning && navigation && restoredVisit.current !== navigation.signal
+      : keptPlace ||
+          (returning &&
+            navigation &&
+            restoredVisit.current !== navigation.signal)
         ? returningDestId
         : unreadBoundary && placed.current !== boundary
           ? (lineRow ?? undefined)
@@ -2652,12 +2681,14 @@ function ThreadMessages({
     // Back/Forward returns once to where this visit was left: its row, with
     // the branch holding it reopened, or else its nearest ancestor shown.
     // When neither is loaded the visit opens again as it first did.
-    if (
-      navigation &&
-      returning &&
-      restoredVisit.current !== navigation.signal
-    ) {
-      const { anchor } = navigation.position(THREAD_PLACE) as ThreadPlace;
+    const traversed =
+      returning && restoredVisit.current !== navigation?.signal
+        ? navigation
+        : undefined;
+    if (traversed || keptPlace) {
+      const anchor = traversed
+        ? (traversed.position(THREAD_PLACE) as ThreadPlace).anchor
+        : keptPlace;
       const closed = anchor
         ? tree.ancestors(anchor.id).filter((id) => !expanded.has(id))
         : [];
@@ -2689,22 +2720,26 @@ function ThreadMessages({
             return;
           }
         }
-        if (!restoredId) {
+        if (!restoredId && traversed) {
           revealed.current = undefined;
-          setLostPlace(navigation.signal);
+          setLostPlace(traversed.signal);
           return;
         }
-        restoredVisit.current = navigation.signal;
+        if (!restoredId) {
+          setLeftPlace(undefined);
+          return;
+        }
         restoredRow.current = {
-          signal: navigation.signal,
+          signal: navigation?.signal,
           id: restoredId,
           grouped: !!foldedGroupOf(restoredId) || kept.has(restoredId),
         };
       } else {
-        restoredVisit.current = navigation.signal;
         restoredRow.current = undefined;
         controller.followLatest();
       }
+      if (traversed) restoredVisit.current = traversed.signal;
+      else setLeftPlace(undefined);
       if (!routePending) controller.markLanded();
       return;
     }
@@ -2790,6 +2825,7 @@ function ThreadMessages({
     expandedActivity,
     boundary,
     unreadBoundary,
+    keptPlace,
     restSheet,
   ]);
   // A reply-hold release remounts the composer below the history, and the

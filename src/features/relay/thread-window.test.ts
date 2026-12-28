@@ -1875,6 +1875,85 @@ it("leaves a failed read view to its establishment refresh on reconnect, and to 
   }
 });
 
+it("keeps a closed read view live, then opens it with what arrived and reads only for a missing parent", async () => {
+  const parent = filler(0);
+  const rows = [parent, ...Array.from({ length: 12 }, (_, n) => filler(n + 1))];
+  const h = await setup(serving(rows));
+  h.view.dispose();
+  const open = () => h.session.thread(channel, root.id, { reading: true });
+  const first = open();
+  await first.refresh();
+  first.place = { id: rows[5]?.id ?? "", top: 12, ancestors: [] };
+  const place = first.place;
+  const heard = vi.fn();
+  first.subscribe(heard);
+  const sent = h.requests.length;
+  first.dispose();
+  const child = nested("child", 100, parent.id);
+  for (const event of [filler(99), child])
+    h.traffic.receive([event], { phase: "live", channelId: channel });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(heard).not.toHaveBeenCalled();
+  expect(h.requests).toHaveLength(sent);
+  const view = open();
+  // Closing the earlier opening again leaves this one alone.
+  first.dispose();
+  expect(view.place).toEqual(place);
+  expect(view.snapshot()).toMatchObject({ status: "ready" });
+  expect(view.snapshot().resumed).toBeUndefined();
+  expect(view.snapshot().replies.map((row) => row.id)).toEqual(
+    expect.arrayContaining([filler(99).id, child.id]),
+  );
+  await view.refresh();
+  await vi.waitFor(() =>
+    expect(view.snapshot().replies.map((row) => row.id)).toContain(parent.id),
+  );
+  expect(windows(h.requests.slice(sent))).toEqual([50]);
+  await view.refresh();
+  expect(windows(h.requests.slice(sent)).length).toBeGreaterThan(1);
+  view.dispose();
+});
+
+it.each([
+  "a renewed stream",
+  "lost access to another channel",
+  "a cleared cache",
+  "two threads closed after it",
+])(
+  "reads nothing for a closed read view, and reads the thread afresh after %s",
+  async (cause) => {
+    const other = "00000000-0000-0000-0000-00000000000c";
+    const roots = ["b", "c"].map((name) => message(author, channel, name, 1));
+    const h = await setup((f) =>
+      f.ids
+        ? [root, ...roots].filter((event) => f.ids?.includes(event.id))
+        : serving([filler(0), ...roots])(f),
+    );
+    h.view.dispose();
+    h.traffic.receive([roster(relay, other, [viewer.pubkey])]);
+    const first = h.session.thread(channel, root.id, { reading: true });
+    await first.refresh();
+    first.dispose();
+    if (cause === "two threads closed after it")
+      for (const { id } of roots) {
+        const later = h.session.thread(channel, id, { reading: true });
+        await later.refresh();
+        later.dispose();
+      }
+    const sent = h.requests.length;
+    if (cause === "a renewed stream") h.traffic.established(channel);
+    else if (cause === "a cleared cache") await h.clearCache();
+    else if (cause === "lost access to another channel")
+      h.traffic.receive([roster(relay, other, [], 1_700_000_001)]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(windows(h.requests.slice(sent))).toEqual([]);
+    const view = h.session.thread(channel, root.id, { reading: true });
+    await view.refresh();
+    expect(windows(h.requests.slice(sent))).toHaveLength(1);
+    view.dispose();
+  },
+);
+
 it("reads a page a person asks for in place of a read view's read for a missing parent, once", async () => {
   const parent = filler(0);
   const rows = [
@@ -1943,6 +2022,9 @@ it("waits for a reopened read view's first read before reading for a missing par
   await first.refresh();
   expect(first.snapshot().seeking).toBeUndefined();
   first.dispose();
+  // It missed a refresh, so the thread is read afresh.
+  h.traffic.established(channel);
+  await new Promise((resolve) => setTimeout(resolve, 0));
   // A reply to a parent outside the loaded page arrives while it is closed,
   // beside the root: the reopened view takes both before it reads.
   rows.push(child);
@@ -2834,6 +2916,9 @@ it("reopens a long thread with the message found before, until it asks again", a
     expect(first.snapshot().earlierOwn).toMatchObject({ id: latest.id }),
   );
   first.dispose();
+  // It missed a refresh, so the thread is read afresh.
+  h.traffic.established(channel);
+  await new Promise((resolve) => setTimeout(resolve, 0));
   let release!: () => void;
   hold = new Promise<void>((resolve) => {
     release = resolve;

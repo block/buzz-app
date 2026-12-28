@@ -128,6 +128,8 @@ export type ThreadView = {
   loadMore(through?: () => number): Promise<void>;
   /** Change exact selection only when verified ancestry belongs to this thread. */
   retarget(messageId: string, signal: AbortSignal): Promise<ThreadRetarget>;
+  /** Where a kept view's reader left it: see `RelaySession.thread`'s `reading`. */
+  place?: { id: string; top: number; ancestors: readonly string[] } | undefined;
   dispose(): void;
 };
 /** Why an exact read can't show its target: this channel holds no such message
@@ -324,8 +326,12 @@ export function createThreadView({
   /** When the refresh whose replies the view holds started. */
   let readAt = -Infinity;
   let catchingUp: AbortController | undefined;
+  let paused = false;
+  /** A paused view has evidence it has not published. */
+  let unpublished = false;
   let controller: AbortController | undefined;
-  /** A refresh requested while a read runs; the stream's return carries over. */
+  /** A refresh requested while a read runs or the view is paused; the stream's
+   * return carries over. Only a view that stays open runs it. */
   let again: false | "refresh" | "established" = false;
   /** An older page asked for while a read runs or a quiet failure waits, read
    * after it: `true`, or the frontier to read to. */
@@ -688,6 +694,7 @@ export function createThreadView({
     const level = subthreadId ?? root;
     if (
       disposed ||
+      paused ||
       !viewer ||
       !root ||
       !level ||
@@ -775,6 +782,7 @@ export function createThreadView({
       if (isTransientThreadError(error)) ownLookup = undefined;
     } finally {
       if (!signal.aborted) ownStaged = [];
+      owned.abort();
     }
     ownSettled = true;
     publish();
@@ -825,9 +833,13 @@ export function createThreadView({
     const incoming = related(fresh);
     if (!incoming.length) return;
     if (retain(union(remote, incoming))) {
-      publish();
+      changed();
       advance();
     }
+  }
+  function changed() {
+    if (paused) unpublished = true;
+    else publish();
   }
   /** Reads the next older page once no read runs or waits on recovery: one
    * asked for, else, in the background, one that may hold the parent of a
@@ -1096,7 +1108,7 @@ export function createThreadView({
     id: string,
     signal: AbortSignal,
   ): Promise<ThreadRetarget> {
-    if (disposed || localHistory || signal.aborted || !canAccess())
+    if (disposed || paused || localHistory || signal.aborted || !canAccess())
       return "cancelled";
     if (!/^[0-9a-f]{64}$/.test(id)) return "unavailable";
     // A route hint is never evidence that two messages belong to one thread.
@@ -1177,7 +1189,10 @@ export function createThreadView({
       .then((events) => {
         if (!disposed && !owned.signal.aborted && canAccess()) admit(events);
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (catchingUp === owned) catchingUp = undefined;
+      });
   }
   async function run(
     replace: boolean,
@@ -1188,13 +1203,13 @@ export function createThreadView({
   ) {
     if (disposed || localHistory) return;
     // A read someone asked for takes the place of one for a missing parent.
-    if (controller && controller === seek) controller.abort();
-    else if (controller) {
+    if (paused || (controller && controller !== seek)) {
       if (established) again = "established";
       else if (replace) again ||= "refresh";
       else older = through ?? (older || true);
       return;
     }
+    controller?.abort();
     if (!canAccess()) {
       purge();
       return;
@@ -1751,7 +1766,7 @@ export function createThreadView({
         next.length !== localInputs.length ||
         next.some((item, index) => item !== localInputs[index])
       )
-        publish();
+        changed();
     },
     /** For session recovery: a transient failure waits for `retry`. */
     recovery: (): RecoveryStatus =>
@@ -1783,7 +1798,27 @@ export function createThreadView({
     /** Profiles change the rows only through an owner the fold looked up. */
     ownersChanged() {
       for (const [pubkey, owner] of owners)
-        if (agentOwner?.(pubkey) !== owner) return publish();
+        if (agentOwner?.(pubkey) !== owner) return changed();
+    },
+    /** Ready, with no read running, due or failed. A paused view no longer is
+     * once it misses a read. */
+    settled: () =>
+      snapshot.status === "ready" &&
+      !controller &&
+      !selectionController &&
+      !catchingUp &&
+      !failed &&
+      !again &&
+      (!ownLookup || ownLookup.signal.aborted) &&
+      (ownSettled || !ownWanted),
+    /** For a settled view nobody shows: it keeps taking live evidence, but
+     * folds, publishes and reads nothing until it resumes. */
+    pause(next: boolean) {
+      paused = next;
+      if (paused) return;
+      if (unpublished) publish();
+      unpublished = false;
+      advance();
     },
     view: {
       snapshot: () => snapshot,

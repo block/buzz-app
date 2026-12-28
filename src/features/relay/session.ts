@@ -219,6 +219,7 @@ import {
   deletionTargets,
   resumeAfter,
   type ThreadResume,
+  type ThreadView,
 } from "./threads";
 import { ByteLru } from "./budget";
 import { runtimePerformance } from "../developer/runtime-performance";
@@ -327,6 +328,14 @@ function isOwnReadStateFilter(filter: ReadFilter, viewer: string | undefined) {
   );
 }
 
+/** How many closed threads stay live for a return. */
+const KEPT_THREADS = 2;
+type KeptThread = {
+  place: ThreadView["place"];
+  /** Shows the view again, or disposes it if it missed a read. */
+  open(latestOwn?: () => boolean): ThreadView | undefined;
+  dispose(): void;
+};
 /** Compose once per relay/viewer. Plugins get one interface; the host owns disposal. */
 type AgentMessageAddress = Readonly<{
   channel: string;
@@ -551,6 +560,8 @@ export function createRelaySession(
   /** Recently closed threads, so reopening one shows it at once. Memory only;
    * dropped with any access change. */
   const resumes = new ByteLru<ThreadResume>(32, 8 * 1024 * 1024);
+  /** The last `KEPT_THREADS` threads closed settled, oldest first. */
+  const keptThreads = new Map<string, KeptThread>();
   const writer = transport?.writer;
   const ownerMentionStore =
     transport && writer
@@ -5182,7 +5193,9 @@ export function createRelaySession(
         openedRoot?: string | undefined;
         priority?: Priority;
         subthread?: boolean;
-        /** A person reads this view: see createThreadView's `recover`. */
+        /** A person reads this view: see createThreadView's `recover`. Closing
+         * one that shows a whole thread keeps it live, unshown and unread, for
+         * the next: that one opens ready, and its first refresh reads nothing. */
         reading?: boolean;
         /** Whether to look up the viewer's latest message when it is not
          * loaded, for a reply box that starts from it. Asked each time. See
@@ -5191,11 +5204,21 @@ export function createRelaySession(
         /** Project held history from local evidence without starting relay reads. */
         localOnly?: boolean;
       },
-    ) {
-      if (closed || views.size >= 64)
+    ): ThreadView {
+      if (closed || views.size - keptThreads.size >= 64)
         throw new Error("Relay view capacity unavailable");
       if (!/^[0-9a-f]{64}$/.test(messageId))
         throw new Error("Thread needs a valid message ID");
+      const key = `${channelId}:${messageId}`;
+      const keeps =
+        options?.reading &&
+        !options.exact &&
+        !options.subthread &&
+        !options.localOnly;
+      if (keeps) {
+        const view = keptThreads.get(key)?.open(options.latestOwn);
+        if (view) return view;
+      }
       const canDisplay = () => {
         if (closed || !canAccess(channelId)) return false;
         if (!options?.localOnly) return true;
@@ -5233,13 +5256,14 @@ export function createRelaySession(
           ? undefined
           : resumes.get(`${channelId}:${resumeId}`);
       const resume = saved && resumeAfter(saved, localHistory ?? retained);
+      let latestOwn = options?.latestOwn;
       const thread = createThreadView({
         channelId,
         messageId,
         relayAuthor: transport?.relayAuthor ?? "",
         signingAuthority: transport?.archiveAuthority,
         viewer: transport?.viewer,
-        latestOwn: options?.latestOwn,
+        latestOwn: () => !!latestOwn?.(),
         agentOwner: profiles.queries.owner,
         reader: options?.exact ? targetReader : verified,
         targetReader,
@@ -5269,7 +5293,13 @@ export function createRelaySession(
       });
       if (recheck) thread.invalidateDiscovery();
       threads.add(thread);
-      threadChannels.set(channelId, (threadChannels.get(channelId) ?? 0) + 1);
+      // Nobody sees a kept view, so its conversation is a background one.
+      const watch = (change: 1 | -1) => {
+        const open = (threadChannels.get(channelId) ?? 0) + change;
+        if (open) threadChannels.set(channelId, open);
+        else threadChannels.delete(channelId);
+      };
+      watch(1);
       localEpoch++;
       // Without its root retained, a first open admits none of these; a view
       // shown from a resume must not either, or a reply the relay no longer
@@ -5290,34 +5320,73 @@ export function createRelaySession(
       const unsubscribeOwner = profiles.queries.subscribe(thread.ownersChanged);
       let disposed = false;
       const dispose = () => {
-        // Navigation cancellation and effect cleanup may both dispose.
         if (disposed) return;
         disposed = true;
-        // Exact views neither use nor replace an ordinary thread's resume.
-        if (!options?.exact && !options?.localOnly) {
-          const key = `${channelId}:${messageId}`;
-          const resume =
-            !closed && !cacheClearing && canAccess(channelId)
-              ? thread.resume()
-              : undefined;
-          if (typeof resume === "object") resumes.set(key, resume);
-          else if (!resume) resumes.delete(key);
-        }
+        if (keptThreads.get(key) === kept) keptThreads.delete(key);
+        else watch(-1);
         thread.view.dispose();
         unsubscribe?.();
         unsubscribeOwner();
         observations.delete(receive);
         threads.delete(thread);
         threadRemovals++;
-        const open = (threadChannels.get(channelId) ?? 1) - 1;
-        if (open) threadChannels.set(channelId, open);
-        else threadChannels.delete(channelId);
         localEpoch++;
         views.delete(dispose);
         threadRecovery();
       };
       views.set(dispose, thread.purge);
-      return { ...thread.view, dispose };
+      const open = (current = false): ThreadView => {
+        let left = false;
+        const view: ThreadView = {
+          ...thread.view,
+          place: kept.place,
+          refresh(selection) {
+            if (!current) return thread.view.refresh(selection);
+            current = false;
+            return Promise.resolve();
+          },
+          dispose() {
+            // Navigation cancellation and effect cleanup may both dispose.
+            if (left || disposed) return;
+            left = true;
+            // Exact views neither use nor replace an ordinary thread's resume.
+            if (options?.exact || options?.localOnly) return dispose();
+            const resume =
+              !closed && !cacheClearing && canAccess(channelId)
+                ? thread.resume()
+                : undefined;
+            if (typeof resume === "object") resumes.set(key, resume);
+            else if (!resume) resumes.delete(key);
+            if (!keeps || typeof resume !== "object" || !thread.settled())
+              return dispose();
+            keptThreads.get(key)?.dispose();
+            thread.pause(true);
+            watch(-1);
+            kept.place = view.place;
+            keptThreads.set(key, kept);
+            if (keptThreads.size > KEPT_THREADS)
+              keptThreads.values().next().value?.dispose();
+          },
+        };
+        return view;
+      };
+      const kept: KeptThread = {
+        place: undefined,
+        dispose,
+        open(next) {
+          // One that missed a read costs less opened afresh.
+          if (!thread.settled()) {
+            dispose();
+            return;
+          }
+          keptThreads.delete(key);
+          watch(1);
+          latestOwn = next;
+          thread.pause(false);
+          return open(true);
+        },
+      };
+      return open();
     },
     channels: channelQueries,
     names: identityNames,

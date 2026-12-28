@@ -1182,6 +1182,66 @@ for (const { paneOpen, width } of [
     ).toHaveAccessibleName(/Observed unread replies/);
   });
 
+// The thread's data stays live behind the next channel: nothing there marks it
+// read, and coming back decides its unread line anew.
+test("a reply to a thread left open in another channel stays unread until return", async ({
+  page,
+  app,
+}) => {
+  await page.clock.install();
+  await open(page, app, { cold: true });
+  const root = app.histories
+    .get("primary/alpha")
+    .find((row) => row.content === "Thread root 1");
+  const panel = page.getByRole("complementary", {
+    name: "Thread",
+    exact: true,
+  });
+  const unread = () =>
+    page.evaluate(
+      (rootId) =>
+        window.fixtureRelay.snapshot().session.unread.snapshot({
+          kind: "thread",
+          channelId: "alpha",
+          rootId,
+        }).observedCount,
+      root.id,
+    );
+  await page
+    .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
+    .getByRole("button", { name: /^View thread:/ })
+    .click();
+  await expect.poll(unread).toBe(0);
+  await panel.getByRole("textbox").fill("Half a reply");
+  await page.locator("button[data-channel-id=beta]").click();
+  await expect(
+    page.getByRole("textbox", { name: "Message #Beta", exact: true }),
+  ).toBeFocused();
+  // Newer than the replies just read.
+  app.append(
+    "primary",
+    "alpha",
+    "While away",
+    true,
+    false,
+    root.id,
+    undefined,
+    [],
+    1700000500,
+  );
+  await expect.poll(unread).toBe(1);
+  // Longer than a visible reply takes to be read.
+  await page.clock.runFor(1500);
+  expect(await unread()).toBe(1);
+  await page.locator("button[data-channel-id=alpha]").click();
+  await expect(panel.getByText("While away", { exact: true })).toBeInViewport();
+  await expect(panel.getByLabel("Thread messages")).toContainText(
+    /Unread reply 1.*New messages.*While away/s,
+  );
+  await expect(panel.getByRole("textbox")).toHaveText("Half a reply");
+  await expect.poll(unread).toBe(0);
+});
+
 // A link to a message reads only the conversation it focuses: the channel's
 // already-open thread stays unread until the person goes there.
 test("opening a message link reads the channel but not its already-open thread", async ({

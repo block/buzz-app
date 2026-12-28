@@ -1,8 +1,6 @@
 import { Context } from "@deepseek-ai/cordis";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { nip19 } from "nostr-tools";
-import { hexToBytes } from "nostr-tools/utils";
 import * as claudeCode from "../bundled/claude-code";
 import * as codex from "../bundled/codex";
 import * as goose from "../bundled/goose";
@@ -16,6 +14,7 @@ import type { SyncedTeam } from "../features/agents/team-config";
 import { provideBundledFileWrites } from "../features/host/service";
 import { bundledOwner } from "../plugins/provenance";
 import { connectAgent, relayInfo } from "./agent-connection";
+import { secretOf } from "./agent-control";
 import { agentSigner } from "./agent-signer";
 import { watchArchive } from "./archive-watch";
 import { readConfig } from "./config-reader";
@@ -179,9 +178,7 @@ export async function run(root: string) {
   const loaded = service.types().map((type) => type.key);
   console.log(`Harnesses: ${loaded.join(", ") || "none"}`);
   const start = async (agent: HostedAgent) => {
-    const secret = agent.key.startsWith("nsec1")
-      ? (nip19.decode(agent.key as `nsec1${string}`).data as Uint8Array)
-      : hexToBytes(agent.key);
+    const secret = secretOf(agent.key);
     const signer = agentSigner(secret, agent.auth);
     const live = await connectAgent(signer, relay);
     const community = config.home({ pubkey: agent.pubkey, relay });

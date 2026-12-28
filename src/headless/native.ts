@@ -8,6 +8,7 @@ import type {
   Membership,
 } from "../features/agents/native";
 import type { RelayEvent } from "../features/relay/events";
+import { hostControl } from "./agent-control";
 import type { AgentGrant } from "./agent-store";
 
 /** A paired agent as the host runs it: its grant, key and community. */
@@ -44,7 +45,10 @@ export function headlessNative(
     return found;
   };
   const events = (list: readonly unknown[]) => list as RelayEvent[];
+  const { decodeControl, answerControl } = hostControl(agents);
   return {
+    decodeControl,
+    answerControl,
     memoryListing: (pubkey) => (_signal, slug, strong) =>
       client({ pubkey } as Membership).memories(slug, strong),
     list: async () =>

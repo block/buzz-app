@@ -1314,15 +1314,22 @@ export function createThreadView({
       const bound = served.find((event) => event.kind === 39007);
       if (!active() || !bound || !deletionTargets(served).has(id))
         return undefined;
-      const accepted = acceptTarget(served.filter((event) => event !== bound));
-      // Only replies that would show count: not hidden, nor deleted as well.
-      const remain =
-        !replace ||
-        foldMessages(channelId, relayAuthor, accepted, {
+      const more = threadBounds(bound) !== null;
+      // Only replies that would show count, folded as `publish` folds them:
+      // not hidden, nor deleted here or live.
+      const remain = (events: readonly RelayEvent[]) => {
+        if (!replace || more) return true;
+        const ids = new Set(events.map((event) => event.id));
+        return foldMessages(channelId, relayAuthor, union(remote, events), {
           includeReplies: true,
           signingAuthority,
-        }).some((row) => row.threadRootId === id);
-      return remain ? [...accepted, bound] : undefined;
+        }).some((row) => row.threadRootId === id && ids.has(row.id));
+      };
+      const candidates = served.filter((event) => event !== bound);
+      // Admission shares the deletion with other views, so decide first.
+      if (!remain(visible(candidates))) return undefined;
+      const accepted = acceptTarget(candidates);
+      return active() && remain(accepted) ? [...accepted, bound] : undefined;
     };
     // An exact view's first read reads the root its opening names while the
     // target read confirms it, saving a round trip; a different answer leaves

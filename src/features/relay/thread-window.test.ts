@@ -1317,10 +1317,11 @@ it.each(["its root", "its root, before the deletion", "a reply"])(
   },
 );
 
-it.each(["deleted too", "not visible here"])(
+it.each(["deleted too", "deleted live meanwhile", "not visible here"])(
   "keeps a deleted root unavailable when its only reply is %s",
   async (reason) => {
     const hidden = reason === "not visible here";
+    const live = reason === "deleted live meanwhile";
     const row = message(author, channel, "reply", 10, [
       ["e", root.id, "", "reply"],
       ...(hidden ? [["h", "00000000-0000-0000-0000-000000000001"]] : []),
@@ -1332,16 +1333,21 @@ it.each(["deleted too", "not visible here"])(
         content: "",
         tags: [["e", id]],
       });
-    const h = await setup((filter) =>
-      filter.ids
-        ? []
-        : [
-            row,
-            deletion(root.id),
-            ...(hidden ? [] : [deletion(row.id)]),
-            bounds(filter),
-          ],
-    );
+    let deleted = false;
+    const h = await setup((filter) => {
+      if (filter.ids) return deleted ? [] : [root];
+      if (!deleted) return [row, bounds(filter)];
+      // The window was read before the live deletion, and lands after it.
+      if (live) h.traffic.receive([deletion(row.id)]);
+      return [
+        row,
+        deletion(root.id),
+        ...(reason === "deleted too" ? [deletion(row.id)] : []),
+        bounds(filter),
+      ];
+    });
+    await h.view.refresh();
+    deleted = true;
     await h.view.refresh();
     expect(h.view.snapshot()).toMatchObject({
       status: "error",
@@ -1349,6 +1355,11 @@ it.each(["deleted too", "not visible here"])(
       replies: [],
       missing: true,
     });
+    // The rejected window tells no other view that the root was deleted.
+    h.view.dispose();
+    const reopened = h.session.thread(channel, root.id);
+    expect(reopened.snapshot().deletedRoot).toBeUndefined();
+    reopened.dispose();
   },
 );
 

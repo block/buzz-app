@@ -324,7 +324,7 @@ async function refreshNames(
       earlier = nameAdoptions.get(pubkey)
     )
       await earlier.catch(() => {});
-    if (!alive()) return false;
+    if (!alive() || session.lifetimeSignal.aborted) return false;
     const adopting = agents.adoptPublishedProfile(pubkey);
     nameAdoptions.set(pubkey, adopting);
     try {
@@ -334,8 +334,9 @@ async function refreshNames(
     }
     // A name the agent gave itself is listed now; its session's choices, if
     // that session lives on, show it even once this composer has closed.
-    const renamed = agents.find(pubkey)?.name !== FIRST_AGENT_NAME;
-    if (!alive() && !(renamed && !session.lifetimeSignal.aborted)) return false;
+    const listed = agents.find(pubkey)?.name;
+    const renamed = listed !== undefined && listed !== FIRST_AGENT_NAME;
+    if (session.lifetimeSignal.aborted || (!alive() && !renamed)) return false;
     await session.agentChoices.refresh(true, { fresh: true });
     return true;
   } catch (error) {

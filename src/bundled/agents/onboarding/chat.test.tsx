@@ -670,6 +670,23 @@ it.each([
   },
 );
 
+it("refreshes no choices once the composer closed and the agent's listing went while its check was reading", async () => {
+  const f = fixture([
+    row(agent, "Hi! What should I call you?"),
+    row(viewer, "Call yourself Pip"),
+    row(agent, "Pip it is, saved."),
+  ]);
+  f.publish("Pip");
+  const release = f.holdReads();
+  const composer = f.mountAccessory();
+  composer.unmount();
+  f.unlist();
+  release();
+  await settle();
+  await settle();
+  expect(f.refreshChoices).not.toHaveBeenCalled();
+});
+
 it.each(["the rollout turns off", "the composer closes"])(
   "checks no name and refreshes no choices once %s while the check on opening is still reading",
   async (ending) => {

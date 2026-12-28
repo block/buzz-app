@@ -5825,17 +5825,20 @@ export class AgentsService extends Service implements Agents {
     // written even when the row already looks right.
     const listed = this.rowOf(origin, pubkey);
     if (
-      acknowledged ||
-      listed?.name !== published.name ||
-      listed?.picture !== published.picture
-    )
-      await this.writeListing(origin, binding, {
+      (acknowledged ||
+        listed?.name !== published.name ||
+        listed?.picture !== published.picture) &&
+      // A newer record that arrived as this one was sent keeps the edit for
+      // the next relist, which writes over it.
+      !(await this.writeListing(origin, binding, {
         pubkey,
         name: published.name,
         ...(published.picture ? { picture: published.picture } : {}),
         runtime: agent.type,
         prior: listed?.prior,
-      });
+      }))
+    )
+      return false;
     if (acknowledged)
       // Kept if this fails: a later relist lists it again, harmlessly.
       await this.saveAcknowledged(
@@ -8688,21 +8691,24 @@ export class AgentsService extends Service implements Agents {
     origin: string,
     binding: Binding,
     entry: Omit<Listing, "head"> & { runtime: string },
-  ) {
-    if (this.isDeleting(origin, entry.pubkey)) return;
+  ): Promise<boolean> {
+    if (this.isDeleting(origin, entry.pubkey)) return false;
     const head = this.rowOf(origin, entry.pubkey)?.head;
     const written = await publishAgentRecord(
       binding.session,
       { ...entry, ...(head && { supersedes: head.created_at }) },
       binding.controller.signal,
     );
-    if (this.bound.get(origin)?.binding !== binding) return;
+    if (this.bound.get(origin)?.binding !== binding) return false;
     // A newer record from elsewhere may have arrived while this was sent.
     const row = Object.freeze({ ...entry, ...written });
     const listed = this.rowOf(origin, entry.pubkey);
-    if (!supersedesListing(listed, row)) return;
+    if (!supersedesListing(listed, row))
+      // Listed, unless that newer record is another than this one.
+      return !!listed?.head && listed.head.id === row.head?.id;
     this.setRow(origin, entry.pubkey, row);
     this.update();
+    return true;
   }
   /** Whether its Delete, or its leaving the community at `origin`, started
    * there; in its other communities it is still listed. */

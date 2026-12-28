@@ -23758,6 +23758,62 @@ it("keeps showing an acknowledged rename over live records and reconnect reads u
   );
 });
 
+it("keeps an acknowledged rename for the next relist when a newer record arrives live while its listing is sent", async () => {
+  const storage = memoryStorage();
+  const { service, plugin, session, listed, emit } = await setup({ storage });
+  keepListings(listed);
+  plugin.agents.register(cloud().type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  // A replica that hasn't seen the rename yet, so the listing waits.
+  publishProfile(session, { name: "Sky" });
+  await service.save(hostedKey, { name: "Sea" });
+  const edits = "buzz.agents.acknowledged-profiles.v1";
+  expect(storage.get(edits)).toContain(hostedKey);
+  // The profile now shows it, but another device's newer record arrives
+  // while this one's listing is being sent.
+  publishProfile(session, { name: "Sea" });
+  const later = Math.floor(Date.now() / 1000) + 60;
+  vi.mocked(records.publish).mockImplementationOnce(async (_, row) => {
+    emit({ events: [hosted("elsewhere", later, "Coral")] });
+    return written(row.supersedes);
+  });
+  await service.refresh({ fresh: true });
+  expect(storage.get(edits)).toContain(hostedKey);
+  expect(service.find(hostedKey)?.name).toBe("Sea");
+  // The next relist writes over that record, and the edit is done.
+  await service.refresh({ fresh: true });
+  await vi.waitFor(() => expect(storage.get(edits)).not.toContain(hostedKey));
+  expect(records.publish).toHaveBeenLastCalledWith(
+    session,
+    expect.objectContaining({ name: "Sea", supersedes: later }),
+    expect.any(AbortSignal),
+  );
+  expect(service.find(hostedKey)?.name).toBe("Sea");
+});
+
+it("finishes an acknowledged rename whose own record arrived live before its send returned", async () => {
+  const storage = memoryStorage();
+  const { service, plugin, session, listed, emit } = await setup({ storage });
+  keepListings(listed);
+  plugin.agents.register(cloud().type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  publishProfile(session, { name: "Sky" });
+  await service.save(hostedKey, { name: "Sea" });
+  publishProfile(session, { name: "Sea" });
+  vi.mocked(records.publish).mockImplementationOnce(async (_, row) => {
+    const sent = written(row.supersedes);
+    emit({ events: [hosted(sent.head.id, sent.head.created_at, "Sea")] });
+    return sent;
+  });
+  await service.refresh({ fresh: true });
+  await vi.waitFor(() =>
+    expect(storage.get("buzz.agents.acknowledged-profiles.v1")).not.toContain(
+      hostedKey,
+    ),
+  );
+  expect(service.find(hostedKey)?.name).toBe("Sea");
+});
+
 it("keeps showing an acknowledged rename while the relay still shows the profile from before it", async () => {
   const { service, plugin, session, listed } = await setup();
   keepListings(listed);

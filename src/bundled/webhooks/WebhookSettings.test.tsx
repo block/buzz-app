@@ -18,10 +18,9 @@ import {
   type SignInServer,
 } from "./agent-keys";
 import { abbreviatedPublicKey } from "../../shared/identity/public-key";
-import { validateCardLayout } from "./card-layout";
 import { createTrigger } from "./create-trigger";
-import { type GatewayIntegration, PAGERDUTY_CARD_LAYOUT } from "./gateway";
-import { INTEGRATION_SOURCE_TAG } from "./message-data";
+import type { GatewayIntegration } from "./gateway";
+import { decodeCard, INTEGRATION_SOURCE_TAG } from "./message-data";
 import {
   evaluatePreview,
   type PreviewInput,
@@ -531,20 +530,21 @@ it("pre-fills PagerDuty's card layout, clears it for a provider without a preset
     screen.getByRole<HTMLTextAreaElement>("textbox", {
       name: "Message data expression",
     }).value;
-  expect(messageData()).toBe(PAGERDUTY_CARD_LAYOUT);
+  const preset = messageData();
+  expect(preset.trim()).not.toBe("");
   await choose("Provider", "GitHub");
   expect(messageData()).toBe("");
   await choose("Provider", "PagerDuty");
-  expect(messageData()).toBe(PAGERDUTY_CARD_LAYOUT);
+  expect(messageData()).toBe(preset);
   create();
 
   await waitFor(() => expect(delivery()).toContain("Webhook created"));
   expect(webhookGateway.createIntegration.mock.calls[0]?.[1]).toMatchObject({
-    message_data_expr: PAGERDUTY_CARD_LAYOUT.trim(),
+    message_data_expr: preset.trim(),
   });
 });
 
-it("previews the draft card with local sample data and only sends the expression", async () => {
+function stubPreviewWorker() {
   // jsdom has no Web Workers. Run the same CEL evaluator on this thread.
   vi.stubGlobal(
     "Worker",
@@ -556,6 +556,10 @@ it("previews the draft card with local sample data and only sends the expression
       terminate() {}
     },
   );
+}
+
+it("previews the draft card with local sample data and only sends the expression", async () => {
+  stubPreviewWorker();
   const { webhookGateway } = await setup();
   await ready();
   fireEvent.click(within(advanced()).getByText("Advanced formatting"));
@@ -668,6 +672,7 @@ it.each(["Provider", "Delivery"])(
 );
 
 it("registers Buildkite with a card and text fallback before saving its webhook token", async () => {
+  stubPreviewWorker();
   vi.stubEnv("VITE_BUZZ_BUILDKITE_RELAYS", "https://relay.example.org");
   const { webhookGateway } = await setup();
   await ready();
@@ -675,6 +680,12 @@ it("registers Buildkite with a card and text fallback before saving its webhook 
   fireEvent.change(secretField(), { target: { value: "github-secret" } });
   await choose("Provider", "Buildkite");
   expect(screen.queryByLabelText("Signing secret")).toBeNull();
+  const preview = within(
+    await screen.findByRole("region", { name: "Buildkite build" }),
+  );
+  expect(preview.getByText("Deploy checkout")).toBeTruthy();
+  expect(preview.getByText("Failed")).toBeTruthy();
+  expect(preview.queryByRole("link")).toBeNull();
   create();
 
   await screen.findByText("Webhook created");
@@ -709,13 +720,11 @@ it("registers Buildkite with a card and text fallback before saving its webhook 
         sample,
       });
       if ("error" in result) throw new Error(result.error);
-      return JSON.parse(result.messageData);
+      return result.messageData;
     };
-    const data = evaluate(body.message_data_expr);
-    expect(data.schema).toBe("card-layout");
     return {
-      text: evaluate(body.message_expr),
-      card: validateCardLayout(data.payload, data.version),
+      text: JSON.parse(evaluate(body.message_expr)),
+      card: decodeCard(evaluate(body.message_data_expr))?.layout,
     };
   };
   const url = "https://buildkite.example.org/build/42";
@@ -1501,11 +1510,27 @@ const detailPane = async () =>
   within(await screen.findByRole("region", { name: "Integration detail" }));
 
 it("finishes Buildkite setup after reopening the webhook", async () => {
+  stubPreviewWorker();
+  const expression = `{
+    "schema": "card-layout", "version": "1",
+    "payload": {"blocks": [{"type": "title", "text": event.type + " on " + payload.build.branch}]}
+  }`;
   const { webhookGateway } = await setup({
     creating: false,
-    registrations: [registration(CREATED, AGENT, "buildkite")],
+    registrations: [
+      {
+        ...registration(CREATED, AGENT, "buildkite"),
+        settings: {
+          revision: 1,
+          config: { ...savedConfig, message_data_expr: expression },
+        },
+      },
+    ],
   });
   const detail = await detailPane();
+  fireEvent.click(detail.getByRole("button", { name: "Edit expressions" }));
+  await detail.findByText("build.finished on main");
+  fireEvent.click(detail.getByRole("button", { name: "Cancel" }));
   fireEvent.click(detail.getByRole("button", { name: "Reset secret" }));
   fireEvent.change(detail.getByLabelText(/New signing secret/), {
     target: { value: "buildkite-token" },

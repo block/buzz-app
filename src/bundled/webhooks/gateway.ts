@@ -11,12 +11,6 @@ export type UpdateBehaviour =
   | "reply_in_thread"
   | "update_message";
 
-export type WebhookGatewayProvider = Readonly<{
-  provider: string;
-  name: string;
-  secret: "required" | "optional" | "after" | "none";
-}>;
-
 const GATEWAY_MESSAGES: Readonly<Record<string, string>> = {
   not_integration_owner: "You don't own this webhook's source agent.",
   invalid_source_profile:
@@ -159,18 +153,6 @@ export async function listGatewayIntegrations(
   return integrations;
 }
 
-/** A custom sender has no product of its own to name in setup steps. */
-export function isVendor(provider: WebhookGatewayProvider) {
-  return provider.provider !== "internal";
-}
-
-export const PROVIDERS: readonly WebhookGatewayProvider[] = [
-  { provider: "pagerduty", name: "PagerDuty", secret: "optional" },
-  { provider: "github", name: "GitHub", secret: "required" },
-  { provider: "buildkite", name: "Buildkite", secret: "after" },
-  { provider: "internal", name: "Custom", secret: "optional" },
-];
-
 export const DELIVERY_MODES: readonly (readonly [DeliveryMode, string])[] = [
   ["channel_subscriptions", "Channel subscriptions"],
   ["caller_selects_channel", "Provider selects the destination channel"],
@@ -191,147 +173,6 @@ export type Expressions = Readonly<{
   messageData: string;
   groupId: string;
 }>;
-
-const DEFAULT_CHANNEL_EXPRESSION = "payload.data.channel";
-
-export const PAGERDUTY_CARD_LAYOUT = `{
-  "schema": "card-layout",
-  "version": "2",
-  "payload": {
-    "label": "PagerDuty incident",
-    "accent": payload.event.data.status == "triggered" ? "danger"
-      : payload.event.data.status == "acknowledged" ? "warning"
-      : payload.event.data.status == "resolved" ? "success" : "neutral",
-    "settled": payload.event.data.status == "resolved",
-    "blocks": [
-      {
-        "type": "header",
-        "text": "PagerDuty",
-        "icon": "pagerduty",
-        "reference": "#" + payload.event.data.id,
-        "status": payload.event.data.status == "triggered" ? "Triggered"
-          : payload.event.data.status == "acknowledged" ? "Acknowledged"
-          : payload.event.data.status == "resolved" ? "Resolved" : payload.event.data.status
-      },
-      {
-        "type": "title",
-        "text": payload.event.data.title,
-        "url": has(payload.event.data.html_url) ? payload.event.data.html_url : null
-      },
-      {
-        "type": "fields",
-        "items": [{
-          "label": "Service",
-          "value": payload.event.data.service.summary,
-          "url": has(payload.event.data.service.html_url) ? payload.event.data.service.html_url : null
-        }] + (has(payload.event.data.urgency) && type(payload.event.data.urgency) == string
-          ? [{"label": "Urgency", "value": payload.event.data.urgency}] : [])
-      },
-      {
-        "type": "actions",
-        "items": payload.event.data.status == "triggered" ? [{
-          "type": "button",
-          "label": "Acknowledge",
-          "action": {
-            "id": "pagerduty.incident.acknowledge",
-            "payload": {"incidentId": payload.event.data.id}
-          }
-        }] : payload.event.data.status == "acknowledged" ? [{
-          "type": "button",
-          "label": "Resolve",
-          "action": {
-            "id": "pagerduty.incident.resolve",
-            "payload": {"incidentId": payload.event.data.id}
-          }
-        }] : []
-      }
-    ]
-  }
-}`;
-
-// Buildkite can report a paused build as passed with blocked set to true.
-// Share the CEL predicates so the card and its plain-text fallback agree.
-const buildBlocked =
-  '(has(payload.build.blocked) && payload.build.blocked || payload.build.state == "blocked")';
-const pipelineName =
-  '(has(payload.pipeline.name) && type(payload.pipeline.name) == string && payload.pipeline.name != "" ? payload.pipeline.name : payload.pipeline.slug)';
-const hasBuildNumber =
-  "has(payload.build.number) && payload.build.number != null";
-const hasBranch =
-  'has(payload.build.branch) && type(payload.build.branch) == string && payload.build.branch != ""';
-const hasBuildUrl =
-  'has(payload.build.web_url) && type(payload.build.web_url) == string && payload.build.web_url != ""';
-
-const BUILDKITE_CARD_LAYOUT = `{
-  "schema": "card-layout",
-  "version": "1",
-  "payload": {
-    "label": "Buildkite build",
-    "accent": ${buildBlocked} ? "warning"
-      : payload.build.state == "failed" ? "danger"
-      : payload.build.state == "passed" ? "success" : "neutral",
-    "settled": !${buildBlocked} && payload.build.state in ["passed", "canceled", "skipped"],
-    "blocks": [
-      {
-        "type": "header",
-        "text": "Buildkite",
-        "reference": ${hasBuildNumber} ? "#" + string(payload.build.number) : dyn(null),
-        "status": ${buildBlocked} ? "Blocked"
-          : payload.build.state == "failed" ? "Failed"
-          : payload.build.state == "passed" ? "Passed"
-          : payload.build.state == "canceled" ? "Canceled"
-          : payload.build.state == "skipped" ? "Skipped" : payload.build.state
-      },
-      {
-        "type": "title",
-        "text": ${pipelineName},
-        "url": ${hasBuildUrl} ? payload.build.web_url : null
-      },
-      {
-        "type": "fields",
-        "items": ${hasBranch} ? [{"label": "Branch", "value": payload.build.branch}] : []
-      }
-    ]
-  }
-}`;
-
-export const PROVIDER_DEFAULTS: Readonly<
-  Record<string, Expressions & { behaviour: UpdateBehaviour }>
-> = {
-  buildkite: {
-    channel: "",
-    message: `'Build ' + ${pipelineName}
-      + (${hasBuildNumber} ? ' #' + string(payload.build.number) : '')
-      + ' ' + (${buildBlocked} ? 'blocked' : payload.build.state)
-      + (${hasBranch} ? ' on ' + payload.build.branch : '')
-      + (${hasBuildUrl} ? '\\n' + payload.build.web_url : '')`,
-    messageData: BUILDKITE_CARD_LAYOUT,
-    groupId: "",
-    behaviour: "new_message",
-  },
-  internal: {
-    channel: DEFAULT_CHANNEL_EXPRESSION,
-    message: "payload.message",
-    messageData: "",
-    groupId: "",
-    behaviour: "new_message",
-  },
-  pagerduty: {
-    channel: DEFAULT_CHANNEL_EXPRESSION,
-    message:
-      '"PagerDuty " + payload.event.data.status + ": " + payload.event.data.title',
-    messageData: PAGERDUTY_CARD_LAYOUT,
-    groupId: "payload.event.data.id",
-    behaviour: "update_message",
-  },
-};
-
-export const DEFAULT_EXPRESSIONS: Expressions = {
-  channel: DEFAULT_CHANNEL_EXPRESSION,
-  message: "",
-  messageData: "",
-  groupId: "",
-};
 
 export function configureBody(
   input: Readonly<{

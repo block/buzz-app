@@ -17,6 +17,8 @@ export type Access =
   | { state: "notAdminApi" }
   | { state: "unreachable"; failure: StaffFailure };
 
+type Denied = (target: StaffTarget) => Promise<boolean>;
+
 type Discovery = {
   relay: string;
   origin: string | null | "pending" | "error";
@@ -30,6 +32,8 @@ type Discovery = {
 export function createStaff(
   backend: RelayStaffBackend,
   target: () => StaffTarget | null,
+  /** Spares the admin host a request it would refuse; see `relayDeniesStaff`. */
+  denied: Denied = async () => false,
 ) {
   const listeners = new Set<() => void>();
   const access = new Map<string, Access>();
@@ -136,7 +140,8 @@ export function createStaff(
   };
 
   /**
-   * Signed probe. Reuses a remembered result unless `force`; a forced
+   * Signed probe, skipped for a signer the relay says is not staff.
+   * Reuses a remembered result unless `force`; a forced
    * re-probe keeps the current result on screen until the new one lands.
    */
   const probe = async (context: StaffContext, force = false) => {
@@ -150,10 +155,9 @@ export function createStaff(
     const attempt = (attempts.get(id) ?? 0) + 1;
     attempts.set(id, attempt);
     emit();
-    const outcome = await backend.request(context, { route: "probe" });
+    const next = await ask(backend, denied, context);
     if (disposed || attempts.get(id) !== attempt) return;
     probing.delete(id);
-    const next = toAccess(outcome);
     // An unchanged role keeps the same session, so its reads do not rerun.
     const previous = access.get(id);
     if (!sameAccess(previous, next)) access.set(id, next);
@@ -260,6 +264,15 @@ export function createStaff(
   };
 }
 export type Staff = ReturnType<typeof createStaff>;
+
+async function ask(
+  backend: RelayStaffBackend,
+  denied: Denied,
+  context: StaffContext,
+): Promise<Access> {
+  if (await denied(context)) return { state: "denied" };
+  return toAccess(await backend.request(context, { route: "probe" }));
+}
 
 function toAccess(
   outcome: Awaited<ReturnType<RelayStaffBackend["request"]>>,

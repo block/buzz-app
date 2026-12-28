@@ -46,9 +46,13 @@ function setup(available = true) {
   const rosterGate = deferred<ReturnType<typeof roster>>();
   const read = vi.fn(() => rosterGate.promise);
   // Retry confirms with the writer's answer.
-  const readRemote = vi.fn(
+  const readRoster = vi.fn(
     (_filters: unknown, _options: unknown) => rosterGate.promise,
   );
+  /** An older relay has no staff role answer. */
+  const staffRole = vi.fn(async (): Promise<unknown[]> => []);
+  const readRemote = (filters: { kinds: number[] }[], options: unknown) =>
+    filters[0]?.kinds[0] === 39012 ? staffRole() : readRoster(filters, options);
   let connection = {
     status: "ready",
     generation: 1,
@@ -92,7 +96,8 @@ function setup(available = true) {
   return {
     access,
     read,
-    readRemote,
+    readRemote: readRoster,
+    staffRole,
     request,
     discover,
     roster,
@@ -321,5 +326,61 @@ it("treats an unpublished member list as unavailable rather than a retryable fai
   );
   expect(f.access.membership.snapshot().error).toBeFalsy();
   release();
+  f.access.dispose();
+});
+
+const staffRole = (role: string | null, over = {}) => ({
+  id: "d".repeat(64),
+  pubkey: authority,
+  kind: 39012,
+  created_at: 1,
+  content: JSON.stringify({ role }),
+  sig: "",
+  tags: [
+    ["d", viewer],
+    ["p", viewer],
+  ],
+  ...over,
+});
+
+it("asks the admin host nothing for someone the relay says is not staff", async () => {
+  const f = setup();
+  f.staffRole.mockResolvedValue([staffRole(null)]);
+  const release = f.access.staff.ensure();
+  await vi.waitFor(() =>
+    expect(f.access.status("buzz.relay-staff")).toBe("denied"),
+  );
+  expect(f.request).not.toHaveBeenCalled();
+
+  // A promotion shows the next time Settings opens.
+  release();
+  f.staffRole.mockResolvedValue([staffRole("moderator")]);
+  f.probeGate.resolve({ ok: true, value: probe });
+  f.access.staff.ensure();
+  await vi.waitFor(() =>
+    expect(f.access.status("buzz.relay-staff")).toBe("allowed"),
+  );
+  f.access.dispose();
+});
+
+it.each([
+  ["answer is empty", async () => []],
+  ["answer fails", async () => Promise.reject(new Error("503"))],
+  [
+    "answer is signed by someone else",
+    async () => [staffRole(null, { pubkey: viewer })],
+  ],
+  [
+    "answer is about someone else",
+    async () => [staffRole(null, { tags: [["p", authority]] })],
+  ],
+])("lets the admin host decide when the relay's %s", async (_name, answer) => {
+  const f = setup();
+  f.staffRole.mockImplementation(answer);
+  f.probeGate.resolve({ ok: true, value: probe });
+  f.access.staff.ensure();
+  await vi.waitFor(() =>
+    expect(f.access.status("buzz.relay-staff")).toBe("allowed"),
+  );
   f.access.dispose();
 });

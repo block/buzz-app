@@ -26,7 +26,7 @@ import { flatChannel, soloChat } from "./solo-chat";
 import type { AgentStore } from "./state";
 import { memoryStorage } from "./test-fakes";
 import { fileStore } from "../../headless/file-store";
-import { copyFile, mkdtemp } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RelayData } from "../relay/service";
@@ -1033,13 +1033,16 @@ type Ending =
  * then ends as `ending` says and starts again on the same file. Its relay
  * then replays A beside C, unseen, from the very second the new listener
  * starts at. Gives what the last start ran. `earlier` is how long before
- * A's second the first start was. */
+ * A's second the first start was. With `replayFirst`, the first start
+ * reads its second before A arrives, and the replay comes before the
+ * restarted listener registers, with C already in history. */
 let restarts = 0;
 async function restartedHost(
   ending: Ending,
   resumes = true,
   resumesAfter = resumes,
   earlier = 10_000,
+  replayFirst = false,
 ) {
   const now = Date.now();
   // Ten seconds earlier, the first start saves A as heard past its
@@ -1082,7 +1085,12 @@ async function restartedHost(
       return new Promise<void>((done) => (finish = done));
     });
   /** Starts again on `file`, its relay holding `history`. */
-  const restart = async (file: string, history: RelayEvent[], held = false) => {
+  const restart = async (
+    file: string,
+    history: RelayEvent[],
+    held = false,
+    early?: RelayEvent[],
+  ) => {
     // `vi.waitFor` moves the faked clock; the listener starts in A's second.
     vi.setSystemTime(now);
     const next = await setup({
@@ -1100,10 +1108,20 @@ async function restartedHost(
     mine.fake.history.push(...history);
     next.settleStartup();
     vi.setSystemTime(now);
+    if (early) mine.fake.emit({ events: early, replay: true });
     const disconnect = connectAgent(next.service, agent, live(mine));
     await settle();
     return { ...next, mine, disconnect };
   };
+  // The service's own tick, to run once more within A's second.
+  const ticks: (() => void)[] = [];
+  const setInterval = globalThis.setInterval;
+  const spy = vi.spyOn(globalThis, "setInterval").mockImplementation(((
+    ...args: Parameters<typeof setInterval>
+  ) => {
+    if (args[1] === 5_000) ticks.push(args[0] as () => void);
+    return setInterval(...args);
+  }) as typeof setInterval);
   // It starts as a host does, its plugins still loading.
   const first = await setup({
     storage: fileStore(path),
@@ -1112,14 +1130,26 @@ async function restartedHost(
     starting: true,
     attention: false,
   });
+  spy.mockRestore();
   hold(first.run);
   await vi.waitFor(() =>
     expect(first.service.snapshot().running).toHaveLength(1),
   );
-  first.settleStartup();
+  // As on the host, its own connection is up before startup settles.
   const before = own(bot);
   const disconnect = connectAgent(first.service, agent, live(before));
+  first.settleStartup();
   vi.setSystemTime(now);
+  // Its first read of mentions ends before A comes: each tick starts one
+  // only once the last set the stream up, however slow the machine.
+  if (replayFirst) {
+    for (let i = 0; i < 3; i++) {
+      await settle();
+      vi.setSystemTime(now);
+      ticks.at(-1)?.();
+    }
+    await settle();
+  }
   const a = posted("a");
   const b = posted("b");
   const c = posted("c");
@@ -1135,6 +1165,10 @@ async function restartedHost(
     // The file as the crash leaves it, the moment Stop answered.
     restartPath = `${path}.crashed`;
     await copyFile(path, restartPath);
+    if (replayFirst)
+      expect(await readFile(restartPath, "utf8")).toMatch(
+        new RegExp(`read\\\\*":${Math.floor(now / 1000)}\\b`),
+      );
     // What the crashed copy does after that never reaches the copied file.
     await first.ctx.fiber.dispose();
   } else {
@@ -1164,9 +1198,11 @@ async function restartedHost(
     await settle();
     await second.ctx.fiber.dispose();
     last = await restart(restartPath, [a, b, c]);
-  } else last = await restart(restartPath, [a, b]);
+  } else if (replayFirst)
+    last = await restart(restartPath, [a, b, c], false, [a, c]);
+  else last = await restart(restartPath, [a, b]);
   // Replayed once beside C, unseen; A gets every chance to run again.
-  last.mine.fake.emit({ events: [a, c], replay: true });
+  if (!replayFirst) last.mine.fake.emit({ events: [a, c], replay: true });
   await vi.waitFor(() => expect(ids(last.run)).toContain("c")).catch(() => {});
   await settle();
   vi.useRealTimers();
@@ -1233,6 +1269,13 @@ it("resumes nothing kept once the host turns auto-resume off", async () => {
 
 it("skips a stopped mention but runs an unseen one from the first start's second", async () => {
   expect(await restartedHost("stopped, crashed", true, true, 0)).toEqual([
+    "b",
+    "c",
+  ]);
+});
+
+it("runs an unseen first-second mention replayed before the restarted host listens", async () => {
+  expect(await restartedHost("stopped, crashed", true, true, 0, true)).toEqual([
     "b",
     "c",
   ]);

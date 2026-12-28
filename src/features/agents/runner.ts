@@ -2917,6 +2917,17 @@ export class AgentRunners {
           (roster === "idle" || roster === "pending")
         )
           continue;
+        // The process before a restart may have read this very second, but
+        // a mention replayed here before registration was not heard: read it
+        // again, keeping the IDs it heard.
+        if (mentions && !pass && community.connection.rosterFirst) {
+          const mentionKey = streamKey(runner.key, MENTIONS);
+          const prior = this.checkpoints[mentionKey];
+          if (prior?.read === since) {
+            const { read: _, ...rest } = prior;
+            this.setCheckpoint(mentionKey, rest);
+          }
+        }
         const listeningSince = Math.max(
           since,
           runner.recoveredHarnessAt ?? since,

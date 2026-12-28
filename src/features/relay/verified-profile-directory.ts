@@ -464,6 +464,8 @@ export function createVerifiedProfileDirectory(
     /** Whether a head is held for `subject`: its snapshot entry, or its absence
      * for an inactive or malformed head, is then the answer. */
     holds: (subject: string) => enabled && !!heads.peek(subject),
+    /** Include inactive and malformed heads, which also supersede older names. */
+    head: (subject: string) => (enabled ? heads.peek(subject) : undefined),
     /** Up to `count` held heads, least valued first, for the device mirror:
      * protected identities last, the rest by least recent ensure. */
     heads(count: number) {

@@ -934,6 +934,7 @@ export function createProfileDirectory(
           return event ? [event] : [];
         });
     },
+    verifiedHead: (pubkey: string) => verified?.head(pubkey),
     /** Up to `count` held verified heads, for the device mirror. */
     verifiedHeads: (count: number) => verified?.heads(count) ?? [],
     /** Verified heads an earlier session saved, shown as cached until checked. */

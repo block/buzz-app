@@ -4950,8 +4950,11 @@ export function createRelaySession(
       ),
     uniqueVerifiedUsername: (username: string, signal: AbortSignal) =>
       finiteRead(undefined, { signal }, (active) =>
-        searchProfiles.uniqueVerifiedUsername(username, active, (key) =>
-          archiveHides(archives.queries, key, transport?.viewer),
+        searchProfiles.uniqueVerifiedUsername(
+          username,
+          active,
+          (key) => archiveHides(archives.queries, key, transport?.viewer),
+          profiles,
         ),
       ),
     /** A fresh verified remote page under the normal access guards, without

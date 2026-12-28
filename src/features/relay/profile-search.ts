@@ -2,6 +2,7 @@ import { PROFILE_CACHE_BASE } from "./budget";
 import { ReadError } from "./errors";
 import type { Profile } from "./contracts";
 import { newer, type RelayEvent } from "./events";
+import type { ProfileDirectory } from "./profile-directory";
 import { foldProfiles } from "./profiles";
 import type { RelayReader } from "./reader";
 import {
@@ -241,6 +242,7 @@ export function createProfileSearch(
     username: string,
     signal: AbortSignal,
     isArchived: (pubkey: string) => boolean = () => false,
+    directory?: ProfileDirectory,
   ) {
     const current = authority();
     if (!current?.searchable || !fallback.searchProfiles)
@@ -249,7 +251,8 @@ export function createProfileSearch(
     // the 100-person lookup across four pages and count people, not events.
     const limit = 25;
     const seen = new Set<string>();
-    const matches: string[] = [];
+    const revision = directory?.queries.verifiedRevision?.() ?? 0;
+    const matches: [string, RelayEvent][] = [];
     for (let page = 1; page <= PROFILE_SEARCH_MAX / limit; page++) {
       const events = await fallback.searchProfiles(username, limit, page, {
         signal,
@@ -271,12 +274,22 @@ export function createProfileSearch(
           verifiedProfile(head, current, true)?.username !== username
         )
           continue;
-        matches.push(pubkey);
+        matches.push([pubkey, head]);
       }
       if (people.size < limit || pastExactNames(username, events, people)) {
         // Use one archive snapshot for all pages, even if it changed mid-read.
-        const active = matches.filter((key) => !isArchived(key));
-        return active.length === 1 ? active[0] : undefined;
+        const active = matches.filter(([key]) => !isArchived(key));
+        if (active.length !== 1 || !active[0]) return;
+        const [pubkey, match] = active[0];
+        // Recheck after the last page. A live rename or revocation can
+        // supersede the search result even before the directory publishes.
+        const held = directory?.verifiedHead(pubkey);
+        if (!held && directory?.queries.verifiedSince?.(pubkey, revision))
+          throw new Error("The verified profile changed during search.");
+        const latest = newer(held, match);
+        return verifiedProfile(latest, current, true)?.username === username
+          ? pubkey
+          : undefined;
       }
     }
   }

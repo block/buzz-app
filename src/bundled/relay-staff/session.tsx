@@ -76,6 +76,8 @@ export async function retryStaffRead<T>(
 export type Session = {
   staff: Staff;
   context: StaffContext;
+  /** False when the relay's admin auth is disabled: the console is read-only. */
+  canMutate: boolean;
   isOperator: boolean;
   /** Writes for this context; see `Staff.writes`. */
   writes: Writes;
@@ -103,7 +105,7 @@ export function useSession() {
 export function createSession(
   staff: Staff,
   context: StaffContext,
-  role: StaffRole,
+  role: StaffRole | null,
 ): Session {
   const checked = (failure: StaffFailure | null) => {
     if (failure?.authLost) staff.reprobe(context);
@@ -112,6 +114,7 @@ export function createSession(
     staff,
     context,
     writes: staff.writes(context),
+    canMutate: role !== null,
     isOperator: role === "operator",
     async request(request) {
       const outcome = await staff.backend.request(context, request);

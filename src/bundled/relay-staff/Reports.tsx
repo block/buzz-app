@@ -215,7 +215,7 @@ function ReportDetail({
   onBack(): void;
   onChanged(): void;
 }) {
-  const { context } = useSession();
+  const { context, canMutate } = useSession();
   const [detail, reload] = useRead({ route: "getReport", id }, [context, id]);
   const notify = useToastNotification();
   const changed = () => {
@@ -315,12 +315,13 @@ function ReportDetail({
               <Enforcement reportId={report.id} action={report.activeAction} />
             )}
             {/* A reopened report may carry succeeded history and still be open. */}
-            {report.status === "open" && (
+            {canMutate && report.status === "open" && (
               <Resolve key={report.id} report={report} />
             )}
-            {["resolved", "dismissed", "escalated"].includes(report.status) && (
-              <Reopen report={report} />
-            )}
+            {canMutate &&
+              ["resolved", "dismissed", "escalated"].includes(
+                report.status,
+              ) && <Reopen report={report} />}
           </>
         )}
       </Loaded>
@@ -416,6 +417,7 @@ function Enforcement({
   reportId: string;
   action: ActionRecordDto;
 }) {
+  const { canMutate } = useSession();
   const write = useWrite<CancelRequest>(`cancel ${reportId}`);
   const cancel = () =>
     write.run({ route: "cancelReport", id: reportId, actionId: action.id });
@@ -436,7 +438,7 @@ function Enforcement({
         </span>
       </p>
       {message && <p className="text-caption text-secondary">{message}</p>}
-      {action.status === "failed" && (
+      {action.status === "failed" && canMutate && (
         <Button size="sm" loading={write.busy} onClick={() => cancel()}>
           Cancel and reopen
         </Button>

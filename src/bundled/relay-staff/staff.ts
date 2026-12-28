@@ -15,7 +15,8 @@ export type StaffTarget = { relay: string; signer: string };
 
 export type Access =
   | { state: "probing" }
-  | { state: "authorized"; role: StaffRole }
+  /** A null role: the relay's admin auth is disabled, so the console is read-only. */
+  | { state: "authorized"; role: StaffRole | null }
   | { state: "denied" }
   | { state: "notAdminApi" }
   | { state: "unreachable"; failure: StaffFailure };
@@ -281,8 +282,8 @@ export type Staff = ReturnType<typeof createStaff>;
 
 /**
  * The community relay names the role, and the admin host must answer too, so
- * staff who can't reach it see no entries. Someone who isn't staff sends it
- * nothing. Null, with nothing sent, once the check is out of date.
+ * people who can't reach it see no entries. Someone who may not read there
+ * sends it nothing. Null, with nothing sent, once the check is out of date.
  */
 async function ask(
   backend: RelayStaffBackend,
@@ -304,11 +305,10 @@ async function ask(
       route: "listReports",
       query: { limit: 1 },
     }),
-    () => answer,
+    () => (answer === "readOnly" ? null : answer),
   );
 }
 
-/** Nobody is staff where the admin API doesn't check keys. */
 const probedRole = ({ authMode, role }: ProbeDto) =>
   authMode === "nip98" ? role : null;
 
@@ -316,10 +316,7 @@ function toAccess<T>(
   outcome: StaffOutcome<T>,
   roleOf: (value: T) => StaffRole | null,
 ): Access {
-  if (outcome.ok) {
-    const role = roleOf(outcome.value);
-    return role ? { state: "authorized", role } : { state: "denied" };
-  }
+  if (outcome.ok) return { state: "authorized", role: roleOf(outcome.value) };
   const failure = outcome.failure;
   // A gateway or SSO page (even on a 401 or 403) is not the relay's answer.
   if (failure.category === "intercepted")

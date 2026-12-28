@@ -240,6 +240,18 @@ it("shows Operators only to operators and lists reports deployment-wide", async 
   expect(await screen.findByRole("tab", { name: "Staff" })).toBeInTheDocument();
 });
 
+it("auth-disabled relays are read-only", async () => {
+  routes.probe = () => probe({ authMode: "disabled", role: null });
+  mount();
+  expect(await screen.findByText(/console is read-only/)).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("tab", { name: "Communities" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: /team\.example\.com/ }),
+  );
+  fireEvent.click(screen.getByRole("tab", { name: "Actions" }));
+  expect(screen.getByRole("button", { name: "Review" })).toBeDisabled();
+});
+
 it("keeps the Communities tab and explains an unsupported directory", async () => {
   routes.listCommunities = () => routeMissing;
   mount();
@@ -2405,10 +2417,15 @@ it("every entry retaining visibility still sends a single probe", async () => {
   expect(sent("probe")).toHaveLength(1);
 });
 
-it("a relay with admin auth disabled has no staff, so it shows no entries", async () => {
+it("a read-only relay shows the read-only entries but not Staff", async () => {
   routes.probe = () => probe({ authMode: "disabled", role: null });
-  const { staff } = mount();
-  await noEntries(staff);
+  const staff = createStaff(backend, () => ({ relay, signer }));
+  staff.ensure();
+  expect(await settingsTitles(staff)).toEqual([
+    "Reports",
+    "Feedback",
+    "Communities",
+  ]);
 });
 
 it("a probe that fails reports an error, not hidden or shown", async () => {

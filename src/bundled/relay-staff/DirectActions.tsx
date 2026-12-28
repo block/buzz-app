@@ -288,7 +288,7 @@ function useLookup<R extends StaffRequest>(
 }
 
 export function ActionsSection({ community }: { community: CommunityRef }) {
-  const { context } = useSession();
+  const { context, canMutate } = useSession();
   const c = useController();
   const host = community.host;
   const draft = c.draftFor(host);
@@ -336,7 +336,7 @@ export function ActionsSection({ community }: { community: CommunityRef }) {
       </div>
     );
 
-  const locked = !!c.frozen || c.submitting;
+  const locked = !!c.frozen || c.submitting || !canMutate;
   // While an action is held, its fields show the held intent, not the draft.
   const intent = c.frozen?.intent;
   const shown = intent
@@ -468,6 +468,7 @@ export function ActionsSection({ community }: { community: CommunityRef }) {
           <Button
             size="sm"
             disabled={
+              !canMutate ||
               c.submitting ||
               (lookup !== null && lookup.state !== "ok") ||
               blocked !== null
@@ -484,6 +485,7 @@ export function ActionsSection({ community }: { community: CommunityRef }) {
 
 /** The reviewed intent, leading with its community. */
 function ConfirmStep({ readOnly = false }: { readOnly?: boolean }) {
+  const { canMutate } = useSession();
   const c = useController();
   if (!c.frozen) return null;
   const { intent, community, name, keyLabel, member, preview } = c.frozen;
@@ -521,6 +523,7 @@ function ConfirmStep({ readOnly = false }: { readOnly?: boolean }) {
             size="sm"
             variant="destructive"
             loading={c.submitting}
+            disabled={!canMutate}
             onClick={c.confirm}
           >
             {c.errorFor(intent.communityHost) || c.pending
@@ -680,6 +683,7 @@ export function MembersSection({
   communityHost: string;
   onAct(): void;
 }) {
+  const { canMutate } = useSession();
   const c = useController();
   const [member, setMember] = useState<Member | null>(null);
   return (
@@ -697,7 +701,7 @@ export function MembersSection({
               key={action}
               size="sm"
               variant="outline"
-              disabled={!!c.frozen}
+              disabled={!canMutate || !!c.frozen}
               onClick={() => {
                 c.setDraft({ ...emptyDraft(communityHost), action, member });
                 onAct();

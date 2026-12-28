@@ -4,6 +4,7 @@ import { Header } from "../../shared/design-system/ui/Header";
 import {
   CheckCircleIcon,
   CircleNotchIcon,
+  WarningCircleIcon,
 } from "../../shared/design-system/icons";
 import { Console, SCREENS, type Screen } from "./Console";
 import { createSession, SessionProvider } from "./session";
@@ -87,6 +88,16 @@ function AccessStatus({ access }: { access: Access | null }) {
     return (
       <p className="flex items-center gap-2 text-body-sm text-secondary">
         <CircleNotchIcon className="animate-spin" /> Checking your access…
+      </p>
+    );
+  if (access.role === null)
+    return (
+      <p
+        className="flex items-center gap-2 text-body-sm text-warning"
+        role="status"
+      >
+        <WarningCircleIcon /> Admin auth is disabled on this relay. The console
+        is read-only; taking action requires BUZZ_ADMIN_AUTH=nip98.
       </p>
     );
   return (

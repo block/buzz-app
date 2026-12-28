@@ -202,12 +202,13 @@ if that desktop app is up and running.
     Settings and also available in **Personal space**.
   - **Community admin**: **Membership** for owners and admins: members,
     roles and, on relays that support it, **Make maintainer**.
-  - **Moderation** (relay staff only): **Reports**, **Feedback** and
-    **Communities**, plus **Staff** and **Backfills** for operators. They show
-    only when the relay says you're staff and its admin host answers. If
+  - **Moderation** (desktop only, relay staff only): **Reports**, **Feedback**
+    and **Communities**, plus **Staff** and **Backfills** for operators. They
+    show only when the relay says you're staff and its admin host answers. If
     they're missing, check that you can reach the admin host (it may need a
     VPN), then reopen Settings. Where the relay's admin sign-in is turned off,
-    nobody sees them in the app: use the relay's web dashboard.
+    everyone who can reach the admin host sees **Reports**, **Feedback** and
+    **Communities**, read-only.
   - **Buzz**: **Identity**, **Security** (desktop only), **Appearance**,
     **Notifications**, **Shortcuts**, **Agent setup**, **Decisions API**,
     **Speech to text**, **External apps** and **Software updates**. In the

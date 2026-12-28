@@ -8,10 +8,11 @@ import type { StaffTarget } from "./staff";
 const STAFF_ROLE_KIND = 39012;
 
 /**
- * What the community relay says about the signer. `unknown`: an older relay, a
+ * What the community relay says about the signer. `readOnly`: nobody is staff,
+ * but the admin API serves reads without a key. `unknown`: an older relay, a
  * lost connection or any other answer.
  */
-export type RoleAnswer = StaffRole | "notStaff" | "unknown";
+export type RoleAnswer = StaffRole | "readOnly" | "notStaff" | "unknown";
 
 export async function readStaffRole(
   relay: RelayData,
@@ -34,8 +35,8 @@ export async function readStaffRole(
 }
 
 function parseAnswer(content: string): RoleAnswer {
-  const { role } = JSON.parse(content);
-  if (role === null) return "notStaff";
+  const { role, open_reads: openReads } = JSON.parse(content);
+  if (role === null) return openReads === true ? "readOnly" : "notStaff";
   return role === "operator" || role === "moderator" ? role : "unknown";
 }
 

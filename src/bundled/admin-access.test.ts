@@ -356,18 +356,19 @@ const readable: StaffOutcome<unknown> = { ok: true, value: [] };
 const refusal = (failure: object) =>
   ({ ok: false, failure }) as StaffOutcome<unknown>;
 
-it("takes each role from the relay, on every opening, and asks the admin host only for staff", async () => {
+it("takes each answer from the relay, on every opening, and asks the admin host only when it may read there", async () => {
   const f = setup();
   const { staff } = f.access;
   f.probeGate.resolve(readable);
-  for (const [role, status, operator, requests] of [
-    [null, "denied", false, []],
-    ["moderator", "allowed", false, [staffRead]],
-    ["operator", "allowed", true, [staffRead]],
-    [null, "denied", false, []],
+  for (const [answer, status, operator, requests] of [
+    [{ role: null }, "denied", false, []],
+    [{ role: "moderator" }, "allowed", false, [staffRead]],
+    [{ role: "operator" }, "allowed", true, [staffRead]],
+    [{ role: null, open_reads: true }, "allowed", false, [staffRead]],
+    [{ role: null, open_reads: "true" }, "denied", false, []],
   ] as const) {
     f.request.mockClear();
-    f.staffRole.mockResolvedValue([staffRole(role)]);
+    f.staffRole.mockResolvedValue([staffAnswer(answer)]);
     const close = staff.ensure();
     await vi.waitFor(() =>
       expect([
@@ -410,6 +411,20 @@ it.each([
     f.access.dispose();
   },
 );
+
+it("hides the read-only entries too when the admin host can't be reached", async () => {
+  const f = setup();
+  f.staffRole.mockResolvedValue([
+    staffAnswer({ role: null, open_reads: true }),
+  ]);
+  f.probeGate.resolve(refusal({ category: "network", status: null }));
+  f.access.staff.ensure();
+  await vi.waitFor(() =>
+    expect(f.access.status("buzz.relay-staff")).toBe("error"),
+  );
+  expect(f.access.staff.visible()).not.toBe(true);
+  f.access.dispose();
+});
 
 it.each([
   ["answer is empty", async () => []],
@@ -460,21 +475,6 @@ it.each([
     f.access.dispose();
   },
 );
-
-it("shows no entries when the relay's answer fails and admin auth is disabled", async () => {
-  const f = setup();
-  f.staffRole.mockRejectedValue(new Error("503"));
-  f.probeGate.resolve({
-    ok: true,
-    value: { ...probe, authMode: "disabled", role: null },
-  });
-  f.access.staff.ensure();
-  await vi.waitFor(() =>
-    expect(f.access.status("buzz.relay-staff")).toBe("denied"),
-  );
-  expect(f.access.staff.visible()).toBe(false);
-  f.access.dispose();
-});
 
 it("sends nothing for an identity left during the check, and checks it again on return", async () => {
   const f = setup();

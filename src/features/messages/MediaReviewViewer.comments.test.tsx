@@ -41,6 +41,7 @@ import {
   threadWindowQuery,
 } from "../relay/testing";
 import { MediaReviewViewer } from "./MediaReviewViewer";
+import { setReplyTarget, threadDraftKey } from "./reply-target";
 import { mediaGroupKey, setMediaCollapsed } from "./collapsed-media";
 import { ThreadPanel } from "./ThreadPanel";
 import { HeldReplies, ReplyHold } from "./reply-hold";
@@ -67,6 +68,8 @@ type ReviewFixtureOptions = {
   kind: MediaKind;
   forwardSource?: boolean;
   typingAgent?: ReturnType<typeof keypair>;
+  /** An agent of the viewer's, "Honey": a channel member in their library. */
+  agent?: ReturnType<typeof keypair>;
   openComments?: boolean;
   replies?: (
     viewer: ReturnType<typeof keypair>,
@@ -94,6 +97,7 @@ async function setupReview({
   kind,
   forwardSource = false,
   typingAgent,
+  agent,
   openComments = true,
   replies: buildReplies = () => [],
   extraRootTags = [],
@@ -165,7 +169,27 @@ async function setupReview({
           }),
         ]
       : []),
+    ...(agent
+      ? [
+          signed(agent, {
+            kind: 0,
+            content: JSON.stringify({ name: "Honey", is_agent: true }),
+            tags: [],
+            created_at: 1,
+          }),
+        ]
+      : []),
   ];
+  const identities = agent
+    ? [
+        signed(viewer, {
+          kind: 30177,
+          content: JSON.stringify({ name: "Honey" }),
+          tags: [["d", agent.pubkey]],
+          created_at: 1,
+        }),
+      ]
+    : [];
   let traffic: LiveCallbacks | undefined;
   const owner = createRelaySession(
     {
@@ -191,11 +215,15 @@ async function setupReview({
         );
         if (window) return window;
         return filters.flatMap((filter) => {
+          if (filter.kinds?.includes(30177)) return identities;
           if (filter.kinds?.includes(0))
             return events.filter((event) => event.kind === 0);
           if (filter.kinds?.includes(39002) || filter.kinds?.includes(39000))
             return [
-              roster(relay, "one", [viewer.pubkey]),
+              roster(relay, "one", [
+                viewer.pubkey,
+                ...(agent ? [agent.pubkey] : []),
+              ]),
               metadata(relay, "one", "One"),
               ...(forwardSource
                 ? [
@@ -209,7 +237,7 @@ async function setupReview({
                     ),
                   ]
                 : []),
-            ];
+            ].filter((event) => filter.kinds?.includes(event.kind));
           if (filter.ids)
             return events.filter((event) => filter.ids?.includes(event.id));
           return [];
@@ -222,6 +250,8 @@ async function setupReview({
   await owner.session.read([
     { kinds: [39002, 39000], "#d": ["one"], limit: 10 },
   ]);
+  // The library is idle until something asks for it, as the app does on open.
+  if (agent) await owner.session.agentChoices.refresh();
   const user = userEvent.setup();
   const openReview = vi.fn();
   function Harness() {
@@ -2373,3 +2403,63 @@ it("keeps comment position when switching media after Retry with a selected comm
     thread.remove();
   }
 });
+
+// The viewer's comment box shares the thread's draft, so it has to know whom
+// that draft's reply answers: a tag Buzz added for the reply still chosen
+// stays, and one whose reply is no longer chosen is withdrawn as in the thread.
+it.each([
+  ["notifies", "is still chosen", true],
+  ["does not notify", "is no longer chosen, as after a reload", false],
+])(
+  "%s the agent tagged for a reply that %s",
+  async (_outcome, _state, chosen) => {
+    const honey = keypair();
+    const { owner, root, publish, user } = await setupReview({
+      kind: "image",
+      fromThread: true,
+      agent: honey,
+      replies: (_viewer, root) => [
+        message(honey, "one", "Need your call", 2, [
+          ["e", root.id, "", "reply"],
+        ]),
+      ],
+    });
+    const asked = (await screen.findByText("Need your call")).closest(
+      "[data-message-id]",
+    );
+    assert.instanceOf(asked, HTMLElement);
+    await user.hover(asked);
+    await user.click(within(asked).getByRole("button", { name: "Reply" }));
+    const box = await screen.findByRole("textbox", { name: "Reply to thread" });
+    await waitFor(() => expect(box).toHaveTextContent("@Honey"));
+    await user.type(box, "thanks");
+    // The draft is saved after a pause.
+    await act(() => new Promise((done) => setTimeout(done, 700)));
+    await user.click(
+      screen.getByRole("link", { name: "Open image attachment" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Image viewer" });
+    if (!chosen)
+      act(() =>
+        setReplyTarget(
+          owner.session,
+          "review-image",
+          threadDraftKey("one", root.id),
+          undefined,
+        ),
+      );
+    const comment = await within(dialog).findByRole("textbox", {
+      name: "Reply to thread",
+    });
+    await waitFor(() => expect(comment).toHaveTextContent("thanks"));
+    await user.type(comment, " a lot");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(publish).toHaveBeenCalled());
+    const event = publish.mock.calls.find(([row]) => row.kind === 9)?.[0];
+    assert.exists(event);
+    expect(event.content.includes("@Honey")).toBe(chosen);
+    expect(event.tags.filter(([tag]) => tag === "p")).toEqual(
+      chosen ? [["p", honey.pubkey]] : [],
+    );
+  },
+);

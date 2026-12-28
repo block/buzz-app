@@ -567,10 +567,11 @@ export type MessageComposerProps = {
    * `latest` is then the viewer's message, if any. */
   threadSeed?: ComposerSeed | undefined;
   replyParentId?: string | undefined;
-  /** For a composer that shares a thread's draft without knowing whom the
-   * reply answers, as the media viewer's comment box: a tag Buzz added for
-   * another composer's reply target is left alone. */
-  keepsSeededTags?: boolean;
+  /** The reply the shared thread draft is aimed at, "" for the thread's own
+   * box, for a composer that shares that draft but always answers
+   * `replyParentId`, as the media viewer's comment box. The tags Buzz adds
+   * follow this target instead of `replyParentId`. */
+  draftTargetId?: string | undefined;
   /** Bind a timecoded reply to the selected gallery attachment. */
   mediaTargetUrl?: string | undefined;
   replyContext?: ReactNode;
@@ -876,7 +877,7 @@ function Composer({
   autoFocus = false,
   focusRequest,
   hideMediaTimeIndicator = false,
-  keepsSeededTags = false,
+  draftTargetId,
   disabled: requestedDisabled = false,
   submission,
   soloConversation,
@@ -1201,6 +1202,10 @@ function Composer({
       noSubscription(),
     [looksUpLatest, session.channels, channelId],
   );
+  // Whom Buzz's own tags follow: the reply this composer answers, unless it
+  // shares a draft aimed elsewhere.
+  const tagTarget =
+    draftTargetId === undefined ? replyParentId : draftTargetId || undefined;
   const seedKey = (source: Pick<ChannelMessage, "id">) =>
     `${draftKey}\n${source.id}`;
   const [initial] = useState(() => {
@@ -1230,7 +1235,7 @@ function Composer({
     const applied = seedEvidenceSettled(session, source)
       ? seedKey(source)
       : undefined;
-    const seed = seedMentions(session, source, replyParentId);
+    const seed = seedMentions(session, source, tagTarget);
     return seed.recipients.length
       ? { value: seed, applied, automatic: true }
       : { value: saved, applied, automatic: false };
@@ -1255,7 +1260,7 @@ function Composer({
   const automaticTag = useRef<string | undefined>(
     initial.automatic ? JSON.stringify(initial.value) : undefined,
   );
-  const seedTarget = useRef(replyParentId);
+  const seedTarget = useRef(tagTarget);
   // The agents whose seeded tag the viewer removed, by reply target ("" for
   // the thread's own box): that target's seed does not tag them again,
   // whatever was seeded in between. It lasts until a send, until the composer
@@ -2573,18 +2578,25 @@ function Composer({
     cancelDraftSave();
     forgetConflict();
     // A tag Buzz seeded that the saved draft held and this one lacks was taken
-    // out in another window, perhaps by the viewer: Buzz's own swap here no
-    // longer lets a later target tag again.
-    if (
-      draftAtRevision.current.recipients.some(
-        (item) =>
-          item.seeded &&
-          !next.recipients.some(
-            (other) => other.seeded && other.pubkey === item.pubkey,
-          ),
+    // out in another window, perhaps by the viewer. It counts as removed for
+    // the target it was added for, so that target's seed leaves the agent out
+    // while still tagging its others, and Buzz's own swap here no longer lets
+    // a later target tag again.
+    for (const item of draftAtRevision.current.recipients) {
+      if (
+        !item.seeded ||
+        next.recipients.some(
+          (other) => other.seeded && other.pubkey === item.pubkey,
+        )
       )
-    )
+        continue;
+      const key = item.seededFor ?? tagTarget ?? "";
+      seedDeclined.current.set(
+        key,
+        new Set(seedDeclined.current.get(key)).add(item.pubkey),
+      );
       seedSwapped.current = undefined;
+    }
     revision.current = raw;
     draftAtRevision.current = next;
     savedCursor.current = draftRetirementCursor(scope, draftKey);
@@ -4113,8 +4125,8 @@ function Composer({
   // removed it there before. Cancelling back to the thread's box does not.
   // A subthread's own box replies to its root, which is no chosen message.
   const chosenTarget =
-    replyParentId && (!sourceRootId || replyParentId !== threadRootId)
-      ? replyParentId
+    tagTarget && (!sourceRootId || tagTarget !== threadRootId)
+      ? tagTarget
       : undefined;
   useEffect(() => {
     if (chosenTarget) seedDeclined.current.delete(chosenTarget);
@@ -4174,20 +4186,16 @@ function Composer({
     );
     // Any one of them added for another target counts, as one an undo
     // brought back beside this target's own.
-    // A composer that does not know whom its reply answers leaves a tag added
-    // elsewhere alone.
-    const tagged = keepsSeededTags
-      ? []
-      : seededTags.filter((item) => item.seededFor !== undefined);
+    const tagged = seededTags.filter((item) => item.seededFor !== undefined);
     const retargeted = tagged.length
-      ? tagged.some((item) => (item.seededFor || undefined) !== replyParentId)
-      : seedTarget.current !== replyParentId;
+      ? tagged.some((item) => (item.seededFor || undefined) !== tagTarget)
+      : seedTarget.current !== tagTarget;
     // A page or plugin default stands in for the seed, whatever the target.
     const seedAwaited = !seedSource && !seedMention;
     // An agent whose tag the viewer removed is left out of that seed, in a
     // typed draft or an untouched box alike: the seed's other agents are still
     // tagged, and what Buzz tagged for another target still goes.
-    const declined = seedDeclined.current.get(replyParentId ?? "");
+    const declined = seedDeclined.current.get(tagTarget ?? "");
     const seedFound = (source: Pick<ChannelMessage, "mentions">) =>
       seedMentions(
         session,
@@ -4198,7 +4206,7 @@ function Composer({
               ),
             }
           : source,
-        replyParentId,
+        tagTarget,
       );
     // With every agent it names declined, a seed has no one left to wait for.
     const seedFinal = (source: Pick<ChannelMessage, "mentions">) =>
@@ -4225,7 +4233,7 @@ function Composer({
       // A swap that can't happen yet, as while a send is pending, is tried
       // again: the target counts as seen only once its swap is settled.
       if ((!retargeted && !retry) || submission || !following)
-        seedTarget.current = replyParentId;
+        seedTarget.current = tagTarget;
       else if (!sendPending) {
         // With no seed yet, no one is known to be tagged for this target. A
         // set decides whom to add: only an agent already tagged stays.
@@ -4242,19 +4250,19 @@ function Composer({
         // swap that only a draft loaded here asks for shows this window's tag
         // and is sent, but is saved only once the viewer edits here or moves
         // the target: saved, the two windows would rewrite each other's draft.
-        const loaded = !edited.current && seedTarget.current === replyParentId;
+        const loaded = !edited.current && seedTarget.current === tagTarget;
         if (
           swapSeeded(
             [
               ...recipients
                 .filter((item) => item.seeded && stays(item))
-                .map((item) => ({ ...item, seededFor: replyParentId ?? "" })),
+                .map((item) => ({ ...item, seededFor: tagTarget ?? "" })),
               ...next,
             ],
             loaded,
           )
         ) {
-          seedTarget.current = replyParentId;
+          seedTarget.current = tagTarget;
           seedSwapped.current = {
             pending:
               !seedSource || !!threadSeed?.awaited || !seedFinal(seedSource),
@@ -4280,7 +4288,7 @@ function Composer({
       withdrawPrefill();
       seedApplied.current = undefined;
     }
-    seedTarget.current = replyParentId;
+    seedTarget.current = tagTarget;
     if (
       seedClosed.current ||
       !seedSource ||
@@ -5107,7 +5115,7 @@ function Composer({
       // Alone with agents, the toolbar keeps the agents; the next draft starts empty.
       const next = routing
         ? mentionDraft("")
-        : rememberedMentions(session, captured, recipients, replyParentId);
+        : rememberedMentions(session, captured, recipients, tagTarget);
       // Only agents this message still addresses are asked for a model or effort.
       const addressedNow = sessionTargets(recipients);
       const sentPicks: MentionPicks = Object.fromEntries(
@@ -6750,7 +6758,7 @@ function Composer({
                             item.seeded
                               ? [
                                   [
-                                    `${item.seededFor ?? replyParentId ?? ""} ${item.pubkey}`,
+                                    `${item.seededFor ?? tagTarget ?? ""} ${item.pubkey}`,
                                     item,
                                   ] as const,
                                 ]
@@ -6760,7 +6768,7 @@ function Composer({
                       const before = seeded(valueRef.current);
                       const after = seeded(next);
                       const declined = (item: MentionRecipient) => {
-                        const key = item.seededFor ?? replyParentId ?? "";
+                        const key = item.seededFor ?? tagTarget ?? "";
                         const found = seedDeclined.current.get(key);
                         if (found) return found;
                         const made = new Set<string>();

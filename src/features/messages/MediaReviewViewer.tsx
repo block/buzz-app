@@ -50,6 +50,7 @@ import type { DetailsState } from "./DetailsMessage";
 import { MessageComposer } from "./MessageComposer";
 import { ImageReviewStage } from "./ImageReviewStage";
 import type { MediaBranch } from "./ThreadPanel";
+import { threadDraftKey, useReplyTarget } from "./reply-target";
 import { replyTree } from "./reply-tree";
 import {
   useActivityHistorySnapshot,
@@ -363,6 +364,13 @@ function ReviewShell({
   retry?: () => void | Promise<void>;
 }) {
   const source = session.media(attachment.url, undefined, channelId);
+  // The comment box shares the thread's draft, so its tags follow the reply
+  // that draft is aimed at, resolved as the thread's own box does.
+  const draftTarget = useReplyTarget(
+    session,
+    scope,
+    rootId ? threadDraftKey(channelId, rootId, sourceRootId) : undefined,
+  );
   // Listener unavailability is not a playback error the selection resets.
   const sourceUnavailable = useMediaElementSource(
     attachment.kind === "video" ? source : undefined,
@@ -643,7 +651,7 @@ function ReviewShell({
                     editMessages={editMessages}
                     sourceRootId={sourceRootId}
                     replyParentId={sourceRootId ? rootId : undefined}
-                    keepsSeededTags
+                    draftTargetId={draftTarget ?? (sourceRootId ? rootId : "")}
                     onSend={onSend}
                     {...(attachment.kind === "video" && includeTime
                       ? {

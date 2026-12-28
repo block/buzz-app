@@ -27862,37 +27862,6 @@ it("keeps an unsaved swap unsaved, and the saved tag, after a scheduled edit is 
   });
 });
 
-it("leaves a reply's tag alone in a composer told to keep seeded tags, as the media viewer's", async () => {
-  const a = mount({ threadRootId: "root", ...onHoney });
-  a.setProfiles(honeyAgent);
-  await a.user.type(a.input(), "thanks");
-  act(() => a.input().blur());
-  await settle();
-  // The viewer's comment box shares the thread's draft, with no reply target.
-  const b = mount({
-    session: a.session,
-    threadRootId: "root",
-    keepsSeededTags: true,
-  });
-  b.setProfiles(honeyAgent);
-  expect(b.input().value).toContain("@Honey");
-  await b.user.type(b.input(), "!");
-  act(() => b.input().blur());
-  await settle();
-  expect(threadDraft()).toMatchObject({
-    text: b.input().value,
-    recipients: [{ pubkey: first.pubkey, seededFor: "honey" }],
-  });
-  expect(a.input().value).toContain("@Honey");
-  await a.user.click(
-    within(a.container).getByRole("button", { name: "Send message" }),
-  );
-  expect(sentReply(a)).toMatchObject({
-    mentions: [first.pubkey],
-    parent: "honey",
-  });
-});
-
 const removeHoneyIn = (h: ReturnType<typeof mount>) =>
   fireEvent.click(
     within(h.container).getByRole("button", {
@@ -27921,6 +27890,30 @@ it("keeps a tag the viewer removed in another window off when this one's reply i
     within(b.container).getByRole("button", { name: "Send message" }),
   );
   expect(sentReply(a)).toMatchObject({ mentions: [] });
+});
+
+it("tags only the agent the viewer kept in another window when this one's reply is cancelled", async () => {
+  const both = {
+    replyParentId: undefined,
+    threadSeed: { id: "root", mentions: [first.pubkey, second.pubkey] },
+  };
+  const a = mount({ threadRootId: "root", ...both });
+  a.setProfiles(twoAgents);
+  await a.user.type(a.input(), "thanks");
+  const b = mount({ session: a.session, threadRootId: "root", ...onBob });
+  b.setProfiles(twoAgents);
+  act(() => a.input().blur());
+  await settle();
+  expect(b.input().value.trim()).toBe("thanks");
+  removeHoneyIn(a);
+  act(() => a.input().blur());
+  await settle();
+  b.retarget(both);
+  await settle();
+  await b.user.click(
+    within(b.container).getByRole("button", { name: "Send message" }),
+  );
+  expect(sentReply(a)).toMatchObject({ mentions: [second.pubkey] });
 });
 
 it("still tags the thread's agent after a cancel when Buzz itself took the tag out and the other window then typed", async () => {

@@ -584,6 +584,41 @@ it("opens the DM again after a failed navigation without greeting again", async 
   vi.useRealTimers();
 });
 
+it("waits out a retry's delay through a burst of updates, then greets on the retry", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.greet.mockResolvedValueOnce({ status: "not-ready" });
+  const stop = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.greet).toHaveBeenCalledOnce();
+  // Provider and agent updates while the retry waits start no other try.
+  for (let update = 0; update < 10; update++) {
+    f.ready();
+    f.register();
+  }
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(f.greet).toHaveBeenCalledOnce();
+  expect(firstDm(scope)).toEqual({ agent, dm, opened: true });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(f.greet).toHaveBeenCalledTimes(2);
+  expect(firstDm(scope)).toEqual({ agent, dm, greeted: true, opened: true });
+  stop();
+  vi.useRealTimers();
+});
+
+it("lets Messages open its default once the rollout turns off while a retry waits", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.greet.mockResolvedValueOnce({ status: "not-ready" });
+  const stop = f.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(defaultHeldUntil(scope)).toBeDefined();
+  f.setRollout(false);
+  expect(defaultHeldUntil(scope)).toBeUndefined();
+  stop();
+  vi.useRealTimers();
+});
+
 it("leaves a page the customer opened meanwhile, greeting once in the DM", async () => {
   vi.useFakeTimers();
   const f = fixture();

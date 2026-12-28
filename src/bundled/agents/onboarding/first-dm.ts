@@ -286,6 +286,8 @@ export function startFirstDm(
   >();
   const running = new Set<string>();
   const failures = new Map<string, number>();
+  /** Scopes whose retry waits out its delay: updates meanwhile start none. */
+  const waiting = new Set<string>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
   let disposed = false;
   let watched: readonly RegisteredAgentType[] = [];
@@ -355,7 +357,7 @@ export function startFirstDm(
       releaseDefaultChannel(scope);
       return;
     }
-    if (found.status !== "ready") return;
+    if (waiting.has(scope) || found.status !== "ready") return;
     const visit = start.visit;
     run(scope, session, () =>
       setUpFirstDm({
@@ -397,9 +399,11 @@ export function startFirstDm(
             console.warn("The first agent's setup stopped", reason);
             return;
           }
+          waiting.add(scope);
           const timer = setTimeout(
             () => {
               timers.delete(timer);
+              waiting.delete(scope);
               reconcile();
             },
             RETRY_DELAY_MS * 2 ** (failed - 1),

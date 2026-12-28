@@ -72,6 +72,7 @@ import {
   config,
   DEFAULT_CONFIG,
   modelName,
+  SOFT_IDLE_MS,
   SOFT_LIMIT,
 } from "./runtime";
 import { formatClaudeTurnError } from "./turn-errors";
@@ -688,13 +689,21 @@ const conversations = (
       { type: "mention", event: threads[index]?.[1] as RelayEvent },
       { agent: { ...f.agent, key } as unknown as Delivery["agent"] },
     );
+  /** Time passes without any timer firing. */
+  let elapsed = 0;
+  const now = Date.now.bind(Date);
+  vi.spyOn(Date, "now").mockImplementation(() => now() + elapsed);
+  const age = (ms = SOFT_IDLE_MS) => {
+    elapsed += ms;
+  };
   const fill = async (to: number) => {
     for (let index = 0; index < to; index++) await mention(index);
     await flush(10);
+    age();
   };
   const stopped = () =>
     f.claudes().flatMap((process, index) => (process.killed ? [index] : []));
-  return { ...f, mention, fill, stopped };
+  return { ...f, mention, fill, age, stopped };
 };
 
 it("stops the longest-idle conversation of any agent only at the soft limit", async () => {
@@ -702,6 +711,7 @@ it("stops the longest-idle conversation of any agent only at the soft limit", as
   await f.mention(0, `${self}@other.example`);
   for (let index = 1; index < SOFT_LIMIT; index++) await f.mention(index);
   await flush(10);
+  f.age();
   expect(f.stopped()).toEqual([]);
   await f.mention(SOFT_LIMIT);
   await flush(10);
@@ -728,9 +738,59 @@ it("counts conversations still starting, and stops one for each past the soft li
   expect(f.stopped()).toEqual([0, 1]);
 });
 
+it("keeps every conversation used within the idle minimum, then stops one past it", async () => {
+  const f = conversations(SOFT_LIMIT + 2);
+  await f.mention(0);
+  await flush(10);
+  f.age(60_000);
+  for (let index = 1; index <= SOFT_LIMIT; index++) await f.mention(index);
+  await flush(10);
+  expect(f.stopped()).toEqual([]);
+  // Only the first has now been idle that long.
+  f.age(SOFT_IDLE_MS - 60_000);
+  await f.mention(SOFT_LIMIT + 1);
+  await flush(10);
+  expect(f.stopped()).toEqual([0]);
+});
+
+it("starts the new conversation without waiting for the stopped one to exit", async () => {
+  const f = conversations(SOFT_LIMIT + 1);
+  await f.fill(SOFT_LIMIT);
+  const [idle] = f.claudes();
+  if (idle) idle.exitOnKill = false;
+  await f.mention(SOFT_LIMIT);
+  await flush(10);
+  expect(idle?.killed).toBe(true);
+  expect(f.claudes().at(-1)?.prompts).toHaveLength(1);
+  idle?.exit(null);
+});
+
+it("starts the conversation and keeps its count when the stop fails", async () => {
+  const f = conversations(SOFT_LIMIT + 2);
+  await f.fill(SOFT_LIMIT);
+  vi.spyOn(AgentSessions.prototype, "idlest").mockReturnValueOnce({
+    used: 0,
+    stop: () => Promise.reject(new Error("stuck")),
+  });
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  await f.mention(SOFT_LIMIT);
+  await flush(10);
+  expect(f.claudes().at(-1)?.prompts).toHaveLength(1);
+  // Two exits leave room for exactly one more without a stop.
+  f.claudes()[1]?.exit(null);
+  f.claudes()[2]?.exit(null);
+  await flush(10);
+  await f.mention(SOFT_LIMIT + 1);
+  await flush(10);
+  // Only the two the test ended: the new one stopped none.
+  expect(f.stopped()).toEqual([1, 2]);
+});
+
 it("resumes a conversation it stopped at the soft limit", async () => {
   const f = conversations(SOFT_LIMIT + 1);
-  await f.fill(SOFT_LIMIT + 1);
+  await f.fill(SOFT_LIMIT);
+  await f.mention(SOFT_LIMIT);
+  await flush(10);
   expect(f.stopped()).toEqual([0]);
   const args = () => f.claudes().at(-1)?.options.args ?? [];
   const first = f.claudes()[0]?.options.args ?? [];

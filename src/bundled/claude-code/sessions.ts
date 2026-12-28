@@ -183,7 +183,7 @@ export type SessionsOptions = Readonly<{
   room?(): Promise<boolean>;
   /** Before a conversation's process starts: makes room near the process
    * limit and holds its place. Call the result once the process counts. */
-  reserve?(): Promise<() => void>;
+  reserve?(): () => void;
   strictResume?: boolean;
   /** Where a new conversation looks for a process already started. */
   spare?: Pick<Spare, "take">;
@@ -1028,7 +1028,7 @@ export class AgentSessions {
     const { claude: launch, promptContext } = splitLaunch(
       await this.options.launch(key),
     );
-    const release = await this.options.reserve?.();
+    const release = this.options.reserve?.();
     const roomy = this.roomy(wanted);
     const spawn: Spawn = (id, options) => {
       release?.();

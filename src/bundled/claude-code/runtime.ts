@@ -384,6 +384,8 @@ const baseOf = (systemPrompt: string) =>
 /** Claude processes on this computer at which starting a conversation first
  * stops the longest-idle one, leaving the host's other places for the rest. */
 export const SOFT_LIMIT = 72;
+/** At that limit, a conversation used more recently than this is kept. */
+export const SOFT_IDLE_MS = 5 * 60_000;
 
 /** A turn's run returns once Claude has it, so this bounds only the hand-over. */
 export const HANDOVER_MS = 2 * 60_000;
@@ -784,13 +786,14 @@ export class ClaudeRuntime {
       counted = false;
     };
   }
-  /** Holds a place for a conversation's process, first stopping an idle one
-   * at the soft limit. It starts even when none is idle. */
-  private async reserve() {
-    const full = this.claudes >= SOFT_LIMIT;
-    const release = this.count();
-    if (full) await this.room();
-    return release;
+  /** Holds a place for a conversation's process. At the soft limit it also
+   * stops an idle one, without waiting: places are still free. */
+  private reserve() {
+    if (this.claudes >= SOFT_LIMIT)
+      void this.room(SOFT_IDLE_MS).catch((error) => {
+        console.warn("Claude could not stop an idle session", error);
+      });
+    return this.count();
   }
   /** The host's checks of what an agent's `claude` would start with, its
    * own environment variables included; a spare's, for no agent, has the
@@ -817,8 +820,9 @@ export class ClaudeRuntime {
    * for it to exit, or until the host has had time to kill it. False when
    * neither is there to stop. Idle processes
    * would stop on their own after `IDLE_MS`; until then they hold places a
-   * new conversation needs. */
-  async room() {
+   * new conversation needs. A conversation idle for less than `minIdle` is
+   * left running. */
+  async room(minIdle = 0) {
     // The spare, started ahead of need, goes before any conversation's. Both
     // are chosen now: a wait that runs out never stops another later.
     let stopping = this.spare.free();
@@ -829,7 +833,7 @@ export class ClaudeRuntime {
         if (candidate && (!idlest || candidate.used < idlest.used))
           idlest = candidate;
       }
-      if (!idlest) return false;
+      if (!idlest || Date.now() - idlest.used < minIdle) return false;
       stopping = idlest.stop();
     }
     // A descendant holding its output can keep it from ever reporting exit;

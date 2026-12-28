@@ -32,9 +32,9 @@ export function AgentIdentityDialog({
   agent: Agent;
   agents: Agents;
   onClose(): void;
-  /** Called once the avatar change has saved, just before the dialog closes. */
   /** Runs once the avatar saved, before the dialog closes. A rejection keeps
-   * it open with its message; saving again retries only this. */
+   * it open with its message; saving the same choice again retries only
+   * this, and a changed choice is saved first. */
   onSaved?(): unknown;
   finalFocus: RefObject<HTMLButtonElement | null>;
   communities?: CommunityReader | undefined;
@@ -54,7 +54,9 @@ export function AgentIdentityDialog({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [avatarBusy, setAvatarBusy] = useState(false);
-  const [saved, setSaved] = useState(false);
+  // The choice last saved: Save again retries only what follows it.
+  const [savedDraft, setSavedDraft] = useState<AvatarSelection>();
+  const saved = savedDraft === draft;
   const avatarRef = useRef<AvatarPrepare>(null);
   // A source's tab with no pick yet changes nothing: Save stays off, Escape
   // closes and Remove avatar stays for the picture beneath.
@@ -75,9 +77,10 @@ export function AgentIdentityDialog({
     setError("");
     try {
       if (!saved) {
+        const chosen = draft;
         const picture = await picker.prepare(agent.relay);
         await agents.save(agent.key, { picture: picture || null });
-        setSaved(true);
+        setSavedDraft(chosen);
       }
       await onSaved?.();
       onClose();

@@ -44,6 +44,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   sources = [];
+  onSaved = undefined;
 });
 
 // A plugin source whose tab is only browsed: it offers nothing to pick.
@@ -58,6 +59,7 @@ const faces: RegisteredAgentAvatarSource = Object.freeze({
   component: () => null,
 });
 let sources: readonly RegisteredAgentAvatarSource[] = [];
+let onSaved: (() => unknown) | undefined;
 
 const picture = "https://images.example/current.png";
 
@@ -93,6 +95,7 @@ const reupload = (...later: string[]) => {
       }
       agents={agents}
       onClose={onClose}
+      {...(onSaved ? { onSaved } : {})}
       finalFocus={createRef()}
     />,
   );
@@ -161,4 +164,35 @@ it("keeps Save off when the framing returns to the original", async () => {
   expect(save).toBeEnabled();
   fireEvent.change(zoom, { target: { value: "1" } });
   expect(save).toBeDisabled();
+});
+
+it("saves a changed avatar after what follows the first save failed", async () => {
+  vi.mocked(croppedAvatar)
+    .mockResolvedValueOnce(new File(["2"], "avatar.png", { type: "image/png" }))
+    .mockResolvedValueOnce(
+      new File(["3"], "avatar.png", { type: "image/png" }),
+    );
+  onSaved = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("The connection dropped."))
+    .mockResolvedValueOnce(undefined);
+  const { agents, onClose } = reupload(
+    "https://images.example/two.png",
+    "https://images.example/three.png",
+  );
+  const zoom = await screen.findByRole("slider", { name: "Zoom" });
+  const save = screen.getByRole("button", { name: "Save changes" });
+  fireEvent.change(zoom, { target: { value: "2" } });
+  await userEvent.click(save);
+  expect(await screen.findByText("The connection dropped.")).toBeVisible();
+  expect(onClose).not.toHaveBeenCalled();
+  // Another choice before trying again is saved, then what follows runs.
+  fireEvent.change(zoom, { target: { value: "3" } });
+  await userEvent.click(save);
+  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  expect(agents.save.mock.calls.map(([, change]) => change)).toEqual([
+    { picture: "https://images.example/two.png" },
+    { picture: "https://images.example/three.png" },
+  ]);
+  expect(onSaved).toHaveBeenCalledTimes(2);
 });

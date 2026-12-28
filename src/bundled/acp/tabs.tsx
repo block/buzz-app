@@ -42,7 +42,7 @@ import {
   shownValue,
   withPreset,
 } from "./config";
-import { READY } from "./harness";
+import { READY, type SignInNeeded } from "./harness";
 import { type ModelCache, picks } from "./models";
 import { CUSTOM, preset, PRESETS } from "./presets";
 
@@ -289,11 +289,15 @@ function ModelFields({
 
 export function createTabs({
   check,
+  signIn,
   cache,
   runtime,
 }: Readonly<{
   /** Starts the saved, confirmed harness once and says what it found. */
-  check(config: Config): Promise<string>;
+  check(config: Config): Promise<string | SignInNeeded>;
+  /** Signs the owner in to the saved harness; settles once the harness
+   * answers or `signal` aborts. */
+  signIn(config: Config, methodId: string, signal: AbortSignal): Promise<void>;
   cache: ModelCache;
   runtime: TabsRuntime;
 }>) {
@@ -409,7 +413,26 @@ export function createTabs({
       setConfirming(undefined);
     const [confirmError, setConfirmError] = useState("");
     const [checking, setChecking] = useState(false);
-    const [checked, setChecked] = useState<{ ready: boolean; text: string }>();
+    const [checked, setChecked] = useState<{
+      ready: boolean;
+      text: string;
+      signIn?: SignInNeeded["signIn"];
+    }>();
+    // The sign-in running now, cancelled when the launch changes or the tab
+    // closes, so it never reports on another one.
+    const signing = useRef<
+      { launch: string; controller: AbortController } | undefined
+    >(undefined);
+    const [signingIn, setSigningIn] = useState(false);
+    const [signInError, setSignInError] = useState("");
+    const savedLaunch = launchOf(saved);
+    useEffect(
+      () => () => {
+        if (signing.current?.launch === savedLaunch)
+          signing.current.controller.abort(new Error("Sign-in was cancelled"));
+      },
+      [savedLaunch],
+    );
     // An edited field's problems wait until the owner leaves it or saves.
     const [left, setLeft] = useState<ReadonlySet<Part>>(new Set());
     const [submitted, setSubmitted] = useState(false);
@@ -461,7 +484,7 @@ export function createTabs({
       setSubmitted(true);
       // A Check still running would report on a launch no longer saved.
       // Identity hides the launch, so its problems can't block saving there.
-      if ((launch && found.length > 0) || checking) return;
+      if ((launch && found.length > 0) || checking || signingIn) return;
       const saved = await form.submit(async () =>
         (await approved(edited)) ? edited : { ...edited, approval: "" },
       );
@@ -489,12 +512,42 @@ export function createTabs({
       setChecking(true);
       setChecked(undefined);
       try {
-        const text = await check(saved);
-        setChecked({ ready: text === READY, text });
+        const result = await check(saved);
+        setChecked(
+          typeof result === "string"
+            ? { ready: result === READY, text: result }
+            : {
+                ready: false,
+                text:
+                  result.signIn.length > 0
+                    ? "Sign in before this harness can run."
+                    : "This harness needs you to sign in, in its own terminal command.",
+                signIn: result.signIn,
+              },
+        );
       } catch (reason) {
         setChecked({ ready: false, text: message(reason) });
       } finally {
         setChecking(false);
+      }
+    };
+    const runSignIn = async (methodId: string) => {
+      const controller = new AbortController();
+      const run = { launch: savedLaunch, controller };
+      signing.current = run;
+      setSigningIn(true);
+      setSignInError("");
+      try {
+        await signIn(saved, methodId, controller.signal);
+        // Check again only for the launch and tab that signed in.
+        if (!controller.signal.aborted) void runCheck();
+      } catch (reason) {
+        if (!controller.signal.aborted) setSignInError(message(reason));
+      } finally {
+        if (signing.current === run) {
+          signing.current = undefined;
+          setSigningIn(false);
+        }
       }
     };
     const removeRow = (index: number) => {
@@ -689,9 +742,43 @@ export function createTabs({
                 <p role="status">{checked.text}</p>
               ) : (
                 <p role="alert" className="buzz-field-error">
-                  Check failed: {checked.text}
+                  {checked.signIn
+                    ? checked.text
+                    : `Check failed: ${checked.text}`}
                 </p>
               ))}
+            {checked?.signIn && checked.signIn.length > 0 && (
+              <>
+                {signInError && (
+                  <p role="alert" className="buzz-field-error">
+                    Sign-in failed: {signInError}
+                  </p>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  {checked.signIn.map((method) => (
+                    <Button
+                      key={method.id}
+                      disabled={signingIn || checking || form.unavailable}
+                      title={method.description}
+                      onClick={() => void runSignIn(method.id)}
+                    >
+                      Sign in: {method.name}
+                    </Button>
+                  ))}
+                  {signingIn && (
+                    <Button
+                      onClick={() =>
+                        signing.current?.controller.abort(
+                          new Error("Sign-in was cancelled"),
+                        )
+                      }
+                    >
+                      Cancel
+                    </Button>
+                  )}
+                </div>
+              </>
+            )}
             <div className="flex gap-2">
               <Button
                 disabled={
@@ -711,7 +798,13 @@ export function createTabs({
               </Button>
               <Button
                 loading={checking}
-                disabled={form.unavailable || configChanged || !current || busy}
+                disabled={
+                  form.unavailable ||
+                  configChanged ||
+                  !current ||
+                  busy ||
+                  signingIn
+                }
                 onClick={runCheck}
               >
                 Check

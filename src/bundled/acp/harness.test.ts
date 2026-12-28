@@ -5,7 +5,7 @@ import { flush } from "../goose/goose-testing";
 import { fakeHarness } from "./acp-testing";
 import { approve, type Config, DEFAULT_CONFIG, UNCONFIRMED } from "./config";
 import { readTranscript } from "../../features/agent-harness/acp/transcript";
-import { check, HarnessProcess, READY, start } from "./harness";
+import { check, HarnessProcess, READY, signIn, start } from "./harness";
 
 const confirmed = (value: Partial<Config> = {}) =>
   approve({
@@ -222,5 +222,95 @@ describe("HarnessProcess", () => {
     expect(stopped).toBe(false);
     cancelled.harnesses[0]?.exit();
     await stopping;
+  });
+});
+
+describe("sign-in", () => {
+  const methods = [
+    { id: "oauth", name: "Continue with Google" },
+    { id: "key", name: "API key", type: "env_var" },
+  ];
+  const probe = {
+    resolveDirectory: async (path: string) => path,
+    onState: () => undefined,
+  };
+
+  it("says a harness needs sign-in, offering only the methods it runs itself", async () => {
+    const fake = fakeHarness({
+      authMethods: methods,
+      errors: {
+        "session/new": { code: -32000, message: "Authentication required" },
+      },
+    });
+    expect(await check(fake.spawn, await confirmed(), probe)).toEqual({
+      signIn: [methods[0]],
+    });
+  });
+
+  it("stays ready when listing models fails for another reason", async () => {
+    const fake = fakeHarness({
+      authMethods: methods,
+      errors: { "session/new": { code: -32603, message: "Internal" } },
+    });
+    expect(await check(fake.spawn, await confirmed(), probe)).toBe(READY);
+  });
+
+  it("signs in with the chosen method, then stops its process", async () => {
+    const fake = fakeHarness();
+    await signIn(
+      fake.spawn,
+      await confirmed(),
+      "oauth",
+      new AbortController().signal,
+    );
+    const [harness] = fake.harnesses;
+    expect(harness?.sent("authenticate")[0]?.params).toEqual({
+      methodId: "oauth",
+    });
+    expect(harness?.killed).toBe(true);
+  });
+
+  it("cancels the outstanding authenticate request, then stops its process", async () => {
+    const fake = fakeHarness({ silent: ["authenticate"] });
+    const controller = new AbortController();
+    const signing = signIn(
+      fake.spawn,
+      await confirmed(),
+      "oauth",
+      controller.signal,
+    );
+    const harness = await vi.waitFor(() => {
+      const started = fake.harnesses[0];
+      expect(started?.sent("authenticate")).toHaveLength(1);
+      return started;
+    });
+    const request = harness?.sent("authenticate")[0];
+    const reason = new Error("Sign-in was cancelled");
+    controller.abort(reason);
+    await expect(signing).rejects.toBe(reason);
+    expect(harness?.sent("$/cancel_request")[0]?.params).toEqual({
+      requestId: request?.id,
+    });
+    expect(harness?.killed).toBe(true);
+  });
+
+  it("reports a sign-in the harness refuses", async () => {
+    const fake = fakeHarness({
+      errors: {
+        authenticate: {
+          code: -32603,
+          message: "Sign-in timed out. Try again.",
+        },
+      },
+    });
+    await expect(
+      signIn(
+        fake.spawn,
+        await confirmed(),
+        "oauth",
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("Sign-in timed out. Try again.");
+    expect(fake.harnesses[0]?.killed).toBe(true);
   });
 });

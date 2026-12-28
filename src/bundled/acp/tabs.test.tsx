@@ -16,7 +16,7 @@ import type { Agent, AgentViewProps } from "../../features/agents/service";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import type { RelayData } from "../../features/relay/service";
 import { approve, approved, type Config, DEFAULT_CONFIG } from "./config";
-import { READY } from "./harness";
+import { READY, type SignInNeeded } from "./harness";
 import { launchKey, modelCache } from "./models";
 import { AcpRuntime } from "./runtime";
 import { localSessions } from "./sessions";
@@ -47,14 +47,16 @@ const start: Config = {
 };
 
 function mount(
-  check = vi.fn(async (_: Config) => READY),
+  check = vi.fn(async (_: Config): Promise<string | SignInNeeded> => READY),
   initial = start,
   failing = 0,
   /** Saves wait for it, when given. */
   gate?: Promise<void>,
+  signIn = vi.fn(async (_: Config, _id: string, _signal: AbortSignal) => {}),
 ) {
   const { SettingsTab } = createTabs({
     check,
+    signIn,
     cache: modelCache(localStorage),
     runtime: fakeRuntime(),
   });
@@ -307,6 +309,44 @@ it("shows Check pending on Check, and its failure apart from readiness", async (
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
 });
 
+it("signs in with a method Check offers, cancels it, and checks again after one that works", async () => {
+  const check = vi
+    .fn<(_: Config) => Promise<string | SignInNeeded>>()
+    .mockResolvedValueOnce({ signIn: [{ id: "oauth", name: "Google" }] })
+    .mockResolvedValue(READY);
+  const signals: AbortSignal[] = [];
+  let finish!: () => void;
+  const signIn = vi.fn(
+    (_: Config, _id: string, signal: AbortSignal) =>
+      new Promise<void>((resolve, reject) => {
+        signals.push(signal);
+        finish = resolve;
+        signal.addEventListener("abort", () => reject(signal.reason));
+      }),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Sign in before this harness can run.",
+  );
+  const google = screen.getByRole("button", { name: "Sign in: Google" });
+  await userEvent.click(google);
+  expect(signIn).toHaveBeenCalledWith(expect.anything(), "oauth", signals[0]);
+  expect(google).toBeDisabled();
+  expect(button).toBeDisabled();
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(signals[0]?.aborted).toBe(true);
+  await waitFor(() => expect(google).toBeEnabled());
+  expect(check).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText(/Sign-in failed/)).toBeNull();
+  await userEvent.click(google);
+  finish();
+  expect(await screen.findByRole("status")).toHaveTextContent(READY);
+  expect(check).toHaveBeenCalledTimes(2);
+});
+
 it("won't save a new launch while Check runs, so its result stays current", async () => {
   let finish!: (text: string) => void;
   const check = vi.fn(
@@ -357,6 +397,7 @@ it("offers the models a launch has shown, with efforts only once selected", asyn
     } as never,
   );
   const { SettingsTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(),
     cache,
     runtime: fakeRuntime(),
@@ -388,6 +429,7 @@ it("lists conversations and says when the harness can't replay them", async () =
     },
   ];
   const { HistoryTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(),
     cache: modelCache(localStorage),
     runtime: fakeRuntime({ conversations: () => rows, replays: () => false }),
@@ -430,6 +472,7 @@ it("shows a conversation once the community lists its channel, and leaves out on
   saved.set("c1", { at: 1, id: "s1" });
   saved.set("c2", { at: 1, id: "s2" });
   const { HistoryTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(),
     cache: modelCache(localStorage),
     runtime: new AcpRuntime(
@@ -478,6 +521,7 @@ it("reads an open transcript again when its session's work ends", async () => {
   const listeners = new Set<() => void>();
   const transcript = vi.fn(async () => ({ turns: [] }));
   const { HistoryTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(),
     cache: modelCache(localStorage),
     runtime: fakeRuntime({
@@ -509,6 +553,7 @@ it("says when an open transcript is missing earlier sessions", async () => {
     { key: "c1", channelId: "c1", at: 1, replayable: true },
   ];
   const { HistoryTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(),
     cache: modelCache(localStorage),
     runtime: fakeRuntime({
@@ -535,6 +580,7 @@ it.each(["inline", "tabbed"])(
     let readable = true;
     let changed = () => {};
     const { HistoryTab } = createTabs({
+      signIn: vi.fn(),
       check: vi.fn(),
       cache: modelCache(localStorage),
       runtime: fakeRuntime({
@@ -624,6 +670,7 @@ it("mounts Settings and History on the real runtime, which React calls unbound",
     localStorage,
   );
   const { SettingsTab, HistoryTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(),
     cache: modelCache(localStorage),
     runtime,
@@ -653,6 +700,7 @@ describe("History focus", () => {
       replays,
     });
     const { HistoryTab } = createTabs({
+      signIn: vi.fn(),
       check: vi.fn(),
       cache: modelCache(localStorage),
       runtime,
@@ -822,6 +870,7 @@ it("asks which variables to keep once both sides changed them, without showing v
 
 it("splits its controls between Identity and Settings, each in one", () => {
   const { SettingsTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(async () => READY),
     cache: modelCache(localStorage),
     runtime: fakeRuntime(),
@@ -871,6 +920,7 @@ it("splits its controls between Identity and Settings, each in one", () => {
 
 it("saves Identity while the launch it hides is incomplete", async () => {
   const { SettingsTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(async () => READY),
     cache: modelCache(localStorage),
     runtime: fakeRuntime(),

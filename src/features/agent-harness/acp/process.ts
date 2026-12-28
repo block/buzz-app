@@ -1,4 +1,5 @@
 import { writeJSON } from "../../agent-protection/json-stream";
+import { abortable } from "../../../shared/abortable";
 // One ACP harness process, driven over line-delimited JSON-RPC. Each
 // conversation is one ACP session in it. Each session gets its own loopback
 // HTTP MCP server for its agent's Buzz tools, which the app serves and
@@ -65,6 +66,15 @@ export const PROTECTED_ENV: Readonly<Record<string, null>> = {
 /** Exit codes for a program that cannot be found or run, as a launcher
  * script's shell or `env` reports them. */
 const MISSING_CODES = new Set([126, 127]);
+
+/** A way a harness offers to sign its user in. Without a `type`, or with
+ * "agent", the harness does it all itself; other types need input. */
+export type AuthMethod = Readonly<{
+  id: string;
+  name: string;
+  description?: string;
+  type?: string;
+}>;
 
 type Wire = {
   jsonrpc?: string;
@@ -143,6 +153,8 @@ export class AcpProcess {
   private alive = true;
   private code: number | null | undefined;
   private capabilities: Readonly<Record<string, unknown>> = {};
+  /** The ways the harness offered to sign its user in, from `initialize`. */
+  authMethods: readonly AuthMethod[] = [];
   /** Whether what the harness says of this session is its past: it replays
    * one it loads before it answers. */
   replays(sessionId: string) {
@@ -272,9 +284,11 @@ export class AcpProcess {
         agentCapabilities?: Record<string, unknown> & {
           mcpCapabilities?: { http?: boolean };
         };
+        authMethods?: AuthMethod[];
       };
       signal?.throwIfAborted();
       acp.capabilities = init.agentCapabilities ?? {};
+      acp.authMethods = init.authMethods ?? [];
       if (init.agentCapabilities?.mcpCapabilities?.http !== true)
         throw new Error(
           `This ${hooks.label} cannot reach Buzz tools (no HTTP MCP support)`,
@@ -682,6 +696,24 @@ export class AcpProcess {
         timer = setTimeout(resolve, timeout);
       }),
     ]).finally(() => clearTimeout(timer));
+  }
+
+  /** Signs the user in with `methodId`, which can wait as long as they take.
+   * Once `signal` aborts it asks the harness to cancel the request and
+   * rejects with the signal's reason, whatever the harness answers later. */
+  async authenticate(methodId: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const answer = this.request("authenticate", { methodId });
+    // `request` numbers its call before it returns.
+    const requestId = this.requests;
+    const cancel = () => this.notify("$/cancel_request", { requestId });
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      await abortable(answer, signal);
+    } finally {
+      signal.removeEventListener("abort", cancel);
+      answer.catch(() => undefined);
+    }
   }
 
   /** Sends a request and resolves with its result. When the harness does not

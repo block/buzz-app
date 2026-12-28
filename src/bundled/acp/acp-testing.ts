@@ -50,6 +50,8 @@ export function fakeHarness(
   options: Readonly<{
     /** What `initialize` advertises. */
     capabilities?: Record<string, unknown>;
+    /** The sign-in methods `initialize` offers. */
+    authMethods?: readonly Record<string, unknown>[];
     /** Requests it never answers. */
     silent?: readonly string[];
     /** Exits with this code at once, as `env` does for a missing program. */
@@ -192,6 +194,9 @@ export function fakeHarness(
                 agentCapabilities: options.capabilities ?? {
                   mcpCapabilities: { http: true },
                 },
+                ...(options.authMethods && {
+                  authMethods: options.authMethods,
+                }),
               },
             });
           } else if (method === "session/new") {
@@ -254,7 +259,8 @@ export function fakeHarness(
                 currentValue: params.value,
               });
             send({ id, result: options_() });
-          } else if (method === "session/close") send({ id, result: {} });
+          } else if (method === "session/close" || method === "authenticate")
+            send({ id, result: {} });
           else
             send({ id, error: { code: -32601, message: `Unknown ${method}` } });
         }

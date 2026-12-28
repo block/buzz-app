@@ -13,6 +13,7 @@ dependencies = [
  "buzz-agent-controller",
  "buzz-audio-client",
  "buzz-credential-store",
+ "buzz-fs",
  "buzz-git-carrier",
  "buzz-mesh-compute",
  "buzz-nsec-backup",
@@ -1076,6 +1077,7 @@ dependencies = [
  "base64 0.23.1",
  "bech32",
  "buzz-credential-store",
+ "buzz-fs",
  "getrandom 0.4.4",
  "hex",
  "hmac 0.13.0",
@@ -1134,9 +1136,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "buzz-fs"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "buzz-git-carrier"
 version = "0.1.0"
-source = "git+https://github.com/block/buzz.git?rev=bf26160be721c0a5f395bf8dd6ff38eae3929ce0#bf26160be721c0a5f395bf8dd6ff38eae3929ce0"
+source = "git+https://github.com/block/buzz.git?rev=30cf5323ff7d833ccbf5709e27a5226b8c7ff2b7#30cf5323ff7d833ccbf5709e27a5226b8c7ff2b7"
 dependencies = [
  "futures-util",
  "hex",
@@ -1244,6 +1253,7 @@ dependencies = [
  "base64 0.23.1",
  "bech32",
  "buzz-credential-store",
+ "buzz-fs",
  "cap-fs-ext",
  "cap-std",
  "crc32fast",

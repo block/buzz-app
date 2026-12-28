@@ -1,4 +1,5 @@
 import type { ArtifactSummaryReader } from "../features/relay/artifact-summaries";
+import type { IdentityArchives } from "../features/relay/identity-archives";
 import type { VerifiedProfileAuthority } from "../features/relay/verified-profile";
 import type { ProtectionAction } from "../features/agent-protection/service";
 // What the Buzz tools need from whoever holds the agent's key: the app's native
@@ -67,12 +68,14 @@ export type Upload = Readonly<{
   duration?: number;
 }>;
 /** A community media blob saved to a local file; `data` (base64) is the
- * image itself when the agent can be shown it. */
+ * image itself when the agent can be shown it, and `preview` a resized copy
+ * when it is too large. */
 export type Media = Readonly<{
   path: string;
   type: string;
   size: number;
   data?: string;
+  preview?: string;
 }>;
 /** One of the owner's channel templates, as a channel made from it starts:
  * its Canvas and the owner's agents it adds. */
@@ -103,8 +106,14 @@ export type ThreadTabs = Readonly<{
   /** False when the thread already has a tab there. */
   open(channel: string, root: string): boolean;
   close(channel: string, root: string): "closed" | "missing" | "shown";
-  /** An empty name restores the automatic title; false when it has no tab. */
-  rename(channel: string, root: string, name: string): boolean;
+  /** An empty name restores the automatic title. "loading" when its only
+   * tab is a link's whose thread hasn't loaded, so it takes no name yet;
+   * "unsaved" when the name can't be saved, so the tab keeps its old one. */
+  rename(
+    channel: string,
+    root: string,
+    name: string,
+  ): "renamed" | "missing" | "loading" | "unsaved";
 }>;
 export type Memory = Readonly<{
   slug: string;
@@ -167,8 +176,6 @@ export interface BuzzClient {
   threadsApart?(channel: string): boolean | undefined;
   /** An exact, saved routed-subthread anchor for this agent. */
   isRoutedSubthread?(channel: string, root: string): boolean;
-  /** @deprecated Use `isRoutedSubthread`; kept for plugins written against older hosts. */
-  isTaskThread?(channel: string, root: string): boolean;
   /** Whether a mention of the agent's owner in this conversation (`root`
    * names its thread as the message's own tags do, or the message itself; a
    * top-level post has none; the host resolves it further through the
@@ -202,6 +209,10 @@ export interface BuzzClient {
   /** The relay's NIP-11 self key as the app host knows it: `null` when the
    * relay advertises none; absent when the host can't tell. */
   readonly signingAuthority?: string | null;
+  /** The community's shared NIP-IA archive store, when the host keeps one:
+   * refreshed conditionally instead of re-reading the full list on each tool
+   * call. Absent when the host leaves archive reads to the tool itself. */
+  readonly archives?: Pick<IdentityArchives, "read" | "supported">;
   /** Whether the relay advertises `buzz-search-from` (supporting `search_from`
    * on search queries): `false` when known not supported, `true` when
    * supported, `undefined` when unknown. */

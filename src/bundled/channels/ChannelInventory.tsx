@@ -42,8 +42,10 @@ import {
   type Ref,
   type RefObject,
 } from "react";
+import { createPortal } from "react-dom";
 import { ChannelLifecycleMenu } from "./ChannelLifecycleMenu";
 import { lifecycleNoun } from "./ChannelLifecycleDialog";
+import { visibilityNeedsRetry } from "../../features/relay/channel-lifecycle";
 import type { ChannelLifecycleAction } from "../../features/relay/channel-lifecycle-protocol";
 import { useSoloNavigation } from "../../features/channel-navigation/solo-navigation-react";
 import {
@@ -76,6 +78,7 @@ import type { RelayData } from "../../features/relay/service";
 import type { Agents } from "../../features/agents/service";
 import type { RelaySession } from "../../features/relay/session";
 import { useChannelRoster } from "../../features/relay/react";
+import { useRelayMutes } from "../../features/relay/useNeedsYou";
 import { useArchivedKeys } from "../../features/messages/use-mention-archives";
 import type { Navigation } from "../../features/navigation/controller";
 import type { OpenTarget } from "../../features/navigation/targets";
@@ -120,6 +123,7 @@ import {
   MenuItem,
   MenuPopup,
   MenuRoot,
+  MenuSeparator,
   MenuSubmenu,
   MenuSubmenuPopup,
   MenuSubmenuTrigger,
@@ -725,6 +729,7 @@ export function ChannelInventory({
     contributedRows?.settled ?? noPendingPlugins,
   );
   const preferences = useSidebarPreferences(queries.sidebarPreferences);
+  const mutedIds = useRelayMutes(queries) ?? preferences.data?.muted;
   const sectionSort = useCallback(
     (key: string): SidebarSortMode => {
       const saved =
@@ -835,10 +840,6 @@ export function ChannelInventory({
    * so the menu never hangs off a hidden row and focus comes back to it. */
   const [actingOn, setActingOn] = useState<string>();
   const pluginHiddenRows = useRef(new Map<string, object>());
-  const kitState = useSyncExternalStore(
-    queries.channelKit.subscribe,
-    queries.channelKit.snapshot,
-  );
   const hiddenDms = useHiddenDms(scope, queries, list);
   const promotedDm = useBestieConversation(queries);
   // Promotion is presentation, not hiding. Clear an earlier local removal so
@@ -857,8 +858,8 @@ export function ChannelInventory({
   );
   const visibilityFailed = useSyncExternalStore(
     lifecycle.subscribe,
-    () => lifecycle.snapshot().status === "error",
-    () => lifecycle.snapshot().status === "error",
+    () => visibilityNeedsRetry(lifecycle.snapshot()),
+    () => visibilityNeedsRetry(lifecycle.snapshot()),
   );
   const visibilityRequest = useRef<AbortController | undefined>(undefined);
   // Roster commits join an in-flight refresh; only unmount or a new lifecycle
@@ -1617,7 +1618,7 @@ export function ChannelInventory({
   const showsUnreadsFirst = useSidebarUnreadsFirst(scope);
   const waitingChannels = useWaitingChannels(
     queries.unread,
-    preferences.data?.muted,
+    mutedIds,
     current?.id,
   );
   const orderedSections = useMemo(
@@ -1656,7 +1657,7 @@ export function ChannelInventory({
         )
       : waitingChannels,
     queries.unread,
-    preferences.data?.muted,
+    mutedIds,
     sectionPreferences(preferences.data?.activeWindowSeconds),
     list.activityStatus === "ready",
   );
@@ -2116,6 +2117,7 @@ export function ChannelInventory({
             <Menu key={key} session={queries} channelId={channel.id} />
           ))}
         </SoloChatMenuItems>,
+        <MenuSeparator key="after-chat-tools" />,
       );
     }
     if (preferences.starWritable && !regions.managed.has(channel.id))
@@ -2171,7 +2173,7 @@ export function ChannelInventory({
       const intent = mute.intents.get(channel.id);
       const muted = intent?.pending
         ? intent.muted
-        : (preferences.data?.muted.includes(channel.id) ?? false);
+        : (mutedIds?.includes(channel.id) ?? false);
       entries.push({
         group: [{ id: "notifications", label: "Notifications" }],
         icon: <BellIcon size={14} />,
@@ -2288,7 +2290,7 @@ export function ChannelInventory({
     if (includeRowOnly && !channel.archived) {
       actions.push(
         <ChannelLifecycleMenu
-          key="lifecycle"
+          key={`lifecycle:${channel.id}`}
           separator={false}
           noun={lifecycleNoun(channel)}
           channel={channel}
@@ -3154,16 +3156,6 @@ export function ChannelInventory({
               "its new section"
             }.`}
         </p>
-        {/* The sidebar mounts the one automatic relay-recovery notice.
-              Other failures need the user and keep their own message and Retry. */}
-        {kitState.status === "error" && !kitState.transient && (
-          <p role="alert">
-            {kitState.error}{" "}
-            <Button onClick={() => void queries.channelKit.refresh()}>
-              Retry templates
-            </Button>
-          </p>
-        )}
         {setupNotices.map((notice) => (
           <ToastNotice
             key={notice.id}
@@ -3179,20 +3171,16 @@ export function ChannelInventory({
             </Button>
           </ToastNotice>
         ))}
-        {!cached && visibilityFailed && (
-          <div role="alert">
-            Hidden conversations could not be refreshed.{" "}
-            <Button
-              onClick={() =>
-                void lifecycle.refreshVisibility(
-                  visibilityRequest.current?.signal,
-                )
-              }
-            >
-              Retry hidden conversations
-            </Button>
-          </div>
-        )}
+        {/* Says once what HiddenConversationsNotice shows; in the body, so a
+              closed sidebar does not hide it. */}
+        {!cached &&
+          visibilityFailed &&
+          createPortal(
+            <p role="alert" className="sr-only">
+              Hidden conversations could not be refreshed.
+            </p>,
+            document.body,
+          )}
       </>
     ),
     team: (children) => (

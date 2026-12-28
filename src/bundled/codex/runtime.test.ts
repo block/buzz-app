@@ -459,8 +459,8 @@ function fixture(
     options = value;
     return process;
   });
-  const emit = (value: Wire) =>
-    options?.onStdout?.(`${JSON.stringify(value)}\n`);
+  const raw = (data: string) => options?.onStdout?.(data);
+  const emit = (value: Wire) => raw(`${JSON.stringify(value)}\n`);
   const emitBatch = (values: Wire[]) =>
     options?.onStdout?.(
       values.map((value) => `${JSON.stringify(value)}\n`).join(""),
@@ -886,6 +886,7 @@ function fixture(
     subagents,
     shells,
     activeSubagents,
+    raw,
     emit,
     emitBatch,
     publish,
@@ -3015,6 +3016,21 @@ it.each([
   },
 );
 
+it("tags a failed reply with the model its provider does not have", async () => {
+  const f = fixture([], undefined, true);
+  try {
+    await f.runPlugin(f.delivery("work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    failFirstTurn(f, "The model `gpt-x` does not exist");
+    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledOnce());
+    expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
+      tags: expect.arrayContaining([["buzz:model-unavailable", "gpt-x"]]),
+    });
+  } finally {
+    f.pluginDispose();
+  }
+});
+
 /** The provider's refusal of every request on a thread holding a voice clip. */
 const AUDIO_REFUSED = `{
   "error": {
@@ -3099,6 +3115,28 @@ it.each([
   expect(f.sent.filter((wire) => wire.method === "thread/start")).toHaveLength(
     1,
   );
+});
+
+it.each([
+  [
+    "its stream dropped",
+    { responseStreamDisconnected: { httpStatusCode: null } },
+    true,
+  ],
+  [
+    "the provider answered 503",
+    { httpConnectionFailed: { httpStatusCode: 503 } },
+    false,
+  ],
+])("says whether the connection was lost when %s", async (_, info, lost) => {
+  const f = fixture();
+  const workingUntil = vi.fn();
+  await f.runtime.run({ ...f.delivery("first"), workingUntil });
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  failTurn(f, "stream disconnected", info);
+  const result = await workingUntil.mock.calls[0]?.[0];
+  expect(result).toMatchObject({ ok: false });
+  expect("connectionLost" in result).toBe(lost);
 });
 
 it("keeps a remote Codex session open across a provider update until its turn ends", async () => {
@@ -3412,8 +3450,8 @@ it("keeps a protected server whose connection failed tracked until its process e
     await closing.promise;
     await end?.();
   });
-  // An oversized frame fails the connection without the process exiting.
-  f.worker.emit({ method: "x", params: "x".repeat(4 * 1024 * 1024) });
+  // Malformed output fails the connection without the process exiting.
+  f.worker.raw("invalid json\n");
   await vi.waitFor(() => expect(f.worker.process.end).toHaveBeenCalledOnce());
   let retired = false;
   const retiring = f.runtime.retire(pubkey).then(() => {
@@ -3436,7 +3474,7 @@ it("repeats a failed close of a failed protected connection on retirement", asyn
   await f.runtime.preview(f.agent);
   f.worker.process.end.mockRejectedValueOnce(new Error("stuck"));
   f.worker.process.kill.mockRejectedValueOnce(new Error("stuck"));
-  f.worker.emit({ method: "x", params: "x".repeat(4 * 1024 * 1024) });
+  f.worker.raw("invalid json\n");
   await vi.waitFor(() => expect(f.worker.process.kill).toHaveBeenCalledOnce());
   await f.runtime.retire(pubkey);
   expect(f.worker.process.end).toHaveBeenCalledTimes(2);

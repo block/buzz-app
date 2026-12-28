@@ -10,7 +10,7 @@ Share this computer's compute with your community and run Mesh helper agents.
 
 ## Asking a Mesh plugin before a request runs
 
-Buzz can ask an installed Mesh plugin whether a request may run, but only if you grant it that. With `admission = true` for the `backend_selected` phase, the plugin is asked in both directions: before your machine sends a request to a peer and, when you share compute, before your machine's model runs one, including a peer's. Write `mesh-plugins.toml` in Buzz's app data folder (on macOS, `~/Library/Application Support/xyz.block.buzz.desktop/`), using the entry the plugin's own documentation gives for mesh-llm:
+Buzz can ask an installed Mesh plugin whether a request may run, but only if you grant it that. With `admission = true` for the `backend_selected` phase, the plugin is asked in both directions: before your machine sends a request to a peer and, when you share compute, before your machine's model runs one, including a peer's. What it allows or refuses on each side is the plugin's own choice. Write `mesh-plugins.toml` in Buzz's app data folder (on macOS, `~/Library/Application Support/xyz.block.buzz.desktop/`), using the entry the plugin's own documentation gives for mesh-llm:
 
 ```toml
 [[plugin]]

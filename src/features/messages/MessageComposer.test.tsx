@@ -29303,3 +29303,485 @@ it("counts a row chip's change against the chip tag before an update", async () 
     chip("c", 20).items,
   );
 });
+
+const threadDraft = () =>
+  readView<{ text: string; recipients: MentionRecipient[] } | null>(
+    "scope",
+    "draft:channel:thread:root",
+    null,
+  );
+const settle = () =>
+  act(() => new Promise((resolve) => setTimeout(resolve, 700)));
+describe.each([
+  ["the same agent", onThread, [first.pubkey]],
+  ["no one", noTarget, []],
+] as const)(
+  "with a thread's draft open in two windows, the other tagging %s",
+  (_name, other, notified) => {
+    it.each(["focused", "unfocused"])(
+      "shows the other window's tag there without saving it, the first window %s",
+      async (focus) => {
+        const a = mount({ threadRootId: "root", ...onHoney });
+        a.setProfiles(honeyAgent);
+        await a.user.type(a.input(), "thanks");
+        const b = mount({
+          session: a.session,
+          threadRootId: "root",
+          ...other,
+        });
+        b.setProfiles(honeyAgent);
+        if (focus === "focused") act(() => a.input().focus());
+        else act(() => a.input().blur());
+        await settle();
+        const mine = a.input().value;
+        expect(mine).toContain("@Honey");
+        expect(threadDraft()).toMatchObject({
+          text: mine,
+          recipients: [{ pubkey: first.pubkey, seededFor: "honey" }],
+        });
+        // Each window shows its own target's tag over the one saved draft.
+        const shown = (text: string) =>
+          (notified.length ? text : text.replace("@Honey ", "")).trim();
+        expect(b.input().value.trim()).toBe(shown(mine));
+        expect(a.input()).toHaveValue(mine);
+        const quiet = () => {
+          expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+          expect(
+            screen.queryByRole("button", { name: "Load saved draft" }),
+          ).not.toBeInTheDocument();
+        };
+        quiet();
+        // The first window's next edit is followed, again without a save back.
+        await a.user.type(a.input(), "!");
+        if (focus === "unfocused") act(() => a.input().blur());
+        await settle();
+        const next = a.input().value;
+        expect(next).toContain("!");
+        expect(b.input().value.trim()).toBe(shown(next));
+        expect(threadDraft()).toMatchObject({
+          text: next,
+          recipients: [{ seededFor: "honey" }],
+        });
+        quiet();
+        // The other window sends what it shows.
+        await b.user.click(
+          within(b.container).getByRole("button", { name: "Send message" }),
+        );
+        // Both windows share the first one's session.
+        expect(sentReply(a)).toMatchObject({
+          text: shown(next),
+          mentions: notified,
+        });
+      },
+    );
+  },
+);
+
+describe.each([true, false])(
+  "with a saved thread draft opened in a second window (Strict Mode %s)",
+  (strict) => {
+    beforeEach(() => {
+      composerStrictMode = strict;
+    });
+    afterEach(() => {
+      composerStrictMode = true;
+    });
+    it.each([
+      ["someone else's message", onBob],
+      ["the thread's own box", noTarget],
+    ] as const)(
+      "keeps the saved tag when the second window opens on %s, and when it is hidden and shown again",
+      async (_name, other) => {
+        const a = mount({ threadRootId: "root", ...onHoney });
+        a.setProfiles(honeyAgent);
+        await a.user.type(a.input(), "thanks");
+        act(() => a.input().blur());
+        await settle();
+        const saved = threadDraft();
+        expect(saved).toMatchObject({
+          recipients: [{ pubkey: first.pubkey, seededFor: "honey" }],
+        });
+        const b = mount({
+          session: a.session,
+          threadRootId: "root",
+          ...other,
+        });
+        b.setProfiles(honeyAgent);
+        await settle();
+        expect(b.input().value.trim()).toBe("thanks");
+        expect(threadDraft()).toEqual(saved);
+        b.present(false);
+        b.present(true);
+        await settle();
+        expect(b.input().value.trim()).toBe("thanks");
+        expect(threadDraft()).toEqual(saved);
+        expect(a.input().value).toContain("@Honey");
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        await a.user.click(
+          within(a.container).getByRole("button", { name: "Send message" }),
+        );
+        expect(sentReply(a)).toMatchObject({
+          mentions: [first.pubkey],
+          parent: "honey",
+        });
+      },
+    );
+  },
+);
+
+it("clears a second window opened on a saved thread draft, without a conflict, when the first sends before the save delay ends", async () => {
+  const a = mount({ threadRootId: "root", ...onHoney });
+  a.setProfiles(honeyAgent);
+  await a.user.type(a.input(), "thanks");
+  act(() => a.input().blur());
+  await settle();
+  const b = mount({ session: a.session, threadRootId: "root", ...noTarget });
+  b.setProfiles(honeyAgent);
+  expect(b.input().value.trim()).toBe("thanks");
+  await a.user.click(
+    within(a.container).getByRole("button", { name: "Send message" }),
+  );
+  expect(sentReply(a)).toMatchObject({
+    mentions: [first.pubkey],
+    parent: "honey",
+  });
+  await settle();
+  expect(b.input().value.trim()).toBe("");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Load saved draft" }),
+  ).not.toBeInTheDocument();
+  // The swap was no edit of the viewer's, so a page default still fills it.
+  b.setWorkspaceDefault(first.pubkey);
+  expect(b.input()).toHaveValue("@Honey ");
+});
+
+it("saves the other window's tag once the viewer edits there, and the first window follows without saving back", async () => {
+  const a = mount({ threadRootId: "root", ...onHoney });
+  a.setProfiles(honeyAgent);
+  await a.user.type(a.input(), "thanks");
+  const b = mount({ session: a.session, threadRootId: "root", ...onThread });
+  b.setProfiles(honeyAgent);
+  act(() => a.input().blur());
+  await settle();
+  await b.user.type(b.input(), "?");
+  act(() => b.input().blur());
+  await settle();
+  const saved = threadDraft();
+  expect(saved).toMatchObject({
+    text: b.input().value,
+    recipients: [{ pubkey: first.pubkey, seededFor: "" }],
+  });
+  await settle();
+  expect(threadDraft()).toEqual(saved);
+  expect(a.input()).toHaveValue(b.input().value);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  await a.user.click(
+    within(a.container).getByRole("button", { name: "Send message" }),
+  );
+  expect(sentReply(a)).toMatchObject({
+    mentions: [first.pubkey],
+    parent: "honey",
+  });
+});
+
+it("tags the thread's agent in a typed draft restored without its reply target, once the viewer's latest message is known", async () => {
+  writeView("scope", "draft:channel:thread:root", {
+    text: "@Honey thanks",
+    recipients: [
+      {
+        pubkey: first.pubkey,
+        name: "Honey",
+        start: 0,
+        end: 6,
+        seeded: true,
+        seededFor: "bea",
+      },
+    ],
+  });
+  // No one is known to be answered while that message is looked up.
+  const h = mount({
+    threadRootId: "root",
+    threadSeed: { id: "root:", mentions: [], standIn: true, awaited: true },
+  });
+  h.setProfiles(honeyAgent);
+  await choicesLoaded();
+  expect(h.input().value.trim()).toBe("thanks");
+  h.retarget(onThread);
+  expect(h.input()).toHaveValue("@Honey thanks");
+  expect(await sendDraft(h)).toMatchObject({
+    text: "@Honey thanks",
+    mentions: [first.pubkey],
+  });
+});
+
+it("drops a tag an undo brought back for the last target, though this target's own tag comes before it", async () => {
+  const h = mount({
+    threadRootId: "root",
+    threadSeed: { id: "root", mentions: [first.pubkey, second.pubkey] },
+  });
+  h.setProfiles(twoAgents);
+  await h.user.type(h.input(), "hi");
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: `Remove mention Bea ${second.pubkey}`,
+    }),
+  );
+  h.retarget(onHoney);
+  act(() => h.input().undo(false));
+  expect(await sendDraft(h)).toMatchObject({
+    mentions: [first.pubkey],
+    parent: "honey",
+  });
+});
+
+it("leaves a scheduled message being edited as written when Reply is chosen on an agent's message, and tags that agent once the edit is closed", async () => {
+  const h = mount({ threadRootId: "root", ...onThread });
+  h.setProfiles(honeyAgent);
+  await h.user.type(h.input(), "thanks");
+  h.retarget(onBob);
+  expect(h.input().value).not.toContain("@");
+  const draft = h.input().value;
+  const at = Math.floor(Date.now() / 1000) + 3600;
+  act(() =>
+    requestScheduledEdit({
+      id: "a".repeat(32),
+      eventId: "e",
+      createdAt: at - 3600,
+      generation: 1,
+      state: "pending",
+      sendAt: at,
+      channelId: "channel",
+      rootId: "root",
+      message: {
+        id: "m",
+        pubkey: "p",
+        created_at: at,
+        kind: 9,
+        tags: [
+          ["h", "channel"],
+          ["e", "root", "", "root"],
+        ],
+        content: "later",
+      },
+    }),
+  );
+  expect(screen.getByText(/Editing message scheduled for/)).toBeInTheDocument();
+  h.retarget(onHoney);
+  expect(h.input()).toHaveValue("later");
+  await h.user.type(h.input(), "!");
+  expect(h.input().value).not.toContain("@");
+  await h.user.click(screen.getByRole("button", { name: "Cancel edit" }));
+  // Buzz took the thread's tag out of this draft, so this target tags again.
+  expect(h.input().value).toContain("@Honey");
+  expect(h.input().value).toContain(draft.trim());
+  expect(await sendDraft(h)).toMatchObject({
+    mentions: [first.pubkey],
+    parent: "honey",
+  });
+});
+
+it("still notifies an agent renamed since Buzz tagged it, when the reply moves to another of its messages", async () => {
+  const h = mount({ threadRootId: "root", ...onHoney });
+  h.setProfiles(honeyAgent);
+  await h.user.type(h.input(), "thanks");
+  h.setProfiles(new Map([[first.pubkey, { name: "Honeybee", isAgent: true }]]));
+  h.retarget({
+    replyParentId: "honey-2",
+    threadSeed: { id: "root:honey-2", mentions: [first.pubkey] },
+  });
+  expect(await sendDraft(h)).toMatchObject({
+    mentions: [first.pubkey],
+    parent: "honey-2",
+  });
+});
+
+it.each(["Save changes", "Cancel edit"])(
+  "keeps a removed tag off the thread's draft through a scheduled edit closed with %s",
+  async (close) => {
+    const h = mount({ threadRootId: "root", ...onThread });
+    const edit = vi.fn(async () => {});
+    const schedules = { status: "ready", schedules: [] };
+    h.retarget({
+      session: {
+        ...h.session,
+        messages: { ...h.session.messages, replyTemplate: () => ({}) },
+        scheduledSends: {
+          subscribe: () => () => {},
+          snapshot: () => schedules,
+          limits: { accepting: true, window: 60, maxAhead: 86400 * 30 },
+          refresh: async () => {},
+          edit,
+        },
+      } as unknown as RelaySession,
+    });
+    h.setProfiles(honeyAgent);
+    removeHoney();
+    const at = Math.floor(Date.now() / 1000) + 3600;
+    act(() =>
+      requestScheduledEdit({
+        id: "a".repeat(32),
+        eventId: "e",
+        createdAt: at - 3600,
+        generation: 1,
+        state: "pending",
+        sendAt: at,
+        channelId: "channel",
+        rootId: "root",
+        message: {
+          id: "m",
+          pubkey: "p",
+          created_at: at,
+          kind: 9,
+          tags: [
+            ["h", "channel"],
+            ["e", "root", "", "root"],
+          ],
+          content: "later",
+        },
+      }),
+    );
+    await h.user.type(h.input(), "!");
+    await h.user.click(screen.getByRole("button", { name: close }));
+    await waitFor(() =>
+      expect(
+        screen.queryByText(/Editing message scheduled for/),
+      ).not.toBeInTheDocument(),
+    );
+    expect(edit).toHaveBeenCalledTimes(close === "Save changes" ? 1 : 0);
+    h.retarget(onBob);
+    h.retarget(onThread);
+    await h.user.type(h.input(), "yo");
+    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    expect(sentReply(h, -1)).toMatchObject({ text: "yo", mentions: [] });
+  },
+);
+
+it.each([
+  ["someone else's message", onBob, "bob"],
+  ["the thread's own box", noTarget, undefined],
+] as const)(
+  "saves and sends text pasted after a second window on %s sent its unsaved swap",
+  async (_name, other, parent) => {
+    const a = mount({ threadRootId: "root", ...onHoney });
+    a.setProfiles(honeyAgent);
+    await a.user.type(a.input(), "thanks");
+    act(() => a.input().blur());
+    await settle();
+    const b = mount({ session: a.session, threadRootId: "root", ...other });
+    b.setProfiles(honeyAgent);
+    await settle();
+    const send = () =>
+      within(b.container).getByRole("button", { name: "Send message" });
+    await b.user.click(send());
+    expect(sentReply(a, -1)).toMatchObject({ text: "thanks", mentions: [] });
+    await settle();
+    expect(b.input().value.trim()).toBe("");
+    // The same text again, in one go: a real edit, though it reads as before.
+    pasteText(b.input(), "thanks");
+    await settle();
+    expect(threadDraft()).toMatchObject({ text: "thanks" });
+    expect(send()).toBeEnabled();
+    await b.user.click(send());
+    expect(a.messages.reply).toHaveBeenCalledTimes(2);
+    expect(sentReply(a, -1)).toMatchObject({
+      text: "thanks",
+      mentions: [],
+      ...(parent ? { parent } : {}),
+    });
+  },
+);
+
+/** A window whose saved draft tags Honey for another window's reply target:
+ * on Bob's message it shows "thanks" alone, and saves nothing. */
+const unsavedSwap = () => {
+  writeView("scope", "draft:channel:thread:root", {
+    text: "@Honey thanks",
+    recipients: [
+      {
+        pubkey: first.pubkey,
+        name: "Honey",
+        start: 0,
+        end: 6,
+        seeded: true,
+        seededFor: "honey",
+      },
+    ],
+  });
+  const h = mount({ threadRootId: "root", ...onBob });
+  h.setProfiles(honeyAgent);
+  expect(h.input().value.trim()).toBe("thanks");
+  return h;
+};
+const scheduledThanks = (content: string) => {
+  const at = Math.floor(Date.now() / 1000) + 3600;
+  act(() =>
+    requestScheduledEdit({
+      id: "a".repeat(32),
+      eventId: "e",
+      createdAt: at - 3600,
+      generation: 1,
+      state: "pending",
+      sendAt: at,
+      channelId: "channel",
+      rootId: "root",
+      message: {
+        id: "m",
+        pubkey: "p",
+        created_at: at,
+        kind: 9,
+        tags: [
+          ["h", "channel"],
+          ["e", "root", "", "root"],
+        ],
+        content,
+      },
+    }),
+  );
+  expect(screen.getByText(/Editing message scheduled for/)).toBeInTheDocument();
+};
+
+it("saves a scheduled message edited to the very text an unsaved swap shows", async () => {
+  const h = unsavedSwap();
+  const edit = vi.fn(async () => {});
+  const replyTemplate = vi.fn((..._args: unknown[]) => ({}));
+  const schedules = { status: "ready", schedules: [] };
+  h.retarget({
+    session: {
+      ...h.session,
+      messages: { ...h.session.messages, replyTemplate },
+      scheduledSends: {
+        subscribe: () => () => {},
+        snapshot: () => schedules,
+        limits: { accepting: true, window: 60, maxAhead: 86400 * 30 },
+        refresh: async () => {},
+        edit,
+      },
+    } as unknown as RelaySession,
+  });
+  scheduledThanks("later");
+  h.fill("thanks");
+  expect(h.input()).toHaveValue("thanks");
+  await h.user.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(edit).toHaveBeenCalledOnce());
+  expect(JSON.stringify(replyTemplate.mock.calls.at(-1))).toContain("thanks");
+});
+
+it("keeps an unsaved swap unsaved, and the saved tag, after a scheduled edit is cancelled", async () => {
+  const h = unsavedSwap();
+  const saved = threadDraft();
+  scheduledThanks("later");
+  await h.user.type(h.input(), "!");
+  await h.user.click(screen.getByRole("button", { name: "Cancel edit" }));
+  expect(h.input().value.trim()).toBe("thanks");
+  await settle();
+  expect(threadDraft()).toEqual(saved);
+  expect(saved).toMatchObject({
+    recipients: [{ pubkey: first.pubkey, seededFor: "honey" }],
+  });
+  expect(await sendDraft(h)).toMatchObject({
+    text: "thanks",
+    mentions: [],
+    parent: "bob",
+  });
+});

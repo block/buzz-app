@@ -19,7 +19,7 @@ import {
   READ_STATE_SIGNAL_KIND,
 } from "./activity-api";
 import { OWN_SIGNALS_MAX, type ActivityStore } from "./activity-store";
-import { liveMessage } from "./activity-unread";
+import { liveMessage, type GroupMention } from "./activity-unread";
 import type { ChannelLifecycleCapability } from "./channel-lifecycle";
 import type { RelayEvent } from "./events";
 import { deletionApplies } from "./fold";
@@ -56,6 +56,7 @@ export type RelayActivityBinding = Readonly<{
   /** Locally held event by id, so live deletions targeting a known
    * non-mention do not trigger a `totals.mention` recheck. */
   event?: (id: string) => RelayEvent | undefined;
+  groupMention?: GroupMention;
   /** Who wrote a message, when this session holds it. */
   author(id: string): string | undefined;
   /** Whether you are in a channel: the relay lists no threads of others. */
@@ -110,8 +111,12 @@ function deletionMayTargetUnknownMention(deletion: RelayEvent) {
 }
 
 /** Whether `event` is an attention-earning mention of `viewer`. */
-function isViewerMention(event: RelayEvent, viewer: string) {
-  const message = liveMessage(event, viewer);
+function isViewerMention(
+  event: RelayEvent,
+  viewer: string,
+  groupMention?: GroupMention,
+) {
+  const message = liveMessage(event, viewer, groupMention);
   return Boolean(
     message && !message.own && !message.agents && message.mentionsViewer,
   );
@@ -128,6 +133,7 @@ function liveObserver(
   followed: RelayActivityBinding["followed"],
   eventLookup?: (id: string) => RelayEvent | undefined,
   signingAuthority?: string | undefined,
+  groupMention?: GroupMention,
 ) {
   const seen = new Set<string>();
   return (
@@ -135,7 +141,7 @@ function liveObserver(
     raw: readonly RelayEvent[] = events,
   ) => {
     for (const event of events) {
-      const message = liveMessage(event, viewer);
+      const message = liveMessage(event, viewer, groupMention);
       if (!message || seen.has(message.id)) continue;
       seen.add(message.id);
       if (seen.size > SEEN_LIMIT)
@@ -177,7 +183,11 @@ function liveObserver(
         targets ??= new Set();
         targets.add(id);
         if (!possibleMention) {
-          if (target ? isViewerMention(target, viewer) : mayTargetUnknown)
+          if (
+            target
+              ? isViewerMention(target, viewer, groupMention)
+              : mayTargetUnknown
+          )
             possibleMention = true;
         }
       }
@@ -335,6 +345,7 @@ export function bindRelayActivity({
   follows,
   sentHere,
   event,
+  groupMention,
   author,
   canParticipate,
   isDm,
@@ -527,6 +538,7 @@ export function bindRelayActivity({
       followed,
       event,
       signingAuthority,
+      groupMention,
     ),
     /** `set_state` for a mute the preferences already show, with its outcome. */
     mute: (channelId: string, muted: boolean) =>

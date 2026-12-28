@@ -63,6 +63,9 @@ function setup(
     query?: (filters: readonly ReadFilter[]) => Promise<RelayEvent[]>;
     /** A host that cannot sign or publish read state. */
     readOnlyReadState?: true;
+    /** A relay that advertises mentionable groups. */
+    groups?: true;
+    mentionableGroups?: true;
   } = {},
   preferredMutes?: string[],
   /** The read state saved before a restart. */
@@ -4016,6 +4019,86 @@ it("deleting a non-preview mention drops totals.mention without focusing, while 
     "/me/activity?limit=1",
   );
   expect(offline.session.relayActivity?.snapshot().totals?.mention).toBe(0);
+});
+
+it("a group mention checks the list when it arrives and when it is deleted, and reading it marks it read, as a p mention does", async () => {
+  vi.useFakeTimers();
+  const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0);
+  onTestFinished(() => randomSpy.mockRestore());
+  const relay = scriptedRelay();
+  relay.read({ rows: [], totals: totals(), marker: "100.5" });
+  const h = setup(
+    memoryStorage(
+      {
+        v: 2,
+        marker: "100.5",
+        rows: [conversationRow(CHANNEL, { unread: false, preview: hex("0") })],
+        totals: totals(),
+      },
+      CARRIED_FLAGS,
+    ),
+    "on",
+    undefined,
+    undefined,
+    { activityApi: relay.host, groups: true, mentionableGroups: true },
+  );
+  const group = (id: string, members: string[]) => [
+    roster(h.relayKey, id, members, 10),
+    metadata(h.relayKey, id, id, 10, [
+      ["t", "group"],
+      ["handle", id],
+      ["mentionable"],
+    ]),
+  ];
+  // Joining a channel reads the list.
+  relay.read({ rows: [], totals: totals(), marker: "100.5" });
+  h.receive([
+    ...group("mine", [h.viewer.pubkey]),
+    ...group("theirs", [h.peer.pubkey]),
+  ]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.session.relayActivity?.snapshot().status).toBe("ready");
+  await h.session.unread.ensure();
+  const before = relay.reads().length;
+  const live = (events: RelayEvent[]) =>
+    h.receive(events, { phase: "live", channelId: CHANNEL });
+  const post = (name: string, at: number) =>
+    message(h.peer, CHANNEL, `@${name} look`, at, [["g", name]]);
+
+  // A group the viewer isn't in is an ordinary message.
+  live([post("theirs", 1796742949)]);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(relay.reads()).toHaveLength(before);
+
+  const mention = post("mine", 1796742950);
+  // The channel's preview, so deleting the mention changes only the totals.
+  const newer = message(h.peer, CHANNEL, "newer", 1796742951);
+  relay.read({
+    rows: [conversationRow(CHANNEL, { unread: true, preview: newer.id })],
+    totals: totals({ channel: 1, mention: 1 }),
+    marker: "100.6",
+  });
+  live([mention, newer]);
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(relay.reads()).toHaveLength(before + 1);
+  expect(h.session.relayActivity?.snapshot().totals?.mention).toBe(1);
+
+  relay.read({ rows: [], totals: totals({ channel: 1 }), marker: "100.7" });
+  live([signed(h.peer, { kind: 5, content: "", tags: [["e", mention.id]] })]);
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(relay.reads()).toHaveLength(before + 2);
+  expect(h.session.relayActivity?.snapshot().totals?.mention).toBe(0);
+
+  const read = post("mine", 1796742952);
+  live([read]);
+  relay.write(applied(1));
+  const reading = h.session.unread.reading(CHANNEL);
+  reading.view([read.id], () => true);
+  await reading.observe([read.id]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(relay.writes()).toMatchObject([
+    { body: { intents: [{ type: "mark_read", message_id: read.id }] } },
+  ]);
 });
 
 /** A relay-unread session with one unread DM and scripted DM visibility. */

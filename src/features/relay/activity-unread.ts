@@ -61,6 +61,9 @@ const tag = (event: RelayEvent, name: string) =>
 const channelOf = (event: RelayEvent) => tag(event, "h");
 const tagsViewer = (event: RelayEvent, viewer: string) =>
   event.tags.some(([name, value]) => name === "p" && value === viewer);
+/** Whether a message mentions the viewer through a group they're in, by
+ * `createUnread`'s rule. */
+export type GroupMention = (event: RelayEvent) => boolean;
 /** A message's scope: its thread when it is a reply. */
 export function messageScope(
   event: RelayEvent | undefined,
@@ -87,7 +90,11 @@ const isContent = (event: RelayEvent) =>
 
 /** A live event as the store's rule reads it, or undefined when it is not a
  * channel message. */
-export function liveMessage(event: RelayEvent, viewer: string) {
+export function liveMessage(
+  event: RelayEvent,
+  viewer: string,
+  groupMention?: GroupMention,
+) {
   const channelId = channelOf(event);
   if (!isContent(event) || !channelId) return;
   const ref = threadReference(event);
@@ -101,7 +108,7 @@ export function liveMessage(event: RelayEvent, viewer: string) {
     broadcast: isBroadcast(event),
     agents: agentAudience(event),
     own: event.pubkey === viewer,
-    mentionsViewer: tagsViewer(event, viewer),
+    mentionsViewer: tagsViewer(event, viewer) || !!groupMention?.(event),
   };
 }
 
@@ -793,6 +800,7 @@ export type ActivityUnreadOptions = Readonly<{
   /** Changes whenever `event(id)` may resolve a new channel, for indexing
    * unread-mention channels once per mention/evidence change. */
   eventsRevision?: () => number;
+  groupMention?: GroupMention;
   /** Folded Inbox preview and verified root lookup from `createUnread`, so
    * device-marked previews reuse the exact same projection as `inbox()`. */
   projection?: MessageProjectionLookup;
@@ -2655,6 +2663,7 @@ export function createActivityUnread({
   eventSeq,
   evidenceSeq,
   eventsRevision,
+  groupMention,
   projection,
   seen,
   dmThreadReply,
@@ -3006,7 +3015,7 @@ export function createActivityUnread({
   });
   const tagsYou = (id: string) => {
     const found = event(id);
-    return !!found && tagsViewer(found, viewer);
+    return !!found && (tagsViewer(found, viewer) || !!groupMention?.(found));
   };
   return Object.freeze<UnreadCapability>({
     ...base,

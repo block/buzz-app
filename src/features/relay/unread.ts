@@ -6820,6 +6820,8 @@ export function createUnread({
      * ancestry resolves to, else the root its tags name, else itself. */
     threadRoot: (event: EventData) => quietRoot(event),
     seen,
+    /** Whether the event mentions the viewer through a group they're in. */
+    groupMention: inMentionedGroup,
     /** Folded Inbox preview, verified sender attribution, and verified thread
      * root for one retained message in `channelId`, matching `inbox()`. */
     messageProjection(

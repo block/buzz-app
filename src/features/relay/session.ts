@@ -2597,6 +2597,7 @@ export function createRelaySession(
         eventSeq: unread.eventSeq,
         evidenceSeq: unread.evidenceSeq,
         eventsRevision: unread.eventsRevision,
+        groupMention: unread.groupMention,
         projection: unread.messageProjection,
         seen: unread.seen,
         dmThreadReply: unread.dmThreadReply,
@@ -6359,6 +6360,7 @@ export function createRelaySession(
       sentHere: (id) => localEvidence().has(id),
       event: (id) =>
         recent.peek(id)?.event ?? retainedEvent(id) ?? unread.event(id),
+      groupMention: unread.groupMention,
       author: (id) => findEvidence(id)?.pubkey,
       canParticipate: (id) => channels.canParticipate(id),
       isDm: (id) => channelDms.get(id) === true,

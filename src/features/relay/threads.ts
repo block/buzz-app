@@ -364,6 +364,8 @@ export function createThreadView({
   let ownLookup: AbortController | undefined;
   /** The lookup ended, with or without an answer. */
   let ownSettled = false;
+  /** The lookup running now: one asked again stays settled while it does. */
+  let ownReading: AbortController | undefined;
   /** What a closed view of this thread last answered, until this one does. */
   let ownResumed: ThreadResume["earlierOwn"];
   /** At the last publish: whether the loaded rows leave the question open, and
@@ -716,7 +718,7 @@ export function createThreadView({
     )
       return;
     const owned = new AbortController();
-    ownLookup = owned;
+    ownLookup = ownReading = owned;
     const { signal } = owned;
     try {
       const read = (filters: readonly ReadFilter[]) =>
@@ -792,6 +794,7 @@ export function createThreadView({
       if (isTransientThreadError(error)) ownLookup = undefined;
     } finally {
       if (!signal.aborted) ownStaged = [];
+      if (ownReading === owned) ownReading = undefined;
     }
     ownSettled = true;
     publish();
@@ -1818,7 +1821,8 @@ export function createThreadView({
       !catchingUp &&
       !failed &&
       !again &&
-      (ownLookup ? ownSettled : !ownWanted),
+      !ownReading &&
+      (!!ownLookup || !ownWanted),
     /** For a settled view nobody shows: it keeps taking live evidence, but
      * folds, publishes and reads nothing until it resumes. */
     pause(next: boolean) {

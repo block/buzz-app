@@ -3022,13 +3022,19 @@ it("reopens a long thread with the message found before, until it asks again", a
   expect(lookups(h.requests)).toBe(2);
 });
 
-it.each(["its lookup failed", "a reply box asked while it was closed"])(
+it.each([
+  "its lookup failed",
+  "it closed while a failed lookup was asked again",
+  "a reply box asked while it was closed",
+])(
   "looks up the viewer's latest message on reopening after %s",
   async (cause) => {
-    const failing = cause === "its lookup failed";
+    const failing = cause !== "a reply box asked while it was closed";
     const latest = mine("latest", 3);
     let down = failing;
+    let hold: Promise<void> | undefined;
     const h = await longThread([latest], async (found) => {
+      await hold;
       if (!down) return found;
       // Too long a pause to retry quietly.
       throw new ReadError(
@@ -3051,8 +3057,14 @@ it.each(["its lookup failed", "a reply box asked while it was closed"])(
       await vi.waitFor(() =>
         expect(first.snapshot().earlierOwn).toBe("unknown"),
       );
-    first.dispose();
     down = false;
+    if (cause === "it closed while a failed lookup was asked again") {
+      hold = new Promise(() => {});
+      await first.refresh();
+      await vi.waitFor(() => expect(lookups(h.requests)).toBe(2));
+    }
+    first.dispose();
+    hold = undefined;
     replyBox = true;
     const view = open();
     await view.refresh();

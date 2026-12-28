@@ -1,8 +1,11 @@
 // A conversation's goose sessions, read back through a short-lived `goose-acp`
 // and shown in the host's turn-transcript model. goose keeps the sessions in
 // its own database; nothing here writes or keeps them.
+import { startWithJoinedRoom } from "../../features/host/process-room";
+import type { HostProcessOptions } from "../../features/host/service";
 import { isMessageTool } from "../../buzz-mcp/session-tools";
 import { readEventBody } from "../../features/agent-harness/turn-records";
+import { stopFailure } from "../../features/agent-harness/acp/session";
 import {
   postedAs,
   promptMessage,
@@ -18,15 +21,14 @@ import {
 } from "../../features/agents/activity-transcript";
 import { STEER_NOTE } from "../claude-code/prompt";
 import { type GooseHost, type GooseProcess, REQUEST_TIMEOUT_MS } from "./goose";
-import { absolute, abortable } from "./sessions";
+import { abortable } from "../../shared/abortable";
+import { absolute } from "./sessions";
 import { briefly } from "./setup";
 
 /** The latest turns shown; goose keeps the rest. */
 export const TURN_LIMIT = 50;
 /** Sessions read for one conversation, newest first. */
 const SESSION_LIMIT = 10;
-/** The agent's recent sessions listed. */
-export const RECENT_LIMIT = 30;
 
 type Json = Record<string, unknown>;
 /** A message as goose saves it. */
@@ -38,6 +40,7 @@ export type Message = {
   metadata?: {
     userVisible?: boolean;
     steer?: boolean;
+    outputTokenLimitReached?: boolean;
     usage?: unknown;
     inference?: unknown;
   };
@@ -72,6 +75,7 @@ const texts = (content: readonly Json[]) =>
     .join("\n");
 /** The `systemNotification` blocks that say something lasting. */
 const NOTICES = new Set(["inlineMessage", "creditsExhausted"]);
+const OUTPUT_TOKEN_LIMIT_ERROR = stopFailure("goose", "max_tokens");
 const KINDS: Record<string, string> = {
   shell: "execute",
   edit: "edit",
@@ -319,6 +323,19 @@ export function gooseTurns(
         current.items.push(tool);
       }
     });
+    if (message.role === "assistant") {
+      if (message.metadata?.outputTokenLimitReached === true) {
+        current.error ??= OUTPUT_TOKEN_LIMIT_ERROR;
+        current.items.push({
+          id: `${id}:output-token-limit`,
+          at,
+          type: "status",
+          text: OUTPUT_TOKEN_LIMIT_ERROR,
+        });
+      } else if (current.error === OUTPUT_TOKEN_LIMIT_ERROR) {
+        delete current.error;
+      }
+    }
   });
   const current = turns.at(-1);
   if (current && !working) current.endedAt = Math.max(last, current.startedAt);
@@ -478,74 +495,81 @@ export class GooseHistory {
    * `read` the messages of each one `wanted` picks as goose exports it, while
    * the listing goes on, so none waits for the rest. One `goose-acp` lists,
    * for every agent in a workspace, and exports; more join it to export while
-   * many sessions wait, and it goes on without one that cannot start. */
+   * many sessions wait, and it goes on without one that cannot start. The
+   * first makes room at the process limit while `room` gives the option;
+   * those that join never do. */
   workspace(
     workspaces: readonly string[],
     since: number,
     wanted: (row: GooseSessionRow) => boolean,
     read: (row: GooseSessionRow, messages: Message[]) => Promise<void>,
     signal: AbortSignal,
+    room?: () => HostProcessOptions["makeRoom"],
   ) {
     // Stops the processes that joined, once the read ends or fails.
     const ended = new AbortController();
     const reading = AbortSignal.any([signal, ended.signal]);
-    return this.with(signal, async (goose, { resolveDirectory }) => {
-      // By id: two of them may name one folder.
-      const seen = new Set<string>();
-      const waiting: GooseSessionRow[] = [];
-      const exports: Promise<void>[] = [];
-      const exportFrom = async (from: GooseProcess) => {
-        for (let row = waiting.shift(); row; row = waiting.shift()) {
-          const messages = await listed(from, row.sessionId);
-          reading.throwIfAborted();
-          await read(row, messages);
-        }
-      };
-      const run = (exporting: Promise<void>) => {
-        // One that fails while goose still lists fails the read below.
-        exporting.catch(() => {});
-        exports.push(exporting);
-        return exporting;
-      };
-      const help = () => {
-        this.helpers -= 1;
-        this.with(reading, (from) => run(exportFrom(from)))
-          .catch(() => {})
-          .finally(() => {
-            this.helpers += 1;
-          });
-      };
-      let busy = false;
-      try {
-        for (const workspace of workspaces) {
-          const cwd = await absolute(resolveDirectory, workspace);
-          for await (const rows of pages(goose, cwd, since)) {
-            for (const row of rows) {
-              if (seen.has(row.sessionId)) continue;
-              seen.add(row.sessionId);
-              if (wanted(row)) waiting.push(row);
-            }
-            if (!busy) {
-              busy = true;
-              run(
-                exportFrom(goose).finally(() => {
-                  busy = false;
-                }),
-              );
-            }
-            if (waiting.length > WAITING && this.helpers) help();
+    return this.with(
+      signal,
+      async (goose, { resolveDirectory }) => {
+        // By id: two of them may name one folder.
+        const seen = new Set<string>();
+        const waiting: GooseSessionRow[] = [];
+        const exports: Promise<void>[] = [];
+        const exportFrom = async (from: GooseProcess) => {
+          for (let row = waiting.shift(); row; row = waiting.shift()) {
+            const messages = await listed(from, row.sessionId);
+            reading.throwIfAborted();
+            await read(row, messages);
           }
+        };
+        const run = (exporting: Promise<void>) => {
+          // One that fails while goose still lists fails the read below.
+          exporting.catch(() => {});
+          exports.push(exporting);
+          return exporting;
+        };
+        const help = () => {
+          this.helpers -= 1;
+          this.with(reading, (from) => run(exportFrom(from)))
+            .catch(() => {})
+            .finally(() => {
+              this.helpers += 1;
+            });
+        };
+        let busy = false;
+        try {
+          for (const workspace of workspaces) {
+            const cwd = await absolute(resolveDirectory, workspace);
+            for await (const rows of pages(goose, cwd, since)) {
+              for (const row of rows) {
+                if (seen.has(row.sessionId)) continue;
+                seen.add(row.sessionId);
+                if (wanted(row)) waiting.push(row);
+              }
+              if (!busy) {
+                busy = true;
+                run(
+                  exportFrom(goose).finally(() => {
+                    busy = false;
+                  }),
+                );
+              }
+              if (waiting.length > WAITING && this.helpers) help();
+            }
+          }
+          run(exportFrom(goose));
+          // One that joins meanwhile adds its own.
+          for (let count = 0; count < exports.length; ) {
+            count = exports.length;
+            await Promise.all(exports);
+          }
+        } finally {
+          ended.abort();
         }
-        run(exportFrom(goose));
-        // One that joins meanwhile adds its own.
-        for (let count = 0; count < exports.length; ) {
-          count = exports.length;
-          await Promise.all(exports);
-        }
-      } finally {
-        ended.abort();
-      }
-    });
+      },
+      room,
+    );
   }
 
   /** Whether goose has a session the agent opened for `conversation` in
@@ -649,13 +673,14 @@ export class GooseHistory {
   private async with<T>(
     signal: AbortSignal,
     run: (goose: GooseProcess, host: GooseHost) => Promise<T>,
+    room?: () => HostProcessOptions["makeRoom"],
   ) {
     const { host } = this;
     if (!host) throw new Error("goose runs only in the desktop app");
     // Cancelling rejects at once, and `briefly` then stops goose, or stops
     // its startup.
     return briefly(
-      host,
+      room ? { ...host, spawn: startWithJoinedRoom(host.spawn, room) } : host,
       (goose) => {
         signal.throwIfAborted();
         return abortable(run(goose, host), signal);

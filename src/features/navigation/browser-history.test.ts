@@ -1,4 +1,5 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { bindDeepLinks } from "./deep-links";
 import { createBrowserHistory } from "./browser-history";
 import { createNavigationController } from "./controller";
 import {
@@ -365,6 +366,73 @@ it("retains the immediate opener across reload for explicit dismissal", () => {
   expect(restored.snapshot().previous).toEqual(original);
   restored.dispose();
 });
+
+it.each(["back", "forward"] as const)(
+  "keeps a late username lookup out of history during deferred %s",
+  async (direction) => {
+    const b = browser("", true);
+    const host = createNavigationController(createBrowserHistory(b.host));
+    const nav = host.navigation;
+    const home = nav.snapshot().entry;
+    void nav.open(settings);
+    const visit = nav.snapshot().entry;
+    if (direction === "forward") {
+      nav.back();
+      b.flush();
+    }
+    const viewer = "a".repeat(64);
+    const selected = "https://chat.example.org";
+    let finish!: () => void;
+    const stop = bindDeepLinks(
+      {
+        ...host,
+        inbox: { status: () => "off", subscribe: () => () => {} },
+        accepted() {},
+        rejected() {},
+        async resolveUsernameMessage() {
+          await new Promise<void>((resolve) => {
+            finish = resolve;
+          });
+          return {
+            open: {
+              version: 1,
+              kind: "conversation",
+              channelId: "avery-dm",
+              scope: { viewer, communityOrigin: selected },
+            },
+          };
+        },
+      },
+      {
+        snapshot: () => ({ status: "ready", viewer, selected }),
+        subscribe: () => () => {},
+      },
+      {
+        take: async () => [
+          "buzz://dm/open?username=avery&relay=wss%3A%2F%2Fchat.example.org",
+        ],
+        watch: () => () => {},
+      },
+    );
+    try {
+      await vi.waitFor(() => expect(finish).toBeDefined());
+      nav[direction]();
+      finish();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      b.flush();
+      if (direction === "back") {
+        expect(nav.snapshot().entry).toEqual(home);
+        nav.forward();
+        b.flush();
+      }
+      expect(nav.snapshot().entry).toEqual(visit);
+      expect(nav.snapshot().canGoForward).toBe(false);
+    } finally {
+      stop();
+      host.dispose();
+    }
+  },
+);
 
 it("dismisses after a deferred traversal with the requested focus and no new visit", () => {
   const b = browser("", true);

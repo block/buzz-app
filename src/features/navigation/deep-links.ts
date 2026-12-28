@@ -52,7 +52,7 @@ export type DeepLinkHost = Readonly<{
   >;
   authorize?: (request: ExternalAuthorization, viewer: string) => void;
   supersedeOpening?(): void;
-  onGuardedDeparture?(listener: () => void): () => void;
+  onPendingDeparture?(listener: () => void): () => void;
   resolveUsernameMessage?: (
     link: UsernameMessageLink,
     viewer: string,
@@ -466,9 +466,9 @@ export function bindDeepLinks(
   });
   const stopInbox = host.inbox.subscribe(flush);
   const stopFirstRun = host.firstRun?.subscribe(flush);
-  // A discard prompt holds the newer destination without starting a visit.
+  // A discard prompt or pending browser traversal delays the next visit.
   // Retire both a lookup in progress and a link still being read from the OS.
-  const stopDeparture = host.onGuardedDeparture?.(() => {
+  const stopDeparture = host.onPendingDeparture?.(() => {
     departureEpoch++;
     interruptLookup();
   });

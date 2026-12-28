@@ -55,7 +55,7 @@ export type HistorySnapshot = Readonly<{
 export interface NavigationHistory {
   snapshot(): HistorySnapshot;
   /** Exactly one controller attachment for the lifetime of this driver. UI observes Navigation. */
-  attach(controller: () => void): () => void;
+  attach(controller: () => void, onTraversalPending?: () => void): () => void;
   push(target: OpenTarget): void;
   /** Normalize this visit's resolved destination without creating another visit. */
   resolve(target: OpenTarget): void;

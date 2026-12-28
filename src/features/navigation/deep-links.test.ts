@@ -180,7 +180,7 @@ function harness(
   const rejectedLinks = createRejectedLinks();
   const host = {
     supersedeOpening: controller.supersedeOpening,
-    onGuardedDeparture: controller.onGuardedDeparture,
+    onPendingDeparture: controller.onPendingDeparture,
     navigation: {
       ...controller.navigation,
       open: vi.fn(

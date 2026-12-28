@@ -23,6 +23,7 @@ export function createBrowserHistory(host: Window): NavigationHistory {
   let disposed = false,
     attached = false;
   let controller: (() => void) | undefined;
+  let traversalPending: (() => void) | undefined;
   const decode = (value: unknown): Stamp | undefined => {
     try {
       if (!value || typeof value !== "object") return;
@@ -402,17 +403,25 @@ export function createBrowserHistory(host: Window): NavigationHistory {
     }
     publish();
   };
+  function traverse(delta: number) {
+    // A desktop traversal can leave the old visit current until popstate.
+    const before = stamp;
+    host.history.go(delta);
+    if (stamp === before) traversalPending?.();
+  }
   host.addEventListener("popstate", pop);
   host.addEventListener("hashchange", pop);
   return {
     snapshot: () => snapshot,
-    attach(listener) {
+    attach(listener, onTraversalPending) {
       if (attached || disposed)
         throw new Error("Navigation history already has an owner");
       attached = true;
       controller = listener;
+      traversalPending = onTraversalPending;
       return () => {
         controller = undefined;
+        traversalPending = undefined;
       };
     },
     push: (target) => write(target, false),
@@ -442,7 +451,7 @@ export function createBrowserHistory(host: Window): NavigationHistory {
           // Its pop handler will skip any newly retired destination in turn.
           if (returning) return;
           returning = entry.id;
-          host.history.go(previous - stamp.index);
+          traverse(previous - stamp.index);
           return;
         }
         // A cold/deep-linked thread has no channel visit beneath it. Replace
@@ -475,11 +484,11 @@ export function createBrowserHistory(host: Window): NavigationHistory {
     },
     back() {
       const next = adjacent(stamp.index, -1);
-      if (!disposed && next !== -1) host.history.go(next - stamp.index);
+      if (!disposed && next !== -1) traverse(next - stamp.index);
     },
     forward() {
       const next = adjacent(stamp.index, 1);
-      if (!disposed && next !== -1) host.history.go(next - stamp.index);
+      if (!disposed && next !== -1) traverse(next - stamp.index);
     },
     returnTo(entryId) {
       if (returning) return returning === entryId;
@@ -488,12 +497,13 @@ export function createBrowserHistory(host: Window): NavigationHistory {
       const delta = visit[0] - stamp.index;
       if (delta === 0) return stamp.entry.id === entryId;
       returning = entryId;
-      host.history.go(delta);
+      traverse(delta);
       return true;
     },
     dispose() {
       disposed = true;
       controller = undefined;
+      traversalPending = undefined;
       host.removeEventListener("popstate", pop);
       host.removeEventListener("hashchange", pop);
     },

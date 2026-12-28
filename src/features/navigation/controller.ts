@@ -161,7 +161,7 @@ export function createNavigationController(
     }
   };
   const listeners = new Set<() => void>();
-  const guardedDepartures = new Set<() => void>();
+  const pendingDepartures = new Set<() => void>();
   // Commit state and capture each caller's result before invoking external code.
   // Reentrant opens run against committed state and own their own result; deferred
   // abort/notification effects never resume a half-written state transition.
@@ -385,7 +385,7 @@ export function createNavigationController(
     });
     emit();
   }
-  const unsubscribe = history.attach(() => {
+  function historyChanged() {
     transaction(() => {
       if (resolving && active === resolving) {
         presentResolved(history.snapshot().current);
@@ -422,7 +422,7 @@ export function createNavigationController(
           });
           if (blocked) {
             if (departure === pending && !pending.proceed)
-              emit(guardedDepartures);
+              emit(pendingDepartures);
             history.returnTo(pending.from);
             return;
           }
@@ -452,7 +452,10 @@ export function createNavigationController(
         );
       }
     });
-  });
+  }
+  const unsubscribe = history.attach(historyChanged, () =>
+    transaction(() => emit(pendingDepartures)),
+  );
   transaction(start);
   const navigation: Navigation = Object.freeze({
     snapshot: () => snapshot,
@@ -513,7 +516,7 @@ export function createNavigationController(
             }
           });
           if (blocked) {
-            if (openingDecision === pending) emit(guardedDepartures);
+            if (openingDecision === pending) emit(pendingDepartures);
             return result;
           }
           openingDecision = undefined;
@@ -660,12 +663,12 @@ export function createNavigationController(
   );
   return {
     navigation,
-    /** A guard is awaiting a decision. The current presentation and attempt
+    /** While awaiting a guard decision or traversal, the presentation and attempt
      * stay live, but this departure supersedes older incoming links. */
-    onGuardedDeparture(listener: () => void) {
+    onPendingDeparture(listener: () => void) {
       if (disposed) return () => {};
-      guardedDepartures.add(listener);
-      return () => void guardedDepartures.delete(listener);
+      pendingDepartures.add(listener);
+      return () => void pendingDepartures.delete(listener);
     },
     /** Shell-owned draft guard; native traversal bounces before presentation unmounts. */
     guardDeparture(guard: NonNullable<typeof departureGuard>) {
@@ -830,7 +833,7 @@ export function createNavigationController(
         const operation = active;
         effects.push(() => operation.controller.abort(NAVIGATION_ABORTED));
         listeners.clear();
-        guardedDepartures.clear();
+        pendingDepartures.clear();
         passing.clear();
         history.dispose();
       });

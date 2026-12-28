@@ -81,6 +81,20 @@ it.each<[string, Partial<MentionDraft>, string]>([
     "A name is still being looked up. Try sending again.",
   ],
   [
+    "a group mention",
+    {
+      groups: [
+        {
+          id: "33333333-3333-4333-8333-333333333333",
+          handle: "design",
+          start: 0,
+          end: 7,
+        },
+      ],
+    },
+    "A group mention can only be sent from a composer.",
+  ],
+  [
     "more than 32 recipients",
     { recipients: people(33) },
     "Choose at most 32 recipients",

@@ -48,6 +48,9 @@ export function draftReferences(
 export function draftMessage(draft: MentionDraft): DraftMessage {
   if (draft.forward)
     throw new Error("A forwarded message can only be sent from a composer.");
+  // Its `g` tag needs the relay's check, which only a composer's send makes.
+  if (draft.groups?.length)
+    throw new Error("A group mention can only be sent from a composer.");
   if (draft.pending?.length)
     throw new Error("A name is still being looked up. Try sending again.");
   const mentions = [...new Set(draft.recipients.map((item) => item.pubkey))];

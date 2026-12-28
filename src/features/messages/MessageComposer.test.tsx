@@ -22836,7 +22836,12 @@ it("inserts a bundled provider's chip as one atom and signs it into the sent mes
 function groupChips(
   fresh: () => Promise<readonly ChannelSummary[]>,
   /** The viewer's channel, which only they are in, and its member adds. */
-  room?: Readonly<{ add: (channel: string, key: string) => Promise<void> }>,
+  room?: Readonly<{
+    // biome-ignore lint/suspicious/noConfusingVoidType: As memberAdditions.add: only a stored request says "requested".
+    add: (channel: string, key: string) => Promise<void | "requested">;
+    /** NIP-MA: who decides the channel's member adds. */
+    authority?: string;
+  }>,
 ) {
   const publishes: ComposerCompletionProps["publish"][] = [];
   function Completion({ publish }: ComposerCompletionProps) {
@@ -22877,6 +22882,7 @@ function groupChips(
         channelType: "stream",
         members: [viewer],
         viewerMembership: { pubkey: viewer, joined: true },
+        ...(room?.authority ? { membershipAuthority: room.authority } : {}),
       },
     ],
   };
@@ -23237,11 +23243,8 @@ it("refuses a full group plus an outside person switched on before adding anyone
   expect(g.h.messages.send).not.toHaveBeenCalled();
 });
 
-it("refuses more names than a message holds before adding a group's missing people", async () => {
-  const add = vi.fn(async () => {});
-  const g = groupChips(async () => [designGroup([first.pubkey])], { add });
-  g.pick("Look @des");
-  g.h.input().focus();
+/** Names 32 people quietly, as many as a message holds. */
+async function quietNames(g: ReturnType<typeof groupChips>) {
   for (let index = 0; index < 32; index++)
     await g.choose("@Q", {
       mention: {
@@ -23250,6 +23253,14 @@ it("refuses more names than a message holds before adding a group's missing peop
         quiet: true,
       },
     });
+}
+
+it("refuses more names than a message holds before adding a group's missing people", async () => {
+  const add = vi.fn(async () => {});
+  const g = groupChips(async () => [designGroup([first.pubkey])], { add });
+  g.pick("Look @des");
+  g.h.input().focus();
+  await quietNames(g);
   // Someone left outside is a 33rd name.
   await g.mention("Oth", second);
   fireEvent.click(
@@ -23263,52 +23274,96 @@ it("refuses more names than a message holds before adding a group's missing peop
   expect(g.h.messages.send).not.toHaveBeenCalled();
 });
 
-it("refuses more names than a message holds before an agent joins a Solo chat for a group draft", async () => {
-  const g = groupChips(async () => [designGroup([first.pubkey])]);
-  const list = {
-    status: "ready",
-    channels: [{ id: "channel", channelType: "solo", members: [] as string[] }],
-  };
-  const library = { status: "ready", definitions: [], identities: [first] };
-  const addAgents = vi.fn(async () => {});
-  g.h.retarget({
-    session: {
-      ...g.session,
-      channels: {
-        ...g.session.channels,
-        list: () => list,
-        subscribeList: () => () => {},
-      },
-      agentLibrary: {
-        snapshot: () => library,
-        subscribe: () => () => {},
-        refresh: async () => {},
-        retain: () => () => {},
-      },
-      channelWrites: {
-        addAgents,
-        refreshMembership: vi.fn(async () => list.channels[0]),
-      },
-    } as unknown as RelaySession,
-    soloConversation: true,
-  });
-  g.pick("Look @des");
-  g.h.input().focus();
-  for (let index = 0; index < 32; index++)
-    await g.choose("@Q", {
-      mention: {
-        pubkey: index.toString(16).padStart(64, "d"),
-        name: `Quiet${index}`,
-        quiet: true,
-      },
+it.each([
+  ["an agent joins", undefined],
+  // NIP-MA: the agent stays outside until the authority decides, so it is
+  // itself the 33rd name.
+  ["asking for an agent to join", "a".repeat(64)],
+])(
+  "refuses more names than a message holds before %s a Solo chat for a group draft",
+  async (_, authority) => {
+    const g = groupChips(async () => [designGroup([first.pubkey])]);
+    const list = {
+      status: "ready",
+      channels: [
+        {
+          id: "channel",
+          channelType: "solo",
+          members: [] as string[],
+          ...(authority ? { membershipAuthority: authority } : {}),
+        },
+      ],
+    };
+    const library = { status: "ready", definitions: [], identities: [first] };
+    const addAgents = vi.fn(async () => {});
+    g.h.retarget({
+      session: {
+        ...g.session,
+        channels: {
+          ...g.session.channels,
+          list: () => list,
+          subscribeList: () => () => {},
+        },
+        agentLibrary: {
+          snapshot: () => library,
+          subscribe: () => () => {},
+          refresh: async () => {},
+          retain: () => () => {},
+        },
+        channelWrites: {
+          addAgents,
+          refreshMembership: vi.fn(async () => list.channels[0]),
+        },
+      } as unknown as RelaySession,
+      soloConversation: true,
     });
-  // The agent would join; the person outside the chat is a 33rd name.
+    g.pick("Look @des");
+    g.h.input().focus();
+    await quietNames(g);
+    await g.mention("Hon", first);
+    // The agent would join; the person outside the chat is a 33rd name.
+    if (!authority)
+      await g.mention("Oth", { pubkey: "7".repeat(64), name: "Otis" });
+    g.h.submit();
+    expect(await screen.findByText(QUIET_LIMIT)).toBeVisible();
+    expect(addAgents).not.toHaveBeenCalled();
+    expect(g.h.messages.send).not.toHaveBeenCalled();
+  },
+);
+
+it("counts someone whose addition is only requested as named, not notified, before asking for anyone", async () => {
+  const add = vi.fn(async () => "requested" as const);
+  const room = { add, authority: "a".repeat(64) };
+  const switchOn = async () =>
+    fireEvent.click(
+      await screen.findByRole("switch", { name: "Add Honey when I send" }),
+    );
+  // Honey isn't notified yet, so a full group doesn't refuse the message.
+  const full = Array.from({ length: 32 }, (_, n) =>
+    n.toString(16).padStart(64, "c"),
+  );
+  const g = groupChips(async () => [designGroup(full)], room);
+  g.pick("Look @des");
   await g.mention("Hon", first);
-  await g.mention("Oth", { pubkey: "7".repeat(64), name: "Otis" });
+  await switchOn();
   g.h.submit();
+  await waitFor(() => expect(g.h.messages.send).toHaveBeenCalledOnce());
+  expect(add).toHaveBeenCalledOnce();
+  expect(g.h.messages.send.mock.calls[0]?.[2]).toEqual([]);
+  expect(g.h.messages.send.mock.calls[0]?.at(-1)).toEqual([first.pubkey]);
+  cleanup();
+  add.mockClear();
+  // Beside 32 quiet names, Honey is a 33rd.
+  const over = groupChips(async () => [designGroup([])], room);
+  over.pick("Look @des");
+  over.h.input().focus();
+  await quietNames(over);
+  await over.mention("Hon", first);
+  await switchOn();
+  over.h.submit();
   expect(await screen.findByText(QUIET_LIMIT)).toBeVisible();
-  expect(addAgents).not.toHaveBeenCalled();
-  expect(g.h.messages.send).not.toHaveBeenCalled();
+  expect(add).not.toHaveBeenCalled();
+  expect(over.h.messages.send).not.toHaveBeenCalled();
 });
 
 it("says a quiet name may be notified through a group while the draft mentions one", async () => {

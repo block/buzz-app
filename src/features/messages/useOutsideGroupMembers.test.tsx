@@ -57,7 +57,10 @@ function setup(canAdd = true, channelType = "stream") {
       },
     ],
   };
-  const add = vi.fn(async () => {});
+  const add = vi.fn(
+    async (_channel: string, _key: string): Promise<"requested" | undefined> =>
+      undefined,
+  );
   const session = {
     viewer,
     outbox: { supports: () => canAdd },
@@ -188,6 +191,25 @@ it("keeps the draft when an addition fails, and offers no switch to someone who 
   expect(screen.getByRole("group")).toHaveTextContent(
     "You can't add members here.",
   );
+});
+
+it("says only who was added when the membership authority still has to decide the rest", async () => {
+  const user = userEvent.setup();
+  const h = setup();
+  await user.click(screen.getByRole("switch"));
+  const send = () =>
+    act(() =>
+      h.api().prepare(new AbortController().signal, () => true, verified),
+    );
+  // NIP-MA: key(2)'s addition is stored for the authority; key(3) joins.
+  h.add.mockResolvedValueOnce("requested");
+  await send();
+  expect(await screen.findByText("Added 1 person to #room")).toBeVisible();
+  expect(
+    screen.getByText("Addition requested for 1 person in #room"),
+  ).toBeVisible();
+  // Asked for, not failed: the switch is spent.
+  expect(screen.getByRole("switch")).not.toBeChecked();
 });
 
 it("names a group's people outside a DM, which adds no one from a mention", () => {

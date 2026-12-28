@@ -2374,8 +2374,8 @@ With `conversation.publish`, pass `mentions` as `recipients`. It has no field fo
 Unlike Send, `draftMessage` accepts an empty draft, so check `text` first.
 
 It throws an `Error` with a message you can show when the draft can't be sent
-whole, such as a forwarded message or a name still being looked up. Keep the
-draft. It doesn't ask about mentioning someone outside the channel, check that a
+whole, such as a forwarded message, a group mention or a name still being looked
+up. Keep the draft. It doesn't ask about mentioning someone outside the channel, check that a
 recipient can be reached, upload attachments or add custom emoji tags. In a DM,
 `mentions` still lists someone outside it whom the composer shows as not
 notified.

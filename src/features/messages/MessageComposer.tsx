@@ -867,6 +867,16 @@ function sameAttachmentSelection(
   );
 }
 
+/** NIP-MA: of `keys`, those whose addition only asks the channel's membership
+ * authority. Until it decides they are references, not notified. */
+const requestedAdds = (
+  channel: Pick<ChannelSummary, "members" | "membershipAuthority">,
+  keys: readonly string[],
+) =>
+  channel.membershipAuthority
+    ? keys.filter((key) => !channel.members?.includes(key))
+    : [];
+
 function Composer({
   heldSlot,
   workspaceDefault,
@@ -4498,8 +4508,10 @@ function Composer({
     // The groups' members count too, and so do the names the message only
     // refers to, before any agent joins for this send.
     if (groups.length) {
-      checkRecipientLimit(recipients, groups);
-      checkReferences?.(references, recipients);
+      const asks = requestedAdds(channel, recipients);
+      const addressed = recipients.filter((key) => !asks.includes(key));
+      checkRecipientLimit(addressed, groups);
+      checkReferences?.([...references, ...asks], addressed);
     }
     if (!recipients.length) {
       // An untagged send relies on a person being present; confirm it against
@@ -5166,9 +5178,12 @@ function Composer({
               ),
               attempt.signal,
             );
-            const addressed = recipients.filter((key) => !kept.includes(key));
+            const referenced = [...kept, ...requestedAdds(channel, recipients)];
+            const addressed = recipients.filter(
+              (key) => !referenced.includes(key),
+            );
             checkRecipientLimit(addressed, groups);
-            withQuiet(kept, addressed);
+            withQuiet(referenced, addressed);
           }
           if (bringsAgents) {
             setSending(true);

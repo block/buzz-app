@@ -200,7 +200,8 @@ export function useOutsideGroupMembers({
 
   /**
    * At send: adds the missing members of every group switched on, as send
-   * just checked them (`verified`), together, each confirmed by the relay,
+   * just checked them (`verified`), together, each confirmed by the relay or
+   * stored for the channel's membership authority to decide,
    * and never anyone the sender didn't see (`confirm` asks first). Throws,
    * keeping the draft, when an addition fails or the draft or its switches
    * change meanwhile.
@@ -241,9 +242,19 @@ export function useOutsideGroupMembers({
       join.map((key) => session.memberAdditions.add(channelId, key)),
     );
     const failed = results.filter((result) => result.status === "rejected");
+    // NIP-MA: a stored request waits for the channel's membership authority,
+    // so its person isn't added yet, and it is not a failure.
+    const requested = results.filter(
+      (result) => result.status === "fulfilled" && result.value === "requested",
+    ).length;
     const where = channelText({ ...channel, name: channelName });
-    const added = join.length - failed.length;
+    const added = join.length - failed.length - requested;
     if (added) notify(`Added ${count(added)} to ${where}`, "success");
+    if (requested)
+      notify(
+        `Addition requested for ${count(requested)} in ${where}`,
+        "success",
+      );
     const reason = failed[0];
     if (reason?.status === "rejected")
       throw new Error(

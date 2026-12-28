@@ -28,3 +28,5 @@ max_in_flight = 8
 ```
 
 Each entry takes only `name` and `openai_exchange_grant`. The grant replaces the one that came with the plugin's installation, so list every permission you still want. Buzz reads the file each time shared compute starts. If the file is invalid or names a plugin that is not installed, shared compute does not start and the error names the file. A plugin you name must be installed and enabled. Delete the file to go back to the permissions that came with each installation.
+
+When the plugin says no to a peer, the request is not sent to that peer; if no other peer can take it, it fails with HTTP 403 (`plugin_policy_denied`). With `failure_policy = "required"`, a plugin that has stopped or does not answer within `deadline_ms` refuses the request with HTTP 503.

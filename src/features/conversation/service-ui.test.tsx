@@ -935,19 +935,24 @@ function workingBubble(session: RelaySession) {
 }
 
 it.each([
-  { owner: "an owned", pubkey: agent, hiddenUntilProfile: false },
-  { owner: "a non-owned", pubkey: "f".repeat(64), hiddenUntilProfile: true },
+  { owner: "an owned", pubkey: agent, source: "telemetry" },
+  { owner: "a non-owned", pubkey: "f".repeat(64), source: "typing" },
 ])(
-  "the raised bubble loads the profile of $owner agent while typing",
-  async ({ pubkey, hiddenUntilProfile }) => {
+  "the raised bubble loads the profile of $owner agent from $source",
+  async ({ pubkey, source }) => {
     const f = fixture(pubkey);
     const Bubble = workingBubble(f.session);
     const view = render(
       <Bubble channelId="channel" threadRootId={root} agentPubkey={pubkey} />,
     );
     expect(f.ensure).not.toHaveBeenCalled();
-    f.update([entry(pubkey)]);
-    if (hiddenUntilProfile) expect(view.container).toBeEmptyDOMElement();
+    if (source === "telemetry")
+      f.update(
+        [],
+        telemetry(telemetryTurn("work", `Scope: thread\nThread root: ${root}`)),
+      );
+    else f.update([entry(pubkey)]);
+    if (source === "typing") expect(view.container).toBeEmptyDOMElement();
     expect(f.ensure).toHaveBeenCalledWith([pubkey], "background", {
       live: true,
     });
@@ -1018,7 +1023,7 @@ it("limits the raised bubble and keyboard Stop to the selected agent and convers
   expect(interrupt).toHaveBeenLastCalledWith(agent, "channel", "channel-work");
 });
 
-it("offers remote Stop only with permission and never for another thread", async () => {
+function remoteBubble() {
   const f = fixture();
   const Bubble = workingBubble(f.session);
   const user = userEvent.setup();
@@ -1040,6 +1045,45 @@ it("offers remote Stop only with permission and never for another thread", async
       />
     </AgentsContext.Provider>
   );
+  return {
+    f,
+    user,
+    bubble,
+    interrupt,
+    allowStop: () => {
+      allowed = true;
+    },
+  };
+}
+
+it.each([
+  { source: "live turn", liveRoot: root, context: "Scope: channel" },
+  {
+    source: "prompt",
+    liveRoot: null,
+    context: `Scope: thread\nThread root: ${root}`,
+  },
+])(
+  "keeps Stop in the thread named by the $source over channel scope",
+  async ({ liveRoot, context }) => {
+    const { f, user, bubble, interrupt, allowStop } = remoteBubble();
+    allowStop();
+    const { turn, records } = telemetryTurn("work", context);
+    f.update([], { turns: [{ ...turn, threadRootId: liveRoot }], records });
+    const view = render(bubble());
+    expect(view.container).toBeEmptyDOMElement();
+    view.rerender(bubble(root));
+    await user.click(screen.getByRole("button", { name: "Stop Agent" }));
+    expect(interrupt).toHaveBeenCalledExactlyOnceWith(
+      agent,
+      { channelId: "channel", threadRootId: root },
+      f.session.agentActivity,
+    );
+  },
+);
+
+it("offers remote Stop only with permission and never for another thread", async () => {
+  const { f, user, bubble, interrupt, allowStop } = remoteBubble();
   f.update([entry(other), entry(agent, secondRoot)]);
   const view = render(bubble(root));
   expect(view.container).toBeEmptyDOMElement();
@@ -1048,7 +1092,7 @@ it("offers remote Stop only with permission and never for another thread", async
   await user.click(trigger);
   expect(await screen.findByRole("dialog")).toBeVisible();
   expect(screen.queryByRole("button", { name: /^Stop/ })).toBeNull();
-  allowed = true;
+  allowStop();
   f.update([entry(agent), entry(agent, secondRoot)]);
   await user.hover(trigger);
   await user.click(screen.getByRole("button", { name: "Stop Agent" }));

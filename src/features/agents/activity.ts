@@ -607,6 +607,26 @@ export function createAgentActivity(
       previous?.ended ||
       (previous && previous.timestamp > timestamp && !ends.has(item.kind))
     ) {
+      // A prompt can arrive after its heartbeat. Keep its scope without
+      // refreshing the turn or replacing an established thread.
+      if (
+        item.kind === "acp_write" &&
+        previous &&
+        !previous.ended &&
+        previous.channelId === item.channelId &&
+        !previous.threadRootId
+      ) {
+        const threadRootId = turnScope(
+          previous.threadRootId,
+          validRoot ?? activityPromptThread(payload),
+        );
+        if (
+          threadRootId !== undefined &&
+          threadRootId !== previous.threadRootId
+        )
+          turns.set(key, { ...previous, threadRootId });
+        return;
+      }
       // Membership is not progress: a late start or steer still names the
       // messages its turn ran for (and fills a missing validated root) without
       // reviving or refreshing it. A late second start makes the turn ambiguous,

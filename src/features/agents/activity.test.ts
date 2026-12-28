@@ -84,7 +84,26 @@ it("publishes a channel's records and turns as stable arrays in a production bui
   expect(isStableArray(channel.turns)).toBe(true);
   f.activity.dispose();
 });
-it("keeps confirmed channel work and Stop after the prompt is evicted", async () => {
+it.each([
+  { order: "timely", scope: "channel" },
+  { order: "late", scope: "channel" },
+  { order: "late", scope: "thread" },
+] as const)(
+  "retains Stop and work after $order $scope prompt eviction",
+  checkEviction,
+);
+
+async function checkEviction({
+  order,
+  scope,
+}: {
+  order: "timely" | "late";
+  scope: "channel" | "thread";
+}) {
+  const root = scope === "thread" ? "2".repeat(64) : undefined;
+  const context = root
+    ? `Scope: thread\nThread root: ${root}`
+    : "Scope: channel";
   const f = fixture();
   const agents = {
     interruptible: () => true,
@@ -96,7 +115,7 @@ it("keeps confirmed channel work and Stop after the prompt is evicted", async ()
       [],
       new Set(),
       "a",
-      undefined,
+      root,
       false,
       undefined,
       true,
@@ -106,7 +125,7 @@ it("keeps confirmed channel work and Stop after the prompt is evicted", async ()
       f.snapshot(),
       agent,
       "a",
-      undefined,
+      root,
       f.activity.queries,
       agents,
     );
@@ -118,39 +137,44 @@ it("keeps confirmed channel work and Stop after the prompt is evicted", async ()
   );
   expect(bubble()).toBeUndefined();
   expect(stops()).toHaveLength(0);
-  f.send(
-    f.item("acp_write", "one", {
-      seq: 2,
-      payload: {
-        method: "session/prompt",
-        params: {
-          prompt: [
-            { type: "text", text: "<context>\nScope: channel\n</context>" },
-          ],
-        },
+  const prompt = f.item("acp_write", "one", {
+    seq: 2,
+    payload: {
+      method: "session/prompt",
+      params: {
+        prompt: [{ type: "text", text: `<context>\n${context}\n</context>` }],
       },
-    }),
-  );
-  expect(bubble()?.roots).toEqual([null]);
+    },
+  });
+  if (order === "timely") f.send(prompt);
+  vi.advanceTimersByTime(1000);
+  const heartbeat = Date.now();
+  f.send(f.item("turn_liveness", "one", { seq: 3 }));
+  vi.advanceTimersByTime(1000);
+  if (order === "late") f.send(prompt);
+  expect(f.snapshot().turns[0]?.timestamp).toBe(heartbeat);
+  expect(bubble()?.roots).toEqual([root ?? null]);
   expect(stops()).toHaveLength(1);
   for (let i = 0; i <= ACTIVITY_RECORD_LIMIT; i++)
-    f.send(f.item("turn_liveness", "one", { seq: i + 3 }));
+    f.send(f.item("turn_liveness", "one", { seq: i + 4 }));
   expect(
     f.snapshot().records.every((record) => record.kind === "turn_liveness"),
   ).toBe(true);
-  expect(bubble()?.roots).toEqual([null]);
+  expect(bubble()?.roots).toEqual([root ?? null]);
   expect(stops()).toHaveLength(1);
   const [work] = requestWork(f.snapshot(), "a", request);
   if (!work) throw new Error("Missing request work");
-  expect(requestStopRoot(work, work.selected.records, "a", request)).toBeNull();
+  expect(
+    requestStopRoot(work, work.selected.records, "a", root ?? request),
+  ).toBe(root ?? null);
   await stops()[0]?.control.interrupt();
   expect(agents.interrupt).toHaveBeenCalledWith(
     agent,
-    { channelId: "a", threadRootId: null },
+    { channelId: "a", threadRootId: root ?? null },
     f.activity.queries,
   );
   f.activity.dispose();
-});
+}
 
 it("does not settle an aggregate after its other linked lifecycle turn was evicted", () => {
   const f = fixture();

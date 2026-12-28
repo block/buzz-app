@@ -1669,3 +1669,194 @@ test("empty relay conversations disallow Mark as unread until a message or read 
   });
   expect(h.sent.slice(sentBefore)).toEqual([]);
 });
+
+test("quiet-agent rows stay plain only on relay unreadFromPerson=false, fail safe for unplaced count mentions, and keep local marks", async () => {
+  const COUNT_CH = "11111111-1111-4111-8111-111111111111";
+  const COUNT_CH_2 = "44444444-4444-4444-8444-444444444444";
+  const OTHER_CH = "22222222-2222-4222-8222-222222222222";
+  const PRE_CUTOVER = "33333333-3333-4333-8333-333333333333";
+  const relay = scriptedRelay();
+  const mentionEvent = message(peer, OTHER_CH, "hi", 1796742810);
+  const loadedEvents = new Map<string, RelayEvent>();
+
+  relay.read({
+    rows: [
+      conversationRow(CHANNEL, { unread: true, unreadFromPerson: false }),
+      threadRow(ROOT_A, CHANNEL, { unread: true, unreadFromPerson: false }),
+      conversationRow(COUNT_CH, { unread: true, unreadFromPerson: false }),
+      conversationRow(COUNT_CH_2, { unread: true, unreadFromPerson: false }),
+      conversationRow(PRE_CUTOVER, { unread: true }),
+      conversationRow(DM, {
+        kind: "dm",
+        unread: true,
+        unreadFromPerson: false,
+      }),
+    ],
+    totals: totals({ channel: 4, dm: 1, thread: 1, mention: 1 }),
+    unread_mentions: { ids: [mentionEvent.id], after: 1796742800 },
+    marker: "100.1",
+  });
+  const store = createTestStore({
+    host: relay.host,
+    storage: memoryStorage(),
+    carried: true,
+    nipRsSettled: true,
+  });
+  await store.sync();
+
+  const inboxListeners = new Set<() => void>();
+  const base = nipRs();
+  const baseSnapshot = base.snapshot;
+  let countLocalAttention = 0;
+  base.snapshot = (target) => {
+    const snap = baseSnapshot(target);
+    return target.channelId === COUNT_CH || target.channelId === COUNT_CH_2
+      ? { ...snap, attentionCount: countLocalAttention }
+      : snap;
+  };
+  const origSubscribeInbox = base.subscribeInbox;
+  base.subscribeInbox = (listener: () => void) => {
+    inboxListeners.add(listener);
+    const stop = origSubscribeInbox(listener);
+    return () => {
+      inboxListeners.delete(listener);
+      stop();
+    };
+  };
+  let quietMode: "quiet" | "count" = "quiet";
+  const quietListeners = new Set<() => void>();
+  const unread = createActivityUnread({
+    base,
+    store,
+    viewer: me.pubkey,
+    event: (id) => loadedEvents.get(id),
+    quietAgents: {
+      suppress: () => false,
+      match(channelId) {
+        if (channelId === CHANNEL || channelId === PRE_CUTOVER)
+          return { mentions: quietMode };
+        if (channelId === COUNT_CH || channelId === COUNT_CH_2)
+          return { mentions: "count" };
+        return undefined;
+      },
+      onChange(listener) {
+        quietListeners.add(listener);
+      },
+    },
+    markChannelsReadThrough: noBatch,
+  });
+
+  // 1. Quiet channel and thread with `unreadFromPerson: false` render plain.
+  expect(
+    rowUnread(
+      unread.snapshot({ kind: "channel", channelId: CHANNEL }),
+      false,
+      false,
+    ),
+  ).toBe(false);
+  expect(
+    rowUnread(
+      unread.snapshot({ kind: "thread", channelId: CHANNEL, rootId: ROOT_A }),
+      false,
+      false,
+    ),
+  ).toBe(false);
+
+  // 2. Pre-cutover row (`unreadFromPerson: undefined`) and DMs stay bold.
+  expect(
+    rowUnread(
+      unread.snapshot({ kind: "channel", channelId: PRE_CUTOVER }),
+      false,
+      false,
+    ),
+  ).toBe(true);
+  expect(
+    rowUnread(unread.snapshot({ kind: "channel", channelId: DM }), true, false),
+  ).toBe(true);
+
+  // 3. `mentionsOfMe: "count"` fails safe to bold while an unread mention is
+  //    not loaded locally. An early read of one `"count"` row after the event
+  //    loads must not cancel the shared watch before another subscribed row is
+  //    notified; local attention still keeps a row bold even once placed.
+  const onCountChange = vi.fn();
+  const onCount2Change = vi.fn();
+  const stopCount = unread.subscribe(
+    { kind: "channel", channelId: COUNT_CH },
+    onCountChange,
+  );
+  const stopCount2 = unread.subscribe(
+    { kind: "channel", channelId: COUNT_CH_2 },
+    onCount2Change,
+  );
+  expect(
+    rowUnread(
+      unread.snapshot({ kind: "channel", channelId: COUNT_CH }),
+      false,
+      false,
+    ),
+  ).toBe(true);
+  expect(
+    rowUnread(
+      unread.snapshot({ kind: "channel", channelId: COUNT_CH_2 }),
+      false,
+      false,
+    ),
+  ).toBe(true);
+  loadedEvents.set(mentionEvent.id, mentionEvent);
+  // Early read of COUNT_CH before inboxListeners fire must not silence COUNT_CH_2.
+  expect(
+    rowUnread(
+      unread.snapshot({ kind: "channel", channelId: COUNT_CH }),
+      false,
+      false,
+    ),
+  ).toBe(false);
+  for (const listener of inboxListeners) listener();
+  expect(onCountChange).toHaveBeenCalledTimes(1);
+  expect(onCount2Change).toHaveBeenCalledTimes(1);
+  expect(
+    rowUnread(
+      unread.snapshot({ kind: "channel", channelId: COUNT_CH_2 }),
+      false,
+      false,
+    ),
+  ).toBe(false);
+  countLocalAttention = 1;
+  expect(
+    rowUnread(
+      unread.snapshot({ kind: "channel", channelId: COUNT_CH }),
+      false,
+      false,
+    ),
+  ).toBe(true);
+  countLocalAttention = 0;
+  stopCount();
+  stopCount2();
+
+  // 4. Device-local message marks (`base.marked`) keep a quiet row bold.
+  const baseSnap = base.snapshot({ kind: "channel", channelId: CHANNEL });
+  const origSnapshot = base.snapshot;
+  base.snapshot = (target) =>
+    target.channelId === CHANNEL
+      ? { ...baseSnap, marked: { count: 1, attention: 0 } }
+      : origSnapshot(target);
+  expect(
+    rowUnread(
+      unread.snapshot({ kind: "channel", channelId: CHANNEL }),
+      false,
+      false,
+    ),
+  ).toBe(true);
+  base.snapshot = origSnapshot;
+
+  // 5. Flipping quiet policy notifies target subscribers.
+  const onPolicyChange = vi.fn();
+  const stopPolicy = unread.subscribe(
+    { kind: "channel", channelId: CHANNEL },
+    onPolicyChange,
+  );
+  quietMode = "count";
+  for (const listener of quietListeners) listener();
+  expect(onPolicyChange).toHaveBeenCalledTimes(1);
+  stopPolicy();
+});

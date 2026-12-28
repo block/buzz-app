@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import type { Agents } from "../../../features/agents/service";
-import type { RegisteredAgentType } from "../../../features/agents/types";
+import type {
+  NewAgent,
+  RegisteredAgentType,
+} from "../../../features/agents/types";
 import type { RelaySession } from "../../../features/relay/session";
 import { readView, writeView } from "../../../shared/view-state";
 import { createNavigationController } from "../../../features/navigation/controller";
@@ -19,6 +22,7 @@ import {
 import { firstDm, firstDmKey } from "../../../features/agents/first-dm";
 import { recordCoveredJoin } from "../../../features/communities/covered-join";
 import { setUpFirstDm, startFirstDm } from "./first-dm";
+import { SetupStopped } from "./instructions";
 
 afterEach(() => localStorage.clear());
 
@@ -74,12 +78,23 @@ function fixture({
   let readiness = initialReadiness;
   const readinessListeners = new Set<() => void>();
   let inRollout = rollout;
-  const calls: string[] = [];
   let held = instructions;
-  const greet = vi.fn(async ({ solo }: { solo?: string }) => {
-    calls.push(`greet ${solo}`);
-    return { status: "started" as const, agent, solo: greetsIn ?? solo };
-  });
+  const greet = vi.fn(
+    async ({
+      solo,
+    }: {
+      pubkey?: string;
+      solo?: string;
+    }): Promise<{
+      status: string;
+      agent?: string;
+      solo?: string | undefined;
+    }> => ({
+      status: "started",
+      agent,
+      solo: greetsIn ?? solo,
+    }),
+  );
   const type = {
     key: "test/hosted",
     title: "Hosted",
@@ -99,16 +114,37 @@ function fixture({
   const unregistered: typeof types = [];
   let registered = initiallyRegistered;
   const agentListeners = new Set<() => void>();
-  const create = vi.fn(async () => {
-    calls.push("create");
-    return created();
+  // As the agents service does: the caller gets the key once the setup is
+  // saved, and a failure after that leaves the agent unfinished or listed.
+  let failure: "unfinished" | "listed" | undefined;
+  let unfinished = false;
+  const create = vi.fn(async (input: NewAgent) => {
+    const { pubkey } = await created();
+    await input.provisioned?.(pubkey);
+    const failed = failure;
+    failure = undefined;
+    if (failed === "unfinished") {
+      unfinished = true;
+      throw new Error("Provider unreachable");
+    }
+    if (failed === "listed") throw new Error("Agent list unavailable");
+    return { pubkey };
   });
   const agents = {
     create,
     find: (pubkey: string) =>
       pubkey === agent
-        ? { key: agent, pubkey, type: "test/hosted", relay: origin }
+        ? {
+            key: agent,
+            pubkey,
+            type: "test/hosted",
+            relay: origin,
+            ...(unfinished ? { unfinished } : {}),
+          }
         : undefined,
+    finish: async () => {
+      unfinished = false;
+    },
     types: () => (registered ? types : unregistered),
     subscribe: (listener: () => void) => {
       agentListeners.add(listener);
@@ -118,24 +154,17 @@ function fixture({
       get: async () => held,
       set: async (text: string, base: string) => {
         if (held !== base) throw new Error("changed");
-        calls.push("bind");
         held = text;
       },
     }),
   } as unknown as Agents;
-  const open = vi.fn(async () => {
-    calls.push("open dm");
-    return dm;
-  });
+  const open = vi.fn(async () => dm);
   const session = {
     viewer,
     directMessages: { open },
     channels: {
       resolve: async () => {},
-      refreshRoster: async () => {
-        calls.push("verify");
-        return true;
-      },
+      refreshRoster: async () => true,
       get: (id: string) =>
         id === dm ? { id, channelType, members, archived: false } : undefined,
     },
@@ -154,7 +183,6 @@ function fixture({
         attempt: { id: `attempt-${attempt}` },
       }) as never,
     open: vi.fn(async (target: typeof shown) => {
-      calls.push("navigate");
       attempt++;
       if (failing) {
         failing = false;
@@ -199,13 +227,20 @@ function fixture({
   return {
     run,
     start,
-    calls,
     greet,
     create,
     open,
     navigation,
     type,
     held: () => held,
+    /** The next creation fails after its agent was made: before its setup
+     * finished, or after it was listed. */
+    failNextCreate: (when: "unfinished" | "listed") => {
+      failure = when;
+    },
+    unfinished: () => unfinished,
+    /** What the app shows. */
+    shown: () => shown,
     /** The next open fails, as a new attempt that shows nothing. */
     failNextOpen: () => {
       failing = true;
@@ -238,17 +273,14 @@ function fixture({
   };
 }
 
-it("makes the first agent, checks its DM and binds onboarding there, opens it ready to type, then asks for the only greeting", async () => {
+it("makes the first agent, binds onboarding in its DM, opens it ready to type and asks for the only greeting there", async () => {
   const f = fixture();
   await f.run();
-  expect(f.calls).toEqual([
-    "create",
-    "open dm",
-    "verify",
-    "bind",
-    "navigate",
-    `greet ${dm}`,
-  ]);
+  expect(f.open).toHaveBeenCalledExactlyOnceWith([agent], expect.anything());
+  expect(f.greet).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ pubkey: agent, solo: dm }),
+  );
+  expect(f.shown()).toMatchObject({ kind: "conversation", channelId: dm });
   expect(f.held()).toContain(
     `only in your direct message ${dm} with the owner`,
   );
@@ -285,6 +317,59 @@ it("resumes an interrupted setup with the same agent and DM, greeting once", asy
     dm,
     dm,
   ]);
+  expect(firstDm(scope)?.greeted).toBe(true);
+});
+
+it.each(["unfinished", "listed"] as const)(
+  "finishes the agent a failed creation made, %s, and never makes another",
+  async (when) => {
+    // Another creation would make another agent.
+    const keys = [agent, other];
+    const f = fixture({
+      created: async () => ({ pubkey: keys.shift() ?? "" }),
+    });
+    f.failNextCreate(when);
+    await expect(f.run()).rejects.toThrow();
+    expect(firstDm(scope)).toEqual({ agent });
+    await f.run();
+    expect(f.unfinished()).toBe(false);
+    expect(f.greet).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ pubkey: agent, solo: dm }),
+    );
+    expect(firstDm(scope)).toEqual({ agent, dm, greeted: true, opened: true });
+  },
+);
+
+it("retries a creation lost before its agent's key came back with the same identity and picture", async () => {
+  const f = fixture();
+  f.create.mockRejectedValueOnce(new Error("Provider unreachable"));
+  await expect(f.run()).rejects.toThrow("Provider unreachable");
+  expect(firstDm(scope)).toBeUndefined();
+  await f.run();
+  const [first, second] = f.create.mock.calls.map(([input]) => input);
+  expect(first?.creation).toEqual(expect.any(String));
+  expect(second).toMatchObject({
+    creation: first?.creation,
+    picture: first?.picture,
+  });
+  expect(firstDm(scope)).toEqual({ agent, dm, greeted: true, opened: true });
+});
+
+it("greets the same agent in the same DM once the provider is ready, after it said not yet", async () => {
+  const f = fixture();
+  f.greet.mockResolvedValueOnce({ status: "not-ready" });
+  const failure = await f.run().catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(Error);
+  expect(failure).not.toBeInstanceOf(SetupStopped);
+  expect(firstDm(scope)).toEqual({ agent, dm, opened: true });
+  await f.run();
+  expect(
+    f.greet.mock.calls.map(([input]) => [input.pubkey, input.solo]),
+  ).toEqual([
+    [agent, dm],
+    [agent, dm],
+  ]);
+  expect(f.open).toHaveBeenCalledOnce();
   expect(firstDm(scope)?.greeted).toBe(true);
 });
 
@@ -330,7 +415,8 @@ it.each(["ready", "checking"] as const)(
     const stop = f.start({ fresh: false });
     await vi.advanceTimersByTimeAsync(0);
     expect(defaultHeldUntil(scope)).toBeUndefined();
-    expect(f.calls).toEqual([]);
+    expect(f.open).not.toHaveBeenCalled();
+    expect(f.greet).not.toHaveBeenCalled();
     expect(f.navigation.open).not.toHaveBeenCalled();
     expect(firstDm(scope)).toEqual({ agent });
     f.setRollout(true);

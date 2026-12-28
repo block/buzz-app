@@ -1165,6 +1165,8 @@ export type Unfinished = Readonly<{
   picture?: string;
   /** Provider-owned creation settings, retained only until setup succeeds. */
   config?: unknown;
+  /** The creation identity its caller made it under; see `NewAgent`. */
+  creation?: string;
 }>;
 export const UNFINISHED_KEY = "buzz.agents.unfinished.v1";
 
@@ -1198,6 +1200,9 @@ export function readUnfinished(storage: AgentStore): readonly Unfinished[] {
               ? { picture: agent.picture }
               : {}),
             ...(agent.config !== undefined ? { config: agent.config } : {}),
+            ...(typeof agent.creation === "string"
+              ? { creation: agent.creation }
+              : {}),
           },
         ]
       : [],

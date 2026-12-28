@@ -1864,6 +1864,14 @@ export type NewAgent = Readonly<{
    * uploaded. `create` writes nothing, with `CommunityChanged`, if another
    * one is selected. */
   community?: string;
+  /** The caller's own identity for this creation, kept with a hosted agent's
+   * unfinished setup: `create` again with the same one finishes that agent,
+   * and one with another, or none, never does. */
+  creation?: string;
+  /** Called with a hosted agent's key once its unfinished setup is saved,
+   * before it is set up, so the caller can keep it: a later failure leaves
+   * that agent to finish. A rejection fails `create`; the setup stays. */
+  provisioned?: (pubkey: string) => unknown;
 }>;
 /** A plugin's recommended agent setup for this launch,
  * `{recommendedBy?, description?, candidates}`; see `Agents.recommend`. */

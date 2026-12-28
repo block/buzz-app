@@ -29,6 +29,7 @@ import { bindOnboardingInstructions, SetupStopped } from "./instructions";
 
 const checkedKey = "onboarding-first-join-checked.v1";
 const signupKey = "onboarding-signup-join.v1";
+const creationKey = "onboarding-first-agent-creation.v1";
 const VERIFY_ATTEMPTS = 3;
 const VERIFY_DELAY_MS = 1_000;
 
@@ -36,6 +37,29 @@ const save = (scope: string, record: FirstDm) => {
   if (!writeView(scope, firstDmKey, record))
     throw new Error("Your agent’s setup couldn’t be saved on this device.");
 };
+
+type Creation = { account: string; id: string; picture: string };
+
+/** The identity and picture the signup of `account` makes its first agent in
+ * `scope` with, saved before it is made, so every retry of that creation
+ * finishes the same agent. */
+function creationFor(scope: string, account: string): Creation {
+  const saved = readView<Partial<Creation> | null>(scope, creationKey, null);
+  if (
+    saved?.account === account &&
+    typeof saved.id === "string" &&
+    typeof saved.picture === "string"
+  )
+    return saved as Creation;
+  const made = {
+    account,
+    id: crypto.randomUUID(),
+    picture: randomAgentAvatar().url,
+  };
+  if (!writeView(scope, creationKey, made))
+    throw new Error("Your agent’s setup couldn’t be saved on this device.");
+  return made;
+}
 
 const ELSEWHERE =
   "Your agent can’t be greeted in this chat, so this setup starts nothing.";
@@ -146,16 +170,21 @@ export async function setUpFirstDm({
       throw new SetupStopped("You signed in again before your agent was made.");
     if (!writeView(signupKey, signup.account, scope))
       throw new Error("Your agent’s setup couldn’t be saved on this device.");
+    const creation = creationFor(scope, signup.account);
+    // Its key is kept before its setup runs, so a setup that fails, even
+    // after listing it, is finished later, never made again.
     const made = await agents.create({
       type: type.key,
       name: FIRST_AGENT_NAME,
-      picture: randomAgentAvatar().url,
+      picture: creation.picture,
       config,
       community: origin,
+      creation: creation.id,
+      provisioned: (pubkey) => save(scope, { agent: pubkey }),
     });
     record = { agent: made.pubkey };
-    save(scope, record);
-  }
+  } else if (agents.find(record.agent)?.unfinished)
+    await agents.finish(record.agent);
   const { agent } = record;
   const dm = record.dm ?? (await session.directMessages.open([agent], signal));
   let saved: FirstDm = { ...record, dm };
@@ -213,6 +242,9 @@ export async function setUpFirstDm({
         solo: dm,
         signal,
       });
+      // Not ready yet is passing: the same agent and DM are greeted later.
+      if (greeting.status === "not-ready")
+        throw new Error("Your agent isn’t ready to greet you yet.");
       if (
         greeting.status !== "started" ||
         greeting.agent !== agent ||

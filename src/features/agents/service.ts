@@ -4327,7 +4327,8 @@ export class AgentsService extends Service implements Agents {
     return value;
   };
 
-  async create({ type, name, picture, config, community }: NewAgent) {
+  async create(input: NewAgent) {
+    const { type, name, picture, config, community, creation } = input;
     if (!name.trim()) throw new Error("Name the agent");
     // Checked against the store, not a rendered prop; every write below
     // reads the same selection in this same turn.
@@ -4347,7 +4348,8 @@ export class AgentsService extends Service implements Agents {
           setup.type === type &&
           setup.name === name.trim() &&
           setup.relay === wssOrigin(binding.origin) &&
-          setup.owner === binding.viewer,
+          setup.owner === binding.viewer &&
+          setup.creation === creation,
       );
       if (pending) {
         if (config !== undefined || listed)
@@ -4362,9 +4364,10 @@ export class AgentsService extends Service implements Agents {
                 : setup,
             ),
           );
+        await input.provisioned?.(pending.pubkey);
         return this.finish(pending.pubkey);
       }
-      return this.provision(type, remote, name.trim(), listed, config);
+      return this.provision(type, remote, name.trim(), listed, input);
     }
     return this.add(
       type,
@@ -4807,7 +4810,7 @@ export class AgentsService extends Service implements Agents {
     remote: RemoteAgentType,
     name: string,
     picture: string | undefined,
-    config?: unknown,
+    { config, creation, provisioned }: NewAgent,
   ) {
     const binding = this.selectedBinding();
     const community = wssOrigin(binding.origin);
@@ -4841,8 +4844,10 @@ export class AgentsService extends Service implements Agents {
         owner: binding.viewer,
         ...(made ? { picture: made } : {}),
         ...(config !== undefined ? { config } : {}),
+        ...(creation !== undefined ? { creation } : {}),
       },
     ]);
+    await provisioned?.(pubkey);
     return this.finish(pubkey);
   }
 

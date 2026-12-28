@@ -22510,6 +22510,7 @@ const record = (pubkey: string, patch: Partial<RelayEvent> = {}) =>
     ...patch,
   });
 const hostedKey = "e".repeat(64);
+const otherHostedKey = "f".repeat(64);
 function cloud() {
   const remote = {
     provision: vi.fn(
@@ -22892,6 +22893,48 @@ it("retains hosted creation settings across restart and retries without provisio
   expect(restarted.remote.provision).not.toHaveBeenCalled();
   expect(storage.get("buzz.agents.unfinished.v1")).not.toContain("Keep me.");
   expect(storage.get("buzz.agents.unfinished.v1")).not.toContain("Revised.");
+});
+
+it("hands a creation its agent's key before setup, and finishes only that creation's unfinished agent on a retry", async () => {
+  const storage = memoryStorage();
+  const { service, plugin, session } = await setup({ storage });
+  const { type, remote } = cloud();
+  plugin.agents.register(type);
+  const kept: string[] = [];
+  const keep = vi.fn(async (pubkey: string) => {
+    kept.push(pubkey);
+  });
+  keep.mockRejectedValueOnce(new Error("couldn't save"));
+  const creation = { type: "example/cloud", name: "Sky", creation: "signup-1" };
+  await expect(
+    service.create({ ...creation, provisioned: keep }),
+  ).rejects.toThrow("couldn't save");
+  expect(service.find(hostedKey)?.unfinished).toBe(true);
+
+  // Another creation of the same name is another agent, not this one.
+  remote.provision.mockResolvedValueOnce({ pubkey: otherHostedKey });
+  remote.activate.mockRejectedValueOnce(new Error("provider down"));
+  await expect(
+    service.create({ type: "example/cloud", name: "Sky" }),
+  ).rejects.toThrow("provider down");
+  expect(remote.provision).toHaveBeenCalledTimes(2);
+
+  // A listing refresh failing after setup still leaves the key with the caller.
+  vi.mocked(session.agentChoices.refresh).mockRejectedValueOnce(
+    new Error("offline"),
+  );
+  await expect(
+    service.create({ ...creation, provisioned: keep }),
+  ).rejects.toThrow("offline");
+  expect(kept).toEqual([hostedKey]);
+  expect(remote.provision).toHaveBeenCalledTimes(2);
+  expect(service.find(hostedKey)?.unfinished).toBeUndefined();
+  expect(service.find(otherHostedKey)?.unfinished).toBe(true);
+  expect(records.publish).toHaveBeenCalledExactlyOnceWith(
+    session,
+    { pubkey: hostedKey, name: "Sky", runtime: "example/cloud" },
+    expect.any(AbortSignal),
+  );
 });
 
 it("makes a hosted agent with its picture and lists it with that picture", async () => {

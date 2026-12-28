@@ -251,7 +251,8 @@ export type LiveActivityMessage = Readonly<{
   relayed?: boolean;
   /** Whether the message tags the viewer with `p`. */
   mentionsViewer?: boolean;
-  /** Someone else's reply to a message of yours, or in a thread you follow. */
+  /** Someone else's reply to a message of yours, in a thread you follow or in
+   * a known DM. */
   listsThread?: boolean;
 }>;
 
@@ -2333,6 +2334,7 @@ export class ActivityStore {
     }
     if (message.agents) return;
     const { rootId, channelId } = message;
+    // A listed DM counts before its channel details load.
     const missingThread =
       !!rootId &&
       !this.list.rows.has(`thread:${rootId}`) &&

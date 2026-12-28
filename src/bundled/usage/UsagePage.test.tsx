@@ -1013,7 +1013,7 @@ it("shows what it read at once on reopening while an agent is still read", async
   render(<UsagePage agents={agents} open={vi.fn()} viewScope={scope} />);
   expect(
     screen.getByRole("region", { name: "Estimated cost" }).textContent,
-  ).toContain("Partial total: 1 agent left");
+  ).toContain("Partial total: 2 agents left");
 });
 
 it("keeps showing what it read before when a refresh fails", async () => {

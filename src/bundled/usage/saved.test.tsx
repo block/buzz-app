@@ -79,10 +79,6 @@ vi.stubGlobal(
     disconnect() {}
   },
 );
-afterEach(() => {
-  cleanup();
-  rows.clear();
-});
 
 const agent = (name: string, owner = "f".repeat(64)): Agent =>
   ({
@@ -103,6 +99,7 @@ const session = (id: string, input: number): SessionUsage => {
     revision: `${id}:${input}`,
     gaps: [],
     title: `Session ${id}`,
+    channelId: "chan",
     startedAt: at,
     lastAt: at,
     observations: [
@@ -126,6 +123,15 @@ function host(agents: Agent[], usage: RegisteredAgentType["usage"]) {
     conversationReads: () => ({ ownerReadable: () => true }),
   } as unknown as Agents;
 }
+/** The scope the usage cache is kept in for `agent`'s community and viewer. */
+const scopeOf = ({ relay, owner }: Agent) =>
+  relayPartition(relayOrigin(relay), owner);
+// Forgets saves not yet written too, which would land in the next test.
+afterEach(async () => {
+  cleanup();
+  await purgeUsageCache(scopeOf(agent("Pixel")));
+  rows.clear();
+});
 const hero = () => screen.findByRole("region", { name: "Estimated cost" });
 const never = () => new Promise<never>(() => {});
 /** Shows Usage until Pixel's $3 is saved, then closes it. Without a view
@@ -195,9 +201,7 @@ it("shows nothing saved to another viewer, or once the cache is cleared", async 
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(screen.queryByRole("region", { name: "Estimated cost" })).toBeNull();
   other.unmount();
-  await purgeUsageCache(
-    relayPartition(relayOrigin(agent("Pixel").relay), agent("Pixel").owner),
-  );
+  await purgeUsageCache(scopeOf(agent("Pixel")));
   render(<UsagePage agents={host([agent("Pixel")], never)} open={vi.fn()} />);
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(screen.queryByRole("region", { name: "Estimated cost" })).toBeNull();

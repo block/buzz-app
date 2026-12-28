@@ -17,6 +17,7 @@ import { PROCESS_LIMIT } from "../../features/host/service";
 import { ownerUsage } from "../../features/agents/owner-view";
 import { ownerReads } from "../../features/agents/reads";
 import {
+  type UsageCache,
   usageCache,
   usageCacheGeneration,
 } from "../../features/agents/session-usage";
@@ -448,7 +449,9 @@ function useSaved(
     () => (relay && owner ? usageCache({ relay, owner }) : undefined),
     [relay, owner, taken],
   );
+  // Another community's cache is another cache: its results don't show here.
   const [found, setFound] = useState<{
+    cache: UsageCache;
     key: string;
     summary: Summary | undefined;
   }>();
@@ -456,13 +459,14 @@ function useSaved(
     if (!cache) return;
     let left = false;
     void loadSummary(cache, key).then((summary) => {
-      if (!left) setFound({ key, summary });
+      if (!left) setFound({ cache, key, summary });
     });
     return () => {
       left = true;
     };
   }, [cache, key]);
-  const current = found?.key === key ? found : undefined;
+  const current =
+    found && found.cache === cache && found.key === key ? found : undefined;
   const written = useRef("");
   useEffect(() => {
     if (!cache || !current || !fresh) return;
@@ -472,7 +476,7 @@ function useSaved(
     if (written.current === version) return;
     written.current = version;
     saveSummary(cache, key, fresh.summary);
-    setFound({ key, summary: fresh.summary });
+    setFound({ cache, key, summary: fresh.summary });
   }, [cache, current, fresh, key]);
   return current?.summary;
 }
@@ -711,7 +715,9 @@ export function UsagePage({
     const short = targets.some(
       (agent) => !((covered.get(readKey(agent)) ?? Infinity) <= from),
     );
-    if (short || !targets.length) return;
+    // Nor are reads that all failed, which would save nothing as nothing spent.
+    if (short || !targets.length || (load.failed.length && !load.usage.length))
+      return;
     return {
       summary: summarize(shown.result, period, load.at),
       complete: !load.failed.length,
@@ -952,7 +958,7 @@ export function UsagePage({
         saved={
           stale && {
             at: stale.savedAt,
-            done: total - reading.length,
+            done: load ? total - reading.length : 0,
             total,
             reading: loading,
           }

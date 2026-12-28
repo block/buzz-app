@@ -320,26 +320,30 @@ it.each([
   },
 );
 
-it("resumes nothing a device saved while the rollout is off, lets Messages go on, and resumes once it is back", async () => {
-  vi.useFakeTimers();
-  writeView(scope, firstDmKey, { agent });
-  const f = fixture({ rollout: false });
-  holdDefaultChannel(scope, DEFAULT_HOLD_MS);
-  const stop = f.start({ fresh: false });
-  await vi.advanceTimersByTimeAsync(0);
-  expect(defaultHeldUntil(scope)).toBeUndefined();
-  expect(f.calls).toEqual([]);
-  expect(f.navigation.open).not.toHaveBeenCalled();
-  expect(firstDm(scope)).toEqual({ agent });
-  f.setRollout(true);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(f.create).not.toHaveBeenCalled();
-  expect(f.open).toHaveBeenCalledOnce();
-  expect(f.greet).toHaveBeenCalledOnce();
-  expect(firstDm(scope)).toMatchObject({ agent, dm, greeted: true });
-  stop();
-  vi.useRealTimers();
-});
+it.each(["ready", "checking"] as const)(
+  "releases a stale hold with rollout off while the provider is %s and resumes when eligible",
+  async (readiness) => {
+    vi.useFakeTimers();
+    writeView(scope, firstDmKey, { agent });
+    const f = fixture({ rollout: false, readiness });
+    holdDefaultChannel(scope, DEFAULT_HOLD_MS);
+    const stop = f.start({ fresh: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(defaultHeldUntil(scope)).toBeUndefined();
+    expect(f.calls).toEqual([]);
+    expect(f.navigation.open).not.toHaveBeenCalled();
+    expect(firstDm(scope)).toEqual({ agent });
+    f.setRollout(true);
+    f.ready();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.create).not.toHaveBeenCalled();
+    expect(f.open).toHaveBeenCalledOnce();
+    expect(f.greet).toHaveBeenCalledOnce();
+    expect(firstDm(scope)).toMatchObject({ agent, dm, greeted: true });
+    stop();
+    vi.useRealTimers();
+  },
+);
 
 it("stops, marking nothing greeted, when the greeting is recorded for another chat", async () => {
   const elsewhere = fixture({
@@ -755,20 +759,17 @@ it("opens the DM first on an untouched join whose provider was still checking, o
   vi.useRealTimers();
 });
 
-it("keeps a covered fresh join held while its provider registers late, then opens the DM first", async () => {
+it("lets Messages open before a late provider confirms the rollout, then greets in the DM", async () => {
   vi.useFakeTimers();
   const f = fixture({ registered: false });
   const stop = f.start();
   await vi.advanceTimersByTimeAsync(5_000);
-  expect(defaultHeldUntil(scope)).toBeDefined();
+  expect(defaultHeldUntil(scope)).toBeUndefined();
   expect(f.navigation.open).not.toHaveBeenCalled();
   f.register();
   await vi.advanceTimersByTimeAsync(0);
-  expect(f.navigation.open).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ channelId: dm }),
-    { focus: "composer" },
-  );
-  expect(defaultHeldUntil(scope)).toBeUndefined();
+  expect(f.navigation.open).not.toHaveBeenCalled();
+  expect(f.greet).toHaveBeenCalledOnce();
   stop();
   vi.useRealTimers();
 });

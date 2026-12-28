@@ -100,9 +100,16 @@ it("tags the greeted first agent early only while the session is in the first-ag
   };
   expect(sent()).not.toContainEqual(["p", firstAgent]);
   let rollout = false;
-  const stop = recognizeFirstDm(() => rollout);
+  let activeScope = scope;
+  const stop = recognizeFirstDm(
+    (requestedScope) => requestedScope === activeScope && rollout,
+  );
   expect(sent()).not.toContainEqual(["p", firstAgent]);
   rollout = true;
+  expect(sent()).toContainEqual(["p", firstAgent]);
+  activeScope = `https://another.example:${viewer}`;
+  expect(sent()).not.toContainEqual(["p", firstAgent]);
+  activeScope = scope;
   expect(sent()).toContainEqual(["p", firstAgent]);
   stop();
   expect(sent()).not.toContainEqual(["p", firstAgent]);

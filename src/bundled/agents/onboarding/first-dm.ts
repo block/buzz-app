@@ -317,13 +317,13 @@ export function startFirstDm(
     // hold until its deadline.
     if (readView<unknown>(scope, checkedKey, null) === true)
       releaseDefaultChannel(scope);
-    if (found.status !== "ready") return;
     // Outside the rollout nothing is set up or resumed, whatever this device
     // saved earlier, and Messages goes on at once.
     if (!firstAgentRollout(agents)) {
       releaseDefaultChannel(scope);
       return;
     }
+    if (found.status !== "ready") return;
     const visit = start.visit;
     run(scope, session, () =>
       setUpFirstDm({
@@ -382,7 +382,9 @@ export function startFirstDm(
   // In the rollout, a fresh profile's join waits, briefly, for its first DM,
   // and messages there tag the greeted agent before its profile loads.
   const stopHolding = holdFreshJoins(() => firstAgentRollout(agents));
-  const stopRecognizing = recognizeFirstDm(() => firstAgentRollout(agents));
+  const stopRecognizing = recognizeFirstDm(
+    (scope) => scope === relay.snapshot().scope && firstAgentRollout(agents),
+  );
   const stopRelay = relay.subscribe(reconcile);
   const stopNavigation = navigation.subscribe?.(reconcile) ?? (() => {});
   const stopAgents = agents.subscribe(reconcile);

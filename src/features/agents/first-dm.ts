@@ -31,11 +31,11 @@ export function greetedFirstDmAgent(scope: string, channelId: string) {
   return record?.greeted && record.dm === channelId ? record.agent : undefined;
 }
 
-const recognizers = new Set<() => boolean>();
+const recognizers = new Set<(scope: string) => boolean>();
 
 /** While on, and while `when` holds, `onboardingDmAgent` answers. */
-export function recognizeFirstDm(when: () => boolean) {
-  const recognizer = () => when();
+export function recognizeFirstDm(when: (scope: string) => boolean) {
+  const recognizer = (scope: string) => when(scope);
   recognizers.add(recognizer);
   return () => void recognizers.delete(recognizer);
 }
@@ -43,7 +43,7 @@ export function recognizeFirstDm(when: () => boolean) {
 /** `greetedFirstDmAgent` while the first-agent rollout is on for this
  * session; otherwise undefined, as before the rollout. */
 export function onboardingDmAgent(scope: string, channelId: string) {
-  return [...recognizers].some((recognizes) => recognizes())
+  return [...recognizers].some((recognizes) => recognizes(scope))
     ? greetedFirstDmAgent(scope, channelId)
     : undefined;
 }

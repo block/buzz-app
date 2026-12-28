@@ -96,6 +96,7 @@ export function DocDocument({
   onUnavailable = nothing,
   view,
   onViewChange,
+  initialEditing = true,
   active = true,
   autoFocus = true,
   headerActionsTarget,
@@ -103,7 +104,7 @@ export function DocDocument({
 }: {
   address: DocAddress;
   workspace: DocsWorkspace;
-  onOpen(address: DocAddress): void;
+  onOpen(address: DocAddress & { edit?: false }): void;
   onOpenInDocs?: () => void;
   onOpenLink?: ((url: string) => boolean) | undefined;
   onChange?(doc: Doc): void;
@@ -111,6 +112,8 @@ export function DocDocument({
   onUnavailable?(address: DocAddress): void;
   view?: DocumentView | undefined;
   onViewChange?: ((view: DocumentView) => void) | undefined;
+  /** Initial mode when the host does not control `view`, e.g. a side panel link. */
+  initialEditing?: boolean;
   active?: boolean;
   /** A side panel leaves opening focus with its host's main conversation. */
   autoFocus?: boolean;
@@ -129,7 +132,8 @@ export function DocDocument({
   );
   const markdownBytes = useMemo(() => docTextBytes(markdown), [markdown]);
   const overSizeLimit = markdownBytes > MAX_DOC_BYTES;
-  const [localEditing, setLocalEditing] = useState(true);
+  const [localEditing, setLocalEditing] = useState(initialEditing);
+  const prevInitialEditing = useRef(initialEditing);
   const [source, setSource] = useState(created?.source ?? false);
   const { images, notice } = useDocImages({
     session: workspace.session,
@@ -192,6 +196,13 @@ export function DocDocument({
   );
   const edited = !!doc && hasEdits(doc, { title, markdown });
   const dirty = !!doc && (awaitingReceipt || edited);
+  const hasUnsaved = useRef(dirty || !!restoreFrom);
+  hasUnsaved.current = dirty || !!restoreFrom;
+  useEffect(() => {
+    if (prevInitialEditing.current === initialEditing) return;
+    prevInitialEditing.current = initialEditing;
+    if (!hasUnsaved.current) setLocalEditing(initialEditing);
+  }, [initialEditing]);
   useEffect(() => {
     if (
       draftSizeRejected.current &&

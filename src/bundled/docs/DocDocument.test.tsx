@@ -21,6 +21,7 @@ import { docTools } from "./tools";
 import type { DocsWorkspace } from "./workspace";
 import { DocDocument } from "./DocDocument";
 import { DocMarkdown } from "./DocMarkdown";
+import { WorkingDocPanel } from "./WorkingDocsPage";
 import type { DocumentView } from "./working-route";
 
 composerDOMFixture();
@@ -1277,3 +1278,71 @@ it.each([true, false])(
     else expect(composer).toHaveFocus();
   },
 );
+
+it("opens a route.edit=false doc link in Reading mode inside the panel, allows switching to Editing, and preserves view mode in Open in Docs", async () => {
+  const f = await workspaceFixture();
+  const doc = f.seed("Weekly digest", "Read **this** summary.");
+  const target = docUrl(doc, f.origin, { edit: false });
+  const open = vi.fn();
+  const snapshot = {
+    status: "ready" as const,
+    origin: f.origin,
+    scope: f.session.scope,
+    viewer: f.viewer.pubkey,
+    generation: 1,
+    session: f.session,
+  };
+  const relay = {
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+  } as unknown as Parameters<typeof WorkingDocPanel>[0]["relay"];
+  const navigator = { open } as unknown as Parameters<
+    typeof WorkingDocPanel
+  >[0]["navigator"];
+
+  render(
+    <WorkingDocPanel
+      target={target}
+      close={vi.fn()}
+      relay={relay}
+      getWorkspace={() => f.workspace}
+      navigator={navigator}
+    />,
+  );
+
+  const mode = await screen.findByRole("combobox", { name: "Doc mode" });
+  expect(mode).toHaveTextContent("Viewing");
+  expect(screen.queryByRole("textbox", { name: "Doc body" })).toBeNull();
+  expect(screen.getByRole("textbox", { name: "Title" })).toHaveAttribute(
+    "readonly",
+  );
+
+  // Open in Docs keeps reading mode.
+  fireEvent.click(screen.getByRole("button", { name: "Doc actions" }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Open in Docs" }),
+  );
+  expect(open).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: "page",
+      pluginId: "buzz.docs",
+      pageId: "docs",
+      route: {
+        version: 1,
+        params: {
+          view: "doc",
+          id: doc.id,
+          channel: doc.channel,
+          edit: false,
+        },
+      },
+    }),
+  );
+
+  // An editor can still switch the open panel into Editing mode.
+  await userEvent.click(mode);
+  await userEvent.click(await screen.findByRole("option", { name: "Editing" }));
+  expect(
+    await screen.findByRole("textbox", { name: "Doc body" }),
+  ).toHaveTextContent("Read this summary.");
+});

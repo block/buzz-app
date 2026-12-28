@@ -15,6 +15,8 @@ Short conversational answers can stay in the message.
 1. For a new document, call `doc_set` with a fresh UUID `id`, `title`, and
    exactly one of `text` or a local UTF-8 `path`. Omit `channel` and `revision`;
    retain that UUID for retries. Existing local Markdown can be imported by path.
+   Pass `mode: "view"` when the returned link should open in reading mode by
+   default (`route.edit=false`; editors can still switch to Editing).
 2. Read the returned `link` using `doc_get` and verify the saved title and
    Markdown. A rejected write or failed verification is not a successful delivery.
 3. Reply in the originating conversation using the returned `message` field:

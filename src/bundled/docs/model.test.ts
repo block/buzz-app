@@ -974,6 +974,91 @@ it("uses stable, community-bound doc links across chat and OS ingress", () => {
       ),
     ),
   ).toBeUndefined();
+
+  const viewUrl = docUrl(doc, "wss://docs.example.test", { edit: false });
+  expect(viewUrl).toBe(`${url}&route.edit=false`);
+  expect(parseDocUrl(viewUrl)).toEqual({
+    id: doc.id,
+    channel: doc.channel,
+    community: origin,
+    edit: false,
+  });
+  expect(
+    parseDocUrl(viewUrl.replace("id=buzz.docs", "id=com.squareup.docs")),
+  ).toEqual({
+    id: doc.id,
+    channel: doc.channel,
+    community: origin,
+    edit: false,
+  });
+  expect(
+    buzzLinkTarget(viewUrl, { viewer, communityOrigin: origin }),
+  ).toMatchObject({
+    kind: "plugin",
+    pluginId: "buzz.docs",
+    pageId: "docs",
+    params: {
+      id: doc.id,
+      channel: doc.channel,
+      community: origin,
+      view: "doc",
+      edit: "false",
+    },
+  });
+  expect(parseDocUrl(`${url}&route.edit=true`)).toEqual({
+    id: doc.id,
+    channel: doc.channel,
+    community: origin,
+  });
+  expect(parseDocUrl(`${url}&route.edit=view`)).toBeUndefined();
+  expect(parseDocUrl(`${viewUrl}&route.edit=true`)).toBeUndefined();
+});
+
+it("emits and reads view-mode links through doc_set and doc_get", async () => {
+  const f = await fixture();
+  const client = f.client(f.ned);
+  const set = f.tool("doc_set");
+  const get = f.tool("doc_get");
+  const id = "99999999-9999-4999-8999-999999999999";
+
+  const created = JSON.parse(
+    String(
+      await set.call(
+        client,
+        {},
+        { id, title: "Weekly summary", text: "Digest body", mode: "view" },
+      ),
+    ),
+  );
+  const expected = docUrl(
+    { id: created.id, channel: created.channel },
+    f.origin,
+    { edit: false },
+  );
+  expect(created.link).toBe(expected);
+  expect(created.message).toBe(`[Weekly summary](<${expected}>)`);
+
+  const verified = JSON.parse(
+    String(await get.call(client, {}, { url: created.link })),
+  );
+  expect(verified.link).toBe(expected);
+  expect(verified.message).toBe(`[Weekly summary](<${expected}>)`);
+  expect(verified.markdown).toBe("Digest body");
+
+  await expect(
+    set.call(
+      client,
+      {},
+      {
+        id: created.id,
+        channel: created.channel,
+        revision: created.revision,
+        title: "Weekly summary",
+        text: "Updated body",
+        mode: "read",
+      },
+    ),
+  ).rejects.toThrow(/mode must be "edit" or "view"/);
 });
 
 it("lists community view-only docs for nonmembers, retains editor access, and rejects reader-agent writes", async () => {

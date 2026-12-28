@@ -22721,7 +22721,7 @@ function holdListingReads(session: RelaySession) {
   const previous = read.getMockImplementation() as NonNullable<
     ReturnType<typeof read.getMockImplementation>
   >;
-  const reads: ((events: RelayEvent[]) => void)[] = [];
+  const reads: ((events: RelayEvent[] | Promise<never>) => void)[] = [];
   read.mockImplementation((filters, settings) =>
     filters[0]?.kinds?.includes(30177)
       ? new Promise<RelayEvent[]>((resolve) => reads.push(resolve))
@@ -22776,7 +22776,9 @@ it("skips rereading the agent list on a continuous reconnect, and rereads withou
 
   const reads = holdListingReads(session);
 
-  // A continuous profiles replay already covered the gap: no extra listing read.
+  // The first report needs no reread, and a continuous profiles replay already
+  // covered its gap.
+  resettleProfiles(false);
   recover(true);
   await settle();
   expect(reads).toHaveLength(0);
@@ -22827,6 +22829,26 @@ it("skips rereading the agent list on a continuous reconnect, and rereads withou
   reads.at(-1)?.([initial]);
   await settle();
   expect(reads).toHaveLength(5);
+  reads.at(-1)?.([initial, addedElsewhere]);
+  await settle();
+  expect(service.find(sibling)?.name).toBe("Far");
+
+  // A session already live when it is bound: its next report is a gap.
+  connect(false);
+  connect(true, true);
+  await settle();
+  expect(reads).toHaveLength(6);
+  reads.at(-1)?.([initial]);
+  await settle();
+  resettleProfiles(false);
+  await settle();
+  expect(reads).toHaveLength(7);
+  // That read fails, so the next report reads again, even a continuous one.
+  reads.at(-1)?.(Promise.reject(new Error("Read failed")));
+  await settle();
+  recover(true);
+  await settle();
+  expect(reads).toHaveLength(8);
   reads.at(-1)?.([initial, addedElsewhere]);
   await settle();
   expect(service.find(sibling)?.name).toBe("Far");

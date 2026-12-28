@@ -45,6 +45,12 @@ export function fakeRelay(origin = "https://relay.example.test") {
   /** Listeners that asked for replayed history too. */
   const replays = new Set<LiveListener>();
   const profilesResumed = new Set<(continuous: boolean) => void>();
+  /** Whether the `profiles` route has settled on this session. */
+  let profilesSettled = false;
+  const settleProfiles = (continuous: boolean) => {
+    profilesSettled = true;
+    for (const listener of [...profilesResumed]) listener(continuous);
+  };
   const changes = new Set<() => void>();
   const rosterChanges = new Set<() => void>();
   const attended = new Set<readonly string[]>();
@@ -233,14 +239,21 @@ export function fakeRelay(origin = "https://relay.example.test") {
         ...(checking ? { checking: true } : {}),
         routes:
           status === "connected"
-            ? rows
-                .filter(({ id }) => !unrouted.has(id))
-                .map(({ id }) => ({
-                  id: `channel:${id}`,
-                  channelId: id,
-                  status: "live",
+            ? [
+                {
+                  id: "profiles",
+                  status: profilesSettled ? "live" : "pending",
                   replay: "unknown",
-                }))
+                },
+                ...rows
+                  .filter(({ id }) => !unrouted.has(id))
+                  .map(({ id }) => ({
+                    id: `channel:${id}`,
+                    channelId: id,
+                    status: "live",
+                    replay: "unknown",
+                  })),
+              ]
             : [],
       }),
       subscribe(listener: () => void) {
@@ -291,8 +304,10 @@ export function fakeRelay(origin = "https://relay.example.test") {
       },
       retry: vi.fn(),
     } as unknown as RelayData,
-    /** Drops the connection, or restores it with a new session. */
-    connect(connected: boolean) {
+    /** Drops the connection, or restores it with a new session, whose
+     * `profiles` route has already settled if `settled`. */
+    connect(connected: boolean, settled = false) {
+      profilesSettled = settled;
       snapshot = connected
         ? {
             ...connected_,
@@ -356,13 +371,11 @@ export function fakeRelay(origin = "https://relay.example.test") {
         status = next;
         for (const listener of statuses) listener();
       }
-      for (const listener of [...profilesResumed]) listener(profilesContinuous);
+      settleProfiles(profilesContinuous);
     },
     /** Settles the `profiles` route again on the connection already up, as a
      * route the relay closed and live.ts retried does. */
-    resettleProfiles(continuous: boolean) {
-      for (const listener of [...profilesResumed]) listener(continuous);
-    },
+    resettleProfiles: settleProfiles,
     /** Drops or restores the socket inside the same session. */
     socket(next: "retrying" | "connected") {
       status = next;

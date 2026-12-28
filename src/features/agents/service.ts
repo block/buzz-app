@@ -10390,7 +10390,14 @@ export class AgentsService extends Service implements Agents {
     // clean relay restart adds no listing reads across the fleet.
     // `listingsOwed` stays true if a non-continuous reconnect's read fails, so
     // a subsequent continuous reconnect still settles the missed gap.
-    let listingsStarted = false;
+    // A session already live here made its first report before this listens.
+    let listingsStarted =
+      connected &&
+      session.live
+        .snapshot()
+        .routes.some(
+          ({ id, status }) => id === "profiles" && status === "live",
+        );
     let listingsOwed = false;
     let listingsEpoch = 0;
     let listingsRead = Promise.resolve();

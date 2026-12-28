@@ -2018,6 +2018,28 @@ it.each([
   },
 );
 
+it("keeps patch content out of Activity mention binding", () => {
+  const h = setup();
+  h.grant("room");
+  h.emit([
+    signed(h.alice, {
+      kind: 40008,
+      content: "+see @viewer",
+      created_at: 12,
+      tags: [
+        ["h", "room"],
+        ["p", h.viewer.pubkey],
+      ],
+    }),
+  ]);
+  expect(
+    h.session.unread.activity("room").mentions?.[0]?.previewMentions,
+  ).toMatchObject({
+    content: "",
+    mentions: [],
+  });
+});
+
 it("Inbox rows carry their preview message's signed mentions, custom emoji and edit state", () => {
   const h = setup();
   h.grant("room");

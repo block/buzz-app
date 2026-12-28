@@ -2,6 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { profileTarget } from "../../features/profiles/target";
 import * as content from "../../features/notifications/content";
 import type { ChannelSummary, Profile } from "../../features/relay/contracts";
 import { foldMessages } from "../../features/relay/fold";
@@ -199,6 +200,45 @@ it.each([
     expect(view.getByText(context)).toBeInTheDocument();
   },
 );
+
+it("keeps profile links in a reacted patch as plain text", async () => {
+  const target = signed(viewer, {
+    kind: 40008,
+    content: `+see [@Old](${profileTarget(bob.pubkey)}) done`,
+    tags: [["h", "dm"]],
+    created_at: 1,
+  });
+  const [patch] = foldMessages("dm", viewer.pubkey, [target]);
+  if (!patch) throw new Error("Missing patch");
+  const reaction = signed(alice, {
+    kind: 7,
+    content: "❤️",
+    created_at: 2,
+    tags: [["e", target.id]],
+  });
+  const view = render(
+    <ReactionRowButton
+      item={{
+        id: `reaction:${target.id}`,
+        channelId: "dm",
+        message: patch,
+        createdAt: 2,
+        events: [reaction],
+      }}
+      session={
+        {
+          ...session,
+          profiles: { subscribe: () => () => {}, snapshot: () => profiles },
+        } as unknown as RelaySession
+      }
+      profiles={profiles}
+      name={name}
+      channel={dm(alice)}
+    />,
+  );
+  await view.findByRole("button", { name: /heart.*\+see @Old done/ });
+  expect(view.container.querySelector("[data-profile-target]")).toBeNull();
+});
 
 it("draws the reacted message's custom emoji in its preview and reads it by shortcode", async () => {
   const url = "https://example.org/party.png";

@@ -9,6 +9,7 @@ import type { ProfileQueries } from "./profile-directory";
 import { workflowOwner } from "./workflow-attribution";
 import { agentAudience, detailsBrief, messageAudience } from "./audience";
 import {
+  rowPreviewMentions,
   senderKey,
   type InboxItem,
   type InboxSender,
@@ -511,21 +512,6 @@ const previewText = (message: ChannelMessage) => {
     ? `${noun[0]?.toUpperCase()}${noun.slice(1)}`
     : `${count} ${noun}s`;
 };
-/** Only what a preview binds, so other changes to the message keep the
- * snapshot equal. */
-const rowPreviewMentions = (row: ChannelMessage): PreviewMentions => ({
-  // A patch shows as raw text, so it binds no one.
-  content: row.diff ? "" : row.content,
-  mentions: row.diff ? [] : row.mentions,
-  ...(row.mentionReferences && !row.diff
-    ? { mentionReferences: row.mentionReferences }
-    : {}),
-  ...(row.teamMentions && !row.diff ? { teamMentions: row.teamMentions } : {}),
-  ...(row.edited ? { edited: true as const } : {}),
-  ...(row.attachmentSeams ? { attachmentSeams: row.attachmentSeams } : {}),
-  ...(row.sentFromThread ? { sentFromThread: row.sentFromThread } : {}),
-  ...(row.emoji?.length && !row.diff ? { emoji: row.emoji } : {}),
-});
 const sameList = (a?: readonly unknown[], b?: readonly unknown[]) =>
   a === b ||
   (a?.length === b?.length && !!a?.every((item, index) => item === b?.[index]));

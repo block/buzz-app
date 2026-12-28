@@ -1,5 +1,22 @@
 import type { PreviewMentions } from "../messages/PreviewText";
+import type { ChannelMessage } from "./contracts";
 import type { ReadTarget } from "./read-state-model";
+
+/** Only what a preview binds, so other changes to the message keep the
+ * snapshot equal. */
+export const rowPreviewMentions = (row: ChannelMessage): PreviewMentions => ({
+  // A patch shows as raw text, so it binds no one.
+  content: row.diff ? "" : row.content,
+  mentions: row.diff ? [] : row.mentions,
+  ...(row.mentionReferences && !row.diff
+    ? { mentionReferences: row.mentionReferences }
+    : {}),
+  ...(row.teamMentions && !row.diff ? { teamMentions: row.teamMentions } : {}),
+  ...(row.edited ? { edited: true as const } : {}),
+  ...(row.attachmentSeams ? { attachmentSeams: row.attachmentSeams } : {}),
+  ...(row.sentFromThread ? { sentFromThread: row.sentFromThread } : {}),
+  ...(row.emoji?.length && !row.diff ? { emoji: row.emoji } : {}),
+});
 
 /** Who sent a message, as its conversation byline names them: a verified
  * workflow by its owner, otherwise the message's author, never a relay key

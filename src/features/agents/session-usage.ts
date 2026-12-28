@@ -1,7 +1,8 @@
 import { relayOrigin } from "../communities/destination";
 import { createCacheDatabase } from "../relay/cache-idb";
 import { relayPartition } from "../relay/partition";
-import type { Agent, SessionUsage } from "./service";
+import type { AgentKey } from "./membership";
+import type { Agent, SessionUsage, UsageObservation } from "./service";
 
 /** `session` with its revision: a digest of all it reports, so two reads that
  * saw the same usage get the same one. */
@@ -17,6 +18,67 @@ export async function withRevision(
   ).join("");
   return { ...session, revision };
 }
+
+type UsageListener = (agent: AgentKey, request: UsageObservation) => void;
+const usageListeners = new Set<UsageListener>();
+/** Tells of a model request as an agent's running harness reports it, before
+ * its type's `usage` can read it. That read is the record: this is only what
+ * to show until then, so a harness may report less here, never more. */
+export function reportUsage(agent: AgentKey, request: UsageObservation) {
+  for (const listener of usageListeners) listener(agent, request);
+}
+export function onUsageReport(listener: UsageListener) {
+  usageListeners.add(listener);
+  return () => {
+    usageListeners.delete(listener);
+  };
+}
+
+type Kept<T> = Readonly<{ inputs: readonly unknown[]; value: Promise<T> }>;
+/** A store of what `make` gave for an object, by slot, while its inputs are
+ * the same objects: a read that finds a session unchanged hands it on as it
+ * is, rather than taking a revision of all its usage again. */
+export function revisions<T>() {
+  const kept = new WeakMap<object, Map<string, Kept<T>>>();
+  return (
+    owner: object,
+    slot: string,
+    inputs: readonly unknown[],
+    make: () => Promise<T>,
+  ): Promise<T> => {
+    const slots = kept.get(owner) ?? new Map<string, Kept<T>>();
+    kept.set(owner, slots);
+    const found = slots.get(slot);
+    if (
+      found?.inputs.length === inputs.length &&
+      found.inputs.every((input, index) => input === inputs[index])
+    )
+      return found.value;
+    const value = make();
+    const entry = { inputs, value };
+    slots.set(slot, entry);
+    // A failed one is made again next time.
+    value.catch(() => {
+      if (slots.get(slot) === entry) slots.delete(slot);
+    });
+    return value;
+  };
+}
+
+const withField = revisions<SessionUsage>();
+/** `session` with `field` set to `value` and its revision taken again. */
+const revisedWith = (
+  session: SessionUsage,
+  field: "wake" | "launcherSessionId",
+  value: string,
+) =>
+  withField(session, field, [value], () => {
+    const { revision: _revision, ...usage } = session;
+    return withRevision({
+      ...usage,
+      ...(field === "wake" ? { wake: value } : { launcherSessionId: value }),
+    });
+  });
 
 /** Runs each `work` once one of `places` is free. */
 export function limited(places: number) {
@@ -49,9 +111,7 @@ export function withWakes(
   return Promise.all(
     sessions.map((session) => {
       const wake = wakes.get(session.id);
-      if (!wake) return session;
-      const { revision: _revision, ...usage } = session;
-      return withRevision({ ...usage, wake });
+      return wake ? revisedWith(session, "wake", wake) : session;
     }),
   );
 }
@@ -67,9 +127,9 @@ export function withLauncherSessionIds(
   return Promise.all(
     sessions.map((session) => {
       const launcherSessionId = ids.get(session.id);
-      if (!launcherSessionId) return session;
-      const { revision: _revision, ...usage } = session;
-      return withRevision({ ...usage, launcherSessionId });
+      return launcherSessionId
+        ? revisedWith(session, "launcherSessionId", launcherSessionId)
+        : session;
     }),
   );
 }
@@ -80,9 +140,21 @@ export type Saved<T> = Readonly<{ stamp: string; value: T }>;
 /** What usage reads keep across restarts, for one community and viewer. A
  * cache: reads that cannot reach it read their sources instead. */
 export type UsageCache = Readonly<{
-  /** The kept entries whose keys start with `prefix`. */
-  load<T>(harness: string, prefix: string): Promise<Map<string, Saved<T>>>;
-  save(harness: string, key: string, stamp: string, value: unknown): void;
+  /** The kept entries whose keys start with `prefix`, or what `pick` takes of
+   * each: entries can be large together, and only one is held at a time. */
+  load<T, P = T>(
+    harness: string,
+    prefix: string,
+    pick?: (value: T) => P,
+  ): Promise<Map<string, Saved<P>>>;
+  /** Calls `written` once the entry is, which it may never be. */
+  save(
+    harness: string,
+    key: string,
+    stamp: string,
+    value: unknown,
+    written?: () => void,
+  ): void;
   /** Made after its scope was purged: what memory held before is not its. */
   purged?: boolean;
 }>;
@@ -122,6 +194,8 @@ export function usageCache(agent: Pick<Agent, "relay" | "owner">) {
  * had: a cache made before the latest writes nothing. */
 type Queue = {
   entries: Entry[];
+  /** Who to tell once the waiting entries are written. */
+  written: (() => void)[];
   timer?: ReturnType<typeof setTimeout> | undefined;
   writing: Promise<void>;
   generation: number;
@@ -130,6 +204,7 @@ const queues = new Map<string, Queue>();
 const queueOf = (scope: string) => {
   const queue = queues.get(scope) ?? {
     entries: [],
+    written: [],
     writing: Promise.resolve(),
     generation: 0,
   };
@@ -154,8 +229,9 @@ function scopeCache(scope: string): UsageCache {
   const current = () => generation === queue.generation;
   const flush = () => {
     queue.timer = undefined;
-    const entries = queue.entries;
+    const { entries, written } = queue;
     queue.entries = [];
+    queue.written = [];
     queue.writing = queue.writing.then(() =>
       current()
         ? usageDatabase()
@@ -163,20 +239,27 @@ function scopeCache(scope: string): UsageCache {
               const store = tx.objectStore(ENTRIES);
               for (const entry of entries) store.put(entry);
             })
+            .then(() => {
+              for (const tell of written) tell();
+            })
             .catch(() => {})
         : undefined,
     );
   };
   return {
     purged: generation > 0,
-    load: <T>(harness: string, prefix: string) =>
+    load: <T, P = T>(
+      harness: string,
+      prefix: string,
+      pick: (value: T) => P = (value) => value as unknown as P,
+    ) =>
       queue.writing
         .then(() =>
-          usageDatabase().transact<Map<string, Saved<T>>>(
+          usageDatabase().transact<Map<string, Saved<P>>>(
             "readwrite",
             ENTRIES,
             (tx, done, then) => {
-              const found = new Map<string, Saved<T>>();
+              const found = new Map<string, Saved<P>>();
               done(found);
               const expired = Date.now() - KEEP_MS;
               const request = tx
@@ -189,16 +272,17 @@ function scopeCache(scope: string): UsageCache {
                 else
                   found.set(entry.key, {
                     stamp: entry.stamp,
-                    value: entry.value as T,
+                    value: pick(entry.value as T),
                   });
                 cursor.continue();
               });
             },
           ),
         )
-        .catch(() => new Map<string, Saved<T>>()),
-    save(harness, key, stamp, value) {
+        .catch(() => new Map<string, Saved<P>>()),
+    save(harness, key, stamp, value, written) {
       if (!current()) return;
+      if (written) queue.written.push(written);
       queue.timer ??= setTimeout(flush);
       queue.entries.push({
         scope,
@@ -221,6 +305,7 @@ export async function purgeUsageCache(scope: string) {
   clearTimeout(queue.timer);
   queue.timer = undefined;
   queue.entries = [];
+  queue.written = [];
   if (typeof indexedDB === "undefined") return;
   const deleted = queue.writing.then(() =>
     usageDatabase().transact<void>("readwrite", ENTRIES, (tx) => {

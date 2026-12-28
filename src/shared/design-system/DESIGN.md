@@ -32,6 +32,7 @@ and token in both themes.
 | Sidebar or settings navigation | `SidebarNavigation` with `NavigationSection` and `NavigationItem` |
 | Settings | `SettingsGroup` with `PreferenceRow`, `SwitchPreferenceRow` or `Select variant="preference"`; `layout="form"` when it needs an explicit Save |
 | A modal task | `Dialog`; `AlertDialog` for a confirmation. Put the explanation in `description` and Cancel before the action |
+| Discarding unsaved changes | `DiscardChanges` for a separate confirmation; `useDiscardStep` inside a stepped `Dialog` |
 | Actions from a trigger | `Menu`; `tone="danger"` for destructive items; `MenuSection` for groups that may be empty, which draws the dividers itself |
 | A short form or supporting content | `Popover` |
 | Capacity in use | `Meter` |
@@ -281,6 +282,11 @@ Humans are circles and agents are squircles: `Avatar shape="circle"` or
 `shape="squircle"`, chosen from domain data, never guessed from a name or
 picture. Format public-key labels with `src/shared/identity/public-key.ts`; don't
 slice keys by hand.
+
+To play an animated picture once over its still, pass the decoded play as
+`animation` (`ProfileBackdrop` takes the same prop). `Avatar` keeps `src`
+mounted, hides it and the initials while the play shows, and crossfades back
+when it is `ending`. Features own when a play starts and Reduce Motion.
 
 ## Icons
 

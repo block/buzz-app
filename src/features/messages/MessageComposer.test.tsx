@@ -27916,6 +27916,26 @@ it("tags only the agent the viewer kept in another window when this one's reply 
   expect(sentReply(a)).toMatchObject({ mentions: [second.pubkey] });
 });
 
+it("still tags the thread's agent after a cancel when the other window sent the draft", async () => {
+  const a = mount({ threadRootId: "root", ...onThread });
+  a.setProfiles(honeyAgent);
+  await a.user.type(a.input(), "thanks");
+  const b = mount({ session: a.session, threadRootId: "root", ...onThread });
+  b.setProfiles(honeyAgent);
+  act(() => a.input().blur());
+  await settle();
+  await b.user.click(
+    within(b.container).getByRole("button", { name: "Send message" }),
+  );
+  expect(sentReply(a)).toMatchObject({ mentions: [first.pubkey] });
+  await settle();
+  // A send is not the viewer removing the tag.
+  a.retarget(onBob);
+  a.retarget(onThread);
+  await settle();
+  expect(a.input().value).toContain("@Honey");
+});
+
 it("still tags the thread's agent after a cancel when Buzz itself took the tag out and the other window then typed", async () => {
   const a = mount({ threadRootId: "root", ...onHoney });
   a.setProfiles(honeyAgent);

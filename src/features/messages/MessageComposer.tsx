@@ -2581,9 +2581,15 @@ function Composer({
     // out in another window, perhaps by the viewer. It counts as removed for
     // the target it was added for, so that target's seed leaves the agent out
     // while still tagging its others, and Buzz's own swap here no longer lets
-    // a later target tag again.
+    // a later target tag again. A draft that was sent is not a removal: as
+    // after a send here, nothing counts as removed any more.
+    const sent =
+      revision.current != null &&
+      draftWasRetired(scope, draftKey, revision.current, savedCursor.current);
+    if (sent) seedDeclined.current.clear();
     for (const item of draftAtRevision.current.recipients) {
       if (
+        sent ||
         !item.seeded ||
         next.recipients.some(
           (other) => other.seeded && other.pubkey === item.pubkey,

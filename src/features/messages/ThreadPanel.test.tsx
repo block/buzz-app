@@ -1727,6 +1727,33 @@ it.each([
     expect(h.element.scrollTop).toBe(300);
   },
 );
+it("keeps the reader's scroll when a route arrives at resumed rows' line, and saves a place only once that has settled", () => {
+  const h = messagesHarness();
+  const { reply, unread } = unreadReplies(h);
+  const away = reply("away", 2);
+  unread.add(away.id);
+  h.snapshot.direction = "older";
+  h.snapshot.replies = [away];
+  h.snapshot.resumed = true;
+  h.render();
+  fireEvent.wheel(h.element, { deltaY: -1 });
+  h.scroll(0);
+  const visit = () => {
+    const navigation = ordinaryNavigation();
+    Object.assign(h.props, { navigation });
+    h.rerenderProps();
+    return navigation;
+  };
+  const left = visit();
+  expect(h.element.scrollTop).toBe(0);
+
+  const next = visit();
+  expect(left.savePosition).not.toHaveBeenCalled();
+  h.snapshot.resumed = undefined;
+  h.render();
+  visit();
+  expect(next.savePosition).toHaveBeenCalledOnce();
+});
 it("goes up to a live reply in a branch above resumed rows' line, which the end would read unseen", () => {
   const h = messagesHarness();
   const { reply, unread } = unreadReplies(h);

@@ -2398,6 +2398,8 @@ function ThreadMessages({
       if (!presented) return;
       const record = () => {
         if (!controller.positioned) return;
+        // At an early line, the read has yet to decide where this visit opens.
+        if (placed.current && placed.current.id === undefined) return;
         const place = controller.currentPlace();
         navigation.savePosition(
           THREAD_PLACE,
@@ -2789,6 +2791,9 @@ function ThreadMessages({
     // follow only while the reader is at the bottom.
     // Each opening's line is placed once, when decided.
     const decided = unreadBoundary !== undefined || early;
+    // A first route arriving late does not place an early line again.
+    if (onScreen && placed.current?.early === onScreen)
+      placed.current = boundary;
     const placing = decided && placed.current !== boundary;
     if (placing && shownBoundary) {
       const line = element.querySelector<HTMLElement>(
@@ -2870,6 +2875,7 @@ function ThreadMessages({
     unreadBoundary,
     shownBoundary,
     early,
+    onScreen,
     restSheet,
   ]);
   // A reply-hold release remounts the composer below the history, and the

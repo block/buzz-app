@@ -201,12 +201,19 @@ async function noEntries(staff: Staff) {
   ).toHaveLength(0);
 }
 
-it("a key that isn't staff sees no entries and nothing else is requested", async () => {
-  routes.probe = () => fail({ category: "forbidden", status: 403 });
-  const { staff } = mount();
-  await noEntries(staff);
-  expect(calls.map((c) => c.route)).toEqual(["probe"]);
-});
+it.each([
+  ["is refused", fail({ category: "forbidden", status: 403 })],
+  ["has a null role", probe({ role: null })],
+  ["has no role", ok({ status: "ok", authMode: "nip98" })],
+])(
+  "a key whose probe %s sees no entries and nothing else is requested",
+  async (_name, answer) => {
+    routes.probe = () => answer;
+    const { staff } = mount();
+    await noEntries(staff);
+    expect(calls.map((c) => c.route)).toEqual(["probe"]);
+  },
+);
 
 it("remembers the role for the same identity and admin host", async () => {
   const { staff } = mount();
@@ -2662,6 +2669,28 @@ it("while one lift is sending, every row's lift waits for it", async () => {
     for (const button of screen.getAllByRole("button", { name: "Lift ban" }))
       expect(button).toBeEnabled();
   });
+});
+
+it("an open lift confirmation can't send once the console turns read-only", async () => {
+  routes.listRestrictions = () =>
+    ok({ items: [restricted(member)], nextCursor: null });
+  mount();
+  await openRestrictions();
+  const lift = await screen.findByRole("button", { name: "Lift ban" });
+  const recheck = holdNext("probe", () => probe());
+  fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+  await recheck.started();
+  fireEvent.click(lift);
+  const confirm = within(screen.getByRole("alertdialog")).getByRole("button", {
+    name: "Lift ban",
+  });
+  expect(confirm).toBeEnabled();
+  await recheck.release(probe({ authMode: "disabled", role: null }));
+  await screen.findByText(/console is read-only/);
+  expect(confirm).toBeInTheDocument();
+  expect(confirm).toBeDisabled();
+  fireEvent.click(confirm);
+  expect(sent("liftRestriction")).toHaveLength(0);
 });
 
 it("while one operator change is sending, every staff control waits for it", async () => {

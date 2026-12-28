@@ -298,25 +298,29 @@ async function ask(
   if (answer === "unknown")
     return toAccess(
       await backend.request(context, { route: "probe" }),
-      probedRole,
+      probedAnswer,
     );
   return toAccess(
     await backend.request(context, {
       route: "listReports",
       query: { limit: 1 },
     }),
-    () => (answer === "readOnly" ? null : answer),
+    () => answer,
   );
 }
 
-const probedRole = ({ authMode, role }: ProbeDto) =>
-  authMode === "nip98" ? role : null;
+const probedAnswer = ({ authMode, role }: ProbeDto) =>
+  authMode === "disabled" ? "readOnly" : (role ?? "notStaff");
 
 function toAccess<T>(
   outcome: StaffOutcome<T>,
-  roleOf: (value: T) => StaffRole | null,
+  answerOf: (value: T) => Exclude<RoleAnswer, "unknown">,
 ): Access {
-  if (outcome.ok) return { state: "authorized", role: roleOf(outcome.value) };
+  if (outcome.ok) {
+    const answer = answerOf(outcome.value);
+    if (answer === "notStaff") return { state: "denied" };
+    return { state: "authorized", role: answer === "readOnly" ? null : answer };
+  }
   const failure = outcome.failure;
   // A gateway or SSO page (even on a 401 or 403) is not the relay's answer.
   if (failure.category === "intercepted")

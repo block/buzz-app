@@ -23351,6 +23351,58 @@ it("finishes a hosted rename only once it is listed or kept on this device, wait
   warn.mockRestore();
 });
 
+it.each([
+  ["can't be kept", false],
+  ["is kept", true],
+])(
+  "keeps a rename saved before another owner signed in to its owner when it %s, showing the new owner none of it",
+  async (_, lands) => {
+    const storage = memoryStorage();
+    const { service, plugin, session, listed, signIn } = await setup({
+      storage,
+    });
+    keepListings(listed);
+    plugin.agents.register(cloud().type);
+    await service.create({ type: "example/cloud", name: "Sky" });
+    // A replica that hasn't seen the rename yet, so the listing waits.
+    publishProfile(session, { name: "Sky" });
+    const edits = "buzz.agents.acknowledged-profiles.v1";
+    const write = storage.set.bind(storage);
+    let finish = (_landed: boolean) => {};
+    let held = true;
+    vi.spyOn(storage, "set").mockImplementation(async (key, value) => {
+      if (key === edits && held) {
+        held = false;
+        const landed = await new Promise<boolean>(
+          (resolve) => (finish = resolve),
+        );
+        if (!landed) throw new Error("disk full");
+      }
+      return write(key, value);
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const saving = service.save(hostedKey, { name: "Sea" });
+    const result = saving.then(
+      () => "saved",
+      () => "failed",
+    );
+    await vi.waitFor(() => expect(held).toBe(false));
+    const other = "c".repeat(64);
+    signIn(other);
+    await settle();
+    const shown = service.find(hostedKey);
+    finish(lands);
+    expect(await result).toBe(lands ? "saved" : "failed");
+    await settle();
+    expect(service.find(hostedKey)).toEqual(shown);
+    const kept = JSON.parse(storage.get(edits) ?? "null");
+    expect(kept?.edits ?? []).toEqual(
+      lands ? [expect.objectContaining({ owner: viewer, name: "Sea" })] : [],
+    );
+    warn.mockRestore();
+  },
+);
+
 it("relists a rename kept before a restart once its owner's listing is read and its profile shows it, after early tries", async () => {
   const storage = memoryStorage();
   const first = await setup({ storage });

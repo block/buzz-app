@@ -5626,10 +5626,14 @@ export class AgentsService extends Service implements Agents {
     });
     // Acknowledged, it shows here at once. The save is done once its
     // listing shows it or this device has kept it, so a relist after a
-    // restart lists it; never by saving it again.
+    // restart lists it; never by saving it again. All of it is this
+    // binding's: another owner signed in meanwhile sees none of it.
     const before = {
       edit: this.acknowledgedFor(origin, binding.viewer, pubkey),
-      row: this.rowOf(origin, pubkey),
+      row:
+        this.bound.get(origin)?.binding === binding
+          ? this.rowOf(origin, pubkey)
+          : undefined,
     };
     const kept = this.acknowledge(origin, binding.viewer, pubkey, {
       ...(renamed ? { name } : {}),
@@ -5641,15 +5645,17 @@ export class AgentsService extends Service implements Agents {
         return false;
       },
     );
-    const listed = await this.relist(pubkey, signal).catch((error: unknown) => {
-      if (!signal.aborted)
-        console.warn("The agent's listing was not updated yet", error);
-      return false;
-    });
+    const listed = await this.relist(pubkey, signal, binding).catch(
+      (error: unknown) => {
+        if (!signal.aborted)
+          console.warn("The agent's listing was not updated yet", error);
+        return false;
+      },
+    );
     if (!(await kept) && !listed) {
       // Neither listed nor kept, it is shown no longer, so saving again
       // sends it again.
-      this.restoreAcknowledged(origin, binding.viewer, pubkey, before);
+      this.restoreAcknowledged(origin, binding, pubkey, before);
       throw new Error(
         "Its provider saved the change, but Buzz couldn't list or keep it. Save again.",
       );
@@ -5699,19 +5705,20 @@ export class AgentsService extends Service implements Agents {
    * kept, as this device still holds it. */
   private restoreAcknowledged(
     origin: string,
-    owner: string,
+    binding: Binding,
     pubkey: string,
     before: Readonly<{
       edit: AcknowledgedProfile | undefined;
       row: Listing | undefined;
     }>,
   ) {
-    const edit = this.acknowledgedFor(origin, owner, pubkey);
+    const edit = this.acknowledgedFor(origin, binding.viewer, pubkey);
     this.acknowledged = freezeArray([
       ...this.acknowledged.filter((entry) => entry !== edit),
       ...(before.edit ? [before.edit] : []),
     ]);
-    if (before.row) this.setRow(origin, pubkey, before.row);
+    if (before.row && this.bound.get(origin)?.binding === binding)
+      this.setRow(origin, pubkey, before.row);
     this.update();
   }
   /** Shows each acknowledged edit over the listing read for `origin`'s
@@ -5770,7 +5777,9 @@ export class AgentsService extends Service implements Agents {
             }
             const { origin, binding } = target;
             if (origin !== edit.origin || binding.viewer !== edit.owner) return;
-            if (await this.relist(edit.pubkey, binding.controller.signal))
+            if (
+              await this.relist(edit.pubkey, binding.controller.signal, binding)
+            )
               this.restoredAcknowledged.delete(edit);
           }).catch((error: unknown) =>
             console.warn("The agent's listing was not updated yet", error),
@@ -5784,9 +5793,15 @@ export class AgentsService extends Service implements Agents {
    * this owner's attestation, or predates an acknowledged edit leaves the
    * listing as it is: nothing it holds is republished as though the provider
    * had confirmed it, and the acknowledged edit keeps showing here. Resolves
-   * with whether the listing shows the profile. */
-  private async relist(pubkey: string, signal: AbortSignal) {
+   * with whether the listing shows the profile; with `expected`, only while
+   * that is still the agent's binding. */
+  private async relist(
+    pubkey: string,
+    signal: AbortSignal,
+    expected?: Binding,
+  ) {
     const { agent, origin, binding } = this.hosted(pubkey);
+    if (expected && binding !== expected) return false;
     const acknowledged = this.acknowledgedFor(origin, binding.viewer, pubkey);
     const pending: Partial<AcknowledgedProfile> = acknowledged ?? {};
     const published = await this.publishedProfile(binding, pubkey, signal);

@@ -1394,7 +1394,7 @@ export class AgentsService extends Service implements Agents {
         const reloading = this.reloading(agent.key);
         if (reloading)
           await readyAgentReads(
-            this.relay(agent.key),
+            () => this.relay(agent.key),
             agent,
             AbortSignal.any([signal, AbortSignal.timeout(RELOAD_WAIT_MS)]),
           ).catch(() => {});
@@ -10170,6 +10170,11 @@ export class AgentsService extends Service implements Agents {
   ): boolean | undefined {
     const summary = this.channelOf(agent, event);
     if (summary?.cached) return undefined;
+    // Nor does a channel not listed yet while discovery is still running.
+    if (!summary) {
+      const listing = this.connectionOf(agent)?.session.channels.list().status;
+      if (listing === "idle" || listing === "loading") return undefined;
+    }
     return hasMember(summary?.members, agent.pubkey);
   }
   /** Whether the agent may read the event's channel: it is in it, or the

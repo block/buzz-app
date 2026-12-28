@@ -114,6 +114,28 @@ describe("readyAgentReads", () => {
     expect(c.listeners.size).toBe(0);
   });
 
+  it("follows the agent's connection when it is replaced during discovery", async () => {
+    const old = community(ready(session([], "loading")));
+    const replacement = session();
+    const next = community(ready(replacement));
+    let relay = old.relay;
+    const reads = readyAgentReads(
+      () => relay,
+      agent,
+      new AbortController().signal,
+    );
+    const settled = vi.fn();
+    void reads.then(settled, settled);
+    await Promise.resolve();
+    expect(settled).not.toHaveBeenCalled();
+    // The swap closes the old connection, which then reports it is down.
+    relay = next.relay;
+    old.publish({ ...connecting, status: "disconnected" } as RelaySnapshot);
+    expect((await reads).connection).toBe(replacement);
+    expect(old.listeners.size).toBe(0);
+    expect(next.listeners.size).toBe(0);
+  });
+
   it("resolves a DM only the agent can read through the agent's current reads", async () => {
     const c = community(ready(session()));
     const stale = {

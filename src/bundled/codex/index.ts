@@ -114,7 +114,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     ctx.host.resolveDirectory?.bind(ctx.host),
     (agent, signal, channelId) =>
       readyAgentReads(
-        ctx.agents.relay(agent.key),
+        () => ctx.agents.relay(agent.key),
         agent,
         signal,
         channelId,

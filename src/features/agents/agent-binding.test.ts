@@ -1015,3 +1015,54 @@ it("starts an agent's own connection from now unless it recovers mentions", asyn
 it("answers a missed mention once the roster loads, not on a retry", async () => {
   expect(await restarted(true, true, true)).toEqual(["a", "c", "b"]);
 });
+
+it("keeps a held watched event when its connection is replaced during discovery", async () => {
+  const f = await setup({
+    identities: agents.slice(0, 1).map((a) => ({ ...a })),
+  });
+  await vi.waitFor(() => expect(f.service.snapshot().running).toHaveLength(1));
+  const agent = { key: bot, owner: viewer, pubkey: bot };
+  const mine = own(bot);
+  connectAgent(f.service, agent, mine);
+  await f.service.save(bot, {
+    attentionEnabled: true,
+    attention: {
+      "watch/room": {
+        type: "event",
+        interest_id: "default",
+        enabled: true,
+        since: 1,
+        channels: [channel],
+        kinds: [9],
+      },
+    },
+  });
+  await vi.waitFor(() =>
+    expect([...mine.fake.attended].flat()).toContain(channel),
+  );
+  // Its roster is known only from disk, so the event waits for the relay.
+  mine.fake.cache(channel);
+  mine.fake.emit({
+    events: [
+      event("held", {
+        pubkey: viewer,
+        created_at: Math.floor(Date.now() / 1000) + 1,
+      }),
+    ],
+  });
+  for (let i = 0; i < 5; i++)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(f.run).not.toHaveBeenCalled();
+  // The replacement has not listed the channel yet.
+  const next = own(bot);
+  next.fake.forget(channel);
+  next.fake.listing("loading");
+  connectAgent(f.service, agent, next);
+  next.fake.listing("loading");
+  for (let i = 0; i < 5; i++)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(f.run).not.toHaveBeenCalled();
+  next.fake.confirm(channel, [viewer, bot]);
+  next.fake.listing("ready");
+  await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
+});

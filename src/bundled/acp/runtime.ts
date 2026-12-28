@@ -488,7 +488,7 @@ export class AcpRuntime {
       const ready = workflowMarked(trigger.event, agent.owner);
       const reads = ready
         ? await readyAgentReads(
-            this.relay(agent.key),
+            () => this.relay(agent.key),
             agent,
             signal,
             channelId ?? trigger.event.tags.find((tag) => tag[0] === "h")?.[1],
@@ -523,7 +523,7 @@ export class AcpRuntime {
     // waits, as a workflow's mention does, rather than answer a Solo chat or
     // a DM as a thread. A community that knows it answers at once.
     await readyAgentReads(
-      this.relay(agent.key),
+      () => this.relay(agent.key),
       agent,
       signal,
       channel,

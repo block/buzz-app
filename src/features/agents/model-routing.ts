@@ -209,7 +209,12 @@ async function ownerMention(
   try {
     // A workflow's mention waits out a reconnect, as the harness's does.
     const reads = workflowMarked(event, agent.owner)
-      ? await readyAgentReads(relay, agent, signal, channelId)
+      ? await readyAgentReads(
+          () => deps.relay(agent.key),
+          agent,
+          signal,
+          channelId,
+        )
       : ownerReads(relay, agent.pubkey);
     return await ownerSent(event, agent.owner, workflowOf(reads, agent.pubkey));
   } catch (error) {

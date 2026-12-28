@@ -28,6 +28,8 @@ export type AgentStateEntry = Readonly<{
   value: string;
   version: string | null;
 }>;
+/** Display reads can reuse a snapshot while native storage is unchanged. */
+export type AgentScanOptions = Readonly<{ cache?: boolean }>;
 export type AgentStore = Readonly<{
   /** Stores timer progress durably across desktop restarts. */
   durableTimerHandoff?: true;
@@ -41,7 +43,10 @@ export type AgentStore = Readonly<{
    * reads saved values directly in get() and saves immediately in set(). */
   ensureLocalAttentionGeneration?(agent: AgentKey): Promise<string | undefined>;
   /** Reads saved entries under a prefix without changing this program's copy. */
-  scan(prefix: string): Promise<Record<string, string>>;
+  scan(
+    prefix: string,
+    options?: AgentScanOptions,
+  ): Promise<Record<string, string>>;
   /** Saves `value` under `key`; null removes the key. With `until`, once
    * this program's earlier writes are done the key is read as saved, and
    * what `until` makes of that and `value` is saved instead; when it gives
@@ -302,6 +307,34 @@ function parsed(text: string | null): unknown {
   } catch {
     return undefined;
   }
+}
+
+/** These switches affect messages the owner signs. A config channel editor
+ * can supply fields that older clients copy into an owner-signed revision,
+ * so only the owner's device can opt in, independently of harness settings. */
+export type SharedChannels = Readonly<{
+  minimizeMentions: boolean;
+  keepExpandedForOwner: boolean;
+}>;
+export const SHARED_CHANNELS_PREFIX = "buzz.agent.shared-channels.v1:";
+export const sharedChannelsKey = (agent: { pubkey: string; owner: string }) =>
+  `${SHARED_CHANNELS_PREFIX}${agent.pubkey}:${agent.owner}`;
+
+export function readSharedChannels(storage: AgentStore) {
+  const preferences = new Map<string, SharedChannels>();
+  for (const key of storage.keys()) {
+    if (!key.startsWith(SHARED_CHANNELS_PREFIX)) continue;
+    const saved = parsed(storage.get(key)) as Partial<SharedChannels> | null;
+    if (saved)
+      preferences.set(
+        key,
+        Object.freeze({
+          minimizeMentions: saved.minimizeMentions === true,
+          keepExpandedForOwner: saved.keepExpandedForOwner === true,
+        }),
+      );
+  }
+  return preferences;
 }
 
 function legacyRecords(storage: AgentStore): Record<string, AgentRecord> {

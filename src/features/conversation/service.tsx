@@ -1,14 +1,9 @@
 // FOUNDATION: Shared conversation UI and plugin-owned tools/renderers; never another data owner.
-import type {
-  ComponentType,
-  ForwardRefExoticComponent,
-  ReactNode,
-} from "react";
-import { SubtaskIcon } from "../../shared/design-system/icons";
-import type { IconProps } from "../../shared/design-system/icons/createDecorativeIcon";
+import type { ComponentType, ReactNode } from "react";
 import {
   EmbeddedConversation,
   EmbeddedThread,
+  PluginComposerScope,
   type EmbeddedConversationProps,
   type EmbeddedThreadProps,
 } from "./EmbeddedThread";
@@ -23,7 +18,12 @@ import {
   MessageComposer,
   type MessageComposerProps,
 } from "../messages/MessageComposer";
+import {
+  EmbeddedTypingIndicator,
+  type TypingIndicatorProps,
+} from "./EmbeddedTypingIndicator";
 import { MessageBubble } from "../messages/MessageBubble";
+import { draftMessage } from "../messages/draft-message";
 import { MessageRow, type MessageRowProps } from "../messages/MessageRow";
 import {
   PluginMessageBody,
@@ -50,6 +50,7 @@ import type {
   LinkPreviewSettings,
   GutterMark,
   MessageRenderer,
+  MinimizationPolicy,
   IdentityMark,
   DetailsPolicy,
   ThreadBroadcastPolicy,
@@ -60,6 +61,7 @@ import type {
   ConversationWorkspaceProps,
   NewChatProps,
   SendGate,
+  OutgoingTitlePolicy,
   WorkspaceSlots,
 } from "./contracts";
 import { PluginMarkdown, type MarkdownProps } from "../messages/PluginMarkdown";
@@ -114,6 +116,9 @@ export type Conversation = {
   registerAttachment(renderer: AttachmentRenderer): void;
   messages: ContributionReader<MessageRenderer>;
   registerMessage(renderer: MessageRenderer): void;
+  readonly minimizedMessages?: true;
+  minimizationPolicies?: ContributionReader<MinimizationPolicy>;
+  registerMinimizationPolicy?(policy: MinimizationPolicy): void;
   gutterMarks?: ContributionReader<GutterMark>;
   /** Optional on older hosts: plugins feature-detect before registering. */
   registerGutterMark?(mark: GutterMark): void;
@@ -157,6 +162,9 @@ export type Conversation = {
   readonly sendTools?: true;
   identityMarks: ContributionReader<IdentityMark>;
   registerIdentityMark(mark: IdentityMark): void;
+  outgoingTitlePolicies?: ContributionReader<OutgoingTitlePolicy>;
+  /** The optional method is the capability marker on hosts supporting title requests. */
+  registerOutgoingTitlePolicy?(policy: OutgoingTitlePolicy): void;
   /** Lets a plugin keep messages a composer is about to publish; see `SendGate`. */
   registerSendGate(gate: SendGate): void;
   detailsPolicies: ContributionReader<DetailsPolicy>;
@@ -167,18 +175,28 @@ export type Conversation = {
   composerDefaults: ContributionReader<ComposerDefault>;
   /** Names who a top-level composer starts addressed to; see `ComposerDefault`. */
   registerComposerDefault(value: ComposerDefault): void;
+  /** Composer defaults accept explicit sets and the latest-message source. */
+  readonly composerRecipientSets?: true;
+  /** Where Buzz tells "the viewer never posted here" from "their latest message
+   * is not loaded", and looks that message up for the latest-message source. In
+   * threads its own suggestions use it too. A failed lookup falls back to the
+   * loaded messages. A place left out may read the second as the first. */
+  readonly latestMessageLookup?: Readonly<{
+    /** Threads, and a reply's own thread opened as a branch. */
+    thread?: true;
+    /** A channel's or DM's top-level messages. */
+    channel?: true;
+    solo?: true;
+  }>;
   /** Publishes a message a send gate kept, as the same event the composer
    * would have sent, and resolves to its event id. It doesn't repeat the
    * composer's checks. Rejects when the session can't send it. */
   publish(session: RelaySession, message: OutgoingMessage): Promise<string>;
   ui: {
-    /**
-     * @deprecated Pass your own artwork as a gutter mark's `badge` or a
-     * message action's `icon`. Kept so plugins built against it keep their
-     * badge; it was never a general icon set. Absent on hosts from before
-     * gutter contributions.
-     */
-    readonly SubtaskIcon?: ForwardRefExoticComponent<IconProps> | undefined;
+    /** A composer draft as Send would publish it, for a plugin that delivers it
+     * through `Composer`'s `submission`; see `DraftMessage`. Hosts that have it
+     * also call `submission.onDraftRestore`. Absent on older hosts. */
+    readonly draftMessage?: typeof draftMessage | undefined;
     /** Host member picker, with optional plugin-owned actions, settings and link. */
     MembersDialog: ComponentType<ChannelMembersDialogProps>;
     /** Signed General access editor with optional resource wording and policy. */
@@ -203,9 +221,15 @@ export type Conversation = {
     /** A message's body without its row: the plugin renderer that claims it,
      * or host Markdown with inline, link and code block renderers. */
     MessageBody: ((props: MessageBodyProps) => ReactNode) & {
+      /** Older preview hosts ignore collapsible and keep the short source limit. */
+      readonly supportsCollapsiblePreview?: true;
       /** Older hosts ignore preview and may mount interactive plugin content. */
       readonly supportsPreview?: true;
     };
+    /** Chat's working bubble for one agent in one conversation. Absent on
+     * older hosts. Buzz decides when to show activity and when the viewer
+     * can stop work. Mounting the bubble grants no interrupt capability. */
+    readonly TypingIndicator?: ComponentType<TypingIndicatorProps> | undefined;
     /** Noninteractive raised message surface. The caller owns placement,
      * sizing, controls and any attachment display. Absent on older hosts. */
     readonly MessageBubble?: typeof MessageBubble | undefined;
@@ -306,6 +330,9 @@ export class ConversationService extends Service implements Conversation {
   // no field holds the full list.
   declare readonly messages: ContributionReader<MessageRenderer>;
   private readonly messageEntries;
+  readonly minimizedMessages = true as const;
+  readonly minimizationPolicies;
+  private readonly minimizationPolicyEntries;
   readonly gutterMarks;
   private readonly gutterMarkEntries;
   readonly tools;
@@ -328,6 +355,8 @@ export class ConversationService extends Service implements Conversation {
   private readonly actionEntries;
   readonly identityMarks;
   private readonly identityMarkEntries;
+  readonly outgoingTitlePolicies;
+  private readonly outgoingTitleEntries;
   readonly sendGates;
   private readonly sendGateEntries;
   readonly detailsPolicies;
@@ -335,6 +364,12 @@ export class ConversationService extends Service implements Conversation {
   readonly threadBroadcastPolicies;
   private readonly threadBroadcastPolicyEntries;
   readonly composerDefaults;
+  readonly composerRecipientSets = true as const;
+  readonly latestMessageLookup = {
+    thread: true,
+    channel: true,
+    solo: true,
+  } as const;
   private readonly composerDefaultEntries;
   private readonly tabEntries;
   private readonly workspaceEntries;
@@ -384,6 +419,12 @@ export class ConversationService extends Service implements Conversation {
         return owner && isBundledOwner(owner) ? allMessages : pluginMessages;
       },
     });
+    const policies = createContributions<MinimizationPolicy>(ctx);
+    this.minimizationPolicyEntries = policies;
+    this.minimizationPolicies = {
+      snapshot: policies.snapshot,
+      subscribe: policies.subscribe,
+    };
     const gutterMarks = createContributions<GutterMark>(ctx);
     this.gutterMarkEntries = gutterMarks;
     this.gutterMarks = {
@@ -437,6 +478,12 @@ export class ConversationService extends Service implements Conversation {
     this.identityMarks = {
       snapshot: identityMarks.snapshot,
       subscribe: identityMarks.subscribe,
+    };
+    const titles = createContributions<OutgoingTitlePolicy>(ctx);
+    this.outgoingTitleEntries = titles;
+    this.outgoingTitlePolicies = {
+      snapshot: titles.snapshot,
+      subscribe: titles.subscribe,
     };
     const sendGates = createContributions<SendGate>(ctx);
     this.sendGateEntries = sendGates;
@@ -501,7 +548,6 @@ export class ConversationService extends Service implements Conversation {
       { supportsActionHeaderRef: true as const },
     );
     this.ui = {
-      SubtaskIcon,
       MembersDialog: ChannelMembersDialog,
       GeneralAccess: ChannelGeneralAccess,
       DocumentEditor,
@@ -521,10 +567,16 @@ export class ConversationService extends Service implements Conversation {
         <EmbeddedConversation {...props} host={this.ctx} extensions={this} />
       ),
       Composer: (props: Omit<MessageComposerProps, "extensions">) => (
-        <MessageComposer {...props} extensions={this} />
+        <PluginComposerScope>
+          <MessageComposer {...props} extensions={this} />
+        </PluginComposerScope>
       ),
       Message,
       MessageBubble,
+      draftMessage,
+      TypingIndicator: (props) => (
+        <EmbeddedTypingIndicator {...props} host={this.ctx} />
+      ),
       MessageBody: Object.assign(
         (props: MessageBodyProps) => (
           <PluginMessageBody
@@ -535,7 +587,7 @@ export class ConversationService extends Service implements Conversation {
             }
           />
         ),
-        { supportsPreview: true as const },
+        { supportsPreview: true, supportsCollapsiblePreview: true } as const,
       ),
       SmallCard,
       ReplyBranch,
@@ -631,6 +683,20 @@ export class ConversationService extends Service implements Conversation {
     validate(value);
     this.identityMarkEntries.register(this.ctx, value);
   }
+  registerOutgoingTitlePolicy(value: OutgoingTitlePolicy) {
+    if (
+      typeof value?.id !== "string" ||
+      !/^[a-z0-9][a-z0-9._-]*$/.test(value.id) ||
+      typeof value.requestTitle !== "function"
+    )
+      throw new Error(
+        "An outgoing title policy needs an id and requestTitle function",
+      );
+    this.outgoingTitleEntries.register(this.ctx, {
+      id: value.id,
+      requestTitle: value.requestTitle.bind(value),
+    });
+  }
   registerSendGate(value: SendGate) {
     if (
       !value ||
@@ -706,7 +772,34 @@ export class ConversationService extends Service implements Conversation {
       typeof value.ownsSurface !== "boolean"
     )
       throw new Error("A message renderer's ownsSurface must be a boolean");
+    const { minimized } = value;
+    if (
+      minimized !== undefined &&
+      (!minimized ||
+        typeof minimized !== "object" ||
+        (minimized.badge !== undefined && !gutterComponent(minimized.badge)) ||
+        [
+          minimized.eligible,
+          minimized.title,
+          minimized.open,
+          minimized.subscribe,
+        ].some((field) => field !== undefined && typeof field !== "function"))
+    )
+      throw new Error("Invalid minimized message presentation");
     this.messageEntries.register(this.ctx, value);
+  }
+  registerMinimizationPolicy(value: MinimizationPolicy) {
+    if (
+      !value ||
+      typeof value.id !== "string" ||
+      !/^[a-z0-9][a-z0-9._-]*$/.test(value.id) ||
+      typeof value.keepExpanded !== "function" ||
+      typeof value.subscribe !== "function"
+    )
+      throw new Error(
+        "A minimization policy needs an id, keepExpanded and subscribe functions",
+      );
+    this.minimizationPolicyEntries.register(this.ctx, value);
   }
   registerGutterMark(value: GutterMark) {
     if (
@@ -737,6 +830,11 @@ export class ConversationService extends Service implements Conversation {
     validate(value);
     if (value.placement !== undefined && value.placement !== "send")
       throw new Error("Invalid tool placement");
+    if (
+      value.menuComponent !== undefined &&
+      (!this.ctx.pluginOwner || !isBundledOwner(this.ctx.pluginOwner))
+    )
+      throw new Error("Tool menu rows are available only to bundled plugins");
     this.toolEntries.register(this.ctx, value);
   }
   registerCompletion(value: ComposerCompletion) {

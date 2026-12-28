@@ -33,7 +33,7 @@ import {
 } from "./collection";
 import { docDisplayTitle } from "./DocMetadata";
 import type { PageProps } from "../../features/pages/service";
-import { useDocsUi } from "./ui";
+import { usePanelTabTitle } from "../../features/panels/PanelWorkspace";
 import type { PanelProps } from "../../features/panels/service";
 import {
   useRelayConnection,
@@ -556,6 +556,7 @@ export function WorkingDocsCommunity({
                 workspace={workspace}
                 initial={draft}
                 active={selected === `new:${draft.id}`}
+                headerActionsTarget={headerActionsTarget}
                 onDraftChange={(next) => drafts.current.set(next.id, next)}
                 onCreated={(created) => {
                   const { doc } = created;
@@ -649,7 +650,8 @@ function DocPanelContents({
     () => [{ label: "Open in Docs", run: showInDocs }],
     [showInDocs],
   );
-  useDocsUi().panels.useTabTitle?.(title, undefined, tabActions);
+  // The sheet keeps its Docs label above the editable document heading.
+  usePanelTabTitle(title, undefined, tabActions);
   const open = (address: DocAddress) => {
     if (!context?.open(docUrl(address, communityOrigin))) openInDocs(address);
   };

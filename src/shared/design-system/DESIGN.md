@@ -32,6 +32,7 @@ and token in both themes.
 | Sidebar or settings navigation | `SidebarNavigation` with `NavigationSection` and `NavigationItem` |
 | Settings | `SettingsGroup` with `PreferenceRow`, `SwitchPreferenceRow` or `Select variant="preference"`; `layout="form"` when it needs an explicit Save |
 | A modal task | `Dialog`; `AlertDialog` for a confirmation. Put the explanation in `description` and Cancel before the action |
+| Discarding unsaved changes | `DiscardChanges` for a separate confirmation; `useDiscardStep` inside a stepped `Dialog` |
 | Actions from a trigger | `Menu`; `tone="danger"` for destructive items; `MenuSection` for groups that may be empty, which draws the dividers itself |
 | A short form or supporting content | `Popover` |
 | Capacity in use | `Meter` |
@@ -39,6 +40,7 @@ and token in both themes.
 | A form value | `Select`; `Combobox` when it needs search |
 | A hint on a control | `Tooltip`, or `title` on `Button`/`IconButton` |
 | A preview of an object | `PreviewCard` |
+| A card in content with independent links or controls | `ContentCardSection` around the controls |
 | A card under a message for a link | `SmallCard` in the preview rail; see [Preview rail](#preview-rail) |
 | A row of items that scrolls sideways | `ScrollRow`; it snaps, drags and keeps the next item peeking past the edge |
 | A list, tab row or grid people put in their own order | `ReorderList` with `ReorderItem`; add a `ReorderHandle` when items have their own controls or the list scrolls by touch |
@@ -283,6 +285,11 @@ Humans are circles and agents are squircles: `Avatar shape="circle"` or
 `shape="squircle"`, chosen from domain data, never guessed from a name or
 picture. Format public-key labels with `src/shared/identity/public-key.ts`; don't
 slice keys by hand.
+
+To play an animated picture once over its still, pass the decoded play as
+`animation` (`ProfileBackdrop` takes the same prop). `Avatar` keeps `src`
+mounted, hides it and the initials while the play shows, and crossfades back
+when it is `ending`. Features own when a play starts and Reduce Motion.
 
 ## Icons
 

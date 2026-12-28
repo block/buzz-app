@@ -33,6 +33,10 @@ variables, so any variable set here (for example a
 
 An agent's command watches run on the host as they do on the desktop: anyone who can write to the agent's private attention channel can choose the command, which runs as the host's user with only `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `TZ` and `TMPDIR` from its environment. The image ships `buzz-agent-command` and runs Node under `tini`; outside the image, put `buzz-agent-command` on `PATH` or set `BUZZ_AGENT_COMMAND_BIN`.
 
+## Resuming interrupted turns
+
+Set `BUZZ_AGENT_HOST_AUTO_RESUME=1` to resume, at the next start, the mentions a host restart or crash stopped: those running and those waiting. It is off by default, as on the desktop, and unsetting it turns it off again. Mentions older than 24 hours, ones already resumed once, ones in channels the agent can no longer read, and ones superseded since don't resume; with no desktop to ask, they are dropped. Mentions posted while the host was down are answered either way.
+
 ## Decisions (Jev)
 
 Message watches can carry a classifier that filters matches for relevance.

@@ -7,8 +7,10 @@ import * as goose from "../bundled/goose";
 import type { AgentBinding } from "../features/agents/community-config";
 import {
   AgentsService,
+  agentRestartControls,
   connectAgent as runAsItself,
 } from "../features/agents/service";
+import { autoResumes, setAutoResumes } from "../features/agents/auto-resume";
 import { registerAttention } from "../features/agents/attention-command";
 import { registerDiscovery } from "../features/agents/attention-discovery";
 import { registerDecideTool } from "../features/decisions/agent-tool";
@@ -115,6 +117,10 @@ export async function run(root: string) {
     );
   /** Each agent's config reader binding, by pubkey. */
   const bindings = new Map<string, () => AgentBinding>();
+  // Off unless the operator opts in, as the desktop's setting is; unset
+  // turns an earlier opt-in off again.
+  const resumes = process.env.BUZZ_AGENT_HOST_AUTO_RESUME === "1";
+  if (autoResumes(state) !== resumes) await setAutoResumes(state, resumes);
   const service = new AgentsService(
     ctx,
     // No owner session here: each agent connects as itself below.
@@ -290,6 +296,8 @@ export async function run(root: string) {
     process.once("SIGTERM", resolve);
     process.once("SIGINT", resolve);
   });
+  // Stopping the host interrupts its turns rather than ending them.
+  if (resumes) agentRestartControls(service).keepInterrupted();
   await Promise.all(stops.map((stop) => stop()));
   await ctx.fiber.dispose();
 }

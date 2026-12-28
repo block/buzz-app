@@ -1270,6 +1270,9 @@ export class AgentRunners {
   private workingNow = false;
   private startHolds = 0;
   private restartHeld = false;
+  /** Set as a host that resumes interrupted turns stops: what its stop
+   * cancels stays interrupted, to resume at the next start. */
+  private keepingInterrupted = false;
   private pendingWakeClaims = 0;
   private readonly workingListeners = new Set<() => void>();
   constructor(private readonly host: RunnerHost) {
@@ -2227,6 +2230,11 @@ export class AgentRunners {
       for (const other of this.runners.values())
         if (other.member.pubkey === pubkey) void this.drain(other);
     }
+  }
+  /** Keeps every turn and waiting mention interrupted from now on, as the
+   * host stops, so they resume as after a crash. */
+  keepInterrupted() {
+    this.keepingInterrupted = true;
   }
   /** Retires every runner, as when the host stops. */
   clear() {
@@ -3661,6 +3669,7 @@ export class AgentRunners {
     );
   }
   private unmark(key: AgentKey, ids: readonly string[]) {
+    if (this.keepingInterrupted) return;
     for (const id of ids) {
       this.offeredReconnected.delete(`${key}:${id}`);
       this.failedTurns.delete(`${key}:${id}`);

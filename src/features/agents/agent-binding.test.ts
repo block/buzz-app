@@ -8,7 +8,8 @@ import { attentionD, revision } from "./attention-relay";
 import type { AgentReads, MemoryListing } from "./reads";
 import { ownerReads, readyAgentReads } from "./reads";
 import { attentionSupported } from "../../headless/attention-storage";
-import { connectAgent } from "./service";
+import { setAutoResumes } from "./auto-resume";
+import { agentRestartControls, connectAgent } from "./service";
 import { setup } from "./service-setup";
 import {
   bot,
@@ -1014,6 +1015,81 @@ it("starts an agent's own connection from now unless it recovers mentions", asyn
 
 it("answers a missed mention once the roster loads, not on a retry", async () => {
   expect(await restarted(true, true, true)).toEqual(["a", "c", "b"]);
+});
+
+/** A host resuming without asking stops gracefully while A runs and B
+ * waits, and keeps them interrupted or not; then starts again. */
+async function stoppedGracefully(keep: boolean) {
+  const storage = memoryStorage() as AgentStore;
+  await setAutoResumes(storage, true);
+  const agent = { key: bot, owner: viewer, pubkey: bot };
+  const live = (fake: ReturnType<typeof own>) => ({
+    ...fake,
+    recoverMentions: true as const,
+  });
+  const ids = (run: { mock: { calls: readonly { trigger: unknown }[][] } }) =>
+    run.mock.calls.map(([job]) => {
+      const trigger = job?.trigger as { type: string; event: RelayEvent };
+      return trigger.event.id.replace(/0+$/, "");
+    });
+  const posted = (id: string) => {
+    const item = event(id, {
+      pubkey: viewer,
+      created_at: Math.floor(Date.now() / 1000),
+      tags: [
+        ["h", channel],
+        ["p", bot],
+      ],
+    });
+    proven.add(item);
+    return item;
+  };
+  const first = await setup({
+    storage,
+    resumes: true,
+    identities: agents.slice(0, 1).map((a) => ({ ...a })),
+    answer: () => new Promise<void>(() => {}),
+  });
+  await vi.waitFor(() =>
+    expect(first.service.snapshot().running).toHaveLength(1),
+  );
+  const before = own(bot);
+  connectAgent(first.service, agent, live(before));
+  const a = posted("a");
+  const b = posted("b");
+  before.fake.emit({ events: [a] });
+  await vi.waitFor(() => expect(ids(first.run)).toEqual(["a"]));
+  before.fake.emit({ events: [b] });
+  for (let i = 0; i < 5; i++)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(ids(first.run)).toEqual(["a"]);
+  if (keep) agentRestartControls(first.service).keepInterrupted();
+  await first.ctx.fiber.dispose();
+  const second = await setup({
+    storage,
+    resumes: true,
+    identities: agents.slice(0, 1).map((a) => ({ ...a })),
+    starting: true,
+    attention: false,
+  });
+  await vi.waitFor(() =>
+    expect(second.service.snapshot().running).toHaveLength(1),
+  );
+  const after = own(bot);
+  after.fake.history.push(a, b);
+  second.settleStartup();
+  connectAgent(second.service, agent, live(after));
+  for (let i = 0; i < 20; i++)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  return ids(second.run).sort();
+}
+
+it("resumes a host's running and waiting mentions after it stops, when kept", async () => {
+  expect(await stoppedGracefully(true)).toEqual(["a", "b"]);
+});
+
+it("forgets a host's stopped mentions unless it keeps them", async () => {
+  expect(await stoppedGracefully(false)).toEqual([]);
 });
 
 it("keeps a held watched event when its connection is replaced during discovery", async () => {

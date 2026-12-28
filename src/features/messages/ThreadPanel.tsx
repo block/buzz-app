@@ -974,6 +974,8 @@ function ThreadMessages({
   const stableGroupRef = useRef(stableGroup);
   stableGroupRef.current = stableGroup;
   const resolvedRoot = snapshot.root?.id;
+  // A deleted root still names the thread its replies are read in.
+  const readRoot = resolvedRoot ?? snapshot.deletedRoot;
   const reportRoot = useRef(onResolvedRoot);
   reportRoot.current = onResolvedRoot;
   // The relay answering without this thread's root confirms it missing, so a
@@ -1058,19 +1060,19 @@ function ThreadMessages({
   const subscribeUnread = useCallback(
     (listener: () => void) =>
       session.unread.subscribe(
-        { kind: "thread", channelId, rootId: snapshot.root?.id ?? messageId },
+        { kind: "thread", channelId, rootId: readRoot ?? messageId },
         listener,
       ),
-    [session.unread, channelId, snapshot.root?.id, messageId],
+    [session.unread, channelId, readRoot, messageId],
   );
   const unreadSnapshot = useCallback(
     () =>
       session.unread.snapshot({
         kind: "thread",
         channelId,
-        rootId: snapshot.root?.id ?? messageId,
+        rootId: readRoot ?? messageId,
       }),
-    [session.unread, channelId, snapshot.root?.id, messageId],
+    [session.unread, channelId, readRoot, messageId],
   );
   const threadUnread = useSyncExternalStore(
     subscribeUnread,
@@ -2110,7 +2112,7 @@ function ThreadMessages({
       returning ||
       (latestRequest && positionedLatestRequest.current === latestRequest) ||
       (navigation && !rootTarget) ||
-      (snapshot.status === "ready" && snapshot.root?.id !== messageId)
+      (snapshot.status === "ready" && readRoot !== messageId)
     ) {
       setBoundary({ ...boundary, id: null });
       return;
@@ -2218,6 +2220,7 @@ function ThreadMessages({
     navigation,
     rootTarget,
     snapshot,
+    readRoot,
     messageId,
     tree,
     session.unread,
@@ -2622,7 +2625,7 @@ function ThreadMessages({
     if (
       rootTarget &&
       snapshot.status !== "error" &&
-      snapshot.root?.id === messageId &&
+      readRoot === messageId &&
       revealed.current !== navigation.signal
     ) {
       revealed.current = navigation.signal;
@@ -2783,6 +2786,7 @@ function ThreadMessages({
     snapshot.canLoadMore,
     snapshot.direction,
     snapshot.root,
+    readRoot,
     messageId,
     rows,
     profiles,
@@ -3003,7 +3007,7 @@ function ThreadMessages({
   const showOlderPageStatus =
     snapshot.direction === "older" &&
     snapshot.readKind === "older" &&
-    !!snapshot.root;
+    !!readRoot;
   const targetUnavailable =
     snapshot.targetStatus === "unavailable" && !selectionNotice;
   const historyError = !!snapshot.error && !showOlderPageStatus;
@@ -3220,7 +3224,7 @@ function ThreadMessages({
   // Projected branches and replies with unavailable roots only mark visible rows.
   // For a full thread, use display order to break same-second ties.
   const newestReply = (test: (row: ChannelMessage) => boolean) =>
-    snapshot.root && !subthreadId
+    readRoot && !subthreadId
       ? snapshot.replies.reduce<ChannelMessage | undefined>(
           (latest, row) =>
             test(row) && (!latest || compareMessages(row, latest) > 0)
@@ -3244,7 +3248,7 @@ function ThreadMessages({
           // The thread opened bounds DM reads even before its root resolves. An
           // exact reply under an unavailable original shows alone, so it, not
           // its signed root, is the thread: its hidden siblings stay unread.
-          rootId={snapshot.root?.id ?? messageId}
+          rootId={readRoot ?? messageId}
           latestMessageId={latestReply?.id}
           publicMessageId={latestPublic?.id}
           // Expanded details taller than the view show from their start.
@@ -3445,8 +3449,9 @@ function ThreadMessages({
                             : {})}
                         />
                       </HeldRoot>
-                    ) : snapshot.status !== "loading" &&
-                      !snapshot.recovering ? (
+                    ) : snapshot.deletedRoot ||
+                      (snapshot.status !== "loading" &&
+                        !snapshot.recovering) ? (
                       targetUnavailable ? (
                         unavailableNotice
                       ) : snapshot.missing ||

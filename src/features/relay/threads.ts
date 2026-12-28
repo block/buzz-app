@@ -62,6 +62,9 @@ export type ThreadSnapshot = Readonly<{
   /** The relay answered without this view's message or its thread root, as
    * after a deletion; a failed read never sets it. */
   missing?: true | undefined;
+  /** This thread's root, deleted while replies to it remain: `replies` are
+   * still the whole thread's. Absent when the root is missing unexplained. */
+  deletedRoot?: string | undefined;
   /** The viewer's latest message directly in this thread (or branch), while
    * older replies are not loaded and no loaded reply settles it: `"pending"`
    * until the lookup ends, `"none"` when the relay holds no reply of theirs,
@@ -276,6 +279,8 @@ export function createThreadView({
   let rootProofAtDrop: string | undefined;
   let rootProofEpoch = 0;
   let rootUnavailable = false;
+  // The relay confirmed the root deleted, with replies left to show.
+  let rootDeleted = false;
   // The relay's answer lacked the opened message or its root.
   let missing = false;
   let targetStatus: ThreadSnapshot["targetStatus"] = exact
@@ -571,21 +576,22 @@ export function createThreadView({
     const sourceRows = apart
       ? foldedRows.filter((row) => row.id !== apart)
       : foldedRows;
-    // A verified deletion folded away the root this thread was opened at, so
-    // that root is missing. The fold drops a root only for a deletion it
-    // applies (see `deletionApplies`); a reply's deletion, a deletion the fold
-    // ignores, or an unread root never marks it.
-    if (
+    // A verified deletion folded the root away. The fold drops a root only for
+    // a deletion it applies (see `deletionApplies`); a reply's deletion, a
+    // deletion the fold ignores, or an unread root never does.
+    const rootFolded =
       !subthreadId &&
-      rootId &&
-      rootId === messageId &&
+      !!rootId &&
       inputs.has(rootId) &&
       deletionTargets(inputs.values()).has(rootId) &&
-      !sourceRows.some((row) => row.id === rootId)
-    )
-      missing = true;
+      !sourceRows.some((row) => row.id === rootId);
+    // The root this thread was opened at is then missing.
+    if (rootFolded && rootId === messageId) missing = true;
     const displayedRoot = subthreadId ?? rootId;
-    let rows = sourceRows;
+    // A root read before its deletion may still be retained.
+    let rows = rootDeleted
+      ? sourceRows.filter((row) => row.id !== rootId)
+      : sourceRows;
     if (subthreadId) {
       if (
         rootUnavailable ||
@@ -629,7 +635,8 @@ export function createThreadView({
         ...shown.replies.filter((row) => !read.has(row.id)).map(attributed),
       );
       nextReplies.sort(compareMessages);
-      if (!read.has(shown.root.id)) nextRoot ??= attributed(shown.root);
+      if (!rootDeleted && !read.has(shown.root.id))
+        nextRoot ??= attributed(shown.root);
     }
     const replies =
       snapshot.replies.length === nextReplies.length &&
@@ -661,6 +668,8 @@ export function createThreadView({
       root: nextRoot,
       rootVerified:
         nextRoot && nextRoot.id === verifiedRootId ? true : undefined,
+      deletedRoot:
+        !rootUnavailable && (rootDeleted || rootFolded) ? rootId : undefined,
       replies,
       resumed: shown ? true : undefined,
       ...(exact ? { target, targetStatus } : {}),
@@ -930,6 +939,7 @@ export function createThreadView({
       remote = [];
       staged = [];
       rootId = undefined;
+      rootDeleted = false;
       missing = false;
       cursor = undefined;
       pages = 0;
@@ -1263,24 +1273,63 @@ export function createThreadView({
         fresh,
         ...yielding,
       });
+    const windowFilter = (id: string): ReadFilter => ({
+      kinds: THREAD_WINDOW_KINDS,
+      "#h": [channelId],
+      "#e": [id],
+      depth_limit: 100,
+      limit: pageLimit(),
+      include_aux: true,
+      thread_window: true,
+      ...(nextCursor
+        ? { until: nextCursor.created_at, before_id: nextCursor.id }
+        : {}),
+    });
     const readWindow = (id: string, fresh = false) =>
-      reader.read(
-        [
-          {
-            kinds: THREAD_WINDOW_KINDS,
-            "#h": [channelId],
-            "#e": [id],
-            depth_limit: 100,
-            limit: pageLimit(),
-            include_aux: true,
-            thread_window: true,
-            ...(nextCursor
-              ? { until: nextCursor.created_at, before_id: nextCursor.id }
-              : {}),
-          },
-        ],
-        { signal: owned.signal, fresh, ...yielding },
-      );
+      reader.read([windowFilter(id)], {
+        signal: owned.signal,
+        fresh,
+        ...yielding,
+      });
+    /** The window of a root the ID lookup lacked, if that root was deleted and
+     * replies to it remain. The relay signs bounds only for a root this channel
+     * holds, deleted or not, and sends its deletion beside the replies. Read
+     * unadmitted: admission drops a deletion whose target is unknown. */
+    const readDeleted = async (
+      id: string,
+      window?: Promise<readonly RelayEvent[]>,
+    ) => {
+      if (subthreadId) return undefined;
+      const read =
+        window ??
+        targetReader.read([windowFilter(id)], {
+          signal: owned.signal,
+          ...yielding,
+        });
+      const served = await read.catch((error: unknown) => {
+        // No signed bounds: the relay does not hold this root here.
+        if (readErrorKind(error) === "invalid-response") return [];
+        throw error;
+      });
+      const bound = served.find((event) => event.kind === 39007);
+      if (
+        !active() ||
+        !bound ||
+        !deletionTargets(served).has(id) ||
+        (replace &&
+          !served.some(
+            (event) =>
+              isThreadContent(event) &&
+              inChannel(event, channelId) &&
+              threadReference(event)?.rootId === id,
+          ))
+      )
+        return undefined;
+      return [
+        ...acceptTarget(served.filter((event) => event !== bound)),
+        bound,
+      ];
+    };
     // An exact view's first read reads the root its opening names while the
     // target read confirms it, saving a round trip; a different answer leaves
     // these reads unused. They start fresh, never joining an older shared
@@ -1350,6 +1399,7 @@ export function createThreadView({
         }
       }
       let discoveredRoot: readonly RelayEvent[] | undefined;
+      let deletedWindow: readonly RelayEvent[] | undefined;
       if (!rootId) {
         // A fresh request avoids older preview reads, but a replica may
         // still lag a live deletion. Stay on the writer until discovery
@@ -1380,27 +1430,33 @@ export function createThreadView({
             inChannel(event, channelId),
         );
         if (!event) {
-          missing = true;
-          throw new Error("The selected message is unavailable.");
+          deletedWindow = await readDeleted(messageId);
+          if (!active()) return;
+          if (!deletedWindow) {
+            missing = true;
+            throw new Error("The selected message is unavailable.");
+          }
+        } else {
+          if (discoveryRevision) discoveryResolved?.(messageId);
+          discoveryRevision = 0;
         }
-        if (discoveryRevision) discoveryResolved?.(messageId);
-        discoveryRevision = 0;
-        const reference = threadReference(event);
-        rootId = reference?.rootId ?? event.id;
+        const reference = event && threadReference(event);
+        rootId = reference?.rootId ?? messageId;
         // The selection lookup already read the root for this run.
         if (!exact && !reference) discoveredRoot = selected;
       }
       const threadRoot = rootId;
+      const holdsRoot = (events: readonly RelayEvent[]) =>
+        events.some(
+          (event) =>
+            event.id === threadRoot &&
+            isThreadContent(event) &&
+            inChannel(event, channelId) &&
+            !threadReference(event),
+        );
       const requireRoot = (events: readonly RelayEvent[]) => {
-        if (
-          !events.some(
-            (event) =>
-              event.id === threadRoot &&
-              isThreadContent(event) &&
-              inChannel(event, channelId) &&
-              !threadReference(event),
-          )
-        ) {
+        if (rootDeleted) return;
+        if (!holdsRoot(events)) {
           // Hide unavailable history without throwing away known tombstones.
           rootUnavailable = true;
           missing = true;
@@ -1431,6 +1487,12 @@ export function createThreadView({
       if (!active()) return;
       const root = admit(rootResponse);
       if (!active()) return;
+      if (!deletedWindow && !holdsRoot(root)) {
+        deletedWindow = await readDeleted(threadRoot, firstWindow);
+        if (!active()) return;
+      }
+      rootDeleted = !!deletedWindow;
+      if (deletedWindow) firstWindow = Promise.resolve(deletedWindow);
       requireRoot(root);
       if (!retain(union(remote, related(root)))) return;
       // The first lookup reached receive() before we knew the root ID.
@@ -1527,7 +1589,7 @@ export function createThreadView({
       )
         return;
       rootUnavailable = false;
-      missing = false;
+      missing = rootDeleted;
       retryingRecovery = false;
       denied = false;
       cursor = nextCursor;

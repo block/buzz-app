@@ -2026,6 +2026,15 @@ export const test = base.extend({
           .filter(
             (event) =>
               filter.ids.includes(event.id) &&
+              // As on the relay, a deleted message answers no ID lookup.
+              !targetEvents.some(
+                ({ kind, tags }) =>
+                  kind === 5 &&
+                  event.kind === 9 &&
+                  tags.some(
+                    ([key, value]) => key === "e" && value === event.id,
+                  ),
+              ) &&
               (!filter["#h"] ||
                 event.tags.some(
                   ([key, value]) => key === "h" && filter["#h"].includes(value),
@@ -3571,7 +3580,7 @@ export const test = base.extend({
               ["e", target.id],
             ],
             "",
-            userKey,
+            target.pubkey === getPublicKey(peerKey) ? peerKey : userKey,
             target.created_at + 100,
           );
           targetEvents.push(event);

@@ -1044,52 +1044,6 @@ it("keeps a root edit from a window that answers before an unretained root", asy
   });
 });
 
-it("stops an exact view's overlapped window when the root is missing", async () => {
-  let rootReads = 0;
-  let window:
-    | { filter: ReadFilter; signal: AbortSignal | undefined }
-    | undefined;
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const reader = {
-    async read(
-      filters: readonly ReadFilter[],
-      settings?: { signal?: AbortSignal },
-    ) {
-      const [f] = filters;
-      assert.exists(f);
-      if (f.ids) return ++rootReads === 1 ? [root] : [];
-      if (!f.thread_window) return [];
-      window = { filter: f, signal: settings?.signal };
-      await held;
-      return [reply(0), bounds(f)];
-    },
-  };
-  const view = createThreadView({
-    channelId: channel,
-    messageId: root.id,
-    relayAuthor: relay.pubkey,
-    reader,
-    seed: undefined,
-    local: undefined,
-    exact: true,
-    canAccess: () => true,
-    visible: (events) => events,
-    notify: () => {},
-  });
-  // The target read finds the root; the root read that follows does not.
-  const loading = view.view.refresh();
-  await vi.waitFor(() => expect(rootReads).toBe(2));
-  await loading;
-  expect(view.view.snapshot()).toMatchObject({ status: "error" });
-  // The window read started with the root read and is stopped.
-  expect(window?.filter.thread_window).toBe(true);
-  expect(window?.signal?.aborted).toBe(true);
-  release();
-});
-
 it.each([
   [true, false],
   [false, false],
@@ -1177,11 +1131,7 @@ it("revalidates a missing strict root before repair and preserves tombstones on 
     }),
   ]);
   missing = true;
-  const before = h.requests.length;
   await h.view.refresh();
-  expect(h.requests.slice(before)).toEqual([
-    [{ ids: [root.id], "#h": [channel], limit: 1 }],
-  ]);
   expect(h.view.snapshot()).toMatchObject({
     status: "error",
     root: undefined,
@@ -1305,6 +1255,59 @@ it("marks a root missing once a live deletion folds it away, and never for a rep
   ]);
   expect(h.view.snapshot()).toMatchObject({ root: undefined, missing: true });
 });
+
+it.each(["its root", "its root, before the deletion", "a reply"])(
+  "keeps reading a deleted root's replies in a thread opened at %s",
+  async (opened) => {
+    const gone = message(author, channel, "deleted", 2);
+    const rows = Array.from({ length: 12 }, (_, n) =>
+      message(author, channel, `reply ${n}`, 10 + n, [
+        ["e", gone.id, "", "reply"],
+      ]),
+    );
+    const deletion = signed(author, {
+      kind: 5,
+      created_at: 500,
+      content: "",
+      tags: [["e", gone.id]],
+    });
+    const live = opened === "its root, before the deletion";
+    let deleted = !live;
+    // A deleted root answers no ID lookup, but its window is still served.
+    const h = await setup((f) =>
+      f.ids
+        ? [...rows, ...(deleted ? [] : [gone])].filter((row) =>
+            f.ids?.includes(row.id),
+          )
+        : serving([gone, ...rows, ...(deleted ? [deletion] : [])])(f),
+    );
+    const exact = opened === "a reply";
+    const view = h.session.thread(
+      channel,
+      exact ? (rows[11]?.id ?? "") : gone.id,
+      { exact },
+    );
+    await view.refresh();
+    if (live) {
+      expect(view.snapshot().root?.id).toBe(gone.id);
+      deleted = true;
+      h.traffic.receive([deletion]);
+    }
+    const kept = { root: undefined, deletedRoot: gone.id, missing: true };
+    expect(view.snapshot()).toMatchObject({ ...kept, status: "ready" });
+    expect(view.snapshot().replies).toHaveLength(10);
+    await view.loadMore();
+    expect(view.snapshot().replies).toHaveLength(12);
+    await view.refresh();
+    expect(view.snapshot()).toMatchObject({
+      ...kept,
+      status: "ready",
+      canLoadMore: false,
+    });
+    expect(view.snapshot().replies).toHaveLength(12);
+    view.dispose();
+  },
+);
 
 it("never marks a root missing for a deletion the fold doesn't apply", async () => {
   const h = await setup((filter) => (filter.ids ? [root] : [bounds(filter)]));

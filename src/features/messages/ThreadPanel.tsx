@@ -1489,8 +1489,12 @@ function ThreadMessages({
     /** The replies on screen before this view's own read and the one they put
      * the line at, `shown`, or null once that read has failed and taken them
      * away or the thread was opened again. The read still decides the line,
-     * and nothing is read until it has. */
-    early?: { ids: Set<string>; line: ChannelMessage } | null | undefined;
+     * and nothing is read until it has. `atEnd` once placing the line put the
+     * view at the end, which then follows replies the reader may not see. */
+    early?:
+      | { ids: Set<string>; line: ChannelMessage; atEnd?: boolean }
+      | null
+      | undefined;
   }>(() => ({ opening, ...(localOnly && { id: null }) }));
   const unreadBoundary = boundary.id;
   const onScreen = unreadBoundary === undefined ? boundary.early : undefined;
@@ -2105,6 +2109,7 @@ function ThreadMessages({
     // The read's own rows show page by page too, so only the stream can tell
     // which replies it did not find.
     return session.subscribeIncoming?.((messages) => {
+      if (onScreen.atEnd && controller.following) return;
       for (const message of messages)
         if (
           message.channelId === channelId &&
@@ -2112,7 +2117,7 @@ function ThreadMessages({
         )
           onScreen.ids.add(message.messageId);
     });
-  }, [session, onScreen, channelId, messageId]);
+  }, [session, onScreen, channelId, messageId, controller]);
   useEffect(() => {
     // Attention and read marks change without a new thread snapshot.
     void threadUnread;
@@ -2802,6 +2807,7 @@ function ThreadMessages({
       if (line) {
         placed.current = boundary;
         controller.placeUnreadLine(line);
+        if (onScreen) onScreen.atEnd = controller.following;
         // Like a revealed message, the line is where a first opening's reading
         // starts, so content-focused navigation moves focus in: from where the
         // opening or navigation left it, not from where the person has since

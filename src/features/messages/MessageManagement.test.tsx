@@ -53,7 +53,6 @@ import {
 import { selectMessage } from "./message-selection";
 import { useMessageSelection } from "./use-message-selection";
 import { usePinnedMessages } from "./use-pins";
-import type { ChannelMessage } from "../relay/contracts";
 import { acceptPublish } from "../relay/transport";
 import {
   keypair,
@@ -1891,7 +1890,7 @@ it("pins and unpins from the keyboard only where the menu would", async () => {
   );
   const setup = async (
     options: Parameters<typeof fixture>[9],
-    shown = (row: ChannelMessage) => row,
+    shown = (row: Parameters<typeof useMessageSelection>[1][number]) => row,
   ) => {
     const h = await fixture(
       false,

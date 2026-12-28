@@ -823,6 +823,17 @@ export function GutterMarkRun({
         after = watch(after, next);
         observeMutations();
       }
+      // A newly mounted message may still occupy its estimated slot. Wait
+      // for Virtua to move the mark below it before measuring clearance.
+      const previousItem = before?.closest("li");
+      const item = node.closest("li");
+      if (
+        item &&
+        previousItem?.nextElementSibling === item &&
+        previousItem.getBoundingClientRect().bottom >
+          item.getBoundingClientRect().top + 1
+      )
+        return false;
       const {
         top: y,
         height: runHeight,

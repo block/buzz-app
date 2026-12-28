@@ -1,18 +1,12 @@
 import {
   useContext,
   useId,
-  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type KeyboardEvent,
 } from "react";
-import type { Profile } from "../relay/contracts";
-import { selectProfiles } from "../relay/profile-selection";
-
-const noSubscribe = () => () => {};
-const emptyProfilesMap: ReadonlyMap<string, Profile> = new Map();
-const emptyProfiles = () => emptyProfilesMap;
+import { useProfiles } from "../relay/react";
 import type { ComposerSession } from "./composer-session";
 import type { MentionRecipient } from "./mention-draft";
 import {
@@ -152,30 +146,13 @@ export function useOutsideMentions({
   );
   // Outside DM mentions pasted or restored without an agent flag may still
   // turn out to be agents once their profile loads; follow only those keys.
-  const outsideDmKey =
+  const outsideDmIds =
     dm && members
-      ? [
-          ...new Set(
-            recipients
-              .filter(
-                (person) => !person.agent && !members.includes(person.pubkey),
-              )
-              .map((person) => person.pubkey),
-          ),
-        ].join(":")
-      : "";
-  const outsideDmSelection = useMemo(
-    () =>
-      outsideDmKey
-        ? selectProfiles(session.profiles, outsideDmKey.split(":"))
-        : undefined,
-    [session.profiles, outsideDmKey],
-  );
-  useSyncExternalStore(
-    outsideDmSelection?.subscribe ?? noSubscribe,
-    outsideDmSelection?.snapshot ?? emptyProfiles,
-    outsideDmSelection?.snapshot ?? emptyProfiles,
-  );
+      ? recipients
+          .filter((person) => !person.agent && !members.includes(person.pubkey))
+          .map((person) => person.pubkey)
+      : [];
+  useProfiles(session.profiles, outsideDmIds, { ensure: false });
   // Choices belong to this destination and this composer's memory only: a
   // restored draft or a plugin's mention starts as a reference.
   const [choice, setChoice] = useState<{

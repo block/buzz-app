@@ -193,6 +193,7 @@ export function ConversationTab({
       >
         <section
           data-attachment-drop-zone=""
+          tabIndex={body ? -1 : undefined}
           className={styles.conversation}
           aria-label={`Conversation in ${channel.name}`}
         >

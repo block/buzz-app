@@ -2,12 +2,13 @@ import { AlertDialog as BaseAlertDialog } from "@base-ui/react/alert-dialog";
 import { XIcon } from "../icons";
 import { IconButton } from "./IconButton";
 import { useModalWindowDrag } from "./ModalWindowDrag";
-import { useState, type ComponentProps, type ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode, type Ref } from "react";
 import { bool, derive, fn, node, pluginProps } from "../plugin-props";
 import { usePortalContainer } from "./portal-container";
 
 /** Confirmations keep alert-dialog semantics and focus behavior owned by Base UI. */
 export function AlertDialog({
+  ref,
   title,
   description,
   children,
@@ -18,6 +19,7 @@ export function AlertDialog({
   initialFocus,
   width = "compact",
 }: {
+  ref?: Ref<HTMLDivElement>;
   title: ReactNode;
   description: ReactNode;
   children?: ReactNode;
@@ -62,6 +64,7 @@ export function AlertDialog({
           data-height="content"
           data-motion="default"
           aria-modal="true"
+          ref={ref}
           finalFocus={finalFocus}
           initialFocus={initialFocus}
           onFocusCapture={() => setFocusEntered(true)}

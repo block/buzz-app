@@ -132,9 +132,10 @@ if that desktop app is up and running.
   plugin page with its own conversation, only **X** does: Back leaves the page). **Move to
   side panel** on the sheet moves its content into a tab on the right. To open them as tabs
   instead, set **Settings → Appearance → Open threads in** to **Side pane** or
-  **Main pane**. A thread opened from the side pane, as from a link in a thread
-  or canvas there or from **Pinned messages**, opens as a tab in its channel's
-  side pane, not as a sheet, and a sheet already open stays. A link in a
+  **Main pane**. A thread opened from the side pane, as from a link in a thread,
+  canvas or pinned message there, opens as a tab in its channel's side pane, not
+  as a sheet, and a sheet already open stays; **Go to message** in the **Pinned**
+  tab follows **Open threads in**. A link in a
   conversation to a thread in another channel opens that thread over the
   conversation you are in. A page with a conversation of its own, such as one a
   plugin adds, shows its threads, and messages it opens, in a sheet over its own
@@ -147,7 +148,9 @@ if that desktop app is up and running.
   available. The side pane keeps its selection and whether it was shown or
   hidden. The main pane starts on the conversation unless you open a thread
   link. Closed tabs stay closed; inline sheets do not reopen. Calls and apps
-  always open as tabs on the right.
+  always open as tabs on the right. The **X** at the top right of the side pane
+  closes all of its tabs; tabs in the main pane stay open, and unsent drafts
+  are kept.
   A thread tab you rename keeps that name on this device after you close
   it, and takes it again when the thread reopens. A tab opened from a link
   to a reply takes its name, and can be renamed, once its thread has loaded.
@@ -197,7 +200,8 @@ if that desktop app is up and running.
     repositories folder, cache, **New Solo chats** lifetime), **Mobile app**
     (or **Pair mobile**) and **Leave or remove**. Mobile pairing is built into
     Settings and also available in **Personal space**.
-  - **Community admin**: **Membership** for owners and admins.
+  - **Community admin**: **Membership** for owners and admins: members,
+    roles and, on relays that support it, **Make maintainer**.
   - **Buzz**: **Identity**, **Security** (desktop only), **Appearance**,
     **Notifications**, **Shortcuts**, **Agent setup**, **Decisions API**,
     **Speech to text**, **External apps** and **Software updates**. In the
@@ -625,6 +629,16 @@ if that desktop app is up and running.
   carries it on reads **Resumed**. In a
   transcript's header, **Show all replies** opens every loaded prompt and reply,
   and **Fold replies** closes them.
+- In a local agent's **Settings → Shared channels**, turn on **Minimize my
+  mentions** to send top-level messages tagging that agent as thread titles
+  when Buzz has loaded another person's profile in that channel. Otherwise,
+  Buzz sends the full message without waiting for profiles to load.
+  Open the thread for the full text.
+  **Keep expanded for me** shows those messages in full in your timeline.
+  Older clients may show multiline messages in full. Both switches start
+  off and apply only on this device. Disabling the Agents
+  plugin pauses both settings until you enable it again. DMs, Solo chats,
+  Huddles and replies stay unchanged.
 - **Harness** in an agent's settings moves a local agent to another harness
   when you save. Saving stops whatever it is working on, in every community,
   and Buzz asks whether to resume the requests it stopped: **Resume** gives each
@@ -892,8 +906,10 @@ Open **All plugins** and choose the **Explore plugins** gear beside **Your plugi
 Choose **Installed**, where you can turn plugins off, update them, or add a plugin
 from a Git repository or a local folder. This view shows plugins you added and
 bundled plugins you have on. When a repository or folder contains multiple plugins, you can select
-several (or choose **Select all**) to review and install them together. Agents can ask to install or enable a plugin, which
-you approve or decline.
+several (or choose **Select all**) to review and install them together.
+When an agent asks for a plugin change, choose **Review** or **Decline** in
+its message on the device that received the request. If a plugin replaces
+the channel or thread history, waiting requests appear above the composer.
 
 Without a marketplace, **All** lists every bundled plugin directly. Sort by
 category or alphabetically. When a publisher catalog is configured, **All** keeps category shortcuts at the top, followed
@@ -1063,7 +1079,9 @@ pause or delete each item there. Every wake-up costs model tokens. Agents see
 how often each watch woke them in the last 7 days, and, while **Usage** is on,
 the cost of the turns it ran on its own.
 An agent watching a pull request hears about a failed check without waiting for
-the others to finish, and once more when they have. Plugins can name checks that
+the others to finish, and once more when they have. Checks can finish before the
+rest are listed, so when they finished only moments ago the agent hears that CI
+is done a minute or two later. Plugins can name checks that
 wait on a person, such as an approval gate. When only those are left, the agent
 hears whether CI passed and what it still waits on, and the pull request isn't
 called ready to merge yet.
@@ -1162,7 +1180,8 @@ the decision; agents can read recent decisions with `smart_routing_log`.
 - **Settings → Security** and **Settings → External apps** list connections and
   revoke them.
 - **Webhooks** post another service's events, such as PagerDuty incidents,
-  into channels as cards. A card can carry action buttons, such as
+  into channels as cards. Choose a title marked ↗ to open the event at its
+  source. A card can carry action buttons, such as
   **Acknowledge** and **Resolve** on a PagerDuty incident, which run as you
   through the community's sign-in server. Where a community runs a webhook
   gateway, the **Webhooks** page lists them, and its **Create a webhook**

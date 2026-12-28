@@ -164,6 +164,7 @@ export type {
 } from "../features/panels/service";
 export type { PanelSplit } from "../features/panels/usePanelSplit";
 export type { MarkdownProps } from "../features/messages/PluginMarkdown";
+export type { TypingIndicatorProps } from "../features/conversation/EmbeddedTypingIndicator";
 export type { MessageBubbleProps } from "../features/messages/MessageBubble";
 export type { MessageBodyProps } from "../features/messages/PluginMessageBody";
 export type { SmallCardProps } from "../features/messages/SmallCard";
@@ -223,6 +224,8 @@ export type {
   GutterMark,
   MessageRenderer,
   MinimizationPolicy,
+  MessagePreviewPresentation,
+  MessagePreviewSource,
   MinimizedMessageContext,
   MinimizedMessagePresentation,
   MessageAction,
@@ -234,6 +237,7 @@ export type {
   DetailsPolicy,
   DetailsPolicyContext,
   OutgoingMessage,
+  OutgoingTitlePolicy,
   SendGate,
   TargetOpener,
 } from "../features/conversation/contracts";

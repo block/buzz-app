@@ -126,6 +126,8 @@ export function createStaff(
   const check = () => {
     const now = context();
     const id = contextKey();
+    // A community without an admin host counts as a switch too.
+    if (!id) checked = null;
     if (disposed || looking || !retained || !now || !id || checked === id)
       return;
     checked = id;
@@ -173,7 +175,6 @@ export function createStaff(
     } else {
       // Left unfinished, so it may run again. A finished result stays until then.
       if (access.get(id)?.state === "probing") access.delete(id);
-      if (checked === id) checked = null;
       check();
     }
     emit();

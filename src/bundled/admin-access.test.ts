@@ -90,7 +90,9 @@ function setup(available = true) {
   const request = vi.fn(
     (_context: { signer: string }, _request: StaffRequest) => probeGate.promise,
   );
-  const discover = vi.fn(async () => "https://admin.example");
+  const discover = vi.fn(
+    async (): Promise<string | null> => "https://admin.example",
+  );
   const access = createAdminAccess(relay, reader, {
     available,
     discover,
@@ -531,22 +533,55 @@ it.each([
   },
 );
 
-it("drops a role revoked during a visit to another community on the same admin host", async () => {
-  const f = setup();
-  const { staff } = f.access;
-  f.probeGate.resolve(readable);
-  f.staffRole.mockResolvedValue([staffRole("operator")]);
-  staff.ensure();
-  await vi.waitFor(() => expect(staff.operatorVisible()).toBe(true));
+it.each([
+  ["on the same admin host", "https://admin.example", "denied"],
+  ["without an admin host", null, "unavailable"],
+])(
+  "drops a role revoked during a visit to a community %s",
+  async (_name, adminHost, visited) => {
+    const f = setup();
+    const { staff } = f.access;
+    const settled = (status: string) =>
+      vi.waitFor(() =>
+        expect(f.access.status("buzz.relay-staff")).toBe(status),
+      );
+    f.probeGate.resolve(readable);
+    f.staffRole.mockResolvedValue([staffRole("operator")]);
+    staff.ensure();
+    await settled("allowed");
 
-  f.staffRole.mockResolvedValue([staffRole(null)]);
-  for (const community of [other, origin]) {
-    select(f, community);
-    await vi.waitFor(() =>
-      expect(f.access.status("buzz.relay-staff")).toBe("denied"),
-    );
+    f.staffRole.mockResolvedValue([staffRole(null)]);
+    f.discover.mockResolvedValueOnce(adminHost);
+    select(f, other);
+    await settled(visited);
+    select(f, origin);
+    await settled("denied");
     expect(staff.visible()).toBe(false);
-  }
+    f.access.dispose();
+  },
+);
+
+it("finishes a check interrupted by a visit to a community without an admin host", async () => {
+  const f = setup();
+  const interrupted = deferred<unknown[]>();
+  f.probeGate.resolve(readable);
+  f.staffRole.mockReturnValueOnce(interrupted.promise);
+  f.access.staff.ensure();
+  await vi.waitFor(() => expect(f.staffRole).toHaveBeenCalledOnce());
+
+  f.discover.mockResolvedValueOnce(null);
+  select(f, other);
+  await vi.waitFor(() =>
+    expect(f.access.status("buzz.relay-staff")).toBe("unavailable"),
+  );
+  interrupted.reject(new DOMException("Stale relay read", "AbortError"));
+  await new Promise((resolve) => setTimeout(resolve));
+
+  f.staffRole.mockResolvedValue([staffRole("moderator")]);
+  select(f, origin);
+  await vi.waitFor(() =>
+    expect(f.access.status("buzz.relay-staff")).toBe("allowed"),
+  );
   f.access.dispose();
 });
 

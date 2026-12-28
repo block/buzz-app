@@ -458,9 +458,14 @@ function useSaved(
   useEffect(() => {
     if (!cache) return;
     let left = false;
-    void loadSummary(cache, key).then((summary) => {
-      if (!left) setFound({ cache, key, summary });
-    });
+    void loadSummary(cache, key).then(
+      (summary) => {
+        if (!left) setFound({ cache, key, summary });
+      },
+      // A cache that can't be read shows nothing, and isn't taken for empty:
+      // nothing is saved over what it may hold.
+      () => {},
+    );
     return () => {
       left = true;
     };

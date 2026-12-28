@@ -23,6 +23,7 @@ pub struct MeshHost {
     inference: tokio::sync::Mutex<Option<inference::Gateway>>,
     sharing: std::sync::Mutex<Option<sharing::Share>>,
     preferences: std::sync::Mutex<preferences::Preferences>,
+    plugin_settings: std::sync::OnceLock<std::path::PathBuf>,
     lifecycle: std::sync::Arc<crate::lifecycle::Lifecycle>,
     lease: std::sync::Arc<crate::lease::Lease>,
     publisher: std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
@@ -32,6 +33,11 @@ pub struct MeshHost {
 
 impl MeshHost {
     pub fn initialize_preferences(&self, path: Result<std::path::PathBuf, String>) {
+        if let Ok(path) = &path {
+            let _ = self
+                .plugin_settings
+                .set(path.with_file_name(crate::plugin_grants::FILE_NAME));
+        }
         if let Ok(mut prefs) = self.preferences.lock() {
             prefs.initialize(path);
         }
@@ -250,6 +256,10 @@ async fn start_with_evidence(
         let api_port = mesh_port("BUZZ_MESH_API_PORT", 19337)?;
         let console_port = mesh_port("BUZZ_MESH_CONSOLE_PORT", 13131)?;
         ensure_ports_free(&[api_port, console_port])?;
+        let plugin_entries = match host.plugin_settings.get() {
+            Some(path) => crate::plugin_grants::read(path).map_err(|error| format!("{error:#}"))?,
+            None => String::new(),
+        };
         let node = crate::config::ClientConfig {
             api_port,
             console_port,
@@ -258,6 +268,7 @@ async fn start_with_evidence(
             trusted_owners: owners,
             join_token: targets.next(),
             mesh_name: Some(crate::config::mesh_name_for_relay(&community)),
+            plugin_entries,
         };
         match sharing {
             Some(share) => host.lifecycle.serve_observed(

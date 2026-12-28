@@ -1165,6 +1165,7 @@ dependencies = [
  "mesh-llm-embedded-runtime",
  "mesh-llm-events",
  "mesh-llm-host-runtime",
+ "mesh-llm-plugin",
  "mesh-llm-system",
  "nostr",
  "objc2-app-kit 0.3.2",
@@ -1177,6 +1178,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "toml 1.1.5+spec-1.1.0",
  "url",
  "uuid",
 ]

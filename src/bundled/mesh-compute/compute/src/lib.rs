@@ -7,6 +7,7 @@ pub mod desktop;
 pub mod identity;
 pub mod lease;
 pub mod lifecycle;
+pub mod plugin_grants;
 mod transport_policy;
 
 pub mod discovery;

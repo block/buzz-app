@@ -510,6 +510,17 @@ describe("listing again", () => {
     expect(await read(history, cache)).toHaveLength(3);
   });
 
+  it("saves nothing into a cache it cannot load, where a marker could replace a session", async () => {
+    const cache = cacheOf();
+    const goose = () =>
+      new GooseHistory(fakeSpawn({ home: "/home/test", history: [...old] }));
+    await read(goose(), cache);
+    const full = new Map(cache.entries);
+    vi.spyOn(cache, "load").mockRejectedValueOnce(new Error("aborted"));
+    await read(goose(), cache, since, other);
+    expect(cache.entries).toEqual(full);
+  });
+
   it("lists only back to the last message of a session goose may still be saving to", async () => {
     const goose = fakeSpawn({
       home: "/home/test",

@@ -715,18 +715,14 @@ export async function readUsage(
         return undefined;
       });
     // What a read without the cache found was not saved. What the cache holds
-    // is taken over it, unless only the read is of the thread as it is listed
-    // now. Save what the cache does not replace.
-    const listedNow = new Map(
-      queue.map((next) => [next.thread.id, stampOf(next)]),
-    );
+    // is taken over it, unless that was saved of an earlier state of the
+    // thread. Save what the cache does not replace.
     const held = new Map<string, Read>();
     for (const [key, { stamp, value }] of saved ?? []) {
       const id = key.slice(prefix.length);
-      const listed = listedNow.get(id);
-      const newer =
-        !!listed && stamp !== listed && earlier?.get(id)?.stamp === listed;
-      if (!newer) held.set(id, { stamp, session: value, cached: true });
+      const read = earlier?.get(id);
+      if (!read || read.stamp === stamp)
+        held.set(id, { stamp, session: value, cached: true });
     }
     if (saved && !host.usage?.purged)
       for (const [id, { stamp, session }] of earlier ?? [])

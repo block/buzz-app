@@ -461,7 +461,7 @@ it("remembers settled threads across restarts in the usage cache", async () => {
 it("saves over nothing when its usage cache cannot be loaded, then takes what it holds and saves the rest", async () => {
   const base = mkdtempSync(join(tmpdir(), "codex-usage-"));
   home = base;
-  const threads = ["held", "fresh", "moved"].map((id) => {
+  const threads = ["held", "fresh", "moved", "gone"].map((id) => {
     const path = join(base, `${id}.jsonl`);
     writeFileSync(
       path,
@@ -502,6 +502,7 @@ it("saves over nothing when its usage cache cannot be loaded, then takes what it
         new Map([
           [`${sol.key}/held`, kept],
           [`${sol.key}/moved`, old],
+          [`${sol.key}/gone`, old],
         ]),
       ),
     save,
@@ -517,15 +518,18 @@ it("saves over nothing when its usage cache cannot be loaded, then takes what it
       hour - HOUR,
       new AbortController().signal,
     );
-  expect(await read()).toHaveLength(3);
+  expect(await read()).toHaveLength(4);
   expect(save).not.toHaveBeenCalled();
-  // What the first read found of an updated thread outlives its rollout.
+  // What the first read found of an updated thread outlives its rollout, and
+  // is saved for a thread Codex no longer lists.
   rmSync(join(base, "moved.jsonl"));
+  threads.pop();
   const again = await read();
   expect(again).toContain(kept.value);
   expect(again.find(({ id }) => id === "moved")?.observations).toHaveLength(1);
   expect(save.mock.calls.map(([, key]) => key).sort()).toEqual([
     `${sol.key}/fresh`,
+    `${sol.key}/gone`,
     `${sol.key}/moved`,
   ]);
 });

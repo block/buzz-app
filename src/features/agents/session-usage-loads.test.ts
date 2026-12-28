@@ -11,64 +11,69 @@ const db = vi.hoisted(() => ({
   release: () => {},
   rows: [] as { key: string; savedAt: number }[],
   deleted: [] as string[],
+  /** How long the database is given to open, or to run a transaction. */
+  limitMs: undefined as unknown,
 }));
 vi.mock("../relay/cache-idb", () => ({
-  createCacheDatabase: () => ({
-    transact: (
-      mode: string,
-      _store: string,
-      body: (
-        tx: unknown,
-        done: (value: unknown) => void,
-        then: (request: unknown, next: (result: unknown) => void) => void,
-      ) => void,
-    ) => {
-      const before = db.made
-        .filter((one) => mode === "readwrite" || one.mode === "readwrite")
-        .map((one) => one.ended);
-      const held = db.hold
-        ? new Promise<void>((resolve) => {
-            db.release = resolve;
-          })
-        : undefined;
-      db.hold = false;
-      let found: unknown;
-      const store = {
-        put: (row: { key: string; savedAt: number }) => db.rows.push(row),
-        delete: (key: string) => db.deleted.push(key),
-        get: (key: string) => ({ get: key }),
-        openCursor: () => ({}),
-      };
-      const ended = Promise.all(before)
-        .then(() => held)
-        .then(() => {
-          body(
-            { objectStore: () => store },
-            (value) => {
-              found = value;
-            },
-            (request, next) => {
-              const { get } = request as { get?: string };
-              if (get !== undefined)
-                return next(db.rows.find((row) => row.key === get));
-              let at = 0;
-              const step = () => {
-                const row = db.rows[at++];
-                next(
-                  row
-                    ? { value: row, primaryKey: row.key, continue: step }
-                    : null,
-                );
-              };
-              step();
-            },
-          );
-          return found;
-        });
-      db.made.push({ mode, ended });
-      return ended;
-    },
-  }),
+  createCacheDatabase: (...[, , , limitMs]: unknown[]) => {
+    db.limitMs = limitMs;
+    return {
+      transact: (
+        mode: string,
+        _store: string,
+        body: (
+          tx: unknown,
+          done: (value: unknown) => void,
+          then: (request: unknown, next: (result: unknown) => void) => void,
+        ) => void,
+      ) => {
+        const before = db.made
+          .filter((one) => mode === "readwrite" || one.mode === "readwrite")
+          .map((one) => one.ended);
+        const held = db.hold
+          ? new Promise<void>((resolve) => {
+              db.release = resolve;
+            })
+          : undefined;
+        db.hold = false;
+        let found: unknown;
+        const store = {
+          put: (row: { key: string; savedAt: number }) => db.rows.push(row),
+          delete: (key: string) => db.deleted.push(key),
+          get: (key: string) => ({ get: key }),
+          openCursor: () => ({}),
+        };
+        const ended = Promise.all(before)
+          .then(() => held)
+          .then(() => {
+            body(
+              { objectStore: () => store },
+              (value) => {
+                found = value;
+              },
+              (request, next) => {
+                const { get } = request as { get?: string };
+                if (get !== undefined)
+                  return next(db.rows.find((row) => row.key === get));
+                let at = 0;
+                const step = () => {
+                  const row = db.rows[at++];
+                  next(
+                    row
+                      ? { value: row, primaryKey: row.key, continue: step }
+                      : null,
+                  );
+                };
+                step();
+              },
+            );
+            return found;
+          });
+        db.made.push({ mode, ended });
+        return ended;
+      },
+    };
+  },
 }));
 vi.stubGlobal("indexedDB", {});
 vi.stubGlobal("IDBKeyRange", { bound: () => ({}) });
@@ -160,4 +165,9 @@ it("purges once the loads under way end, not waiting for one made later", async 
   await settle();
   expect(purged).toHaveBeenCalled();
   db.release();
+});
+
+it("gives the usage cache a minute, so a large one is not given up on", async () => {
+  await cacheOf("large").load("goose", "");
+  expect(db.limitMs).toBe(60_000);
 });

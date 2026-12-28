@@ -1115,43 +1115,51 @@ it.each([
   },
 );
 
-it("revalidates a missing strict root before repair and preserves tombstones on retry", async () => {
-  const row = reply(0);
-  let missing = false;
-  const h = await setup((filter) =>
-    filter.ids ? (missing ? [] : [root]) : [row, bounds(filter)],
-  );
-  await h.view.refresh();
-  h.traffic.receive([
-    signed(author, {
-      kind: 5,
-      created_at: 500,
-      content: "",
-      tags: [["e", row.id]],
-    }),
-  ]);
-  missing = true;
-  await h.view.refresh();
-  expect(h.view.snapshot()).toMatchObject({
-    status: "error",
-    root: undefined,
-    replies: [],
-    canLoadMore: false,
-    missing: true,
-  });
-  expect(h.view.snapshot().error).toContain(
-    "original thread message is unavailable",
-  );
-  missing = false;
-  await h.view.refresh();
-  expect(h.view.snapshot()).toMatchObject({
-    status: "ready",
-    root: { id: root.id },
-    replies: [],
-    canLoadMore: false,
-  });
-  expect(h.view.snapshot().missing).toBeUndefined();
-});
+it.each(["served", "refused"])(
+  "revalidates a missing strict root before repair and preserves tombstones on retry, its window %s",
+  async (window) => {
+    const row = reply(0);
+    let missing = false;
+    const h = await setup((filter) => {
+      if (filter.ids) return missing ? [] : [root];
+      if (missing && window === "refused")
+        throw new ReadError("invalid-request", "window refused", 400);
+      return [row, bounds(filter)];
+    });
+    await h.view.refresh();
+    h.traffic.receive([
+      signed(author, {
+        kind: 5,
+        created_at: 500,
+        content: "",
+        tags: [["e", row.id]],
+      }),
+    ]);
+    missing = true;
+    await h.view.refresh();
+    expect(h.view.snapshot()).toMatchObject({
+      status: "error",
+      root: undefined,
+      replies: [],
+      canLoadMore: false,
+      missing: true,
+    });
+    expect(h.view.snapshot().error).toContain(
+      window === "served"
+        ? "original thread message is unavailable"
+        : "window refused",
+    );
+    missing = false;
+    await h.view.refresh();
+    expect(h.view.snapshot()).toMatchObject({
+      status: "ready",
+      root: { id: root.id },
+      replies: [],
+      canLoadMore: false,
+    });
+    expect(h.view.snapshot().missing).toBeUndefined();
+  },
+);
 
 it.each([
   ["a root the opening named, which the relay answers without", "root", true],

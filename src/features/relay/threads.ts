@@ -1454,15 +1454,18 @@ export function createThreadView({
             inChannel(event, channelId) &&
             !threadReference(event),
         );
+      const hideRoot = () => {
+        // Hide unavailable history without throwing away known tombstones.
+        rootUnavailable = true;
+        missing = true;
+        cursor = undefined;
+        pages = 0;
+        publish({ canLoadMore: false });
+      };
       const requireRoot = (events: readonly RelayEvent[]) => {
         if (rootDeleted) return;
         if (!holdsRoot(events)) {
-          // Hide unavailable history without throwing away known tombstones.
-          rootUnavailable = true;
-          missing = true;
-          cursor = undefined;
-          pages = 0;
-          publish({ canLoadMore: false });
+          hideRoot();
           throw new Error("The original thread message is unavailable.");
         }
         if (proofEpoch === rootProofEpoch) verifiedRootId = threadRoot;
@@ -1488,7 +1491,14 @@ export function createThreadView({
       const root = admit(rootResponse);
       if (!active()) return;
       if (!deletedWindow && !holdsRoot(root)) {
-        deletedWindow = await readDeleted(threadRoot, firstWindow);
+        try {
+          deletedWindow = await readDeleted(threadRoot, firstWindow);
+        } catch (error) {
+          // Unconfirmed, the root is missing like any other. A deletion already
+          // seen keeps its replies.
+          if (active() && !snapshot.deletedRoot) hideRoot();
+          throw error;
+        }
         if (!active()) return;
       }
       rootDeleted = !!deletedWindow;

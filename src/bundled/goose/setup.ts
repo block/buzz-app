@@ -78,6 +78,7 @@ type Entry = {
   defaultModel?: string;
   configured?: boolean;
   available?: boolean;
+  supportsRefresh?: boolean;
   visibleInSetup?: boolean;
   deprecated?: boolean;
   acp?: boolean;
@@ -139,7 +140,11 @@ const TEST_TIMEOUT_MS = 60_000;
 
 export class GooseSetup {
   private listing:
-    | Promise<{ result: Providers; refreshable: ReadonlySet<string> }>
+    | Promise<{
+        result: Providers;
+        refreshable: ReadonlySet<string>;
+        liveFallback: ReadonlySet<string>;
+      }>
     | undefined;
   private current: Promise<string | undefined> | undefined;
   private readonly live = new Map<string, Promise<readonly ModelChoice[]>>();
@@ -335,6 +340,7 @@ export class GooseSetup {
   private loadProviders(): Promise<{
     result: Providers;
     refreshable: ReadonlySet<string>;
+    liveFallback: ReadonlySet<string>;
   }> {
     if (!this.listing) {
       const pending = this.with(async (goose) => {
@@ -364,7 +370,17 @@ export class GooseSetup {
           // recorded under `providers:` or is active (`entry.configured`).
           refreshable: new Set(
             offered
-              .filter((entry) => entry.configured)
+              .filter(
+                (entry) => entry.configured && entry.supportsRefresh !== false,
+              )
+              .map((entry) => entry.providerId),
+          ),
+          // Unrecorded providers with `supportsRefresh` ignore saved snapshots
+          // in `providers/list` and return only static defaults, so `models()`
+          // queries `supported-models/list` directly with catalog fallback.
+          liveFallback: new Set(
+            offered
+              .filter((entry) => !entry.configured && entry.supportsRefresh)
               .map((entry) => entry.providerId),
           ),
         };
@@ -464,15 +480,18 @@ export class GooseSetup {
    * configured providers use live discovery for both Databricks versions.
    * A provider not set up offers none: its catalog's would not run. */
   async models(id: string): Promise<readonly ModelChoice[]> {
-    const listed = (await this.providers()).providers.find(
-      (item) => item.id === id,
-    );
+    const { result, liveFallback } = await this.loadProviders();
+    const listed = result.providers.find((item) => item.id === id);
     if (listed?.needs) throw new Error(listed.needs);
     const prefixes = PREFIXES[id];
-    const models =
-      listed?.configured && listsLive(listed)
-        ? await this.supported(id)
-        : (listed?.models ?? []);
+    let models: readonly ModelChoice[];
+    if (listed?.configured && listsLive(listed)) {
+      models = await this.supported(id);
+    } else if (listed?.configured && liveFallback.has(id)) {
+      models = await this.supported(id).catch(() => listed.models);
+    } else {
+      models = listed?.models ?? [];
+    }
     return prefixes
       ? models.filter((model) =>
           prefixes.some((prefix) => model.id.startsWith(prefix)),

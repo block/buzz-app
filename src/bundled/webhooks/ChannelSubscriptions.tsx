@@ -111,6 +111,7 @@ function ChannelSubscriptions({
   const archiveError =
     archiveState?.status === "error" && archiveState.readAt === undefined;
   const inventory = status === "live" || status === "stale";
+  const mine = (owner?: string) => !!owner && owner === session.viewer;
   const available = (
     archivePending || archiveError || !inventory ? [] : (integrations ?? [])
   )
@@ -118,11 +119,7 @@ function ChannelSubscriptions({
       (entry) =>
         !subscribed.has(entry.agent) && !archivedAgents.has(entry.agent),
     )
-    .sort(
-      (a, b) =>
-        Number(!!session.viewer && b.owner === session.viewer) -
-        Number(!!session.viewer && a.owner === session.viewer),
-    );
+    .sort((a, b) => Number(mine(b.owner)) - Number(mine(a.owner)));
   const identity = useIdentities(session, [
     ...subscriptions.map((entry) => entry.agent),
     ...(integrations ?? []).map((entry) => entry.owner),
@@ -137,11 +134,9 @@ function ChannelSubscriptions({
     subscriptions.find((entry) => entry.agent === selected) ??
     (selected === ADD ? undefined : subscriptions[0]);
   const adding = !current;
-  const chosen =
-    current?.agent ??
-    (available.some((entry) => entry.agent === agent)
-      ? agent
-      : (available[0]?.agent ?? ""));
+  const choice =
+    available.find((entry) => entry.agent === agent) ?? available[0];
+  const chosen = current?.agent ?? choice?.agent ?? "";
   const dirty = current ? filter.trim() !== current.filter : true;
   const members = session.memberAdministration;
   const roles = useSyncExternalStore(members.subscribe, () =>
@@ -151,6 +146,14 @@ function ChannelSubscriptions({
     if (members.available) void members.refresh(channelId).catch(() => {});
   }, [members, channelId]);
   const canManage = roles.status === "ready" && roles.authority.canManage;
+  // Profiles can arrive late. Once we show one of yours, keep that choice
+  // even if the owner drops out of the profile cache before you subscribe.
+  const ownedChoice =
+    adding && canManage && mine(choice?.owner) ? choice?.agent : undefined;
+  useEffect(() => {
+    if (ownedChoice) setAgent(ownedChoice);
+  }, [ownedChoice]);
+
   const readOnly = !members.available
     ? NO_MEMBER_CHANGES
     : roles.status === "ready"

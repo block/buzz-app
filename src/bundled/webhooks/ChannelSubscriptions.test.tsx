@@ -554,26 +554,31 @@ it("removes the integration from the channel before deleting its subscription, s
 });
 
 it("distinguishes duplicate integration names by owner and puts yours first", async () => {
-  await setup({ duplicateNames: true });
+  const { send } = await setup({ duplicateNames: true });
   await screen.findByRole("combobox", { name: "Integration" });
   expect(await optionsOf("Integration")).toEqual([
     "Webhook (Yours)",
     "Webhook (Owner Rowan)",
   ]);
   await choose("Integration", "Webhook (Owner Rowan)");
+  fireEvent.change(screen.getByRole("textbox", { name: "Filter" }), {
+    target: { value: "false" },
+  });
   fireEvent.click(screen.getByRole("button", { name: "Subscribe" }));
   await screen.findByRole("region", { name: "Subscription detail" });
   expect(shown(must(rows()[0]))).toContain("Owner Rowan");
+  expect(sent(send, 0)).toMatchObject({
+    p: GITHUB,
+    content: JSON.stringify({ version: 1, filter: "false" }),
+  });
 });
 
-it("keeps the displayed integration while editing when ownership changes", async () => {
+it("keeps your default integration if a profile refresh changes the order before subscribing", async () => {
   const { send, memberAdministration, forgetOwner } = await setup({
     duplicateNames: true,
   });
   await screen.findByRole("combobox", { name: "Integration" });
-  fireEvent.change(screen.getByRole("textbox", { name: "Filter" }), {
-    target: { value: "false" },
-  });
+  expect(combobox("Integration").textContent).toContain("Yours");
   forgetOwner(PAGERDUTY);
   expect(await optionsOf("Integration")).toEqual([
     "Webhook (Owner Rowan)",
@@ -588,7 +593,7 @@ it("keeps the displayed integration while editing when ownership changes", async
   });
   expect(sent(send, 0)).toMatchObject({
     p: PAGERDUTY,
-    content: JSON.stringify({ version: 1, filter: "false" }),
+    content: JSON.stringify({ version: 1, filter: "true" }),
   });
 });
 

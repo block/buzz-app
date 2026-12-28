@@ -22,6 +22,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import userEvent from "@testing-library/user-event";
 import { useChannelList } from "../relay/react";
 import { createRelaySession } from "../relay/session";
@@ -35,6 +36,7 @@ import {
   threadWindowQuery,
 } from "../relay/testing";
 import {
+  OLD_EVENT_NOT_FOUND,
   PublishRejected,
   type OutboxStorage,
   type OutgoingEvent,
@@ -52,6 +54,7 @@ import { mentionQuery } from "../../bundled/mentions/mention-query";
 import { attachmentDraft } from "../messages/attachment-draft";
 import { UPLOAD_FAILURES, UploadError } from "../relay/attachments";
 import { NewMessage } from "./NewMessage";
+import { FORWARD_TAG } from "../relay/forwarded-message";
 import type { PageNavigation } from "../navigation/service";
 import { OutboxStatus } from "../../bundled/channels/OutboxStatus";
 import { useHiddenDms } from "../../bundled/channels/useHiddenDms";
@@ -233,10 +236,12 @@ function setup(
     owner,
     extensions,
     visit,
+    intent,
   }: {
     owner: ReturnType<typeof create>;
     extensions?: ConversationExtensions | undefined;
     visit?: PageNavigation | undefined;
+    intent?: ComponentProps<typeof NewMessage>["intent"];
   }) {
     const { channels } = useChannelList(owner.session.channels);
     return (
@@ -265,6 +270,7 @@ function setup(
         onStarted={onStarted}
         extensions={extensions}
         visit={visit}
+        intent={intent}
       />
     );
   }
@@ -272,7 +278,16 @@ function setup(
     owner: ReturnType<typeof create>,
     extensions?: ConversationExtensions,
     visit?: PageNavigation,
-  ) => render(<Draft owner={owner} extensions={extensions} visit={visit} />);
+    intent?: ComponentProps<typeof NewMessage>["intent"],
+  ) =>
+    render(
+      <Draft
+        owner={owner}
+        extensions={extensions}
+        visit={visit}
+        intent={intent}
+      />,
+    );
   const user = userEvent.setup();
   const compose = async () => {
     await user.click(await screen.findByRole("option", { name: "Avery" }));
@@ -439,6 +454,234 @@ it("recovers an uncertain first send after localStorage failure and session rest
   expect(
     screen.queryByRole("button", { name: "Remove Avery" }),
   ).not.toBeInTheDocument();
+  expect(send()).toBeDisabled();
+});
+
+/** Leaves an unconfirmed first send that the desktop host refuses to resend,
+ * being past the relay's age limit and not found when read back. */
+async function refusedAsTooOld(t: ReturnType<typeof setup>) {
+  t.publish.mockRejectedValueOnce(new Error("Receipt lost"));
+  const first = t.create();
+  const page = t.mount(first);
+  await t.compose();
+  await t.user.click(send());
+  await screen.findByRole("alert");
+  await waitFor(() =>
+    expect(t.records().find((item) => item.recovery)?.delivery).toBe("unknown"),
+  );
+  page.unmount();
+  first.dispose();
+  const later = Date.now() + 60 * 60 * 1000;
+  vi.spyOn(Date, "now").mockImplementation(() => later);
+  t.publish.mockRejectedValueOnce(new PublishRejected(OLD_EVENT_NOT_FOUND));
+  const second = t.create();
+  const resumed = t.mount(second);
+  await t.user.click(await screen.findByRole("button", { name: "Retry send" }));
+  expect(await screen.findByText(/too old to retry/)).toBeVisible();
+  const [original] = t.publish.mock.calls[0] ?? [];
+  assert.exists(original);
+  return { owner: second, page: resumed, original };
+}
+
+it("unlocks a first send too old to retry, which Send replaces", async () => {
+  const t = setup();
+  const { original } = await refusedAsTooOld(t);
+  expect(
+    screen.queryByRole("button", { name: "Retry send" }),
+  ).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Remove Avery" })).toBeEnabled();
+  expect(screen.getByRole("textbox")).toHaveTextContent(
+    "Durable first message",
+  );
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  const [replacement] = t.publish.mock.calls.at(-1) ?? [];
+  expect(replacement?.content).toBe("Durable first message");
+  expect(replacement?.id).not.toBe(original.id);
+  expect(t.records().some((item) => item.recovery)).toBe(false);
+});
+
+it("opens a new message past a first send too old to retry, and keeps its draft", async () => {
+  const t = setup();
+  const { owner, page } = await refusedAsTooOld(t);
+  page.unmount();
+  owner.dispose();
+  t.mount(t.create(), undefined, undefined, { to: [], at: Date.now() });
+  await waitFor(() => expect(screen.getByRole("combobox")).toBeEnabled());
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Remove Avery" }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(screen.queryByText(/too old to retry/)).not.toBeInTheDocument();
+  await t.user.click(await screen.findByRole("option", { name: "Avery" }));
+  expect(screen.getByRole("textbox")).toHaveTextContent(
+    "Durable first message",
+  );
+});
+
+it.each([
+  ["never", ""],
+  ["only partly", "Durable first m"],
+])(
+  "keeps a message too old to retry for its recipients when its draft was %s saved, before a send to someone else replaces it",
+  async (_, unsaved) => {
+    const t = setup();
+    const setItem = Storage.prototype.setItem;
+    const full = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key.includes("direct-message:draft:") && value.includes(unsaved))
+          throw new DOMException("Quota exceeded", "QuotaExceededError");
+        setItem.call(this, key, value);
+      });
+    const { owner, page } = await refusedAsTooOld(t);
+    page.unmount();
+    const open = (at: number, to: string[] = []) =>
+      t.mount(owner, undefined, undefined, { to, at });
+    // Still nowhere to keep it, so the page stays on it.
+    const stuck = open(Date.now());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Your draft couldn’t be kept",
+    );
+    expect(screen.getByRole("button", { name: "Remove Avery" })).toBeEnabled();
+    expect(screen.getByRole("textbox")).toHaveTextContent(
+      "Durable first message",
+    );
+    stuck.unmount();
+    full.mockImplementation(setItem);
+    const moved = open(Date.now() + 1);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Remove Avery" }),
+      ).not.toBeInTheDocument(),
+    );
+    moved.unmount();
+    const sent = t.mount(owner);
+    await waitFor(() => expect(screen.getByRole("combobox")).toBeEnabled());
+    expect(screen.getByRole("textbox")).not.toHaveTextContent(/Durable/);
+    await t.user.click(await screen.findByRole("option", { name: "Zoe" }));
+    expect(screen.getByRole("textbox")).not.toHaveTextContent(/Durable/);
+    await t.user.type(screen.getByRole("textbox"), "Hello Zoe");
+    await t.user.click(send());
+    await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+    expect(t.publish.mock.lastCall?.[0].content).toBe("Hello Zoe");
+    expect(t.records().some((item) => item.recovery)).toBe(false);
+    sent.unmount();
+    open(Date.now() + 2, [other.pubkey]);
+    expect(
+      await screen.findByRole("button", { name: "Remove Avery" }),
+    ).toBeEnabled();
+    expect(screen.getByRole("textbox")).toHaveTextContent(
+      "Durable first message",
+    );
+  },
+);
+
+it("keeps both a message too old to retry and a different draft saved to its recipients", async () => {
+  const t = setup();
+  const { owner, page } = await refusedAsTooOld(t);
+  page.unmount();
+  // As after a failed send, an edit, and Retry of the original in the DM.
+  writeView(scope, "direct-message:stale-kept", null);
+  writeView(scope, `direct-message:draft:${other.pubkey}`, "Newer edit");
+  const both = /Durable first message.*Newer edit/;
+  const stale = t.mount(owner);
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent(both),
+  );
+  stale.unmount();
+  t.mount(owner);
+  await waitFor(() => expect(send()).toBeEnabled());
+  expect(screen.getByRole("textbox")).toHaveTextContent(both);
+  expect(
+    screen.getByRole("textbox").textContent?.match(/Newer edit/g),
+  ).toHaveLength(1);
+});
+
+it("keeps an edit to a message too old to retry as it was left", async () => {
+  const t = setup();
+  const { owner, page } = await refusedAsTooOld(t);
+  await t.user.clear(screen.getByRole("textbox"));
+  await t.user.type(screen.getByRole("textbox"), "Rewritten");
+  page.unmount();
+  const next = t.mount(owner, undefined, undefined, { to: [], at: Date.now() });
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Remove Avery" }),
+    ).not.toBeInTheDocument(),
+  );
+  next.unmount();
+  t.mount(owner, undefined, undefined, {
+    to: [other.pubkey],
+    at: Date.now() + 1,
+  });
+  await screen.findByRole("button", { name: "Remove Avery" });
+  expect(screen.getByRole("textbox")).toHaveTextContent(/^Rewritten$/);
+});
+
+it("keeps a message too old to retry when its replacement fails before it is queued", async () => {
+  const t = setup();
+  const setItem = Storage.prototype.setItem;
+  const full = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (key.includes("direct-message:draft:"))
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+  const { owner, page } = await refusedAsTooOld(t);
+  t.openDirectMessage.mockClear();
+  // Nowhere to keep the draft, so the old send isn't released for it.
+  await t.user.type(screen.getByRole("textbox"), "?");
+  const edited = screen.getByRole("textbox").textContent;
+  await t.user.click(send());
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Your draft couldn’t be kept",
+  );
+  expect(screen.getByRole("textbox")).toHaveTextContent(edited ?? "");
+  expect(edited).toContain("?");
+  expect(t.openDirectMessage).not.toHaveBeenCalled();
+  expect(t.records().some((item) => item.recovery)).toBe(true);
+  page.unmount();
+  const reopened = t.mount(owner);
+  await waitFor(() => expect(send()).toBeEnabled());
+  expect(screen.getByRole("textbox")).toHaveTextContent(
+    "Durable first message",
+  );
+  full.mockImplementation(setItem);
+  t.openDirectMessage.mockRejectedValueOnce(new Error("Connection lost"));
+  await t.user.type(screen.getByRole("textbox"), "!");
+  await t.user.click(send());
+  expect(await screen.findByRole("alert")).toHaveTextContent("Connection lost");
+  reopened.unmount();
+  owner.dispose();
+  t.mount(t.create());
+  await waitFor(() => expect(send()).toBeEnabled());
+  expect(screen.getByRole("button", { name: "Remove Avery" })).toBeEnabled();
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  expect(t.publish.mock.lastCall?.[0].content).toMatch(
+    /^!?Durable first message!?$/,
+  );
+});
+
+it("never brings back text deleted from a message too old to retry", async () => {
+  const t = setup();
+  const { owner, page } = await refusedAsTooOld(t);
+  // As Drafts & sent deletes the draft it was kept in.
+  page.unmount();
+  writeView(scope, `direct-message:draft:${other.pubkey}`, null);
+  t.mount(owner);
+  await waitFor(() => expect(send()).toBeDisabled());
+  expect(screen.getByRole("button", { name: "Remove Avery" })).toBeEnabled();
+  expect(screen.getByRole("textbox").textContent?.trim()).toBe("");
+  await t.user.type(screen.getByRole("textbox"), "Durable first message");
+  await t.user.clear(screen.getByRole("textbox"));
+  await t.user.click(screen.getByRole("button", { name: "Remove Avery" }));
+  await t.user.click(await screen.findByRole("option", { name: "Zoe" }));
+  await screen.findByRole("button", { name: "Remove Zoe" });
+  expect(screen.getByRole("textbox").textContent?.trim()).toBe("");
   expect(send()).toBeDisabled();
 });
 
@@ -830,14 +1073,25 @@ it("retries an unchanged failed DM saved with legacy chat attachments", async ()
   expect(t.publish.mock.calls[0]?.[0]).toEqual(event);
 });
 
-it("retries an unchanged failed forward that carries its source's media", async () => {
-  const t = setup();
+/** Leaves a failed forward to Avery of a message in another channel, saved
+ * as `delivery`. Its copy of the source is older than the one served now,
+ * unless `served` is false: then the relay no longer has the source. */
+async function failedForward(
+  t: ReturnType<typeof setup>,
+  delivery: "failed" | "unknown" = "failed",
+  served = true,
+) {
   groupHistory(t);
+  const media = [
+    "imeta",
+    "url https://relay.example/media/a.png",
+    `x ${"a".repeat(64)}`,
+  ];
   // Only an event the session verified can be forwarded.
   const source = eventDto(
-    message(another, group, "Look at this", 1_700_000_000),
+    message(another, group, "Look at this", 1_700_000_000, [media]),
   );
-  t.events.unshift(source);
+  if (served) t.events.unshift(source);
   // The composer reads the source's thread as well as the message.
   const history = t.query.getMockImplementation();
   t.query.mockImplementation(
@@ -850,15 +1104,15 @@ it("retries an unchanged failed forward that carries its source's media", async 
       (await history?.(filters)) ??
       [],
   );
-  // The forward's event copies the source's media; this message added none.
-  const event = message(viewer, channel, "Look at this", 1_700_000_001, [
-    ["imeta", "url https://relay.example/media/a.png", `x ${"a".repeat(64)}`],
+  const event = message(viewer, channel, "Look at an older copy", Date.now(), [
+    media,
+    [FORWARD_TAG, "1", JSON.stringify({ content: "An older copy" })],
   ]);
   await t.storage.save([
     {
       event,
       signed: event,
-      delivery: "failed",
+      delivery,
       error: "Not sent",
       recovery: {
         key: "direct-message:new-forward",
@@ -879,81 +1133,86 @@ it("retries an unchanged failed forward that carries its source's media", async 
       },
     },
   ]);
+  return event;
+}
+const forwardOf = (event: { tags: string[][] } | undefined) =>
+  event?.tags.find(([name]) => name === FORWARD_TAG)?.[2];
+
+it("sends the copy shown, not the failed one, when a forward's source changed since", async () => {
+  const t = setup();
+  const failed = await failedForward(t);
+  t.publish.mockRejectedValueOnce(new PublishRejected("Not sent"));
   t.mount(t.create());
   await waitFor(() => expect(send()).toBeEnabled());
   await t.user.click(send());
+  await screen.findByRole("alert");
+  const [replacement] = t.publish.mock.calls[0] ?? [];
+  expect(replacement?.id).not.toBe(failed.id);
+  expect(forwardOf(replacement)).toContain("Look at this");
+  expect(t.records().some((item) => item.event.id === failed.id)).toBe(false);
+  // The source's media is the forward's own, not a file this message added.
+  expect(
+    replacement?.tags.filter(([name]: string[]) => name === "imeta"),
+  ).toHaveLength(1);
+  // Unchanged since, the same event is sent again.
+  await waitFor(() => expect(send()).toBeEnabled());
+  await t.user.click(send());
   await waitFor(() =>
-    expect(t.onStarted).toHaveBeenCalledWith(channel, event.id),
+    expect(t.onStarted).toHaveBeenCalledWith(channel, replacement?.id),
   );
-  expect(t.publish).toHaveBeenCalledOnce();
-  expect(t.publish.mock.calls[0]?.[0]).toEqual(event);
+  expect(t.publish).toHaveBeenCalledTimes(2);
+  expect(t.publish.mock.calls[1]?.[0]).toEqual(replacement);
 });
 
-it("retries an unchanged failed forward whose source can no longer be loaded", async () => {
+it("never sends a failed forward without the message it forwards", async () => {
   const t = setup();
-  groupHistory(t);
-  // The source was deleted: the relay no longer serves it.
-  const source = message(another, group, "Look at this", 1_700_000_000);
-  const history = t.query.getMockImplementation();
-  t.query.mockImplementation(
-    async (filters) =>
-      (await threadWindowQuery(
-        { relay, scope: "https://relay.example", viewer: viewer.pubkey },
-        filters,
-        t.events,
-      )) ??
-      (await history?.(filters)) ??
-      [],
-  );
-  // The forward's event copies the source's media; this message added none.
-  const event = message(viewer, channel, "Look at this", 1_700_000_001, [
-    ["imeta", "url https://relay.example/media/a.png", `x ${"a".repeat(64)}`],
-  ]);
-  await t.storage.save([
-    {
-      event,
-      signed: event,
-      delivery: "failed",
-      error: "Not sent",
-      recovery: {
-        key: "direct-message:new-forward",
-        value: JSON.stringify({
-          people: [{ pubkey: other.pubkey, name: "Avery" }],
-          draft: {
-            text: "",
-            recipients: [],
-            firstForward: {
-              version: 1,
-              origin: "https://relay.example",
-              channelId: group,
-              id: source.id,
-            },
-          },
-          files: 0,
-        }),
-      },
-    },
-  ]);
+  await failedForward(t, "failed", false);
   t.mount(t.create());
   await screen.findByText(/^Couldn't load this message\./);
   expect(send()).toBeDisabled();
-  // Other recipients make it a new message, which this retry can't send.
-  await t.user.click(
-    screen.getByRole("combobox", { name: "Message recipients" }),
-  );
-  await t.user.click(await screen.findByRole("option", { name: "Zoe" }));
-  expect(
-    screen.queryByRole("button", { name: "Retry without changes" }),
-  ).not.toBeInTheDocument();
-  await t.user.click(screen.getByRole("button", { name: /^Remove Zoe/ }));
-  await t.user.click(
-    screen.getByRole("button", { name: "Retry without changes" }),
-  );
+  expect(t.publish).not.toHaveBeenCalled();
+  expect(t.records().some((item) => item.recovery)).toBe(true);
+});
+
+it("keeps the draft of a forward too old to retry where every version reads it", async () => {
+  const t = setup();
+  await failedForward(t, "unknown");
+  t.publish.mockRejectedValueOnce(new PublishRejected(OLD_EVENT_NOT_FOUND));
+  const owner = t.create();
+  const page = t.mount(owner);
+  await t.user.click(await screen.findByRole("button", { name: "Retry send" }));
+  expect(await screen.findByText(/too old to retry/)).toBeVisible();
+  page.unmount();
+  owner.dispose();
+  // A new message to someone else moves the refused send to its own draft.
+  t.mount(t.create(), undefined, undefined, { to: [], at: Date.now() });
   await waitFor(() =>
-    expect(t.onStarted).toHaveBeenCalledWith(channel, event.id),
+    expect(readView(scope, "direct-message:stale-kept", "")).not.toBe(""),
   );
-  expect(t.publish).toHaveBeenCalledOnce();
-  expect(t.publish.mock.calls[0]?.[0]).toEqual(event);
+  const saved = Object.values({ ...localStorage }).filter((value) =>
+    value.includes("orward"),
+  );
+  expect(saved.some((value) => value.includes('"firstForward":'))).toBe(true);
+  expect(saved.some((value) => value.includes('"forward":'))).toBe(false);
+});
+
+it("replaces a forward too old to retry with a forward", async () => {
+  const t = setup();
+  const failed = await failedForward(t, "unknown");
+  t.publish.mockRejectedValueOnce(new PublishRejected(OLD_EVENT_NOT_FOUND));
+  t.mount(t.create());
+  await t.user.click(await screen.findByRole("button", { name: "Retry send" }));
+  expect(await screen.findByText(/too old to retry/)).toBeVisible();
+  // Until the replacement is queued, the draft kept for it holds the forward
+  // where every version reads it.
+  await waitFor(() => expect(send()).toBeEnabled());
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  const [replacement] = t.publish.mock.calls.at(-1) ?? [];
+  expect(replacement?.id).not.toBe(failed.id);
+  expect(forwardOf(replacement)).toContain("Look at this");
+  // The refused send is released with its own recovery record.
+  expect(t.records().some((item) => item.recovery)).toBe(false);
 });
 
 it("loads matching DM history inline and keeps the draft while recipients change", async () => {
@@ -1591,6 +1850,117 @@ it.each(["", "See attached"])(
     expect(send()).toBeDisabled();
   },
 );
+
+it("keeps the files of a message too old to retry when they were never saved", async () => {
+  const t = setup();
+  const f = attachable(t);
+  await t.user.click(await screen.findByRole("option", { name: "Avery" }));
+  await f.attach();
+  await waitFor(() => expect(f.files.snapshot()[0]?.status).toBe("ready"));
+  t.publish.mockRejectedValueOnce(new Error("Receipt lost"));
+  await t.user.click(send());
+  await screen.findByRole("alert");
+  const later = Date.now() + 60 * 60 * 1000;
+  vi.spyOn(Date, "now").mockImplementation(() => later);
+  t.publish.mockRejectedValueOnce(new PublishRejected(OLD_EVENT_NOT_FOUND));
+  await t.user.click(screen.getByRole("button", { name: "Retry send" }));
+  expect(await screen.findByText(/too old to retry/)).toBeVisible();
+  // As after a restart, when neither the draft nor its files were saved.
+  f.files.clear();
+  writeView(scope, `direct-message:draft:${other.pubkey}`, null);
+  writeView(scope, "direct-message:stale-kept", null);
+  f.view.unmount();
+  const unlocked = t.mount(f.owner);
+  expect(
+    await screen.findByRole("button", { name: "Remove photo.png" }),
+  ).toBeVisible();
+  unlocked.unmount();
+  const page = t.mount(f.owner, undefined, undefined, { to: [], at: later });
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Remove Avery" }),
+    ).not.toBeInTheDocument(),
+  );
+  page.unmount();
+  t.mount(f.owner, undefined, undefined, {
+    to: [other.pubkey],
+    at: later + 1,
+  });
+  expect(
+    await screen.findByRole("button", { name: "Remove photo.png" }),
+  ).toBeVisible();
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  expect(t.publish.mock.lastCall?.[0].tags).toContainEqual(
+    expect.arrayContaining(["imeta", `x ${photo.sha256}`]),
+  );
+});
+
+it("keeps a file of a message too old to retry that doesn't fit in the newer draft", async () => {
+  const t = setup();
+  const f = attachable(t);
+  await t.user.click(await screen.findByRole("option", { name: "Avery" }));
+  await f.attach();
+  await waitFor(() => expect(f.files.snapshot()[0]?.status).toBe("ready"));
+  t.publish.mockRejectedValueOnce(new Error("Receipt lost"));
+  await t.user.click(send());
+  await screen.findByRole("alert");
+  // As after a failed send, new files, and Retry of the original in the DM.
+  const files = f.files;
+  files.clear();
+  for (let index = 0; index < 10; index++)
+    files.addUploaded({
+      ...photo,
+      url: photo.url.replace(photo.sha256, `${index}`.repeat(64)),
+      sha256: `${index}`.repeat(64),
+      name: `new-${index}.png`,
+    });
+  const later = Date.now() + 60 * 60 * 1000;
+  vi.spyOn(Date, "now").mockImplementation(() => later);
+  t.publish.mockRejectedValueOnce(new PublishRejected(OLD_EVENT_NOT_FOUND));
+  await t.user.click(screen.getByRole("button", { name: "Retry send" }));
+  expect(await screen.findByText(/too old to retry/)).toBeVisible();
+  f.view.unmount();
+  const sent = t.publish.mock.calls.length;
+  const open = (at: number, to: string[] = []) =>
+    t.mount(f.owner, undefined, undefined, { to, at });
+  const page = open(later);
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Remove Avery" }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(
+    screen.queryByRole("button", { name: /^Remove new-/ }),
+  ).not.toBeInTheDocument();
+  await t.user.click(await screen.findByRole("option", { name: "Zoe" }));
+  await t.user.type(screen.getByRole("textbox"), "Hello Zoe");
+  await t.user.click(send());
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Your unsent message to Avery doesn’t fit",
+  );
+  expect(screen.getByRole("textbox")).toHaveTextContent("Hello Zoe");
+  page.unmount();
+  open(later + 1, [other.pubkey]);
+  await t.user.click(
+    await screen.findByRole("button", { name: "Remove new-0.png" }),
+  );
+  await t.user.type(screen.getByRole("textbox"), "Both");
+  await t.user.click(send());
+  expect(await screen.findByRole("alert")).toHaveTextContent("back in this");
+  expect(screen.getByRole("textbox")).toHaveTextContent(/^Both$/);
+  expect(
+    screen.getByRole("button", { name: "Remove photo.png" }),
+  ).toBeVisible();
+  expect(t.publish).toHaveBeenCalledTimes(sent);
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  const event = t.publish.mock.lastCall?.[0];
+  expect(event?.tags.filter(([name]) => name === "imeta")).toHaveLength(10);
+  expect(event?.tags).toContainEqual(
+    expect.arrayContaining(["imeta", `x ${photo.sha256}`]),
+  );
+});
 
 it("keeps files alone as a waiting draft for whom they were", async () => {
   const t = setup();

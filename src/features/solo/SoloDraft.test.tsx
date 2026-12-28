@@ -240,7 +240,7 @@ function setup(available = true) {
   const emoji = { status: "ready", entries: [] };
   const channelWrites = {
     available,
-    addAgents: vi.fn(async () => {}),
+    addAgents: vi.fn(async () => []),
     create: vi.fn<RelaySession["channelWrites"]["create"]>(() =>
       "c".repeat(64),
     ),
@@ -455,6 +455,11 @@ function forwardSource(test: ReturnType<typeof setup>) {
   Object.assign(test.session, {
     scope: `https://relay.example:${"f".repeat(64)}`,
     unread: {},
+    channelLifecycle: {
+      snapshot: () => ({ status: "ready", channels: [] }),
+      subscribe: () => () => {},
+      observeRemoval: () => () => {},
+    },
     thread: () => ({
       snapshot: () => ({ status: "ready", root: row, replies: [] }),
       subscribe: () => () => {},
@@ -4386,6 +4391,7 @@ function soloDraftWithInventory(
   const library = createAgentLibrary(read);
   const session = {
     ...test.session,
+    agentLibrary: library.queries,
     agentChoices: createAgentChoices({
       scope: "test",
       library: library.queries,

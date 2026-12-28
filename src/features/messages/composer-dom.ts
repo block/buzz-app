@@ -1,5 +1,6 @@
 import type { MentionDraft, MentionRecipient } from "./mention-draft";
 import type { ComposerResource } from "../conversation/contracts";
+import type { ComposerTeam } from "./composer-document";
 import type { ComposerToken } from "./composer-token";
 import type { AnnotationMark } from "./composer-annotations";
 import type { AnnotationObservation } from "../conversation/contracts";
@@ -107,7 +108,7 @@ export type ComposerInputElement = HTMLDivElement & {
   /** `"typed"`: only the terminator landed; the text did not fit. */
   insertText(
     text: string,
-    recipient?: MentionRecipient | readonly MentionRecipient[],
+    recipient?: MentionRecipient | readonly MentionRecipient[] | ComposerTeam,
     range?: { start: number; end: number },
     /** The key typed to end the query. A closing colon is recorded before
      * conversion for one-step undo; after recipients, it takes the place of
@@ -117,6 +118,9 @@ export type ComposerInputElement = HTMLDivElement & {
     focus?: boolean,
   ): boolean | "typed";
   replaceRecipients(recipients: readonly MentionRecipient[]): boolean;
+  /** Swap the tags Buzz seeded for `recipients`, tag by tag: every other tag
+   * stays, even one for the same person. */
+  replaceSeeded(recipients: readonly MentionRecipient[]): boolean;
   /** Replace the typed `@name` with a chip the host is still resolving,
    * followed by the key that ended it (a space by default); the returned id
    * names it until `settlePendingMention`. One undo step. */
@@ -163,6 +167,8 @@ export type ComposerInputElement = HTMLDivElement & {
   removeRecipient(pubkey: string): void;
   /** Remove the quiet name whose span starts at this draft offset. */
   removeQuiet(start: number): void;
+  /** A team chip's X: removes the team chip that starts at `start`. */
+  removeTeam(start: number): void;
   undo(redo: boolean): void;
   reset(draft: MentionDraft): void;
   /** Retain this editor's document, selection and undo state across a temporary edit. */

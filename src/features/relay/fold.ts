@@ -8,6 +8,7 @@ import { relayedFromClaim, relayNotice } from "./relayed-from";
 import { threadTitleSource } from "./thread-title";
 import { pluginRequestId } from "./plugin-request";
 import { emojiTags } from "./emoji";
+import { readTeamMentions } from "./team-mentions";
 import { objectBody } from "./body";
 import { huddleRoom } from "../huddle/lifecycle";
 import { newer } from "./events";
@@ -402,6 +403,37 @@ export function threadTitleDecision(
   };
 }
 
+function isChannelReply(event: EventData): boolean {
+  return event.tags.some((entry) => entry[0] === "e" && entry[3] === "reply");
+}
+
+function isBroadcastTag(event: EventData): boolean {
+  return event.tags.some(
+    ([name, value]) => name === "broadcast" && value === "1",
+  );
+}
+
+export function isChannelTimelineEvent(
+  event: EventData,
+  channelId: string,
+  includeReplies = false,
+): boolean {
+  if (!channelRowKind(event.kind)) return false;
+  if (channelRowChannel(event) !== channelId) return false;
+  if (includeReplies) return true;
+  return !isChannelReply(event) || isBroadcastTag(event);
+}
+
+export function isChannelPreviewCandidate(
+  event: EventData,
+  channelId: string,
+): boolean {
+  return (
+    (event.kind === 9 || event.kind === 40002 || event.kind === 40008) &&
+    isChannelTimelineEvent(event, channelId, false)
+  );
+}
+
 export function foldMessages(
   channelId: string,
   relayAuthor: string,
@@ -468,15 +500,9 @@ export function foldMessages(
       ?.some((item) => deletionApplies(item, event, signingAuthority)) ?? false;
   const rows: ChannelMessage[] = [];
   for (const event of events) {
-    if (!channelRowKind(event.kind)) continue;
-    if (channelRowChannel(event) !== channelId) continue;
-    const channelReply =
-      !includeReplies &&
-      event.tags.some((entry) => entry[0] === "e" && entry[3] === "reply");
+    if (!isChannelTimelineEvent(event, channelId, includeReplies)) continue;
     const broadcast =
-      channelReply &&
-      event.tags.some(([name, value]) => name === "broadcast" && value === "1");
-    if (channelReply && !broadcast) continue;
+      !includeReplies && isChannelReply(event) && isBroadcastTag(event);
     const aux = overlays.get(event.id) ?? [];
     if (deleted(event)) continue;
     if (event.kind === 48100 || event.kind === 48103) {
@@ -559,10 +585,10 @@ export function foldMessages(
       if (!attachmentNames.has(url)) attachmentNames.set(url, name);
     const authorId = messageAuthor(event, signingAuthority);
     const mediaTargets = event.tags.filter(
-      (tag) => tag.length === 2 && tag[0] === MEDIA_TARGET_TAG,
+      (tag) => tag[0] === MEDIA_TARGET_TAG,
     );
     const mediaTargetUrl =
-      mediaTargets.length === 1
+      mediaTargets.length === 1 && mediaTargets[0]?.length === 2
         ? safeMessageUrl(mediaTargets[0]?.[1] ?? "")
         : undefined;
     const pluginRequest = pluginRequestId(event);
@@ -583,6 +609,7 @@ export function foldMessages(
     const audience = messageAudience(event);
     const relayed = relayedFromClaim(event);
     const thread = threadReference(event);
+    const teams = readTeamMentions(event.tags);
     rows.push(
       Object.freeze({
         id: event.id,
@@ -590,7 +617,9 @@ export function foldMessages(
         threadRootId: thread?.rootId,
         replyParentId: thread?.parentId,
         ...(broadcast && thread ? { channelBroadcast: true as const } : {}),
-        ...(mediaTargetUrl ? { mediaTargetUrl } : {}),
+        ...(mediaTargets.length
+          ? { mediaTargetUrl: mediaTargetUrl ?? null }
+          : {}),
         sentFromThread: sentFromThread(event),
         authorId,
         ...(authorId !== event.pubkey ? { signerId: event.pubkey } : {}),
@@ -721,6 +750,7 @@ export function foldMessages(
             ),
           ),
         ]),
+        ...(teams.length ? { teamMentions: freezeArray(teams) } : {}),
         ...(attachmentEvent !== event
           ? { attachmentSourceId: attachmentEvent.id }
           : {}),

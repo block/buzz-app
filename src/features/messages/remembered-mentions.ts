@@ -10,6 +10,7 @@ export function rememberedMentions(
   session: ComposerSession,
   draft: MentionDraft,
   notified: readonly string[],
+  target?: string,
 ): MentionDraft {
   const agents = knownAgentPubkeys(
     session.profiles.snapshot(),
@@ -24,6 +25,7 @@ export function rememberedMentions(
             !archivedMention(session, item.pubkey),
         )
       : [],
+    target,
   );
 }
 
@@ -35,6 +37,7 @@ export function rememberedMentions(
 export function seedMentions(
   session: ComposerSession,
   seed: Pick<ChannelMessage, "mentions">,
+  target?: string,
 ): MentionDraft {
   const profiles = session.profiles.snapshot();
   const choices = session.agentChoices.snapshot().identities;
@@ -44,7 +47,12 @@ export function seedMentions(
       choices.find((agent) => agent.pubkey === pubkey)?.name;
     return name ? [{ pubkey, name }] : [];
   });
-  return rememberedMentions(session, followupDraft(candidates), seed.mentions);
+  return rememberedMentions(
+    session,
+    followupDraft(candidates),
+    seed.mentions,
+    target,
+  );
 }
 
 /** Whether the evidence classifying a message's tagged keys has settled: the
@@ -63,26 +71,6 @@ export function seedEvidenceSettled(
       profiles.has(pubkey) ||
       choices.identities.some((agent) => agent.pubkey === pubkey),
   );
-}
-
-/** The viewer's latest top-level message in a channel window: the seed for a
- * channel, Huddle, DM or Solo composer. Replies seed their thread instead, and
- * the Huddle and membership rows the viewer signs are not messages. */
-export function latestOwnMessage(
-  viewer: string,
-  rows: readonly ChannelMessage[],
-): ChannelMessage | undefined {
-  for (let index = rows.length - 1; index >= 0; index--) {
-    const row = rows[index];
-    if (
-      row &&
-      row.authorId === viewer &&
-      !row.threadRootId &&
-      !row.huddle &&
-      !row.membership
-    )
-      return row;
-  }
 }
 
 /** Who a Solo chat's toolbar holds before it has an audience, whatever the

@@ -120,6 +120,49 @@ it("recognizes a clean starting title from signed recipient tags without strippi
   expect(save).toHaveBeenCalledOnce();
 });
 
+it.each([
+  ["with a note", "@Agent look at this", "look at this"],
+  ["alone", "", "Chat"],
+])(
+  "names a chat that started with a forward sent %s",
+  async (_, note, title) => {
+    const { forwardBody, forwardTag } = await import(
+      "../relay/forwarded-message"
+    );
+    const snapshot = {
+      id: "2".repeat(64),
+      channelId: "other",
+      authorId: second,
+      authorName: "Blake",
+      createdAt: 50,
+      content: "The original message",
+    };
+    const sent = {
+      ...event,
+      content: forwardBody(snapshot, note),
+      tags: [...event.tags, forwardTag(snapshot)],
+    };
+    const save = vi.fn();
+    const relay = connection(() => ({
+      status: "ready",
+      viewer: owner,
+      session: {
+        channels: soloChannels,
+        read: async () => [sent],
+        profiles: { snapshot: () => new Map([[first, { name: "Agent" }]]) },
+        agentChoices: { snapshot: () => ({ identities: [] }) },
+        channelDetails: {
+          available: true,
+          load: async () => ({ name: title, canEdit: true }),
+          save,
+        },
+      },
+    }));
+    await nameSoloChat(relay, owner, first, sent, "Useful title");
+    expect(save).toHaveBeenCalledOnce();
+  },
+);
+
 it.each(["bold", "bullet_list"])(
   "a %s first draft and its sent message agree on the starting title",
   async (format) => {

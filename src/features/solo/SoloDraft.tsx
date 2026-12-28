@@ -1,5 +1,5 @@
 import { MAX_QUIET, QUIET_LIMIT } from "../messages/quiet-mentions";
-import { hostComposerProvenance } from "../messages/mention-draft";
+import { draftTeams, hostComposerProvenance } from "../messages/mention-draft";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
 import { linkedDraftKey, readLinkedChat, type LinkedChat } from "./linked-chat";
 import {
@@ -716,42 +716,45 @@ function SoloDraftEditor({
         recipients,
       );
       try {
-        signMessageTokens(draftTokens(draft), () =>
-          sendWithOwnerMentions(
-            session,
-            explicitRecipientIds?.filter((id) => recipients.includes(id)),
-            () =>
-              forward
-                ? session.messages.forward(
-                    channelId,
-                    forward.row,
-                    forward.name,
-                    text,
-                    undefined,
-                    {
-                      mentions: recipients,
-                      references,
-                      attachments: uploaded,
-                      picks: firstPicks,
-                    },
-                  )
-                : references.length || Object.keys(firstPicks).length
-                  ? session.messages.send(
+        signMessageTokens(
+          draftTokens(draft),
+          () =>
+            sendWithOwnerMentions(
+              session,
+              explicitRecipientIds?.filter((id) => recipients.includes(id)),
+              () =>
+                forward
+                  ? session.messages.forward(
                       channelId,
+                      forward.row,
+                      forward.name,
                       text,
-                      recipients,
-                      uploaded,
                       undefined,
-                      references,
-                      firstPicks,
+                      {
+                        mentions: recipients,
+                        references,
+                        attachments: uploaded,
+                        picks: firstPicks,
+                      },
                     )
-                  : session.messages.send(
-                      channelId,
-                      text,
-                      recipients,
-                      ...(uploaded.length ? [uploaded] : []),
-                    ),
-          ),
+                  : references.length || Object.keys(firstPicks).length
+                    ? session.messages.send(
+                        channelId,
+                        text,
+                        recipients,
+                        uploaded,
+                        undefined,
+                        references,
+                        firstPicks,
+                      )
+                    : session.messages.send(
+                        channelId,
+                        text,
+                        recipients,
+                        ...(uploaded.length ? [uploaded] : []),
+                      ),
+            ),
+          draftTeams(draft),
         );
         files.clear();
         writeView(

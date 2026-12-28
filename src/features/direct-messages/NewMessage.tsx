@@ -27,13 +27,14 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { attachmentMessage } from "../relay/attachments";
+import { attachmentMessage, imetaAttachments } from "../relay/attachments";
 import type { OutgoingEvent } from "../relay/outbox";
 import type { RelaySession } from "../relay/session";
 import type { ConversationExtensions } from "../conversation/contracts";
 import { DraftMentionRoster } from "../messages/draft-mention-roster";
 import { reserveDirectMessageMentions } from "../messages/mention-admission";
 import {
+  MAX_ATTACHMENT_FILES,
   attachmentDraft,
   clearAttachmentDraft,
   subscribeAttachmentDraftCounts,
@@ -42,9 +43,19 @@ import {
 } from "../messages/attachment-draft";
 import { MessageComposer } from "../messages/MessageComposer";
 import {
+  FORWARD_TAG,
+  forwardTag,
+  snapshotMessage,
+} from "../relay/forwarded-message";
+import { TOO_OLD_TO_RETRY, tooOldToRetry } from "../messages/delivery";
+import { signMessageTokens } from "../messages/message-tokens";
+import {
+  draftTeams,
   hasDraftContent,
+  joinDrafts,
   mentionDraft,
   newConversationDraft,
+  savedDraft,
   type MentionDraft,
 } from "../messages/mention-draft";
 import {
@@ -74,6 +85,14 @@ const recoveryKey = "direct-message:new";
  * note, so they must not find it: there it stays a failed message in the DM,
  * which retries as it is. */
 const forwardRecoveryKey = "direct-message:new-forward";
+/** The send too old to retry whose message is already in its draft. */
+const STALE_KEPT = "direct-message:stale-kept";
+const DRAFT_NOT_KEPT =
+  "Your draft couldn’t be kept for its recipients. Try again.";
+const noRoom = (people: readonly Recipient[]) =>
+  `Your unsent message to ${people.map((person) => person.name).join(", ")} doesn’t fit in your newer draft to them. Remove some of that draft’s files or text, then send again.`;
+const FILES_RETURNED =
+  "Files from the message that wasn’t sent are back in this draft. Check them, then send again.";
 /** Where the draft to `people` is kept, shown or not. A draft to nobody yet,
  * which only earlier builds saved, keeps the page's former single key. */
 const draftKeyFor = ([first, ...rest]: readonly Recipient[]) =>
@@ -208,6 +227,11 @@ function recovered(operations: readonly OutgoingEvent[], viewer?: string) {
   };
 }
 
+/** Whether every retry of `item` is refused because it is too old. */
+const refused = (item: OutgoingEvent | undefined) =>
+  !!item &&
+  tooOldToRetry({ delivery: item.delivery, deliveryError: item.error });
+
 /** Recipient-first conversation that can open directly or send through the durable outbox. */
 export function NewMessage({
   session,
@@ -222,6 +246,7 @@ export function NewMessage({
   intent,
   workspace,
   starred,
+  onOpenProfile,
 }: {
   session: RelaySession;
   scope: string;
@@ -243,6 +268,8 @@ export function NewMessage({
     intent?: "reply",
   ): void;
   onStarted(channelId: string, messageId: string): void;
+  /** Opens a recipient's profile from this page. */
+  onOpenProfile?: ((target: string) => boolean) | undefined;
 }) {
   // A message held for delivery or retry stays a Back stop even when its
   // draft view is gone or it carries only attachments.
@@ -340,6 +367,11 @@ export function NewMessage({
   }, [draftChannel]);
   const attempt = useRef<AbortController | null>(null);
   const outbox = session.outbox;
+  const sendRecord = (id: string | undefined) =>
+    outbox?.snapshot().find((item) => item.event.id === id);
+  /** Whether a held send can be edited, and replaced once it is. */
+  const editable = (id: string) =>
+    session.directMessages.delivery(id) === "failed" || refused(sendRecord(id));
   const operations = useSyncExternalStore(
     outbox?.subscribe ?? noSubscribe,
     outbox?.snapshot ?? emptySnapshot,
@@ -352,8 +384,11 @@ export function NewMessage({
     /* Readiness presents invalid recovery. */
   }
   held.current = !!pending;
-  const failed =
-    pending && session.directMessages.delivery(pending.id) === "failed";
+  const record = sendRecord(pending?.id);
+  // Every retry of this send is refused, so it is edited like a failed one
+  // and Send replaces it instead of retrying it.
+  const stale = refused(record);
+  const failed = pending && editable(pending.id);
   const locked = !ready || !!busy || (!!pending && !failed);
   const keeping = { session, scope, channel: draftChannel };
   // Attaching saves no text, so files alone get a record of their own, or
@@ -430,9 +465,12 @@ export function NewMessage({
           recovered(outbox?.snapshot() ?? [], session.viewer) ??
           initialLegacy.current;
         if (saved) {
-          const editable =
-            session.directMessages.delivery(saved.id) === "failed";
-          const people = editable
+          const stale = refused(
+            outbox?.snapshot().find((item) => item.event.id === saved.id),
+          );
+          const failed =
+            stale || session.directMessages.delivery(saved.id) === "failed";
+          const people = failed
             ? validRecipients(
                 readView(scope, "direct-message:recipients", saved.people),
                 session.viewer,
@@ -446,9 +484,18 @@ export function NewMessage({
               );
           setRecipients(people);
           setDraftFor(owner);
+          // Once the page has moved on from a stale send, its message is the
+          // draft to its own recipients, never to whoever is in To now. Once
+          // it is in that draft, deleting the draft deletes it too.
+          const unsaved =
+            stale &&
+            (keyFor(owner) !== saved.recipients ||
+              readView(scope, STALE_KEPT, "") === saved.id)
+              ? ""
+              : saved.draft;
           setRestoredDraft(
-            editable
-              ? mentionDraft(readView(scope, draftKeyFor(owner), saved.draft))
+            failed
+              ? mentionDraft(readView(scope, draftKeyFor(owner), unsaved))
               : saved.draft,
           );
         }
@@ -488,6 +535,50 @@ export function NewMessage({
         "A selected agent is no longer available. Remove it or refresh its details and try again.",
       );
   }
+  // A send too old to retry may hold the only full copy of its message, if a
+  // draft save failed, while the saved draft may hold a newer edit. Once per
+  // send, before it can be edited or released, its own recipients' draft gets
+  // everything in both. Until they fit in one draft, the send keeps its part.
+  function staleDraft() {
+    if (!stale || !pending || readView(scope, STALE_KEPT, "") === pending.id)
+      return;
+    const { id, people, attachments, draft } = pending;
+    const own = draftKeyFor(people);
+    const joined = joinDrafts(draft, mentionDraft(readView(scope, own, "")));
+    const files = keptFiles(keeping, own);
+    const missing = imetaAttachments(attachments).filter(
+      ({ url }) => !files.snapshot().some((file) => file.uploaded?.url === url),
+    );
+    const fits =
+      files.snapshot().length + missing.length <= MAX_ATTACHMENT_FILES &&
+      mentionDraft(joined).text === joined.text;
+    const keep = (text = joined) => {
+      for (const upload of missing) files.addUploaded(upload);
+      saveDraft(keeping, own, text);
+      if (!writeView(scope, STALE_KEPT, id)) throw new Error(DRAFT_NOT_KEPT);
+    };
+    return { own, people, joined, missing, fits, keep };
+  }
+  const staleShown = useRef("");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Once each time a draft is shown while a send too old to retry still holds its message.
+  useEffect(() => {
+    if (!ready || busy) return;
+    const kept = staleDraft();
+    const shown = `${pending?.id} ${draftKey}`;
+    // Not again after a refused Send, which would undo edits made since.
+    if (!kept || staleShown.current === shown) return;
+    staleShown.current = shown;
+    // Shown even if it can't be saved; leaving it or its send then tries again.
+    if (kept.own === draftKey) {
+      setRestoredDraft(kept.joined);
+      setDraftRevision((revision) => revision + 1);
+    }
+    try {
+      if (kept.fits) kept.keep();
+    } catch {
+      /* The send still holds it. */
+    }
+  }, [ready, busy, stale, pending?.id, draftKey]);
   // Each draft is kept under its recipients, listed in Drafts & sent, and the
   // page shows the one to the people in To. Choosing someone to message, or
   // to start a new message, shows their draft, or an empty one. Editing To
@@ -502,10 +593,12 @@ export function NewMessage({
     const to = draftKeyFor(next);
     if (to !== draftKey) {
       try {
+        const kept = staleDraft();
+        if (kept?.fits) kept.keep();
         if (!written(keeping, to) && (!chosen || !draftFor.length))
           moveDraft(keeping, draftKey, to);
       } catch {
-        setError("Your draft couldn’t be kept for its recipients. Try again.");
+        setError(DRAFT_NOT_KEPT);
         return;
       }
       draftEdited(undefined);
@@ -526,8 +619,9 @@ export function NewMessage({
   // it, so returning to a visit (Back, reload, closing Settings) keeps the
   // recipients chosen since, and choosing someone again addresses it anew. A
   // message held for delivery, even a failed one, keeps its recipients, so a
-  // retry never reaches someone new. A choice made while a send is under way
-  // waits for it, so the send keeps its recipients and the choice is not lost.
+  // retry never reaches someone new; one too old to retry does not. A choice
+  // made while a send is under way waits for it, so the send keeps its
+  // recipients and the choice is not lost.
   // With To already filled, the caret starts in the message.
   // biome-ignore lint/correctness/useExhaustiveDependencies: Each choice addresses the draft once, after its restore and any send under way.
   useEffect(() => {
@@ -535,7 +629,7 @@ export function NewMessage({
     writeView(scope, "direct-message:addressed-at", intent.at);
     const to = intent.to.filter((key) => key !== session.viewer);
     // A new message is a choice of nobody yet; only yourself is no choice.
-    if (pending || (intent.to.length && !to.length)) return;
+    if ((pending && !stale) || (intent.to.length && !to.length)) return;
     const profiles = session.profiles.snapshot();
     void session.profiles.ensure(to).catch(() => {});
     change(
@@ -593,23 +687,58 @@ export function NewMessage({
         uploaded,
         uploaded[0]?.url,
       ).tags;
-      if (current && session.directMessages.delivery(current.id) === "failed")
-        validateAgents();
-      if (
-        current &&
-        (current.recipients !== key ||
+      const record = sendRecord(current?.id);
+      if (current && editable(current.id)) validateAgents();
+      // The copy of its source a forward would carry now. The composer shows
+      // this one, so a source edited since the send failed is an edit too.
+      const copy = forward
+        ? forwardTag(
+            snapshotMessage(
+              forward.row,
+              forward.name,
+              session.profiles.snapshot(),
+            ),
+          )[2]
+        : undefined;
+      const replacing =
+        !!current &&
+        (refused(record) ||
+          current.recipients !== key ||
           JSON.stringify(mentionDraft(restoreChatLinks(current.draft))) !==
             JSON.stringify(mentionDraft(restoreChatLinks(draft))) ||
-          (files &&
+          (!!files &&
             JSON.stringify(current.attachments) !==
-              JSON.stringify(attachments)))
-      ) {
-        if (session.directMessages.delivery(current.id) !== "failed")
+              JSON.stringify(attachments)) ||
+          (!!copy &&
+            copy !==
+              record?.event.tags.find(([name]) => name === FORWARD_TAG)?.[2]));
+      // Before anything is replaced: a new message never drops its forward.
+      if ((!current || replacing) && draft.forward && !forward)
+        throw new Error(
+          "Couldn't load the forwarded message. Remove it or try pasting again.",
+        );
+      if (current && replacing) {
+        if (!editable(current.id))
           throw new Error(
             "Retry the earlier message to confirm its delivery before editing.",
           );
         validateAgents();
-        await outbox?.dismiss(current.id);
+        if (refused(record)) {
+          // Until the new message is queued, its draft is the only copy.
+          const kept = staleDraft();
+          if (kept && !kept.fits) throw new Error(noRoom(kept.people));
+          const own = kept?.own === draftKey;
+          kept?.keep(own ? savedDraft(draft) : undefined);
+          if (own && kept.missing.length) throw new Error(FILES_RETURNED);
+          saveDraft(keeping, draftKey, savedDraft(draft));
+        }
+        await outbox?.dismiss(
+          current.id,
+          record?.recovery?.key === recoveryKey ||
+            record?.recovery?.key === forwardRecoveryKey
+            ? record.recovery
+            : undefined,
+        );
         controller.signal.throwIfAborted();
         current = undefined;
         setLegacy(undefined);
@@ -650,35 +779,40 @@ export function NewMessage({
         const messageId = sendWithOwnerMentions(
           session,
           explicitRecipientIds?.filter((key) => members.has(key)),
-          () => {
-            const recovery = {
-              key: forward ? forwardRecoveryKey : recoveryKey,
-              value: JSON.stringify({
-                people: recipients.map(recipientView),
-                draft: newConversationDraft(draft),
-                ...(workspace ? { workspace } : {}),
-                ...(starred ? { starred } : {}),
-                ...(forward ? { files: uploaded.length } : {}),
-              }),
-            };
-            return forward
-              ? session.messages.forward(
-                  id,
-                  forward.row,
-                  forward.name,
-                  content,
-                  recovery,
-                  { mentions, references, attachments: uploaded },
-                )
-              : session.messages.send(
-                  id,
-                  content,
-                  mentions,
-                  uploaded,
-                  recovery,
-                  references,
-                );
-          },
+          () =>
+            signMessageTokens(
+              [],
+              () => {
+                const recovery = {
+                  key: forward ? forwardRecoveryKey : recoveryKey,
+                  value: JSON.stringify({
+                    people: recipients.map(recipientView),
+                    draft: newConversationDraft(draft),
+                    ...(workspace ? { workspace } : {}),
+                    ...(starred ? { starred } : {}),
+                    ...(forward ? { files: uploaded.length } : {}),
+                  }),
+                };
+                return forward
+                  ? session.messages.forward(
+                      id,
+                      forward.row,
+                      forward.name,
+                      content,
+                      recovery,
+                      { mentions, references, attachments: uploaded },
+                    )
+                  : session.messages.send(
+                      id,
+                      content,
+                      mentions,
+                      uploaded,
+                      recovery,
+                      references,
+                    );
+              },
+              draftTeams(draft),
+            ),
         );
         current = {
           id: messageId,
@@ -795,6 +929,7 @@ export function NewMessage({
         initiallyOpen={!addressing}
         onComplete={focusComposer}
         onTyped={setTyped}
+        onOpenProfile={onOpenProfile}
       />
       <div className={styles.blank} data-new-message-body="">
         {existing ? (
@@ -863,23 +998,10 @@ export function NewMessage({
             Retry send
           </Button>
         )}
-        {pending &&
-          failed &&
-          pending.draft.forward &&
-          // The saved message goes to the people it was written for; other
-          // recipients make it a new message, which the composer sends.
-          pending.recipients === keyFor(recipients) && (
-            // Sending from the composer loads the forward's source again. The
-            // message already holds its copy, so it can go out without one.
-            <Button
-              type="button"
-              disabled={!!busy}
-              onClick={() => pending && void send(pending.draft)}
-            >
-              Retry without changes
-            </Button>
-          )}
-        {error && (
+        {stale && !busy && pending?.recipients === keyFor(recipients) && (
+          <p role="status">{TOO_OLD_TO_RETRY}</p>
+        )}
+        {error && !(stale && error === record?.error) && (
           <div role="alert">
             <p>{error}</p>
             {pending && !failed && (
@@ -951,6 +1073,20 @@ function written(keeping: Keeping, key: string) {
     mentionDraft(readView<unknown>(keeping.scope, key, null)),
     keptFiles(keeping, key).snapshot().length,
   );
+}
+/** Saves `draft` and the files at `key`, or throws unless all of it is kept. */
+function saveDraft(keeping: Keeping, key: string, draft: MentionDraft) {
+  const { scope } = keeping;
+  const files = keptFiles(keeping, key)
+    .snapshot()
+    .flatMap((file) => (file.uploaded ? [file.uploaded] : []));
+  if (
+    // Too long to be read back.
+    mentionDraft(draft).text !== draft.text ||
+    !writeView(scope, key, newConversationDraft(draft)) ||
+    (files.length && !writeView(scope, `${key}:files`, files))
+  )
+    throw new Error(DRAFT_NOT_KEPT);
 }
 /** Moves the draft at `from` to `to`, which holds none, or leaves both. */
 function moveDraft(keeping: Keeping, from: string, to: string) {

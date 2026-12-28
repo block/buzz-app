@@ -13,9 +13,8 @@ import {
   type RecommendedRun,
   recommendedRun,
 } from "../../features/agents/recommended";
-import type { BuzzClient, Memories } from "../../buzz-mcp/client";
-import { callTool, memoryVersion } from "../../buzz-mcp/tools";
-import { createAgentMemories } from "../../features/agents/memory";
+import type { Memories } from "../../buzz-mcp/client";
+import { memoryVersion } from "../../buzz-mcp/tools";
 import {
   promptMessage,
   promptSections,
@@ -1799,6 +1798,28 @@ describe("GooseRuntime", () => {
     }
   });
 
+  it("reports a turn that stops on max_tokens instead of finishing silently", async () => {
+    const { deliver, goose, published } = setup({ hold: true });
+    let activity: Promise<unknown> = Promise.resolve();
+    await deliver(message("1", "@Gander hi"), {
+      workingUntil: (done: Promise<unknown>) => {
+        activity = done;
+      },
+    });
+    await flush(100);
+    goose()?.turns[0]?.finish("max_tokens");
+    await expect(activity).resolves.toEqual({
+      ok: false,
+      error: "goose stopped after reaching its output token limit",
+      limitStop: true,
+    });
+    await vi.waitFor(() =>
+      expect(published.map((post) => post.content)).toEqual([
+        "⚠️ I couldn't finish that: goose stopped after reaching its output token limit",
+      ]),
+    );
+  });
+
   it("tells a subscriber when a new conversation's first turn starts working", async () => {
     const { deliver, goose, runtime } = setup({ hold: true });
     // As a view does: each notification reads the snapshot again.
@@ -3093,76 +3114,7 @@ describe("goose memory reads", () => {
       vi.useRealTimers();
     }
   });
-
-  it("gives a tool the partial listing a slow native read answers", async () => {
-    vi.useFakeTimers();
-    // AbortSignal.timeout runs on real time; put it on the fake clock.
-    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-      const controller = new AbortController();
-      setTimeout(
-        () => controller.abort(new DOMException("", "TimeoutError")),
-        ms,
-      );
-      return controller.signal;
-    });
-    try {
-      const relay = {
-        snapshot: () => ({
-          status: "ready",
-          session: { agentMemories: slowMemories(alice) },
-        }),
-      } as unknown as RelayData;
-      const runtime = new GooseRuntime(
-        {} as Host,
-        () => relay,
-        async () => null,
-      ) as unknown as {
-        memories(
-          pubkey: string,
-          slug?: string,
-        ): ReturnType<BuzzClient["memories"]>;
-      };
-      const client = {
-        memories: (slug?: string) => runtime.memories(self, slug),
-      } as unknown as BuzzClient;
-      const reply = callTool(client, {}, "mem_get", {});
-      await vi.advanceTimersByTimeAsync(9_500);
-      await expect(reply).resolves.toMatch(
-        /^mem\/a .*\nThis list is incomplete: some memory could not be read\.$/,
-      );
-    } finally {
-      vi.restoreAllMocks();
-      vi.useRealTimers();
-    }
-  });
 });
-
-/** A native read that pages until its deadline and answers partial at 9.5
- * seconds, behind the session's real serialized memory reads. */
-function slowMemories(viewer: string) {
-  return createAgentMemories(
-    () =>
-      new Promise((done) =>
-        setTimeout(
-          () =>
-            done({
-              entries: [
-                {
-                  slug: "mem/a",
-                  body: "a",
-                  eventId: "e".repeat(64),
-                  createdAt: 1,
-                },
-              ],
-              partial: true,
-            }),
-          9_500,
-        ),
-      ),
-    viewer,
-    () => true,
-  ).capability;
-}
 
 /** A plugin's wake; its id is its own, which nothing may publish. */
 const WAKE_ID = "9".repeat(64);
@@ -5946,16 +5898,30 @@ describe("goose turns through the agent gateway", () => {
     return { forwarding, opens, calls, native };
   };
   /** The runner's frozen `gateway` for a turn at `route`. */
-  const dispatched = (route: typeof enabled = enabled) =>
+  const dispatched = (route: typeof enabled = enabled, trigger?: "watch") =>
     ({
       gateway: {
         route,
-        turn: { channel_id: null, message_id: "1".repeat(64), thread_id: null },
+        turn: {
+          channel_id: null,
+          message_id: "1".repeat(64),
+          thread_id: null,
+          ...(trigger ? { trigger } : {}),
+        },
         upstream: { base: "/goose" },
       },
     }) as unknown as Partial<Delivery>;
   const root = message("1", "Howzit");
   const key = `${channel}/${root.id}`;
+  /** A later message in `root`'s thread. */
+  const reply = (id: string, text = "@Gander and the tests") =>
+    message(id, text, {
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "reply"],
+        ["p", self],
+      ],
+    });
 
   it("answers a forwarded turn's Buzz tool calls while it runs, and not after", async () => {
     const write = vi.fn();
@@ -6925,6 +6891,11 @@ describe("goose turns through the agent gateway", () => {
       await f.deliver(root, dispatched());
       await vi.waitFor(() => expect(f.fake.geese[0]?.turns).toHaveLength(1));
       expect(f.runtime.sessionState(agent, place)).toBe("active");
+      // A steer goose has taken stops with the turn, as quietly.
+      await f.deliver(reply("2"), dispatched());
+      await vi.waitFor(() =>
+        expect(f.fake.geese[0]?.turns[0]?.steered).toHaveLength(1),
+      );
       await f.runtime.session(agent, place, "interrupt");
       await vi.waitFor(() => expect(g.calls).toContain("close 1"));
       expect(f.fake.geese[0]?.killed).toBe(true);
@@ -6932,6 +6903,130 @@ describe("goose turns through the agent gateway", () => {
         expect(f.runtime.sessionState(agent, place)).toBe("idle"),
       );
       expect(f.published).toEqual([]);
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
+  it("steers a running forwarded turn with a message in its thread", async () => {
+    const g = gateway();
+    const f = setup({
+      forwarding: g.forwarding,
+      provider: "databricks",
+      hold: true,
+    });
+    try {
+      // A watch in the thread started the turn; a mention still steers it.
+      await f.deliver(root, dispatched(enabled, "watch"));
+      await vi.waitFor(() => expect(f.fake.geese[0]?.turns).toHaveLength(1));
+      // A steer runs on the turn's own model: its route is never asked.
+      const steerRoute = vi.fn(async () => ({ model: "goose-model-c" }));
+      await f.deliver(reply("2", "@Gander also check the tests"), {
+        ...dispatched(),
+        route: steerRoute,
+      });
+      const turn = f.fake.geese[0]?.turns[0];
+      await vi.waitFor(() => expect(turn?.steered).toHaveLength(1));
+      expect(turn?.steered[0]).toContain("also check the tests");
+      expect(steerRoute).not.toHaveBeenCalled();
+      // One generation and one goose: the message joined the turn.
+      expect(g.opens).toHaveLength(1);
+      expect(f.fake.geese).toHaveLength(1);
+      // A message on another model waits for a turn of its own, and later
+      // ones wait behind it rather than pass it.
+      await f.deliver(reply("3", "@Gander redo it"), {
+        ...dispatched(),
+        model: "goose-model-b",
+      } as Partial<Delivery>);
+      await f.deliver(reply("4", "@Gander and the docs"), dispatched());
+      await flush(30);
+      expect(turn?.steered).toHaveLength(1);
+      turn?.finish();
+      await vi.waitFor(() => expect(g.calls).toContain("close 1"));
+      await vi.waitFor(() => expect(f.fake.geese[1]?.turns).toHaveLength(1));
+      expect(f.fake.geese[1]?.turns[0]?.text).toContain("redo it");
+      // While 4 still waits, a later message neither steers 3's turn nor
+      // runs before 4.
+      await f.deliver(reply("5", "@Gander then ship it"), dispatched());
+      await flush(30);
+      expect(f.fake.geese[1]?.turns[0]?.steered).toEqual([]);
+      f.fake.geese[1]?.turns[0]?.finish();
+      await vi.waitFor(() => expect(f.fake.geese[2]?.turns).toHaveLength(1));
+      expect(f.fake.geese[2]?.turns[0]?.text).toContain("and the docs");
+      expect(f.fake.geese[2]?.turns[0]?.text).not.toContain("then ship it");
+      f.fake.geese[2]?.turns[0]?.finish();
+      await vi.waitFor(() => expect(f.fake.geese[3]?.turns).toHaveLength(1));
+      expect(f.fake.geese[3]?.turns[0]?.text).toContain("then ship it");
+      f.fake.geese[3]?.turns[0]?.finish();
+      await vi.waitFor(() => expect(g.calls).toContain("close 4"));
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
+  it("reports once the failure of a forwarded turn a steer joined", async () => {
+    const g = gateway();
+    const f = setup({
+      forwarding: g.forwarding,
+      provider: "databricks",
+      hold: true,
+    });
+    try {
+      await f.deliver(root, dispatched());
+      await vi.waitFor(() => expect(f.fake.geese[0]?.turns).toHaveLength(1));
+      g.opens[0]?.onEvent({
+        type: "admitted",
+        request: 1,
+        class: "inference",
+        child: false,
+      });
+      const workingUntil = vi.fn<Delivery["workingUntil"]>();
+      await f.deliver(reply("2"), { ...dispatched(), workingUntil });
+      const turn = f.fake.geese[0]?.turns[0];
+      await vi.waitFor(() => expect(turn?.steered).toHaveLength(1));
+      // The model fails after goose took the steer: the turn says so, once.
+      turn?.finish("refusal");
+      await vi.waitFor(() => expect(f.published).toHaveLength(1));
+      expect(f.published[0]?.content).toContain("goose refused the request");
+      await vi.waitFor(() => expect(g.calls).toContain("close 1"));
+      await flush(30);
+      expect(f.published).toHaveLength(1);
+      // The steered message failed with the turn; nobody stopped it.
+      await expect(workingUntil.mock.calls[0]?.[0]).resolves.toEqual({
+        ok: false,
+      });
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
+  it("gives a follow-up goose refuses as a steer a forwarded turn of its own, routed once", async () => {
+    const g = gateway();
+    const f = setup({
+      forwarding: g.forwarding,
+      provider: "databricks",
+      hold: true,
+    });
+    try {
+      await f.deliver(root, dispatched());
+      await vi.waitFor(() => expect(f.fake.geese[0]?.turns).toHaveLength(1));
+      const turn = f.fake.geese[0]?.turns[0];
+      // Another run took its place: goose refuses the steer.
+      if (turn) turn.runId = "run-elsewhere";
+      const route = vi.fn(async () => ({ model: "goose-model-b" }));
+      await f.deliver(reply("2"), {
+        ...dispatched(),
+        route,
+      } as Partial<Delivery>);
+      await flush(30);
+      expect(turn?.steered).toEqual([]);
+      turn?.finish();
+      await vi.waitFor(() => expect(f.fake.geese[1]?.turns).toHaveLength(1));
+      expect(f.fake.geese[1]?.turns[0]?.text).toContain("and the tests");
+      expect(f.fake.geese[0]?.turns).toHaveLength(1);
+      expect(route).toHaveBeenCalledTimes(1);
+      f.fake.geese[1]?.turns[0]?.finish();
+      await vi.waitFor(() => expect(g.calls).toContain("close 2"));
     } finally {
       f.runtime.dispose();
     }

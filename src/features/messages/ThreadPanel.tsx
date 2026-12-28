@@ -3761,10 +3761,14 @@ function HeldRoot({
   children: ReactNode;
 }) {
   // One tree either way, so revealing the root keeps its row and media.
+  // Stay block boxes when unheld: `display: contents` rebuilds the root row,
+  // and WebKit first lays out a rebuilt container-query row (`.message`) at
+  // its padding alone (16 px, shorter than the 32 px loading row). That clamps
+  // `scrollTop`, which reads as reader scrolling and drops bottom follow.
   return (
-    <div className={held ? styles.threadRootHeld : styles.threadRoot}>
+    <div className={held ? styles.threadRootHeld : undefined}>
       <div
-        className={held ? styles.threadRootPlaceholder : styles.threadRoot}
+        className={held ? styles.threadRootPlaceholder : undefined}
         data-thread-root=""
         data-held-root={held ? "" : undefined}
         inert={held}

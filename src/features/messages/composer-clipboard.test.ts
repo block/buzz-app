@@ -794,6 +794,33 @@ it("takes only a list's own markers, so a title like Dr. is never dropped", () =
   ).toBe("Lee");
 });
 
+it("reads a list with an enormous start or thousands of items promptly", () => {
+  expect(
+    externalCopyDocument('<ol start="50000000000"><li>x</li></ol>', "a. x"),
+  ).toBeUndefined();
+  const count = 2000;
+  const items = "<li>x</li>".repeat(count);
+  const plain = Array.from({ length: count }, (_, i) => `${i + 1}. x`);
+  const copy = externalCopyDocument(`<ol>${items}</ol>`, plain.join("\n"));
+  expect(copy?.firstChild?.childCount).toBe(count);
+  // Words that can't fit the message aren't read for formatting.
+  expect(
+    externalCopyDocument("<b>long</b>", "long", "chat", false, 3),
+  ).toBeUndefined();
+});
+
+it("separates document paragraphs without leftover line breaks", () => {
+  for (const html of [
+    "<div><b>one</b></div><div><br></div><div>two</div>",
+    "<p><b>one</b></p><br><p>two</p>",
+    "<p><b>one</b></p><p></p><p>two</p>",
+    '<b>one</b><span data-stringify-type="paragraph-break"></span>two',
+  ])
+    expect(String(externalCopyDocument(html, "one\n\ntwo", "document"))).toBe(
+      'doc(paragraph(bold("one")), paragraph("two"))',
+    );
+});
+
 it("leaves this app's copies, unformatted HTML and other words to the other paste paths", () => {
   expect(
     externalCopyDocument('<div data-buzz-copy="composer"><b>x</b></div>', "x"),

@@ -853,12 +853,16 @@ function externalClipboardBody(html: string, plain?: string) {
     if (hiddenStylePattern.test(element.getAttribute("style") ?? ""))
       element.remove();
   }
-  // Slack uses empty paragraph-break spans instead of <br> or block tags.
+  // Slack uses empty paragraph-break spans instead of <br> or block tags, and
+  // shows each as a blank line.
   for (const br of body.querySelectorAll(
     '[data-stringify-type="paragraph-break"]',
   )) {
     if (!br.textContent)
-      br.replaceWith(body.ownerDocument.createTextNode("\n"));
+      br.replaceWith(
+        body.ownerDocument.createElement("br"),
+        body.ownerDocument.createElement("br"),
+      );
   }
   // Browser text/plain can include an inline image's alt text or Slack emoji
   // shortcodes. Preserve them as literal text before stripping attributes.
@@ -912,28 +916,30 @@ function styleBold(element: Element): boolean | undefined {
  * bold around it splits; removed once the copy is built. */
 const normalWeight = "data-normal-weight";
 
-/** `nodes` in bold, except text a normal-weight style takes back out: the bold
- * splits around it, as the source showed. */
-function boldRuns(html: Document, nodes: Node[]): Node[] {
+/** `nodes` in one mark, split around what can't take it: text a normal-weight
+ * style takes back out of bold, and links inside code, whose source code would
+ * show literally. */
+function markRuns(html: Document, mark: string, nodes: Node[]): Node[] {
+  const outside = { strong: `[${normalWeight}]`, code: "a" }[mark];
   const out: Node[] = [];
   let run: Node[] = [];
   const flush = () => {
     if (run.some((node) => node.textContent?.trim())) {
-      const strong = html.createElement("strong");
-      strong.append(...run);
-      out.push(strong);
+      const marked = html.createElement(mark);
+      marked.append(...run);
+      out.push(marked);
     } else out.push(...run);
     run = [];
   };
   for (const node of nodes) {
     if (
+      outside &&
       node instanceof Element &&
-      (node.hasAttribute(normalWeight) ||
-        node.querySelector(`[${normalWeight}]`))
+      (node.matches(outside) || node.querySelector(outside))
     ) {
       flush();
-      if (!node.hasAttribute(normalWeight))
-        node.replaceChildren(...boldRuns(html, [...node.childNodes]));
+      if (!node.matches(outside))
+        node.replaceChildren(...markRuns(html, mark, [...node.childNodes]));
       out.push(node);
     } else run.push(node);
   }
@@ -954,6 +960,101 @@ function styleMarks(element: Element): string[] | null {
   if (/(?:^|;)\s*text-decoration(?:-line)?\s*:[^;]*line-through/i.test(style))
     marks.push("s");
   return marks;
+}
+
+/** Whether a link's label reads as a web address of its own. */
+function isUrlLabel(text: string): boolean {
+  const label = text.trim();
+  return (
+    /^[a-z][a-z\d+.-]*:\/\/\S+$/i.test(label) ||
+    bareHostParts(label)[1]?.text === label
+  );
+}
+
+/** A link's label is one line of source text, so a line break or block inside
+ * it, as in a card that is one big link, becomes a space between its words. */
+function flattenLinkLabels(body: Element) {
+  const html = body.ownerDocument;
+  for (const anchor of body.querySelectorAll("a[href]")) {
+    const edges = anchor.querySelectorAll(`br, ${externalBlockChild}`);
+    if (!edges.length) continue;
+    for (const edge of edges) {
+      if (edge.tagName === "BR") {
+        edge.replaceWith(" ");
+        continue;
+      }
+      const span = html.createElement("span");
+      span.setAttribute("style", edge.getAttribute("style") ?? "");
+      span.append(" ", ...edge.childNodes, " ");
+      edge.replaceWith(span);
+    }
+    // One space between words, and none at the label's own edges.
+    const walker = html.createTreeWalker(anchor, NodeFilter.SHOW_TEXT);
+    const texts: Text[] = [];
+    while (walker.nextNode()) texts.push(walker.currentNode as Text);
+    let spaced = true;
+    for (const text of texts) {
+      text.data = text.data
+        .replace(/\s+/g, " ")
+        .replace(/^ /, spaced ? "" : " ");
+      if (text.data) spaced = text.data.endsWith(" ");
+    }
+    for (const text of texts.reverse()) {
+      text.data = text.data.trimEnd();
+      if (text.data) break;
+    }
+  }
+}
+
+/** Slack writes a sub-list as a sibling list with a deeper `data-indent`.
+ * Nest it in the item above, and rejoin the outer list after it. */
+function nestIndentedLists(body: Element) {
+  const indent = (list: Element) => Number(list.getAttribute("data-indent"));
+  let open: Element[] = [];
+  let last: Element | null = null;
+  for (const list of body.querySelectorAll(
+    "ul[data-indent], ol[data-indent]",
+  )) {
+    if (!last || list.previousElementSibling !== last || besideText(list))
+      open = [];
+    last = list;
+    while (open.length && indent(open.at(-1) as Element) > indent(list))
+      open.pop();
+    const above = open.at(-1);
+    if (above && indent(above) === indent(list)) {
+      const start = list.getAttribute("start");
+      if (
+        above.tagName === list.tagName &&
+        (!start ||
+          Number(start) ===
+            Number(above.getAttribute("start") ?? 1) + above.children.length)
+      ) {
+        above.append(...list.childNodes);
+        // The emptied list still marks where the next sibling belongs.
+        continue;
+      }
+      open.pop();
+    }
+    const parent = open.at(-1)?.lastElementChild;
+    if (parent?.tagName === "LI") {
+      const nested = list.cloneNode(false) as Element;
+      nested.append(...list.childNodes);
+      parent.append(nested);
+      open.push(nested);
+    } else open.push(list);
+  }
+  for (const list of body.querySelectorAll("[data-indent]:empty"))
+    list.remove();
+}
+
+/** Whether text sits between an element and the element before it. */
+function besideText(element: Element): boolean {
+  let node = element.previousSibling;
+  while (node && !(node instanceof Element)) {
+    if (node.textContent?.trim()) return true;
+    node = node.previousSibling;
+  }
+  return false;
 }
 
 /** One external node as the semantic HTML this app copies. */
@@ -984,7 +1085,7 @@ function externalSemantic(node: Node, mode: ComposerMarkdownMode): Node[] {
     return created;
   };
   const wrap = (mark: string) => {
-    children = mark === "strong" ? boldRuns(html, children) : [element(mark)];
+    children = markRuns(html, mark, children);
   };
   // A block's own style marks its text, as a paragraph styled bold in Docs.
   const styleText = () => {
@@ -1012,7 +1113,9 @@ function externalSemantic(node: Node, mode: ComposerMarkdownMode): Node[] {
   }
   if (tag === "A") {
     const href = safeLinkUrl(node.getAttribute("href") ?? "");
-    if (href && node.textContent?.trim()) {
+    // A label that is itself a URL stays text: it links to what it shows, so
+    // a copy can't disguise another address behind it.
+    if (href && node.textContent?.trim() && !isUrlLabel(node.textContent)) {
       // A link's label is source text here, so marks over its whole label
       // move outside it: <a><b>x</b></a> reads as <b><a>x</a></b> does.
       const outer: string[] = [];
@@ -1050,7 +1153,9 @@ const externalBlockChild =
 const bulletMarker = /[-*+\u2022\u25cf\u25cb\u25e6\u25aa\u00b7][ \t]+/y;
 const orderedMarker = /(\d+|[a-z]{1,4})[.)][ \t]+/iy;
 
-function romanNumeral(value: number): string {
+function romanNumeral(value: number): string | undefined {
+  // Numerals stop at 3,999; a page can state any `start`.
+  if (value > 3999) return;
   const numerals: [number, string][] = [
     [1000, "m"],
     [900, "cm"],
@@ -1082,29 +1187,34 @@ function alphaLabel(value: number): string {
   return out;
 }
 
+/** Each ordered list item's number. */
+function itemNumbers(copy: Element): Map<Element, number> {
+  const numbers = new Map<Element, number>();
+  for (const list of copy.querySelectorAll("ol")) {
+    const start = Number.parseInt(list.getAttribute("start") ?? "1", 10);
+    let number = Number.isFinite(start) ? start : 1;
+    for (const child of list.children)
+      if (child.tagName === "LI") numbers.set(child, number++);
+  }
+  return numbers;
+}
+
 /** Where a list item's marker ends in the plain text at `at`, or undefined
  * when none is there. A bullet list accepts only bullet markers; an ordered
- * list accepts only its own item's number, letter or numeral, so a word like
+ * list accepts only its own item's `number`, letter or numeral, so a word like
  * "Dr." is never taken for a marker. */
 function listMarkerEnd(
-  item: Element | undefined,
+  number: number | undefined,
   text: string,
   at: number,
 ): number | undefined {
-  const list = item?.parentElement;
-  if (item && list?.tagName === "OL") {
+  if (number !== undefined) {
     orderedMarker.lastIndex = at;
     const label = orderedMarker.exec(text)?.[1]?.toLowerCase();
     if (!label) return;
-    const start = Number.parseInt(list.getAttribute("start") ?? "1", 10);
-    const index =
-      (Number.isFinite(start) ? start : 1) +
-      [...list.children]
-        .filter((child) => child.tagName === "LI")
-        .indexOf(item);
     const matches = /^\d+$/.test(label)
-      ? Number(label) === index
-      : label === alphaLabel(index) || label === romanNumeral(index);
+      ? Number(label) === number
+      : label === alphaLabel(number) || label === romanNumeral(number);
     return matches ? orderedMarker.lastIndex : undefined;
   }
   bulletMarker.lastIndex = at;
@@ -1115,27 +1225,37 @@ type CopyMark = {
   kind: "block" | "item" | "open" | "close";
   element?: Element;
 };
-type CopyWord = { gap: string; marks: CopyMark[]; word: string };
+/** `loose` when the space before a word is inside a link's one-line label,
+ * where the plain text may break the line. */
+type CopyWord = {
+  gap: string;
+  marks: CopyMark[];
+  word: string;
+  loose: boolean;
+};
 
 /** The rebuilt copy's words, each with the whitespace and structure before it. */
 function copyWords(copy: Element): CopyWord[] {
   const words: CopyWord[] = [];
-  let current: CopyWord = { gap: "", marks: [], word: "" };
+  const blank = () => ({ gap: "", marks: [], word: "", loose: false });
+  let current: CopyWord = blank();
   const emit = () => {
     if (!current.word) return;
     words.push(current);
-    current = { gap: "", marks: [], word: "" };
+    current = blank();
   };
   const mark = (value: CopyMark) => {
     emit();
     current.marks.push(value);
   };
+  let inLink = false;
   const walk = (node: Node) => {
     if (node.nodeType === Node.TEXT_NODE) {
       for (const character of (node as Text).data) {
         if (/\s/.test(character)) {
           emit();
           current.gap += character;
+          current.loose ||= inLink;
         } else current.word += character;
       }
       return;
@@ -1156,7 +1276,10 @@ function copyWords(copy: Element): CopyWord[] {
       mark({ kind: "open", element: node });
     if (block) mark({ kind: "block" });
     if (node.tagName === "LI") mark({ kind: "item", element: node });
+    const outer = inLink;
+    inLink ||= node.tagName === "A";
     for (const child of node.childNodes) walk(child);
+    inLink = outer;
     if (block) mark({ kind: "block" });
     if (node.tagName === "PRE") mark({ kind: "close" });
   };
@@ -1172,7 +1295,7 @@ const newlines = (value: string) => value.split("\n").length - 1;
  * with the same word and line breaks inside each block, a list marker only
  * before a list item's first word, and each code block exactly as the plain
  * text has it there. Where the plain text has a blank line between two
- * paragraphs, or beside a table, chat keeps it as an empty paragraph. */
+ * paragraphs, or beside a table, chat keeps each as an empty paragraph. */
 function showsPlain(
   copy: Element,
   plain: string,
@@ -1183,7 +1306,8 @@ function showsPlain(
   let wordEnd = 0;
   let first = true;
   let code: { element: Element; from?: number } | undefined;
-  const blank: Element[] = [];
+  const numbers = itemNumbers(copy);
+  const blank: { paragraph: Element; lines: number }[] = [];
   // A code block is the plain text from its first line's start to its last
   // word, exactly.
   const closeCode = () => {
@@ -1195,7 +1319,7 @@ function showsPlain(
     code = undefined;
     return shown === value;
   };
-  for (const { gap, marks, word } of copyWords(copy)) {
+  for (const { gap, marks, word, loose } of copyWords(copy)) {
     let paragraph: Element | undefined;
     for (const { kind, element } of marks) {
       if (kind === "close" && !closeCode()) return false;
@@ -1209,7 +1333,12 @@ function showsPlain(
     // Words the copy separates are separate in the plain text, and back;
     // within a block, so are its line breaks.
     if (!first && !between) return false;
-    if (!first && !marks.length && newlines(between) !== newlines(gap))
+    if (
+      !first &&
+      !marks.length &&
+      !loose &&
+      newlines(between) !== newlines(gap)
+    )
       return false;
     const previous = paragraph?.previousElementSibling;
     if (
@@ -1217,15 +1346,19 @@ function showsPlain(
       mode === "chat" &&
       previous &&
       /^(P|DIV|TABLE)$/.test(previous.tagName) &&
-      /\n[ \t]*\n/.test(between)
+      newlines(between) > 1
     )
-      blank.push(paragraph);
+      blank.push({ paragraph, lines: newlines(between) - 1 });
     const item = marks.find((mark) => mark.kind === "item");
     if (item) {
       const line = text.lastIndexOf("\n", cursor - 1) + 1;
       const end = text.slice(line, cursor).trim()
         ? undefined
-        : listMarkerEnd(item.element, text, cursor);
+        : listMarkerEnd(
+            item.element && numbers.get(item.element),
+            text,
+            cursor,
+          );
       if (end !== undefined) cursor = end;
     }
     if (code && code.from === undefined)
@@ -1238,29 +1371,125 @@ function showsPlain(
     first = false;
   }
   if (!closeCode() || text.slice(cursor).trim()) return false;
-  for (const element of blank)
-    element.before(copy.ownerDocument.createElement("p"));
+  for (const { paragraph, lines } of blank)
+    for (let line = 0; line < lines; line++)
+      paragraph.before(copy.ownerDocument.createElement("p"));
   return true;
 }
 
-/** A layout wrapper that holds only blocks, as a web page's `<div>` around
- * its paragraphs, gives way to them, so the paragraphs and the blank lines
- * between them read as they would unwrapped. */
-function unwrapLayout(copy: Element) {
-  for (;;) {
-    const wrapper = [...copy.children].find(
-      (child) =>
-        child.tagName === "DIV" &&
-        child.children.length > 0 &&
-        [...child.childNodes].every((node) =>
-          node instanceof Element
-            ? /^(P|DIV|UL|OL|BLOCKQUOTE|PRE|TABLE|H[1-6])$/.test(node.tagName)
-            : !node.textContent?.trim(),
-        ),
-    );
-    if (!wrapper) return;
-    wrapper.replaceWith(...wrapper.childNodes);
+const topBlock = /^(P|DIV|UL|OL|BLOCKQUOTE|PRE|TABLE|H[1-6])$/;
+
+/** The copy's top level as blocks alone, as the page showed them. A layout
+ * `<div>` around blocks gives way to them, and loose text becomes a paragraph,
+ * ending at a blank line. Empty paragraphs and line breaks between blocks only
+ * space them, which the plain text says exactly; without it, chat keeps one
+ * empty paragraph. */
+function topBlocks(copy: Element, spaced: boolean) {
+  const html = copy.ownerDocument;
+  const blocks: Element[] = [];
+  let run: Node[] = [];
+  let breaks: Node[] = [];
+  let gap = false;
+  const add = (block: Element) => {
+    if (gap && spaced && blocks.length) blocks.push(html.createElement("p"));
+    gap = false;
+    blocks.push(block);
+  };
+  const flush = () => {
+    if (run.length) {
+      const paragraph = html.createElement("p");
+      paragraph.append(...run);
+      add(paragraph);
+      gap = breaks.length > 1;
+    } else gap ||= breaks.length > 0;
+    run = [];
+    breaks = [];
+  };
+  const visit = (node: Node) => {
+    if (node instanceof Element && topBlock.test(node.tagName)) {
+      flush();
+      if (
+        node.tagName === "DIV" &&
+        [...node.children].some((child) => topBlock.test(child.tagName))
+      ) {
+        for (const child of [...node.childNodes]) visit(child);
+        flush();
+      } else if (/^(P|DIV)$/.test(node.tagName) && !node.textContent?.trim())
+        gap = true;
+      else add(node);
+      return;
+    }
+    if (node instanceof Element && node.tagName === "BR") {
+      breaks.push(node);
+      return;
+    }
+    if (!node.textContent?.trim()) {
+      if (run.length && !breaks.length) run.push(node);
+      return;
+    }
+    if (breaks.length > 1 || !run.length) flush();
+    run.push(...breaks);
+    breaks = [];
+    run.push(node);
+  };
+  for (const node of [...copy.childNodes]) visit(node);
+  flush();
+  copy.textContent = "";
+  for (const block of blocks) copy.append(block);
+}
+
+/** One word or line double-clicked in a list or code block arrives inside that
+ * block's tags. When it is all that was copied, and the plain text shows no
+ * list marker, it pastes inline rather than splitting the sentence. */
+function unwrapLoneLine(copy: Element, plain: string) {
+  const [block, ...others] = copy.children;
+  if (!block || others.length) return;
+  const text = plain.trim();
+  if (block.tagName === "PRE") {
+    if (!text.includes("\n")) block.replaceWith(block.textContent ?? "");
+    return;
   }
+  if (!/^(UL|OL)$/.test(block.tagName)) return;
+  const [item, ...items] = copy.querySelectorAll("li");
+  if (
+    item &&
+    !items.length &&
+    listMarkerEnd(itemNumbers(copy).get(item), text, 0) === undefined
+  )
+    block.replaceWith(...item.childNodes);
+}
+
+/** `!` right before a link would read as an image, dropping the link. */
+function escapeLinkBangs(copy: Element) {
+  for (const anchor of copy.querySelectorAll("a")) {
+    const walker = copy.ownerDocument.createTreeWalker(copy);
+    walker.currentNode = anchor;
+    let node = walker.previousNode();
+    while (node && node.nodeName !== "BR" && !(node as Text).data)
+      node = walker.previousNode();
+    if (
+      node?.nodeType !== Node.TEXT_NODE ||
+      node.parentElement?.closest("code, a") ||
+      node.parentElement?.closest(externalBlockChild) !==
+        anchor.closest(externalBlockChild)
+    )
+      continue;
+    const text = node as Text;
+    if (/(?<!\\)(?:\\\\)*!$/.test(text.data))
+      text.data = `${text.data.slice(0, -1)}\\!`;
+  }
+}
+
+/** A code editor's copy: one wrapper that keeps its spaces, whose bold and
+ * italics are syntax highlighting. The last `white-space` counts, since Google
+ * Docs writes `pre` before `pre-wrap`. */
+function fromCodeEditor(body: Element): boolean {
+  const [wrapper, ...others] = body.children;
+  if (wrapper?.tagName !== "DIV" || others.length) return false;
+  const styles = (wrapper.getAttribute("style") ?? "").matchAll(
+    /(?:^|;)\s*white-space\s*:\s*([^;!]+)/gi,
+  );
+  return [...styles].at(-1)?.[1]?.trim().toLowerCase() === "pre";
 }
 
 const externalFormatting =
@@ -1277,8 +1506,11 @@ export function externalCopyDocument(
   plain?: string,
   mode: ComposerMarkdownMode = "chat",
   renderImages = false,
+  maxLength = Infinity,
 ): EditorNode | undefined {
   if (!html || html.includes("data-buzz-copy")) return;
+  // The copied words alone can't fit, so the formatting isn't worth reading.
+  if (plain && plain.replace(/\s/g, "").length > maxLength) return;
   const { body, hadProtectedMarkup } = externalClipboardBody(html, plain);
   // The mention guard: a handle beside code, quote or link markup pastes as
   // literal text, so no rich formatting is imported for it.
@@ -1287,6 +1519,20 @@ export function externalCopyDocument(
     pastedHandles(plain ?? body.textContent ?? "").length
   )
     return;
+  if (fromCodeEditor(body)) return;
+  flattenLinkLabels(body);
+  nestIndentedLists(body);
+  // Safari writes the spaces around formatted text as non-breaking ones.
+  if (plain !== undefined && !plain.includes("\u00a0")) {
+    const texts = body.ownerDocument.createTreeWalker(
+      body,
+      NodeFilter.SHOW_TEXT,
+    );
+    while (texts.nextNode()) {
+      const text = texts.currentNode as Text;
+      text.data = text.data.replaceAll("\u00a0", " ");
+    }
+  }
   const copy = body.ownerDocument.createElement("div");
   copy.setAttribute("data-buzz-copy", "composer");
   copy.append(
@@ -1294,9 +1540,11 @@ export function externalCopyDocument(
   );
   for (const span of copy.querySelectorAll(`[${normalWeight}]`))
     span.replaceWith(...span.childNodes);
-  unwrapLayout(copy);
+  topBlocks(copy, plain === undefined && mode === "chat");
+  if (plain !== undefined) unwrapLoneLine(copy, plain);
   if (!copy.querySelector(externalFormatting)) return;
   if (plain !== undefined && !showsPlain(copy, plain, mode)) return;
+  escapeLinkBangs(copy);
   return buzzCopyDocument(copy.outerHTML, mode, renderImages);
 }
 
@@ -1335,7 +1583,8 @@ export function externalTableMarkdown(
   return mentionsOnly(markdown, plain) ? markdown : undefined;
 }
 
-function mentionsOnly(markdown: string, plain: string): boolean {
+/** Whether this Markdown mentions no one the copied text didn't. */
+export function mentionsOnly(markdown: string, plain: string): boolean {
   const copied = new Set(mentionedNames(plain));
   return mentionedNames(markdown).every((name) => copied.has(name));
 }

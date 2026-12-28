@@ -152,6 +152,7 @@ import {
   externalCopyDocument,
   externalLinkMarkdown,
   externalTableMarkdown,
+  mentionsOnly,
   composerClipboard,
   hasProtectedClipboardMentions,
   identityLink,
@@ -3759,15 +3760,40 @@ export function EditableInput({
                     hasPlain ? plain : undefined,
                     current.current.maxLength,
                   );
-            const rich =
-              code || own || copiedTableMarkdown
+            const unwrapped = (value: string) =>
+              value.trim().replace(/^<(.*)>$/, "$1");
+            const bare = (value: string) => {
+              let whole = false;
+              messageLinkParts(value, undefined, (start, end, href) => {
+                if (start === 0 && end === value.length && href === value)
+                  whole = true;
+              });
+              return whole;
+            };
+            // A bare URL pasted over a selection links it below, however the
+            // copied URL was formatted.
+            const formatted =
+              code ||
+              own ||
+              copiedTableMarkdown ||
+              (!editor.state.selection.empty && bare(unwrapped(plain)))
                 ? undefined
                 : externalCopyDocument(
                     html,
                     hasPlain ? plain : undefined,
                     current.current.markdownMode,
                     !!current.current.images,
+                    current.current.maxLength,
                   );
+            // Flattened to Markdown, formatting can split a handle, as in
+            // `@Robin**son**`, and mention someone the copied text didn't.
+            const rich =
+              formatted &&
+              hasPlain &&
+              markdownAsTyped() &&
+              !mentionsOnly(flattenedSource(formatted), plain)
+                ? undefined
+                : formatted;
             const copy = own ?? rich;
             // Unformatted prose takes the text path: it inherits the caret's
             // marks and the link spacing below. Structure pastes as nodes.
@@ -3844,16 +3870,8 @@ export function EditableInput({
             // Like the Link dialog, a selection inside a longer link re-targets
             // the whole link, while one crossing its edge splits it. Mentions
             // at the selection's edges stay outside the link.
-            const url = text.trim().replace(/^<(.*)>$/, "$1");
+            const url = unwrapped(text);
             if (!code && !markdownAsTyped() && !editor.state.selection.empty) {
-              const bare = (value: string) => {
-                let whole = false;
-                messageLinkParts(value, undefined, (start, end, href) => {
-                  if (start === 0 && end === value.length && href === value)
-                    whole = true;
-                });
-                return whole;
-              };
               const range = unmentionedSelection();
               const edit =
                 bare(url) && (!range || range.from < range.to)

@@ -5757,6 +5757,154 @@ it.each([
   },
 );
 
+it.each([
+  ["npm", "<pre>npm</pre>", "run npm now"],
+  ["npm", "<pre><code>npm\n</code></pre>", "run npm now"],
+  ["milk", "<ul><li><b>milk</b></li></ul>", "run **milk** now"],
+  ["milk", '<ol start="3"><li><p>milk</p></li></ol>', "run milk now"],
+])(
+  "keeps one word copied from a code block or list inside the sentence: %s from %s",
+  (plain, html, expected) => {
+    const h = mount("run  now");
+    act(() => h.input.setSelectionRange(4, 4));
+    paste(h.input, plain, html);
+    expect(h.markdown()).toBe(expected);
+  },
+);
+
+it("keeps a one-item list whose plain text shows its marker", () => {
+  const h = mount();
+  paste(h.input, "• milk", "<ul><li>milk</li></ul>");
+  expect(h.markdown()).toBe("- milk");
+});
+
+it.each([
+  "<b>https://example.com/x</b>",
+  "<code>https://example.com/x</code>",
+  '<b><a href="https://example.com/x">https://example.com/x</a></b>',
+])("links the selection to a formatted copied URL: %s", (html) => {
+  const h = mount("see docs now", { links: true });
+  act(() => h.input.setSelectionRange(4, 8));
+  paste(h.input, "https://example.com/x", html);
+  expect(h.markdown()).toBe("see [docs](https://example.com/x) now");
+});
+
+it.each([
+  [
+    "Fix login\nMerged yesterday\nok",
+    '<a href="https://example.com/1"><h3>Fix login</h3><div>Merged<br>yesterday</div></a><p><b>ok</b></p>',
+    "[Fix login Merged yesterday](https://example.com/1)\n**ok**",
+  ],
+  [
+    "Pay https://bank.example now",
+    '<b>Pay</b> <a href="https://evil.example/">https://bank.example</a> now',
+    "**Pay** https://bank.example now",
+  ],
+  [
+    "Pay bank.com now",
+    '<b>Pay</b> <a href="https://evil.example/">bank.com</a> now',
+    "**Pay** bank.com now",
+  ],
+  [
+    "Wow !guide",
+    '<b>Wow</b> !<a href="https://example.com/x.png">guide</a>',
+    "**Wow** \\![guide](https://example.com/x.png)",
+  ],
+  [
+    "Wow!\nguide",
+    '<p><b>Wow!</b></p><p><a href="https://example.com/x">guide</a></p>',
+    "**Wow!**\n[guide](https://example.com/x)",
+  ],
+  [
+    "Use fetch() here",
+    'Use <code><a href="https://example.com/fetch">fetch()</a></code> here',
+    "Use [fetch()](https://example.com/fetch) here",
+  ],
+  [
+    "run npm test now",
+    "run\u00a0<code>npm\u00a0test</code>\u00a0now",
+    "run `npm test` now",
+  ],
+])("pastes external links and code safely: %j", (plain, html, expected) => {
+  const h = mount("", { links: true });
+  paste(h.input, plain, html);
+  expect(h.markdown()).toBe(expected);
+});
+
+it.each([
+  ["one\n\ntwo", "<div><b>one</b></div><div><br></div><div>two</div>"],
+  [
+    "one\n\ntwo",
+    "<div><div><b>one</b></div><div><br></div><div>two</div></div>",
+  ],
+  ["one\n\ntwo", "<p><b>one</b></p><br><p>two</p>"],
+  ["one\n\ntwo", "<p><b>one</b></p><p></p><p>two</p>"],
+  [
+    "one\n\ntwo",
+    '<b>one</b><span data-stringify-type="paragraph-break"></span>two',
+  ],
+  [
+    "one\n\n\ntwo",
+    "<div><b>one</b></div><div><br></div><div><br></div><div>two</div>",
+  ],
+])("keeps exactly the copied blank lines: %j from %s", (plain, html) => {
+  const h = mount();
+  paste(h.input, plain, html);
+  expect(h.markdown()).toBe(plain.replace("one", "**one**"));
+});
+
+it("nests Slack's indented lists", () => {
+  const list = (indent: number, item: string) =>
+    `<ul data-stringify-type="unordered-list" data-indent="${indent}"><li>${item}</li></ul>`;
+  const slack = mount();
+  paste(
+    slack.input,
+    "• a\n    ◦ b\n        ▪ c\n    ◦ d\n• e",
+    list(0, "a") + list(1, "b") + list(2, "c") + list(1, "d") + list(0, "e"),
+  );
+  const nested = mount();
+  paste(
+    nested.input,
+    "a\nb\nc\nd\ne",
+    "<ul><li>a<ul><li>b<ul><li>c</li></ul></li><li>d</li></ul></li><li>e</li></ul>",
+  );
+  expect(slack.markdown()).toBe(nested.markdown());
+  expect(slack.markdown()).toContain("    - c");
+});
+
+it("leaves a code editor's highlighting out, but not Google Docs' styles", () => {
+  const editor = mount();
+  paste(
+    editor.input,
+    "# Title\n// hi",
+    '<div style="font-family: Menlo;white-space: pre;"><div><span style="font-weight: bold;"># Title</span></div><div><span style="font-style: italic;">// hi</span></div></div>',
+  );
+  expect(editor.markdown()).toBe("# Title\n// hi");
+  const docs = mount();
+  paste(
+    docs.input,
+    "a b",
+    '<div style="white-space:pre;white-space:pre-wrap;"><b>a</b> b</div>',
+  );
+  expect(docs.markdown()).toBe("**a** b");
+});
+
+it("never mentions someone else when formatting splits a pasted handle", () => {
+  act(() => setMarkdownAsTypedPreference(true));
+  try {
+    const onPastedMentions = vi.fn();
+    const h = mount("", { onPastedMentions });
+    paste(h.input, "hi @Robinson ok", "<p>hi @Robin<b>son</b> ok</p>");
+    expect(h.markdown()).toBe("hi @Robinson ok");
+    expect(JSON.stringify(onPastedMentions.mock.calls)).not.toContain(
+      '"Robin"',
+    );
+  } finally {
+    act(() => setMarkdownAsTypedPreference(false));
+    localStorage.removeItem("buzz-message-markdown-as-typed.v1");
+  }
+});
+
 it("pastes external text without its formatting when only the formatting is too long", () => {
   const h = mount("", { maxLength: 2 });
   paste(h.input, "OK", "<b>OK</b>");

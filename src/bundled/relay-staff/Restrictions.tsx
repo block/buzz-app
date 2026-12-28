@@ -22,7 +22,7 @@ function active(row: RestrictionDto, now = new Date()) {
 }
 
 export function Restrictions({ communityHost }: { communityHost: string }) {
-  const { context, canMutate } = useSession();
+  const { context } = useSession();
   const pages = usePages(
     (cursor) => ({
       route: "listRestrictions",
@@ -100,7 +100,7 @@ export function Restrictions({ communityHost }: { communityHost: string }) {
                 {banned && (
                   <Button
                     size="sm"
-                    disabled={!canMutate || write.busy}
+                    disabled={write.busy}
                     loading={working === row.pubkey}
                     onClick={() =>
                       setLifting({ pubkey: row.pubkey, kind: "ban" })
@@ -112,7 +112,7 @@ export function Restrictions({ communityHost }: { communityHost: string }) {
                 {timedOut && (
                   <Button
                     size="sm"
-                    disabled={!canMutate || write.busy}
+                    disabled={write.busy}
                     loading={working === row.pubkey}
                     onClick={() =>
                       setLifting({ pubkey: row.pubkey, kind: "timeout" })

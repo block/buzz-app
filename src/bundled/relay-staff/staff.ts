@@ -15,8 +15,7 @@ export type StaffTarget = { relay: string; signer: string };
 
 export type Access =
   | { state: "probing" }
-  /** A null role: an older relay with admin auth disabled, so the console is read-only. */
-  | { state: "authorized"; role: StaffRole | null }
+  | { state: "authorized"; role: StaffRole }
   | { state: "denied" }
   | { state: "notAdminApi" }
   | { state: "unreachable"; failure: StaffFailure };
@@ -307,6 +306,7 @@ async function ask(
   );
 }
 
+/** Nobody is staff where the admin API doesn't check keys. */
 const probedRole = ({ authMode, role }: ProbeDto) =>
   authMode === "nip98" ? role : null;
 
@@ -314,7 +314,10 @@ function toAccess<T>(
   outcome: StaffOutcome<T>,
   roleOf: (value: T) => StaffRole | null,
 ): Access {
-  if (outcome.ok) return { state: "authorized", role: roleOf(outcome.value) };
+  if (outcome.ok) {
+    const role = roleOf(outcome.value);
+    return role ? { state: "authorized", role } : { state: "denied" };
+  }
   const failure = outcome.failure;
   // A gateway or SSO page (even on a 401 or 403) is not the relay's answer.
   if (failure.category === "intercepted")

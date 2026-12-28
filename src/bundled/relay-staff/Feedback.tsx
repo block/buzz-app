@@ -192,7 +192,6 @@ function FeedbackBody({
   feedback: FeedbackDto;
   onChanged(): void;
 }) {
-  const { canMutate } = useSession();
   const notify = useToastNotification();
   const [status, setStatus] = useState(feedback.status);
   // In the store, so a change still sending after Back reaches the reopened detail.
@@ -234,27 +233,18 @@ function FeedbackBody({
         </p>
         <NamesSource />
       </div>
-      {canMutate ? (
-        <Field label="Status">
-          <RadioGroup<FeedbackStatus>
-            name={`feedback-status-${feedback.id}`}
-            value={shownStatus}
-            disabled={write.busy}
-            onValueChange={change}
-          >
-            {STATUSES.map((option) => (
-              <Radio key={option} value={option} label={option} />
-            ))}
-          </RadioGroup>
-        </Field>
-      ) : (
-        <div className="flex flex-col gap-1.5">
-          <span className="text-caption font-medium text-secondary">
-            Status
-          </span>
-          <span className="text-body-sm">{status}</span>
-        </div>
-      )}
+      <Field label="Status">
+        <RadioGroup<FeedbackStatus>
+          name={`feedback-status-${feedback.id}`}
+          value={shownStatus}
+          disabled={write.busy}
+          onValueChange={change}
+        >
+          {STATUSES.map((option) => (
+            <Radio key={option} value={option} label={option} />
+          ))}
+        </RadioGroup>
+      </Field>
       {(shown.length > 0 || hidden > 0) && (
         <div className="flex flex-col gap-3">
           <h4 className="text-body-sm font-medium">Attachments</h4>

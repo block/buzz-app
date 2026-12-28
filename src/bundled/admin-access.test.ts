@@ -459,6 +459,21 @@ it.each([
   },
 );
 
+it("shows no entries when the relay's answer fails and admin auth is disabled", async () => {
+  const f = setup();
+  f.staffRole.mockRejectedValue(new Error("503"));
+  f.probeGate.resolve({
+    ok: true,
+    value: { ...probe, authMode: "disabled", role: null },
+  });
+  f.access.staff.ensure();
+  await vi.waitFor(() =>
+    expect(f.access.status("buzz.relay-staff")).toBe("denied"),
+  );
+  expect(f.access.staff.visible()).toBe(false);
+  f.access.dispose();
+});
+
 it("sends nothing for an identity left during the check, and checks it again on return", async () => {
   const f = setup();
   const signers = () => f.request.mock.calls.map(([context]) => context.signer);

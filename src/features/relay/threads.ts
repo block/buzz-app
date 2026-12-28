@@ -643,11 +643,7 @@ export function createThreadView({
         ? snapshot.replies
         : freezeArray(nextReplies);
     const { canLoadMore, limited } = { ...snapshot, ...patch };
-    ownWanted =
-      !!viewer &&
-      (canLoadMore || limited) &&
-      !replies.some(settlesOwn) &&
-      latestOwn();
+    ownWanted = wantsOwn({ replies, canLoadMore, limited });
     ownRow = foldedRows.find((row) => row.id === earlier?.id);
     if (
       own === "none" ||
@@ -674,6 +670,20 @@ export function createThreadView({
     // Whatever left it open, such as a deletion of the loaded reply that
     // settled it, starts the lookup.
     if (ownWanted && !ownLookup && !ownSettled) queueMicrotask(lookUpOwn);
+  }
+  /** Whether the loaded rows leave open what the viewer last sent here, for a
+   * reply box that asks. */
+  function wantsOwn({
+    replies,
+    canLoadMore,
+    limited,
+  }: Pick<ThreadSnapshot, "replies" | "canLoadMore" | "limited">) {
+    return (
+      !!viewer &&
+      (canLoadMore || limited) &&
+      !replies.some(settlesOwn) &&
+      latestOwn()
+    );
   }
   /** A loaded reply of the viewer's, directly in this thread, that no unloaded
    * one can follow. A selected target older than the loaded range is not. */
@@ -782,7 +792,6 @@ export function createThreadView({
       if (isTransientThreadError(error)) ownLookup = undefined;
     } finally {
       if (!signal.aborted) ownStaged = [];
-      owned.abort();
     }
     ownSettled = true;
     publish();
@@ -1800,23 +1809,24 @@ export function createThreadView({
       for (const [pubkey, owner] of owners)
         if (agentOwner?.(pubkey) !== owner) return changed();
     },
-    /** Ready, with no read running, due or failed. A paused view no longer is
-     * once it misses a read. */
+    /** Ready and live, with no read running, due or failed. A paused view no
+     * longer is once the stream drops, until the replay delivers what it
+     * missed, or once it misses a read. */
     settled: () =>
       snapshot.status === "ready" &&
+      !dropped &&
       !controller &&
       !selectionController &&
       !catchingUp &&
       !failed &&
       !again &&
-      (!ownLookup || ownLookup.signal.aborted) &&
-      (ownSettled || !ownWanted),
+      (ownLookup ? ownSettled : !ownWanted),
     /** For a settled view nobody shows: it keeps taking live evidence, but
      * folds, publishes and reads nothing until it resumes. */
     pause(next: boolean) {
       paused = next;
-      if (paused) return;
-      if (unpublished) publish();
+      if (paused) return listeners.clear();
+      if (unpublished || wantsOwn(snapshot) !== ownWanted) publish();
       unpublished = false;
       advance();
     },

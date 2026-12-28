@@ -1333,7 +1333,7 @@ function ThreadMessages({
   // Where the last reader of this kept view left it, for a channel return: an
   // opening someone just asked for, which takes focus or names a place, and one
   // with unread to show, do not return there.
-  const [leftPlace, setLeftPlace] = useState(
+  const [leftPlace] = useState(
     navigation ||
       presented ||
       focusRequest ||
@@ -1501,7 +1501,8 @@ function ThreadMessages({
       shown: boundary.id === undefined ? boundary.shown : boundary.id,
     });
   const unreadBoundary = boundary.id;
-  const keptPlace = unreadBoundary === null ? leftPlace : undefined;
+  const keptPlace =
+    unreadBoundary === null && !initialPositioned ? leftPlace : undefined;
   const shownBoundary =
     unreadBoundary === undefined ? boundary.shown : unreadBoundary;
   // The line stays with a reply that moved under its late parent.
@@ -2725,21 +2726,18 @@ function ThreadMessages({
           setLostPlace(traversed.signal);
           return;
         }
-        if (!restoredId) {
-          setLeftPlace(undefined);
-          return;
-        }
-        restoredRow.current = {
-          signal: navigation?.signal,
-          id: restoredId,
-          grouped: !!foldedGroupOf(restoredId) || kept.has(restoredId),
-        };
+        if (restoredId)
+          restoredRow.current = {
+            signal: navigation?.signal,
+            id: restoredId,
+            grouped: !!foldedGroupOf(restoredId) || kept.has(restoredId),
+          };
+        else controller.followLatest();
       } else {
         restoredRow.current = undefined;
         controller.followLatest();
       }
       if (traversed) restoredVisit.current = traversed.signal;
-      else setLeftPlace(undefined);
       if (!routePending) controller.markLanded();
       return;
     }

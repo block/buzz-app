@@ -336,16 +336,43 @@ test("a thread read midway keeps its place while its channel is away", async ({
   await page.locator("button[data-channel-id=alpha]").click();
   await settle(page, region);
   expect(await place()).toBe(left);
+  const gap = () =>
+    region.evaluate(
+      (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
+    );
+  // A reply that arrives while away is where the return reads from, and
+  // opening the thread again there does not go back to the earlier place.
+  await page.locator("button[data-channel-id=beta]").click();
+  await expect(
+    page.getByRole("textbox", { name: "Message #Beta", exact: true }),
+  ).toBeFocused();
+  // Newer than everything markAllRead read.
+  const reply = app.append(
+    "primary",
+    "alpha",
+    "While away",
+    true,
+    false,
+    root.id,
+    undefined,
+    [],
+    Math.floor(Date.now() / 1000) + 10,
+  );
+  await page.locator("button[data-channel-id=alpha]").click();
+  await expect(
+    region.locator(`[data-message-id="${reply.id}"]`),
+  ).toBeInViewport();
+  await expect(trigger).not.toHaveAccessibleName(/unread/i);
+  await settle(page, region);
+  await activate(trigger);
+  await settle(page, region);
+  await expect.poll(gap).toBeLessThan(4);
+  await region.hover();
+  await wheel(page, -900, region);
   await page.getByRole("button", { name: "Close thread" }).click();
   await activate(trigger);
   await settle(page, region);
-  await expect
-    .poll(() =>
-      region.evaluate(
-        (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
-      ),
-    )
-    .toBeLessThan(4);
+  await expect.poll(gap).toBeLessThan(4);
 });
 
 // Browser-only: native focus steps keep a caret already inside the editing

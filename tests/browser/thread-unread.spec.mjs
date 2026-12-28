@@ -1,7 +1,7 @@
 import { pauseClock } from "./clock.mjs";
 import { openChannelDetails } from "./channel-details.mjs";
 import { test, expect } from "./fixture.mjs";
-import { clickRow, open, virtuaIdle } from "./timeline.mjs";
+import { clickRow, open, threadReads, virtuaIdle } from "./timeline.mjs";
 import {
   holdReadingFocus,
   readJournal,
@@ -1212,6 +1212,7 @@ test("a reply to a thread left open in another channel stays unread until return
     .getByRole("button", { name: /^View thread:/ })
     .click();
   await expect.poll(unread).toBe(0);
+  const reads = threadReads(page, root.id);
   await panel.getByRole("textbox").fill("Half a reply");
   await page.locator("button[data-channel-id=beta]").click();
   await expect(
@@ -1240,6 +1241,7 @@ test("a reply to a thread left open in another channel stays unread until return
   );
   await expect(panel.getByRole("textbox")).toHaveText("Half a reply");
   await expect.poll(unread).toBe(0);
+  expect(reads).toEqual([]);
 });
 
 // A link to a message reads only the conversation it focuses: the channel's

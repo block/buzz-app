@@ -562,6 +562,15 @@ export function createRelaySession(
   const resumes = new ByteLru<ThreadResume>(32, 8 * 1024 * 1024);
   /** The last `KEPT_THREADS` threads closed settled, oldest first. */
   const keptThreads = new Map<string, KeptThread>();
+  const dropKeptThreads = () => {
+    for (const kept of [...keptThreads.values()]) kept.dispose();
+  };
+  /** Room for one more view, which a kept thread gives up to it. */
+  const admitView = () => {
+    if (views.size >= 64) keptThreads.values().next().value?.dispose();
+    if (closed || views.size >= 64)
+      throw new Error("Relay view capacity unavailable");
+  };
   const writer = transport?.writer;
   const ownerMentionStore =
     transport && writer
@@ -983,6 +992,7 @@ export function createRelaySession(
       channelActivity.retain(canReadRemote);
       activityRosterKey = undefined;
       workflows.clear();
+      dropKeptThreads();
       for (const purge of views.values()) purge();
       ownMessages?.purge();
       // The relay reapplies access to a new sync; nothing held survives.
@@ -1001,6 +1011,7 @@ export function createRelaySession(
       purgeRecent(visibility());
       // Losing a pending chat's provisional access does not retire other reads
       // or writes. Only the observed projections need to recheck what they hold.
+      dropKeptThreads();
       for (const recheck of observedRechecks) recheck();
       commit();
     });
@@ -5205,8 +5216,6 @@ export function createRelaySession(
         localOnly?: boolean;
       },
     ): ThreadView {
-      if (closed || views.size - keptThreads.size >= 64)
-        throw new Error("Relay view capacity unavailable");
       if (!/^[0-9a-f]{64}$/.test(messageId))
         throw new Error("Thread needs a valid message ID");
       const key = `${channelId}:${messageId}`;
@@ -5214,11 +5223,13 @@ export function createRelaySession(
         options?.reading &&
         !options.exact &&
         !options.subthread &&
-        !options.localOnly;
+        !options.localOnly &&
+        !options.priority;
       if (keeps) {
         const view = keptThreads.get(key)?.open(options.latestOwn);
         if (view) return view;
       }
+      admitView();
       const canDisplay = () => {
         if (closed || !canAccess(channelId)) return false;
         if (!options?.localOnly) return true;
@@ -5336,15 +5347,22 @@ export function createRelaySession(
       };
       views.set(dispose, thread.purge);
       const open = (current = false): ThreadView => {
+        // A left opening no longer acts on the view, which may be another's.
         let left = false;
         const view: ThreadView = {
           ...thread.view,
           place: kept.place,
-          refresh(selection) {
+          subscribe: (listener) =>
+            left ? () => undefined : thread.view.subscribe(listener),
+          async refresh(selection) {
+            if (left) return;
             if (!current) return thread.view.refresh(selection);
             current = false;
-            return Promise.resolve();
           },
+          loadMore: async (through) =>
+            left ? undefined : thread.view.loadMore(through),
+          retarget: async (id, signal) =>
+            left ? "cancelled" : thread.view.retarget(id, signal),
           dispose() {
             // Navigation cancellation and effect cleanup may both dispose.
             if (left || disposed) return;
@@ -5375,7 +5393,7 @@ export function createRelaySession(
         dispose,
         open(next) {
           // One that missed a read costs less opened afresh.
-          if (!thread.settled()) {
+          if (!canDisplay() || !thread.settled()) {
             dispose();
             return;
           }
@@ -5647,8 +5665,7 @@ export function createRelaySession(
         throw new Error(
           "Observed views do not support ranked search/feed filters; use session.read() instead",
         );
-      if (closed || views.size >= 64)
-        throw new Error("Relay view capacity unavailable");
+      admitView();
       const filters: readonly ReadFilter[] = JSON.parse(JSON.stringify(input));
       let remote: readonly RelayEvent[] = retainEvents(
         recent.entries().flatMap(([, { event }]) => {
@@ -7132,6 +7149,7 @@ export function createRelaySession(
         // New windows must not yield to or receive errors from retired owners.
         catchups.clear();
         catchupQueue.clear();
+        dropKeptThreads();
         for (const clear of views.values()) clear(true);
         ownMessages?.purge(true);
         for (const view of artifactSyncs) view.restart();

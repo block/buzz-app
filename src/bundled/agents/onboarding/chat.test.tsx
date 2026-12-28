@@ -191,15 +191,13 @@ function fixture(
     });
   });
   const lifetime = new AbortController();
-  // Making a channel current, as reading its window does.
-  const ensure = vi.fn(() => () => {});
   const session = {
     scope,
     viewer,
     media: () => undefined,
     channels: {
       window: () => history,
-      ensure,
+      ensure: () => () => {},
       subscribeWindow: (_id: string, listener: () => void) => {
         windowListeners.add(listener);
         return () => windowListeners.delete(listener);
@@ -231,7 +229,6 @@ function fixture(
     renderer,
     adopt,
     refreshChoices,
-    ensure,
     /** Holds the next profile reads until released, as a slow relay does. */
     holdReads() {
       let release = () => {};
@@ -726,14 +723,21 @@ it.each([
   { case: "with the rollout off", options: { rollout: false }, at: dm },
   { case: "before the DM is greeted", options: { greeted: false }, at: dm },
   { case: "in another chat", options: {}, at: "other-channel" },
-])("reads no channel from a composer $case", ({ options, at }) => {
-  const f = fixture([row(agent, "Hi! What should I call you?")], options);
-  f.mountAccessory(at);
-  expect(f.ensure).not.toHaveBeenCalled();
-});
-
-it("reads the greeted first DM from its own composer", () => {
-  const f = fixture([row(agent, "Hi! What should I call you?")]);
-  f.mountAccessory();
-  expect(f.ensure).toHaveBeenCalledWith(dm);
-});
+])(
+  "lists no name the agent gave itself from a composer $case",
+  async ({ options, at }) => {
+    const f = fixture(
+      [
+        row(agent, "Hi! What should I call you?"),
+        row(viewer, "Call yourself Pip"),
+        row(agent, "Pip it is, saved."),
+      ],
+      options,
+    );
+    f.publish("Pip");
+    f.mountAccessory(at);
+    f.mountName();
+    await settle();
+    expect(screen.getByText(FIRST_AGENT_NAME)).toBeVisible();
+  },
+);

@@ -4979,7 +4979,7 @@ it("forgets a timer's route pick when the harness never takes its prompt", async
   }
 });
 
-it("gives a model route a watch's Interest instructions beside its event", async () => {
+it("gives a model route the current Interest instructions beside a watch's event", async () => {
   const { service, run, emit, ctx } = await setup({
     currentModel: "route:auto",
   });
@@ -5003,6 +5003,14 @@ it("gives a model route a watch's Interest instructions beside its event", async
   await service.create({ type: "example/echo", name: "Echo" });
   await service.save(bot, { attentionEnabled: true });
   run.mockImplementation(async (delivery) => {
+    // Edited after the delivery was prepared, as while a turn waits to start.
+    const interest = service.find(bot)?.attention["interest/default"]?.value;
+    if (interest?.type !== "interest") throw new Error("fixture");
+    await service.save(bot, {
+      attention: {
+        "interest/default": { ...interest, instructions: "Investigate." },
+      },
+    });
     await delivery.route?.();
     delivery.accepted?.();
   });
@@ -5010,7 +5018,7 @@ it("gives a model route a watch's Interest instructions beside its event", async
   emit({ events: [watched], channelId: channel });
   await vi.waitFor(() => expect(select).toHaveBeenCalledTimes(1));
   expect(select.mock.calls[0]?.[0].prompt).toBe(
-    `${watched.content}\n\nInstructions for this Interest:\nBe brief.`,
+    `${watched.content}\n\nInstructions for this Interest:\nInvestigate.`,
   );
 });
 

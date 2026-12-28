@@ -126,6 +126,8 @@ export type ModelRoutingDeps = Readonly<{
     place: SessionPlace,
   ): { community?: true; channelId: string; root?: string };
   conversationFolder(key: AgentKey, place: SessionPlace): string | undefined;
+  /** The agent as saved now. */
+  savedAgent(key: AgentKey): Agent | undefined;
 }>;
 
 /** How a turn's model is chosen when the agent runs on a model route:
@@ -179,7 +181,9 @@ export async function resolveModelRoute(
       models: offered.models,
       request: {
         agent: { pubkey: agent.pubkey, name: agent.name },
-        prompt: promptOf(agent, trigger),
+        // Read as the route is asked: its Interest may have been edited since
+        // the turn was prepared, and the turn is given the current one.
+        prompt: promptOf(deps.savedAgent(agent.key) ?? agent, trigger),
         history: (read) =>
           routeHistory(deps, agent, trigger, place, where, read),
         context: () => routeContext(deps, agent, type, trigger, place, where),

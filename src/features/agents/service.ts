@@ -2636,6 +2636,7 @@ export class AgentsService extends Service implements Agents {
           this.sessionPlace(target, targetType, targetPlace),
         conversationFolder: (key, targetPlace) =>
           this.conversationFolder(key, targetPlace),
+        savedAgent: (key) => this.liveAgent(key),
       },
       agent,
       type,

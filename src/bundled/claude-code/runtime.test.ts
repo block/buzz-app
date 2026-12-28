@@ -767,6 +767,21 @@ it("starts the new conversation without waiting for the stopped one to exit", as
   idle?.exit(null);
 });
 
+it("waits for the early stop when the host is full, and stops no other", async () => {
+  const f = conversations(SOFT_LIMIT + 1, { claudeLimit: SOFT_LIMIT });
+  await f.fill(SOFT_LIMIT);
+  const [idle] = f.claudes();
+  if (idle) idle.exitOnKill = false;
+  await f.mention(SOFT_LIMIT);
+  await flush(10);
+  idle?.exit(null);
+  await flush(10);
+  expect(f.stopped()).toEqual([0]);
+  expect(f.claudes().flatMap((process) => process.prompts)).toHaveLength(
+    SOFT_LIMIT + 1,
+  );
+});
+
 it("starts the conversation and keeps its count when the stop fails", async () => {
   const f = conversations(SOFT_LIMIT + 2);
   await f.fill(SOFT_LIMIT);

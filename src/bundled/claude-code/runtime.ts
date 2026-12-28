@@ -814,6 +814,8 @@ export class ClaudeRuntime {
     return native;
   }
 
+  /** Stops made ahead of the host's limit, whose places it may still hold. */
+  private readonly early = new Set<Promise<unknown>>();
   /** Makes a place when the host already runs all the processes it allows,
    * which every plugin's processes share: stops the spare, else the
    * conversation process of any agent that has been idle longest, and waits
@@ -823,9 +825,13 @@ export class ClaudeRuntime {
    * new conversation needs. A conversation idle for less than `minIdle` is
    * left running. */
   async room(minIdle = 0) {
+    // A host that refuses a start may only be waiting for an early stop, so
+    // wait for that, once, before stopping another.
+    const [pending] = minIdle ? [] : this.early;
+    if (pending) this.early.delete(pending);
     // The spare, started ahead of need, goes before any conversation's. Both
     // are chosen now: a wait that runs out never stops another later.
-    let stopping = this.spare.free();
+    let stopping = pending ?? this.spare.free();
     if (!stopping) {
       let idlest: ReturnType<AgentSessions["idlest"]>;
       for (const entry of this.agents.values()) {
@@ -835,6 +841,13 @@ export class ClaudeRuntime {
       }
       if (!idlest || Date.now() - idlest.used < minIdle) return false;
       stopping = idlest.stop();
+    }
+    if (minIdle) {
+      const early: Promise<unknown> = stopping.then(
+        () => this.early.delete(early),
+        () => this.early.delete(early),
+      );
+      this.early.add(early);
     }
     // A descendant holding its output can keep it from ever reporting exit;
     // its place may still be held, so the caller then asks again.

@@ -1406,10 +1406,11 @@ it.each([
   ["channel-stars", "starred", "writeSidebarStar"] as const,
   ["channel-mutes", "muted", "writeSidebarMute"] as const,
 ])(
-  "keeps %s updatedAt monotonic across clock rollback, preserves tombstones, and handles absent disables",
+  "keeps %s created_at and updatedAt monotonic across clock rollback, preserves tombstones, and handles absent disables",
   async (coordinate, field, method) => {
     const transport = await connectNativeTransport(community);
     const future = Date.now() + 60_000;
+    const futureCreatedAt = Math.floor(future / 1000);
     records.set(
       coordinate,
       signedRecord(
@@ -1422,7 +1423,7 @@ it.each([
             gone: { [field]: false, updatedAt: 3 },
           },
         },
-        100,
+        futureCreatedAt,
       ),
     );
     const write = (channelId: string, enabled: boolean) =>
@@ -1438,6 +1439,7 @@ it.each([
     };
 
     expect(await write("alpha", true)).toEqual(["alpha", "beta"]);
+    expect(records.get(coordinate)?.created_at).toBe(futureCreatedAt + 1);
     expect(decodeHead().channels).toEqual({
       alpha: { [field]: true, updatedAt: future + 1 },
       beta: { [field]: true, updatedAt: 2 },
@@ -1445,6 +1447,7 @@ it.each([
     });
 
     expect(await write("alpha", false)).toEqual(["beta"]);
+    expect(records.get(coordinate)?.created_at).toBe(futureCreatedAt + 2);
     expect(decodeHead().channels.alpha).toEqual({
       [field]: false,
       updatedAt: future + 2,

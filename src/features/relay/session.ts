@@ -83,7 +83,7 @@ import {
   readRelayLibrary,
 } from "../agents/relay-library";
 import { createAgentLibrary } from "../agents/library";
-import { createIdentityArchives } from "./identity-archives";
+import { archiveHides, createIdentityArchives } from "./identity-archives";
 import {
   createReadState,
   browserReadPublisherLock,
@@ -5394,6 +5394,15 @@ export function createRelaySession(
     searchProfiles: (query: string, settings: ProfileSearchOptions) =>
       finiteRead(undefined, settings, (signal) =>
         searchProfiles(query, { ...settings, signal }),
+      ),
+    uniqueVerifiedUsername: (username: string, signal: AbortSignal) =>
+      finiteRead(undefined, { signal }, (active) =>
+        searchProfiles.uniqueVerifiedUsername(
+          username,
+          active,
+          (key) => archiveHides(archives.queries, key, transport?.viewer),
+          profiles,
+        ),
       ),
     /** A fresh verified remote page under the normal access guards, without
      * merging live observations or local outbox intent into paging evidence. */

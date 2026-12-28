@@ -907,6 +907,58 @@ it("fences stale discovery after reconnect and clears history on relay-key rotat
   }
 });
 
+it("checks username link matches against signed directory changes during search", async () => {
+  const { createRelaySession } = await import("./session");
+  const { scriptedTransport } = await import("./testing");
+  const wire = scriptedTransport(bob.pubkey, relay.pubkey);
+  let sink: VerifiedProfileSink | undefined;
+  let update = retract(9);
+  const owner = createRelaySession({
+    ...wire.transport,
+    query: async () => [],
+    verifiedProfiles: {
+      ...authority,
+      multipleIssuers: false,
+      searchable: true,
+    },
+    async searchProfiles() {
+      assert(sink);
+      sink.event(update);
+      await tick();
+      return [projection(10)];
+    },
+    subscribe(callbacks) {
+      callbacks.state({ status: "connected", routes: [] });
+      return {
+        update() {},
+        retry() {},
+        dispose() {},
+        syncVerifiedProfiles(_filter, next) {
+          sink = next;
+          return () => {};
+        },
+      };
+    },
+  });
+  try {
+    await owner.session.profiles.ensure([alice.pubkey]);
+    assert(sink);
+    sink.eose();
+    const lookup = () =>
+      owner.session.uniqueVerifiedUsername(
+        "alice",
+        new AbortController().signal,
+      );
+    await expect(lookup()).resolves.toBe(alice.pubkey);
+    update = projection(11, alice.pubkey, [], "Alice", "renamed");
+    await expect(lookup()).resolves.toBeUndefined();
+    update = retract(12);
+    await expect(lookup()).resolves.toBeUndefined();
+  } finally {
+    owner.dispose();
+  }
+});
+
 it("wires session profile demand, live updates, disconnection, and refreshed discovery", async () => {
   const { createRelaySession } = await import("./session");
   const { scriptedTransport } = await import("./testing");

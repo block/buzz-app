@@ -931,6 +931,24 @@ describe("reopening a visit refused for missing sign-in", () => {
     expect(nav.snapshot().attempt).not.toBe(failed);
     expect(nav.snapshot().entry.target).toEqual(page);
   });
+  it("ignores a queued sign-in after a newer link takes over but still allows explicit Retry", async () => {
+    const { host, navigation: nav } = setup();
+    const opened = nav.open(page);
+    const auth = signIn();
+    host.complete(nav.snapshot().attempt, {
+      status: "failed",
+      reason: "unavailable",
+      reauthorize: auth.reauthorize,
+    });
+    await opened;
+    const failed = nav.snapshot();
+    host.supersedeOpening();
+    auth.signedIn();
+    expect(nav.snapshot().attempt).toBe(failed.attempt);
+    void nav.retry();
+    expect(nav.snapshot().attempt).not.toBe(failed.attempt);
+    expect(nav.snapshot().entry).toEqual(failed.entry);
+  });
   it("does not reopen a failure that was not a sign-in refusal", async () => {
     const { host, navigation: nav } = setup();
     const opened = nav.open(page);

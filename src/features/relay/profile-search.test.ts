@@ -4,12 +4,18 @@ import { eventDto, type ReadFilter, type RelayEvent } from "./events";
 import {
   createProfileSearch,
   PROFILE_SEARCH_HEADS_MS,
+  PROFILE_SEARCH_MAX,
   PROFILE_SEARCH_QUERY_MAX,
   PROFILE_SEARCH_RETRY_MS,
 } from "./profile-search";
 import type { VerifiedProfileAuthority } from "./verified-profile";
-import type { ReadOptions } from "./reader";
-import { keypair, signed } from "./testing";
+import { createRelayReader, type ReadOptions } from "./reader";
+import {
+  keypair,
+  scriptedTransport,
+  signed,
+  unsignedProfiles,
+} from "./testing";
 
 const profiles = Array.from({ length: 5 }, (_, index) =>
   signed(keypair(), {
@@ -225,14 +231,14 @@ describe("verified heads from a searchable relay", () => {
     head(stranger, 3_000),
     plainProfile,
   ];
-  function headsSetup(
-    authority: VerifiedProfileAuthority | undefined,
-    events: RelayEvent[] = response,
-  ) {
+  function headsSetup(authority: VerifiedProfileAuthority | undefined) {
     const clock = { now: 1_000_000 };
     const current = { authority };
     const searchProfiles = createProfileSearch(
-      { read: vi.fn(async () => [nip50]), searchProfiles: async () => events },
+      {
+        read: vi.fn(async () => [nip50]),
+        searchProfiles: async () => response,
+      },
       () => clock.now,
       () => current.authority,
     );
@@ -243,6 +249,92 @@ describe("verified heads from a searchable relay", () => {
     multipleIssuers: false,
     searchable: true,
   };
+
+  it("resolves only a unique exact username signed by the community", async () => {
+    const named = (subject: string, username: string, signer = relay) =>
+      eventDto(
+        signed(signer, {
+          kind: 30382,
+          content: "",
+          created_at: 2000,
+          tags: [
+            ["d", subject],
+            ["p", subject],
+            ["username", username],
+            ["display_name", "Fak"],
+            ["issuer_label", "Example"],
+            ["verified_at", "1000"],
+            ["active", "true"],
+          ],
+        }),
+      );
+    const exact = named(fake.pubkey, "fak");
+    const prefixed = named(plain.pubkey, "fak2");
+    const spoofed = named(stranger.pubkey, "fak", stranger);
+    // The endpoint pages by person, even when it returns two events for one.
+    const lookup = async (people: RelayEvent[][]) => {
+      const owner = createRelayReader({
+        ...scriptedTransport(plain.pubkey, relay.pubkey).transport,
+        searchProfiles: async (_, limit, page) =>
+          people.slice((page - 1) * limit, page * limit).flat(),
+      });
+      try {
+        const search = createProfileSearch(
+          owner.reader,
+          undefined,
+          () => searchable,
+        );
+        return await search.uniqueVerifiedUsername("fak", signal());
+      } finally {
+        owner.dispose();
+      }
+    };
+    const holder = [fakeProfile, exact];
+    expect(
+      await lookup([[fakeProfile], [prefixed], [spoofed]]),
+    ).toBeUndefined();
+    expect(await lookup([holder, [prefixed], [spoofed]])).toBe(fake.pubkey);
+
+    // Large kind:0s exceed the reader's byte budget in a single response.
+    const directory = unsignedProfiles(PROFILE_SEARCH_MAX - 1, "Fak");
+    const others = directory.map((profile) => [profile]);
+    const about = "x".repeat(200_000);
+    const large = directory
+      .slice(0, 64)
+      .map((profile) => [
+        { ...profile, content: JSON.stringify({ name: " Fak ", about }) },
+      ]);
+    expect(await lookup([...large, holder])).toBe(fake.pubkey);
+    // The first prefix-only person ends the exact tier, even for a common prefix.
+    expect(await lookup([holder, ...others, [prefixed]])).toBe(fake.pubkey);
+    const namesakes = directory.map((profile) => [
+      { ...profile, content: JSON.stringify({ display_name: "FAK" }) },
+    ]);
+    expect(await lookup([holder, ...namesakes])).toBeUndefined();
+    // A repeated person across pages means the results shifted mid-search.
+    await expect(
+      lookup([holder, ...namesakes.slice(2), [fakeProfile]]),
+    ).rejects.toThrow();
+    expect(
+      await lookup([
+        holder,
+        [prefixed],
+        ...namesakes.slice(3),
+        [named(stranger.pubkey, "fak")],
+      ]),
+    ).toBeUndefined();
+  });
+
+  it("does not fall back to kind:0 search to resolve a verified username", async () => {
+    const searchProfiles = createProfileSearch(
+      { read: async () => [nip50] },
+      undefined,
+      () => searchable,
+    );
+    await expect(
+      searchProfiles.uniqueVerifiedUsername("wes", signal()),
+    ).rejects.toThrow();
+  });
 
   it("keeps each found person\x27s newest relay head, or none, once", async () => {
     const t = headsSetup(searchable);

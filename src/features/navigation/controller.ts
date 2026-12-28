@@ -133,6 +133,8 @@ export function createNavigationController(
     deadline?: number | undefined;
     /** Cancels a failed visit's reopen after sign-in. */
     reauthorizing?: () => void;
+    /** A newer link owns the next opening, even before it has a target. */
+    recoveryRetired?: true;
     /** Timed out on the shown page, which stayed: it may still answer. */
     late?: boolean;
   };
@@ -159,6 +161,7 @@ export function createNavigationController(
     }
   };
   const listeners = new Set<() => void>();
+  const guardedDepartures = new Set<() => void>();
   // Commit state and capture each caller's result before invoking external code.
   // Reentrant opens run against committed state and own their own result; deferred
   // abort/notification effects never resume a half-written state transition.
@@ -181,9 +184,9 @@ export function createNavigationController(
       }
     }
   }
-  const emit = () =>
+  const emit = (observers = listeners) =>
     effects.push(() => {
-      for (const listener of [...listeners]) {
+      for (const listener of [...observers]) {
         try {
           listener();
         } catch {
@@ -266,15 +269,25 @@ export function createNavigationController(
     const reauthorize = result.status === "failed" && result.reauthorize;
     if (reauthorize)
       effects.push(() => {
-        if (active !== operation || disposed) return;
-        operation.reauthorizing = reauthorize(() =>
-          transaction(() => {
-            if (active === operation && !disposed)
-              start(operation.attempt.focus, false, operation.attempt.sidebar);
-          }),
-        );
+        if (active !== operation || disposed || operation.recoveryRetired)
+          return;
+        operation.reauthorizing = reauthorize(() => recover(operation.attempt));
       });
     emit();
+  }
+  /** Automatic recovery can race a newer link or visit. Explicit Retry is
+   * a new user decision and still goes through navigation.retry(). */
+  function recover(attempt: OpenAttempt) {
+    transaction(() => {
+      if (
+        !disposed &&
+        active.attempt === attempt &&
+        !active.recoveryRetired &&
+        snapshot.status === "failed" &&
+        !snapshot.ingress
+      )
+        void start(attempt.focus, false, attempt.sidebar);
+    });
   }
   function start(
     focus: NavigationFocus = "content",
@@ -408,6 +421,8 @@ export function createNavigationController(
               resumeDeparture(pending);
           });
           if (blocked) {
+            if (departure === pending && !pending.proceed)
+              emit(guardedDepartures);
             history.returnTo(pending.from);
             return;
           }
@@ -497,7 +512,10 @@ export function createNavigationController(
               admittingOpen = false;
             }
           });
-          if (blocked) return result;
+          if (blocked) {
+            if (openingDecision === pending) emit(guardedDepartures);
+            return result;
+          }
           openingDecision = undefined;
         }
         try {
@@ -642,6 +660,13 @@ export function createNavigationController(
   );
   return {
     navigation,
+    /** A guard is awaiting a decision. The current presentation and attempt
+     * stay live, but this departure supersedes older incoming links. */
+    onGuardedDeparture(listener: () => void) {
+      if (disposed) return () => {};
+      guardedDepartures.add(listener);
+      return () => void guardedDepartures.delete(listener);
+    },
     /** Shell-owned draft guard; native traversal bounces before presentation unmounts. */
     guardDeparture(guard: NonNullable<typeof departureGuard>) {
       departureGuard = guard;
@@ -755,6 +780,20 @@ export function createNavigationController(
     returnTo(entryId: string) {
       return transaction(() => !disposed && history.returnTo(entryId));
     },
+    recover,
+    /** Withdraw an opening and its recovery without changing history or revoking an
+     * already presented page while an incoming link finds its destination. */
+    supersedeOpening() {
+      transaction(() => {
+        if (disposed) return;
+        active.recoveryRetired = true;
+        if (active.reauthorizing) {
+          effects.push(active.reauthorizing);
+          delete active.reauthorizing;
+        }
+        if (active.pending) finish(active, { status: "superseded" }, "host");
+      });
+    },
     cancel() {
       transaction(() => {
         ingressRetry = undefined;
@@ -791,6 +830,7 @@ export function createNavigationController(
         const operation = active;
         effects.push(() => operation.controller.abort(NAVIGATION_ABORTED));
         listeners.clear();
+        guardedDepartures.clear();
         passing.clear();
         history.dispose();
       });

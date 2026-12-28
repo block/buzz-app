@@ -361,7 +361,7 @@ it("ties Sign in to the launch Check offered it for", async () => {
   // An unsaved harness choice can't sign in to the saved one.
   await userEvent.click(screen.getByRole("combobox", { name: "Harness" }));
   await userEvent.click(
-    await screen.findByRole("option", { name: "Custom command" }),
+    await screen.findByRole("option", { name: "Gemini CLI (unverified)" }),
   );
   expect(google).toBeDisabled();
   // A launch saved elsewhere drops the result checked for the old one.

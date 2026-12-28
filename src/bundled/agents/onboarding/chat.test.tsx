@@ -249,6 +249,12 @@ function fixture(
         for (const listener of listeners) listener();
       });
     },
+    leaveRollout() {
+      inRollout = false;
+      act(() => {
+        for (const listener of listeners) listener();
+      });
+    },
     rename(next: string) {
       named = { ...named, name: next } as Agent;
       act(() => {
@@ -576,6 +582,28 @@ it("shows a name the agent gave itself while the check on opening was still read
   release();
   expect(await screen.findByText("Pip")).toBeVisible();
 });
+
+it.each(["the rollout turns off", "the composer closes"])(
+  "checks no name and refreshes no choices once %s while the check on opening is still reading",
+  async (ending) => {
+    const f = fixture([row(agent, "Hi! What should I call you?")]);
+    const release = f.holdReads();
+    const composer = f.mountAccessory();
+    f.mountName();
+    f.publish("Pip");
+    f.show([
+      ...f.session.channels.window(dm).rows,
+      row(agent, "Pip it is, saved."),
+    ]);
+    if (ending === "the rollout turns off") f.leaveRollout();
+    else composer.unmount();
+    release();
+    await settle();
+    await settle();
+    expect(screen.getByText(FIRST_AGENT_NAME)).toBeVisible();
+    expect(f.refreshChoices).not.toHaveBeenCalled();
+  },
+);
 
 it("lists nothing new from a first DM greeted while the rollout was on, once it is off", () => {
   const f = fixture([row(agent, "Hi! What should I call you?")], {

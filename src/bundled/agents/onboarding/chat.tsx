@@ -253,52 +253,68 @@ function NameRefresh({
   const window = useChannelWindow(session.channels, channelId);
   const agent = useAgent(agents, pubkey)?.agent;
   const said = window.rows.filter((row) => row.authorId === pubkey).at(-1)?.id;
-  // None is checked yet on entry, so a name given while the owner was
-  // elsewhere is checked once the listing shows the agent with its first
-  // name. One check runs at a time; the newest message that arrives
-  // meanwhile is checked once it settles.
-  const checks = useRef<NameChecks>({ running: false });
   const unnamed = !!agent && agent.name === FIRST_AGENT_NAME;
+  // Checks belong to this composer's session: none runs or starts after it
+  // goes, or once the session it checked for is replaced.
+  const [checker, setChecker] = useState<ReturnType<typeof nameChecker>>();
   useEffect(() => {
-    if (!unnamed) return;
-    const state = checks.current;
-    state.wanted = { said };
-    const run = () => {
-      const next = state.wanted;
-      if (state.running || !next) return;
-      state.wanted = undefined;
-      if (
-        (state.checked && state.checked.said === next.said) ||
-        agents.find(pubkey)?.name !== FIRST_AGENT_NAME
-      )
-        return;
-      state.running = true;
-      void refreshNames(agents, session, pubkey).then((done) => {
-        state.running = false;
-        if (done) state.checked = next;
-        run();
-      });
-    };
-    run();
-  }, [said, unnamed, agents, session, pubkey]);
+    const made = nameChecker(agents, session, pubkey);
+    setChecker(made);
+    return made.stop;
+  }, [agents, session, pubkey]);
+  useEffect(() => {
+    if (unnamed) checker?.want(said);
+  }, [checker, said, unnamed]);
   return null;
 }
 
-type NameChecks = {
-  running: boolean;
-  /** The agent's latest message when a check last finished. */
-  checked?: { said: string | undefined };
-  /** The latest message waiting to be checked. */
-  wanted?: { said: string | undefined } | undefined;
-};
+/** Checks the agent's published profile for a name it gave itself. None is
+ * checked yet when it starts, so a name given while the owner was elsewhere
+ * is checked as soon as the agent shows with its first name. One check runs
+ * at a time; the newest message that arrives meanwhile is checked once it
+ * settles, and a message counts as checked only once its check succeeded. */
+function nameChecker(agents: Agents, session: RelaySession, pubkey: string) {
+  let alive = true;
+  let running = false;
+  let checked: { said: string | undefined } | undefined;
+  let wanted: { said: string | undefined } | undefined;
+  const run = () => {
+    const next = wanted;
+    if (!alive || running || !next) return;
+    wanted = undefined;
+    if (
+      (checked && checked.said === next.said) ||
+      agents.find(pubkey)?.name !== FIRST_AGENT_NAME
+    )
+      return;
+    running = true;
+    void refreshNames(agents, session, pubkey, () => alive).then((done) => {
+      running = false;
+      if (done) checked = next;
+      run();
+    });
+  };
+  return {
+    want(said: string | undefined) {
+      wanted = { said };
+      run();
+    },
+    stop() {
+      alive = false;
+      wanted = undefined;
+    },
+  };
+}
 
 async function refreshNames(
   agents: Agents,
   session: RelaySession,
   pubkey: string,
+  alive: () => boolean,
 ) {
   try {
     await agents.adoptPublishedProfile(pubkey);
+    if (!alive()) return false;
     await session.agentChoices.refresh(true, { fresh: true });
     return true;
   } catch (error) {

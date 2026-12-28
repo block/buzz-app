@@ -122,6 +122,13 @@ async function mount({
   moreTitles = 0,
   // Messages after the titles, enough to fill the opening size estimate.
   tail = 0,
+  // Messages between the first one and the title.
+  lead = 0,
+  // Someone joins after each of the further titles, inside their gutter run.
+  joins = false,
+  // Titles after the first message with a message after each, so that each
+  // title has a gutter mark of its own.
+  marks = 0,
   // False leaves the rows unmeasured: Virtua knows only the viewport.
   measure = true,
 } = {}) {
@@ -140,33 +147,68 @@ async function mount({
   );
   owners.push(owner);
   owner.session.channels.ensure("c");
-  const first = message(other, "c", "First message", 1);
-  const coordination = message(other, "c", "Agent coordination", 2, [
+  let at = 0;
+  const many = (length: number, text: string, tags?: string[][]) =>
+    Array.from({ length }, (_, i) =>
+      message(other, "c", `${text} ${i}`, ++at, tags),
+    );
+  const first = message(other, "c", "First message", ++at);
+  const before = [
+    ...Array.from({ length: marks }, () => [
+      message(other, "c", "A title alone", ++at, [["thread-title", "1"]]),
+      message(other, "c", "A message between", ++at),
+    ]).flat(),
+    ...many(lead, "Earlier message"),
+  ];
+  const coordination = message(other, "c", "Agent coordination", ++at, [
     ["audience", "agents"],
   ]);
-  const last = message(other, "c", "Last message", 3);
+  const titleAt = ++at;
+  const joined: ReturnType<typeof message>[] = [];
+  const titles = many(moreTitles, "Another title", [
+    ["thread-title", "1"],
+  ]).flatMap((event) => {
+    if (!joins) return [event];
+    const join = message(other, "c", "Someone joined", ++at);
+    joined.push(join);
+    return [event, join];
+  });
+  const last = message(other, "c", "Last message", ++at);
   const title = message(
     other,
     "c",
     "A title in the gutter",
-    titleLast ? 4 : 2,
+    titleLast ? ++at : titleAt,
     [["thread-title", "1"]],
   );
   const events = [
     first,
+    ...before,
     gutter ? title : coordination,
-    ...Array.from({ length: moreTitles }, (_, i) =>
-      message(other, "c", `Another title ${i}`, 2, [["thread-title", "1"]]),
-    ),
+    ...titles,
     last,
-    ...Array.from({ length: tail }, (_, i) =>
-      message(other, "c", `Later message ${i}`, 5 + i),
-    ),
+    ...many(tail, "Later message"),
   ];
   live?.receive([roster(relay, "c", [viewer.pubkey], 1), ...events]);
   completeHeads(wire, relay, events);
   await flush();
-  const rows = owner.session.channels.window("c");
+  const loaded = owner.session.channels.window("c");
+  const joinedIds = new Set(joined.map((event) => event.id));
+  const rows = {
+    ...loaded,
+    rows: loaded.rows.map((row) =>
+      joinedIds.has(row.id)
+        ? {
+            ...row,
+            membership: {
+              type: "member_joined" as const,
+              actor: other.pubkey,
+              target: row.id,
+            },
+          }
+        : row,
+    ),
+  };
   const tree = (props: { openThreadRootId?: string } = {}) => (
     <StrictMode>
       <ToastProvider>
@@ -284,4 +326,23 @@ it("shows the messages around a run of folded titles together before any row is 
   });
   expect(h.row(h.first.id)).not.toBeNull();
   expect(h.row(h.last.id)).not.toBeNull();
+});
+
+it("shows the messages before a gutter run that people joined in before any row is measured", async () => {
+  const h = await mount({
+    gutter: true,
+    lead: 10,
+    moreTitles: 10,
+    joins: true,
+    measure: false,
+  });
+  expect(h.row(h.first.id)).not.toBeNull();
+  expect(h.row(h.last.id)).not.toBeNull();
+});
+
+it("leaves room for every gutter mark before any row is measured", async () => {
+  const h = await mount({ gutter: true, marks: 10, measure: false });
+  expect(h.row(h.first.id)).not.toBeNull();
+  // Marks given no height would let the whole channel mount.
+  expect(h.row(h.last.id)).toBeNull();
 });

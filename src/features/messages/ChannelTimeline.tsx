@@ -233,10 +233,12 @@ function openingEstimate(
   const sample = rows.slice(from);
   if (!sample.length) return [[], 40];
   let pixels = 0;
-  // Slots Virtua starts at 0 take no share of the estimate.
   let slots = 0;
   for (const [index, row] of sample.entries()) {
-    if (!empty?.(from + index)) slots++;
+    // A slot Virtua starts at 0 takes no share of the estimate and adds no
+    // height to it, such as a join notice shown inside a gutter run.
+    if (empty?.(from + index)) continue;
+    slots++;
     // Folded rows still occupy a slot, but add no height. Most details
     // show only a brief. Approximate its first block and four-line cap
     // without parsing Markdown on the switch.

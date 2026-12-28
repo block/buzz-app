@@ -1586,3 +1586,50 @@ it("keeps the reader's rows when a page a wheel took over at rest measures after
   expect(c.onScreen(35)).toBe(30);
   c.driver.U();
 });
+
+it("lands a page with what a Mac trackpad wheel holds for a row that shrank above", () => {
+  const c = macWheel(1500);
+  c.move(-30);
+  c.store.h(3, [[2, 40]]);
+  c.flush();
+  expect(c.calls).toEqual([]);
+  c.prepend(40);
+  c.viewport.dispatchEvent(new Event("scroll"));
+  expect(c.calls).toHaveLength(1);
+  expect(c.onScreen(35)).toBe(30);
+  c.driver.U();
+});
+
+it("keeps the reader's rows when a row between them and a landed page shrinks", () => {
+  const c = macWheel(1500);
+  c.move(-30);
+  c.prepend(40);
+  c.viewport.dispatchEvent(new Event("scroll"));
+  // Above the reader, below the page.
+  c.store.h(3, [[25, 40]]);
+  c.flush();
+  vi.advanceTimersByTime(150);
+  c.flush();
+  expect(c.onScreen(35)).toBe(30);
+  c.driver.U();
+});
+
+it("keeps the reader's rows when an earlier page's row grows after a second page lands", () => {
+  // Most rows of a page are folded, so two pages can land before the
+  // wheel moves again.
+  const c = macWheel(30);
+  c.store.h(7, 56); // the timeline's start margin
+  c.move(-30);
+  c.prepend(40);
+  c.viewport.dispatchEvent(new Event("scroll"));
+  c.prepend(60);
+  c.viewport.dispatchEvent(new Event("scroll"));
+  expect(c.onScreen(40)).toBe(0);
+  // The first page's last row sits across the viewport's top edge.
+  c.store.h(3, [[39, 180]]);
+  c.flush();
+  vi.advanceTimersByTime(150);
+  c.flush();
+  expect(c.onScreen(40)).toBe(0);
+  c.driver.U();
+});

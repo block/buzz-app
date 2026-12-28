@@ -67,7 +67,13 @@ import {
   TOP_LEVEL_MENTION_PROMPT,
   TOP_LEVEL_PROMPT,
 } from "../../buzz-mcp/prompt";
-import { ClaudeRuntime, config, DEFAULT_CONFIG, modelName } from "./runtime";
+import {
+  ClaudeRuntime,
+  config,
+  DEFAULT_CONFIG,
+  modelName,
+  SOFT_LIMIT,
+} from "./runtime";
 import { formatClaudeTurnError } from "./turn-errors";
 import type { AddedTool } from "../../buzz-mcp/session-tools";
 import {
@@ -665,6 +671,87 @@ it("stops reclaiming idle conversations when the pending turn is interrupted", a
     f.runtime.dispose();
     vi.useRealTimers();
   }
+});
+
+/** A setup with `count` conversations to start, and its running processes. */
+const conversations = (
+  count: number,
+  options?: Parameters<typeof setup>[1],
+) => {
+  const threads = Array.from({ length: count }, (_, index) =>
+    threadMention(`n${index}`, 110 + index),
+  );
+  const f = setup(threads.flat(), options);
+  /** Mentions the agent `key` in conversation `index`. */
+  const mention = (index: number, key = self) =>
+    f.deliver(
+      { type: "mention", event: threads[index]?.[1] as RelayEvent },
+      { agent: { ...f.agent, key } as unknown as Delivery["agent"] },
+    );
+  const fill = async (to: number) => {
+    for (let index = 0; index < to; index++) await mention(index);
+    await flush(10);
+  };
+  const stopped = () =>
+    f.claudes().flatMap((process, index) => (process.killed ? [index] : []));
+  return { ...f, mention, fill, stopped };
+};
+
+it("stops the longest-idle conversation of any agent only at the soft limit", async () => {
+  const f = conversations(SOFT_LIMIT + 1);
+  await f.mention(0, `${self}@other.example`);
+  for (let index = 1; index < SOFT_LIMIT; index++) await f.mention(index);
+  await flush(10);
+  expect(f.stopped()).toEqual([]);
+  await f.mention(SOFT_LIMIT);
+  await flush(10);
+  expect(f.stopped()).toEqual([0]);
+});
+
+it("starts a conversation at the soft limit when every other one is working", async () => {
+  const f = conversations(SOFT_LIMIT + 1, { hold: true });
+  for (let index = 0; index <= SOFT_LIMIT; index++) void f.mention(index);
+  await flush(50);
+  expect(f.stopped()).toEqual([]);
+  expect(f.claudes().flatMap((process) => process.prompts)).toHaveLength(
+    SOFT_LIMIT + 1,
+  );
+});
+
+it("counts conversations still starting, and stops one for each past the soft limit", async () => {
+  const f = conversations(SOFT_LIMIT + 2);
+  await f.fill(SOFT_LIMIT - 2);
+  await Promise.all(
+    [-2, -1, 0, 1].map((offset) => f.mention(SOFT_LIMIT + offset)),
+  );
+  await flush(10);
+  expect(f.stopped()).toEqual([0, 1]);
+});
+
+it("resumes a conversation it stopped at the soft limit", async () => {
+  const f = conversations(SOFT_LIMIT + 1);
+  await f.fill(SOFT_LIMIT + 1);
+  expect(f.stopped()).toEqual([0]);
+  const args = () => f.claudes().at(-1)?.options.args ?? [];
+  const first = f.claudes()[0]?.options.args ?? [];
+  await f.mention(0);
+  await flush(10);
+  expect(args()[args().indexOf("--resume") + 1]).toBe(
+    first[first.indexOf("--session-id") + 1],
+  );
+});
+
+it("starts no spare at the soft limit after stopping it to make room", async () => {
+  const f = conversations(SOFT_LIMIT);
+  await f.fill(SOFT_LIMIT - 1);
+  f.runtime.sync([{ ...f.agent, config: DEFAULT_CONFIG } as unknown as Agent]);
+  await flush(10);
+  const spare = f.claudes().length - 1;
+  await f.mention(SOFT_LIMIT - 1);
+  await flush(10);
+  expect(f.stopped()).toEqual([spare]);
+  // The stopped spare's replacement is the conversation's process alone.
+  expect(f.claudes()).toHaveLength(SOFT_LIMIT + 1);
 });
 
 /** Holds the next spawn, as the host prepares it, until refused. */

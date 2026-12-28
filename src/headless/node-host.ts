@@ -42,7 +42,15 @@ const PROGRAMS: Readonly<Record<string, readonly string[]>> = {
   goose: [process.env.GOOSE_BIN ?? "goose", "acp"],
   codex: [process.env.CODEX_BIN ?? "codex"],
   claude: [process.env.CLAUDE_BIN ?? "claude"],
+  // The command a watch names, as the desktop's manifest runs it.
+  "attention-command": ["bash", "-c", 'exec "$@"', "attention"],
 };
+/** Runs a process given an agent connection inside that connection's MCP
+ * session, as the desktop does. */
+const helper = () => process.env.BUZZ_AGENT_COMMAND_BIN ?? "buzz-agent-command";
+/** All a command watch gets of the operator's environment: no provider
+ * secrets. */
+const COMMAND_ENV = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "TZ", "TMPDIR"];
 /** The one install on PATH, as the version every managed process reports. */
 const INSTALLED = "installed";
 /** The provider variables goose can sign in with. */
@@ -243,20 +251,34 @@ const expand = (path: string, cwd?: string): string =>
 
 /** Signals the tool's whole process group, so its children stop too. */
 function signal(child: ChildProcess, name: NodeJS.Signals) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  try {
-    if (child.pid && process.platform !== "win32")
+  // The group can outlive its leader, so it is signalled even then.
+  if (child.pid && process.platform !== "win32")
+    try {
       process.kill(-child.pid, name);
-    else child.kill(name);
-  } catch {
-    child.kill(name);
-  }
+      return;
+    } catch {
+      // The whole group has exited.
+    }
+  if (child.exitCode === null && child.signalCode === null) child.kill(name);
 }
 
 export function spawn(id: string, options: HostProcessOptions = {}) {
   const program = PROGRAMS[id];
   if (!program) return Promise.reject(new Error(`No process ${id} here`));
-  return startTool(id, program, spawnEnv(id, options), options);
+  if (!options.mcp)
+    return startTool(id, program, spawnEnv(id, options), options);
+  return startTool(
+    id,
+    [helper(), "--launch", ...program],
+    {
+      ...spawnEnv(id, options),
+      BUZZ_AGENT_CONNECTION: JSON.stringify({
+        url: options.mcp.url,
+        headers: options.mcp.headers,
+      }),
+    },
+    options,
+  );
 }
 
 /** A tool's environment with its manifest's variables applied. */
@@ -265,7 +287,10 @@ export function spawnEnv(
   options: HostProcessOptions,
   from: NodeJS.ProcessEnv = process.env,
 ) {
-  const env = toolEnv(id, from);
+  const env =
+    id === "attention-command"
+      ? Object.fromEntries(COMMAND_ENV.map((name) => [name, from[name]]))
+      : toolEnv(id, from);
   for (const [name, value] of Object.entries(options.env ?? {}))
     if (value !== null || !OPERATOR[id]?.includes(name))
       env[name] = value ?? undefined;
@@ -361,6 +386,8 @@ export function startTool(
       const timer = setTimeout(() => stop("SIGKILL"), 5000);
       await exited;
       clearTimeout(timer);
+      // Whatever of its group outlived the leader stops too.
+      stop("SIGKILL");
     },
     exited,
   });
@@ -370,6 +397,8 @@ export function startTool(
 export function serveMcp(handler: McpHandler): Promise<HostMcpServer> {
   const token = randomBytes(32).toString("hex");
   const expected = Buffer.from(`Bearer ${token}`);
+  // One session per endpoint, which the command helper requires.
+  const session = randomBytes(16).toString("hex");
   const authorized = (header: string | undefined) => {
     const given = Buffer.from(header ?? "");
     return given.length === expected.length && timingSafeEqual(given, expected);
@@ -389,10 +418,14 @@ export function serveMcp(handler: McpHandler): Promise<HostMcpServer> {
       if (body.length > MAX_BODY) return void response.writeHead(413).end();
     }
     try {
-      const answer = await handler(JSON.parse(body));
-      if (answer === undefined) return void response.writeHead(202).end();
+      const parsed = JSON.parse(body);
+      const answer = await handler(parsed);
+      const opened =
+        parsed?.method === "initialize" ? { "mcp-session-id": session } : {};
+      if (answer === undefined)
+        return void response.writeHead(202, opened).end();
       response
-        .writeHead(200, { "content-type": "application/json" })
+        .writeHead(200, { "content-type": "application/json", ...opened })
         .end(JSON.stringify(answer));
     } catch {
       response.writeHead(400).end();

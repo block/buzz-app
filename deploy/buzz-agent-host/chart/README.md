@@ -29,6 +29,10 @@ container's full environment except `BUZZ_*` and `NOSTR_*`
 variables, so any variable set here (for example a
 `GITHUB_TOKEN` for `gh`) reaches every agent.
 
+## Command watches
+
+An agent's command watches run on the host as they do on the desktop: anyone who can write to the agent's private attention channel can choose the command, which runs as the host's user with only `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `TZ` and `TMPDIR` from its environment. The image ships `buzz-agent-command` and runs Node under `tini`; outside the image, put `buzz-agent-command` on `PATH` or set `BUZZ_AGENT_COMMAND_BIN`.
+
 ## Decisions (Jev)
 
 Message watches can carry a classifier that filters matches for relevance.

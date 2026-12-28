@@ -9,6 +9,8 @@ import {
   AgentsService,
   connectAgent as runAsItself,
 } from "../features/agents/service";
+import { registerAttention } from "../features/agents/attention-command";
+import { registerDiscovery } from "../features/agents/attention-discovery";
 import { registerDecideTool } from "../features/decisions/agent-tool";
 import type { SyncedTeam } from "../features/agents/team-config";
 import { provideBundledFileWrites } from "../features/host/service";
@@ -156,6 +158,18 @@ export async function run(root: string) {
       name: "buzz.watching",
       inject: ["agents"],
       apply: (scope: Context) => scope.agents.controlAttention(),
+    });
+  // Command watches and source discovery, as the desktop's Agents plugin
+  // adds them; protected agents still refuse commands.
+  ctx
+    .extend({ pluginOwner: bundledOwner({ id: "buzz.agents" }) } as never)
+    .plugin({
+      name: "buzz.agents-attention",
+      inject: ["agents"],
+      apply: (scope: Context) => {
+        registerAttention(scope);
+        registerDiscovery(scope.agents);
+      },
     });
   if (decisions)
     ctx

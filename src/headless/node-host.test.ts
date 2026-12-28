@@ -41,6 +41,67 @@ it("test_serve_mcp_answers_only_its_token", async () => {
   await server.close();
 });
 
+it("test_serve_mcp_opens_one_session_on_initialize", async () => {
+  const server = await serveMcp(async () => ({}));
+  const auth = Object.fromEntries(
+    server.headers.map(({ name, value }) => [name, value]),
+  );
+  const post = (method: string) =>
+    fetch(server.url, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ id: 1, method }),
+    });
+  const opened = (await post("initialize")).headers.get("mcp-session-id");
+  expect(opened).toMatch(/^[0-9a-f]{32}$/);
+  expect((await post("tools/list")).headers.get("mcp-session-id")).toBeNull();
+  await server.close();
+});
+
+it("test_a_command_watch_gets_only_a_minimal_environment", () => {
+  const from = {
+    PATH: "/bin",
+    HOME: "/home/node",
+    GITHUB_TOKEN: "gh",
+    ANTHROPIC_API_KEY: "key",
+    BUZZ_PRIVATE_KEY: "nsec",
+  };
+  expect(
+    spawnEnv(
+      "attention-command",
+      { env: { BUZZ_ATTENTION_COMMAND: "[]" } },
+      from,
+    ),
+  ).toEqual({ PATH: "/bin", HOME: "/home/node", BUZZ_ATTENTION_COMMAND: "[]" });
+});
+
+it("test_a_command_with_a_connection_runs_under_the_helper", async () => {
+  const root = await mkdtemp(join(tmpdir(), "node-host-"));
+  const fake = join(root, "helper");
+  await writeFile(
+    fake,
+    '#!/bin/sh\necho "$BUZZ_AGENT_CONNECTION"; echo "$@"\n',
+    { mode: 0o755 },
+  );
+  process.env.BUZZ_AGENT_COMMAND_BIN = fake;
+  try {
+    let out = "";
+    const tool = await spawn("attention-command", {
+      args: ["echo", "hi"],
+      mcp: { url: "http://127.0.0.1:1/mcp", headers: [] },
+      onStdout: (data) => (out += data),
+    });
+    expect(await tool.exited).toBe(0);
+    expect(out.split("\n")).toEqual([
+      JSON.stringify({ url: "http://127.0.0.1:1/mcp", headers: [] }),
+      `--launch bash -c exec "$@" attention echo hi`,
+      "",
+    ]);
+  } finally {
+    delete process.env.BUZZ_AGENT_COMMAND_BIN;
+  }
+});
+
 it("test_spawn_refuses_an_undeclared_process", async () => {
   await expect(spawn("read-protected")).rejects.toThrow(
     "No process read-protected here",
@@ -127,6 +188,23 @@ it("test_kill_stops_the_tools_children_too", async () => {
   );
   while (!out.includes("\n")) await wait(10);
   const child = Number(out.trim());
+  await tool.kill();
+  await wait(50);
+  expect(() => process.kill(child, 0)).toThrow();
+});
+
+it("test_kill_stops_children_that_outlive_their_leader", async () => {
+  let out = "";
+  const tool = await startTool(
+    "orphans",
+    ["sh", "-c", "sleep 30 & echo $!"],
+    process.env,
+    { onStdout: (data) => (out += data) },
+    LIMITS,
+  );
+  expect(await tool.exited).toBe(0);
+  const child = Number(out.trim());
+  expect(() => process.kill(child, 0)).not.toThrow();
   await tool.kill();
   await wait(50);
   expect(() => process.kill(child, 0)).toThrow();

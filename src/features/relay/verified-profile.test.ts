@@ -910,9 +910,13 @@ it("fences stale discovery after reconnect and clears history on relay-key rotat
 it("checks username link matches against signed directory changes during search", async () => {
   const { createRelaySession } = await import("./session");
   const { scriptedTransport } = await import("./testing");
-  const wire = scriptedTransport(bob.pubkey, relay.pubkey);
+  const wire = scriptedTransport(keypair().pubkey, relay.pubkey);
   let sink: VerifiedProfileSink | undefined;
   let update = retract(9);
+  const matches = [
+    projection(10),
+    projection(10, bob.pubkey, [], "Bob", "alice2"),
+  ];
   const owner = createRelaySession({
     ...wire.transport,
     query: async () => [],
@@ -925,7 +929,7 @@ it("checks username link matches against signed directory changes during search"
       assert(sink);
       sink.event(update);
       await tick();
-      return [projection(10)];
+      return matches;
     },
     subscribe(callbacks) {
       callbacks.state({ status: "connected", routes: [] });
@@ -941,7 +945,7 @@ it("checks username link matches against signed directory changes during search"
     },
   });
   try {
-    await owner.session.profiles.ensure([alice.pubkey]);
+    await owner.session.profiles.ensure([alice.pubkey, bob.pubkey]);
     assert(sink);
     sink.eose();
     const lookup = () =>
@@ -949,6 +953,13 @@ it("checks username link matches against signed directory changes during search"
         "alice",
         new AbortController().signal,
       );
+    await expect(lookup()).resolves.toBe(alice.pubkey);
+    // A prefix match takes the same username while the search is pending.
+    update = projection(11, bob.pubkey, [], "Bob", "alice");
+    await expect(lookup()).resolves.toBeUndefined();
+    // The next response still shows both holders when one is revoked.
+    matches[1] = update;
+    update = retract(12, bob.pubkey);
     await expect(lookup()).resolves.toBe(alice.pubkey);
     update = projection(11, alice.pubkey, [], "Alice", "renamed");
     await expect(lookup()).resolves.toBeUndefined();

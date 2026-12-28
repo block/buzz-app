@@ -250,9 +250,8 @@ export function createProfileSearch(
     // Large kind:0 profiles can overflow the reader's byte budget. Split
     // the 100-person lookup across four pages and count people, not events.
     const limit = 25;
-    const seen = new Set<string>();
+    const found = new Map<string, RelayEvent | undefined>();
     const revision = directory?.queries.verifiedRevision?.() ?? 0;
-    const matches: [string, RelayEvent][] = [];
     for (let page = 1; page <= PROFILE_SEARCH_MAX / limit; page++) {
       const events = await fallback.searchProfiles(username, limit, page, {
         signal,
@@ -266,30 +265,30 @@ export function createProfileSearch(
       if (people.size > limit) return;
       for (const [pubkey, head] of people) {
         // Overlapping pages may have skipped another holder.
-        if (seen.has(pubkey))
+        if (found.has(pubkey))
           throw new Error("Profile search results changed between pages.");
-        seen.add(pubkey);
-        if (
-          !head ||
-          verifiedProfile(head, current, true)?.username !== username
-        )
-          continue;
-        matches.push([pubkey, head]);
+        found.set(pubkey, head);
       }
       if (people.size < limit || pastExactNames(username, events, people)) {
-        // Use one archive snapshot for all pages, even if it changed mid-read.
-        const active = matches.filter(([key]) => !isArchived(key));
-        if (active.length !== 1 || !active[0]) return;
-        const [pubkey, match] = active[0];
-        // Recheck after the last page. A live rename or revocation can
-        // supersede the search result even before the directory publishes.
-        const held = directory?.verifiedHead(pubkey);
-        if (!held && directory?.queries.verifiedSince?.(pubkey, revision))
-          throw new Error("The verified profile changed during search.");
-        const latest = newer(held, match);
-        return verifiedProfile(latest, current, true)?.username === username
-          ? pubkey
-          : undefined;
+        // Reconcile all pages against the same directory and archive state.
+        // A live rename can turn a prefix match into a second holder or
+        // remove a previously exact match while the search is in flight.
+        let holder: string | undefined;
+        for (const [pubkey, head] of found) {
+          if (isArchived(pubkey)) continue;
+          const held = directory?.verifiedHead(pubkey);
+          if (!held && directory?.queries.verifiedSince?.(pubkey, revision))
+            throw new Error("The verified profile changed during search.");
+          const latest = held ? newer(head, held) : head;
+          if (
+            !latest ||
+            verifiedProfile(latest, current, true)?.username !== username
+          )
+            continue;
+          if (holder) return;
+          holder = pubkey;
+        }
+        return holder;
       }
     }
   }

@@ -105,7 +105,7 @@ it("hands cold reads over coldLimit to readLarge and resumes incrementally up to
       throw new Error("file is larger than 50 MB");
     }),
     readLarge,
-    limit: 16 << 20,
+    limit: 32 << 20,
     coldLimit: 4 << 20,
     unread: () => 0,
     readOn: (length: number, text: string) => length + text.length,
@@ -127,10 +127,28 @@ it("hands cold reads over coldLimit to readLarge and resumes incrementally up to
   expect(readPage.mock.calls.map(([start]) => start)).toEqual([bytes.length]);
   expect(readLarge).not.toHaveBeenCalled();
 
-  // Multi-page append over coldLimit stops after one verified page and hands
-  // off to readLarge instead of re-hashing the prefix on every page.
+  // Multi-page append within the 16 MiB warm budget finishes via verified
+  // pages without falling back to readLarge.
+  const beforeMedium = content.length;
+  const medium = new TextEncoder().encode(line.repeat(5 << 10));
+  const afterMedium = new Uint8Array(content.length + medium.length);
+  afterMedium.set(content);
+  afterMedium.set(medium, content.length);
+  content = afterMedium;
+  readPage.mockClear();
+  readLarge.mockClear();
+  expect(await readGrowing(tails, "a", large)).toBe(content.length);
+  expect(readPage.mock.calls.map(([start]) => start)).toEqual([
+    beforeMedium,
+    beforeMedium + (2 << 20),
+    beforeMedium + (4 << 20),
+  ]);
+  expect(readLarge).not.toHaveBeenCalled();
+
+  // Append exceeding the 16 MiB warm budget stops after one verified page and
+  // hands off to readLarge instead of re-hashing the prefix on every page.
   const beforeBurst = content.length;
-  const burst = new TextEncoder().encode(line.repeat(5 << 10));
+  const burst = new TextEncoder().encode(line.repeat(17 << 10));
   const grown = new Uint8Array(content.length + burst.length);
   grown.set(content);
   grown.set(burst, content.length);

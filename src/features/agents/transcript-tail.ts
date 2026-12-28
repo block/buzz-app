@@ -8,6 +8,14 @@ import type { HostFilePage } from "../host/service";
 const PAGE = 2 << 20;
 /** The most the host reads at once, for a line longer than a page. */
 const MAX_PAGE = 32 << 20;
+/** Most new bytes read through verified pages on a file past `coldLimit`
+ * before handing off to one linear `readLarge` pass: a handful of 2 MiB pages
+ * beats re-reading and JS-hashing the whole file, while huge bursts bail out
+ * on the first page. */
+const WARM_APPEND_LIMIT = 16 << 20;
+/** Cap verified page reads per warm catch-up past `coldLimit` so lines near
+ * the page boundary or continuous writes cannot loop indefinitely. */
+const MAX_WARM_PAGES = 9;
 /** The SHA-256 of nothing, which is what comes before a file's first page. */
 const EMPTY =
   "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -72,8 +80,8 @@ async function readWhole<S>(file: GrowingFile<S>) {
 
 /** The file's state once read to its end, on from `tail` a page at a time;
  * undefined when it is no longer the file `tail` was read from, a line is too
- * long for a page, or an append past `coldLimit` spans multiple pages (where
- * one linear `readLarge` pass avoids re-hashing the prefix per page). */
+ * long for a page, or an append past `coldLimit` exceeds the warm budget
+ * (where one linear `readLarge` pass avoids re-hashing the prefix per page). */
 async function readPages<S>(
   file: GrowingFile<S>,
   tail: Tail<S>,
@@ -81,6 +89,7 @@ async function readPages<S>(
 ) {
   const coldLimit = file.coldLimit ?? file.limit;
   let { end, hash, state } = tail;
+  let pages = 0;
   for (let size = PAGE; size <= MAX_PAGE; ) {
     file.signal?.throwIfAborted();
     const read = () => file.readPage?.(end, end + size, hash);
@@ -96,8 +105,14 @@ async function readPages<S>(
       )
       .catch(() => undefined);
     if (!page?.prefixSha256 || page.size > limit) return undefined;
+    pages++;
     const last = end + page.bytes.length >= page.size;
-    if (!last && page.size > coldLimit) return undefined;
+    if (
+      !last &&
+      page.size > coldLimit &&
+      (page.size - tail.end > WARM_APPEND_LIMIT || pages >= MAX_WARM_PAGES)
+    )
+      return undefined;
     const lines = page.bytes.lastIndexOf(10) + 1;
     if (lines)
       state = file.readOn(

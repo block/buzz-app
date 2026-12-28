@@ -776,23 +776,46 @@ it("anchors a checkpoint in one pass over the whole-file limit, tails incrementa
   expect(verifiedStarts).toEqual([Buffer.byteLength(edited)]);
   expect(host.native.readPage).not.toHaveBeenCalled();
 
-  // A multi-page append (>2 MiB) on a file over the whole-file limit stops
-  // verified tailing after one page and re-anchors in one linear pass.
-  const beforeBurst = Buffer.byteLength(
+  // A multi-page append (>2 MiB) within the 16 MiB warm budget stays on
+  // verified tailing instead of triggering a full-file re-read.
+  const beforeMedium = Buffer.byteLength(
     `${edited}${reply(5000, "m5", usage(11, 1))}\n`,
   );
   verifiedStarts.length = 0;
   host.native.readPage.mockClear();
-  const burst = `${pad.repeat(4)}${reply(6000, "m6", usage(13, 1))}\n`;
-  write((path) => appendFileSync(path, burst));
+  const medium = `${pad.repeat(4)}${reply(6000, "m6", usage(13, 1))}\n`;
+  write((path) => appendFileSync(path, medium));
   expect(inputs(await read())).toEqual([1, 9, 5, 7, 8, 11, 13]);
+  expect(verifiedStarts[0]).toBe(beforeMedium);
+  expect(verifiedStarts.length).toBeGreaterThan(1);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+
+  // A single line over one 2 MiB page within the warm budget doubles the
+  // verified page size and finishes without falling back to a full pass.
+  const beforeLongLine = beforeMedium + Buffer.byteLength(medium);
+  verifiedStarts.length = 0;
+  host.native.readPage.mockClear();
+  const longAppend = `${padded(6500, "m6b", usage(14, 1), 3 << 20)}\n`;
+  write((path) => appendFileSync(path, longAppend));
+  expect(inputs(await read())).toEqual([1, 9, 5, 7, 8, 11, 13, 14]);
+  expect(verifiedStarts).toEqual([beforeLongLine, beforeLongLine]);
+  expect(host.native.readPage).not.toHaveBeenCalled();
+
+  // A burst exceeding the 16 MiB warm budget on a file over the whole-file
+  // limit stops verified tailing after one page and re-anchors in one pass.
+  const beforeBurst = beforeLongLine + Buffer.byteLength(longAppend);
+  verifiedStarts.length = 0;
+  host.native.readPage.mockClear();
+  const burst = `${pad.repeat(17)}${reply(6800, "m6c", usage(16, 1))}\n`;
+  write((path) => appendFileSync(path, burst));
+  expect(inputs(await read())).toEqual([1, 9, 5, 7, 8, 11, 13, 14, 16]);
   expect(verifiedStarts).toEqual([beforeBurst, 0]);
   expect(host.native.readPage).toHaveBeenCalled();
 
   verifiedStarts.length = 0;
   host.native.readPage.mockClear();
   write((path) => appendFileSync(path, `${reply(7000, "m7", usage(15, 1))}\n`));
-  expect(inputs(await read())).toEqual([1, 9, 5, 7, 8, 11, 13, 15]);
+  expect(inputs(await read())).toEqual([1, 9, 5, 7, 8, 11, 13, 14, 16, 15]);
   expect(verifiedStarts).toEqual([beforeBurst + Buffer.byteLength(burst)]);
   expect(host.native.readPage).not.toHaveBeenCalled();
 

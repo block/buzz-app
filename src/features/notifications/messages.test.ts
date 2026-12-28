@@ -1913,18 +1913,46 @@ it("drops a waiting alert once its sender's profile says another person's agent"
   expect(h.show).not.toHaveBeenCalled();
 });
 
-it("shows a renderer's preview text, read from the whole message", async () => {
-  const h = await setup();
+it("shows a renderer's preview text, given the whole message and a relayed one's agent", async () => {
+  const quiet = quietRoom();
+  quiet.count();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  const mine = keypair();
   h.stop();
   cleanups.push(
     bindMessageNotifications(
       h.notifications,
       h.communities,
       undefined,
-      ({ content }) => `Poll: ${content.slice(-5)}`,
+      ({ authorId, content }) =>
+        authorId === mine.pubkey
+          ? "From my agent"
+          : `Poll: ${content.slice(-5)}`,
     ),
   );
   h.emit([h.make(`${"x".repeat(5_000)}Lunch`)], "live");
   await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
   expect(h.show.mock.calls[0]?.[0].body).toBe("Poll: Lunch");
+  h.emit([agentProfile(mine, h.viewer, "Mine")]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBe(h.viewer.pubkey),
+  );
+  h.emit(
+    [
+      message(h.viewer, "room", "@you relayed", Math.floor(Date.now() / 1000), [
+        ["p", h.viewer.pubkey],
+        ["relayed-from", mine.pubkey],
+      ]),
+    ],
+    "live",
+  );
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(2));
+  expect(h.show.mock.calls[1]?.[0].body).toBe("From my agent");
 });

@@ -7,6 +7,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import type { Contribution } from "../../plugins/contributions";
 import type {
   ContributionReader,
   MessagePreviewSource,
@@ -16,12 +17,15 @@ import type {
 type PreviewContent = (message: MessagePreviewSource) => string;
 
 /** The message's preview source text: the first renderer's non-blank answer in
- * contribution order, otherwise the message's own content. */
+ * contribution-key order, otherwise the message's own content. */
 export function messagePreviewContent(
-  renderers: readonly MessageRenderer[],
+  renderers: readonly Contribution<MessageRenderer>[],
   message: MessagePreviewSource,
 ): string {
-  for (const renderer of renderers) {
+  const ordered = [...renderers].sort((a, b) =>
+    a.key < b.key ? -1 : a.key > b.key ? 1 : 0,
+  );
+  for (const renderer of ordered) {
     try {
       const text = renderer.preview?.text(message);
       if (typeof text === "string" && text.trim()) return text;

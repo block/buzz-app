@@ -339,7 +339,7 @@ export function bindMessageNotifications(
                 previewContent: previewContent({
                   messageId: message.messageId,
                   channelId: message.channelId,
-                  authorId: message.authorId,
+                  authorId: author(),
                   content: message.previewContent,
                 }),
               },

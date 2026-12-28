@@ -15,6 +15,7 @@ afterEach(cleanup);
 const renderer = (id: string, preview: MessageRenderer["preview"]) =>
   ({
     id,
+    key: `example/${id}`,
     title: id,
     matches: () => false,
     component: () => null,
@@ -53,6 +54,8 @@ it("shows a renderer's preview text in an Activity row and follows its changes",
   let name = "Lunch";
   let changed = () => {};
   showRow([
+    // Registered first, but its key sorts last.
+    renderer("z-late", { text: () => "Late" }),
     renderer("broken", {
       text: () => {
         throw new Error("broken");

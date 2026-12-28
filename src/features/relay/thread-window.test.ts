@@ -1970,6 +1970,54 @@ it.each([
   },
 );
 
+it("keeps a closed read view only once its own channel is live, and still after a cache clear", async () => {
+  const rows = [filler(0)];
+  const h = await setup(serving(rows));
+  h.view.dispose();
+  h.traffic.state({ status: "connected", routes: [] });
+  h.traffic.established(undefined, { route: "profiles", continuous: false });
+  const open = async () => {
+    const view = h.session.thread(channel, root.id, { reading: true });
+    await view.refresh();
+    return view;
+  };
+  (await open()).dispose();
+  // The channel's replay has yet to deliver this one.
+  rows.push(filler(1));
+  const early = await open();
+  expect(early.snapshot().replies.map((row) => row.id)).toContain(filler(1).id);
+  early.dispose();
+  h.traffic.established(channel);
+  await h.clearCache();
+  h.traffic.receive([root, roster(relay, channel, [viewer.pubkey])]);
+  (await open()).dispose();
+  const sent = h.requests.length;
+  (await open()).dispose();
+  expect(windows(h.requests.slice(sent))).toEqual([]);
+});
+
+it("reads a reopened read view that was cleared before its first read, and keeps its listener", async () => {
+  const h = await setup(serving([filler(0)]));
+  h.view.dispose();
+  h.traffic.established(channel);
+  const open = () => h.session.thread(channel, root.id, { reading: true });
+  const first = open();
+  await first.refresh();
+  const heard = vi.fn();
+  const unsubscribe = first.subscribe(heard);
+  first.dispose();
+  const view = open();
+  view.subscribe(heard);
+  unsubscribe();
+  await h.clearCache();
+  expect(heard).toHaveBeenCalled();
+  expect(view.snapshot().status).toBe("idle");
+  h.traffic.receive([root, roster(relay, channel, [viewer.pubkey])]);
+  await view.refresh();
+  expect(view.snapshot().status).toBe("ready");
+  view.dispose();
+});
+
 it("gives a closed read view's place to any new view once the session is full", async () => {
   const h = await setup(serving([filler(0)]));
   h.view.dispose();

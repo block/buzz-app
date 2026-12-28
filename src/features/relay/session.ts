@@ -2951,6 +2951,9 @@ export function createRelaySession(
     transient?: boolean;
     retryAt?: number;
   };
+  /** Wanted channels whose own route has been established since the stream
+   * dropped. */
+  const streamed = new Set<string>();
   const catchups = new Map<string, Catchup>();
   let liveGeneration = 0;
   /** Suspended-preview metadata rechecks in flight. */
@@ -5346,6 +5349,7 @@ export function createRelaySession(
         threadRecovery();
       };
       views.set(dispose, thread.purge);
+      const settled = () => streamed.has(channelId) && thread.settled();
       const open = (current = false): ThreadView => {
         // A left opening no longer acts on the view, which may be another's.
         let left = false;
@@ -5353,11 +5357,13 @@ export function createRelaySession(
           ...thread.view,
           place: kept.place,
           subscribe: (listener) =>
-            left ? () => undefined : thread.view.subscribe(listener),
+            // Its own function, so a late unsubscribe spares the next opening's.
+            left ? () => undefined : thread.view.subscribe(() => listener()),
           async refresh(selection) {
             if (left) return;
-            if (!current) return thread.view.refresh(selection);
+            const fresh = current && thread.view.snapshot().status === "ready";
             current = false;
+            if (!fresh) return thread.view.refresh(selection);
           },
           loadMore: async (through) =>
             left ? undefined : thread.view.loadMore(through),
@@ -5375,7 +5381,7 @@ export function createRelaySession(
                 : undefined;
             if (typeof resume === "object") resumes.set(key, resume);
             else if (!resume) resumes.delete(key);
-            if (!keeps || typeof resume !== "object" || !thread.settled())
+            if (!keeps || typeof resume !== "object" || !settled())
               return dispose();
             keptThreads.get(key)?.dispose();
             thread.pause(true);
@@ -5393,7 +5399,7 @@ export function createRelaySession(
         dispose,
         open(next) {
           // One that missed a read costs less opened afresh.
-          if (!canDisplay() || !thread.settled()) {
+          if (!canDisplay() || !settled()) {
             dispose();
             return;
           }
@@ -6158,6 +6164,7 @@ export function createRelaySession(
     resolveAttended();
     const wanted = new Set(ids);
     for (const id of catchups.keys()) if (!wanted.has(id)) catchups.delete(id);
+    for (const id of streamed) if (!wanted.has(id)) streamed.delete(id);
     try {
       traffic?.prioritize?.(channels.demandedChannels());
       traffic?.update(ids, joined);
@@ -6917,6 +6924,7 @@ export function createRelaySession(
         agentLibrary.clear();
         workflows.interrupt();
         streamDropped = true;
+        streamed.clear();
         channels.staleHeads();
         channels.staleMetadata();
         for (const thread of threads) thread.stale();
@@ -7011,6 +7019,7 @@ export function createRelaySession(
         ? [channelId]
         : channelId) {
         if (!channels.canAccess(id)) continue;
+        streamed.add(id);
         // The replay delivered every event in the channel since the dropped
         // connection last heard the relay: a view live at the drop is
         // contiguous again with no read. Any other view catches up.

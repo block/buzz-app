@@ -1809,12 +1809,10 @@ export function createThreadView({
       for (const [pubkey, owner] of owners)
         if (agentOwner?.(pubkey) !== owner) return changed();
     },
-    /** Ready and live, with no read running, due or failed. A paused view no
-     * longer is once the stream drops, until the replay delivers what it
-     * missed, or once it misses a read. */
+    /** Ready, with no read running, due or failed. A paused view no longer is
+     * once it misses a read. */
     settled: () =>
       snapshot.status === "ready" &&
-      !dropped &&
       !controller &&
       !selectionController &&
       !catchingUp &&

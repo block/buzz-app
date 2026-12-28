@@ -2590,22 +2590,54 @@ describe("AcpRuntime", () => {
     expect(reloaded.fake.harnesses[0]?.turns ?? []).toHaveLength(0);
     expect(localSessions(storage, self).get(channel)?.id).toBeTruthy();
 
-    // Explicit Retry (not resumed) resends the request without replaying earlier context.
-    await deliver(req, config).run;
-    await vi.waitFor(() => expect(firstHarness?.turns).toHaveLength(2));
-    expect(firstHarness?.turns[1]?.text).toContain("@Opal answer this");
-    expect(firstHarness?.turns[1]?.text).not.toContain("background note");
-    firstHarness?.turns[1]?.finish("end_turn");
-    await expect(workingUntil.mock.calls[2]?.[0]).resolves.toEqual({
-      ok: true,
-    });
+    // Explicit Retry (not resumed) on the restarted runtime runs without replaying earlier context.
+    await reloaded.deliver(req, config).run;
+    await vi.waitFor(() =>
+      expect(reloaded.fake.harnesses[0]?.turns).toHaveLength(1),
+    );
+    expect(reloaded.fake.harnesses[0]?.turns[0]?.text).toContain(
+      "@Opal answer this",
+    );
+    expect(reloaded.fake.harnesses[0]?.turns[0]?.text).not.toContain(
+      "background note",
+    );
+
+    // If the app restarts while that Retry is in flight, automatic resume on a
+    // fresh runtime still runs the reopened request without replaying context.
+    const resumedRetry = setup(
+      {
+        hold: true,
+        capabilities: { mcpCapabilities: { http: true }, loadSession: true },
+      },
+      { read: async () => [earlier, req], storage },
+    );
+    resumedRetry.sync(config);
+    await resumedRetry.deliver(req, config, undefined, {
+      trigger: { type: "mention", event: req, resumed: true },
+    }).run;
+    await vi.waitFor(() =>
+      expect(resumedRetry.fake.harnesses[0]?.turns).toHaveLength(1),
+    );
+    expect(resumedRetry.fake.harnesses[0]?.turns[0]?.text).toContain(
+      "@Opal answer this",
+    );
+    expect(resumedRetry.fake.harnesses[0]?.turns[0]?.text).not.toContain(
+      "background note",
+    );
+    resumedRetry.fake.harnesses[0]?.turns[0]?.finish("end_turn");
+    await expect(resumedRetry.workingUntil.mock.calls[0]?.[0]).resolves.toEqual(
+      { ok: true },
+    );
 
     // Once the retry succeeds, the request is covered again.
-    await deliver(req, config).run;
-    await expect(workingUntil.mock.calls[3]?.[0]).resolves.toEqual({
-      ok: true,
-      undelivered: true,
-    });
-    expect(firstHarness?.turns).toHaveLength(2);
+    await resumedRetry.deliver(req, config).run;
+    await expect(resumedRetry.workingUntil.mock.calls[1]?.[0]).resolves.toEqual(
+      {
+        ok: true,
+        undelivered: true,
+      },
+    );
+    expect(resumedRetry.fake.harnesses[0]?.turns).toHaveLength(1);
+    reloaded.fake.harnesses[0]?.turns[0]?.finish("cancelled");
   });
 });

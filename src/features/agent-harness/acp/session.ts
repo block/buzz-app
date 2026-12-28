@@ -710,7 +710,10 @@ export class AcpSession {
         } = this.queue.shift() ?? { text: "" };
         // Built from what the harness has, so a failed turn's messages go again.
         const from = this.covered;
+        let committed = from;
         let through: Mark | undefined;
+        let limited: Mark | undefined;
+        let starting: Mark | undefined;
         let prompted = false;
         // Signed out says nothing of whether a resumed session still loads.
         let signedOut = false;
@@ -746,7 +749,7 @@ export class AcpSession {
               if (waiter) this.discard(waiter);
               continue;
             }
-            ({ text: prompt, through } = built);
+            ({ text: prompt, through, limited, starting } = built);
           } else if (refresh) prompt = await refresh();
           // The owner stopped it while its provider switch was going.
           if (this.stopped) {
@@ -771,6 +774,11 @@ export class AcpSession {
             continue;
           }
           accepted?.();
+          if (starting !== undefined && committed === this.covered) {
+            this.covered = starting;
+            committed = starting;
+            this.parity?.commit(starting);
+          }
           this.confirmPrompt = () => {
             this.confirmPrompt = undefined;
             delivered?.();
@@ -814,10 +822,11 @@ export class AcpSession {
           const ended = stopReason === "cancelled" && this.ending === true;
           if ((SUCCESS.has(stopReason ?? "") || ended) && !this.stopped) {
             this.succeeded = true;
+            const next = running.limit && limited ? limited : through;
             // Only when nothing else committed since this turn was built.
-            if (through !== undefined && from === this.covered) {
-              this.covered = through;
-              this.parity?.commit(through);
+            if (next !== undefined && committed === this.covered) {
+              this.covered = next;
+              this.parity?.commit(next);
             }
           }
         } catch (error) {

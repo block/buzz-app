@@ -234,6 +234,20 @@ describe("limit stops", () => {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text: "Partial answer" },
       });
+      goose.update(active.sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: {
+          type: "text",
+          text: "Response reached the model's output-token limit and may be incomplete.",
+        },
+        _meta: {
+          goose: {
+            outputTokenLimitReached: true,
+            fallbackContent: true,
+            outputTokenLimitKind: "partial",
+          },
+        },
+      });
       active.finish("max_tokens");
       await expect(done).resolves.toEqual({
         text: "Partial answer\n\n(goose stopped after reaching its output token limit)",
@@ -289,14 +303,60 @@ describe("limit stops", () => {
     try {
       const empty = mesh.run(turn(new AbortController().signal));
       await vi.waitFor(() => expect(fake.processes[0]?.turns).toHaveLength(1));
-      fake.processes[0]?.turns[0]?.finish("max_tokens");
+      const emptyGoose = fake.processes[0];
+      const emptyTurn = emptyGoose?.turns[0];
+      if (!emptyGoose || !emptyTurn) throw new Error("Missing Goose turn");
+      emptyGoose.update(emptyTurn.sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: {
+          type: "text",
+          text: "Response stopped because the model reached its output-token limit.",
+        },
+        _meta: {
+          goose: {
+            outputTokenLimitReached: true,
+            fallbackContent: true,
+            outputTokenLimitKind: "empty",
+          },
+        },
+      });
+      emptyTurn.finish("max_tokens");
       await expect(empty).rejects.toThrow(
         "goose stopped after reaching its output token limit",
       );
 
-      const refused = mesh.run(turn(new AbortController().signal));
+      const reasoning = mesh.run(turn(new AbortController().signal));
       await vi.waitFor(() => expect(fake.processes[1]?.turns).toHaveLength(1));
-      const goose = fake.processes[1];
+      const reasoningGoose = fake.processes[1];
+      const reasoningTurn = reasoningGoose?.turns[0];
+      if (!reasoningGoose || !reasoningTurn)
+        throw new Error("Missing Goose turn");
+      reasoningGoose.update(reasoningTurn.sessionId, {
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "thinking through options" },
+      });
+      reasoningGoose.update(reasoningTurn.sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: {
+          type: "text",
+          text: "Reasoning used the model's output-token budget before producing an answer.",
+        },
+        _meta: {
+          goose: {
+            outputTokenLimitReached: true,
+            fallbackContent: true,
+            outputTokenLimitKind: "reasoning",
+          },
+        },
+      });
+      reasoningTurn.finish("max_tokens");
+      await expect(reasoning).rejects.toThrow(
+        "goose stopped after reaching its output token limit",
+      );
+
+      const refused = mesh.run(turn(new AbortController().signal));
+      await vi.waitFor(() => expect(fake.processes[2]?.turns).toHaveLength(1));
+      const goose = fake.processes[2];
       const active = goose?.turns[0];
       if (!goose || !active) throw new Error("Missing Goose turn");
       goose.update(active.sessionId, {

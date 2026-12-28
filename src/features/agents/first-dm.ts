@@ -30,3 +30,20 @@ export function greetedFirstDmAgent(scope: string, channelId: string) {
   const record = firstDm(scope);
   return record?.greeted && record.dm === channelId ? record.agent : undefined;
 }
+
+const recognizers = new Set<() => boolean>();
+
+/** While on, and while `when` holds, `onboardingDmAgent` answers. */
+export function recognizeFirstDm(when: () => boolean) {
+  const recognizer = () => when();
+  recognizers.add(recognizer);
+  return () => void recognizers.delete(recognizer);
+}
+
+/** `greetedFirstDmAgent` while the first-agent rollout is on for this
+ * session; otherwise undefined, as before the rollout. */
+export function onboardingDmAgent(scope: string, channelId: string) {
+  return [...recognizers].some((recognizes) => recognizes())
+    ? greetedFirstDmAgent(scope, channelId)
+    : undefined;
+}

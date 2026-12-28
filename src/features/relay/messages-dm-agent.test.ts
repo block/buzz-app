@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from "vitest";
-import { firstDmKey, greetedFirstDmAgent } from "../agents/first-dm";
+import {
+  firstDmKey,
+  greetedFirstDmAgent,
+  onboardingDmAgent,
+  recognizeFirstDm,
+} from "../agents/first-dm";
 import { writeView } from "../../shared/view-state";
 import { createMessages } from "./messages";
 import type { Outbox } from "./outbox";
@@ -79,6 +84,28 @@ it("tags a greeted first agent before profile load only in its saved one-to-one 
   const group = setup([viewer, firstAgent, human], "dm", identifyAgent);
   group.messages.send("c", "hello");
   expect(group.tags()).not.toContainEqual(["p", firstAgent]);
+  localStorage.clear();
+});
+
+it("tags the greeted first agent early only while the session is in the first-agent rollout", () => {
+  const scope = `https://first-dm.example:${viewer}`;
+  const firstAgent = "5".repeat(64);
+  writeView(scope, firstDmKey, { agent: firstAgent, dm: "c", greeted: true });
+  const sent = () => {
+    const direct = setup([viewer, firstAgent], "dm", (channelId) =>
+      onboardingDmAgent(scope, channelId),
+    );
+    direct.messages.send("c", "hello");
+    return direct.tags();
+  };
+  expect(sent()).not.toContainEqual(["p", firstAgent]);
+  let rollout = false;
+  const stop = recognizeFirstDm(() => rollout);
+  expect(sent()).not.toContainEqual(["p", firstAgent]);
+  rollout = true;
+  expect(sent()).toContainEqual(["p", firstAgent]);
+  stop();
+  expect(sent()).not.toContainEqual(["p", firstAgent]);
   localStorage.clear();
 });
 

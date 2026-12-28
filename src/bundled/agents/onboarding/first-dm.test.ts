@@ -16,7 +16,7 @@ import {
   freshJoinsHeld,
   holdDefaultChannel,
 } from "../../../features/channels/default-hold";
-import { firstDm } from "../../../features/agents/first-dm";
+import { firstDm, firstDmKey } from "../../../features/agents/first-dm";
 import { recordCoveredJoin } from "../../../features/communities/covered-join";
 import { setUpFirstDm, startFirstDm } from "./first-dm";
 
@@ -73,6 +73,7 @@ function fixture({
   if (joinedUnder) recordCoveredJoin(at, joinedUnder);
   let readiness = initialReadiness;
   const readinessListeners = new Set<() => void>();
+  let inRollout = rollout;
   const calls: string[] = [];
   let held = instructions;
   const greet = vi.fn(async ({ solo }: { solo?: string }) => {
@@ -91,7 +92,7 @@ function fixture({
       },
     },
     remote: {
-      welcome: { greet, signup: vi.fn(signup), rollout: () => rollout },
+      welcome: { greet, signup: vi.fn(signup), rollout: () => inRollout },
     },
   } as unknown as RegisteredAgentType;
   const types = [type];
@@ -209,6 +210,11 @@ function fixture({
     failNextOpen: () => {
       failing = true;
     },
+    /** The provider's account entering or leaving the first-agent rollout. */
+    setRollout: (next: boolean) => {
+      inRollout = next;
+      for (const listener of [...readinessListeners]) listener();
+    },
     /** The hosted provider registering after the join. */
     register: () => {
       registered = true;
@@ -313,6 +319,27 @@ it.each([
     expect(freshJoinsHeld()).toBe(false);
   },
 );
+
+it("resumes nothing a device saved while the rollout is off, lets Messages go on, and resumes once it is back", async () => {
+  vi.useFakeTimers();
+  writeView(scope, firstDmKey, { agent });
+  const f = fixture({ rollout: false });
+  holdDefaultChannel(scope, DEFAULT_HOLD_MS);
+  const stop = f.start({ fresh: false });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(defaultHeldUntil(scope)).toBeUndefined();
+  expect(f.calls).toEqual([]);
+  expect(f.navigation.open).not.toHaveBeenCalled();
+  expect(firstDm(scope)).toEqual({ agent });
+  f.setRollout(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.create).not.toHaveBeenCalled();
+  expect(f.open).toHaveBeenCalledOnce();
+  expect(f.greet).toHaveBeenCalledOnce();
+  expect(firstDm(scope)).toMatchObject({ agent, dm, greeted: true });
+  stop();
+  vi.useRealTimers();
+});
 
 it("stops, marking nothing greeted, when the greeting is recorded for another chat", async () => {
   const elsewhere = fixture({

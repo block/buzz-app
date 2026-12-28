@@ -1,5 +1,4 @@
 import { createPortal } from "react-dom";
-import { greetedFirstDmAgent } from "../agents/first-dm";
 import { ForwardDisclosure } from "./ForwardDisclosure";
 import { pastedForward } from "./forward-clipboard";
 import {
@@ -957,16 +956,6 @@ function Composer({
   const dmMembers = useListedChannel(listed, channelId, (channel) =>
     channel?.channelType === "dm" ? channel.members : undefined,
   );
-  // Sending handles the first agent's onboarding DM partner, so a prefill
-  // there would add a redundant chip.
-  const firstDmAgent =
-    !threadRootId && channelId
-      ? greetedFirstDmAgent(scope, channelId)
-      : undefined;
-  const impliedRecipients = useMemo(
-    () => (firstDmAgent ? [firstDmAgent] : []),
-    [firstDmAgent],
-  );
   // A DM or Solo chat is one conversation; elsewhere a top-level message
   // starts a thread of its own.
   const startsThread =
@@ -1230,10 +1219,10 @@ function Composer({
     // A seed from settled evidence is final; one taken while agent evidence
     // is partial stays provisional, replaced as names resolve (see the seed
     // effect below).
-    const seed = seedMentions(session, source, impliedRecipients);
     const applied = seedEvidenceSettled(session, source)
       ? seedKey(source)
       : undefined;
+    const seed = seedMentions(session, source);
     return seed.recipients.length
       ? { value: seed, applied, automatic: true }
       : { value: saved, applied, automatic: false };
@@ -4135,7 +4124,7 @@ function Composer({
     // now and is replaced as names resolve, final once the evidence settles.
     // An empty seed waits for settled evidence before ending a prefilled
     // chain; settled, it ends one whether the message tagged people or no one.
-    const seed = seedMentions(session, seedSource, impliedRecipients);
+    const seed = seedMentions(session, seedSource);
     const settled = seedEvidenceSettled(session, seedSource);
     if (settled) seedApplied.current = key;
     // A message that tagged no one has nothing to wait for.

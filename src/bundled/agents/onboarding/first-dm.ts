@@ -2,6 +2,7 @@ import {
   firstDm,
   firstDmKey,
   type FirstDm,
+  recognizeFirstDm,
 } from "../../../features/agents/first-dm";
 import type { Agents } from "../../../features/agents/service";
 import type { RegisteredAgentType } from "../../../features/agents/types";
@@ -317,6 +318,12 @@ export function startFirstDm(
     if (readView<unknown>(scope, checkedKey, null) === true)
       releaseDefaultChannel(scope);
     if (found.status !== "ready") return;
+    // Outside the rollout nothing is set up or resumed, whatever this device
+    // saved earlier, and Messages goes on at once.
+    if (!firstAgentRollout(agents)) {
+      releaseDefaultChannel(scope);
+      return;
+    }
     const visit = start.visit;
     run(scope, session, () =>
       setUpFirstDm({
@@ -372,8 +379,10 @@ export function startFirstDm(
         running.delete(scope);
       });
   };
-  // In the rollout, a fresh profile's join waits, briefly, for its first DM.
+  // In the rollout, a fresh profile's join waits, briefly, for its first DM,
+  // and messages there tag the greeted agent before its profile loads.
   const stopHolding = holdFreshJoins(() => firstAgentRollout(agents));
+  const stopRecognizing = recognizeFirstDm(() => firstAgentRollout(agents));
   const stopRelay = relay.subscribe(reconcile);
   const stopNavigation = navigation.subscribe?.(reconcile) ?? (() => {});
   const stopAgents = agents.subscribe(reconcile);
@@ -382,6 +391,7 @@ export function startFirstDm(
     disposed = true;
     for (const timer of timers) clearTimeout(timer);
     stopHolding();
+    stopRecognizing();
     stopRelay();
     stopNavigation();
     stopAgents();

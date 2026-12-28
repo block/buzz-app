@@ -2704,7 +2704,9 @@ export class ClaudeRuntime {
             spare: {
               take: async (where: Parameters<Spare["take"]>[0]) =>
                 (await hasOwnEnv(agent)) === false &&
-                !mcpOf(entry.config, entry.handle)
+                !mcpOf(entry.config, entry.handle) &&
+                // A spare lists no routing tools.
+                !entry.handle?.routing
                   ? this.spare.take(where)
                   : undefined,
             },
@@ -2776,6 +2778,8 @@ export class ClaudeRuntime {
           mcpOf(entry.config, entry.handle),
           mcpGeneration(pubkeyOf(agent)),
           addedKey(this.added()),
+          // Whether it lists the routing tools.
+          !!entry.handle?.routing,
           this.credentials,
           ...(entry.protected
             ? [

@@ -165,8 +165,14 @@ it.each([false, true])(
           return protectedSession ? protect : undefined;
         if (property === "nativeToolGate" || property === "settle")
           return undefined;
-        // The tool list checks whether settings and the Bestie can change here.
-        if (property === "settings" || property === "bestie") return undefined;
+        // The tool list checks whether settings, the Bestie and routing can
+        // change here.
+        if (
+          property === "settings" ||
+          property === "bestie" ||
+          property === "routing"
+        )
+          return undefined;
         throw new Error(`Help must not access the host: ${String(property)}`);
       },
     });
@@ -3353,8 +3359,8 @@ it("lists its tools before it can call them", async () => {
       method: "tools/list",
     },
   )) as { result: { tools: unknown[] } };
-  // Every app session lists the same tools: the Buzz, attention, Solo worker,
-  // plugin, settings and Bestie tools.
+  // Without a client it lists the Buzz, attention, Solo worker, plugin,
+  // settings and Bestie tools, and routing's only for an agent that has them.
   expect(list.result.tools).toHaveLength(
     TOOLS.length +
       ATTENTION_TOOLS.length +

@@ -6182,9 +6182,11 @@ export class AgentRunners {
             const stop = new AbortController();
             selecting = true;
             job.work?.interruptible(async () => {
-              await working.ownerStop()?.catch(() => {});
+              // Cancelled either way; a failed save fails the Stop.
+              const saved = working.ownerStop();
               stop.abort(new Error("The owner stopped the request"));
               await harnessStop?.().catch(() => {});
+              await saved;
             });
             try {
               const { routed, ended, ...pick } = await choose(
@@ -6381,8 +6383,13 @@ export class AgentRunners {
               superseded: () => job.work?.supersede(),
               interruptible: (stop: () => Promise<void>) => {
                 harnessStop = async () => {
-                  await working.ownerStop()?.catch(() => {});
-                  return stop();
+                  // Cancelled either way; a failed save fails the Stop.
+                  const saved = working.ownerStop();
+                  try {
+                    await stop();
+                  } finally {
+                    await saved;
+                  }
                 };
                 // While a route chooses, its Stop calls this one too.
                 if (!selecting) job.work?.interruptible(harnessStop);

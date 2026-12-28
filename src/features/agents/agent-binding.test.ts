@@ -9,6 +9,7 @@ import type { AgentReads, MemoryListing } from "./reads";
 import { ownerReads, readyAgentReads } from "./reads";
 import { attentionSupported } from "../../headless/attention-storage";
 import { setAutoResumes } from "./auto-resume";
+import { INTERRUPTED_PREFIX } from "./interrupted";
 import { agentRestartControls, connectAgent } from "./service";
 import { setup } from "./service-setup";
 import {
@@ -1142,6 +1143,44 @@ async function restartedHost(
   vi.useRealTimers();
   return ids(second.run).sort();
 }
+
+it("fails a Stop whose saved state could not be written, after cancelling", async () => {
+  const saved = memoryStorage() as AgentStore;
+  await setAutoResumes(saved, true);
+  let failing = false;
+  const storage: AgentStore = {
+    ...saved,
+    set: async (key: string, value: string | null) => {
+      if (failing && key.startsWith(INTERRUPTED_PREFIX))
+        throw new Error("disk full");
+      return saved.set(key, value);
+    },
+  };
+  const f = await setup({
+    storage,
+    resumes: true,
+    identities: agents.slice(0, 1).map((a) => ({ ...a })),
+  });
+  const cancel = vi.fn(async () => {});
+  f.run.mockImplementation((delivery) => {
+    delivery.interruptible?.(cancel);
+    return new Promise<void>(() => {});
+  });
+  await vi.waitFor(() => expect(f.service.snapshot().running).toHaveLength(1));
+  const mine = own(bot);
+  connectAgent(f.service, { key: bot, owner: viewer, pubkey: bot }, mine);
+  mine.fake.emit(mention("active"));
+  await vi.waitFor(() =>
+    expect(f.activity.reader.work()[0]?.stoppable).toBe(true),
+  );
+  failing = true;
+  const [work] = f.activity.reader.work();
+  await expect(
+    work ? f.activity.reader.interrupt?.(work) : undefined,
+  ).rejects.toThrow("disk full");
+  expect(cancel).toHaveBeenCalled();
+  await f.ctx.fiber.dispose();
+});
 
 it("resumes a host's running and waiting mentions after it stops, when kept", async () => {
   expect(await restartedHost("kept")).toEqual(["a", "b", "c"]);

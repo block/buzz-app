@@ -255,6 +255,8 @@ export type LiveActivityMessage = Readonly<{
   listsThread?: boolean;
 }>;
 
+type DmThreadCheck = { channelId: string; rootId: string; id: string };
+
 export type CapturedRowPreview = Readonly<{
   at: number | undefined;
   previewId: string | null | undefined;
@@ -670,6 +672,8 @@ export class ActivityStore {
    * the post-write refresh. */
   private writeSeq = 0;
   private pendingCheckRead = false;
+  /** Only while one unlisted DM thread is the sole reason for a pending check. */
+  private dmCheck: DmThreadCheck | undefined;
   private checkDueOnWriteFailure = false;
   /** Latest `readSeq` (`since` or `fill`) that updated each row key, preventing
    * a slower POST's echoed rows from overwriting a newer `since` read. */
@@ -1494,6 +1498,19 @@ export class ActivityStore {
         else this.restate(applied);
       this.holdMarker();
       if (page) {
+        // Only the accepted relay preview proves coverage. The local list
+        // may already show a newer live reply over an older response.
+        const dm = this.dmCheck;
+        if (
+          dm &&
+          page.rows.some(
+            (row) =>
+              row.channelId === dm.channelId &&
+              row.rootId === dm.rootId &&
+              row.preview?.id === dm.id,
+          )
+        )
+          this.clearPendingSyncTimer();
         // Removed keys keep their `readSeq` too, so a slower POST echo cannot
         // re-insert a row this read removed.
         for (const row of [...page.rows, ...page.removed])
@@ -1548,6 +1565,7 @@ export class ActivityStore {
   private async run() {
     do {
       this.again = false;
+      if (this.postWriteSyncTimer === undefined) this.dmCheck = undefined;
       const isCheck = this.pendingCheckRead;
       this.pendingCheckRead = false;
       if (this.status === "empty") this.status = "loading";
@@ -1563,6 +1581,7 @@ export class ActivityStore {
     this.staleSyncTimer = undefined;
     this.staleSyncAt = 0;
     if (this.reading) {
+      if (!isCheck) this.dmCheck = undefined;
       this.pendingCheckRead = this.again
         ? this.pendingCheckRead && isCheck
         : isCheck;
@@ -1620,8 +1639,10 @@ export class ActivityStore {
     if (
       this.postWriteSyncTimer !== undefined &&
       this.checkSettleAt > this.now()
-    )
+    ) {
+      this.dmCheck = undefined;
       return Promise.resolve();
+    }
     return this.syncNow();
   };
 
@@ -1664,6 +1685,7 @@ export class ActivityStore {
   }
 
   private dropQueuedCheck() {
+    this.dmCheck = undefined;
     if (this.again && this.pendingCheckRead) {
       this.again = false;
       this.pendingCheckRead = false;
@@ -1768,7 +1790,16 @@ export class ActivityStore {
    * rows. Short bursts coalesce into one read within the bounded wait; a
    * stream keeps reading at the bound and schedules a trailing read only when
    * the latest change still needs time to settle. */
-  private scheduleCheck(jitterMs = 0) {
+  private scheduleCheck(jitterMs = 0, dm?: DmThreadCheck) {
+    const pending =
+      this.postWriteSyncTimer !== undefined ||
+      this.again ||
+      this.checkDueOnWriteFailure;
+    const sameThread =
+      dm &&
+      this.dmCheck?.channelId === dm.channelId &&
+      this.dmCheck.rootId === dm.rootId;
+    this.dmCheck = !pending || sameThread ? dm : undefined;
     if (this.postWriteSyncDebounceMs <= 0) {
       this.runCheck();
       return;
@@ -2333,11 +2364,11 @@ export class ActivityStore {
     }
     if (message.agents) return;
     const { rootId, channelId } = message;
-    const missingThread =
-      !!rootId &&
-      !this.list.rows.has(`thread:${rootId}`) &&
-      (message.listsThread || this.list.rows.has(`dm:${channelId}`));
-    if (checkOwn || missingThread || mentions) this.scheduleCheck();
+    const missingThread = !!rootId && !this.list.rows.has(`thread:${rootId}`);
+    if (checkOwn || mentions || (missingThread && message.listsThread))
+      this.scheduleCheck();
+    else if (missingThread && this.list.rows.has(`dm:${channelId}`))
+      this.scheduleCheck(0, { channelId, rootId, id: message.id });
   }
 
   /** An archive removes the channel for all live subscribers at once. */

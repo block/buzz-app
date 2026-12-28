@@ -743,6 +743,62 @@ test("a reply for people in an unlisted DM thread asks the relay for it", async 
   );
 });
 
+test.each([
+  ["focus", 1],
+  ["slow focus", 1],
+  ["burst", 1],
+  ["older preview", 2],
+  ["visibility change", 2],
+  ["mention", 2],
+  ["missing row", 2],
+  ["another thread", 2],
+  ["queued sync", 2],
+] as const)("unlisted DM thread reads after %s", async (scenario, reads) => {
+  vi.useFakeTimers();
+  const relay = scriptedRelay();
+  relay.read(firstPage([conversationRow(DM, { kind: "dm" })]));
+  const store = createTestStore({
+    host: relay.host,
+    storage: memoryStorage(),
+    postWriteSyncDebounceMs: 1000,
+  });
+  await store.sync();
+  await vi.advanceTimersByTimeAsync(FOCUS_SYNC_FLOOR_MS);
+  const reply = { ...message, channelId: DM, rootId: ROOT };
+  const latest = { ...reply, id: hex("d") };
+  const preview = scenario === "burst" ? latest.id : reply.id;
+  const rows = [threadRow(ROOT, DM, { preview })];
+  relay.read({ rows: scenario === "missing row" ? [] : rows, marker: "101.0" });
+  relay.read({ rows, marker: "102.0" });
+  store.observe(reply);
+  if (scenario === "burst") {
+    await vi.advanceTimersByTimeAsync(600);
+    store.observe(latest);
+  } else {
+    await vi.advanceTimersByTimeAsync(250);
+    const request = relay.host.request;
+    const gate = holdReads(relay);
+    const focus = store.syncIfStale(FOCUS_SYNC_FLOOR_MS);
+    await gate.arrived();
+    relay.host.request = request;
+    if (scenario === "older preview") store.observe(latest);
+    if (scenario === "visibility change") await store.observeVisibilityChange();
+    if (scenario === "mention")
+      store.observe({ ...message, mentionsViewer: true });
+    if (scenario === "another thread")
+      store.observe({ ...latest, rootId: hex("e") });
+    if (scenario === "slow focus" || scenario === "queued sync")
+      await vi.advanceTimersByTimeAsync(800);
+    if (scenario === "queued sync") void store.sync();
+    gate.release();
+    await focus;
+  }
+  await vi.advanceTimersByTimeAsync(2000);
+  await store.whenRead();
+  expect(row(store, `thread:${ROOT}`)?.unread).toBe(true);
+  expect(relay.reads().slice(1)).toHaveLength(reads);
+});
+
 test("a message sent here reads an unread row at once, then checks with the relay in case it was manually unread", async () => {
   const mine = {
     ...message,

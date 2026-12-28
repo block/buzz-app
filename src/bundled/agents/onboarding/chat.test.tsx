@@ -144,9 +144,23 @@ function fixture(
   // Lists the agent under its published name, as the service does.
   let published: string | undefined;
   let listedAgent = true;
+  // One adoption at a time per agent, as the service's guard allows; each
+  // lists the profile as it read it.
+  let adopting = false;
+  let hold: Promise<void> | undefined;
   const adopt = vi.fn(async () => {
-    if (published) named = { ...named, name: published } as Agent;
-    for (const listener of listeners) listener();
+    if (adopting) throw new Error("Wait for the agent's last change to finish");
+    adopting = true;
+    try {
+      const read = published;
+      await hold;
+      if (read) named = { ...named, name: read } as Agent;
+      act(() => {
+        for (const listener of listeners) listener();
+      });
+    } finally {
+      adopting = false;
+    }
   });
   const agents = {
     find: (pubkey: string) =>
@@ -201,6 +215,17 @@ function fixture(
     adopt,
     refreshChoices,
     ensure,
+    /** Holds the next profile reads until released, as a slow relay does. */
+    holdReads() {
+      let release = () => {};
+      hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return () => {
+        hold = undefined;
+        release();
+      };
+    },
     /** The agent listing not read yet, as just after launch. */
     unlist() {
       listedAgent = false;
@@ -310,6 +335,8 @@ function Rows({
 }
 
 const choose = () => screen.queryAllByRole("button", { name: "Choose avatar" });
+const settle = () =>
+  act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 
 it("draws the action only on an offer the first agent signed in the owner's greeted DM", () => {
   const plain = row(agent, "Want to pick an avatar for me?");
@@ -486,30 +513,30 @@ it("retries only the go-ahead after a saved picture, across a failure, a close a
 it("lists a name the agent gave itself once its next message arrives in the open DM, and only while it is listed with its first name", async () => {
   const f = fixture([row(agent, "Hi! What should I call you?")]);
   f.mountAccessory();
-  // Opened, it checks once; the agent hasn't named itself yet.
-  await waitFor(() => expect(f.adopt).toHaveBeenCalledOnce());
-  expect(f.agents.find(agent)?.name).toBe(FIRST_AGENT_NAME);
+  f.mountName();
+  expect(await screen.findByText(FIRST_AGENT_NAME)).toBeVisible();
   f.show([
     ...f.session.channels.window(dm).rows,
     row(viewer, "Call yourself Pip"),
   ]);
-  expect(f.adopt).toHaveBeenCalledOnce();
   f.publish("Pip");
   f.show([
     ...f.session.channels.window(dm).rows,
     row(agent, "Pip it is, saved."),
   ]);
-  expect(f.adopt).toHaveBeenCalledTimes(2);
+  expect(await screen.findByText("Pip")).toBeVisible();
   // The composer's choices read the new listing.
   await waitFor(() =>
     expect(f.refreshChoices).toHaveBeenCalledWith(true, { fresh: true }),
   );
-  expect(f.agents.find(agent)?.name).toBe("Pip");
+  // Named now, a later profile isn't listed over it from here.
+  f.publish("Pippa");
   f.show([
     ...f.session.channels.window(dm).rows,
     row(agent, "Want an avatar?"),
   ]);
-  expect(f.adopt).toHaveBeenCalledTimes(2);
+  await settle();
+  expect(screen.getByText("Pip")).toBeVisible();
 });
 
 it.each([
@@ -527,14 +554,28 @@ it.each([
     if (late) f.unlist();
     f.mountAccessory();
     f.mountName();
-    if (late) {
-      expect(f.adopt).not.toHaveBeenCalled();
-      f.relist();
-    }
+    if (late) f.relist();
     expect(await screen.findByText("Pip")).toBeVisible();
-    expect(f.adopt).toHaveBeenCalledOnce();
   },
 );
+
+it("shows a name the agent gave itself while the check on opening was still reading", async () => {
+  const f = fixture([row(agent, "Hi! What should I call you?")]);
+  const release = f.holdReads();
+  f.mountAccessory();
+  f.mountName();
+  // The reply naming it arrives before the check on opening has read the
+  // profile, which still shows the first name.
+  f.publish("Pip");
+  f.show([
+    ...f.session.channels.window(dm).rows,
+    row(viewer, "Call yourself Pip"),
+    row(agent, "Pip it is, saved."),
+  ]);
+  await settle();
+  release();
+  expect(await screen.findByText("Pip")).toBeVisible();
+});
 
 it("lists nothing new from a first DM greeted while the rollout was on, once it is off", () => {
   const f = fixture([row(agent, "Hi! What should I call you?")], {

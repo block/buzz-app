@@ -253,18 +253,44 @@ function NameRefresh({
   const window = useChannelWindow(session.channels, channelId);
   const agent = useAgent(agents, pubkey)?.agent;
   const said = window.rows.filter((row) => row.authorId === pubkey).at(-1)?.id;
-  // The message last checked for a new name; none yet on entry, so a name
-  // given while the owner was elsewhere is checked once the listing shows
-  // the agent with its first name.
-  const checked = useRef<{ said: string | undefined }>(undefined);
+  // None is checked yet on entry, so a name given while the owner was
+  // elsewhere is checked once the listing shows the agent with its first
+  // name. One check runs at a time; the newest message that arrives
+  // meanwhile is checked once it settles.
+  const checks = useRef<NameChecks>({ running: false });
   const unnamed = !!agent && agent.name === FIRST_AGENT_NAME;
   useEffect(() => {
-    if (!unnamed || (checked.current && checked.current.said === said)) return;
-    checked.current = { said };
-    void refreshNames(agents, session, pubkey);
+    if (!unnamed) return;
+    const state = checks.current;
+    state.wanted = { said };
+    const run = () => {
+      const next = state.wanted;
+      if (state.running || !next) return;
+      state.wanted = undefined;
+      if (
+        (state.checked && state.checked.said === next.said) ||
+        agents.find(pubkey)?.name !== FIRST_AGENT_NAME
+      )
+        return;
+      state.running = true;
+      void refreshNames(agents, session, pubkey).then((done) => {
+        state.running = false;
+        if (done) state.checked = next;
+        run();
+      });
+    };
+    run();
   }, [said, unnamed, agents, session, pubkey]);
   return null;
 }
+
+type NameChecks = {
+  running: boolean;
+  /** The agent's latest message when a check last finished. */
+  checked?: { said: string | undefined };
+  /** The latest message waiting to be checked. */
+  wanted?: { said: string | undefined } | undefined;
+};
 
 async function refreshNames(
   agents: Agents,
@@ -274,7 +300,9 @@ async function refreshNames(
   try {
     await agents.adoptPublishedProfile(pubkey);
     await session.agentChoices.refresh(true, { fresh: true });
+    return true;
   } catch (error) {
     console.warn("First agent name was not refreshed", error);
+    return false;
   }
 }

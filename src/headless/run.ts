@@ -10,7 +10,7 @@ import {
   agentRestartControls,
   connectAgent as runAsItself,
 } from "../features/agents/service";
-import { autoResumes, setAutoResumes } from "../features/agents/auto-resume";
+import { syncHostAutoResumes } from "../features/agents/auto-resume";
 import { registerAttention } from "../features/agents/attention-command";
 import { registerDiscovery } from "../features/agents/attention-discovery";
 import { registerDecideTool } from "../features/decisions/agent-tool";
@@ -117,10 +117,11 @@ export async function run(root: string) {
     );
   /** Each agent's config reader binding, by pubkey. */
   const bindings = new Map<string, () => AgentBinding>();
-  // Off unless the operator opts in, as the desktop's setting is; unset
-  // turns an earlier opt-in off again.
-  const resumes = process.env.BUZZ_AGENT_HOST_AUTO_RESUME === "1";
-  if (autoResumes(state) !== resumes) await setAutoResumes(state, resumes);
+  // Off unless the operator opts in, as the desktop's setting is.
+  const resumes = await syncHostAutoResumes(
+    state,
+    process.env.BUZZ_AGENT_HOST_AUTO_RESUME,
+  );
   const service = new AgentsService(
     ctx,
     // No owner session here: each agent connects as itself below.
@@ -238,10 +239,15 @@ export async function run(root: string) {
     bindings.set(agent.pubkey, reader.binding);
     // Its first mention waits for its synced config, but a relay slow to
     // answer doesn't keep it offline.
-    await Promise.race([
-      reader.ready,
-      new Promise((done) => setTimeout(done, FIRST_CONFIG_MS)),
-    ]);
+    let waited: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        reader.ready,
+        new Promise((done) => (waited = setTimeout(done, FIRST_CONFIG_MS))),
+      ]);
+    } finally {
+      clearTimeout(waited);
+    }
     console.log(`${name} (${agent.tool}) is connected`);
     const stop = runAsItself(
       service,

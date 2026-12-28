@@ -708,6 +708,8 @@ export type Connection = {
   mentionStart?: number;
   /** A host's recovery: its first mention catch-up waits for the roster. */
   rosterFirst?: true;
+  /** A host's, which recovers mentions: they start a second early. */
+  recoversMentions?: true;
   since?: number | undefined;
   /** When it last dropped. */
   dropped?: number;
@@ -2831,8 +2833,15 @@ export class AgentRunners {
           checkpoint.hidden
         ) {
           // A stream new to catch-up, as every one is on an upgrade, starts
-          // now: an earlier `since` does not replay older events.
-          this.setCheckpoint(stream.key, { through: now });
+          // now: an earlier `since` does not replay older events. A host's
+          // mentions start a second earlier, so one heard in this very second
+          // is saved as heard and a replay after a restart skips it.
+          this.setCheckpoint(stream.key, {
+            through:
+              community?.connection.recoversMentions && stream.mentions
+                ? now - 1
+                : now,
+          });
           this.saveDue.add(runner.key);
           this.started.set(stream.key, now);
           this.restartCoverage.delete(stream.key);

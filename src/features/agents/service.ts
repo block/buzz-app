@@ -8685,7 +8685,7 @@ export class AgentsService extends Service implements Agents {
             // applied again when the minute ends: a write another member
             // undid meanwhile stops showing and running here.
             const entry = relay.attention;
-            setTimeout(() => {
+            const timer = setTimeout(() => {
               if (this.relayAttention.get(key)?.relay !== entry) return;
               const written = this.attentionWritten.get(key);
               // Its minute is over, even when the timer fires a little early;
@@ -8702,6 +8702,8 @@ export class AgentsService extends Service implements Agents {
                   console.warn(`Agent ${key} attention not applied`, error),
                 );
             }, WRITTEN_MS);
+            // It never keeps a stopping host alive.
+            if (typeof timer === "object") timer.unref?.();
           }
         }
         // As saved, which may keep what another copy saved since.
@@ -9758,6 +9760,7 @@ export class AgentsService extends Service implements Agents {
         mentionStart,
         rosterFirst: true as const,
       }),
+      ...(live.recoverMentions && { recoversMentions: true as const }),
     };
     const community = {
       origin: live.origin,

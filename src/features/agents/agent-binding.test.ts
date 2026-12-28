@@ -1022,23 +1022,30 @@ it("answers a missed mention once the roster loads, not on a retry", async () =>
   expect(await restarted(true, true, true)).toEqual(["a", "c", "b"]);
 });
 
-type Ending = "kept" | "forgotten" | "finished in grace" | "stopped, crashed";
+type Ending =
+  | "kept"
+  | "kept twice"
+  | "forgotten"
+  | "finished in grace"
+  | "stopped, crashed";
 
 /** A host resuming without asking, on a state file, runs A while B waits,
  * then ends as `ending` says and starts again on the same file. Its relay
  * then replays A beside C, unseen, from the very second the new listener
- * starts at. Gives what the second start ran. */
+ * starts at. Gives what the last start ran. `earlier` is how long before
+ * A's second the first start was. */
 let restarts = 0;
 async function restartedHost(
   ending: Ending,
   resumes = true,
   resumesAfter = resumes,
+  earlier = 10_000,
 ) {
   const now = Date.now();
-  // The first start is ten seconds earlier, so it saves A as heard past its
-  // checkpoint. The clock then stays in A's second, so the second start's
-  // listener begins in the very second A and C were posted.
-  vi.useFakeTimers({ toFake: ["Date"], now: now - 10_000 });
+  // Ten seconds earlier, the first start saves A as heard past its
+  // checkpoint; started in A's own second, it must too. The clock then stays
+  // in A's second, so later listeners begin in the second A and C were posted.
+  vi.useFakeTimers({ toFake: ["Date"], now: now - earlier });
   const path = join(await mkdtemp(join(tmpdir(), "host-")), "state.json");
   await setAutoResumes(fileStore(path), resumes);
   const agent = { key: bot, owner: viewer, pubkey: bot };
@@ -1064,19 +1071,52 @@ async function restartedHost(
     proven.add(item);
     return item;
   };
+  const settle = async () => {
+    for (let i = 0; i < 5; i++)
+      await new Promise((resolve) => setTimeout(resolve, 20));
+  };
   let finish = () => {};
+  const hold = (run: Awaited<ReturnType<typeof setup>>["run"]) =>
+    run.mockImplementation((delivery) => {
+      delivery.interruptible?.(async () => {});
+      return new Promise<void>((done) => (finish = done));
+    });
+  /** Starts again on `file`, its relay holding `history`. */
+  const restart = async (file: string, history: RelayEvent[], held = false) => {
+    // `vi.waitFor` moves the faked clock; the listener starts in A's second.
+    vi.setSystemTime(now);
+    const next = await setup({
+      storage: fileStore(file),
+      resumes: true,
+      identities: agents.slice(0, 1).map((a) => ({ ...a })),
+      starting: true,
+      attention: false,
+    });
+    if (held) hold(next.run);
+    await vi.waitFor(() =>
+      expect(next.service.snapshot().running).toHaveLength(1),
+    );
+    const mine = own(bot);
+    mine.fake.history.push(...history);
+    next.settleStartup();
+    vi.setSystemTime(now);
+    const disconnect = connectAgent(next.service, agent, live(mine));
+    await settle();
+    return { ...next, mine, disconnect };
+  };
+  // It starts as a host does, its plugins still loading.
   const first = await setup({
     storage: fileStore(path),
     resumes: true,
     identities: agents.slice(0, 1).map((a) => ({ ...a })),
+    starting: true,
+    attention: false,
   });
-  first.run.mockImplementation((delivery) => {
-    delivery.interruptible?.(async () => {});
-    return new Promise<void>((done) => (finish = done));
-  });
+  hold(first.run);
   await vi.waitFor(() =>
     expect(first.service.snapshot().running).toHaveLength(1),
   );
+  first.settleStartup();
   const before = own(bot);
   connectAgent(first.service, agent, live(before));
   vi.setSystemTime(now);
@@ -1086,10 +1126,6 @@ async function restartedHost(
   before.fake.emit({ events: [a] });
   await vi.waitFor(() => expect(ids(first.run)).toEqual(["a"]));
   before.fake.emit({ events: [b] });
-  const settle = async () => {
-    for (let i = 0; i < 5; i++)
-      await new Promise((resolve) => setTimeout(resolve, 20));
-  };
   await settle();
   expect(ids(first.run)).toEqual(["a"]);
   let restartPath = path;
@@ -1113,35 +1149,26 @@ async function restartedHost(
   // The operator unset the variable before this start.
   if (resumesAfter !== resumes)
     await setAutoResumes(fileStore(restartPath), resumesAfter);
-  // `vi.waitFor` moves the faked clock; the listener starts in A's second.
-  vi.setSystemTime(now);
-  const second = await setup({
-    storage: fileStore(restartPath),
-    resumes: true,
-    identities: agents.slice(0, 1).map((a) => ({ ...a })),
-    starting: true,
-    attention: false,
-  });
-  await vi.waitFor(() =>
-    expect(second.service.snapshot().running).toHaveLength(1),
-  );
-  const after = own(bot);
-  after.fake.history.push(a, b);
-  second.settleStartup();
-  vi.setSystemTime(now);
-  connectAgent(second.service, agent, live(after));
+  let last: Awaited<ReturnType<typeof restart>>;
+  if (ending === "kept twice") {
+    // It resumes A, held again, while C arrives; then it stops again.
+    const second = await restart(restartPath, [a, b], true);
+    await vi.waitFor(() => expect(ids(second.run)).toContain("a"));
+    second.mine.fake.emit({ events: [c] });
+    await settle();
+    agentRestartControls(second.service).keepInterrupted();
+    second.disconnect();
+    finish();
+    await settle();
+    await second.ctx.fiber.dispose();
+    last = await restart(restartPath, [a, b, c]);
+  } else last = await restart(restartPath, [a, b]);
+  // Replayed once beside C, unseen; A gets every chance to run again.
+  last.mine.fake.emit({ events: [a, c], replay: true });
+  await vi.waitFor(() => expect(ids(last.run)).toContain("c")).catch(() => {});
   await settle();
-  // Replayed until the listener hears C, which also gives A every chance.
-  await vi
-    .waitFor(() => {
-      after.fake.emit({ events: [a, c], replay: true });
-      expect(ids(second.run)).toContain("c");
-    })
-    .catch(() => {});
-  for (let i = 0; i < 5; i++)
-    await new Promise((resolve) => setTimeout(resolve, 20));
   vi.useRealTimers();
-  return ids(second.run).sort();
+  return ids(last.run).sort();
 }
 
 it("fails a Stop whose saved state could not be written, after cancelling", async () => {
@@ -1200,6 +1227,17 @@ it("never resumes or replays a mention stopped before a crash", async () => {
 
 it("resumes nothing kept once the host turns auto-resume off", async () => {
   expect(await restartedHost("kept", true, false)).toEqual(["c"]);
+});
+
+it("skips a stopped mention but runs an unseen one from the first start's second", async () => {
+  expect(await restartedHost("stopped, crashed", true, true, 0)).toEqual([
+    "b",
+    "c",
+  ]);
+});
+
+it("asks instead of resuming mentions a resumed host stops again", async () => {
+  expect(await restartedHost("kept twice")).toEqual(["c"]);
 });
 
 it("replays only unheard mentions from the saved second without auto-resume", async () => {

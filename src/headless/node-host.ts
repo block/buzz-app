@@ -356,7 +356,11 @@ export function startTool(
       // pipes close; output already written still arrives before `close`.
       signal(child, "SIGKILL");
     });
-    child.once("close", (code) => done(code));
+    // Output drained after `exit` can rearm the quiet timer; it ends here.
+    child.once("close", (code) => {
+      clearTimeout(quiet);
+      done(code);
+    });
     child.once("error", () => done(null));
   });
   child.stdout?.setEncoding("utf8").on("data", (data: string) => {

@@ -9,7 +9,7 @@ import {
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { codexLauncher } from "../bundled/codex/launcher";
 import {
   nodeFileWrites,
@@ -268,6 +268,43 @@ it("test_output_still_in_the_pipe_when_the_leader_exits_arrives", async () => {
   );
   expect(await tool.exited).toBe(0);
   expect(out.endsWith("FINAL\n")).toBe(true);
+});
+
+it("test_output_drained_after_exit_leaves_no_quiet_timer_armed", async () => {
+  const armed = new Set<unknown>();
+  const set = globalThis.setTimeout;
+  const clear = globalThis.clearTimeout;
+  const spies = [
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      ...args: Parameters<typeof set>
+    ) => {
+      const timer = set(...args);
+      if (args[1] === LIMITS.idleMs) armed.add(timer);
+      return timer;
+    }) as typeof set),
+    vi.spyOn(globalThis, "clearTimeout").mockImplementation((timer) => {
+      armed.delete(timer);
+      clear(timer);
+    }),
+  ];
+  try {
+    const tool = await startTool(
+      "drained",
+      // Its own group outlives the leader's kill and writes once it exits.
+      node(
+        `require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => process.stdout.write('late'), 100)"], { detached: true, stdio: ["ignore", "inherit", "ignore"] }); process.stdin.once("data", () => process.exit(0));`,
+      ),
+      process.env,
+      {},
+      LIMITS,
+    );
+    // A turn is open, so each chunk of output rearms the quiet timer.
+    await tool.write('{"type":"user"}\n');
+    expect(await tool.exited).toBe(0);
+    expect(armed.size).toBe(0);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
 });
 
 it("test_crashes_of_a_working_tool_trip_the_breaker_but_probes_do_not", async () => {

@@ -1924,6 +1924,7 @@ it("keeps a closed read view live, then opens it with what arrived and reads onl
 it.each([
   "a renewed stream",
   "a reconnect its channel has not caught up on",
+  "its channel's own route failed",
   "lost access to another channel",
   "a cleared cache",
   "two threads closed after it",
@@ -1955,7 +1956,19 @@ it.each([
     else if (cause === "a reconnect its channel has not caught up on") {
       h.traffic.state({ status: "retrying", routes: [] });
       h.traffic.state({ status: "connected", routes: [] });
-    } else if (cause === "a cleared cache") await h.clearCache();
+    } else if (cause === "its channel's own route failed")
+      h.traffic.state({
+        status: "connected",
+        routes: [
+          {
+            id: `channel:${channel}`,
+            channelId: channel,
+            status: "error",
+            replay: "unknown",
+          },
+        ],
+      });
+    else if (cause === "a cleared cache") await h.clearCache();
     else if (cause === "lost access to another channel")
       h.traffic.receive([roster(relay, other, [], 1_700_000_001)]);
     await new Promise((resolve) => setTimeout(resolve, 0));

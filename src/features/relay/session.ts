@@ -6948,6 +6948,10 @@ export function createRelaySession(
       )
         refreshRoster();
       liveSnapshot = snapshot;
+      // One channel's route can fail while the stream stays up.
+      for (const route of snapshot.routes)
+        if (route.channelId && route.status !== "live")
+          streamed.delete(route.channelId);
       // Only live profiles traffic keeps unwatched authors' statuses current.
       statuses.live(
         snapshot.status === "connected" &&

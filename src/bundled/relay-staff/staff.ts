@@ -162,15 +162,13 @@ export function createStaff(
     );
     if (disposed || attempts.get(id) !== attempt) return;
     probing.delete(id);
-    if (!next) {
-      // Selected again, it is checked again.
-      checked.delete(fullKey(context));
-      access.delete(id);
-      return;
+    if (next) {
+      // An unchanged role keeps the same session, so its reads do not rerun.
+      if (!sameAccess(access.get(id), next)) access.set(id, next);
+    } else {
+      abandon(id, access, checked);
+      check();
     }
-    // An unchanged role keeps the same session, so its reads do not rerun.
-    const previous = access.get(id);
-    if (!sameAccess(previous, next)) access.set(id, next);
     emit();
   };
 
@@ -272,6 +270,20 @@ export function createStaff(
   };
 }
 export type Staff = ReturnType<typeof createStaff>;
+
+/**
+ * Lets a check that was left unfinished run again, for every relay that shares
+ * its access. A finished result stays on screen until then.
+ */
+function abandon(
+  id: string,
+  access: Map<string, Access>,
+  checked: Set<string>,
+) {
+  if (access.get(id)?.state === "probing") access.delete(id);
+  for (const seen of checked)
+    if (seen.startsWith(`${id} `)) checked.delete(seen);
+}
 
 /** Null, with nothing sent to the admin host, once the context was left. */
 async function ask(

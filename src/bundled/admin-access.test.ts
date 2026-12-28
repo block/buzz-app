@@ -426,3 +426,59 @@ it("sends nothing for an identity left during the check, and checks it again on 
   expect(signers()).toEqual([authority]);
   f.access.dispose();
 });
+
+it.each([
+  ["moderator", "allowed"],
+  [null, "denied"],
+])(
+  "settles after a brief visit to another community on the same admin host, for role %s",
+  async (role, expected) => {
+    const f = setup();
+    const select = (community: string) => {
+      f.switchRelay({ scope: `${community}:${viewer}` });
+      f.switchClient({ selected: community });
+    };
+    const settled = () =>
+      vi.waitFor(() =>
+        expect(f.access.status("buzz.relay-staff")).toBe(expected),
+      );
+    f.staffRole.mockResolvedValue([staffRole(role)]);
+    f.probeGate.resolve({ ok: true, value: probe });
+    f.access.staff.ensure();
+    await settled();
+
+    const interrupted = deferred<unknown[]>();
+    f.staffRole.mockReturnValueOnce(interrupted.promise);
+    select("https://other.example");
+    await vi.waitFor(() => expect(f.staffRole).toHaveBeenCalledTimes(2));
+    select(origin);
+    interrupted.reject(new DOMException("Stale relay read", "AbortError"));
+    await vi.waitFor(() => expect(f.staffRole).toHaveBeenCalledTimes(3));
+    await settled();
+    f.access.dispose();
+  },
+);
+
+it("probes again after Settings closed during a check that was left", async () => {
+  const f = setup();
+  const { staff } = f.access;
+  f.probeGate.resolve({ ok: true, value: probe });
+  const interrupted = deferred<unknown[]>();
+  f.staffRole.mockReturnValueOnce(interrupted.promise);
+  const close = staff.ensure();
+  await vi.waitFor(() => expect(f.staffRole).toHaveBeenCalledOnce());
+  const context = staff.context();
+  if (!context) throw new Error("no staff context");
+  close();
+
+  f.switchRelay({ scope: `https://other.example:${viewer}` });
+  f.switchClient({ selected: "https://other.example" });
+  interrupted.reject(new DOMException("Stale relay read", "AbortError"));
+  await vi.waitFor(() => expect(staff.access(context)).toBeNull());
+  f.switchRelay({ scope: `${origin}:${viewer}` });
+  f.switchClient({ selected: origin });
+  await vi.waitFor(() => expect(staff.context()).toEqual(context));
+  await staff.probe(context);
+  expect(staff.access(context)?.state).toBe("authorized");
+  f.access.dispose();
+});

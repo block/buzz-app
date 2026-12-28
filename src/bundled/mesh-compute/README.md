@@ -27,4 +27,4 @@ max_queue_bytes = 4194304
 max_in_flight = 8
 ```
 
-Each entry takes only `name` and `openai_exchange_grant`. The grant replaces the one that came with the plugin's installation, so list every permission you still want. Buzz reads the file each time shared compute starts. If the file is invalid or names a plugin that is not installed, shared compute does not start and the error names the file. Delete the file to stop asking.
+Each entry takes only `name` and `openai_exchange_grant`. The grant replaces the one that came with the plugin's installation, so list every permission you still want. Buzz reads the file each time shared compute starts. If the file is invalid or names a plugin that is not installed, shared compute does not start and the error names the file. A plugin you name must be installed and enabled. Delete the file to go back to the permissions that came with each installation.

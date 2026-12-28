@@ -17,15 +17,29 @@ pub(crate) fn private_config(entries: &str) -> anyhow::Result<tempfile::NamedTem
     Ok(file)
 }
 
-/// Mesh's own checks of the grant and of the named plugin being installed, run
-/// before a node exists so the user can correct the file and start again.
+/// Mesh's own checks of the grant and the named plugin, run before a node exists
+/// so the user can correct the file and start again. Mesh skips a disabled
+/// plugin or one with no executable; a granted one must not go unasked.
 fn check(entries: &str) -> anyhow::Result<()> {
     let file = private_config(entries)?;
     let config = load_config(Some(file.path()))?;
     let mode = PluginHostMode {
         mesh_visibility: mesh_llm_plugin::MeshVisibility::Private,
     };
-    resolve_plugins(&config, mode)?;
+    let resolved = resolve_plugins(&config, mode)?;
+    for plugin in &config.plugins {
+        if plugin.openai_exchange_grant.is_some()
+            && !resolved
+                .externals
+                .iter()
+                .any(|spec| spec.name == plugin.name)
+        {
+            anyhow::bail!(
+                "plugin `{}` is disabled or its executable is missing",
+                plugin.name
+            );
+        }
+    }
     Ok(())
 }
 
@@ -116,6 +130,27 @@ mod tests {
         assert_eq!(read(&path).unwrap(), "");
         std::fs::write(&path, "").unwrap();
         assert_eq!(read(&path).unwrap(), "");
+        // An installed plugin that is disabled: Mesh alone would skip it silently.
+        // No other test sets or depends on the plugin store.
+        let store = dir.path().join("store");
+        let installed = store.join("buzz-test-disabled");
+        std::fs::create_dir_all(&installed).unwrap();
+        let record = serde_json::json!({
+            "name": "buzz-test-disabled", "source_repository": "example-org/example",
+            "installed_version": "1.0.0", "target_triple": "", "downloaded_asset_name": "",
+            "install_path": installed, "enabled": false,
+        });
+        std::fs::write(installed.join("plugin-install.json"), record.to_string()).unwrap();
+        std::env::set_var("MESH_LLM_PLUGIN_DIR", &store);
+        std::fs::write(
+            &path,
+            GRANT.replace("buzz-test-absent", "buzz-test-disabled"),
+        )
+        .unwrap();
+        let error = format!("{:#}", read(&path).unwrap_err());
+        assert!(error.contains("is disabled"), "{error}");
+        std::env::remove_var("MESH_LLM_PLUGIN_DIR");
+
         // Mesh refuses both: an incomplete grant, and a plugin that is not installed.
         let incomplete = "[[plugin]]\nname = \"buzz-test-absent\"\n[plugin.openai_exchange_grant]\nadmission = true\n";
         for text in [incomplete, GRANT] {

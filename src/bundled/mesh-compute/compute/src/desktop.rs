@@ -23,7 +23,7 @@ pub struct MeshHost {
     inference: tokio::sync::Mutex<Option<inference::Gateway>>,
     sharing: std::sync::Mutex<Option<sharing::Share>>,
     preferences: std::sync::Mutex<preferences::Preferences>,
-    plugin_settings: std::sync::OnceLock<std::path::PathBuf>,
+    plugin_settings: std::sync::OnceLock<Result<std::path::PathBuf, String>>,
     lifecycle: std::sync::Arc<crate::lifecycle::Lifecycle>,
     lease: std::sync::Arc<crate::lease::Lease>,
     publisher: std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
@@ -33,13 +33,23 @@ pub struct MeshHost {
 
 impl MeshHost {
     pub fn initialize_preferences(&self, path: Result<std::path::PathBuf, String>) {
-        if let Ok(path) = &path {
-            let _ = self
-                .plugin_settings
-                .set(path.with_file_name(crate::plugin_grants::FILE_NAME));
-        }
+        let _ = self.plugin_settings.set(
+            path.as_ref()
+                .map(|path| path.with_file_name(crate::plugin_grants::FILE_NAME))
+                .map_err(Clone::clone),
+        );
         if let Ok(mut prefs) = self.preferences.lock() {
             prefs.initialize(path);
+        }
+    }
+    /// The user's plugin grants. Unknown app data fails closed: it may hold some.
+    fn plugin_entries(&self) -> Result<String, String> {
+        match self.plugin_settings.get() {
+            Some(Ok(path)) => {
+                crate::plugin_grants::read(path).map_err(|error| format!("{error:#}"))
+            }
+            Some(Err(error)) => Err(format!("Could not locate Mesh plugin settings: {error}")),
+            None => Ok(String::new()),
         }
     }
     /// Whether the embedded Mesh runtime (and its native libraries) ever started.
@@ -256,10 +266,7 @@ async fn start_with_evidence(
         let api_port = mesh_port("BUZZ_MESH_API_PORT", 19337)?;
         let console_port = mesh_port("BUZZ_MESH_CONSOLE_PORT", 13131)?;
         ensure_ports_free(&[api_port, console_port])?;
-        let plugin_entries = match host.plugin_settings.get() {
-            Some(path) => crate::plugin_grants::read(path).map_err(|error| format!("{error:#}"))?,
-            None => String::new(),
-        };
+        let plugin_entries = host.plugin_entries()?;
         let node = crate::config::ClientConfig {
             api_port,
             console_port,
@@ -788,6 +795,16 @@ fn apply_names(
                 .collect();
             entry.model_name = Some(format!("Model name unavailable ({short})"));
         }
+    }
+}
+
+#[cfg(test)]
+mod plugin_settings_tests {
+    #[test]
+    fn unknown_app_data_refuses_to_start_without_the_users_grants() {
+        let host = super::MeshHost::default();
+        host.initialize_preferences(Err("no app data".into()));
+        assert!(host.plugin_entries().unwrap_err().contains("no app data"));
     }
 }
 

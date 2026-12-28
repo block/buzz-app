@@ -76,6 +76,9 @@ export async function setup({
   starting = false,
   /** The Buzz settings agents' runs can change. */
   deviceSettings = undefined as DeviceSettings | undefined,
+  /** As on the host: no owner relay joined, so agents run only on their own
+   * connections. */
+  headless = false,
   /** The echo type's plugin revision: "bundled" for a bundled harness. */
   revision = "one",
   /** The example type's id, "echo" unless a test needs a real harness's. */
@@ -123,7 +126,7 @@ export async function setup({
   });
   const fake = fakeRelay();
   const second = fakeRelay("https://other.example.test");
-  const client = fakeCommunities(fake, second);
+  const client = headless ? fakeCommunities() : fakeCommunities(fake, second);
   const native = fakeNative(identities);
   extend?.({ session: fake.session, native });
   fake.listed.push(...listed);

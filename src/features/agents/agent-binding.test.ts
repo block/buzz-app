@@ -10,6 +10,7 @@ import { ownerReads, readyAgentReads } from "./reads";
 import { attentionSupported } from "../../headless/attention-storage";
 import { setAutoResumes } from "./auto-resume";
 import { INTERRUPTED_PREFIX } from "./interrupted";
+import { MENTIONS, readCheckpoints, streamKey } from "./catch-up";
 import { agentRestartControls, connectAgent } from "./service";
 import { setup } from "./service-setup";
 import {
@@ -26,7 +27,7 @@ import { flatChannel, soloChat } from "./solo-chat";
 import type { AgentStore } from "./state";
 import { memoryStorage } from "./test-fakes";
 import { fileStore } from "../../headless/file-store";
-import { copyFile, mkdtemp, readFile } from "node:fs/promises";
+import { copyFile, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RelayData } from "../relay/service";
@@ -1044,7 +1045,8 @@ async function restartedHost(
   earlier = 10_000,
   replayFirst = false,
 ) {
-  const now = Date.now();
+  // The last millisecond of a second, so any clock left to run crosses it.
+  const now = Math.floor(Date.now() / 1000) * 1000 + 999;
   // Ten seconds earlier, the first start saves A as heard past its
   // checkpoint; started in A's own second, it must too. The clock then stays
   // in A's second, so later listeners begin in the second A and C were posted.
@@ -1097,57 +1099,36 @@ async function restartedHost(
       storage: fileStore(file),
       resumes: true,
       identities: agents.slice(0, 1).map((a) => ({ ...a })),
-      starting: true,
       attention: false,
+      headless: true,
     });
     if (held) hold(next.run);
-    await vi.waitFor(() =>
-      expect(next.service.snapshot().running).toHaveLength(1),
-    );
     const mine = own(bot);
     mine.fake.history.push(...history);
-    next.settleStartup();
     vi.setSystemTime(now);
     if (early) mine.fake.emit({ events: early, replay: true });
     const disconnect = connectAgent(next.service, agent, live(mine));
+    expect(next.service.snapshot().running).toHaveLength(1);
     await settle();
     return { ...next, mine, disconnect };
   };
-  // The service's own tick, to run once more within A's second.
-  const ticks: (() => void)[] = [];
-  const setInterval = globalThis.setInterval;
-  const spy = vi.spyOn(globalThis, "setInterval").mockImplementation(((
-    ...args: Parameters<typeof setInterval>
-  ) => {
-    if (args[1] === 5_000) ticks.push(args[0] as () => void);
-    return setInterval(...args);
-  }) as typeof setInterval);
-  // It starts as a host does, its plugins still loading.
   const first = await setup({
     storage: fileStore(path),
     resumes: true,
     identities: agents.slice(0, 1).map((a) => ({ ...a })),
-    starting: true,
     attention: false,
+    headless: true,
   });
-  spy.mockRestore();
   hold(first.run);
-  await vi.waitFor(() =>
-    expect(first.service.snapshot().running).toHaveLength(1),
-  );
-  // As on the host, its own connection is up before startup settles.
+  // Setup's checks moved the faked clock; the stream starts from here.
+  vi.setSystemTime(now - earlier);
   const before = own(bot);
   const disconnect = connectAgent(first.service, agent, live(before));
-  first.settleStartup();
+  expect(first.service.snapshot().running).toHaveLength(1);
   vi.setSystemTime(now);
-  // Its first read of mentions ends before A comes: each tick starts one
-  // only once the last set the stream up, however slow the machine.
+  // Its first read of mentions ends before A comes.
   if (replayFirst) {
-    for (let i = 0; i < 3; i++) {
-      await settle();
-      vi.setSystemTime(now);
-      ticks.at(-1)?.();
-    }
+    before.fake.live({ status: "connected" });
     await settle();
   }
   const a = posted("a");
@@ -1166,9 +1147,12 @@ async function restartedHost(
     restartPath = `${path}.crashed`;
     await copyFile(path, restartPath);
     if (replayFirst)
-      expect(await readFile(restartPath, "utf8")).toMatch(
-        new RegExp(`read\\\\*":${Math.floor(now / 1000)}\\b`),
-      );
+      expect(
+        readCheckpoints(fileStore(restartPath))[streamKey(bot, MENTIONS)],
+      ).toMatchObject({
+        through: Math.floor(now / 1000) - 1,
+        read: Math.floor(now / 1000),
+      });
     // What the crashed copy does after that never reaches the copied file.
     await first.ctx.fiber.dispose();
   } else {

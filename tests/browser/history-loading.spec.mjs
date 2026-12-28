@@ -1148,6 +1148,8 @@ peers(
     // Move the mounted rows' top edge a few pixels at a time, past a row
     // above a mark: the mark's room once depended on whether that row was
     // mounted.
+    const answer = (step) =>
+      `An answer that grows.${" Another sentence arrives.".repeat(step * 4)}`;
     for (let step = 1; step <= 30; step++) {
       await wheel(page, -5);
       const before = await moves.evaluate((moves) => moves.count);
@@ -1155,10 +1157,13 @@ peers(
         "primary",
         "alpha",
         { ...last, created_at: last.created_at + step },
-        `An answer that grows.${" Another sentence arrives.".repeat(step * 4)}`,
+        answer(step),
       );
       await frames(page, 8);
       expect(await moves.evaluate((moves) => moves.count)).toBe(before);
     }
+    // The edits did arrive: the answer shows its last text.
+    await page.getByRole("button", { name: "Jump to latest" }).click();
+    await expect(history(page).getByText(answer(30))).toBeVisible();
   },
 );

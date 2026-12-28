@@ -19,12 +19,10 @@ export type Entry = {
 };
 
 export const SENT_LIMIT = 100;
-/** How many more messages each Load older reads. */
-export const SENT_STEP = 300;
-/** The most events the relay returns for one filter, so the most Sent can list. */
-export const SENT_MAX = 1000;
+/** Load older's limit: the most events a session read takes per filter. */
+export const SENT_MAX = 500;
 /** Recent own edits and deletions read alongside Sent. */
-export const updateLimit = (limit: number) => Math.min(limit * 5, SENT_MAX);
+export const UPDATE_LIMIT = 500;
 /** Kinds that change an own message after it's sent: deletions and edits. */
 export const UPDATE_KINDS = [5, 9005, 40003];
 

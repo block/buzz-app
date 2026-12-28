@@ -70,7 +70,6 @@ import { clearDraft, useDrafts } from "./drafts";
 import {
   SENT_LIMIT,
   SENT_MAX,
-  SENT_STEP,
   matches,
   preview,
   sentEntries,
@@ -982,7 +981,7 @@ function ScopedPage({
                       onClick={() =>
                         sent.limit < sentLimit
                           ? refreshSent.current()
-                          : setSentLimit(sentLimit + SENT_STEP)
+                          : setSentLimit(SENT_MAX)
                       }
                     >
                       Load older

@@ -5,6 +5,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -17,7 +18,10 @@ import type { RelayData } from "../relay/service";
 import type { Navigation } from "../navigation/controller";
 import { setClockPreference } from "../../shared/clock-preference";
 import { formatDayGroupLabel } from "../../shared/datetime";
-import type { ReadEvent } from "./model";
+import { createRelaySession } from "../relay/session";
+import { scriptedTransport } from "../relay/testing";
+import { SENT_MAX, type ReadEvent } from "./model";
+import { useSent } from "./views";
 
 const emptyPanels: never[] = [];
 const panels = {
@@ -624,6 +628,17 @@ it("loads older sent messages, keeping the listed ones until they arrive", () =>
   expect(screen.getByText("Update 249")).toBeInTheDocument();
   // The read came back short, so there is nothing older to offer.
   expect(screen.queryByRole("button", { name: "Load older" })).toBeNull();
+});
+
+it("asks the session for no more than one read allows at the widest", async () => {
+  const wire = scriptedTransport(viewer, relay);
+  const owner = createRelaySession({
+    ...wire.transport,
+    query: async () => [],
+  });
+  const { result } = renderHook(() => useSent(owner.session, viewer, SENT_MAX));
+  await waitFor(() => expect(result.current.sent.status).toBe("ready"));
+  owner.dispose();
 });
 
 it("clears identity-scoped content and releases the views on unmount", async () => {

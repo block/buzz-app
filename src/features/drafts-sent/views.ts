@@ -12,7 +12,12 @@ import {
   deletionFilters,
   retentionFloor,
 } from "./context";
-import { SENT_LIMIT, UPDATE_KINDS, updateLimit, type ReadEvent } from "./model";
+import {
+  SENT_LIMIT,
+  UPDATE_KINDS,
+  UPDATE_LIMIT,
+  type ReadEvent,
+} from "./model";
 
 type View = ReturnType<RelaySession["observe"]>;
 export type ViewState = {
@@ -45,7 +50,7 @@ export function useSent(session: RelaySession, viewer: string, limit: number) {
       // Own edits and deletions ride along, so each message reads as it does in Buzz now.
       view = session.observe([
         { kinds: [9], authors: [viewer], limit },
-        { kinds: UPDATE_KINDS, authors: [viewer], limit: updateLimit(limit) },
+        { kinds: UPDATE_KINDS, authors: [viewer], limit: UPDATE_LIMIT },
       ]);
     } catch {
       setSent((last) => ({ ...last, status: "error", error: "unavailable" }));

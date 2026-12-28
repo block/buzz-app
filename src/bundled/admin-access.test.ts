@@ -526,10 +526,29 @@ it.each([
     select(f, origin);
     interrupted.reject(new DOMException("Stale relay read", "AbortError"));
     await settled();
-    expect(f.staffRole).toHaveBeenCalledTimes(2);
+    expect(f.staffRole).toHaveBeenCalledTimes(3);
     f.access.dispose();
   },
 );
+
+it("drops a role revoked during a visit to another community on the same admin host", async () => {
+  const f = setup();
+  const { staff } = f.access;
+  f.probeGate.resolve(readable);
+  f.staffRole.mockResolvedValue([staffRole("operator")]);
+  staff.ensure();
+  await vi.waitFor(() => expect(staff.operatorVisible()).toBe(true));
+
+  f.staffRole.mockResolvedValue([staffRole(null)]);
+  for (const community of [other, origin]) {
+    select(f, community);
+    await vi.waitFor(() =>
+      expect(f.access.status("buzz.relay-staff")).toBe("denied"),
+    );
+    expect(staff.visible()).toBe(false);
+  }
+  f.access.dispose();
+});
 
 it.each(["before", "after"])(
   "never takes one community's word for another on the same admin host, answered %s the return",
@@ -543,7 +562,7 @@ it.each(["before", "after"])(
     ];
     const denied = ["denied", false, false];
     f.probeGate.resolve(readable);
-    f.staffRole.mockResolvedValueOnce([staffRole(null)]);
+    f.staffRole.mockResolvedValue([staffRole(null)]);
     staff.ensure();
     await vi.waitFor(() => expect(shown()).toEqual(denied));
 

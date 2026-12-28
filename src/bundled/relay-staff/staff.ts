@@ -27,9 +27,10 @@ type Discovery = {
 
 /**
  * Discovery and authorization for the selected relay. While Settings is open,
- * each signing context is checked once, so only staff see the entries; opening
- * Settings again re-checks. Access is remembered per signer, admin host and
- * relay, so one relay's word never counts for another on the same host.
+ * each switch to a signing context checks it, so only staff see the entries
+ * and a revoked role doesn't come back; opening Settings again re-checks.
+ * Access is remembered per signer, admin host and relay, so one relay's word
+ * never counts for another on the same host.
  */
 export function createStaff(
   backend: RelayStaffBackend,
@@ -44,8 +45,8 @@ export function createStaff(
   let discovery: Discovery | null = null;
   let retained = 0;
   let disposed = false;
-  /** Contexts checked since Settings last opened. */
-  const checked = new Set<string>();
+  /** The context checked last since Settings opened. */
+  let checked: string | null = null;
   /** Latest check per context; an older one's result is dropped. */
   const attempts = new Map<string, number>();
   const probing = new Set<string>();
@@ -121,13 +122,13 @@ export function createStaff(
     return now && key(now);
   };
 
-  /** The Settings check: one per context while Settings stays open. */
+  /** The Settings check: one per switch to a context while Settings stays open. */
   const check = () => {
     const now = context();
     const id = contextKey();
-    if (disposed || looking || !retained || !now || !id || checked.has(id))
+    if (disposed || looking || !retained || !now || !id || checked === id)
       return;
-    checked.add(id);
+    checked = id;
     void probe(now, true);
   };
 
@@ -172,7 +173,7 @@ export function createStaff(
     } else {
       // Left unfinished, so it may run again. A finished result stays until then.
       if (access.get(id)?.state === "probing") access.delete(id);
-      checked.delete(id);
+      if (checked === id) checked = null;
       check();
     }
     emit();
@@ -206,7 +207,7 @@ export function createStaff(
       return known.state === "denied" ? "denied" : "unavailable";
     },
     retry() {
-      checked.clear();
+      checked = null;
       discover(true);
     },
     dispose() {
@@ -223,10 +224,10 @@ export function createStaff(
       return known?.state === "authorized" && known.role === "operator";
     },
     ensure() {
-      // Opening Settings re-reads the admin host and re-checks every
+      // Opening Settings re-reads the admin host and re-checks the
       // context, so a changed admin API or a demotion shows.
       const opening = retained++ === 0;
-      if (opening) checked.clear();
+      if (opening) checked = null;
       discover(opening);
       // While a re-read is out, its answer runs the check, for the host it names.
       check();

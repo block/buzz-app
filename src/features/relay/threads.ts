@@ -1312,23 +1312,17 @@ export function createThreadView({
         throw error;
       });
       const bound = served.find((event) => event.kind === 39007);
-      if (
-        !active() ||
-        !bound ||
-        !deletionTargets(served).has(id) ||
-        (replace &&
-          !served.some(
-            (event) =>
-              isThreadContent(event) &&
-              inChannel(event, channelId) &&
-              threadReference(event)?.rootId === id,
-          ))
-      )
+      if (!active() || !bound || !deletionTargets(served).has(id))
         return undefined;
-      return [
-        ...acceptTarget(served.filter((event) => event !== bound)),
-        bound,
-      ];
+      const accepted = acceptTarget(served.filter((event) => event !== bound));
+      // Only replies that would show count: not hidden, nor deleted as well.
+      const remain =
+        !replace ||
+        foldMessages(channelId, relayAuthor, accepted, {
+          includeReplies: true,
+          signingAuthority,
+        }).some((row) => row.threadRootId === id);
+      return remain ? [...accepted, bound] : undefined;
     };
     // An exact view's first read reads the root its opening names while the
     // target read confirms it, saving a round trip; a different answer leaves
@@ -1643,7 +1637,8 @@ export function createThreadView({
         retryingRecovery = false;
         // A relay's rejection is not one: the same read fails the same way.
         if (recover && canAccess() && isTransientThreadError(error)) {
-          failed = replace ? "refresh" : "older";
+          // A hidden root has no page to resume, so its retry starts over.
+          failed = replace || rootUnavailable ? "refresh" : "older";
           cancelledByDrop = dropped && readErrorKind(error) === "cancelled";
           if (error instanceof ReadError && error.retryAfterMs)
             retryAt = now() + error.retryAfterMs;

@@ -1317,6 +1317,91 @@ it.each(["its root", "its root, before the deletion", "a reply"])(
   },
 );
 
+it.each(["deleted too", "not visible here"])(
+  "keeps a deleted root unavailable when its only reply is %s",
+  async (reason) => {
+    const hidden = reason === "not visible here";
+    const row = message(author, channel, "reply", 10, [
+      ["e", root.id, "", "reply"],
+      ...(hidden ? [["h", "00000000-0000-0000-0000-000000000001"]] : []),
+    ]);
+    const deletion = (id: string) =>
+      signed(author, {
+        kind: 5,
+        created_at: 500,
+        content: "",
+        tags: [["e", id]],
+      });
+    const h = await setup((filter) =>
+      filter.ids
+        ? []
+        : [
+            row,
+            deletion(root.id),
+            ...(hidden ? [] : [deletion(row.id)]),
+            bounds(filter),
+          ],
+    );
+    await h.view.refresh();
+    expect(h.view.snapshot()).toMatchObject({
+      status: "error",
+      deletedRoot: undefined,
+      replies: [],
+      missing: true,
+    });
+  },
+);
+
+it("recovers an older page that found the root deleted but could not confirm it", async () => {
+  const rows = Array.from({ length: 15 }, (_, n) => reply(n));
+  const deletion = signed(author, {
+    kind: 5,
+    created_at: 500,
+    content: "",
+    tags: [["e", root.id]],
+  });
+  let phase: "alive" | "busy" | "deleted" = "alive";
+  let time = 0;
+  const thread = createThreadView({
+    channelId: channel,
+    messageId: root.id,
+    relayAuthor: relay.pubkey,
+    reader: {
+      async read([filter]) {
+        assert.exists(filter);
+        if (filter.ids) return phase === "alive" ? [root] : [];
+        if (phase === "busy")
+          throw new ReadError("unavailable", "busy", 503, 2000);
+        return serving(phase === "alive" ? rows : [...rows, deletion])(filter);
+      },
+    },
+    seed: undefined,
+    local: undefined,
+    exact: false,
+    canAccess: () => true,
+    visible: (events) => events,
+    notify: () => {},
+    now: () => time,
+    recover: () => {},
+  });
+  const { view } = thread;
+  await view.refresh();
+  expect(view.snapshot().replies).toHaveLength(10);
+  phase = "busy";
+  await view.loadMore();
+  expect(thread.recovery()).toBe("failed");
+  phase = "deleted";
+  time = 3000;
+  thread.retry(true);
+  // The page asked for before the failure still loads.
+  await vi.waitFor(() => expect(view.snapshot().replies).toHaveLength(15));
+  expect(view.snapshot()).toMatchObject({
+    status: "ready",
+    deletedRoot: root.id,
+  });
+  view.dispose();
+});
+
 it("never marks a root missing for a deletion the fold doesn't apply", async () => {
   const h = await setup((filter) => (filter.ids ? [root] : [bounds(filter)]));
   await h.view.refresh();

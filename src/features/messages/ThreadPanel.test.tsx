@@ -1689,6 +1689,28 @@ it("opens resumed rows at their unread line, but lets nothing be read until its 
   expect(follows(lost.id)).toBe(true);
   expect(readable).toHaveBeenCalledOnce();
 });
+it("goes to a later request's unread reply after resumed rows' line has settled", () => {
+  const h = messagesHarness();
+  const { reply, unread, asOf } = unreadReplies(h);
+  const [first, second] = [reply("first", 2), reply("second", 3)];
+  unread.add(first.id).add(second.id);
+  asOf.set(2, new Set([second.id]));
+  h.snapshot.direction = "older";
+  h.snapshot.replies = [first, second];
+  h.snapshot.resumed = true;
+  h.render();
+  fireEvent.wheel(h.element, { deltaY: -1 });
+  h.scroll(0);
+  h.snapshot.resumed = undefined;
+  h.render();
+  expect(h.element.scrollTop).toBe(0);
+
+  Object.assign(h.props as ThreadPanelProps, {
+    unreadRequest: { readThrough: 2 },
+  });
+  h.rerenderProps();
+  expect(h.element.scrollTop).toBe(300);
+});
 it("waits for resumed rows to refresh and a failed read to recover before deciding the line", () => {
   const h = messagesHarness(ordinaryNavigation());
   const { reply, unread } = unreadReplies(h);

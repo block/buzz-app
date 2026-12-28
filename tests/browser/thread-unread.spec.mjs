@@ -1220,10 +1220,10 @@ test.describe("a thread left for another channel", () => {
             }).observedCount,
           root.id,
         );
-      await page
+      const opener = page
         .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
-        .getByRole("button", { name: /^View thread:/ })
-        .click();
+        .getByRole("button", { name: /^View thread:/ });
+      await opener.click();
       await expect.poll(unread).toBe(0);
       await panel.getByRole("textbox").fill("Half a reply");
       await page.locator("button[data-channel-id=beta]").click();
@@ -1278,6 +1278,13 @@ test.describe("a thread left for another channel", () => {
       );
       await expect(panel.getByRole("textbox")).toHaveText("Half a reply");
       await staysUnread(20);
+      if (act === "waits") {
+        // None of this is input to the thread.
+        await panel.getByRole("textbox").press("Shift");
+        await history.press("Shift+Tab");
+        await expect(panel.locator(":focus")).toHaveCount(0);
+        await page.getByRole("textbox", { name: "Message #Alpha" }).click();
+      }
       await history.hover();
       if (act === "scrolls") await wheel(page, 120, history);
       if (act === "types") await panel.getByRole("textbox").press("End");
@@ -1300,7 +1307,11 @@ test.describe("a thread left for another channel", () => {
         await release("older", true);
         const retry = panel.getByRole("button", { name: "Retry thread" });
         await expect(retry).toBeVisible();
+        // Opening the thread again there loads nothing, so Retry stays.
+        await opener.click();
+        await history.hover();
         await staysUnread(21);
+        await expect(retry).toBeVisible();
         held.older = [];
         // Without scrolling to it, which would leave the line for the end.
         await retry.dispatchEvent("click");

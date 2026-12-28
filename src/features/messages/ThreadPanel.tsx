@@ -1317,8 +1317,9 @@ function ThreadMessages({
   const positionedLatestRequest = useRef<AbortSignal | undefined>(undefined);
   const readingSettled = useRef(false);
   const [initialPositioned, setInitialPositioned] = useState(false);
-  /** The intent the view was placed at an early unread line with. */
-  const placedEarly = useRef<number>(undefined);
+  /** The intent the view was placed at an early unread line with, or null once
+   * the reader has acted in the thread. */
+  const placedEarly = useRef<number | null>(undefined);
   const rowsRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLOListElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -2075,8 +2076,6 @@ function ThreadMessages({
     opened.current = { focused: document.activeElement };
     const interact = () => {
       opened.current.interacted = true;
-      // From here an early line can move without the view.
-      if (placedEarly.current !== undefined) controller.releaseLine();
     };
     document.addEventListener("pointerdown", interact, true);
     document.addEventListener("keydown", interact, true);
@@ -2084,7 +2083,28 @@ function ThreadMessages({
       document.removeEventListener("pointerdown", interact, true);
       document.removeEventListener("keydown", interact, true);
     };
-  }, [controller]);
+  }, []);
+  // Once the reader acts in the thread, an early line can move without the view.
+  useLayoutEffect(() => {
+    const panel = scroller.current?.closest("[data-reading-surface]");
+    if (!early || !panel) return;
+    const act = (event: Event) => {
+      if (placedEarly.current === undefined) return;
+      if (event instanceof KeyboardEvent) {
+        if (["Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
+        // Tab acts where it lands, which its keyup tells.
+        if ((event.key === "Tab") !== (event.type === "keyup")) return;
+      }
+      placedEarly.current = null;
+      controller.releaseLine();
+    };
+    const inputs = ["pointerdown", "keydown", "keyup"];
+    for (const input of inputs) panel.addEventListener(input, act, true);
+    return () => {
+      for (const input of inputs) panel.removeEventListener(input, act, true);
+      placedEarly.current = undefined;
+    };
+  }, [controller, early]);
   useEffect(() => {
     // Attention and read marks change without a new thread snapshot.
     void threadUnread;
@@ -2216,8 +2236,7 @@ function ThreadMessages({
     // it stays where it was. Then only a view at the end is put back there: the
     // browser can clamp it while the rows are replaced.
     if (placedEarly.current !== undefined) {
-      if (placedEarly.current !== intent.current || opened.current.interacted)
-        placed.current = next;
+      if (placedEarly.current !== intent.current) placed.current = next;
       else if (next.id === boundary.shown) {
         placed.current = next;
         if (controller.following) controller.repinBottom();
@@ -2769,11 +2788,7 @@ function ThreadMessages({
             focused === document.getElementById("main-content"))
         )
           element.focus({ preventScroll: true });
-        if (early) {
-          placedEarly.current = intent.current;
-          // What opened the thread here is not an act on what it shows.
-          delete opened.current.interacted;
-        }
+        if (early) placedEarly.current = intent.current;
         if (!routePending) controller.markLanded();
         return;
       }

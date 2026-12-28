@@ -46,7 +46,7 @@ export type ThreadSnapshot = Readonly<{
   canLoadMore: boolean;
   limited: boolean;
   /** Set once a window is read or resumed; older pages are demand-loaded. */
-  direction?: "older";
+  direction?: "older" | undefined;
   /** The in-flight or failed read, distinct from the traversal direction. */
   readKind?: "older" | "refresh" | undefined;
   /** Exact navigation target, folded independently of bounded thread traversal. */
@@ -1121,8 +1121,9 @@ export function createThreadView({
       exact = true;
       if (id !== rootId) selectedReply = true;
       targetStatus = "ready";
+      // Finding the message does not repair a first read that failed.
       publish(
-        controller
+        controller || readAt === -Infinity
           ? {}
           : { status: "ready", error: undefined, readKind: undefined },
       );
@@ -1599,7 +1600,7 @@ export function createThreadView({
           // A failed refresh shows what is read, as a fresh view would.
           if (replace && shown) {
             shown = undefined;
-            publish();
+            publish({ direction: undefined, canLoadMore: false });
           }
           publishStatus({
             status: "error",

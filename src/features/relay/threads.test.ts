@@ -487,6 +487,29 @@ it("reopens a thread from scratch after a cache clear, a close mid-read or an ex
   expect(h.session.thread("a", root.id).snapshot().status).toBe("idle");
 });
 
+it("keeps the error of a reopened thread's failed read when the thread is selected again", async () => {
+  const h = live();
+  const loaded = h.view.refresh();
+  await respondThread(h, [reply("first", 10)]);
+  await loaded;
+  h.view.dispose();
+  const view = h.session.thread("a", root.id);
+  const repair = view.refresh();
+  (await h.sent()).respond([root]);
+  (await h.sent()).fail(new Error("offline"));
+  await repair;
+  const selecting = view.retarget(root.id, new AbortController().signal);
+  (await h.sent()).respond([root]);
+  (await h.sent()).respond([]);
+  expect(await selecting).toBe("selected");
+  // Nothing says how far back the rows still shown reach.
+  expect(view.snapshot()).toMatchObject({
+    status: "error",
+    direction: undefined,
+    canLoadMore: false,
+  });
+});
+
 /** What a relay holding `events` answers one filter of a thread view built
  * directly, whose reader has no wire to verify. */
 async function held(

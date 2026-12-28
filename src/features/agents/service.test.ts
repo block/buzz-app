@@ -23283,6 +23283,35 @@ it("finishes a hosted profile save once its provider acknowledges it, and lists 
   warn.mockRestore();
 });
 
+it("keeps an acknowledged hosted rename through a restart before it was listed, and lists it once its profile shows it", async () => {
+  const storage = memoryStorage();
+  const first = await setup({ storage });
+  keepListings(first.listed);
+  first.plugin.agents.register(cloud().type);
+  await first.service.create({ type: "example/cloud", name: "Sky" });
+  // A replica that hasn't seen the rename yet, so the listing waits.
+  publishProfile(first.session, { name: "Sky" });
+  await first.service.save(hostedKey, { name: "Sea" });
+  expect(first.service.find(hostedKey)).toMatchObject({ name: "Sea" });
+  records.publish.mockClear();
+
+  // Relaunched once the relay shows the rename, it lists it by itself.
+  const again = await setup({ storage, listed: first.listed });
+  keepListings(again.listed);
+  publishProfile(again.session, { name: "Sea" });
+  again.plugin.agents.register(cloud().type);
+  await vi.waitFor(() => expect(records.publish).toHaveBeenCalled());
+  expect(again.service.find(hostedKey)).toMatchObject({ name: "Sea" });
+  expect(records.publish).toHaveBeenCalledExactlyOnceWith(
+    again.session,
+    expect.objectContaining({ pubkey: hostedKey, name: "Sea" }),
+    expect.any(AbortSignal),
+  );
+  expect(storage.get("buzz.agents.acknowledged-profiles.v1")).not.toContain(
+    hostedKey,
+  );
+});
+
 it("keeps showing an acknowledged rename while the relay still shows the profile from before it", async () => {
   const { service, plugin, session, listed } = await setup();
   keepListings(listed);

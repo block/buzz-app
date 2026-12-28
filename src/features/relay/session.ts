@@ -5361,7 +5361,9 @@ export function createRelaySession(
             left ? () => undefined : thread.view.subscribe(() => listener()),
           async refresh(selection) {
             if (left) return;
-            const fresh = current && thread.view.snapshot().status === "ready";
+            const { status, root } = thread.view.snapshot();
+            // Without its root, only a read can say what became of the thread.
+            const fresh = current && status === "ready" && root;
             current = false;
             if (!fresh) return thread.view.refresh(selection);
           },

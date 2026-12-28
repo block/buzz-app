@@ -1983,6 +1983,32 @@ it.each([
   },
 );
 
+it("reports a thread whose root was deleted while its read view was closed", async () => {
+  let deleted = false;
+  const h = await setup((f) => (deleted ? [] : serving([filler(0)])(f)));
+  h.view.dispose();
+  h.traffic.established(channel);
+  const open = () => h.session.thread(channel, root.id, { reading: true });
+  const first = open();
+  await first.refresh();
+  first.dispose();
+  deleted = true;
+  h.traffic.receive([
+    signed(author, {
+      kind: 5,
+      content: "",
+      tags: [
+        ["h", channel],
+        ["e", root.id],
+      ],
+    }),
+  ]);
+  const view = open();
+  await view.refresh();
+  expect(view.snapshot()).toMatchObject({ status: "error", root: undefined });
+  expect(view.snapshot().error).toBeTruthy();
+});
+
 it("keeps a closed read view only once its own channel is live, and still after a cache clear", async () => {
   const rows = [filler(0)];
   const h = await setup(serving(rows));

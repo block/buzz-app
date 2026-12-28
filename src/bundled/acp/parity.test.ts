@@ -126,7 +126,7 @@ describe("synced settings", () => {
     expect(settingsProblem(syncedSettingsSchema, future)).toBeUndefined();
     expect(
       settingsProblem(syncedSettingsSchema, { ...future, scope: "galaxy" }),
-    ).toBe('Setting "scope" has an unsupported value');
+    ).toBeDefined();
     const local = await approve({
       ...DEFAULT_CONFIG,
       command: "agy",

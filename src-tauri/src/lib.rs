@@ -919,6 +919,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         relay_admin::attachment::relay_admin_attachment,
         relay_admin::attachment::relay_admin_save_attachment,
         webhook_gateway::webhook_gateway_discover,
+        webhook_gateway::webhook_gateway_list_providers,
         webhook_gateway::webhook_gateway_create_integration,
         webhook_gateway::webhook_gateway_put_integration,
         webhook_gateway::webhook_gateway_put_integration_secret,

@@ -168,6 +168,7 @@ async fn management_signs_the_exact_url_method_and_body() {
             format!("/v1/integrations?after={ID}"),
             Request::list_integrations(Some(ID)).unwrap(),
         ),
+        ("GET", "/v1/providers".into(), Request::list_providers()),
         (
             "POST",
             format!("/v1/integrations/{ID}/delete"),
@@ -214,6 +215,20 @@ async fn management_signs_the_exact_url_method_and_body() {
         );
         assert!(tag(&event, "nonce").is_some());
     }
+}
+
+#[tokio::test]
+async fn an_older_gateway_can_return_an_empty_404_for_provider_discovery() {
+    let fixture = fixture(vec![reply("404 Not Found", "text/plain", "")]).await;
+    let failure = execute(
+        &net(&fixture, "127.0.0.1"),
+        &IdentityHost::fixture(),
+        &origin(&fixture),
+        &Request::list_providers(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!((failure.status, failure.code), (Some(404), None));
 }
 
 #[tokio::test]
@@ -450,6 +465,15 @@ async fn a_plugin_without_the_grant_is_refused_before_any_request() {
     )
     .await
     .unwrap_err();
+    let providers = webhook_gateway_list_providers(
+        installed.app.state(),
+        installed.app.state(),
+        "example.gateway".into(),
+        installed.revision.clone(),
+        relay.origin.to_string(),
+    )
+    .await
+    .unwrap_err();
     let put = put(&installed, relay.origin.as_str()).await.unwrap_err();
     let secret = webhook_gateway_put_integration_secret(
         installed.app.state(),
@@ -462,7 +486,7 @@ async fn a_plugin_without_the_grant_is_refused_before_any_request() {
     )
     .await
     .unwrap_err();
-    for failure in [discovered, put, secret] {
+    for failure in [discovered, providers, put, secret] {
         assert_eq!(failure.message, "The webhook gateway is not declared");
         assert_eq!(failure.status, None);
     }

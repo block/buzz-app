@@ -1343,7 +1343,8 @@ it.each(["deleted too", "deleted live meanwhile", "not visible here"])(
         row,
         deletion(root.id),
         ...(reason === "deleted too" ? [deletion(row.id)] : []),
-        bounds(filter),
+        // Older pages left to read are no evidence of a reply to show.
+        bounds(filter, hidden ? row : null),
       ];
     });
     await h.view.refresh();

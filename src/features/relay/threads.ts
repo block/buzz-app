@@ -1314,11 +1314,11 @@ export function createThreadView({
       const bound = served.find((event) => event.kind === 39007);
       if (!active() || !bound || !deletionTargets(served).has(id))
         return undefined;
-      const more = threadBounds(bound) !== null;
-      // Only replies that would show count, folded as `publish` folds them:
+      // The newest page must show a reply, even if older ones exist. Only
+      // replies that would show count, folded as `publish` folds them:
       // not hidden, nor deleted here or live.
       const remain = (events: readonly RelayEvent[]) => {
-        if (!replace || more) return true;
+        if (!replace) return true;
         const ids = new Set(events.map((event) => event.id));
         return foldMessages(channelId, relayAuthor, union(remote, events), {
           includeReplies: true,

@@ -5624,17 +5624,36 @@ export class AgentsService extends Service implements Agents {
       ...(repictured ? { picture } : {}),
       signal,
     });
-    // Acknowledged: the save is done, and shows here whatever the listing's
-    // reconciliation below does. A failure there is retried by a refresh,
-    // never by saving again.
-    this.acknowledge(origin, binding.viewer, pubkey, {
+    // Acknowledged, it shows here at once. The save is done once its
+    // listing shows it or this device has kept it, so a relist after a
+    // restart lists it; never by saving it again.
+    const before = {
+      edit: this.acknowledgedFor(origin, binding.viewer, pubkey),
+      row: this.rowOf(origin, pubkey),
+    };
+    const kept = this.acknowledge(origin, binding.viewer, pubkey, {
       ...(renamed ? { name } : {}),
       ...(repictured ? { picture } : {}),
-    });
-    await this.relist(pubkey, signal).catch((error: unknown) => {
+    }).then(
+      () => true,
+      (error: unknown) => {
+        console.warn("The agent's profile edit was not kept", error);
+        return false;
+      },
+    );
+    const listed = await this.relist(pubkey, signal).catch((error: unknown) => {
       if (!signal.aborted)
         console.warn("The agent's listing was not updated yet", error);
+      return false;
     });
+    if (!(await kept) && !listed) {
+      // Neither listed nor kept, it is shown no longer, so saving again
+      // sends it again.
+      this.restoreAcknowledged(origin, binding.viewer, pubkey, before);
+      throw new Error(
+        "Its provider saved the change, but Buzz couldn't list or keep it. Save again.",
+      );
+    }
   }
   adoptPublishedProfile(pubkey: string) {
     return this.exclusive(pubkey, async () => {
@@ -5645,8 +5664,8 @@ export class AgentsService extends Service implements Agents {
    * doesn't show yet, kept across restarts: they show over what is read for
    * that owner until a relist confirms and lists them. */
   private acknowledged: readonly AcknowledgedProfile[];
-  /** Edits saved before this launch, each relisted once its agent is known
-   * here again. */
+  /** Edits saved before this launch, kept here until a relist under their
+   * owner's binding has listed them. */
   private readonly restoredAcknowledged: Set<AcknowledgedProfile>;
   private acknowledgedFor(origin: string, owner: string, pubkey: string) {
     return this.acknowledged.find(
@@ -5656,11 +5675,10 @@ export class AgentsService extends Service implements Agents {
         edit.pubkey === pubkey,
     );
   }
+  /** Shows `edits` and saves them; the promise is settled once saved. */
   private saveAcknowledged(edits: readonly AcknowledgedProfile[]) {
     this.acknowledged = freezeArray(edits);
-    writeAcknowledgedProfiles(this.storage, edits).catch((error: unknown) =>
-      console.warn("The agent's saved profile edit was not kept", error),
-    );
+    return writeAcknowledgedProfiles(this.storage, edits);
   }
   private acknowledge(
     origin: string,
@@ -5669,11 +5687,31 @@ export class AgentsService extends Service implements Agents {
     fields: Readonly<{ name?: string; picture?: string }>,
   ) {
     const kept = this.acknowledgedFor(origin, owner, pubkey);
-    this.saveAcknowledged([
+    const saving = this.saveAcknowledged([
       ...this.acknowledged.filter((edit) => edit !== kept),
       { ...kept, ...fields, origin, owner, pubkey },
     ]);
     this.showAcknowledged(origin);
+    this.update();
+    return saving;
+  }
+  /** Shows `pubkey` as it was before an edit that was neither listed nor
+   * kept, as this device still holds it. */
+  private restoreAcknowledged(
+    origin: string,
+    owner: string,
+    pubkey: string,
+    before: Readonly<{
+      edit: AcknowledgedProfile | undefined;
+      row: Listing | undefined;
+    }>,
+  ) {
+    const edit = this.acknowledgedFor(origin, owner, pubkey);
+    this.acknowledged = freezeArray([
+      ...this.acknowledged.filter((entry) => entry !== edit),
+      ...(before.edit ? [before.edit] : []),
+    ]);
+    if (before.row) this.setRow(origin, pubkey, before.row);
     this.update();
   }
   /** Shows each acknowledged edit over the listing read for `origin`'s
@@ -5695,20 +5733,18 @@ export class AgentsService extends Service implements Agents {
         );
     }
   }
-  /** Relists, once, each agent whose edit was acknowledged before this
-   * launch, as soon as it is known here again; one acknowledged since is
-   * relisted by a fresh refresh. */
+  /** Relists each agent whose edit was acknowledged before this launch, once
+   * its owner's listing for that community is read and lists it; one
+   * acknowledged since is relisted by a fresh refresh. */
   private reconcileRestored() {
-    const known = [...this.restoredAcknowledged].filter((edit) =>
-      this.find(edit.pubkey),
-    );
-    for (const edit of known) this.restoredAcknowledged.delete(edit);
-    if (known.length)
-      void this.reconcileAcknowledged((edit) => known.includes(edit));
+    if (this.restoredAcknowledged.size)
+      void this.reconcileAcknowledged((edit) =>
+        this.restoredAcknowledged.has(edit),
+      );
   }
   /** Relists each agent whose acknowledged edit, of those `select` picks,
-   * its signed-in owner's listing doesn't hold yet, now that a fresh read
-   * may confirm it. */
+   * its owner's listing doesn't hold yet, while that owner is signed in to
+   * its community and the listing read there lists the agent. */
   private async reconcileAcknowledged(
     select: (edit: AcknowledgedProfile) => boolean = () => true,
   ) {
@@ -5718,14 +5754,24 @@ export class AgentsService extends Service implements Agents {
           (edit) =>
             select(edit) &&
             this.bound.get(edit.origin)?.binding?.viewer === edit.owner &&
-            // A change under way relists it itself; one not read yet waits.
-            !this.busy.has(edit.pubkey) &&
-            !!this.find(edit.pubkey),
+            this.listings.has(edit.origin) &&
+            !!this.rowOf(edit.origin, edit.pubkey) &&
+            // A change under way relists it itself.
+            !this.busy.has(edit.pubkey),
         )
-        .map(({ pubkey }) =>
-          this.exclusive(pubkey, async () => {
-            const { binding } = this.hosted(pubkey);
-            await this.relist(pubkey, binding.controller.signal);
+        .map((edit) =>
+          this.exclusive(edit.pubkey, async () => {
+            // Not yet a hosted agent here while its type isn't registered.
+            let target: ReturnType<typeof this.hosted>;
+            try {
+              target = this.hosted(edit.pubkey);
+            } catch {
+              return;
+            }
+            const { origin, binding } = target;
+            if (origin !== edit.origin || binding.viewer !== edit.owner) return;
+            if (await this.relist(edit.pubkey, binding.controller.signal))
+              this.restoredAcknowledged.delete(edit);
           }).catch((error: unknown) =>
             console.warn("The agent's listing was not updated yet", error),
           ),
@@ -5737,7 +5783,8 @@ export class AgentsService extends Service implements Agents {
    * provider acknowledged for it. A profile that can't be read, doesn't carry
    * this owner's attestation, or predates an acknowledged edit leaves the
    * listing as it is: nothing it holds is republished as though the provider
-   * had confirmed it, and the acknowledged edit keeps showing here. */
+   * had confirmed it, and the acknowledged edit keeps showing here. Resolves
+   * with whether the listing shows the profile. */
   private async relist(pubkey: string, signal: AbortSignal) {
     const { agent, origin, binding } = this.hosted(pubkey);
     const acknowledged = this.acknowledgedFor(origin, binding.viewer, pubkey);
@@ -5748,7 +5795,7 @@ export class AgentsService extends Service implements Agents {
       (pending.name !== undefined && published.name !== pending.name) ||
       (pending.picture !== undefined && published.picture !== pending.picture)
     )
-      return;
+      return false;
     // An acknowledged edit shows over the listed record, which then has to be
     // written even when the row already looks right.
     const listed = this.rowOf(origin, pubkey);
@@ -5765,9 +5812,13 @@ export class AgentsService extends Service implements Agents {
         prior: listed?.prior,
       });
     if (acknowledged)
-      this.saveAcknowledged(
+      // Kept if this fails: a later relist lists it again, harmlessly.
+      await this.saveAcknowledged(
         this.acknowledged.filter((edit) => edit !== acknowledged),
+      ).catch((error: unknown) =>
+        console.warn("The agent's listed profile edit was not cleared", error),
       );
+    return true;
   }
   /** The name and picture `pubkey`'s newest profile on the relay shows, as
    * its provider published it under this owner's attestation; undefined when

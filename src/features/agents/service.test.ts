@@ -23312,6 +23312,81 @@ it("keeps an acknowledged hosted rename through a restart before it was listed, 
   );
 });
 
+it("finishes a hosted rename only once it is listed or kept on this device, waiting for that write", async () => {
+  const storage = memoryStorage();
+  const { service, plugin, session, listed } = await setup({ storage });
+  keepListings(listed);
+  plugin.agents.register(cloud().type);
+  await service.create({ type: "example/cloud", name: "Sky" });
+  // A replica that hasn't seen the rename yet, so the listing waits.
+  publishProfile(session, { name: "Sky" });
+  const write = storage.set.bind(storage);
+  const kept = vi.spyOn(storage, "set");
+  const edits = "buzz.agents.acknowledged-profiles.v1";
+  kept.mockImplementationOnce(async (key, value) => {
+    if (key === edits) throw new Error("disk full");
+    return write(key, value);
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  await expect(service.save(hostedKey, { name: "Sea" })).rejects.toThrow(
+    "couldn't list or keep it",
+  );
+  // Shown as it was, so saving again sends it again.
+  expect(service.find(hostedKey)).toMatchObject({ name: "Sky" });
+  let release = () => {};
+  kept.mockImplementationOnce(async (key, value) => {
+    if (key === edits)
+      await new Promise<void>((resolve) => (release = resolve));
+    return write(key, value);
+  });
+  let saved = false;
+  const saving = service.save(hostedKey, { name: "Sea" }).then(() => {
+    saved = true;
+  });
+  await settle();
+  expect(saved).toBe(false);
+  release();
+  await saving;
+  expect(storage.get(edits)).toContain("Sea");
+  warn.mockRestore();
+});
+
+it("relists a rename kept before a restart once its owner's listing is read and its profile shows it, after early tries", async () => {
+  const storage = memoryStorage();
+  const first = await setup({ storage });
+  keepListings(first.listed);
+  first.plugin.agents.register(cloud().type);
+  await first.service.create({ type: "example/cloud", name: "Sky" });
+  publishProfile(first.session, { name: "Sky" });
+  await first.service.save(hostedKey, { name: "Sea" });
+  records.publish.mockClear();
+
+  const again = await setup({ storage, listed: first.listed });
+  keepListings(again.listed);
+  // At launch the listing can't be read, then the profile lags the rename.
+  vi.mocked(again.session.read).mockRejectedValueOnce(new Error("offline"));
+  publishProfile(again.session, { name: "Sky" });
+  again.plugin.agents.register(cloud().type);
+  await again.service.refresh();
+  await settle();
+  expect(again.service.find(hostedKey)).toMatchObject({ name: "Sea" });
+  expect(records.publish).not.toHaveBeenCalled();
+  publishProfile(again.session, { name: "Sea" });
+  await again.service.refresh();
+  await vi.waitFor(() =>
+    expect(records.publish).toHaveBeenCalledExactlyOnceWith(
+      again.session,
+      expect.objectContaining({ pubkey: hostedKey, name: "Sea" }),
+      expect.any(AbortSignal),
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(storage.get("buzz.agents.acknowledged-profiles.v1")).not.toContain(
+      hostedKey,
+    ),
+  );
+});
+
 it("keeps showing an acknowledged rename while the relay still shows the profile from before it", async () => {
   const { service, plugin, session, listed } = await setup();
   keepListings(listed);

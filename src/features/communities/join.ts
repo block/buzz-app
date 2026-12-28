@@ -154,23 +154,24 @@ export async function completeJoin({
   // A first join counts for the sign-in that covered it from start to finish:
   // one that changes meanwhile mustn't get credit for another's join.
   const coveredAtStart = covered();
+  // So is the viewer: a join counts only for the one it began under.
+  const viewer = communities.snapshot().viewer;
   let next: PersonalProfile;
+  // A profile this join published before a lost confirmation or a restart is
+  // still its first, for the same viewer under the same covering sign-in; any
+  // other profile there predates the join.
+  const ownFirst = (record?: PendingJoin) =>
+    !!record?.fresh &&
+    record.fresh.viewer === viewer &&
+    record.fresh.signIn === coveredAtStart;
   // Whether the member had no profile in this community before this join.
-  let fresh = !found.exists;
+  let fresh = !found.exists || ownFirst(transaction);
   if (publish) {
     transaction = journal?.begin(community, publish);
     const read = await inspectProfile(community);
     if (!current(transaction)) return false;
-    const viewer = communities.snapshot().viewer;
-    // A profile this join published before a lost confirmation is still its
-    // first, for the same viewer under the same covering sign-in; any other
-    // profile there predates the join.
     const earlier = transaction?.fresh;
-    fresh =
-      !read.exists ||
-      (!!earlier &&
-        earlier.viewer === viewer &&
-        earlier.signIn === coveredAtStart);
+    fresh = !read.exists || ownFirst(transaction);
     // Kept before anything is published, so a retry or restart knows.
     if (
       !read.exists &&
@@ -225,8 +226,10 @@ export async function completeJoin({
   }
   if (!current(transaction)) return false;
   // Set before the membership, and so Messages, exists.
-  const viewer = communities.snapshot().viewer;
-  const signIn = fresh && viewer ? covered() : undefined;
+  const signIn =
+    fresh && viewer && communities.snapshot().viewer === viewer
+      ? covered()
+      : undefined;
   if (viewer && signIn) {
     // A configured ID resolves to its relay, as the session's scope does.
     const scope = relayPartition(communityDestination(community).url, viewer);

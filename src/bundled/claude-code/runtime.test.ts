@@ -761,7 +761,9 @@ it("starts the new conversation without waiting for the stopped one to exit", as
   await f.mention(SOFT_LIMIT);
   await flush(10);
   expect(idle?.killed).toBe(true);
-  expect(f.claudes().at(-1)?.prompts).toHaveLength(1);
+  expect(f.claudes().flatMap((process) => process.prompts)).toHaveLength(
+    SOFT_LIMIT + 1,
+  );
   idle?.exit(null);
 });
 
@@ -775,7 +777,9 @@ it("starts the conversation and keeps its count when the stop fails", async () =
   vi.spyOn(console, "warn").mockImplementation(() => {});
   await f.mention(SOFT_LIMIT);
   await flush(10);
-  expect(f.claudes().at(-1)?.prompts).toHaveLength(1);
+  expect(f.claudes().flatMap((process) => process.prompts)).toHaveLength(
+    SOFT_LIMIT + 1,
+  );
   // Two exits leave room for exactly one more without a stop.
   f.claudes()[1]?.exit(null);
   f.claudes()[2]?.exit(null);

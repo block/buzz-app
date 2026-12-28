@@ -1051,8 +1051,11 @@ Restore saves a new revision.
 Conflicting edits preserve the draft until you reconcile the newer revision.
 
 Doc references open beside the conversation, with normal Back/Forward and tab
-close behavior. Choose **Open in Docs** from the tab’s context menu or Doc
-actions to see the same doc in the main Docs view. Tables display as grids in
+close behavior. A link with `route.edit=false` opens in Viewing mode by default
+(editors can switch back to **Editing** from the **Doc mode** menu, and agents
+can request a reading-mode link with `doc_set` `mode: "view"`). Choose **Open in
+Docs** from the tab’s context menu or Doc actions to see the same doc in the
+main Docs view in its current mode. Tables display as grids in
 Viewing and formatted Editing. HTTPS Markdown images display inline in Viewing.
 Markdown task lists show their checkbox state in both modes. Click a checkbox
 in formatted Editing to update the task.

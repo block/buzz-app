@@ -445,12 +445,12 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
     const bestiePage = services.pages
       .snapshot()
       .find((page) => page.pluginId === "buzz.bestie");
-    assert.equal(bestiePage.title, "Your agent");
+    assert.equal(bestiePage.title, "Bestie");
     assert.equal(bestiePage.layout, "workspace");
     assert.equal(bestiePage.primary, true);
     assert.match(
       renderToStaticMarkup(createElement(bestiePage.component)),
-      /Choose a community to continue with your agent\./,
+      /Choose a community to continue with your Bestie\./,
     );
     await services.plugins.change("disable", "buzz.bestie");
     assert.equal(

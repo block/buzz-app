@@ -43,6 +43,7 @@ it.each(["create", "community"] as const)(
         canUseBuilderlabDecisions: false,
         canUseHostedTranscription: false,
         canStartFirstAgentOnboarding: false,
+        canUseFirstAgentOnboarding: false,
       },
     }));
     await session.signIn();
@@ -77,6 +78,7 @@ it("preserves the reserved app ID when sign-out interrupts initialization", asyn
       canUseBuilderlabDecisions: false,
       canUseHostedTranscription: false,
       canStartFirstAgentOnboarding: false,
+      canUseFirstAgentOnboarding: false,
     },
   }));
   await session.signIn();
@@ -117,6 +119,7 @@ async function setup(responses: HostResponse[], signedIn = true) {
       canUseBuilderlabDecisions: false,
       canUseHostedTranscription: false,
       canStartFirstAgentOnboarding: false,
+      canUseFirstAgentOnboarding: false,
     },
   }));
   if (signedIn) await session.signIn();

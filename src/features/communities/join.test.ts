@@ -366,6 +366,37 @@ it("saves the membership with the relay's profile and finishes the admission ent
   expect(entries()).toEqual([]);
 });
 
+it("holds nothing for a fresh profile's join while whoever sets first conversations up declines, and still credits the sign-in", async () => {
+  const stop = holdFreshJoins(() => false);
+  const scope = relayPartition(relayOrigin(community), viewer);
+  const next = { name: "Ada", picture: "", about: "" };
+  vi.mocked(inspectProfile)
+    .mockResolvedValueOnce(none)
+    .mockResolvedValueOnce(held(next));
+  try {
+    await completeJoin({
+      community,
+      membership: { id: community, name: "relay.example.com" },
+      found: none,
+      journal: createJoinJournal(viewer),
+      publish: next,
+      communities: {
+        ...communities(none.profile),
+        snapshot: () =>
+          ({ profile: none.profile, viewer }) as ReturnType<
+            Communities["snapshot"]
+          >,
+      },
+      current: () => true,
+      covered: () => "signup-session",
+    });
+    expect(defaultHeldUntil(scope)).toBeUndefined();
+    expect(coveredJoinSignIn(scope)).toBe("signup-session");
+  } finally {
+    stop();
+  }
+});
+
 it("holds Messages' default for a fresh profile's join while first conversations are set up, and not for a returning member", async () => {
   const stop = holdFreshJoins();
   const scope = relayPartition(relayOrigin(community), viewer);

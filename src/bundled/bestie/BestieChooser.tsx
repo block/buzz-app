@@ -18,6 +18,7 @@ import { AgentCreateDialog } from "../agents/AgentCreateDialog";
 import { RemoteBestieConfirm, remoteAgent } from "../agents/BestieChoice";
 import { rememberFirstAgent } from "./FirstAgentWelcome";
 import { EmptyBestieAvatar } from "./EmptyBestieAvatar";
+import { useBestieWords } from "./words";
 
 const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
@@ -42,6 +43,7 @@ export function BestieChooser({
   const choices = useAgentChoices(session, true, true);
   useNamesRevision(session.names, true);
   const { types } = useAgents(agents);
+  const words = useBestieWords(agents);
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
   const [firstCreation, setFirstCreation] = useState(false);
@@ -133,16 +135,21 @@ export function BestieChooser({
   return (
     <>
       <EmptyState
-        icon={firstAgent ? <EmptyBestieAvatar /> : <BestieIcon />}
+        icon={
+          firstAgent ? (
+            <EmptyBestieAvatar label={words.title} />
+          ) : (
+            <BestieIcon />
+          )
+        }
         title={
-          title ??
-          (firstAgent ? "Create your first agent" : "Choose your agent")
+          title ?? (firstAgent ? "Create your first agent" : words.chooserTitle)
         }
         description={
           description ??
           (firstAgent
             ? "Buzz is better with your agents. Create one to get started."
-            : "Choose the agent you want close at hand. It gets a pinned chat and is selected for new Solo chats.")
+            : words.chooserDescription)
         }
         action={
           <div className="flex w-full max-w-sm flex-col items-center gap-3">
@@ -184,7 +191,7 @@ export function BestieChooser({
                   {items.find((agent) => agent.pubkey === selected)?.label ??
                     (pending && !available.length
                       ? "Loading agents…"
-                      : "Choose your agent")}
+                      : words.chooserTrigger)}
                 </Combobox.Trigger>
                 <Combobox.Popup
                   search
@@ -226,7 +233,7 @@ export function BestieChooser({
             )}
             {saving && (
               <p className="m-0 text-body-sm text-muted" role="status">
-                Saving your agent…
+                {words.saving}
               </p>
             )}
             {shownError && !remote && (

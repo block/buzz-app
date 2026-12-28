@@ -70,12 +70,11 @@ const companionLauncher = (page, name) =>
   button(page, name).and(page.locator("button[aria-expanded]"));
 // Every page is a row in the Messages sidebar's Plugins card.
 const destinationTitles = ["Create an agent", "Workflows"];
-const PERSONAL_ORDER = ["Workflows", "Your agent"];
 const dockDestinations = (page, options = {}) =>
   page
     .getByRole("navigation", { name: "Pages", ...options })
     .getByRole("button", {
-      name: /^(Create an agent|Your agent|Workflows)(?: \d+ unread)?$/,
+      name: /^(Create an agent|Bestie|Workflows)(?: \d+ unread)?$/,
       ...options,
     });
 const companionReadingTest = readingTest.extend({ companionFixture: true });
@@ -915,7 +914,7 @@ companionTest(
       [390, 400],
     ]) {
       await page.setViewportSize({ width, height });
-      await shellFits(page, width, PERSONAL_ORDER);
+      await shellFits(page, width, ["Bestie", "Workflows"]);
       await expect(
         button(page, "Close Companion fixture panel"),
       ).toBeInViewport();

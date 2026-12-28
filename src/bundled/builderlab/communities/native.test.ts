@@ -25,6 +25,7 @@ const credential = (revision: string): Credential =>
       canUseBuilderlabDecisions: false,
       canUseHostedTranscription: false,
       canStartFirstAgentOnboarding: false,
+      canUseFirstAgentOnboarding: false,
     }),
   });
 

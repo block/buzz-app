@@ -1,4 +1,5 @@
 import { createPortal } from "react-dom";
+import { greetedFirstDmAgent } from "../agents/first-dm";
 import { ForwardDisclosure } from "./ForwardDisclosure";
 import { pastedForward } from "./forward-clipboard";
 import {
@@ -956,22 +957,15 @@ function Composer({
   const dmMembers = useListedChannel(listed, channelId, (channel) =>
     channel?.channelType === "dm" ? channel.members : undefined,
   );
-  // Until the channel and, for a DM, its members are listed, a partner to
-  // leave out of a prefill isn't known yet.
-  const partnerKnown =
-    channelType !== undefined &&
-    (channelType !== "dm" || dmMembers !== undefined);
-  // Sending handles a one-to-one DM's agent partner, so a prefill would
-  // add a redundant chip.
+  // Sending handles the first agent's onboarding DM partner, so a prefill
+  // there would add a redundant chip.
+  const firstDmAgent =
+    !threadRootId && channelId
+      ? greetedFirstDmAgent(scope, channelId)
+      : undefined;
   const impliedRecipients = useMemo(
-    () =>
-      !threadRootId &&
-      dmMembers?.length === 2 &&
-      session.viewer &&
-      dmMembers.includes(session.viewer)
-        ? dmMembers.filter((key) => key !== session.viewer)
-        : [],
-    [threadRootId, dmMembers, session.viewer],
+    () => (firstDmAgent ? [firstDmAgent] : []),
+    [firstDmAgent],
   );
   // A DM or Solo chat is one conversation; elsewhere a top-level message
   // starts a thread of its own.
@@ -1237,11 +1231,9 @@ function Composer({
     // is partial stays provisional, replaced as names resolve (see the seed
     // effect below).
     const seed = seedMentions(session, source, impliedRecipients);
-    const applied =
-      (partnerKnown || !seed.recipients.length) &&
-      seedEvidenceSettled(session, source)
-        ? seedKey(source)
-        : undefined;
+    const applied = seedEvidenceSettled(session, source)
+      ? seedKey(source)
+      : undefined;
     return seed.recipients.length
       ? { value: seed, applied, automatic: true }
       : { value: saved, applied, automatic: false };
@@ -4144,9 +4136,7 @@ function Composer({
     // An empty seed waits for settled evidence before ending a prefilled
     // chain; settled, it ends one whether the message tagged people or no one.
     const seed = seedMentions(session, seedSource, impliedRecipients);
-    const settled =
-      (partnerKnown || !seed.recipients.length) &&
-      seedEvidenceSettled(session, seedSource);
+    const settled = seedEvidenceSettled(session, seedSource);
     if (settled) seedApplied.current = key;
     // A message that tagged no one has nothing to wait for.
     if (!seed.recipients.length && !settled && seedSource.mentions.length)

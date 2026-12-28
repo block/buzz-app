@@ -42,6 +42,7 @@ const credential = (revision: string): Credential => ({
     canUseBuilderlabDecisions: true,
     canUseHostedTranscription: false,
     canStartFirstAgentOnboarding: false,
+    canUseFirstAgentOnboarding: false,
   },
 });
 const request = {
@@ -176,6 +177,7 @@ it("sends nothing to Builderlab unless the account may use decisions", async () 
       canUseBuilderlabDecisions: false,
       canUseHostedTranscription: false,
       canStartFirstAgentOnboarding: false,
+      canUseFirstAgentOnboarding: false,
     },
   }));
   await session.signIn();
@@ -235,6 +237,7 @@ it("offers Builderlab while signed in, ready only while the account may use deci
       canUseBuilderlabDecisions: allowed,
       canUseHostedTranscription: false,
       canStartFirstAgentOnboarding: false,
+      canUseFirstAgentOnboarding: false,
     },
   }));
   const decide = vi.fn<BuilderlabDecide>();

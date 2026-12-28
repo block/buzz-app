@@ -155,7 +155,9 @@ attestation. Renaming or changing the picture republishes the agent's profile
 through Beekeeper's `update-agent-profile`.
 For a new customer's first agent the hosted type reads the account's
 `can_start_first_agent_onboarding` capability from `v1/auth/me` (true only for
-the sign-in of the account's own signup, while the rollout is on for it) and
+the sign-in of the account's own signup, while the rollout is on for it;
+`can_use_first_agent_onboarding` is the rollout alone, which `welcome.rollout`
+reports for the rest of the first-agent experience) and
 offers Beekeeper's `start-first-greeting` (has the first agent greet the owner in their
 private direct message, once; once one agent's greeting is recorded, another
 gets none. The existing `solo_id` field carries the chat ID. A request without

@@ -115,6 +115,7 @@ import { launchVisible, setLaunchReady, subscribeLaunch } from "./launch";
 import { usePluginNavigation } from "./shell/plugin-navigation";
 import { useBestieLabel } from "./shell/BestieNavigation";
 import { BESTIE_PAGE } from "./shell/bestie-context";
+import { useFirstAgentRollout } from "../features/agents/first-agent-rollout";
 import type { RegisteredPage } from "../features/pages/service";
 import { AgentCompletionNotifications } from "../features/notifications/AgentCompletionNotifications";
 
@@ -784,7 +785,12 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
     [services],
   );
   const shellPages = startup === "ready" ? route.pages : noPages;
-  const bestieLabel = useBestieLabel(shellPages, services.relay);
+  const firstAgentRollout = useFirstAgentRollout(services.agents);
+  const bestieLabel = useBestieLabel(
+    shellPages,
+    services.relay,
+    firstAgentRollout,
+  );
   const shownLabels = useMemo(
     () =>
       bestieLabel === undefined
@@ -1405,6 +1411,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
       )}
       <ChannelNavigationProvider relay={services.relay}>
         <AppShell
+          firstAgentRollout={firstAgentRollout}
           sidebarAvailable={sidebarAvailable}
           creationInSidebar={!workspace.page?.sidebar}
           creationAction={creationAction}

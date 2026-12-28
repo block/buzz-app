@@ -55,6 +55,7 @@ async function fixture(first: HostResponse = SAMPLE) {
         canUseBuilderlabDecisions: false,
         canUseHostedTranscription: false,
         canStartFirstAgentOnboarding: false,
+        canUseFirstAgentOnboarding: false,
       },
     }),
     undefined,

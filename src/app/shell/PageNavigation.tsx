@@ -46,7 +46,8 @@ export function PageNavigation({
   const previewed = (page: RegisteredPage) =>
     previews && hover && page.key !== selected;
   return pages.map((page) => {
-    const { label, icon, image, avatar, placeholder } = presentation(page);
+    const { label, icon, image, avatar, placeholder, detail } =
+      presentation(page);
     const Badge = page.badge;
     const badge = Badge && (
       <ContributionBoundary key={contributionKey(page)} fallback={null}>
@@ -58,7 +59,7 @@ export function PageNavigation({
       document.getElementById("main-content")?.focus({ preventScroll: true });
     };
     const pageIcon = placeholder ? (
-      <EmptyBestieAvatar key={page.key} compact />
+      <EmptyBestieAvatar key={page.key} compact label={detail} />
     ) : avatar ? (
       <Avatar
         key={page.key}

@@ -51,6 +51,7 @@ async function fixture(subject = "account-a") {
     canUseBuilderlabDecisions: false,
     canUseHostedTranscription: false,
     canStartFirstAgentOnboarding: false,
+    canUseFirstAgentOnboarding: false,
   };
   const session = createTestSession(
     async () => ({ revision: "credential", account }),
@@ -377,6 +378,7 @@ it("rejects a stop at once when signed out, without signing in or reaching Build
       canUseBuilderlabDecisions: false,
       canUseHostedTranscription: false,
       canStartFirstAgentOnboarding: false,
+      canUseFirstAgentOnboarding: false,
     },
   }));
   const session = createTestSession(acquire, undefined, {

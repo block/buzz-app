@@ -1,6 +1,5 @@
 import { Context } from "@deepseek-ai/cordis";
-import type { EventTemplate, VerifiedEvent as NostrEvent } from "nostr-tools";
-import type { ReadFilter } from "../../features/relay/events";
+import type { EventTemplate } from "nostr-tools";
 import { vi, type Mock } from "vitest";
 import {
   AgentsService,
@@ -16,28 +15,13 @@ import { ConversationService } from "../../features/conversation/service";
 import { DecisionsService } from "../../features/decisions/service";
 import { federatedFixture } from "../../features/federated-identity/testing";
 import { HostService } from "../../features/host/service";
-import {
-  createNavigationController,
-  type Navigation,
-} from "../../features/navigation/controller";
-import {
-  createMemoryHistory,
-  homeTarget,
-} from "../../features/navigation/history";
-import type { OpenTarget } from "../../features/navigation/targets";
+import type { Navigation } from "../../features/navigation/controller";
 import { PagesService } from "../../features/pages/service";
 import { PanelsService } from "../../features/panels/service";
 import { relayPartition } from "../../features/relay/partition";
 import type { RelaySnapshot } from "../../features/relay/service";
 import { createRelaySession } from "../../features/relay/session";
-import { createLocalAgents } from "../../features/agents/local";
-import {
-  answer,
-  bounds,
-  createdChannel,
-  keypair,
-  signed,
-} from "../../features/relay/testing";
+import { keypair, signed } from "../../features/relay/testing";
 import { SettingsCardsService } from "../../features/settings/service";
 import { SpeechService } from "../../features/speech/service";
 import { PluginRuntime } from "../../plugins/runtime";
@@ -61,48 +45,26 @@ export async function bestieFixture(
       read(signal: AbortSignal): Promise<string | undefined>;
       write(agent: string | null, signal: AbortSignal): Promise<void>;
     };
-    /** Answers Builderlab agent endpoints, such as `register-agent`, by name,
-     * given the request's JSON body. */
-    /** The provider's answer for `path`, or undefined for the default. */
-    builderlab?: (path: string, body: unknown) => unknown;
-    /** The owner's key, kept across a restart. */
-    identity?: ReturnType<typeof keypair>;
-    /** Signed in to Builderlab before the plugins start, as after signup. */
-    signedIn?: boolean;
-    /** Lists this device's agents in the relay session's inventory, as the
-     * app does, so an agent made here becomes selectable. */
-    localInventory?: boolean;
-    /** What the community already holds, as another device published it. */
-    seed?: (
-      owner: ReturnType<typeof keypair>,
-      relay: ReturnType<typeof keypair>,
-    ) => NostrEvent[];
   } = {},
 ) {
-  const identity = options.identity ?? keypair();
+  const identity = keypair();
+  const authority = keypair();
   const remote = keypair();
   invoke.mockImplementation(async (command: string) => {
     if (command === "identity_restore") return identity.pubkey;
     if (command === "nsec_backup_session" || command === "nsec_backup_retry")
       return;
-    if (command === "identity_prepare_remote_agent_authorization")
-      return ["auth", identity.pubkey, "", "f".repeat(128)];
     throw new Error(`Unexpected command ${command}`);
   });
   // An FI build: Builderlab signs in with the native NIP-FI session.
   vi.stubEnv("VITE_BUZZ_FEDERATED_IDENTITY", "1");
   vi.stubEnv("VITE_BUZZ_LIVE", "0");
   const federated = federatedFixture("owner", "owner@example.com");
-  federated.request.mockImplementation(async ({ path: route, body }) => {
+  federated.request.mockImplementation(async ({ path: route }) => {
     const url = `https://builderlab.example${route}`;
     const path = route.split("/").at(-1) ?? "";
-    const answered = await options.builderlab?.(
-      path,
-      typeof body === "string" ? JSON.parse(body) : body,
-    );
     let result: unknown;
-    if (answered !== undefined) result = answered;
-    else if (path === "me")
+    if (path === "me")
       result = {
         subject: "owner",
         email: "owner@example.com",
@@ -128,16 +90,6 @@ export async function bestieFixture(
   });
 
   const closed = deferred<void>();
-  const authority = keypair();
-  const inventory = createLocalAgents();
-  // With the local inventory on, the relay keeps what Buzz publishes and
-  // answers reads with it, as a community does.
-  const stored: NostrEvent[] = [];
-  const published: NostrEvent[] = [];
-  for (const event of options.seed?.(identity, authority) ?? []) {
-    stored.push(event);
-    if (event.kind === 9007) stored.push(...createdChannel(authority, event));
-  }
   const owner = createRelaySession(
     {
       viewer: identity.pubkey,
@@ -145,32 +97,11 @@ export async function bestieFixture(
       channelIdentity: true,
       scope: COMMUNITY,
       media: () => undefined,
-      query: vi.fn(async (filters: readonly ReadFilter[]) => {
-        if (!options.localInventory) return [];
-        // A channel's history window: what it holds, then its bounds.
-        const history = filters.find((filter) => filter.top_level);
-        const channel = history?.["#h"]?.[0];
-        if (history && channel)
-          return [
-            ...answer(stored, [{ kinds: [9], "#h": [channel], limit: 50 }]),
-            bounds(authority, channel, "head", {
-              has_more: false,
-              next_cursor: null,
-            }),
-          ];
-        return answer(stored, filters);
-      }),
+      query: vi.fn(async () => []),
       writer: {
         kinds: [9, 9000, 9007, 30177, 46020, 5],
         sign: vi.fn(async (event: EventTemplate) => signed(identity, event)),
-        publish: vi.fn(async (event: NostrEvent) => {
-          if (!options.localInventory) return;
-          published.push(event);
-          stored.push(event);
-          // The relay answers a channel it created with its state.
-          if (event.kind === 9007)
-            stored.push(...createdChannel(authority, event));
-        }),
+        publish: vi.fn(async () => {}),
       },
       workflows: { runs: async () => ({ runs: [], next: null }) },
       ...(options.mainAgent
@@ -181,7 +112,6 @@ export async function bestieFixture(
         : {}),
     },
     {
-      ...(options.localInventory ? { agentChoices: inventory.agents } : {}),
       outboxStorage: {
         load: () => [],
         save: async () => {},
@@ -245,11 +175,8 @@ export async function bestieFixture(
   } satisfies KnownCommunities);
   root.provide("communityJoin", { open: () => true });
   const pages = new PagesService(root);
-  // The app's navigation controller over an in-memory history; `open` is
-  // the same controller's, recorded.
-  const host = createNavigationController(createMemoryHistory(homeTarget));
-  const open = vi.fn(host.navigation.open);
-  const navigation: Navigation = { ...host.navigation, open };
+  const open = vi.fn(async () => ({ status: "opened" }));
+  const navigation = { open } as unknown as Navigation;
   root.provide("relay", relay);
   root.provide("federatedIdentity", federated.service);
   root.provide("navigation", navigation);
@@ -285,13 +212,6 @@ export async function bestieFixture(
       keepAwake: vi.fn(async () => {}),
     },
   );
-  const unbindInventory = options.localInventory
-    ? inventory.bind({
-        snapshot: agents.local,
-        subscribe: agents.subscribe,
-        refresh: (refresh) => agents.refresh(refresh),
-      })
-    : () => {};
   const plugin = (manifest: { id: string; name: string }): PluginInfo => ({
     manifest: { ...manifest, apiVersion: 1 },
     source: "bundled",
@@ -301,7 +221,6 @@ export async function bestieFixture(
     reloadable: false,
     error: null,
   });
-  if (options.signedIn) await federated.service.signIn();
   runtime.reconcile([plugin(builderlabManifest), plugin(bestieManifest)]);
   await vi.waitFor(() => {
     if (!root.get("builderlab")) throw new Error("Builderlab not provided");
@@ -310,8 +229,6 @@ export async function bestieFixture(
     if (!pages.snapshot().length) throw new Error("Bestie page missing");
   });
   cleanups.push(async () => {
-    host.dispose();
-    unbindInventory();
     await runtime.dispose();
     await root.fiber.dispose();
     owner.dispose();
@@ -321,32 +238,6 @@ export async function bestieFixture(
   return {
     agents,
     pages,
-    navigation: open,
-    /** The page the navigation shows now, as the app's shell would render it,
-     * completing the visit to it. */
-    /** Opens `target` as the shell does, outside the plugins' navigation. */
-    navigate: (target: OpenTarget) => host.navigation.open(target),
-    /** Resolves the shown visit to `target` within its attempt, as a page
-     * settling on its default does. */
-    resolveShown: (target: OpenTarget) =>
-      host.resolve(host.navigation.snapshot().attempt, target),
-    /** What the navigation shows now. */
-    shownTarget: () => host.navigation.snapshot().entry.target,
-    shownPage: () => {
-      const { attempt, entry } = host.navigation.snapshot();
-      const target = entry.target;
-      if (target.kind !== "page") return undefined;
-      const page = pages
-        .snapshot()
-        .find((page) => page.key === `${target.pluginId}/${target.pageId}`);
-      if (page) host.complete(attempt, { status: "opened" });
-      return page;
-    },
-    /** What Buzz published to the community, with the local inventory on. */
-    published: () => published,
-    /** Signs the owner in to Builderlab, as signup leaves them. */
-    signIn: () => federated.service.signIn(),
-    identity,
     viewer: identity.pubkey,
     agent: remote.pubkey,
     session: () => owner.session,

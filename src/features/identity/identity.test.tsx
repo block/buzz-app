@@ -131,6 +131,7 @@ const credential: Credential = {
     canUseBuilderlabDecisions: false,
     canUseHostedTranscription: false,
     canStartFirstAgentOnboarding: false,
+    canUseFirstAgentOnboarding: false,
   },
 };
 const welcomeHeading = () => screen.getByRole("heading", { name: "Buzz" });

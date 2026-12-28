@@ -13,6 +13,7 @@ import type { RelayData } from "../../../features/relay/service";
 import {
   DEFAULT_HOLD_MS,
   defaultHeldUntil,
+  freshJoinsHeld,
   holdDefaultChannel,
 } from "../../../features/channels/default-hold";
 import { firstDm } from "../../../features/agents/first-dm";
@@ -47,6 +48,7 @@ function fixture({
   registered: initiallyRegistered = true,
   joinedUnder = SIGN_IN,
   at = scope,
+  rollout = true,
 }: {
   members?: readonly string[];
   channelType?: string;
@@ -65,6 +67,8 @@ function fixture({
    * through, has loaded. */
   /** The account and community the session is ready in. */
   at?: string;
+  /** Whether the provider has the account in the first-agent rollout. */
+  rollout?: boolean;
 } = {}) {
   if (joinedUnder) recordCoveredJoin(at, joinedUnder);
   let readiness = initialReadiness;
@@ -87,7 +91,7 @@ function fixture({
       },
     },
     remote: {
-      welcome: { greet, signup: vi.fn(signup) },
+      welcome: { greet, signup: vi.fn(signup), rollout: () => rollout },
     },
   } as unknown as RegisteredAgentType;
   const types = [type];
@@ -296,6 +300,19 @@ it.each([
   expect(f.navigation.open).not.toHaveBeenCalled();
   vi.useRealTimers();
 });
+
+it.each([
+  [true, true],
+  [false, false],
+])(
+  "holds a fresh profile's join for its first DM only in the rollout (%s)",
+  (rollout, held) => {
+    const stop = fixture({ rollout }).start({ fresh: false });
+    expect(freshJoinsHeld()).toBe(held);
+    stop();
+    expect(freshJoinsHeld()).toBe(false);
+  },
+);
 
 it("stops, marking nothing greeted, when the greeting is recorded for another chat", async () => {
   const elsewhere = fixture({

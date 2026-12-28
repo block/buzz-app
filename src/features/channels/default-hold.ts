@@ -12,21 +12,20 @@ const holdKey = "channels-default-hold.v1";
  * opens the community's default channel instead. */
 export const DEFAULT_HOLD_MS = 20_000;
 
-let freshJoinHolders = 0;
+const freshJoinHolders = new Set<() => boolean>();
 
-/** While on, a join that publishes a fresh profile holds Messages' default
- * channel, so whoever sets up the new member's first conversation can open
- * it first; that party releases the hold, or it runs out. */
-export function holdFreshJoins() {
-  freshJoinHolders++;
-  let on = true;
-  return () => {
-    if (on) freshJoinHolders--;
-    on = false;
-  };
+/** While on, and while `when` holds, a join that publishes a fresh profile
+ * holds Messages' default channel, so whoever sets up the new member's first
+ * conversation can open it first; that party releases the hold, or it runs
+ * out. */
+export function holdFreshJoins(when: () => boolean = () => true) {
+  const holder = () => when();
+  freshJoinHolders.add(holder);
+  return () => void freshJoinHolders.delete(holder);
 }
 
-export const freshJoinsHeld = () => freshJoinHolders > 0;
+export const freshJoinsHeld = () =>
+  [...freshJoinHolders].some((holds) => holds());
 
 /** Until when Messages keeps from choosing a default channel for this
  * account and community, as a new member's first conversation is set up

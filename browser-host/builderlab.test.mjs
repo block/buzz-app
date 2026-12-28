@@ -137,6 +137,7 @@ it("completes browser sign-in through a loopback callback without exposing the c
       can_use_builderlab_decisions: false,
       can_use_hosted_transcription: false,
       can_start_first_agent_onboarding: false,
+      can_use_first_agent_onboarding: false,
     },
   });
   expect(JSON.stringify(auth)).not.toContain("secret");
@@ -1007,6 +1008,7 @@ it("keeps the broker sign-in and account projection when a capability-only check
       can_use_builderlab_decisions: false,
       can_use_hosted_transcription: false,
       can_start_first_agent_onboarding: false,
+      can_use_first_agent_onboarding: false,
     },
   });
   expect(h.builderlab.snapshot()).toEqual({

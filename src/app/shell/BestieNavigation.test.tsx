@@ -81,7 +81,7 @@ const page: RegisteredPage = {
   key: "buzz.bestie/bestie",
   pluginId: "buzz.bestie",
   revision: "bundled",
-  title: "Your agent",
+  title: "Bestie",
   primary: true,
   component: () => null,
 };
@@ -264,108 +264,132 @@ it("asks again for the Bestie's profile after a cache shrink cancels the read", 
   expect(f.ensured).toHaveBeenLastCalledWith([pollen], "background");
 });
 
-it("offers first-agent creation, then shows the exact Bestie in navigation and search", async () => {
-  const f = await fixture(true);
+it.each([
+  ["Bestie", false],
+  ["Your agent", true],
+])(
+  "offers first-agent creation, then shows the exact Bestie in navigation and search, as %s",
+  async (called, rollout) => {
+    const f = await fixture(true);
 
-  const select = vi.fn();
-  render(
-    <StrictMode>
-      <BestieNavigationProvider pages={[page]} relay={f.relay}>
-        <nav aria-label="Pages">
-          <PageNavigation
-            pages={[page]}
-            selected={page.key}
-            onSelect={select}
-          />
-        </nav>
-        <PageSearch pages={[page]} onSelect={select} />
-      </BestieNavigationProvider>
-    </StrictMode>,
-  );
-  const nav = screen.getByRole("navigation", { name: "Pages" });
-  const placeholder = await within(nav).findByRole("button", {
-    name: "Create an agent",
-  });
-  expect(placeholder).toBeVisible();
-  await waitFor(() => expect(placeholder.querySelector("img")).not.toBeNull());
-  expect(select).not.toHaveBeenCalled();
-  act(() => {
-    f.native.set({
-      agents: [
-        {
-          pubkey: pollen,
-          name: "Pollen",
-          picture: portrait.url,
-          owner: viewer,
-          relayUrl: "wss://example.test",
-        },
-        {
-          pubkey: fizz,
-          name: "Fizz",
-          owner: viewer,
-          relayUrl: "wss://example.test",
-        },
-      ],
+    const select = vi.fn();
+    render(
+      <StrictMode>
+        <BestieNavigationProvider
+          pages={[page]}
+          relay={f.relay}
+          rollout={rollout}
+        >
+          <nav aria-label="Pages">
+            <PageNavigation
+              pages={[page]}
+              selected={page.key}
+              onSelect={select}
+            />
+          </nav>
+          <PageSearch pages={[page]} onSelect={select} />
+        </BestieNavigationProvider>
+      </StrictMode>,
+    );
+    const nav = screen.getByRole("navigation", { name: "Pages" });
+    const placeholder = await within(nav).findByRole("button", {
+      name: "Create an agent",
     });
-    setDefaultAgent(scope, pollen);
-  });
-  const pollenRow = await within(nav).findByRole("button", { name: "Pollen" });
-  expect(pollenRow.querySelector("img")).toHaveAttribute(
-    "src",
-    portrait.preview,
-  );
-  expect(pollenRow.querySelector("[data-avatar-shape]")).toHaveAttribute(
-    "data-avatar-shape",
-    "squircle",
-  );
-  expect(pollenRow.querySelector("[data-status]")).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: "Search Buzz" }));
-  const dialog = screen.getByRole("dialog", { name: "Search Buzz" });
-  const pollenSearch = within(dialog).getByRole("option", {
-    name: /Pollen.*Your agent/,
-  });
-  expect(pollenSearch.querySelector("img")).toHaveAttribute(
-    "src",
-    portrait.preview,
-  );
-  const search = within(dialog).getByRole("combobox", { name: "Search Buzz" });
-  await userEvent.type(search, "Pollen");
-  expect(
-    within(dialog).getByRole("option", { name: /Pollen.*Your agent/ }),
-  ).toBeInTheDocument();
-  await userEvent.clear(search);
-  await userEvent.type(search, "Your agent");
-  expect(
-    within(dialog).getByRole("option", { name: /Pollen.*Your agent/ }),
-  ).toBeInTheDocument();
-  act(() => {
-    setDefaultAgent(scope, fizz);
-  });
-  expect(
-    within(dialog).getByRole("option", { name: /Fizz.*Your agent/ }),
-  ).toBeInTheDocument();
-  await userEvent.click(
-    within(dialog).getByRole("option", { name: /Fizz.*Your agent/ }),
-  );
-  expect(select).toHaveBeenCalledWith(page.key);
-  const fizzRow = await within(nav).findByRole("button", { name: "Fizz" });
-  expect(fizzRow.querySelector("img")).toBeNull();
-  expect(fizzRow.querySelector("[data-avatar-shape]")).toHaveTextContent("F");
-  act(() => {
-    forgetDefaultAgent(fizz);
-  });
-  // An unassigned shortcut is the creation invitation even while the shared
-  // library offers existing agents. Their presence does not make one Bestie.
-  expect(
-    within(nav).getByRole("button", { name: "Create an agent" }),
-  ).toBeInTheDocument();
-  act(() => {
-    setDefaultAgent(scope, "d".repeat(64));
-  });
-  expect(
-    within(nav).getByRole("button", { name: "Your agent" }),
-  ).toBeInTheDocument();
-});
+    expect(placeholder).toBeVisible();
+    await waitFor(() =>
+      expect(placeholder.querySelector("img")).not.toBeNull(),
+    );
+    expect(select).not.toHaveBeenCalled();
+    act(() => {
+      f.native.set({
+        agents: [
+          {
+            pubkey: pollen,
+            name: "Pollen",
+            picture: portrait.url,
+            owner: viewer,
+            relayUrl: "wss://example.test",
+          },
+          {
+            pubkey: fizz,
+            name: "Fizz",
+            owner: viewer,
+            relayUrl: "wss://example.test",
+          },
+        ],
+      });
+      setDefaultAgent(scope, pollen);
+    });
+    const pollenRow = await within(nav).findByRole("button", {
+      name: "Pollen",
+    });
+    expect(pollenRow.querySelector("img")).toHaveAttribute(
+      "src",
+      portrait.preview,
+    );
+    expect(pollenRow.querySelector("[data-avatar-shape]")).toHaveAttribute(
+      "data-avatar-shape",
+      "squircle",
+    );
+    expect(pollenRow.querySelector("[data-status]")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Search Buzz" }));
+    const dialog = screen.getByRole("dialog", { name: "Search Buzz" });
+    const pollenSearch = within(dialog).getByRole("option", {
+      name: new RegExp(`Pollen.*${called}`),
+    });
+    expect(pollenSearch.querySelector("img")).toHaveAttribute(
+      "src",
+      portrait.preview,
+    );
+    const search = within(dialog).getByRole("combobox", {
+      name: "Search Buzz",
+    });
+    await userEvent.type(search, "Pollen");
+    expect(
+      within(dialog).getByRole("option", {
+        name: new RegExp(`Pollen.*${called}`),
+      }),
+    ).toBeInTheDocument();
+    await userEvent.clear(search);
+    await userEvent.type(search, called);
+    expect(
+      within(dialog).getByRole("option", {
+        name: new RegExp(`Pollen.*${called}`),
+      }),
+    ).toBeInTheDocument();
+    act(() => {
+      setDefaultAgent(scope, fizz);
+    });
+    expect(
+      within(dialog).getByRole("option", {
+        name: new RegExp(`Fizz.*${called}`),
+      }),
+    ).toBeInTheDocument();
+    await userEvent.click(
+      within(dialog).getByRole("option", {
+        name: new RegExp(`Fizz.*${called}`),
+      }),
+    );
+    expect(select).toHaveBeenCalledWith(page.key);
+    const fizzRow = await within(nav).findByRole("button", { name: "Fizz" });
+    expect(fizzRow.querySelector("img")).toBeNull();
+    expect(fizzRow.querySelector("[data-avatar-shape]")).toHaveTextContent("F");
+    act(() => {
+      forgetDefaultAgent(fizz);
+    });
+    // An unassigned shortcut is the creation invitation even while the shared
+    // library offers existing agents. Their presence does not make one Bestie.
+    expect(
+      within(nav).getByRole("button", { name: "Create an agent" }),
+    ).toBeInTheDocument();
+    act(() => {
+      setDefaultAgent(scope, "d".repeat(64));
+    });
+    expect(
+      within(nav).getByRole("button", { name: called }),
+    ).toBeInTheDocument();
+  },
+);
 
 it("follows roster changes and community replacement without remounting content or leaking the old identity", async () => {
   const f = await fixture();

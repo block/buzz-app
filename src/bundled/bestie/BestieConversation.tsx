@@ -1,5 +1,4 @@
 import { viewerMember } from "../../features/relay/membership";
-import { called } from "./onboarding";
 import {
   useCallback,
   useEffect,
@@ -75,8 +74,6 @@ import { flushSync } from "react-dom";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
-import type { Agents } from "../../features/agents/service";
-import { useAgent } from "../../features/agents/react";
 import {
   GearIcon,
   SidebarRightIcon,
@@ -93,11 +90,8 @@ import {
   bestieInlineRoute,
   bestieInlineTarget,
 } from "./routes";
-import {
-  FirstAgentWelcome,
-  useFirstAgentWelcome,
-  useProviderGreets,
-} from "./FirstAgentWelcome";
+import { FirstAgentWelcome, useFirstAgentWelcome } from "./FirstAgentWelcome";
+import type { BestieWords } from "./words";
 import styles from "./PinnedBestie.module.css";
 
 /** Bestie owns its pinned destination; Messages owns conversation tabs and readers. */
@@ -109,8 +103,8 @@ export function BestieConversation({
   navigator,
   navigation,
   channel,
+  words,
   agent,
-  agents,
   community,
   icon,
 }: {
@@ -121,17 +115,13 @@ export function BestieConversation({
   navigator: Navigation;
   navigation?: PageNavigation | undefined;
   channel: ChannelSummary;
+  words: BestieWords;
   agent: { pubkey: string; name: string; picture?: string | undefined };
-  agents: Agents;
   community?: string | undefined;
   icon: ReactNode;
 }) {
   const bestie = agent.name;
   const welcome = useFirstAgentWelcome(scope, agent.pubkey, channel.id);
-  const greets = useProviderGreets(scope, agent.pubkey);
-  const hosted = useAgent(agents, agent.pubkey);
-  // Its provider writes the first message instead of the local welcome.
-  const providerGreets = greets && !!hosted?.type?.remote?.welcome?.greet;
   const settingsTrigger = useRef<HTMLButtonElement>(null);
   const membersTrigger = useRef<HTMLElement | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
@@ -714,7 +704,7 @@ export function BestieConversation({
                 <Panel flat>
                   <PanelWorkspace
                     main
-                    label="Agent conversation tabs"
+                    label={words.conversationTabs}
                     focusOnMount={false}
                     value={secondary.selectedMain}
                     select={(id) =>
@@ -800,11 +790,12 @@ export function BestieConversation({
                                 <MessageManagementStatus />
                                 <ChannelBody
                                   intro={
-                                    welcome && !providerGreets ? (
+                                    welcome ? (
                                       <FirstAgentWelcome
                                         name={bestie}
                                         picture={agent.picture}
                                         community={community}
+                                        choosingAgain={words.choosingAgain}
                                       />
                                     ) : undefined
                                   }
@@ -815,7 +806,7 @@ export function BestieConversation({
                                   onOpenThread={openThread}
                                 />
                                 <ConversationComposer
-                                  label={`Message ${called(bestie)}`}
+                                  label={words.message(bestie)}
                                   shown={
                                     secondary.selectedMain === "conversation"
                                   }
@@ -861,7 +852,7 @@ export function BestieConversation({
                 {sideItems.length > 0 && (
                   <Panel flat joined>
                     <PanelWorkspace
-                      label="Agent panel tabs"
+                      label={words.panelTabs}
                       items={sideItems}
                       value={secondary.selectedTab}
                       select={secondary.selectPanelTab}

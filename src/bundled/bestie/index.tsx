@@ -16,6 +16,7 @@ import {
   PanelHeader,
   PanelHeaderLabel,
 } from "../../shared/design-system/ui/PanelHeader";
+import { type BestieWords, useBestieWords } from "./words";
 import { BestieChooser } from "./BestieChooser";
 import { PinnedBestie } from "./PinnedBestie";
 import { bestieRoute, bestieDetailRoute, bestieInlineRoute } from "./routes";
@@ -56,10 +57,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
       );
     }),
   );
-  // The Agents plugin sets up new customers in a direct message.
   ctx.pages.register({
     id: "bestie",
-    title: "Your agent",
+    title: "Bestie",
     layout: "workspace",
     primary: true,
     route: {
@@ -84,15 +84,21 @@ export const apply: PluginModule["apply"] = (ctx) => {
   });
 };
 
-function BestieStatus({ children }: { children: ReactNode }) {
+function BestieStatus({
+  words,
+  children,
+}: {
+  words: BestieWords;
+  children: ReactNode;
+}) {
   return (
     <div className="h-full min-h-0">
-      <FullPageSurface aria-label="Your agent">
+      <FullPageSurface aria-label={words.title}>
         <div className="flex h-full min-h-0 flex-col">
           <PanelHeader
             title={
               <PanelHeaderLabel
-                title="Your agent"
+                title={words.title}
                 icon={<BestieIcon size="1rem" />}
               />
             }
@@ -119,13 +125,14 @@ function BestieDestination({
 }) {
   const connection = useRelayConnection(relay);
   const saved = useSavedAgentState(connection.session, connection.scope ?? "");
+  const words = useBestieWords(props.agents);
   const established =
     connection.status === "ready" &&
     !!connection.viewer &&
     !!connection.scope?.endsWith(`:${connection.viewer}`);
   if (!established && !saved.agent)
     return (
-      <BestieStatus>
+      <BestieStatus words={words}>
         <EmptyState
           icon={<BestieIcon />}
           title={
@@ -137,9 +144,8 @@ function BestieDestination({
           }
           description={
             connection.status === "connecting"
-              ? "Your agent opens once this community is connected."
-              : (connection.error ??
-                "Choose a community to continue with your agent.")
+              ? words.opensOnceConnected
+              : (connection.error ?? words.chooseCommunity)
           }
           action={
             connection.status === "error" ? (
@@ -151,12 +157,10 @@ function BestieDestination({
     );
   if (!saved.read || saved.error)
     return (
-      <BestieStatus>
+      <BestieStatus words={words}>
         <EmptyState
           icon={<BestieIcon />}
-          title={
-            saved.error ? "Your agent is unavailable" : "Loading your agent…"
-          }
+          title={saved.error ? words.unavailable : words.loading}
           description={
             saved.error ? (
               <span role="alert">{saved.error}</span>
@@ -182,7 +186,7 @@ function BestieDestination({
       navigation={props.pageNavigation}
     />
   ) : (
-    <BestieStatus>
+    <BestieStatus words={words}>
       <BestieChooser
         key={connection.scope}
         session={connection.session}

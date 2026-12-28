@@ -1528,6 +1528,10 @@ export type RemoteAgentType = Readonly<{
    * asking, and the greeting it starts in their private chat. A provider
    * without it, or that fails, only means no automatic setup or greeting. */
   welcome?: Readonly<{
+    /** Whether the signed-in account is in the provider's rollout of this
+     * first-agent experience, whichever sign-in it is; false when unknown.
+     * Its provider's `subscribe` says when it may change. */
+    rollout?(): boolean;
     /** The account signed in and its sign-in's session revision, when the
      * provider verified this sign-in as that account's own signup and lets its
      * first agent be set up without asking; undefined for any other sign-in,

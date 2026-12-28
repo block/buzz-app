@@ -458,6 +458,7 @@ it("refreshes only capabilities through the broker while preserving its owner an
       canUseBuilderlabDecisions: true,
       canUseHostedTranscription: false,
       canStartFirstAgentOnboarding: false,
+      canUseFirstAgentOnboarding: false,
     });
     expect(h.session.credential()).toBe(owner);
     expect(h.session.viewerSession()).toBe(viewer);

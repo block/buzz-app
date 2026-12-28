@@ -8,7 +8,6 @@ import {
   useMessageAvatarSize,
 } from "../../shared/theme/message-density";
 import {
-  clearView,
   replaceView,
   subscribeView,
   viewRevision,
@@ -17,32 +16,11 @@ import {
 import styles from "./PinnedBestie.module.css";
 
 const key = (agent: string) => `bestie-first-agent.v1:${agent}`;
-// Builds before provider welcomes kept only the receipt above, for a first
-// agent of any harness, so only this marks one its provider may greet.
-const greetingKey = (agent: string) => `bestie-provider-welcome.v1:${agent}`;
 
 /** Capture creation provenance before the saved choice can unmount its chooser.
- * Optional local decoration: storage failure must not block agent creation.
- * Whether both records were saved is returned. */
+ * Optional local decoration: storage failure must not block agent creation. */
 export function rememberFirstAgent(scope: string, agent: string) {
-  const receipt = writeView(scope, key(agent), { channel: null });
-  const greeting = writeView(scope, greetingKey(agent), true);
-  return receipt && greeting;
-}
-
-/** Drops `agent`'s first-agent provenance once another agent is the owner's
- * first agent, so it stays an ordinary agent that nothing greets. */
-export function forgetFirstAgent(scope: string, agent: string) {
-  clearView(scope, key(agent), greetingKey(agent));
-}
-
-/** Whether this build's first-agent setup made `agent`, so its provider, when
- * it has one, greets it instead of the local welcome. */
-export function useProviderGreets(scope: string, agent: string) {
-  return useSyncExternalStore(
-    (listener) => subscribeView(scope, listener, greetingKey(agent)),
-    () => viewRevision(scope, greetingKey(agent)) === "true",
-  );
+  writeView(scope, key(agent), { channel: null });
 }
 
 export function useFirstAgentWelcome(
@@ -76,10 +54,13 @@ export function FirstAgentWelcome({
   name,
   picture,
   community,
+  choosingAgain,
 }: {
   name: string;
   picture?: string | undefined;
   community?: string | undefined;
+  /** How the owner puts another agent there. */
+  choosingAgain: string;
 }) {
   const { src } = useAgentPortraitSource({ name, picture }, community);
   const avatarSize = useMessageAvatarSize();
@@ -115,8 +96,7 @@ export function FirstAgentWelcome({
               <h3>Welcome to Buzz!</h3>
               <p>
                 Since I’m your first agent, you can find me at the top of the
-                left sidebar. As you create more agents, you can choose which
-                one shows up there.
+                left sidebar. {choosingAgain}
               </p>
               <p>
                 In addition to any instructions you’ve given me during setup, I

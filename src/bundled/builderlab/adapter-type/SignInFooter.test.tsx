@@ -37,6 +37,7 @@ const credential: Credential = {
     canUseBuilderlabDecisions: false,
     canUseHostedTranscription: false,
     canStartFirstAgentOnboarding: false,
+    canUseFirstAgentOnboarding: false,
   },
 };
 afterEach(() => {

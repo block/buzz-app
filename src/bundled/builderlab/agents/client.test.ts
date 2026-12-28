@@ -44,6 +44,7 @@ async function fixture(subject = "user", canUseRemoteAgents = true) {
         canUseBuilderlabDecisions: false,
         canUseHostedTranscription: false,
         canStartFirstAgentOnboarding: false,
+        canUseFirstAgentOnboarding: false,
       },
     }),
     undefined,

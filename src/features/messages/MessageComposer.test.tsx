@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { firstDmKey } from "../agents/first-dm";
 import { createNavigationController } from "../navigation/controller";
 import { createMemoryHistory } from "../navigation/history";
 import { createShortcutBindings } from "../shortcuts/preferences";
@@ -26772,8 +26773,13 @@ describe("clearing a draft back to the agents Buzz tagged", () => {
   });
 });
 
-it("leaves a one-to-one DM's agent partner, whom every message there notifies, out of the prefill on load and once names resolve, keeping other agents", () => {
+/** The viewer's first agent, made and greeted in `channel` by onboarding. */
+const greetedFirstDm = (agent: string) =>
+  writeView("scope", firstDmKey, { agent, dm: "channel", greeted: true });
+
+it("leaves the first agent's onboarding DM partner, whom every message there notifies, out of the prefill on load and once names resolve, keeping other agents", () => {
   const viewer = "e".repeat(64);
+  greetedFirstDm(first.pubkey);
   const h = mount({}, undefined, viewer);
   const list = {
     status: "ready",
@@ -26820,22 +26826,21 @@ it("leaves a one-to-one DM's agent partner, whom every message there notifies, o
   expect(h.input()).toHaveValue("@Bea ");
 });
 
-it("keeps a one-to-one DM's agent partner out of the prefill when the DM's members arrive after its history and names", () => {
+it("keeps an ordinary one-to-one agent DM's partner in the prefill, as Buzz always has", () => {
   const viewer = "e".repeat(64);
   const h = mount({}, undefined, viewer);
-  let dmChannel: { id: string; channelType: string; members?: string[] } = {
-    id: "channel",
-    channelType: "dm",
+  const list = {
+    status: "ready",
+    channels: [
+      { id: "channel", channelType: "dm", members: [viewer, first.pubkey] },
+    ],
   };
-  const listeners = new Set<() => void>();
   Object.assign(h.session.channels, {
-    list: () => ({ status: "ready", channels: [dmChannel] }),
-    get: (id: string) => (id === "channel" ? dmChannel : undefined),
-    subscribeList: (listener: () => void) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
+    list: () => list,
+    get: (id: string) => list.channels.find((channel) => channel.id === id),
+    subscribeList: () => () => {},
   });
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
   h.setRows([
     editableMessage({
       id: "1".repeat(64),
@@ -26843,17 +26848,12 @@ it("keeps a one-to-one DM's agent partner out of the prefill when the DM's membe
       mentions: [first.pubkey],
     }),
   ]);
-  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
-  act(() => {
-    dmChannel = { ...dmChannel, members: [viewer, first.pubkey] };
-    for (const listener of listeners) listener();
-  });
-  expect(h.input()).toHaveValue("");
-  expect(viewRevision("scope", "draft:channel")).toBeNull();
+  expect(h.input()).toHaveValue("@Honey ");
 });
 
-it("reopens a one-to-one agent DM blank after a send, from its saved history", () => {
+it("reopens the first agent's onboarding DM blank after a send, from its saved history", () => {
   const viewer = "e".repeat(64);
+  greetedFirstDm(first.pubkey);
   const own = (id: string, mentions: readonly string[]) =>
     editableMessage({ id: id.repeat(64), authorId: viewer, mentions });
   const open = (rows: ReturnType<typeof own>[]) => {

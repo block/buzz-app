@@ -26,16 +26,10 @@ already-verified exact DM stays usable; opening a missing one still requires a
 selectable agent. Known-archived agents and agents confirmed absent from a complete
 inventory do not keep a pinned conversation.
 
-A first hosted agent whose provider greets it in the owner's Solo opens that
-private Solo instead, which Bestie makes before the owner types (see the
-Builderlab README); it is the canonical conversation only while this device
-remembers it as the greeted chat, and the DM rules above apply otherwise.
-
-The Solo is only the Bestie conversation while this run has checked it: a
-strong relay read must show exactly the owner and the agent in a private Solo,
-on open and when Buzz regains focus. A Solo that fails is forgotten and Bestie
-returns to the DM. What the agent then offers, how it follows progress and
-when it reminds the owner are its own, in the chat, through its ordinary tools.
+While a hosted provider has the account in its first-agent onboarding rollout
+(`remote.welcome.rollout`), the page, the chooser, the sidebar and search call
+Bestie "Your agent"; otherwise it is Bestie as before. Either way a first agent
+made here opens its ordinary DM with the local welcome below.
 
 The page uses the ordinary conversation owners for history, drafts, sending,
 threads and unread state. `BestieConversation` owns the local welcome. Its
@@ -257,14 +251,7 @@ the first verified DM; a replacement DM does not inherit it. It remains at the
 known beginning of history on the pinned page after sending or reopening. It is
 hidden while older history remains. Ordinary DM entry points do not add it.
 Unavailable local storage omits this optional decoration without blocking creation.
-
-**First greeting.** The greeting is the provider's: Buzz sends no hello and
-shows no local welcome for a first agent the provider greets. When the type
-offers `remote.welcome.greet`, Bestie asks the provider for the Solo it already
-greets that agent in and opens it; only when there is none does it make one,
-under an id it keeps on this device for retries, and ask the provider to greet
-there. A provider without it, or one declining, leaves the DM.
-Otherwise **Choose your agent** lets the owner search eligible existing
+Otherwise **Choose your bestie agent** lets the owner search eligible existing
 agents with avatars, names and short public-key labels, or open the same form.
 Known hosted agents and agents on another device remain eligible, but require
 confirmation before saving: **Some bestie features aren’t available with remote

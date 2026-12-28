@@ -16,6 +16,7 @@ import {
   releaseDefaultChannel,
 } from "../../../features/channels/default-hold";
 import { readView, writeView } from "../../../shared/view-state";
+import { firstAgentRollout } from "../../../features/agents/first-agent-rollout";
 import { coveredJoinSignIn } from "../../../features/communities/covered-join";
 import {
   FIRST_AGENT_TIMEOUT_MS,
@@ -371,8 +372,8 @@ export function startFirstDm(
         running.delete(scope);
       });
   };
-  // A fresh profile's join waits, briefly, for its first DM from here on.
-  const stopHolding = holdFreshJoins();
+  // In the rollout, a fresh profile's join waits, briefly, for its first DM.
+  const stopHolding = holdFreshJoins(() => firstAgentRollout(agents));
   const stopRelay = relay.subscribe(reconcile);
   const stopNavigation = navigation.subscribe?.(reconcile) ?? (() => {});
   const stopAgents = agents.subscribe(reconcile);

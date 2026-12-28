@@ -227,6 +227,7 @@ describe("the NIP-FI sign-in", () => {
         canUseBuilderlabDecisions: false,
         canUseHostedTranscription: false,
         canStartFirstAgentOnboarding: false,
+        canUseFirstAgentOnboarding: false,
       },
     });
     expect(fi.service.signIn).toHaveBeenCalledOnce();

@@ -60,11 +60,18 @@ import { hasIntegratedWindowControls, WindowControls } from "./WindowControls";
 const macDesktop = isTauri() && /Mac/i.test(navigator.platform);
 const titleBarDragProps = macDesktop ? macTitleBarDragHandlers : {};
 
-export function AppShell(props: ComponentProps<typeof AppShellContent>) {
+export function AppShell({
+  firstAgentRollout,
+  ...props
+}: ComponentProps<typeof AppShellContent> & {
+  /** Whether the account is in the first-agent onboarding rollout. */
+  firstAgentRollout?: boolean | undefined;
+}) {
   return (
     <BestieNavigationProvider
       pages={props.pages}
       relay={props.communities.relay}
+      rollout={firstAgentRollout}
     >
       <ActivityNavigationProvider
         pages={props.pages}

@@ -250,6 +250,13 @@ export function builderlabType(
       },
       // Background reads and writes: neither starts browser sign-in.
       welcome: {
+        rollout: () => {
+          try {
+            return session.credential().account.canUseFirstAgentOnboarding;
+          } catch {
+            return false;
+          }
+        },
         signup: ({ signal }) =>
           pinned(signal, async (signal) => {
             const { account, revision } = await session.freshCredential(signal);

@@ -56,7 +56,7 @@ test("cold app startup follows defaults and activates opt-in Bestie setup", asyn
     .getByRole("button", { name: "Create an agent", exact: true });
   await expect(destination).toBeVisible();
   await destination.click();
-  const setup = fresh.getByRole("region", { name: "Your agent" });
+  const setup = fresh.getByRole("region", { name: "Bestie" });
   await expect(
     setup.getByRole("heading", { name: "Create your first agent" }),
   ).toBeVisible();
@@ -176,7 +176,7 @@ test("an existing profile can opt in to Bestie and keep its choice across reload
     .getByRole("button", { name: "Create an agent", exact: true });
   await expect(destination).toBeVisible();
   await destination.click();
-  const bestiePage = page.getByRole("region", { name: "Your agent" });
+  const bestiePage = page.getByRole("region", { name: "Bestie" });
   await expect(bestiePage).toBeVisible();
   await expect(
     bestiePage.getByRole("heading", { name: "Create your first agent" }),

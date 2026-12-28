@@ -4819,6 +4819,7 @@ export class AgentsService extends Service implements Agents {
       ...(picture ? { picture } : {}),
       community,
       ...(config !== undefined ? { config } : {}),
+      ...(creation !== undefined ? { creation } : {}),
       signal: binding.controller.signal,
     });
     if (typeof pubkey !== "string" || !/^[0-9a-f]{64}$/.test(pubkey))

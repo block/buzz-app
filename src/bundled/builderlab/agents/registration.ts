@@ -11,14 +11,22 @@ export type RegistrationIntent = Readonly<{
   picture?: string;
 }>;
 
-/** Persist only the intent, never the credential or owner proof. */
+/** Persist only the intent, never the credential or owner proof. A
+ * `creation` keeps its own intent, apart from any other of the same name. */
 export function registrationIntent(
   target: string,
   subject: string,
   name: string,
   picture?: string,
+  creation?: string,
 ): RegistrationIntent {
-  const storageKey = PREFIX + JSON.stringify([target, subject, name]);
+  const storageKey =
+    PREFIX +
+    JSON.stringify(
+      creation === undefined
+        ? [target, subject, name]
+        : [target, subject, name, creation],
+    );
   let saved: { key: string; createdAt: number; picture?: unknown } | null;
   try {
     saved = JSON.parse(localStorage.getItem(storageKey) ?? "null");

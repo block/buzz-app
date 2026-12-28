@@ -795,6 +795,8 @@ export function createAgentClient(
         intent: RegistrationIntent,
       ) => void,
       picture?: string,
+      /** The caller's creation identity: its retries replay its own UUID. */
+      creation?: string,
     ): Promise<RemoteAgent & Readonly<{ picture?: string }>> {
       signal.throwIfAborted();
       const agentName = name.trim();
@@ -808,6 +810,7 @@ export function createAgentClient(
         account.subject,
         agentName,
         picture,
+        creation,
       );
       let result: Record<string, unknown>;
       try {

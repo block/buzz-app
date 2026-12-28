@@ -22918,6 +22918,11 @@ it("hands a creation its agent's key before setup, and finishes only that creati
     service.create({ type: "example/cloud", name: "Sky" }),
   ).rejects.toThrow("provider down");
   expect(remote.provision).toHaveBeenCalledTimes(2);
+  // The provider keys each creation's retries by its own identity.
+  expect(remote.provision.mock.calls[0]?.[0]).toMatchObject({
+    creation: "signup-1",
+  });
+  expect(remote.provision.mock.calls[1]?.[0]).not.toHaveProperty("creation");
 
   // A listing refresh failing after setup still leaves the key with the caller.
   vi.mocked(session.agentChoices.refresh).mockRejectedValueOnce(

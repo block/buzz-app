@@ -1464,6 +1464,9 @@ export type RemoteAgentType = Readonly<{
       picture?: string;
       community: string;
       config?: unknown;
+      /** The caller's creation identity, from `NewAgent`: a retry of it makes
+       * the same agent, never one another creation of the same name made. */
+      creation?: string;
       signal: AbortSignal;
     }>,
   ): Promise<Readonly<{ pubkey: string; picture?: string }>>;

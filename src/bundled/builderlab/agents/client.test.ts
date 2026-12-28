@@ -910,6 +910,40 @@ it.each(["network", "server", "malformed", "cancel"])(
     expect(bodies[1].idempotency_key).toBe(bodies[0].idempotency_key);
   },
 );
+it("replays a creation's own registration after a lost response, never a same-name one's", async () => {
+  const h = await fixture();
+  const keys = () =>
+    vi
+      .mocked(h.host.request)
+      .mock.calls.map(([input]) => JSON.parse(input.body ?? "{}"))
+      .map((body) => body.idempotency_key);
+  vi.mocked(h.host.request).mockRejectedValue(new Error("offline"));
+  await expect(h.client.register("Helper", h.signal, h.retain)).rejects.toThrow(
+    "Retry the same name",
+  );
+  await expect(
+    h.client.register("Helper", h.signal, h.retain, undefined, "signup-1"),
+  ).rejects.toThrow("Retry the same name");
+  vi.mocked(h.host.request).mockResolvedValue(
+    response({
+      status: 1,
+      agent_id: row.agent_id,
+      agent_pubkey: row.agent_pubkey,
+    }),
+  );
+  await createAgentClient(h.session).register(
+    "Helper",
+    h.signal,
+    h.retain,
+    undefined,
+    "signup-1",
+  );
+  await createAgentClient(h.session).register("Helper", h.signal, h.retain);
+  const [manual, created, createdAgain, manualAgain] = keys();
+  expect(created).not.toBe(manual);
+  expect(createdAgain).toBe(created);
+  expect(manualAgain).toBe(manual);
+});
 it("does not reuse a pending creation for another verified account with the same email", async () => {
   const first = await fixture("account-a");
   vi.mocked(first.host.request).mockRejectedValueOnce(new Error("offline"));

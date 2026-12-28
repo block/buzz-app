@@ -1581,7 +1581,6 @@ export class ActivityStore {
     this.staleSyncTimer = undefined;
     this.staleSyncAt = 0;
     if (this.reading) {
-      if (!isCheck) this.dmCheck = undefined;
       this.pendingCheckRead = this.again
         ? this.pendingCheckRead && isCheck
         : isCheck;
@@ -1793,7 +1792,7 @@ export class ActivityStore {
   private scheduleCheck(jitterMs = 0, dm?: DmThreadCheck) {
     const pending =
       this.postWriteSyncTimer !== undefined ||
-      this.again ||
+      (this.again && this.pendingCheckRead) ||
       this.checkDueOnWriteFailure;
     const sameThread =
       dm &&

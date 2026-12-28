@@ -752,7 +752,9 @@ test.each([
   ["mention", 2],
   ["missing row", 2],
   ["another thread", 2],
-  ["queued sync", 2],
+  ["sync queued before reply", 2],
+  ["sync queued before expiry", 2],
+  ["sync queued after expiry", 2],
 ] as const)("unlisted DM thread reads after %s", async (scenario, reads) => {
   vi.useFakeTimers();
   const relay = scriptedRelay();
@@ -770,7 +772,8 @@ test.each([
   const rows = [threadRow(ROOT, DM, { preview })];
   relay.read({ rows: scenario === "missing row" ? [] : rows, marker: "101.0" });
   relay.read({ rows, marker: "102.0" });
-  store.observe(reply);
+  relay.read({ rows: [], marker: "103.0" });
+  if (scenario !== "sync queued before reply") store.observe(reply);
   if (scenario === "burst") {
     await vi.advanceTimersByTimeAsync(600);
     store.observe(latest);
@@ -787,11 +790,21 @@ test.each([
       store.observe({ ...message, mentionsViewer: true });
     if (scenario === "another thread")
       store.observe({ ...latest, rootId: hex("e") });
-    if (scenario === "slow focus" || scenario === "queued sync")
+    if (
+      scenario === "sync queued before reply" ||
+      scenario === "sync queued before expiry"
+    ) {
+      await vi.advanceTimersByTimeAsync(50);
+      void store.syncIfStale(FOCUS_SYNC_FLOOR_MS);
+      if (scenario === "sync queued before reply") store.observe(reply);
+    }
+    if (scenario === "slow focus" || scenario === "sync queued after expiry")
       await vi.advanceTimersByTimeAsync(800);
-    if (scenario === "queued sync") void store.sync();
+    if (scenario === "sync queued after expiry") void store.sync();
     gate.release();
     await focus;
+    if (scenario.startsWith("sync queued"))
+      expect(relay.reads().slice(1)).toHaveLength(2);
   }
   await vi.advanceTimersByTimeAsync(2000);
   await store.whenRead();

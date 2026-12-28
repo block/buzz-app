@@ -7,7 +7,7 @@ import {
   createCommunityMembership,
   canManageMembership,
 } from "./moderation/membership";
-import { relayDeniesStaff } from "./relay-staff/role";
+import { readStaffRole } from "./relay-staff/role";
 import { createStaff } from "./relay-staff/staff";
 
 export type AdminAccessState =
@@ -36,7 +36,7 @@ export function createAdminAccess(
         return null;
       }
     },
-    (target) => relayDeniesStaff(relay, target),
+    (target) => readStaffRole(relay, target),
   );
   const stop = reader.subscribe(staff.refresh);
   return {

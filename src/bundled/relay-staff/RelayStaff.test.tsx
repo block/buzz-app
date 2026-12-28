@@ -241,7 +241,7 @@ it("shows Operators only to operators and lists reports deployment-wide", async 
 });
 
 it("auth-disabled relays are read-only", async () => {
-  routes.probe = () => probe({ authMode: "disabled" });
+  routes.probe = () => probe({ authMode: "disabled", role: null });
   mount();
   expect(await screen.findByText(/console is read-only/)).toBeInTheDocument();
   fireEvent.click(await screen.findByRole("tab", { name: "Communities" }));
@@ -1224,24 +1224,6 @@ async function openFeedback(mime: string) {
   fireEvent.click(await screen.findByRole("button", { name: /Attachment/ }));
 }
 
-it("operators on a read-only relay can't add, change or remove staff", async () => {
-  routes.probe = () => probe({ role: "operator", authMode: "disabled" });
-  routes.listOperators = () =>
-    ok([
-      {
-        pubkey: member,
-        effectiveRole: "moderator",
-        sources: ["db"],
-      },
-    ]);
-  mount();
-  fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
-  await screen.findByText("moderator");
-  expect(screen.queryByText("Add staff")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
-  expect(screen.queryByLabelText(/Role for/)).toBeNull();
-});
-
 it("a late directory page for an earlier search is dropped", async () => {
   let release!: (outcome: StaffOutcome<unknown>) => void;
   routes.listCommunities = (request) => {
@@ -1822,14 +1804,7 @@ it("strict-mode and concurrent consumers claim each attempt once", async () => {
   await screen.findByText(/Connected as moderator/);
   const context = staff.context();
   if (!context) throw new Error("no context");
-  const session = createSession(staff, context, {
-    status: "ok",
-    authMode: "nip98",
-    role: "moderator",
-    source: "db",
-    canAct: true,
-    canStaff: false,
-  });
+  const session = createSession(staff, context, "moderator");
   cleanup();
   routes.putOperator = () => fail({ message: "claimed" });
   const handled: StaffRequest[] = [];
@@ -2601,7 +2576,7 @@ async function authorizedSession(staff: Staff) {
   if (!context) throw new Error("no context");
   const access = staff.access(context);
   if (access?.state !== "authorized") throw new Error("not authorized");
-  return createSession(staff, context, access.probe);
+  return createSession(staff, context, access.role);
 }
 const reportsRead = { route: "listReports", query: { scope: "all" } } as const;
 /** Reports reads whose response the test releases. */

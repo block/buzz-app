@@ -8,6 +8,7 @@ import type {
   RelayStaffBackend,
   ProbeDto,
   StaffOutcome,
+  StaffRequest,
 } from "../features/relay-staff/contract";
 import { createAdminAccess } from "./admin-access";
 
@@ -86,7 +87,9 @@ function setup(available = true) {
     },
   };
   const probeGate = deferred<StaffOutcome<unknown>>();
-  const request = vi.fn((_context: { signer: string }) => probeGate.promise);
+  const request = vi.fn(
+    (_context: { signer: string }, _request: StaffRequest) => probeGate.promise,
+  );
   const discover = vi.fn(async () => "https://admin.example");
   const access = createAdminAccess(relay, reader, {
     available,
@@ -329,12 +332,12 @@ it("treats an unpublished member list as unavailable rather than a retryable fai
   f.access.dispose();
 });
 
-const staffRole = (role: string | null, over = {}) => ({
+const staffAnswer = (content: object, over = {}) => ({
   id: "d".repeat(64),
   pubkey: authority,
   kind: 39012,
   created_at: 1,
-  content: JSON.stringify({ role }),
+  content: JSON.stringify(content),
   sig: "",
   tags: [
     ["d", viewer],
@@ -343,25 +346,58 @@ const staffRole = (role: string | null, over = {}) => ({
   ...over,
 });
 
-it("asks the admin host nothing for someone the relay says is not staff", async () => {
-  const f = setup();
-  f.staffRole.mockResolvedValue([staffRole(null)]);
-  const release = f.access.staff.ensure();
-  await vi.waitFor(() =>
-    expect(f.access.status("buzz.relay-staff")).toBe("denied"),
-  );
-  expect(f.request).not.toHaveBeenCalled();
+const staffRole = (role: string | null, over = {}) =>
+  staffAnswer({ role }, over);
 
-  // A promotion shows the next time Settings opens.
-  release();
-  f.staffRole.mockResolvedValue([staffRole("moderator")]);
-  f.probeGate.resolve({ ok: true, value: probe });
-  f.access.staff.ensure();
-  await vi.waitFor(() =>
-    expect(f.access.status("buzz.relay-staff")).toBe("allowed"),
-  );
+it("takes each role from the relay, on every opening, and asks the admin host nothing", async () => {
+  const f = setup();
+  const { staff } = f.access;
+  for (const [role, status, operator] of [
+    [null, "denied", false],
+    ["moderator", "allowed", false],
+    ["operator", "allowed", true],
+    [null, "denied", false],
+  ] as const) {
+    f.staffRole.mockResolvedValue([staffRole(role)]);
+    const close = staff.ensure();
+    await vi.waitFor(() =>
+      expect([
+        f.access.status("buzz.relay-staff"),
+        staff.operatorVisible(),
+      ]).toEqual([status, operator]),
+    );
+    close();
+  }
+  expect(f.request).not.toHaveBeenCalled();
   f.access.dispose();
 });
+
+const gatewayPage = {
+  ok: false,
+  failure: { category: "intercepted", status: 403, authLost: true },
+} as StaffOutcome<unknown>;
+
+it.each([
+  ["shows a read-only console to who", { ok: true, value: [] }, "allowed"],
+  ["shows no console to who can't", gatewayPage, "error"],
+] as const)(
+  "with admin auth disabled, %s can read from the admin host",
+  async (_name, outcome, expected) => {
+    const f = setup();
+    f.staffRole.mockResolvedValue([staffAnswer({ auth_mode: "disabled" })]);
+    f.probeGate.resolve(outcome as StaffOutcome<unknown>);
+    f.access.staff.ensure();
+    await vi.waitFor(() =>
+      expect(f.access.status("buzz.relay-staff")).toBe(expected),
+    );
+    expect(f.request.mock.calls.map(([, request]) => request)).toEqual([
+      { route: "listReports", query: { limit: 1 } },
+    ]);
+    if (expected === "allowed")
+      expect(f.access.staff.operatorVisible()).toBe(false);
+    f.access.dispose();
+  },
+);
 
 it.each([
   ["answer is empty", async () => []],
@@ -394,16 +430,24 @@ it.each([
     ],
   ],
   ["answers disagree", async () => [staffRole(null), staffRole("moderator")]],
-])("lets the admin host decide when the relay's %s", async (_name, answer) => {
-  const f = setup();
-  f.staffRole.mockImplementation(answer);
-  f.probeGate.resolve({ ok: true, value: probe });
-  f.access.staff.ensure();
-  await vi.waitFor(() =>
-    expect(f.access.status("buzz.relay-staff")).toBe("allowed"),
-  );
-  f.access.dispose();
-});
+  ["answer names an unknown role", async () => [staffRole("auditor")]],
+  ["answer names no role", async () => [staffAnswer({})]],
+])(
+  "lets the admin host's probe decide when the relay's %s",
+  async (_name, answer) => {
+    const f = setup();
+    f.staffRole.mockImplementation(answer);
+    f.probeGate.resolve({ ok: true, value: probe });
+    f.access.staff.ensure();
+    await vi.waitFor(() =>
+      expect(f.access.status("buzz.relay-staff")).toBe("allowed"),
+    );
+    expect(f.request.mock.calls.map(([, request]) => request)).toEqual([
+      { route: "probe" },
+    ]);
+    f.access.dispose();
+  },
+);
 
 it("sends nothing for an identity left during the check, and checks it again on return", async () => {
   const f = setup();

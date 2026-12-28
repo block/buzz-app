@@ -1,36 +1,46 @@
 import type { EventData } from "../../features/relay/events";
 import { communityFromScope } from "../../features/relay/gifs";
 import type { RelayData, RelaySnapshot } from "../../features/relay/service";
+import type { StaffRole } from "../../features/relay-staff/contract";
 import type { StaffTarget } from "./staff";
 
 /** NIP-SR: the relay's signed statement of the viewer's own staff role. */
 const STAFF_ROLE_KIND = 39012;
 
 /**
- * True only when the community relay says the signer is not staff. An older
- * relay, a lost connection or any other answer is not a no: the admin host's
- * probe decides then.
+ * What the community relay says about the signer. `authDisabled`: the admin
+ * host lets whoever can reach it read, and keys have no role. `unknown`: an
+ * older relay, a lost connection or any other answer.
  */
-export async function relayDeniesStaff(
+export type RoleAnswer = StaffRole | "notStaff" | "authDisabled" | "unknown";
+
+export async function readStaffRole(
   relay: RelayData,
   target: StaffTarget,
-): Promise<boolean> {
+): Promise<RoleAnswer> {
   const connection = relay.snapshot();
-  if (!isConnectedAs(connection, target)) return false;
+  if (!isConnectedAs(connection, target)) return "unknown";
   const { session } = connection;
   try {
     const [event, ...others] = await session.readRemote([
       { kinds: [STAFF_ROLE_KIND], "#p": [target.signer], limit: 1 },
     ]);
-    return (
-      !!event &&
-      !others.length &&
-      isRoleOf(event, target.signer, session.relayAuthor) &&
-      JSON.parse(event.content).role === null
-    );
+    if (!event || others.length) return "unknown";
+    return isRoleOf(event, target.signer, session.relayAuthor)
+      ? parseAnswer(event.content)
+      : "unknown";
   } catch {
-    return false;
+    return "unknown";
   }
+}
+
+function parseAnswer(content: string): RoleAnswer {
+  const { role, auth_mode } = JSON.parse(content);
+  if (role === null) return "notStaff";
+  if (role === "operator" || role === "moderator") return role;
+  return role === undefined && auth_mode === "disabled"
+    ? "authDisabled"
+    : "unknown";
 }
 
 const isConnectedAs = (

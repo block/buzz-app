@@ -3,8 +3,11 @@ import type {
   RelayStaffBackend,
   StaffContext,
   StaffFailure,
+  StaffOutcome,
+  StaffRole,
 } from "../../features/relay-staff/contract";
 import { unsupported } from "../../features/relay-staff/contract";
+import type { RoleAnswer } from "./role";
 import { createWrites, type Writes } from "./writes";
 
 /** The selected community relay and the identity that would sign for it. */
@@ -12,7 +15,8 @@ export type StaffTarget = { relay: string; signer: string };
 
 export type Access =
   | { state: "probing" }
-  | { state: "authorized"; probe: ProbeDto }
+  /** A null role: admin auth is disabled on the relay, so the console is read-only. */
+  | { state: "authorized"; role: StaffRole | null }
   | { state: "denied" }
   | { state: "notAdminApi" }
   | { state: "unreachable"; failure: StaffFailure };
@@ -24,14 +28,15 @@ type Discovery = {
 
 /**
  * Discovery and authorization for the selected relay. While Settings is open,
- * each signing context is probed once, so only staff see the entries; opening
- * Settings again re-probes. Access is remembered per (signer, origin).
+ * each signing context is checked once, so only staff see the entries; opening
+ * Settings again re-checks. Access is remembered per (signer, origin).
  */
 export function createStaff(
   backend: RelayStaffBackend,
   target: () => StaffTarget | null,
-  /** Spares the admin host a request it would refuse; see `relayDeniesStaff`. */
-  denied: (target: StaffTarget) => Promise<boolean> = async () => false,
+  /** The community relay's word on the signer; see `readStaffRole`. */
+  readRole: (target: StaffTarget) => Promise<RoleAnswer> = async () =>
+    "unknown",
 ) {
   const listeners = new Set<() => void>();
   const access = new Map<string, Access>();
@@ -39,9 +44,9 @@ export function createStaff(
   let discovery: Discovery | null = null;
   let retained = 0;
   let disposed = false;
-  /** Contexts probed since Settings last opened. */
+  /** Contexts checked since Settings last opened. */
   const checked = new Set<string>();
-  /** Latest probe per access key; an older one's result is dropped. */
+  /** Latest check per access key; an older one's result is dropped. */
   const attempts = new Map<string, number>();
   const probing = new Set<string>();
   const emit = () => {
@@ -116,7 +121,7 @@ export function createStaff(
     return now && fullKey(now);
   };
 
-  /** The Settings check: one probe per context while Settings stays open. */
+  /** The Settings check: one per context while Settings stays open. */
   const check = () => {
     const now = context();
     const id = contextKey();
@@ -139,9 +144,8 @@ export function createStaff(
   };
 
   /**
-   * Signed probe, skipped for a signer the relay says is not staff.
-   * Reuses a remembered result unless `force`; a forced
-   * re-probe keeps the current result on screen until the new one lands.
+   * Checks the signer's role. Reuses a remembered result unless `force`; a
+   * forced check keeps the current result on screen until the new one lands.
    */
   const probe = async (context: StaffContext, force = false) => {
     if (disposed) return;
@@ -156,7 +160,7 @@ export function createStaff(
     emit();
     const next = await ask(
       backend,
-      denied,
+      readRole,
       context,
       () => latest() && contextKey() === fullKey(context),
     );
@@ -214,7 +218,7 @@ export function createStaff(
       if (shown !== true) return shown;
       const now = context();
       const known = now && access.get(key(now));
-      return known?.state === "authorized" && known.probe.role === "operator";
+      return known?.state === "authorized" && known.role === "operator";
     },
     ensure() {
       // Opening Settings re-reads the admin host and re-checks every
@@ -285,23 +289,45 @@ function abandon(
     if (seen.startsWith(`${id} `)) checked.delete(seen);
 }
 
-/** Null, with nothing sent to the admin host, once the check is out of date. */
+/**
+ * The community relay's answer settles it when it names a role. Null, with
+ * nothing sent to the admin host, once the check is out of date.
+ */
 async function ask(
   backend: RelayStaffBackend,
-  denied: (target: StaffTarget) => Promise<boolean>,
+  readRole: (target: StaffTarget) => Promise<RoleAnswer>,
   context: StaffContext,
   current: () => boolean,
 ): Promise<Access | null> {
-  if (await denied(context)) return { state: "denied" };
+  const answer = await readRole(context);
+  if (answer === "notStaff") return { state: "denied" };
+  if (answer === "operator" || answer === "moderator")
+    return { state: "authorized", role: answer };
   if (!current()) return null;
-  return toAccess(await backend.request(context, { route: "probe" }));
+  // The relay tells every member this, so only a read shows who can get in.
+  if (answer === "authDisabled")
+    return toAccess(
+      await backend.request(context, {
+        route: "listReports",
+        query: { limit: 1 },
+      }),
+      () => null,
+    );
+  // Relays without NIP-SR.
+  return toAccess(
+    await backend.request(context, { route: "probe" }),
+    probedRole,
+  );
 }
 
-function toAccess(
-  outcome: Awaited<ReturnType<RelayStaffBackend["request"]>>,
+const probedRole = ({ authMode, role }: ProbeDto) =>
+  authMode === "nip98" ? role : null;
+
+function toAccess<T>(
+  outcome: StaffOutcome<T>,
+  roleOf: (value: T) => StaffRole | null,
 ): Access {
-  if (outcome.ok)
-    return { state: "authorized", probe: outcome.value as ProbeDto };
+  if (outcome.ok) return { state: "authorized", role: roleOf(outcome.value) };
   const failure = outcome.failure;
   // A gateway or SSO page (even on a 401 or 403) is not the relay's answer.
   if (failure.category === "intercepted")
@@ -312,7 +338,7 @@ function toAccess(
 }
 
 function sameAccess(a: Access | undefined, b: Access) {
-  if (a?.state !== "authorized" || b.state !== "authorized") return false;
-  const keys = Object.keys(b.probe) as (keyof ProbeDto)[];
-  return keys.every((key) => a.probe[key] === b.probe[key]);
+  return (
+    a?.state === "authorized" && b.state === "authorized" && a.role === b.role
+  );
 }

@@ -129,7 +129,7 @@ Each line is the main call. Read the types for every field.
 | `unread` (optional) | Conversations where agents' messages are quiet, below | `ctx.reflect.get("unread")?.quietAgentConversations({ id, conversations(scope), mentionsOfMe?, mentionRefusalHint?, subscribe })` returns a remover. |
 | `decisions` | Typed judgments about text | `await ctx.decisions.decide({ state, questions, community })`. It never rejects. Always name the `community` (its relay URL): it picks the provider, and the bundled ones refuse a request without one. `status(community)` says whether that community's provider can answer; `status()` without one says whether any joined community's can. |
 | `speech` | Speech to text | `ctx.speech.listen({ community, delay?, onText, onPause?, onEnd, onError? })` returns `{ stop, cancel }`; failures arrive on `onError`. `delay` (`minimal`, `low`, `medium`, `high` or `xhigh`) lets the model wait longer for more speech before it writes a word, for more accurate dictation. To be a provider, `ctx.speech.registerProvider(...)`, below. |
-| `browser` | An embedded website (macOS) | `ctx.browser.View` inside a panel |
+| `browser` | An embedded website (macOS) | `ctx.browser.View` inside a panel; see [Browser view parking](#browser-view-parking) |
 | `pluginInstaller` (optional) | Inspect an installed package digest or [request review of several updates](#request-one-review-for-several-package-updates) | `ctx.reflect.get("pluginInstaller")?.getInstallationArtifactHash?.(id)`, `ctx.reflect.get("pluginInstaller")?.requestUpdateBatchWithResults?.(offers)` |
 | `conversationFocus` (optional, preview) | The conversation the owner has in view, including a chat or thread in a Channels side tab, and opening a chat beside it | `ctx.reflect.get("conversationFocus")?.snapshot()` gives `{ scope, channelId, threadId?, pane: "main" \| "side" }`, or `undefined` while no conversation is on screen; `subscribe(listener)` tells you when it changes. The side tab counts while the owner works in the side pane. A page's tab from `ctx.conversation.ui.Tabs`, such as a chat or thread opened in Activity, counts as a side tab while it is selected and visible, if the page passes its `navigation` to `Tabs`; `threadId` is the thread's root. `openInSide({ scope, channelId })` opens or selects that chat's side tab and returns `false` when Channels isn't showing a conversation in that community. Fall back to `navigation`'s entry when the service is missing. |
 | `notices` (optional) | A notice on any page, with up to three buttons | `await ctx.reflect.get("notices")?.show({ title, description?, actions? }, { signal? })` resolves with the picked action's `id`, or `undefined` if dismissed or aborted. Proceed only on an allow `id`. Pass a tool call's `client.signal` to ask the owner before it runs. |
@@ -2274,6 +2274,25 @@ Pass the page's navigation visit and any initial workspace or agent to
 `ctx.conversation.ui.NewChat`. Drafts are shared with Messages. On confirmation,
 `onCreated` reports the chat ID and workspace chosen at Send. Wait for the chat
 and any requested filing before opening it. If `NewChat` is absent, use Messages' `solo-draft` route.
+
+## Browser view parking
+
+With `storage` set, `ctx.browser.View` parks a guest briefly on unmount by
+default (`park` omitted or `true`) so remounting the same `storage` and `url`
+resumes without reloading.
+
+Check `ctx.browser.supportsPark === true` before relying on `park={false}` to
+open a `storage`-backed page fresh instead of resuming a parked guest, such as
+a live report or a read-only preview reopened after an edit:
+
+- `park={false}` closes any guest already parked for that `storage` and `url`,
+  opens `url` fresh, and closes the guest on unmount instead of parking it.
+- Changing `park` on a mounted view updates its unmount policy without
+  reloading the live guest.
+- `park` has no effect when `storage` is omitted.
+- Older hosts omit `ctx.browser.supportsPark` and ignore `park`, so
+  `storage`-backed guests always park on unmount and remounts adopt the parked
+  guest until it expires or is evicted.
 
 ## Common mistakes
 

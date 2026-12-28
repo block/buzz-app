@@ -99,6 +99,7 @@ function hostOverlayOpen(viewport: BrowserBounds): boolean {
 export function BrowserHostView({
   url,
   storage: requestedStorage,
+  park = true,
   builderlab,
   canResumeUrl,
   label,
@@ -166,6 +167,11 @@ export function BrowserHostView({
     return () => nameTab(tabOwner, undefined);
   }, [nameTab, tabOwner, tabLabel]);
 
+  const allowPark = useRef(park);
+  useEffect(() => {
+    allowPark.current = park;
+  }, [park]);
+
   useEffect(() => {
     const element = viewport.current;
     if (!element) return;
@@ -178,7 +184,8 @@ export function BrowserHostView({
       | { bounds: BrowserBounds; visible: boolean }
       | undefined;
     let writingBounds = false;
-    const park = storage === undefined ? undefined : `${storage}\n${url}`;
+    const storageKey = storage === undefined ? undefined : `${storage}\n${url}`;
+    const parkKey = () => (allowPark.current ? storageKey : undefined);
 
     const visible = (bounds: BrowserBounds) =>
       document.visibilityState === "visible" &&
@@ -285,14 +292,16 @@ export function BrowserHostView({
       if (!visible(initialBounds)) return;
       attachStarted = true;
       setStatus((previous) => ({ ...previous, loading: true }));
+      const key = parkKey();
       sessions
         .attach(
           resumeUrl.current,
           initialBounds,
           () => !disposed,
           storage,
-          park,
+          key,
           builderlab,
+          key === undefined ? storageKey : undefined,
         )
         .then((sessionId) => {
           if (!sessionId || disposed) return;
@@ -400,9 +409,13 @@ export function BrowserHostView({
       session.current = undefined;
       delete element.dataset.browserSession;
       // A guest with kept storage waits a while for this page to come back,
-      // say from another channel, so work in progress there survives.
-      // A guest that failed to hide or go quiet is closed; no view is left to report it.
-      if (sessionId) sessions.detach(sessionId, park).catch(() => {});
+      // say from another channel, so work in progress there survives, unless
+      // the caller opted out of parking. A guest that failed to hide or go
+      // quiet is closed; no view is left to report it.
+      if (sessionId)
+        sessions.detach(sessionId, parkKey()).catch((error) => {
+          console.warn("Browser session detach failed", error);
+        });
     };
   }, [
     builderlab,

@@ -147,20 +147,20 @@ export function createStaff(
     if (disposed) return;
     const id = key(context);
     if (!force && access.has(id)) return;
-    if (!access.has(id) || access.get(id)?.state !== "authorized") {
+    if (access.get(id)?.state !== "authorized")
       access.set(id, { state: "probing" });
-    }
     probing.add(id);
     const attempt = (attempts.get(id) ?? 0) + 1;
     attempts.set(id, attempt);
+    const latest = () => !disposed && attempts.get(id) === attempt;
     emit();
     const next = await ask(
       backend,
       denied,
       context,
-      () => contextKey() === fullKey(context),
+      () => latest() && contextKey() === fullKey(context),
     );
-    if (disposed || attempts.get(id) !== attempt) return;
+    if (!latest()) return;
     probing.delete(id);
     if (next) {
       // An unchanged role keeps the same session, so its reads do not rerun.
@@ -285,7 +285,7 @@ function abandon(
     if (seen.startsWith(`${id} `)) checked.delete(seen);
 }
 
-/** Null, with nothing sent to the admin host, once the context was left. */
+/** Null, with nothing sent to the admin host, once the check is out of date. */
 async function ask(
   backend: RelayStaffBackend,
   denied: (target: StaffTarget) => Promise<boolean>,

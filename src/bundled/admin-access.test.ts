@@ -482,3 +482,27 @@ it("probes again after Settings closed during a check that was left", async () =
   expect(staff.access(context)?.state).toBe("authorized");
   f.access.dispose();
 });
+
+it("sends nothing for a check that a newer one replaced, or that outlived the app session", async () => {
+  const f = setup();
+  const outdated = deferred<unknown[]>();
+  f.staffRole.mockReturnValueOnce(outdated.promise);
+  const close = f.access.staff.ensure();
+  await vi.waitFor(() => expect(f.staffRole).toHaveBeenCalledTimes(1));
+  close();
+  f.staffRole.mockResolvedValueOnce([staffRole(null)]);
+  f.access.staff.ensure();
+  await vi.waitFor(() =>
+    expect(f.access.status("buzz.relay-staff")).toBe("denied"),
+  );
+  outdated.reject(new Error("closed"));
+
+  const last = deferred<unknown[]>();
+  f.staffRole.mockReturnValueOnce(last.promise);
+  f.access.staff.retry();
+  await vi.waitFor(() => expect(f.staffRole).toHaveBeenCalledTimes(3));
+  f.access.dispose();
+  last.reject(new Error("closed"));
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(f.request).not.toHaveBeenCalled();
+});

@@ -129,6 +129,15 @@ export function MediaReviewViewer(props: MediaReviewViewerProps) {
       setThreadError(String(error));
     }
   }, [session, channelId, messageId, branch, latestOwn]);
+  const selectAttachment = useCallback(
+    (attachment: Attachment, initialTime: number) =>
+      setActive((current) => ({
+        attachment,
+        initialTime,
+        request: current.request + 1,
+      })),
+    [],
+  );
   const activeProps = {
     ...props,
     soloConversation,
@@ -138,12 +147,7 @@ export function MediaReviewViewer(props: MediaReviewViewerProps) {
     attachment: active.attachment,
     initialTime: active.initialTime,
     selectionRequest: active.request,
-    selectAttachment: (attachment: Attachment, initialTime: number) =>
-      setActive((current) => ({
-        attachment,
-        initialTime,
-        request: current.request + 1,
-      })),
+    selectAttachment,
   };
   // The review's comment box is its own view's composer, not the page's.
   return (
@@ -185,10 +189,40 @@ function ResolvedReview({
     view?.snapshot ?? noThreadSnapshot,
     view?.snapshot ?? noThreadSnapshot,
   );
+  // The first page may not prove a deep reply belongs to this branch.
+  // Recheck the exact target once with the ancestry the gallery loads.
+  const [checking, setChecking] = useState<ThreadView>();
+  const needsParents =
+    !!props.branch &&
+    snapshot?.status === "ready" &&
+    snapshot.targetStatus === "unavailable" &&
+    snapshot.canLoadMore;
   useEffect(() => {
-    if (snapshot?.status === "ready" && snapshot.canLoadMore)
-      void view?.loadMore();
-  }, [view, snapshot?.status, snapshot?.canLoadMore]);
+    if (!view || snapshot?.status !== "ready" || !snapshot.canLoadMore) return;
+    if (!needsParents) {
+      void view.loadMore();
+      return;
+    }
+    setChecking(view);
+    void view
+      .loadMore(() => 0)
+      .then(async () => {
+        const page = view.snapshot();
+        if (
+          page.status === "ready" &&
+          page.targetStatus === "unavailable" &&
+          page.root
+        )
+          await view.retarget(props.messageId, new AbortController().signal);
+        setChecking((current) => (current === view ? undefined : current));
+      });
+  }, [
+    view,
+    snapshot?.status,
+    snapshot?.canLoadMore,
+    needsParents,
+    props.messageId,
+  ]);
   const knownRows = [
     snapshot?.root,
     snapshot?.target,
@@ -219,6 +253,8 @@ function ResolvedReview({
   const pendingProps = { ...props, galleryAttachments };
   if (threadError) return <ReviewShell {...pendingProps} error={threadError} />;
   if (!view || !snapshot) return <ReviewShell {...pendingProps} loading />;
+  if (needsParents || checking === view)
+    return <ReviewShell {...props} unavailable loading />;
   if (invalidated || (blockedView === view && !authoritative))
     return (
       <ReviewShell

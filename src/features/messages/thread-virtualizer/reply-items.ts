@@ -16,29 +16,34 @@ import {
   type ThreadReplyItem,
 } from "./types";
 
+const EMPTY_SET: ReadonlySet<string> = new Set();
+const neverUnread = () => false;
+
 export type ThreadReplyItemsOptions = Readonly<{
-  root: ChannelMessage | undefined;
+  root?: ChannelMessage | undefined;
+  /** Thread root id when the root row itself is not displayed (e.g. media review comments). */
+  rootId?: string | undefined;
   loadedRows: readonly ChannelMessage[];
   tree: ReturnType<typeof replyTree>;
-  branchReplies: ReadonlyMap<string, readonly ChannelMessage[]>;
-  seeking: boolean;
+  branchReplies?: ReadonlyMap<string, readonly ChannelMessage[]> | undefined;
+  seeking?: boolean | undefined;
   activity: Parameters<typeof activityPresentation>[1];
   agents: Parameters<typeof activityPresentation>[2];
   expanded: ReadonlySet<string>;
-  expandedActivity: ReadonlySet<string>;
+  expandedActivity?: ReadonlySet<string> | undefined;
   topLevelGutterRuns?: readonly GutterRun[] | undefined;
   topLevelGutterIds?: ReadonlySet<string> | undefined;
   minimized?: ReadonlyMap<string, unknown>;
   separate?: ReadonlySet<string>;
   relayExclusions?: ReadonlySet<string>;
-  lineRow: string | null | undefined;
-  joinsLive: boolean;
-  lastMessageId: string | undefined;
+  lineRow?: string | null | undefined;
+  joinsLive?: boolean | undefined;
+  lastMessageId?: string | undefined;
   rowOwnsSurface?: ((row: ChannelMessage) => boolean) | undefined;
   stabilizeGroup?:
     | ((group: ActivityPresentation) => ActivityPresentation)
     | undefined;
-  unread: (id: string) => boolean;
+  unread?: ((id: string) => boolean) | undefined;
 }>;
 
 /**
@@ -48,8 +53,10 @@ export type ThreadReplyItemsOptions = Readonly<{
 export function projectThreadReplyItems(
   options: ThreadReplyItemsOptions,
 ): ThreadProjection {
-  const { root, tree, expanded, expandedActivity, lineRow } = options;
-  const rootId = root?.id;
+  const { root, tree, expanded, lineRow } = options;
+  const expandedActivity = options.expandedActivity ?? EMPTY_SET;
+  const unread = options.unread ?? neverUnread;
+  const rootId = options.rootId ?? root?.id;
   const ownerOf = new Map<string, string>();
   const activityGroups: ActivityPresentation[] = [];
   let previousReply: ChannelMessage | undefined = root;
@@ -151,13 +158,13 @@ export function projectThreadReplyItems(
       previousReply =
         children?.length && !expanded.has(row.id) ? undefined : row;
       previousParent = parent;
-      const descendants = options.branchReplies.get(row.id) ?? [];
+      const descendants = options.branchReplies?.get(row.id) ?? children ?? [];
       const unreadCount = descendants.filter((reply) =>
-        options.unread(reply.id),
+        unread(reply.id),
       ).length;
       const stackNext =
         presentation.bubbleAnchors.has(row.id) ||
-        (options.joinsLive && row.id === options.lastMessageId) ||
+        (!!options.joinsLive && row.id === options.lastMessageId) ||
         (!!nextRow &&
           continuesMessageGroup(row, nextRow, options.minimized) &&
           !children?.length);
@@ -182,7 +189,7 @@ export function projectThreadReplyItems(
             ? "expandedUnit"
             : "singleMessage";
       const rowActivity = presentation.byRow.get(row.id);
-      const effectiveContainer = group ? "history" : rowActivity?.container;
+      const activityContainer = group ? "history" : rowActivity?.container;
       const isExecutionFailure =
         row.notice === "execution-failure" &&
         !row.edited &&
@@ -192,13 +199,13 @@ export function projectThreadReplyItems(
       const replyContinuation =
         !group &&
         (isExecutionFailure
-          ? effectiveContainer === "history" &&
+          ? activityContainer === "history" &&
             !rowActivity?.showAuthor &&
             continuation
           : row.relayedFrom?.verified
             ? false
             : row.audience === "agents"
-              ? effectiveContainer === "bubble"
+              ? activityContainer === "bubble"
               : continuation);
       const estimate = STRUCTURAL_ESTIMATES[estimateKind];
       items.push({
@@ -221,6 +228,7 @@ export function projectThreadReplyItems(
         estimateKind,
         estimate,
         group,
+        activityContainer,
         presentation,
         requestRows,
         children: projectedChildren,

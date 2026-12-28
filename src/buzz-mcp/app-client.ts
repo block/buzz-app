@@ -53,6 +53,8 @@ export function appClient(
     verifiedProfileAuthority?: BuzzClient["verifiedProfileAuthority"];
     /** As `BuzzClient.signingAuthority`; undefined when unknown. */
     signingAuthority?: string | null | undefined;
+    /** As `BuzzClient.archives`; undefined when not connected. */
+    archives?: BuzzClient["archives"] | undefined;
     /** Whether the relay advertises `buzz-search-from`; undefined when unknown. */
     searchFrom?: boolean | undefined;
     memories(slug?: string, strong?: boolean): Promise<Memories>;
@@ -126,6 +128,7 @@ export function appClient(
       : undefined;
   const signal = options.callSignal ?? options.signal;
   const readArtifactSummaries = agent.artifactSummaries;
+  const archives = options.archives;
   const client: BuzzClient = {
     ...(signal ? { signal } : {}),
     ...(options.callSignal && options.normalCompletionReason
@@ -286,6 +289,19 @@ export function appClient(
     // Absent when the host can't learn the relay's key.
     ...(options.signingAuthority !== undefined
       ? { signingAuthority: options.signingAuthority }
+      : {}),
+    ...(archives
+      ? {
+          archives: {
+            supported: archives.supported,
+            read: async (readOptions) => {
+              check();
+              const snapshot = await archives.read(readOptions);
+              check();
+              return snapshot;
+            },
+          },
+        }
       : {}),
     ...(options.searchFrom !== undefined
       ? { searchFrom: options.searchFrom }

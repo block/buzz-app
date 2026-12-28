@@ -5,6 +5,7 @@ import { startWithJoinedRoom } from "../../features/host/process-room";
 import type { HostProcessOptions } from "../../features/host/service";
 import { isMessageTool } from "../../buzz-mcp/session-tools";
 import { readEventBody } from "../../features/agent-harness/turn-records";
+import { stopFailure } from "../../features/agent-harness/acp/session";
 import {
   postedAs,
   promptMessage,
@@ -20,15 +21,14 @@ import {
 } from "../../features/agents/activity-transcript";
 import { STEER_NOTE } from "../claude-code/prompt";
 import { type GooseHost, type GooseProcess, REQUEST_TIMEOUT_MS } from "./goose";
-import { absolute, abortable } from "./sessions";
+import { abortable } from "../../shared/abortable";
+import { absolute } from "./sessions";
 import { briefly } from "./setup";
 
 /** The latest turns shown; goose keeps the rest. */
 export const TURN_LIMIT = 50;
 /** Sessions read for one conversation, newest first. */
 const SESSION_LIMIT = 10;
-/** The agent's recent sessions listed. */
-export const RECENT_LIMIT = 30;
 
 type Json = Record<string, unknown>;
 /** A message as goose saves it. */
@@ -40,6 +40,7 @@ export type Message = {
   metadata?: {
     userVisible?: boolean;
     steer?: boolean;
+    outputTokenLimitReached?: boolean;
     usage?: unknown;
     inference?: unknown;
   };
@@ -74,6 +75,7 @@ const texts = (content: readonly Json[]) =>
     .join("\n");
 /** The `systemNotification` blocks that say something lasting. */
 const NOTICES = new Set(["inlineMessage", "creditsExhausted"]);
+const OUTPUT_TOKEN_LIMIT_ERROR = stopFailure("goose", "max_tokens");
 const KINDS: Record<string, string> = {
   shell: "execute",
   edit: "edit",
@@ -321,6 +323,19 @@ export function gooseTurns(
         current.items.push(tool);
       }
     });
+    if (message.role === "assistant") {
+      if (message.metadata?.outputTokenLimitReached === true) {
+        current.error ??= OUTPUT_TOKEN_LIMIT_ERROR;
+        current.items.push({
+          id: `${id}:output-token-limit`,
+          at,
+          type: "status",
+          text: OUTPUT_TOKEN_LIMIT_ERROR,
+        });
+      } else if (current.error === OUTPUT_TOKEN_LIMIT_ERROR) {
+        delete current.error;
+      }
+    }
   });
   const current = turns.at(-1);
   if (current && !working) current.endedAt = Math.max(last, current.startedAt);

@@ -295,6 +295,8 @@ function useUsage(
           failed: current.failed.filter((agent) => here.has(keyOf(agent))),
           pending: targets,
           widening,
+          // Until these reads end, this isn't a finished result to save.
+          at: undefined,
         },
       true,
     );

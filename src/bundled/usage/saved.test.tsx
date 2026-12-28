@@ -294,3 +294,36 @@ it("keeps a filtered agent's saved results when only that agent fails", async ()
   expect(screen.getByText(/results saved/)).toBeTruthy();
   expect(screen.queryByText("No sessions read")).toBeNull();
 });
+
+it("keeps the saved results when the agent list reloads after a failed read", async () => {
+  await visit();
+  let status = "ready";
+  const changes = new Set<() => void>();
+  let fail = true;
+  const base = host([agent("Pixel")], () =>
+    fail ? Promise.reject(new Error("gone")) : never(),
+  );
+  const ready = base.snapshot();
+  let snapshot = ready;
+  const agents = {
+    ...base,
+    snapshot: () => snapshot,
+    subscribe: (listener: () => void) => {
+      changes.add(listener);
+      return () => changes.delete(listener);
+    },
+  } as unknown as Agents;
+  const list = (next: string) =>
+    act(async () => {
+      status = next;
+      snapshot = { ...ready, status } as AgentsSnapshot;
+      for (const listener of changes) listener();
+    });
+  render(<UsagePage agents={agents} open={vi.fn()} />);
+  await screen.findByRole("button", { name: "Try again" }, { timeout: 2000 });
+  fail = false;
+  await list("loading");
+  await list("ready");
+  expect(within(await hero()).getByText("$3.00")).toBeTruthy();
+  expect(screen.getByText(/results saved/)).toBeTruthy();
+});

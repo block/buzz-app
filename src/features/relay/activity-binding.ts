@@ -136,6 +136,7 @@ function liveObserver(
       seen.add(message.id);
       if (seen.size > SEEN_LIMIT)
         seen.delete(seen.values().next().value as string);
+      const participant = !message.own && canParticipate(message.channelId);
       const relayed = message.own && !!relayedFromClaim(event);
       store.observe(
         message.own
@@ -146,10 +147,10 @@ function liveObserver(
             }
           : {
               ...message,
+              knownDm: participant && isDm(message.channelId),
               listsThread:
-                canParticipate(message.channelId) &&
-                (isDm(message.channelId) ||
-                  (!!message.parentId && author(message.parentId) === viewer) ||
+                participant &&
+                ((!!message.parentId && author(message.parentId) === viewer) ||
                   (!!message.rootId &&
                     store.supportsFollowSync &&
                     followed(message.channelId, message.rootId))),

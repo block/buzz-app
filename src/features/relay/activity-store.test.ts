@@ -743,6 +743,117 @@ test("a reply for people in an unlisted DM thread asks the relay for it", async 
   );
 });
 
+test.each([
+  ["focus", 1],
+  ["slow focus", 1],
+  ["burst", 1],
+  ["older preview", 2],
+  ["visibility change", 2],
+  ["mention", 2],
+  ["missing row", 2],
+  ["another thread", 2],
+  ["sync queued before reply", 2],
+  ["sync queued before expiry", 2],
+  ["sync queued after expiry", 2],
+] as const)("unlisted DM thread reads after %s", async (scenario, reads) => {
+  vi.useFakeTimers();
+  const relay = scriptedRelay();
+  relay.read(firstPage([conversationRow(DM, { kind: "dm" })]));
+  const store = createTestStore({
+    host: relay.host,
+    storage: memoryStorage(),
+    postWriteSyncDebounceMs: 1000,
+  });
+  await store.sync();
+  await vi.advanceTimersByTimeAsync(FOCUS_SYNC_FLOOR_MS);
+  const reply = { ...message, channelId: DM, rootId: ROOT };
+  const latest = { ...reply, id: hex("d") };
+  const preview = scenario === "burst" ? latest.id : reply.id;
+  const rows = [threadRow(ROOT, DM, { preview })];
+  relay.read({ rows: scenario === "missing row" ? [] : rows, marker: "101.0" });
+  relay.read({ rows, marker: "102.0" });
+  relay.read({ rows: [], marker: "103.0" });
+  if (scenario !== "sync queued before reply") store.observe(reply);
+  if (scenario === "burst") {
+    await vi.advanceTimersByTimeAsync(600);
+    store.observe(latest);
+  } else {
+    await vi.advanceTimersByTimeAsync(250);
+    const request = relay.host.request;
+    const gate = holdReads(relay);
+    const focus = store.syncIfStale(FOCUS_SYNC_FLOOR_MS);
+    await gate.arrived();
+    relay.host.request = request;
+    if (scenario === "older preview") store.observe(latest);
+    if (scenario === "visibility change") await store.observeVisibilityChange();
+    if (scenario === "mention")
+      store.observe({ ...message, mentionsViewer: true });
+    if (scenario === "another thread")
+      store.observe({ ...latest, rootId: hex("e") });
+    if (
+      scenario === "sync queued before reply" ||
+      scenario === "sync queued before expiry"
+    ) {
+      await vi.advanceTimersByTimeAsync(50);
+      void store.syncIfStale(FOCUS_SYNC_FLOOR_MS);
+      if (scenario === "sync queued before reply") store.observe(reply);
+    }
+    if (scenario === "slow focus" || scenario === "sync queued after expiry")
+      await vi.advanceTimersByTimeAsync(800);
+    if (scenario === "sync queued after expiry") void store.sync();
+    gate.release();
+    await focus;
+    if (scenario.startsWith("sync queued"))
+      expect(relay.reads().slice(1)).toHaveLength(2);
+  }
+  await vi.advanceTimersByTimeAsync(2000);
+  await store.whenRead();
+  expect(row(store, `thread:${ROOT}`)?.unread).toBe(true);
+  expect(relay.reads().slice(1)).toHaveLength(reads);
+});
+
+test.each(["matching", "stale"])(
+  "a retried full load with a %s DM preview only reads again for an uncovered reply",
+  async (preview) => {
+    vi.useFakeTimers();
+    const relay = scriptedRelay();
+    const store = createTestStore({
+      host: relay.host,
+      storage: memoryStorage(),
+      postWriteSyncDebounceMs: 1000,
+    });
+    relay.read({}, { status: 503, headers: { "retry-after": "10" } });
+    await store.sync();
+    const reply = { ...message, channelId: DM, rootId: ROOT, knownDm: true };
+    const latest = preview === "matching" ? reply : { ...reply, id: hex("d") };
+    relay.read(firstPage([threadRow(ROOT, DM, { preview: reply.id })]));
+    relay.read({
+      rows: [threadRow(ROOT, DM, { preview: latest.id })],
+      marker: "101.0",
+    });
+    await vi.advanceTimersByTimeAsync(9500);
+    store.observe(reply);
+    const { request } = relay.host;
+    const gate = holdReads(relay);
+    await vi.advanceTimersByTimeAsync(500);
+    await gate.arrived();
+    relay.host.request = request;
+    if (preview === "stale") store.observe(latest);
+    gate.release();
+    await store.whenRead();
+    // A live overlay makes the two local previews indistinguishable.
+    expect(store.snapshot().rows.get(`thread:${ROOT}`)).toMatchObject({
+      preview: { id: latest.id },
+    });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(relay.reads().map(({ path }) => path)).toEqual([
+      "/me/activity?limit=500",
+      "/me/activity?limit=500",
+      ...(preview === "stale" ? ["/me/activity?since=100.5"] : []),
+    ]);
+  },
+);
+
 test("a message sent here reads an unread row at once, then checks with the relay in case it was manually unread", async () => {
   const mine = {
     ...message,

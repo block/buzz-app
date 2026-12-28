@@ -1473,8 +1473,12 @@ export const test = base.extend({
           kinds: [13535],
           authors: [getPublicKey(relayKey)],
           limit: 1,
+          ...(filter.since !== undefined ? { since: expect.any(Number) } : {}),
         });
-        return [identityArchives];
+        return filter.since !== undefined &&
+          identityArchives.created_at < filter.since
+          ? []
+          : [identityArchives];
       }
       if (filter.kinds?.includes(13534)) {
         // Relay-signed roster for archive consent; the viewer is a plain member.

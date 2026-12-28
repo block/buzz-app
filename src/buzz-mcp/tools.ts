@@ -42,8 +42,13 @@ import {
   referencedEmoji,
 } from "../features/relay/emoji";
 import { hasEventProof, newer } from "../features/relay/events";
-import { createIdentityArchives } from "../features/relay/identity-archives";
+import {
+  archivedSet,
+  createIdentityArchives,
+  type IdentityArchives,
+} from "../features/relay/identity-archives";
 import type { RelayReader } from "../features/relay/reader";
+import { abortable } from "../shared/abortable";
 import { normalizeName } from "../features/search/person-match";
 import {
   mentionStarts,
@@ -2567,6 +2572,53 @@ function messageLink(
   return buzzOpenUrl(buzz, communityOrigin) ?? buzz;
 }
 
+/** One conditional NIP-IA archive store per standalone client, so repeated tool
+ * calls ask only for snapshots newer than the held one. */
+const clientArchives = new WeakMap<
+  BuzzClient,
+  { authority: string; store: ReturnType<typeof createIdentityArchives> }
+>();
+
+function toolArchiveReader(client: Pick<BuzzClient, "query">): RelayReader {
+  return {
+    async read(filters, options) {
+      const signal = options?.signal;
+      signal?.throwIfAborted();
+      const events = await abortable(
+        client.query(filters as readonly Filter[], {
+          ...(signal ? { signal } : {}),
+        }),
+        signal,
+      );
+      // The connection admits signed events; anything else is no evidence.
+      if (
+        !events.every((event) => hasEventProof(event as unknown as RelayEvent))
+      )
+        throw new Error("Unsigned archive snapshot");
+      return events as unknown as readonly RelayEvent[];
+    },
+  };
+}
+
+function standaloneArchives(
+  client: BuzzClient,
+  authority: string,
+): Pick<IdentityArchives, "read" | "supported"> {
+  let cached = clientArchives.get(client);
+  if (cached && cached.authority !== authority) {
+    cached.store.dispose();
+    cached = undefined;
+  }
+  if (!cached) {
+    cached = {
+      authority,
+      store: createIdentityArchives(toolArchiveReader(client), authority),
+    };
+    clientArchives.set(client, cached);
+  }
+  return cached.store.queries;
+}
+
 /** One call's helpers, so lookups it repeats are made once. */
 class Tools {
   private readonly cache = new Map<string, Promise<unknown>>();
@@ -3296,62 +3348,76 @@ class Tools {
 
   /** The relay's signed NIP-IA archive list, its key learned and the list
    * read fresh by `deadline`; undefined when it can't be, so callers
-   * fail open. Only the relay's NIP-11 self key signs it: the standalone
-   * lookup, or the app's signing authority, never its contact key. A host that
-   * gives neither can't tell; a relay with no self key archives no one. */
+   * fail open. Only the relay's NIP-11 self key signs it: the app's shared
+   * store, the standalone lookup, or the app's signing authority, never its
+   * contact key. A host that gives none can't tell; a relay with no self key
+   * archives no one. */
   async archivedIdentities(
     deadline: number,
     lookup = this.relayAuthorLookup(),
   ): Promise<ReadonlySet<string> | undefined> {
     const client = this.client;
-    if (!lookup && !("signingAuthority" in client)) return undefined;
+    if (!client.archives && !lookup && !("signingAuthority" in client))
+      return undefined;
     let late = false;
-    let archives: ReturnType<typeof createIdentityArchives> | undefined;
     const read = async () => {
-      const authority = lookup ? await lookup : client.signingAuthority;
-      if (!authority) return new Set<string>();
-      if (late) return undefined;
-      archives = createIdentityArchives(
-        {
-          async read(filters, options) {
-            const signal = options?.signal;
-            const events = await new Promise<readonly BuzzEvent[]>(
-              (resolve, reject) => {
-                const stop = () => reject(signal?.reason);
-                signal?.addEventListener("abort", stop, { once: true });
-                client
-                  .query(filters as readonly Filter[])
-                  .then(resolve, reject);
-              },
-            );
-            // The connection admits signed events; anything else is no evidence.
-            if (
-              !events.every((event) =>
-                hasEventProof(event as unknown as RelayEvent),
-              )
-            )
-              throw new Error("Unsigned archive snapshot");
-            return events as unknown as readonly RelayEvent[];
-          },
-        } as RelayReader,
-        authority,
-      );
-      await archives.queries.refresh();
-      const snapshot = archives.queries.snapshot();
+      const resolveAuthority = async (): Promise<
+        { ok: true; authority: string | null | undefined } | { ok: false }
+      > => {
+        if (!lookup && !("signingAuthority" in client)) return { ok: false };
+        try {
+          return {
+            ok: true,
+            authority: lookup ? await lookup : client.signingAuthority,
+          };
+        } catch {
+          return { ok: false };
+        }
+      };
+      if (client.archives) {
+        if (!client.archives.supported) return new Set<string>();
+        const snapshot = await client.archives.read({ deadline });
+        if (snapshot.status === "ready") return archivedSet(snapshot.archived);
+        if (late || Date.now() >= deadline) return undefined;
+        // If the owner's session is paused or refused, fall back to the
+        // agent's own archive query while time remains.
+        const resolved = await resolveAuthority();
+        if (
+          !resolved.ok ||
+          !resolved.authority ||
+          late ||
+          Date.now() >= deadline
+        )
+          return undefined;
+        const fallback = standaloneArchives(client, resolved.authority);
+        if (!fallback.supported) return undefined;
+        const retry = await fallback.read({ deadline });
+        return retry.status === "ready"
+          ? archivedSet(retry.archived)
+          : undefined;
+      }
+      const resolved = await resolveAuthority();
+      if (!resolved.ok) return undefined;
+      if (!resolved.authority) return new Set<string>();
+      if (late || Date.now() >= deadline) return undefined;
+      const archives = standaloneArchives(client, resolved.authority);
+      if (!archives.supported) return new Set<string>();
+      const snapshot = await archives.read({ deadline });
       return snapshot.status === "ready"
-        ? new Set(snapshot.archived)
+        ? archivedSet(snapshot.archived)
         : undefined;
     };
     try {
       return await within(
         deadline,
-        read().catch(() => undefined),
+        read().catch((error) => {
+          if (!late) throw error;
+          return undefined;
+        }),
         undefined,
       );
     } finally {
       late = true;
-      // Aborts a read still held open.
-      archives?.dispose();
     }
   }
 

@@ -36,6 +36,13 @@ const client = nodeClient({
   ...(auth ? { auth } : {}),
   root: process.env.BUZZ_MCP_ROOT?.trim() || process.cwd(),
 });
+// One client object for the process so process-scoped caches (such as the
+// conditional NIP-IA archive store) stay shared across tool calls.
+const toolClient = {
+  ...client,
+  relayAuthorLookup,
+  verifiedProfileAuthority: lookup.verifiedProfileAuthority,
+};
 const context = channel ? { channel } : {};
 
 serveStdio(() => {
@@ -74,16 +81,7 @@ serveStdio(() => {
                     tool.name,
                     args,
                   )
-                : callTool(
-                    {
-                      ...client,
-                      relayAuthorLookup,
-                      verifiedProfileAuthority: lookup.verifiedProfileAuthority,
-                    },
-                    context,
-                    tool.name,
-                    args,
-                  )),
+                : callTool(toolClient, context, tool.name, args)),
             ),
           };
         } catch (error) {

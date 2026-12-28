@@ -38,6 +38,7 @@ import { RejectedLinkNotice } from "../features/navigation/RejectedLinkNotice";
 import { JoinedLinksContext } from "../features/navigation/JoinedLinksContext";
 import { ExternalAuthorizationDialog } from "../features/agents/ExternalAuthorizationDialog";
 import { MediaMenuDownloadNotice } from "../features/messages/MediaDownloadAction";
+import { MessagePreviewProvider } from "../features/conversation/MessagePreviewContent";
 import { ReportMessageProvider } from "../features/messages/ReportMessageDialog";
 import { CreationReview } from "../bundled/agents/CreationReview";
 import { UpdateReview } from "../bundled/agents/UpdateReview";
@@ -249,9 +250,11 @@ function ConnectedApp({ services }: { services: AppServices }) {
           navigation={services.navigation}
         >
           <ReportMessageProvider relay={services.relay}>
-            <JoinedLinksContext value={services.joinedLinks}>
-              <ConnectedAppContent services={services} />
-            </JoinedLinksContext>
+            <MessagePreviewProvider messages={services.conversation.messages}>
+              <JoinedLinksContext value={services.joinedLinks}>
+                <ConnectedAppContent services={services} />
+              </JoinedLinksContext>
+            </MessagePreviewProvider>
           </ReportMessageProvider>
         </PluginUpdates>
       </AgentsContext.Provider>

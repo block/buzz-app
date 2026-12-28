@@ -47,6 +47,8 @@ export type ThreadScrollControllerOptions = {
   onLanded?: (() => void) | undefined;
   /** Optional callback after a ResizeObserver delivery reconciles geometry. */
   onResize?: (() => void) | undefined;
+  /** Whether scrolling near the end automatically follows incoming replies. Defaults to true. */
+  followBottom?: boolean | undefined;
 };
 
 export type ThreadCommitOptions = Readonly<{
@@ -100,6 +102,7 @@ export class ThreadScrollController {
     | undefined;
   private readonly onLanded: (() => void) | undefined;
   private readonly onResize: (() => void) | undefined;
+  private readonly followBottom: boolean;
 
   private frame: ThreadVirtualFrame = EMPTY_FRAME;
   private listeners = new Set<() => void>();
@@ -147,6 +150,7 @@ export class ThreadScrollController {
     this.tallLatest = options.tallLatest;
     this.onLanded = options.onLanded;
     this.onResize = options.onResize;
+    this.followBottom = options.followBottom ?? true;
   }
 
   getSnapshot = (): ThreadVirtualFrame => this.frame;
@@ -528,7 +532,7 @@ export class ThreadScrollController {
    */
   scrollToOwner(
     ownerId: string,
-    desiredTop = 0,
+    desiredTop: number | "nearest" = 0,
     leavePositioning = false,
   ): boolean {
     this.flushPending(false);
@@ -545,9 +549,17 @@ export class ThreadScrollController {
     this.onNavigate?.();
     const keepPositioning = !leavePositioning && this.mode === "positioning";
     this.navigate(keepPositioning ? "positioning" : "reading");
+    const ownerStart = this.origin + this.layout.start(idx);
+    const currentTop = this.legal();
     const target = Math.max(
       0,
-      this.origin + this.layout.start(idx) - desiredTop,
+      desiredTop === "nearest"
+        ? ownerStart >= currentTop + el.clientHeight
+          ? ownerStart - el.clientHeight
+          : ownerStart + this.layout.size(idx) <= currentTop
+            ? ownerStart + this.layout.size(idx)
+            : currentTop
+        : ownerStart - desiredTop,
     );
     this.writeScroll("instant", target);
     this.positioningTargetId = keepPositioning ? resolvedId : undefined;
@@ -929,7 +941,7 @@ export class ThreadScrollController {
     }
     // Pure proximity (< 80 px): a following reader stays following regardless
     // of direction; a reading reader scrolling down into < 80 px enters follow.
-    if (delta > 0) {
+    if (delta > 0 && this.followBottom) {
       this.mode = "following";
     }
     if (this.mode === "following") {

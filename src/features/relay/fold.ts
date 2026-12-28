@@ -585,10 +585,10 @@ export function foldMessages(
       if (!attachmentNames.has(url)) attachmentNames.set(url, name);
     const authorId = messageAuthor(event, signingAuthority);
     const mediaTargets = event.tags.filter(
-      (tag) => tag.length === 2 && tag[0] === MEDIA_TARGET_TAG,
+      (tag) => tag[0] === MEDIA_TARGET_TAG,
     );
     const mediaTargetUrl =
-      mediaTargets.length === 1
+      mediaTargets.length === 1 && mediaTargets[0]?.length === 2
         ? safeMessageUrl(mediaTargets[0]?.[1] ?? "")
         : undefined;
     const pluginRequest = pluginRequestId(event);
@@ -617,7 +617,9 @@ export function foldMessages(
         threadRootId: thread?.rootId,
         replyParentId: thread?.parentId,
         ...(broadcast && thread ? { channelBroadcast: true as const } : {}),
-        ...(mediaTargetUrl ? { mediaTargetUrl } : {}),
+        ...(mediaTargets.length
+          ? { mediaTargetUrl: mediaTargetUrl ?? null }
+          : {}),
         sentFromThread: sentFromThread(event),
         authorId,
         ...(authorId !== event.pubkey ? { signerId: event.pubkey } : {}),

@@ -1331,15 +1331,92 @@ test.describe("a thread left for another channel", () => {
       );
       // Reading starts once the line is decided.
       await expect.poll(unread).toBeLessThan(21);
-      if (act === "waits" || act === "retries a failed read")
+      // The end, where sending took the reader, would read the lost ones too.
+      if (["waits", "retries a failed read", "sends"].includes(act))
         await expect(text("Lost on the way 1")).toBeInViewport();
       else expect(Math.abs((await top()) - left)).toBeLessThan(2);
       await expect(text("While it reads")).toHaveCount(1);
       await expect(text("Half a reply")).toHaveCount(1);
-      // Their own reply took the sender to the end.
-      if (act !== "sends") await wheel(page, 5000, history);
+      await wheel(page, 5000, history);
       await expect.poll(unread).toBe(0);
     });
+
+  test("returns to its end, then stays at the line when its read finds more below", async ({
+    page,
+    app,
+  }) => {
+    await page.clock.install();
+    await open(page, app, { cold: true });
+    const root = app.histories
+      .get("primary/alpha")
+      .find((row) => row.content === "Thread root 1");
+    const panel = page.getByRole("complementary", {
+      name: "Thread",
+      exact: true,
+    });
+    const history = panel.getByLabel("Thread messages");
+    const arrived = panel.getByText("Arrived", { exact: true });
+    const unread = () =>
+      page.evaluate(
+        (rootId) =>
+          window.fixtureRelay.snapshot().session.unread.snapshot({
+            kind: "thread",
+            channelId: "alpha",
+            rootId,
+          }).observedCount,
+        root.id,
+      );
+    await page
+      .locator(`[data-channel-timeline] [data-message-id="${root.id}"]`)
+      .getByRole("button", { name: /^View thread:/ })
+      .click();
+    await expect.poll(unread).toBe(0);
+    await page.locator("button[data-channel-id=beta]").click();
+    await expect(
+      page.getByRole("textbox", { name: "Message #Beta", exact: true }),
+    ).toBeFocused();
+    let at = Math.floor(Date.now() / 1000) - 60;
+    const reply = (content, live) =>
+      app.append(
+        "primary",
+        "alpha",
+        content,
+        live,
+        false,
+        root.id,
+        undefined,
+        [],
+        at++,
+      );
+    reply("Arrived", true);
+    for (let n = 1; n <= 20; n++) reply(`Lost after it ${n}`, false);
+    await expect.poll(unread).toBe(1);
+    let release;
+    const held = new Promise((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/api/relay/primary/query", async (route) => {
+      if (
+        route
+          .request()
+          .postDataJSON()
+          ?.find?.((f) => f.thread_window && f["#e"]?.[0] === root.id)
+      )
+        await held;
+      await route.fallback();
+    });
+    await page.locator("button[data-channel-id=alpha]").click();
+    await expect(arrived).toBeInViewport();
+    await history.hover();
+    release();
+    await expect(history).toContainText("Lost after it 20");
+    // Long enough for the replies in view to be read, but not those below.
+    await page.clock.runFor(1500);
+    await expect(arrived).toBeInViewport();
+    expect(await unread()).toBeGreaterThan(0);
+    await wheel(page, 5000, history);
+    await expect.poll(unread).toBe(0);
+  });
 });
 
 // A link to a message reads only the conversation it focuses: the channel's

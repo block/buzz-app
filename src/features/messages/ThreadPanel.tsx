@@ -607,6 +607,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
           exact,
           openedRoot: openedRoot(navigation, threadRootId),
           reading: true,
+          toUnread: true,
           latestOwn: replyBox,
           ...(localOnly && { localOnly }),
         });
@@ -750,6 +751,7 @@ function OwnedThreadPanel({
         exact,
         openedRoot: openedRoot(navigation, threadRootId),
         reading: true,
+        toUnread: true,
         latestOwn: replyBox,
         ...(localOnly && { localOnly }),
         ...(subthreadId ? { subthread: true } : {}),
@@ -1486,9 +1488,10 @@ function ThreadMessages({
     id?: string | null;
     failed?: true;
     shown?: string | null | undefined;
-    /** `shown` is where a closed view's rows put the line. This view's own
-     * rows still decide it, and nothing is read until they have. */
-    early?: true | undefined;
+    /** The replies a closed view showed, when `shown` is where they put the
+     * line. This view's own rows still decide it, and nothing is read until
+     * they have. */
+    early?: ThreadSnapshot["replies"] | undefined;
   }>(() => ({ opening, ...(localOnly && { id: null }) }));
   // A route can arrive after its opening already showed a line; keep that line
   // on screen until the new decision replaces it, rather than blinking it out.
@@ -2198,7 +2201,7 @@ function ThreadMessages({
     // unread known, this view's own rows decide it.
     if (known && snapshot.resumed) {
       if (first && !early)
-        setBoundary({ ...boundary, shown: first.id, early: true });
+        setBoundary({ ...boundary, shown: first.id, early: snapshot.replies });
       return;
     }
     // With unread known in the thread, only a thread-wide read reaching the
@@ -2238,8 +2241,16 @@ function ThreadMessages({
     const next = { ...boundary, id: first?.id ?? null };
     // An early line leaves the view as it is once the reader has acted, or when
     // it stays where it was. Then only a view at the end is put back there: the
-    // browser can clamp it while the rows are replaced.
-    if (placedEarly.current !== undefined) {
+    // browser can clamp it while the rows are replaced. But the end reads every
+    // reply, so a view there goes to the line if the read found unread ones.
+    const missed =
+      controller.following &&
+      snapshot.replies.some(
+        ({ id }) =>
+          !boundary.early?.some((row) => row.id === id) &&
+          session.unread.attention(channelId, id).unread,
+      );
+    if (placedEarly.current !== undefined && !missed) {
       if (placedEarly.current !== intent.current) placed.current = next;
       else if (next.id === boundary.shown) {
         placed.current = next;

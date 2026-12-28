@@ -425,6 +425,7 @@ it("allocates only after commit and disposes distinct owned views under StrictMo
       {
         exact: false,
         reading: true,
+        toUnread: true,
         latestOwn: expect.any(Function),
       },
     ],
@@ -434,6 +435,7 @@ it("allocates only after commit and disposes distinct owned views under StrictMo
       {
         exact: false,
         reading: true,
+        toUnread: true,
         latestOwn: expect.any(Function),
       },
     ],
@@ -3221,6 +3223,7 @@ it("inline Inbox reveal opts into exact reader and composes origin action withou
   expect(h.thread).toHaveBeenCalledWith("channel", row.id, {
     exact: true,
     reading: true,
+    toUnread: true,
     latestOwn: expect.any(Function),
   });
   const thread = screen.getByRole("complementary", { name: "Thread" });
@@ -3886,6 +3889,7 @@ it("a retained reader reveals its exact selected message, again for each new req
   expect(h.thread).toHaveBeenCalledWith("channel", reply.id, {
     exact: true,
     reading: true,
+    toUnread: true,
     latestOwn: expect.any(Function),
   });
   const revealedReply = () =>

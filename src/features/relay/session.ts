@@ -5184,6 +5184,9 @@ export function createRelaySession(
         subthread?: boolean;
         /** A person reads this view: see createThreadView's `recover`. */
         reading?: boolean;
+        /** The view places its reader at the first unread reply, so a resumed
+         * one reads back to it. */
+        toUnread?: boolean;
         /** Whether to look up the viewer's latest message when it is not
          * loaded, for a reply box that starts from it. Asked each time. See
          * `ThreadSnapshot.earlierOwn`. */
@@ -5253,8 +5256,7 @@ export function createRelaySession(
         admit: options?.exact ? (events) => accept(events, false) : undefined,
         seed,
         resume,
-        // The panel places a reader at the first unread reply.
-        resumeThrough: options?.reading
+        resumeThrough: options?.toUnread
           ? () =>
               unreadCapability.snapshot({
                 kind: "thread",

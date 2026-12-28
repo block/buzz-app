@@ -60,31 +60,19 @@ export const teamRoute = (value: JsonValue | undefined) =>
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
   );
 
-/** An agent of yours to open on a named tab, as `{ agent: pubkey, tab }`. */
-function agentTabRoute(
-  value: JsonValue | undefined,
-  tab: "memory" | "settings",
-) {
+/** An agent of yours to open on its Memory tab, as
+ * `{ agent: pubkey, tab: "memory" }`. */
+export function agentMemoryRoute(value: JsonValue | undefined) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
   const params = value as Readonly<Record<string, JsonValue>>;
   const agent = params.agent;
   return Object.keys(params).length === 2 &&
-    params.tab === tab &&
+    params.tab === "memory" &&
     typeof agent === "string" &&
     /^[0-9a-f]{64}$/.test(agent)
     ? agent
     : undefined;
 }
-
-/** An agent of yours to open on its Memory tab, as
- * `{ agent: pubkey, tab: "memory" }`. */
-export const agentMemoryRoute = (value: JsonValue | undefined) =>
-  agentTabRoute(value, "memory");
-
-/** An agent of yours to open on its Settings tab, as
- * `{ agent: pubkey, tab: "settings" }`. */
-export const agentSettingsRoute = (value: JsonValue | undefined) =>
-  agentTabRoute(value, "settings");
 
 /** The Your teams tab, as `{ tab: "teams" }`. */
 export function teamsTabRoute(value: JsonValue | undefined) {
@@ -115,7 +103,6 @@ export const availableAgentProviderRoute = (value: JsonValue) =>
       agentRoute(value) ??
       teamRoute(value) ??
       agentMemoryRoute(value) ??
-      agentSettingsRoute(value) ??
       agentCardRoute(value),
   ) || teamsTabRoute(value);
 
@@ -134,13 +121,6 @@ export const agentMemoryTarget = (pubkey: string) =>
   ({
     ...agentTarget(pubkey),
     route: { version: 1, params: { agent: pubkey, tab: "memory" } },
-  }) as const;
-
-/** The Agents page with `pubkey` open on its Settings tab. */
-export const agentSettingsTarget = (pubkey: string) =>
-  ({
-    ...agentTarget(pubkey),
-    route: { version: 1, params: { agent: pubkey, tab: "settings" } },
   }) as const;
 
 export function agentProviderTarget(

@@ -47,8 +47,6 @@ export function AgentTabs(props: {
   initialTranscript?: TranscriptRequest | undefined;
   /** Each new value shows the Memory tab, as choosing it would. */
   memoryRequest?: string | undefined;
-  /** Each new value shows the Settings tab, as choosing it would. */
-  settingsRequest?: string | undefined;
   close?: (() => void) | undefined;
   openConversation?: AgentViewProps["openConversation"];
   openLink?: ((target: string) => boolean) | undefined;
@@ -87,7 +85,7 @@ export function AgentTabs(props: {
   ];
   const memory = sections.some((section) => section.value === "agent:memory");
   const [tab, setTab] = useState<string>(
-    props.showSettings || props.settingsRequest
+    props.showSettings
       ? "agent:management"
       : props.memoryRequest && memory
         ? "agent:memory"
@@ -133,9 +131,6 @@ export function AgentTabs(props: {
   useEffect(() => {
     if (props.memoryRequest) requestMemory();
   }, [props.memoryRequest]);
-  useEffect(() => {
-    if (props.settingsRequest) requestSettings();
-  }, [props.settingsRequest]);
   useEffect(() => {
     if (props.showSettings) requestSettings();
   }, [props.showSettings]);

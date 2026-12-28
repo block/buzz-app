@@ -4,8 +4,6 @@ import {
   agentProviderRoute,
   agentProviderTarget,
   agentRoute,
-  agentSettingsRoute,
-  agentSettingsTarget,
   agentTarget,
   availableAgentProviderRoute,
   historyRoute,
@@ -111,16 +109,4 @@ it("admits team routes and their version addresses", () => {
   for (const invalid of [{ team: "x" }, { team: id, extra: 1 }])
     expect(teamRoute(invalid)).toBeUndefined();
   expect(teamRoute({ agent: "a".repeat(64) })).toBeUndefined();
-});
-
-it("admits an agent's Settings tab route", () => {
-  const pubkey = "a".repeat(64);
-  const target = agentSettingsTarget(pubkey);
-  expect(agentSettingsRoute(target.route.params)).toBe(pubkey);
-  expect(availableAgentProviderRoute(target.route.params)).toBe(true);
-  expect(agentRoute(target.route.params)).toBeUndefined();
-  expect(
-    agentSettingsRoute({ agent: pubkey, tab: "settings", extra: true }),
-  ).toBeUndefined();
-  expect(agentSettingsRoute({ agent: pubkey, tab: "memory" })).toBeUndefined();
 });

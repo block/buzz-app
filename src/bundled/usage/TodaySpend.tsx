@@ -16,6 +16,7 @@ import {
   MenuNote,
   MenuSection,
   MenuTrailing,
+  useValueAtMenuOpen,
 } from "../../shared/design-system/ui/Menu";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import {
@@ -46,6 +47,20 @@ const spoken = (total: Total) =>
     : `${total.partial ? "about " : ""}${cost(total.value)}`;
 const agentLabel = (name: string, total: Total) =>
   `${name}, ${spoken(total)}. Open in Agents`;
+const entryKey = (entry: Stats["agents"][number]) =>
+  `${entry.agent.key}:${entry.harness}`;
+
+/** Keeps the listed agent keys from when the popup or submenu opened so live
+ * updates don't shift rows under the pointer or drop the focused row. */
+function useOrderAtOpen(keys: readonly string[], open?: boolean) {
+  const menuOrder = useValueAtMenuOpen(keys);
+  const [saved, setSaved] = useState({ open, keys });
+  if (open === undefined) return menuOrder;
+  if (open === saved.open) return saved.keys;
+  const next = { open, keys: open ? keys : saved.keys };
+  setSaved(next);
+  return next.keys;
+}
 
 type SpendAgents = Pick<Agents, "relay">;
 
@@ -109,6 +124,7 @@ export function TodaySpend({
           result={result}
           agents={agents}
           onSelectAgent={selectAgent}
+          open={open}
         />
         <div className={styles.spendFooter}>
           <span className={styles.label}>Estimated at list prices</span>
@@ -201,14 +217,28 @@ function SpendList({
   result,
   agents,
   onSelectAgent,
+  open,
   menu,
 }: {
   result: Stats;
   agents: SpendAgents;
   onSelectAgent: (agent: Agent) => void;
+  open?: boolean;
   menu?: boolean;
 }) {
-  const listed = result.agents.slice(0, SHOWN_AGENTS);
+  const order = useOrderAtOpen(
+    result.agents.slice(0, SHOWN_AGENTS).map(entryKey),
+    open,
+  );
+  const byKey = new Map(result.agents.map((entry) => [entryKey(entry), entry]));
+  const pinned = new Set(order);
+  const listed = [
+    ...order.flatMap((key) => {
+      const entry = byKey.get(key);
+      return entry ? [entry] : [];
+    }),
+    ...result.agents.filter((entry) => !pinned.has(entryKey(entry))),
+  ].slice(0, SHOWN_AGENTS);
   const more = result.agents.length - listed.length;
   if (!listed.length) return null;
   if (menu) {
@@ -216,7 +246,7 @@ function SpendList({
       <>
         {listed.map((entry) => (
           <MenuItem
-            key={`${entry.agent.key}:${entry.harness}`}
+            key={entryKey(entry)}
             label={entry.agent.name}
             aria-label={agentLabel(entry.agent.name, entry.cost)}
             onClick={() => onSelectAgent(entry.agent)}
@@ -243,10 +273,7 @@ function SpendList({
   return (
     <ul className={styles.spendList} aria-label="By agent">
       {listed.map((entry) => (
-        <li
-          key={`${entry.agent.key}:${entry.harness}`}
-          className={styles.spendItem}
-        >
+        <li key={entryKey(entry)} className={styles.spendItem}>
           <NavigationItem
             icon={<AgentAvatar agent={entry.agent} agents={agents} />}
             label={entry.agent.name}

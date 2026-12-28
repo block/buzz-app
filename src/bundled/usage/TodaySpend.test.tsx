@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -15,6 +16,7 @@ import type {
   RegisteredAgentType,
   SessionUsage,
 } from "../../features/agents/service";
+import { reportUsage } from "../../features/agents/session-usage";
 import { ComposerMenuRow } from "../../features/conversation/ComposerMenuRow";
 import type {
   ComposerTool,
@@ -27,7 +29,7 @@ import {
   MenuRoot,
   MenuTrigger,
 } from "../../shared/design-system/ui/Menu";
-import { agentSettingsTarget } from "../agents/routes";
+import { agentTarget } from "../agents/routes";
 import { apply } from "./index";
 import { todayStore } from "./today";
 import { SHOWN_AGENTS, TodaySpend, TodaySpendRow } from "./TodaySpend";
@@ -126,7 +128,7 @@ function fakeRelay(
   } as unknown as RelayData;
 }
 
-it("shows today's total, each agent's share, and opens Usage or an agent's Settings", async () => {
+it("shows today's total, each agent's share, and opens Usage or an agent in Agents", async () => {
   const user = userEvent.setup();
   const open = vi.fn<Navigation["open"]>(async () => ({ status: "opened" }));
   const pixel = agent("Pixel", {
@@ -183,7 +185,7 @@ it("shows today's total, each agent's share, and opens Usage or an agent's Setti
       within(list).getByRole("button", { name: "Fizz, $1.38. Open in Agents" }),
     );
     expect(open).toHaveBeenCalledWith({
-      ...agentSettingsTarget(fizz.pubkey),
+      ...agentTarget(fizz.pubkey),
       scope: {
         viewer: fizz.owner,
         communityOrigin: "https://beta.example.org",
@@ -436,6 +438,146 @@ it("lists the costliest agents, and points to Usage for the rest", async () => {
   expect(screen.getAllByRole("listitem")).toHaveLength(SHOWN_AGENTS + 1);
   expect(screen.getByText("2 more")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Open Usage" })).toBeTruthy();
+});
+
+it("keeps row order fixed while open as live spend updates, then re-ranks on reopen", async () => {
+  const user = userEvent.setup();
+  const list = Array.from({ length: SHOWN_AGENTS + 1 }, (_, index) =>
+    agent(`Agent ${index + 1}`, {
+      pubkey: String(index + 1)
+        .repeat(64)
+        .slice(0, 64),
+    }),
+  );
+  const agents = host(list, (entry) => [
+    session(entry.name, 6 - list.indexOf(entry)),
+  ]);
+  const store = todayStore(agents);
+  const at = new Date().setMinutes(0, 0, 0);
+  const live = (requestId: string, usd: number) => ({
+    at,
+    requestId,
+    model: "example-unpriced-model",
+    tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+    cost: { usd, source: "test" },
+  });
+
+  try {
+    render(
+      <TodaySpend
+        store={store}
+        agents={agents}
+        openAgent={vi.fn()}
+        openUsage={vi.fn()}
+      />,
+    );
+    await user.click(
+      await screen.findByRole("button", { name: /Estimated agent spend/ }),
+    );
+    const popupList = await screen.findByRole("list", { name: "By agent" });
+    const fifth = within(popupList).getByRole("button", {
+      name: "Agent 5, $2.00. Open in Agents",
+    });
+    fifth.focus();
+
+    // Agent 6 overtakes everyone and Agent 2 overtakes Agent 1 while open.
+    const second = list[1];
+    const sixth = list[5];
+    if (!second || !sixth) throw new Error("expected six agents");
+    act(() => {
+      reportUsage(sixth.key, live("req-6", 20));
+      reportUsage(second.key, live("req-2", 10));
+    });
+
+    expect(
+      within(popupList)
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual([
+      "Agent 1, $6.00. Open in Agents",
+      "Agent 2, $15.00. Open in Agents",
+      "Agent 3, $4.00. Open in Agents",
+      "Agent 4, $3.00. Open in Agents",
+      "Agent 5, $2.00. Open in Agents",
+    ]);
+    expect(document.activeElement).toBe(fifth);
+    expect(within(popupList).getByText("1 more")).toBeTruthy();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByRole("list", { name: "By agent" })).toBeNull(),
+    );
+    await user.click(
+      screen.getByRole("button", { name: /Estimated agent spend/ }),
+    );
+    const reopened = await screen.findByRole("list", { name: "By agent" });
+    expect(
+      within(reopened)
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual([
+      "Agent 6, $21.00. Open in Agents",
+      "Agent 2, $15.00. Open in Agents",
+      "Agent 1, $6.00. Open in Agents",
+      "Agent 3, $4.00. Open in Agents",
+      "Agent 4, $3.00. Open in Agents",
+    ]);
+  } finally {
+    store.dispose();
+  }
+});
+
+it("keeps row order fixed while the tool submenu is open as live spend updates", async () => {
+  const user = userEvent.setup();
+  const first = agent("Nova", { pubkey: "a".repeat(64) });
+  const second = agent("Kestrel", { pubkey: "b".repeat(64) });
+  const agents = host([first, second], (entry) => [
+    session(entry.name, entry.name === "Nova" ? 5 : 2),
+  ]);
+  const store = todayStore(agents);
+  await store.refresh();
+
+  try {
+    render(
+      <MenuRoot defaultOpen>
+        <MenuTrigger render={<button type="button">More tools</button>} />
+        <MenuPopup>
+          <TodaySpendRow
+            store={store}
+            agents={agents}
+            openAgent={vi.fn()}
+            openUsage={vi.fn()}
+            Row={ComposerMenuRow}
+          />
+        </MenuPopup>
+      </MenuRoot>,
+    );
+    await user.hover(await screen.findByRole("menuitem", { name: /^Today/ }));
+    await screen.findByRole("menuitem", {
+      name: "Nova, $5.00. Open in Agents",
+    });
+
+    act(() => {
+      reportUsage(second.key, {
+        at: new Date().setMinutes(0, 0, 0),
+        requestId: "req-kestrel",
+        model: "example-unpriced-model",
+        tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+        cost: { usd: 10, source: "test" },
+      });
+    });
+
+    const items = screen
+      .getAllByRole("menuitem")
+      .map((item) => item.getAttribute("aria-label"))
+      .filter((label): label is string => Boolean(label?.endsWith("Agents")));
+    expect(items).toEqual([
+      "Nova, $5.00. Open in Agents",
+      "Kestrel, $12.00. Open in Agents",
+    ]);
+  } finally {
+    store.dispose();
+  }
 });
 
 it("shows nothing without an agent on this computer", async () => {

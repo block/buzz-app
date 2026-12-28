@@ -4,7 +4,7 @@ import type { Agent, Agents } from "../../features/agents/service";
 import type { Navigation } from "../../features/navigation/controller";
 import type { RelayData } from "../../features/relay/service";
 import { ChartBarIcon } from "../../shared/design-system/icons";
-import { agentSettingsTarget } from "../agents/routes";
+import { agentTarget } from "../agents/routes";
 import { TodaySpend, TodaySpendRow } from "./TodaySpend";
 import { todayStore } from "./today";
 import { scopeOf, UsagePage } from "./UsagePage";
@@ -37,7 +37,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     });
   const openAgent = (agent: Agent) =>
     void navigation.open({
-      ...agentSettingsTarget(agent.pubkey),
+      ...agentTarget(agent.pubkey),
       scope: scopeOf(agent),
     });
   // Every composer shows it beside Send, a thread's too: an inline thread

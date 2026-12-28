@@ -39,7 +39,7 @@ test("today's agent spend shows beside Send and opens Usage", async ({
   await agentRow.click();
   await expect(agents).toBeHidden();
   await expect(
-    page.getByRole("tab", { name: "Settings", selected: true }),
+    page.getByRole("tablist", { name: "Local tester sections", exact: true }),
   ).toBeVisible();
 
   await open(page, app);

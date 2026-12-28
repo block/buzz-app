@@ -396,6 +396,25 @@ function followLayout(element: HTMLElement, top: number) {
     element.dispatchEvent(new Event("virtua-scroll-adjust"));
 }
 
+// Built outside the timeline: it outlives renders, and would keep the one that
+// made it, along with that render's older callbacks.
+function verifiedRootReader(
+  queries: RelaySession,
+  channelId: string,
+  messageId: string | undefined,
+) {
+  return () => {
+    const current = queries.channels.window(channelId);
+    return current.status === "ready" &&
+      current.freshness === "verified" &&
+      current.rows.some(
+        (row) => row.id === messageId && !row.threadRootId && !row.delivery,
+      )
+      ? messageId
+      : undefined;
+  };
+}
+
 function renderedMessageId(noticeIds: ReadonlyMap<string, string>, id: string) {
   return noticeIds.get(id) ?? id;
 }
@@ -1768,9 +1787,7 @@ function Timeline({
   // fillViewport would each hold a render holding an older copy of the other,
   // keeping every render this timeline ever had.
   const shownRows = useRef({ rows, noticeIds });
-  useLayoutEffect(() => {
-    shownRows.current = { rows, noticeIds };
-  }, [rows, noticeIds]);
+  shownRows.current = { rows, noticeIds };
   const recordPosition = useCallback(
     (element: HTMLElement, layoutOwned = false) => {
       const { rows, noticeIds } = shownRows.current;
@@ -2137,16 +2154,10 @@ function Timeline({
     navigation?.target.kind === "conversation"
       ? navigation.target.messageId
       : undefined;
-  const verifiedRoot = useCallback(() => {
-    const current = queries.channels.window(channelId);
-    return current.status === "ready" &&
-      current.freshness === "verified" &&
-      current.rows.some(
-        (row) => row.id === linkMessage && !row.threadRootId && !row.delivery,
-      )
-      ? linkMessage
-      : undefined;
-  }, [queries, channelId, linkMessage]);
+  const verifiedRoot = useMemo(
+    () => verifiedRootReader(queries, channelId, linkMessage),
+    [queries, channelId, linkMessage],
+  );
   const offeringLink = useMessageLinkOffer(
     offerMessageLinks ? navigation : undefined,
     verifiedRoot,

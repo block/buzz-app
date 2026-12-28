@@ -64,7 +64,7 @@ test.describe("a long session", () => {
 
   // Callbacks from one render share its whole scope. One that outlives the
   // render can hold an older one, and so on, keeping every render since launch.
-  test("closed threads and left channels are released", async ({
+  test("closed threads, followed links and left channels are released", async ({
     page,
     app,
     browserName,
@@ -83,7 +83,9 @@ test.describe("a long session", () => {
           expression: `${type}.prototype`,
           objectGroup: "leak",
         });
-        // Collects garbage first.
+        // One collection can leave objects that a second one frees.
+        await cdp.send("HeapProfiler.collectGarbage");
+        await cdp.send("HeapProfiler.collectGarbage");
         const { objects } = await cdp.send("Runtime.queryObjects", {
           prototypeObjectId: prototype.objectId,
           objectGroup: "leak",
@@ -112,6 +114,27 @@ test.describe("a long session", () => {
           .click();
         await expect(thread).toBeHidden();
       };
+      // A message arrives linking to the one before it, and the link is followed.
+      let linked = app.append("primary", "alpha", "First linked message");
+      const followLink = async () => {
+        const target = linked;
+        linked = app.append(
+          "primary",
+          "alpha",
+          `See <buzz://message?channel=alpha&id=${target.id}>`,
+        );
+        const row = (id) =>
+          page.locator(
+            `[data-channel-timeline="alpha"] [data-message-id="${id}"]`,
+          );
+        // By keyboard: a late scroll can take a click away from the link.
+        await row(linked.id)
+          .getByRole("link", { name: "Fixture Reader in #Alpha", exact: true })
+          .press("Enter");
+        // The target takes focus once it has opened.
+        await expect(row(target.id)).toBeFocused();
+        await expect(row(target.id)).toBeInViewport();
+      };
       const switchChannels = async () => {
         await page.locator('button[data-channel-id="beta"]').click();
         await expect(
@@ -121,18 +144,23 @@ test.describe("a long session", () => {
         await expect(composer(page)).toBeVisible();
       };
 
-      for (let i = 0; i < 3; i++) await openThread();
-      const containers = await live("HTMLDivElement");
-      for (let i = 0; i < 8; i++) await openThread();
-      const keptContainers = (await live("HTMLDivElement")) - containers;
+      const kept = async (type, step) => {
+        for (let i = 0; i < 3; i++) await step();
+        const before = await live(type);
+        for (let i = 0; i < 8; i++) await step();
+        return (await live(type)) - before;
+      };
+      const threadsOnly = await kept("HTMLDivElement", openThread);
+      // Apart from the threads alone: a new message can release what they keep.
+      const threadsAndLinks = await kept("HTMLDivElement", async () => {
+        await openThread();
+        await followLink();
+      });
+      const signals = await kept("AbortSignal", switchChannels);
 
-      for (let i = 0; i < 3; i++) await switchChannels();
-      const signals = await live("AbortSignal");
-      for (let i = 0; i < 8; i++) await switchChannels();
-      const keptSignals = (await live("AbortSignal")) - signals;
-
-      expect(keptContainers).toBeLessThan(4);
-      expect(keptSignals).toBeLessThan(8);
+      expect.soft(threadsOnly, "closed threads").toBeLessThan(4);
+      expect.soft(threadsAndLinks, "with followed links").toBeLessThan(4);
+      expect.soft(signals, "left channels").toBeLessThan(8);
     } finally {
       await cdp.detach();
     }

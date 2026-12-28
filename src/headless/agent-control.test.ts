@@ -181,10 +181,15 @@ it("test_replayed_frame_is_rejected", async () => {
 });
 
 it("test_replay_cache_fails_closed_when_full", async () => {
-  const { decodeControl } = control();
-  for (let i = 0; i < 1024; i++)
+  const { decodeControl } = hostControl(
+    () => [agent],
+    fetch,
+    () => NOW,
+    4,
+  );
+  for (let i = 0; i < 4; i++)
     await decodeControl(agent, frame({ at: NOW - (i % 2) }));
   await expect(decodeControl(agent, frame())).rejects.toThrow(
     /already handled/,
   );
-}, 30_000);
+});

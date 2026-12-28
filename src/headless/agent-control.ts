@@ -39,12 +39,13 @@ export const secretOf = (key: string) =>
  * frames it refuses new ones rather than forget one that could replay. */
 class SeenFrames {
   #ids = new Map<string, number>();
+  constructor(private readonly limit: number) {}
   admit(id: string, at: number, now: number) {
     for (const [seen, when] of this.#ids) {
       if (when + FRESH_SECS >= now) break;
       this.#ids.delete(seen);
     }
-    if (this.#ids.has(id) || this.#ids.size >= SEEN_LIMIT) return false;
+    if (this.#ids.has(id) || this.#ids.size >= this.limit) return false;
     this.#ids.set(id, at);
     return true;
   }
@@ -56,8 +57,9 @@ export function hostControl(
   agents: () => readonly HostedAgent[],
   fetcher: typeof fetch = fetch,
   now: () => number = () => Math.floor(Date.now() / 1000),
+  limit = SEEN_LIMIT,
 ) {
-  const seen = new SeenFrames();
+  const seen = new SeenFrames(limit);
   const find = (pubkey: string) => {
     const agent = agents().find((item) => item.pubkey === pubkey);
     const owner = agent?.auth[1];

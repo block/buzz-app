@@ -1691,26 +1691,61 @@ it("opens resumed rows at their unread line, but lets nothing be read until its 
   expect(follows(lost.id)).toBe(true);
   expect(readable).toHaveBeenCalledOnce();
 });
-it("goes to a later request's unread reply after resumed rows' line has settled", () => {
+it.each([
+  ["after", true],
+  ["before", false],
+])(
+  "goes to a later request's unread reply %s resumed rows' line has settled",
+  (_when, settled) => {
+    const h = messagesHarness();
+    const { reply, unread, asOf } = unreadReplies(h);
+    const [first, second] = [reply("first", 2), reply("second", 3)];
+    unread.add(first.id).add(second.id);
+    asOf.set(2, new Set([second.id]));
+    h.snapshot.direction = "older";
+    h.snapshot.replies = [first, second];
+    h.snapshot.resumed = true;
+    h.render();
+    fireEvent.wheel(h.element, { deltaY: -1 });
+    h.scroll(0);
+    const settle = () => {
+      h.snapshot.resumed = undefined;
+      h.render();
+    };
+    if (settled) settle();
+    expect(h.element.scrollTop).toBe(0);
+
+    Object.assign(h.props as ThreadPanelProps, {
+      unreadRequest: { readThrough: 2 },
+    });
+    h.rerenderProps();
+    if (!settled) {
+      fireEvent.wheel(h.element, { deltaY: -1 });
+      h.scroll(0);
+      settle();
+    }
+    expect(h.element.scrollTop).toBe(300);
+  },
+);
+it("goes up to a live reply in a branch above resumed rows' line, which the end would read unseen", () => {
   const h = messagesHarness();
-  const { reply, unread, asOf } = unreadReplies(h);
-  const [first, second] = [reply("first", 2), reply("second", 3)];
-  unread.add(first.id).add(second.id);
-  asOf.set(2, new Set([second.id]));
+  const { reply, unread } = unreadReplies(h);
+  const [older, away] = [reply("older", 2), reply("away", 3)];
+  unread.add(away.id);
   h.snapshot.direction = "older";
-  h.snapshot.replies = [first, second];
+  h.snapshot.replies = [older, away];
   h.snapshot.resumed = true;
   h.render();
-  fireEvent.wheel(h.element, { deltaY: -1 });
-  h.scroll(0);
+  fireEvent.wheel(h.element, { deltaY: 1 });
+  h.scroll(4000 - 600);
+
+  const answer = { ...reply("answer", 4), replyParentId: older.id };
+  unread.add(answer.id);
+  h.snapshot.replies = [older, away, answer];
+  h.render(false, answer);
+  expect(h.element.scrollTop).toBe(4000 - 600);
   h.snapshot.resumed = undefined;
   h.render();
-  expect(h.element.scrollTop).toBe(0);
-
-  Object.assign(h.props as ThreadPanelProps, {
-    unreadRequest: { readThrough: 2 },
-  });
-  h.rerenderProps();
   expect(h.element.scrollTop).toBe(300);
 });
 it("waits for resumed rows to refresh and a failed read to recover before deciding the line", () => {

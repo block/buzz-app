@@ -1486,23 +1486,32 @@ function ThreadMessages({
     id?: string | null;
     failed?: true;
     shown?: string | null | undefined;
-    /** The replies on screen before this view's own read, when `shown` is
-     * where they put the line, or null once that read has failed and taken
-     * them away. The read still decides the line, and nothing is read until
-     * it has. */
-    early?: Set<string> | null | undefined;
+    /** The replies on screen before this view's own read and the one they put
+     * the line at, `shown`, or null once that read has failed and taken them
+     * away or the thread was opened again. The read still decides the line,
+     * and nothing is read until it has. */
+    early?: { ids: Set<string>; line: ChannelMessage } | null | undefined;
   }>(() => ({ opening, ...(localOnly && { id: null }) }));
+  const unreadBoundary = boundary.id;
+  const onScreen = unreadBoundary === undefined ? boundary.early : undefined;
+  const early = onScreen !== undefined;
   // A route can arrive after its opening already showed a line; keep that line
   // on screen until the new decision replaces it, rather than blinking it out.
   if (opening && opening !== boundary.opening)
     setBoundary(
       boundary.id === undefined
-        ? { ...boundary, opening }
+        ? {
+            ...boundary,
+            opening,
+            // Opened again, and not only by its first route arriving, the
+            // thread goes to whatever line the read decides.
+            ...(early &&
+              (boundary.opening || opening === unreadRequest) && {
+                early: null,
+              }),
+          }
         : { opening, shown: boundary.id },
     );
-  const unreadBoundary = boundary.id;
-  const onScreen = unreadBoundary === undefined ? boundary.early : undefined;
-  const early = onScreen !== undefined;
   const shownBoundary =
     unreadBoundary === undefined ? boundary.shown : unreadBoundary;
   // The line stays with a reply that moved under its late parent.
@@ -2096,9 +2105,14 @@ function ThreadMessages({
     // The read's own rows show page by page too, so only the stream can tell
     // which replies it did not find.
     return session.subscribeIncoming?.((messages) => {
-      for (const { messageId } of messages) onScreen.add(messageId);
+      for (const message of messages)
+        if (
+          message.channelId === channelId &&
+          message.threadRootId === messageId
+        )
+          onScreen.ids.add(message.messageId);
     });
-  }, [session, onScreen]);
+  }, [session, onScreen, channelId, messageId]);
   useEffect(() => {
     // Attention and read marks change without a new thread snapshot.
     void threadUnread;
@@ -2193,7 +2207,10 @@ function ThreadMessages({
         setBoundary({
           ...boundary,
           shown: first.id,
-          early: new Set(snapshot.replies.map(({ id }) => id)),
+          early: {
+            ids: new Set(snapshot.replies.map(({ id }) => id)),
+            line: first,
+          },
         });
       return;
     }
@@ -2233,14 +2250,15 @@ function ThreadMessages({
     if (revealed) reveal(revealed);
     const next = { opening: boundary.opening, id: first?.id ?? null };
     // The view leaves an early line's place only for unread replies the read
-    // found, and then wherever the reader is: those can load out of sight,
-    // where reading on would mark them read.
+    // found or a line now above it, and then wherever the reader is: those can
+    // be out of sight, where reading on would mark them read.
     if (
       onScreen &&
       placed.current === boundary &&
+      !(first && compareMessages(first, onScreen.line) < 0) &&
       !snapshot.replies.some(
         ({ id }) =>
-          !onScreen.has(id) &&
+          !onScreen.ids.has(id) &&
           session.unread.attention(channelId, id, since).unread,
       )
     ) {

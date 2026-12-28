@@ -110,7 +110,7 @@ const extensionKey = (name: string) =>
     .toLowerCase();
 
 /** Names goose gives its own built-in extensions (`PLATFORM_EXTENSIONS` and
- * its default `developer` in v1.62.0), which an agent's server can't take. */
+ * its default `developer` in v1.64.0), which an agent's server can't take. */
 export const GOOSE_RESERVED = [
   "analyze",
   "todo",
@@ -172,7 +172,7 @@ export async function configExtensions(
 }
 
 /** Whether `enabledExtensions` can carry the agent's servers and the
- * extensions turned `on`: v1.62.0 refuses a stdio server's env there, ignores
+ * extensions turned `on`: v1.64.0 refuses a stdio server's env there, ignores
  * `mcpServers` beside it, and its list of an extension drops inline `envs`
  * and `cwd`, which goose's config gives only when it loads the extension. */
 const selects = (
@@ -270,7 +270,7 @@ const gooseHooks = (protectedProcess: boolean): AcpHooks => ({
     // `summon` when subagents are enabled for unprotected Goose) and the Buzz
     // tools, so extensions in the owner's goose config and plugins never load
     // into it. The pinned Goose persists this list, including the Buzz MCP
-    // token; aaif-goose/goose#12908 is not in v1.62.0. Keep the entry until
+    // token; aaif-goose/goose#12908 is not in v1.64.0. Keep the entry until
     // upstream supports client MCP servers alongside this allowlist. The
     // non-persistence acceptance test remains a known failure.
     // Mesh sessions pass a narrower `platform` set (see mesh-compute).

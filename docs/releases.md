@@ -112,6 +112,10 @@ point before the installer starts. An older release is never installed this
 way. A failed install waits for the next check to find the release again; a
 failed restart leaves the installed update for the next launch.
 
+**Install and restart** and the daily install save catch-up progress and the
+mention catch-up point before the installer starts, without waiting for busy
+agents. A save that fails or takes too long does not stop the update.
+
 Older builds that only support interval timers can lose calendar timer wake
 history when they save an agent record. Buzz offers an older release only when
 the feed has a top-level JSON field `"preservesCalendarTimerHistory": true`.
@@ -225,6 +229,12 @@ A repository admin does these before the first release:
   Tauri key up outside Actions. Losing or rotating it strands every installed
   app, so rotate only with a plan to reinstall by hand. The macOS signing
   role's OIDC trust must accept `refs/tags/v*` as well as `main`.
+- **Optional `MACOS_PROVISIONING_PROFILE` secret:** the base64 of a Developer ID
+  provisioning profile for `EYF346PHUG.xyz.block.buzz.desktop`. When set, the
+  macOS build embeds it and signs with `entitlements.secure-enclave.plist`, which
+  Secure Enclave device keys need. When unset, the build is unchanged. Do not set
+  it until the signing service is confirmed to keep the profile and the
+  entitlements.
 - **Stable tag ruleset:** include `refs/tags/v*`, **exclude
   `refs/tags/v*-preview.*`**, restrict create, update and delete, block force
   pushes, and allow only the admin role to bypass. Without the exclusion every

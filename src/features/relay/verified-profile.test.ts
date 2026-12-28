@@ -1426,13 +1426,30 @@ it("keeps kind-0 enrichment retryable after a verified-only profile loads", asyn
     await tick();
     expect(directory.queries.snapshot().get(alice.pubkey)?.name).toBe("Alice");
     fail = false;
-    await directory.ensure([alice.pubkey]);
+    read.mockResolvedValueOnce([]);
+    await directory.ensure([alice.pubkey], "background");
     expect(read).toHaveBeenCalledTimes(2);
+    // A verified name survives an empty kind-0 lookup until a later refresh.
+    await directory.ensure([alice.pubkey], "background");
+    expect(read).toHaveBeenCalledTimes(2);
+    // Nor does a live message from them wait out the delay to read nothing.
+    vi.useFakeTimers();
+    const live = directory.queries.ensure([alice.pubkey], "background", {
+      live: true,
+    });
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+    await live;
+    expect(read).toHaveBeenCalledTimes(2);
+    await directory.reconnect();
+    await directory.ensure([alice.pubkey], "background");
+    expect(read).toHaveBeenCalledTimes(3);
     expect(directory.queries.snapshot().get(alice.pubkey)).toMatchObject({
       name: "Alice",
       about: "About Alice",
     });
   } finally {
+    vi.useRealTimers();
     directory.dispose();
   }
 });
@@ -1874,6 +1891,41 @@ it("asks a rebuilt batch only for changes to the subjects its live predecessor a
     rebuilt.sink.eose();
     // An omitted known subject keeps its head and status.
     expect(h.directory.snapshot().get(alice.pubkey)?.status).toBe("checked");
+    expect(h.directory.checked()).toEqual(
+      new Set([alice.pubkey, bob.pubkey, carol]),
+    );
+  } finally {
+    h.directory.dispose();
+  }
+});
+
+it("counts only fresh subjects against a rebuilt batch's full answer", async () => {
+  const h = harness();
+  const active = () => h.subscriptions.filter((item) => !item.stopped);
+  const carol = keypair().pubkey;
+  try {
+    h.directory.ensure([alice.pubkey]);
+    await Promise.resolve();
+    const first = active()[0];
+    assert(first);
+    first.sink.event(projection(10));
+    first.sink.eose();
+    h.wire.live = { since: 700 };
+    h.directory.ensure([bob.pubkey, carol]);
+    await Promise.resolve();
+    const rebuilt = active()[0];
+    assert(rebuilt && rebuilt !== first);
+    expect(rebuilt.fresh).toEqual([bob.pubkey, carol]);
+    // Alice changed after the cursor and Bob has a first profile. Carol's
+    // absence is a real answer only if Alice's event took none of the two
+    // fresh slots.
+    rebuilt.sink.event(projection(701, alice.pubkey, [], "Alice Two"));
+    rebuilt.sink.event(projection(10, bob.pubkey, [], "Bob", "bob"));
+    rebuilt.sink.eose();
+    expect(h.directory.snapshot().get(alice.pubkey)?.displayName).toBe(
+      "Alice Two",
+    );
+    expect(h.directory.snapshot().get(bob.pubkey)?.status).toBe("checked");
     expect(h.directory.checked()).toEqual(
       new Set([alice.pubkey, bob.pubkey, carol]),
     );

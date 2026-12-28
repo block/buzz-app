@@ -687,7 +687,8 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     name: "Avatar",
     purpose:
       "Show a person or agent with an image or stable fallback. Use a circle for a person and a squircle for an agent, based on identity data supplied by the caller.",
-    behavior: "Base UI Avatar.",
+    behavior:
+      "Base UI Avatar. Optional animation plays one decoded animation over the still, which stays mounted and crossfades back when the play ends.",
     variants: [
       "tiny",
       "compact",
@@ -778,11 +779,10 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
   {
     slug: "content-card",
     name: "ContentCard",
-    purpose:
-      "A card inside content, such as a link preview under a message, that opens one destination.",
+    purpose: "A card inside content, such as a link preview or an incident.",
     behavior:
-      "A native link; the card owns surface, edge, hover and focus, and the caller owns its content. Nested corners take --content-card-inner-radius.",
-    variants: ["default"],
+      "ContentCard opens one destination. ContentCardSection groups independent controls and sizes to its content. Both own the surface and edge. Nested corners take --content-card-inner-radius.",
+    variants: ["link", "section"],
     status: "proposed",
     collection: "components",
     owner: "desktop-new Messages",
@@ -820,6 +820,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "resolved preview",
       "avatar",
       "loading",
+      "muted",
       "unresolved",
     ],
     status: "proposed",

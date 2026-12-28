@@ -11,6 +11,7 @@ import { relayPartition } from "../relay/partition";
 import type { RelaySession } from "../relay/session";
 import type { NotificationsService } from "./service";
 import { OWN_AGENT_MESSAGES } from "./preferences";
+import type { MessagePreviewSource } from "../conversation/contracts";
 import { messageNotificationText } from "./content";
 
 const labels = {
@@ -127,6 +128,8 @@ export function bindMessageNotifications(
   notifications: NotificationsService,
   communities: Communities,
   localActivity?: LocalAgentSource,
+  pluginText: (message: MessagePreviewSource) => string | undefined = () =>
+    undefined,
 ) {
   let closed = false;
   type Bound = { session: RelaySession; viewer: string; stop: () => void };
@@ -293,7 +296,10 @@ export function bindMessageNotifications(
             // including p-tagged messages in DM channels, whose category is
             // "direct". Unknown preferences must not briefly release ordinary
             // alerts at startup; a display-only saved copy cannot cancel them.
-            if (!attention.mentioned) {
+            const relayMutes = owned.relayActivity?.muted();
+            if (!attention.mentioned && relayMutes) {
+              if (relayMutes.includes(message.channelId)) return false;
+            } else if (!attention.mentioned) {
               const preferences = owned.sidebarPreferences.snapshot();
               if (
                 !preferences.cached &&
@@ -326,9 +332,18 @@ export function bindMessageNotifications(
             // not cancel the alert; a read row no longer in view stays quiet.
             return attention.unread || (whileViewing && attention.viewing);
           },
-          () =>
-            messageNotificationText(
-              message,
+          () => {
+            const { teams: _teams, ...sent } = message;
+            const text = pluginText({
+              scope: relayPartition(origin, viewer),
+              messageId: message.messageId,
+              channelId: message.channelId,
+              authorId: author(),
+              content: message.previewContent,
+            });
+            return messageNotificationText(
+              // The message's tagged teams don't belong to a plugin's text.
+              text === undefined ? message : { ...sent, previewContent: text },
               category,
               owned.channels
                 .list()
@@ -344,7 +359,10 @@ export function bindMessageNotifications(
                   .channels.find((item) => item.id === message.channelId)
                   ?.members ?? [],
               ),
-            ),
+              owned.profiles.snapshot(),
+              owned.agentLibrary.snapshot().identities,
+            );
+          },
         );
       }
     };
@@ -358,6 +376,9 @@ export function bindMessageNotifications(
       askAhead(owned);
     };
     const stopSidebar = owned.sidebarPreferences.subscribe(preferencesChanged);
+    const stopRelayMutes =
+      owned.relayActivity?.subscribeMuted(() => notifications.revalidate()) ??
+      (() => {});
     // A sender's profile or verified owner arriving releases or drops the
     // alerts waiting on it.
     const stopProfiles = owned.profiles.subscribe(() =>
@@ -388,6 +409,7 @@ export function bindMessageNotifications(
       stopIncoming();
       stopSync();
       stopSidebar();
+      stopRelayMutes();
       stopProfiles();
       stopQuietAgents();
       stopAccess();

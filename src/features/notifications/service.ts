@@ -2,6 +2,7 @@ import { createUnreadIndicator } from "./indicator";
 import { Service, type Context } from "@deepseek-ai/cordis";
 import { createContributions } from "../../plugins/contributions";
 import { isBundledContribution } from "../../plugins/provenance";
+import { pluginCallerActive } from "../../plugins/status";
 import { parseOpenTarget, type OpenTarget } from "../navigation/targets";
 import type { Navigation } from "../navigation/controller";
 import {
@@ -55,9 +56,14 @@ export type NotificationDockBadge = Readonly<{
    * precedence. Otherwise, badges are eligible only if one external plugin contributes. */
   order?: number;
 }>;
-type AudibleSound = Exclude<SoundName, "silent">;
-type SoundSelector = Readonly<{
+/** A bundled sound a plugin may select or preview: any sound but Silent. */
+export type NotificationSoundName = Exclude<SoundName, "silent">;
+type AudibleSound = NotificationSoundName;
+export type NotificationSoundSelector = Readonly<{
   id: string;
+  /** The lowest order asks first; the full `pluginId/id` key breaks ties in
+   * code-unit order. Defaults to 0. */
+  order?: number;
   /** Pure and synchronous. Undefined, invalid values and throws decline. */
   select(
     input: Readonly<{ target: OpenTarget; category: string }>,
@@ -67,13 +73,15 @@ export interface Notifications {
   /** Bundled, non-silent names accepted by soundSelector and previewSound. */
   soundNames(): readonly AudibleSound[];
   /** Select audio only, after OS acceptance and all existing eligibility and
-   * sound checks. First valid choice in code-unit contribution-key order wins.
+   * sound checks, for OS banners and in-app alerts. Selectors are asked by
+   * ascending order, then code-unit contribution key; the first valid choice wins.
    * Selectors can observe targets/categories beyond their plugin's own alerts;
    * purity is an author contract, not a sandbox. Removing or disabling selectors
    * restores category defaults, including in-flight alerts. */
-  soundSelector(selector: SoundSelector): () => void;
-  /** User-initiated preview. Obeys master alerts/Sound, stops on account changes
-   * and plugin disposal; return value stops it on UI dismissal or replacement. */
+  soundSelector(selector: NotificationSoundSelector): () => void;
+  /** User-initiated preview. Obeys master alerts/Sound, stops on account changes,
+   * plugin disposal and the same plugin's next preview; return value stops it
+   * on UI dismissal. */
   previewSound(name: AudibleSound): () => void;
   register(
     category: NotificationCategoryDescriptor,
@@ -135,6 +143,7 @@ export class NotificationsService extends Service implements Notifications {
   private readonly contributions;
   private readonly gates;
   private readonly soundSelectors;
+  private readonly previews = new Map<string, () => void>();
   private readonly dockBadges;
   private readonly listeners = new Set<() => void>();
   private readonly pending = new Set<Candidate>();
@@ -174,7 +183,7 @@ export class NotificationsService extends Service implements Notifications {
     this.contributions =
       createContributions<NotificationCategoryDescriptor>(ctx);
     this.gates = createContributions<NotificationGate>(ctx);
-    this.soundSelectors = createContributions<SoundSelector>(ctx);
+    this.soundSelectors = createContributions<NotificationSoundSelector>(ctx);
     this.dockBadges = createContributions<NotificationDockBadge>(ctx);
     this.state = Object.freeze({
       viewer: undefined,
@@ -471,58 +480,77 @@ export class NotificationsService extends Service implements Notifications {
     );
   }
   soundNames = () => Object.freeze([...SOUND_NAMES]);
-  soundSelector(selector: SoundSelector) {
+  soundSelector(selector: NotificationSoundSelector) {
     if (
       !selector ||
       typeof selector.id !== "string" ||
       !/^[a-z0-9][a-z0-9._-]{0,127}$/.test(selector.id) ||
-      typeof selector.select !== "function"
+      typeof selector.select !== "function" ||
+      (selector.order !== undefined && !Number.isFinite(selector.order))
     )
-      throw new Error("A sound selector needs an id and select()");
+      throw new Error(
+        "A sound selector needs an id, select() and finite order",
+      );
     return this.soundSelectors.register(this.ctx, selector);
   }
-  private selectedSound(item: Candidate): SoundName {
-    for (const selector of [...this.soundSelectors.snapshot()].sort((a, b) =>
-      a.key < b.key ? -1 : a.key > b.key ? 1 : 0,
+  private selectedSound(target: OpenTarget, category: string): SoundName {
+    for (const selector of [...this.soundSelectors.snapshot()].sort(
+      (a, b) =>
+        (a.order ?? 0) - (b.order ?? 0) ||
+        (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
     )) {
       try {
-        const name = selector.select(
-          Object.freeze({ target: item.target, category: item.category }),
-        );
+        const name = selector.select(Object.freeze({ target, category }));
         if (SOUND_NAMES.includes(name as AudibleSound))
           return name as AudibleSound;
       } catch {
         // A broken plugin cannot block native delivery or its default sound.
       }
     }
-    return resolveCategorySound(this.state.preferences.sounds, item.category);
+    return resolveCategorySound(this.state.preferences.sounds, category);
+  }
+  /** The sound an in-app alert the host already decided to show plays, or
+   * undefined when Sound or the category is off. Plugin selectors apply. */
+  alertSound(category: string, target: OpenTarget): SoundName | undefined {
+    if (this.closed || !this.soundEnabled(category)) return undefined;
+    return this.selectedSound(target, category);
   }
   previewSound(name: AudibleSound): () => void {
     const viewer = this.state.viewer;
     const owner = this.ctx.pluginOwner;
+    // A handle kept across disable and re-enable at the same revision belongs
+    // to a disposed context, so it must not pass as the active plugin.
     const allowed = () =>
       !this.closed &&
       !!viewer &&
       this.state.viewer === viewer &&
       !!owner &&
-      this.ctx.pluginStatus.isActive(owner.id, owner.revision) &&
+      pluginCallerActive(this.ctx) &&
       !this.state.developmentPaused &&
       this.state.preferences.enabled &&
       this.state.preferences.sound;
-    if (!SOUND_NAMES.includes(name) || !allowed()) return () => {};
-    const playback = this.preview(name);
-    if (!playback) return () => {};
+    if (!owner || !SOUND_NAMES.includes(name) || !allowed()) return () => {};
+    const caller = owner.id;
+    // One preview per plugin: a quick repeat replaces the one still playing.
+    this.previews.get(caller)?.();
+    // Audio starts inside the effect, so a context that cannot hold the
+    // effect never starts a preview nothing could stop.
     const stop = this.ctx.effect(() => {
+      const playback = this.preview(name);
+      if (!playback) return () => {};
       const unsubscribe = this.subscribe(() => {
         if (!allowed()) void stop();
       });
+      void playback.finished.then(() => stop());
       return () => {
         unsubscribe();
         playback.stop();
+        if (this.previews.get(caller) === done) this.previews.delete(caller);
       };
     });
-    void playback.finished.then(() => stop());
-    return () => void stop();
+    const done = () => void stop();
+    this.previews.set(caller, done);
+    return done;
   }
   /** Whether every registered gate lets this target alert. */
   gated(target: OpenTarget) {
@@ -809,7 +837,7 @@ export class NotificationsService extends Service implements Notifications {
         this.allowed(item) &&
         item.eligible() === true
       )
-        this.playSound(this.selectedSound(item));
+        this.playSound(this.selectedSound(item.target, item.category));
     } catch (error) {
       this.pending.delete(item);
       this.reportError(error);

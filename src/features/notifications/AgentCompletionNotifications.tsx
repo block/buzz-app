@@ -13,7 +13,7 @@ import {
   completionToast,
   shouldShowForegroundCompletion,
 } from "./agent-completions";
-import { playNotificationSound, resolveCategorySound } from "./sound";
+import { playNotificationSound } from "./sound";
 
 export function AgentCompletionNotifications({
   services,
@@ -49,13 +49,14 @@ export function AgentCompletionNotifications({
           );
         },
         foreground: (work, target) => {
-          const state = services.notifications.snapshot();
-          const { preferences } = state;
-          if (!shouldShowForegroundCompletion(state)) return;
-          if (preferences.sound)
-            playNotificationSound(
-              resolveCategorySound(preferences.sounds, "agent"),
-            );
+          if (
+            !shouldShowForegroundCompletion(services.notifications.snapshot())
+          )
+            return;
+          // Same choice as the OS banner path: Sound and Silent first, then
+          // plugin sound selectors, then the category sound.
+          const sound = services.notifications.alertSound("agent", target);
+          if (sound) playNotificationSound(sound);
           notify(
             completionToast(agentName(services, work.agent), work),
             work.state === "error" ? "error" : "success",

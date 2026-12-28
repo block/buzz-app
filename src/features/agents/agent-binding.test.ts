@@ -1118,7 +1118,7 @@ async function restartedHost(
   );
   first.settleStartup();
   const before = own(bot);
-  connectAgent(first.service, agent, live(before));
+  const disconnect = connectAgent(first.service, agent, live(before));
   vi.setSystemTime(now);
   const a = posted("a");
   const b = posted("b");
@@ -1141,6 +1141,8 @@ async function restartedHost(
     if (ending !== "forgotten")
       agentRestartControls(first.service).keepInterrupted();
     if (ending === "finished in grace") {
+      // Its connection is gone before A finishes.
+      disconnect();
       finish();
       await settle();
     }
@@ -1157,8 +1159,8 @@ async function restartedHost(
     second.mine.fake.emit({ events: [c] });
     await settle();
     agentRestartControls(second.service).keepInterrupted();
+    // A, still running, is interrupted again.
     second.disconnect();
-    finish();
     await settle();
     await second.ctx.fiber.dispose();
     last = await restart(restartPath, [a, b, c]);

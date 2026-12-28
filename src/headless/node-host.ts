@@ -31,6 +31,7 @@ import type {
   Host,
   HostFileWrites,
   HostManaged,
+  HostMcpOptions,
   HostMcpServer,
   HostProcess,
   HostProcessOptions,
@@ -351,8 +352,11 @@ export function startTool(
     child.once("exit", (code) => {
       clearTimeout(quiet);
       if (worked && !stopping && code !== 0) crashes.get(id)?.push(Date.now());
-      done(code);
+      // What of its group outlives the leader stops now, so its inherited
+      // pipes close; output already written still arrives before `close`.
+      signal(child, "SIGKILL");
     });
+    child.once("close", (code) => done(code));
     child.once("error", () => done(null));
   });
   child.stdout?.setEncoding("utf8").on("data", (data: string) => {
@@ -393,35 +397,87 @@ export function startTool(
   });
 }
 
-/** A Streamable HTTP MCP endpoint answering each POST with one JSON body. */
-export function serveMcp(handler: McpHandler): Promise<HostMcpServer> {
+/** A Streamable HTTP MCP endpoint answering each POST with one JSON body.
+ * As on desktop, the token admits one session: the first successful
+ * `initialize` claims it, later requests must name it, and a second
+ * `initialize` means another client holds the token, so the endpoint stops.
+ * A `sharedSession` lets every client holding the token join it instead. */
+export function serveMcp(
+  handler: McpHandler,
+  options?: HostMcpOptions,
+): Promise<HostMcpServer> {
   const token = randomBytes(32).toString("hex");
   const expected = Buffer.from(`Bearer ${token}`);
-  // One session per endpoint, which the command helper requires.
   const session = randomBytes(16).toString("hex");
-  const authorized = (header: string | undefined) => {
-    const given = Buffer.from(header ?? "");
-    return given.length === expected.length && timingSafeEqual(given, expected);
+  const shared = options?.sharedSession === true;
+  let claim: "unclaimed" | "claiming" | "claimed" = "unclaimed";
+  const same = (given: string | undefined, wanted: Buffer) => {
+    const bytes = Buffer.from(given ?? "");
+    return bytes.length === wanted.length && timingSafeEqual(bytes, wanted);
+  };
+  /** Whether `method` may run, and whether it claims the session. */
+  const join = (named: boolean, method: unknown) => {
+    if (named) return claim === "claimed" ? "inside" : undefined;
+    if (method === "initialize") {
+      if (shared) return "claiming";
+      if (claim === "unclaimed") {
+        claim = "claiming";
+        return "claiming";
+      }
+      // Another client has the token too, and may hold the session.
+      return "competing";
+    }
+    if (
+      (method === "server/discover" || method === "ping") &&
+      (shared || claim !== "claimed")
+    )
+      return "outside";
+    return undefined;
   };
   const server = createServer(async (request, response) => {
+    // A client that hangs up mid-request must not take the host down.
+    request.on("error", () => undefined);
+    response.on("error", () => undefined);
     if (
       request.method !== "POST" ||
       request.url !== "/mcp" ||
-      !authorized(request.headers.authorization)
+      !same(request.headers.authorization, expected)
     ) {
       response.writeHead(request.method === "POST" ? 401 : 405).end();
       return;
     }
+    const given = request.headers["mcp-session-id"];
+    if (given !== undefined && !same(String(given), Buffer.from(session)))
+      return void response.writeHead(404).end();
     let body = "";
-    for await (const chunk of request) {
-      body += chunk;
-      if (body.length > MAX_BODY) return void response.writeHead(413).end();
-    }
     try {
-      const parsed = JSON.parse(body);
+      for await (const chunk of request) {
+        body += chunk;
+        if (body.length > MAX_BODY) return void response.writeHead(413).end();
+      }
+    } catch {
+      return void response.destroy();
+    }
+    let parsed: { method?: unknown } | undefined;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      return void response.writeHead(400).end();
+    }
+    const joined = join(given !== undefined, parsed?.method);
+    if (!joined || joined === "competing")
+      return void response.writeHead(404).end(() => joined && void stop());
+    let claimed = false;
+    try {
       const answer = await handler(parsed);
+      claimed =
+        joined === "claiming" &&
+        typeof answer === "object" &&
+        answer !== null &&
+        "result" in answer;
+      if (claimed) claim = "claimed";
       const opened =
-        parsed?.method === "initialize" ? { "mcp-session-id": session } : {};
+        claimed || joined === "inside" ? { "mcp-session-id": session } : {};
       if (answer === undefined)
         return void response.writeHead(202, opened).end();
       response
@@ -429,8 +485,17 @@ export function serveMcp(handler: McpHandler): Promise<HostMcpServer> {
         .end(JSON.stringify(answer));
     } catch {
       response.writeHead(400).end();
+    } finally {
+      // A failed `initialize` releases the claim it held.
+      if (joined === "claiming" && !claimed && !shared && claim === "claiming")
+        claim = "unclaimed";
     }
   });
+  const stop = () =>
+    new Promise<void>((stopped) => {
+      server.close(() => stopped());
+      server.closeAllConnections();
+    });
   const closed = new Promise<void>((done) => server.once("close", done));
   return new Promise((done, fail) => {
     server.once("error", fail);
@@ -440,11 +505,7 @@ export function serveMcp(handler: McpHandler): Promise<HostMcpServer> {
       done({
         url: `http://127.0.0.1:${port}/mcp`,
         headers: [{ name: "Authorization", value: `Bearer ${token}` }],
-        close: () =>
-          new Promise((stopped) => {
-            server.close(() => stopped());
-            server.closeAllConnections();
-          }),
+        close: stop,
         closed,
       });
     });

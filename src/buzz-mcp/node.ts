@@ -467,7 +467,8 @@ export function nodeClient(
       const tags = event.tags.filter(
         (tag) => tag[0] !== "auth" && tag[0] !== "ms",
       );
-      if (tags.some((tag) => tag[0] === "h"))
+      // A deletion envelope allows no other tags, as on desktop.
+      if (event.kind !== 45010 && tags.some((tag) => tag[0] === "h"))
         tags.push(["ms", String(Date.now() % 1000)]);
       if (auth) tags.push(auth);
       const signed = sign({ ...event, tags });

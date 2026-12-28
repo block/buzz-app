@@ -6,6 +6,7 @@ import {
   realpath,
   writeFile,
 } from "node:fs/promises";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -22,39 +23,87 @@ import {
   toolStatus,
 } from "./node-host";
 
-it("test_serve_mcp_answers_only_its_token", async () => {
-  const server = await serveMcp(async (message) => ({
-    echo: message,
-  }));
-  const post = (headers: Record<string, string>) =>
+async function mcp(options?: { sharedSession?: boolean }) {
+  const seen: unknown[] = [];
+  const server = await serveMcp(async (message) => {
+    seen.push(message);
+    return { result: {} };
+  }, options);
+  const auth = Object.fromEntries(
+    server.headers.map(({ name, value }) => [name, value]),
+  );
+  const post = (method: string, headers: Record<string, string> = auth) =>
     fetch(server.url, {
       method: "POST",
       headers,
-      body: JSON.stringify({ id: 1 }),
+      body: JSON.stringify({ id: 1, method }),
     });
-  const auth = Object.fromEntries(
-    server.headers.map(({ name, value }) => [name, value]),
-  );
-  expect((await post({})).status).toBe(401);
-  const answer = await post(auth);
-  expect(await answer.json()).toEqual({ echo: { id: 1 } });
+  const named = (id: string) => ({ ...auth, "mcp-session-id": id });
+  return { server, seen, post, named };
+}
+
+it("test_serve_mcp_answers_only_its_token", async () => {
+  const { server, seen, post } = await mcp();
+  expect((await post("initialize", {})).status).toBe(401);
+  expect(seen).toEqual([]);
+  expect((await post("initialize")).status).toBe(200);
   await server.close();
 });
 
-it("test_serve_mcp_opens_one_session_on_initialize", async () => {
-  const server = await serveMcp(async () => ({}));
-  const auth = Object.fromEntries(
-    server.headers.map(({ name, value }) => [name, value]),
-  );
-  const post = (method: string) =>
-    fetch(server.url, {
-      method: "POST",
-      headers: auth,
-      body: JSON.stringify({ id: 1, method }),
-    });
+it("test_serve_mcp_refuses_tools_outside_the_claimed_session_before_dispatch", async () => {
+  const { server, seen, post, named } = await mcp();
+  expect((await post("ping")).status).toBe(200);
+  expect((await post("tools/call")).status).toBe(404);
   const opened = (await post("initialize")).headers.get("mcp-session-id");
   expect(opened).toMatch(/^[0-9a-f]{32}$/);
-  expect((await post("tools/list")).headers.get("mcp-session-id")).toBeNull();
+  seen.length = 0;
+  expect((await post("tools/call")).status).toBe(404);
+  expect((await post("tools/call", named("guess"))).status).toBe(404);
+  expect(seen).toEqual([]);
+  const call = await post("tools/call", named(opened ?? ""));
+  expect(call.status).toBe(200);
+  expect(call.headers.get("mcp-session-id")).toBe(opened);
+  await server.close();
+});
+
+it("test_serve_mcp_stops_when_a_second_client_initializes", async () => {
+  const { server, seen, post } = await mcp();
+  await post("initialize");
+  seen.length = 0;
+  expect((await post("initialize")).status).toBe(404);
+  await server.closed;
+  expect(seen).toEqual([]);
+});
+
+it("test_serve_mcp_lets_a_shared_session_join", async () => {
+  const { server, post, named } = await mcp({ sharedSession: true });
+  const first = (await post("initialize")).headers.get("mcp-session-id");
+  const second = (await post("initialize")).headers.get("mcp-session-id");
+  expect(second).toBe(first);
+  expect((await post("tools/call", named("wrong"))).status).toBe(404);
+  expect((await post("tools/call", named(first ?? ""))).status).toBe(200);
+  await server.close();
+});
+
+it("test_serve_mcp_survives_a_client_hanging_up_mid_request", async () => {
+  const { server, post } = await mcp();
+  const url = new URL(server.url);
+  await new Promise<void>((done) => {
+    const partial = request({
+      host: url.hostname,
+      port: url.port,
+      path: url.pathname,
+      method: "POST",
+      headers: {
+        authorization: server.headers[0]?.value ?? "",
+        "content-length": "1000",
+      },
+    });
+    partial.on("error", () => done());
+    partial.write("{", () => setTimeout(() => partial.destroy(), 20));
+    partial.on("close", () => done());
+  });
+  expect((await post("initialize")).status).toBe(200);
   await server.close();
 });
 
@@ -193,7 +242,7 @@ it("test_kill_stops_the_tools_children_too", async () => {
   expect(() => process.kill(child, 0)).toThrow();
 });
 
-it("test_kill_stops_children_that_outlive_their_leader", async () => {
+it("test_a_leaders_exit_stops_children_that_outlive_it", async () => {
   let out = "";
   const tool = await startTool(
     "orphans",
@@ -204,10 +253,21 @@ it("test_kill_stops_children_that_outlive_their_leader", async () => {
   );
   expect(await tool.exited).toBe(0);
   const child = Number(out.trim());
-  expect(() => process.kill(child, 0)).not.toThrow();
-  await tool.kill();
   await wait(50);
   expect(() => process.kill(child, 0)).toThrow();
+});
+
+it("test_output_still_in_the_pipe_when_the_leader_exits_arrives", async () => {
+  let out = "";
+  const tool = await startTool(
+    "final",
+    ["sh", "-c", "head -c 300000 /dev/zero | tr '\\0' x; echo FINAL"],
+    process.env,
+    { onStdout: (data) => (out += data) },
+    { ...LIMITS, maxLine: 1_000_000 },
+  );
+  expect(await tool.exited).toBe(0);
+  expect(out.endsWith("FINAL\n")).toBe(true);
 });
 
 it("test_crashes_of_a_working_tool_trip_the_breaker_but_probes_do_not", async () => {

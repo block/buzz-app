@@ -13,7 +13,9 @@ FROM rust:1.100.1-slim AS helper
 WORKDIR /helper
 COPY crates/agent-command .
 COPY Cargo.lock .
-RUN cargo build --release --locked
+# Drop the workspace's other packages from the lock, keeping every pinned
+# version, so the locked build sees a lock for this crate alone.
+RUN cargo update --workspace && cargo build --release --locked
 
 FROM node:24-slim
 RUN apt-get update \

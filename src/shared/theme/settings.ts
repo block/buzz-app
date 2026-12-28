@@ -9,6 +9,7 @@ import {
   type MessageAvatarSize,
   type MessageDensity,
   type MessageWidth,
+  type UnreadActivity,
 } from "./service";
 
 /** Appearance as device settings, through the one live `appearance`. */
@@ -70,6 +71,19 @@ export function appearanceSettings(appearance: Appearance) {
         unsaved: now().messageWidthError,
       }),
       write: (value) => appearance.setMessageWidth(value as MessageWidth),
+      live,
+      subscribe,
+    },
+    {
+      key: "appearance.unread_activity",
+      description:
+        "How unread conversations stand out in Activity: the dot alone, or a row highlighted in the accent color too.",
+      schema: { type: "string", enum: ["dot", "highlight"] },
+      read: () => ({
+        value: now().unreadActivity,
+        unsaved: now().unreadActivityError,
+      }),
+      write: (value) => appearance.setUnreadActivity(value as UnreadActivity),
       live,
       subscribe,
     },

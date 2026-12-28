@@ -3,13 +3,16 @@ import {
   DEFAULT_MESSAGE_AVATAR_SIZE,
   parseMessageAvatarSize,
   parseMessageDensity,
+  parseUnreadActivity,
   type MessageAvatarSize,
   type MessageDensity,
+  type UnreadActivity,
 } from "./service";
 
 /** The appearance service and its pre-paint script own these root attributes. */
 const DENSITY = "data-message-density";
 const AVATAR_SIZE = "data-message-avatar-size";
+const UNREAD_ACTIVITY = "data-unread-activity";
 const listeners = new Set<() => void>();
 let observer: MutationObserver | undefined;
 
@@ -22,7 +25,7 @@ function subscribe(listener: () => void) {
     });
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: [DENSITY, AVATAR_SIZE],
+      attributeFilter: [DENSITY, AVATAR_SIZE, UNREAD_ACTIVITY],
     });
   }
   return () => {
@@ -39,6 +42,9 @@ const appliedDensity = (): MessageDensity =>
 
 const appliedAvatarSize = (): MessageAvatarSize =>
   parseMessageAvatarSize(document.documentElement.getAttribute(AVATAR_SIZE));
+
+const appliedUnreadActivity = (): UnreadActivity =>
+  parseUnreadActivity(document.documentElement.getAttribute(UNREAD_ACTIVITY));
 
 /** The applied density, for layout choices CSS cannot make (row order, alignment). */
 export function useMessageDensity(): MessageDensity {
@@ -59,4 +65,9 @@ export function useMessageAvatarSize(): MessageAvatarSize {
     appliedAvatarSize,
     () => DEFAULT_MESSAGE_AVATAR_SIZE,
   );
+}
+
+/** How unread Activity rows stand out, for rows that take an `unread` prop. */
+export function useUnreadActivity(): UnreadActivity {
+  return useSyncExternalStore(subscribe, appliedUnreadActivity, () => "dot");
 }

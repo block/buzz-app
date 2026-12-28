@@ -8,6 +8,7 @@ import {
   NavigationItem,
   pluginNavigationRow,
 } from "../../shared/design-system/ui/NavigationItem";
+import { useUnreadActivity } from "../../shared/theme/message-density";
 import styles from "./MessageListRow.module.css";
 
 /** Activity's message-row composition, also used for your drafts and sent messages.
@@ -34,11 +35,13 @@ export function MessageListRow({
   unread?: boolean;
 } & Omit<
   ComponentProps<typeof NavigationItem>,
-  "icon" | "label" | "trailing"
+  "icon" | "label" | "trailing" | "unread"
 >) {
+  const highlight = useUnreadActivity() === "highlight";
   return (
     <NavigationItem
       {...props}
+      unread={unread && highlight}
       icon={
         <span className={styles.rowAvatar}>
           {avatar}

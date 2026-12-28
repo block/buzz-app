@@ -52,6 +52,11 @@ export const MESSAGE_AVATAR_SIZE_KEY = "buzz-message-avatar-size.v1";
 export const DEFAULT_MESSAGE_AVATAR_SIZE: MessageAvatarSize = "small";
 export const parseMessageAvatarSize = (value: unknown): MessageAvatarSize =>
   value === "medium" || value === "large" ? value : DEFAULT_MESSAGE_AVATAR_SIZE;
+/** How unread conversations stand out in Activity: the dot alone, or a tinted row too. */
+export type UnreadActivity = "dot" | "highlight";
+export const UNREAD_ACTIVITY_KEY = "buzz-unread-activity.v1";
+export const parseUnreadActivity = (value: unknown): UnreadActivity =>
+  value === "highlight" ? "highlight" : "dot";
 
 export interface AppearanceSnapshot {
   readonly preference: ColorModePreference;
@@ -68,6 +73,8 @@ export interface AppearanceSnapshot {
   readonly densityError: string | null;
   readonly avatarSize: MessageAvatarSize;
   readonly avatarSizeError: string | null;
+  readonly unreadActivity: UnreadActivity;
+  readonly unreadActivityError: string | null;
   readonly error: string | null;
 }
 
@@ -97,6 +104,8 @@ export function createAppearance(
     densityError: null,
     avatarSize: DEFAULT_MESSAGE_AVATAR_SIZE,
     avatarSizeError: null,
+    unreadActivity: "dot",
+    unreadActivityError: null,
   };
   let disposed = false;
   let paletteGuard = 0;
@@ -133,6 +142,7 @@ export function createAppearance(
     );
     root.dataset.messageDensity = state.density;
     root.dataset.messageAvatarSize = state.avatarSize;
+    root.dataset.unreadActivity = state.unreadActivity;
     root.style.setProperty("--buzz-text-scale", String(state.fontScale));
     // CSS owns the palette; browser chrome derives from the same canvas token.
     host.document
@@ -279,6 +289,24 @@ export function createAppearance(
     }
     notify();
   };
+  const restoreUnreadActivity = () => {
+    try {
+      state = {
+        ...state,
+        unreadActivity: parseUnreadActivity(
+          host?.localStorage.getItem(UNREAD_ACTIVITY_KEY),
+        ),
+        unreadActivityError: null,
+      };
+    } catch {
+      state = {
+        ...state,
+        unreadActivityError:
+          "Unread activity style could not be restored. Choose a style to try saving it again.",
+      };
+    }
+    notify();
+  };
   const onStorage = (event: StorageEvent) => {
     if (
       event.key !== APPEARANCE_KEY &&
@@ -288,6 +316,7 @@ export function createAppearance(
       event.key !== CONTRAST_KEY &&
       event.key !== DENSITY_KEY &&
       event.key !== MESSAGE_AVATAR_SIZE_KEY &&
+      event.key !== UNREAD_ACTIVITY_KEY &&
       event.key !== LEGACY_BUBBLE_KEY &&
       event.key !== null
     )
@@ -303,6 +332,8 @@ export function createAppearance(
       if (event.key === null || event.key === DENSITY_KEY) restoreDensity();
       if (event.key === null || event.key === MESSAGE_AVATAR_SIZE_KEY)
         restoreAvatarSize();
+      if (event.key === null || event.key === UNREAD_ACTIVITY_KEY)
+        restoreUnreadActivity();
       if (
         event.key === null ||
         event.key === ACCENT_KEY ||
@@ -318,6 +349,8 @@ export function createAppearance(
       if (event.key === null || event.key === DENSITY_KEY) restoreDensity();
       if (event.key === null || event.key === MESSAGE_AVATAR_SIZE_KEY)
         restoreAvatarSize();
+      if (event.key === null || event.key === UNREAD_ACTIVITY_KEY)
+        restoreUnreadActivity();
       if (
         event.key === null ||
         event.key === ACCENT_KEY ||
@@ -333,6 +366,7 @@ export function createAppearance(
   restoreContrast();
   restoreDensity();
   restoreAvatarSize();
+  restoreUnreadActivity();
   host?.addEventListener("storage", onStorage);
   systemScheme?.addEventListener("change", onSystemSchemeChange);
   return {
@@ -447,6 +481,20 @@ export function createAppearance(
           "This profile picture size is active, but could not be saved on this device. Try again.";
       }
       state = { ...state, avatarSize, avatarSizeError };
+      notify();
+    },
+    setUnreadActivity(value: UnreadActivity) {
+      if (disposed) return;
+      const unreadActivity = parseUnreadActivity(value);
+      let unreadActivityError: string | null = null;
+      try {
+        if (!host) throw new Error("No browser storage");
+        host.localStorage.setItem(UNREAD_ACTIVITY_KEY, unreadActivity);
+      } catch {
+        unreadActivityError =
+          "This unread activity style is active, but could not be saved on this device. Try again.";
+      }
+      state = { ...state, unreadActivity, unreadActivityError };
       notify();
     },
     /** After `dispose`, setters change nothing. */

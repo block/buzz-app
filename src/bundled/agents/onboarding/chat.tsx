@@ -6,10 +6,7 @@ import type {
 } from "../../../features/conversation/contracts";
 import type { Agents } from "../../../features/agents/service";
 import { useAgent } from "../../../features/agents/react";
-import {
-  firstAgentRollout,
-  useFirstAgentRollout,
-} from "../../../features/agents/first-agent-rollout";
+import { useFirstAgentRollout } from "../../../features/agents/first-agent-rollout";
 import type { ChannelMessage } from "../../../features/relay/contracts";
 import { useChannelWindow } from "../../../features/relay/react";
 import type { RelayData } from "../../../features/relay/service";
@@ -76,48 +73,62 @@ function readOffer(scope: string, agent: string): Offer | undefined {
 }
 
 /** The first agent's avatar offer, drawn with a Choose avatar action when it
- * is the owner's own first DM, the agent signed it, and it is the newest
- * offer there still open. Clients without this renderer show its text. */
+ * is the owner's own first DM, greeted while the rollout is on, the agent
+ * signed it, and it is the newest offer there still open. Clients without
+ * this renderer show its text. */
 export function avatarOfferRenderer(
   agents: Agents,
   relay: Pick<RelayData, "snapshot">,
 ): MessageRenderer {
-  const verified = (message: ChannelMessage) => {
-    const { scope } = relay.snapshot();
-    // A first DM greeted while the rollout was on draws nothing once it is off.
-    const pubkey =
-      scope &&
-      firstAgentRollout(agents) &&
-      greetedFirstDmAgent(scope, message.channelId);
-    return (
-      !!pubkey &&
-      message.authorId === pubkey &&
-      (message.signerId ?? pubkey) === pubkey &&
-      !message.forward &&
-      isAvatarOffer(message)
-    );
-  };
   return {
     id: "first-agent-avatar-offer",
     title: "Avatar offer",
-    matches: verified,
+    // Whether it is the first DM's is read as it renders, which follows the
+    // rollout and the greeting as they change.
+    matches: (message) =>
+      (message.signerId ?? message.authorId) === message.authorId &&
+      !message.forward &&
+      isAvatarOffer(message),
     component: (props) => (
       <AvatarOffer {...props} agents={agents} relay={relay} />
     ),
   };
 }
 
-function AvatarOffer({
-  message,
-  agents,
-  relay,
-  open: openTarget,
-  canOpen,
-}: TargetOpener & {
+type OfferProps = TargetOpener & {
   message: ChannelMessage;
   agents: Agents;
   relay: Pick<RelayData, "snapshot">;
-}) {
+};
+
+function AvatarOffer(props: OfferProps) {
+  const { message, agents, relay, open: openTarget, canOpen } = props;
+  const { session, scope = "" } = relay.snapshot();
+  useSyncExternalStore(
+    (listener) => subscribeView(scope, listener, firstDmKey),
+    () => viewRevision(scope, firstDmKey),
+  );
+  // A first DM greeted while the rollout was on offers nothing once it is off.
+  const rollout = useFirstAgentRollout(agents);
+  const verified =
+    rollout &&
+    greetedFirstDmAgent(scope, message.channelId) === message.authorId;
+  return (
+    <div className="flex flex-col gap-2">
+      <MessageMarkdown
+        row={message}
+        session={session}
+        scope={scope}
+        media={session.media}
+        onOpenLink={openTarget}
+        canOpenLink={canOpen}
+      />
+      {verified && <OfferActions {...props} />}
+    </div>
+  );
+}
+
+function OfferActions({ message, agents, relay }: OfferProps) {
   const { session, scope = "" } = relay.snapshot();
   const pubkey = message.authorId;
   const dm = message.channelId;
@@ -155,15 +166,7 @@ function AvatarOffer({
     if (resuming) latest.current().catch(() => {});
   }, [resuming]);
   return (
-    <div className="flex flex-col gap-2">
-      <MessageMarkdown
-        row={message}
-        session={session}
-        scope={scope}
-        media={session.media}
-        onOpenLink={openTarget}
-        canOpenLink={canOpen}
-      />
+    <>
       {mine === "done" ? (
         <p className="text-body-sm text-secondary">Avatar saved.</p>
       ) : mine === "saved" ? (
@@ -204,7 +207,7 @@ function AvatarOffer({
           }}
         />
       )}
-    </div>
+    </>
   );
 }
 

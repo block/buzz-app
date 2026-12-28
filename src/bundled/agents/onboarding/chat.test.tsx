@@ -133,10 +133,11 @@ function fixture(
     solo,
   }));
   const listeners = new Set<() => void>();
+  let inRollout = rollout;
   const types = [
     {
       key: "test/hosted",
-      remote: { welcome: { greet, rollout: () => rollout } },
+      remote: { welcome: { greet, rollout: () => inRollout } },
     },
   ];
   // Lists the agent under its published name, as the service does.
@@ -200,6 +201,13 @@ function fixture(
     /** The provider publishing a name the agent gave itself. */
     publish(name: string) {
       published = name;
+    },
+    /** The provider's account entering the rollout after the DM showed. */
+    enterRollout() {
+      inRollout = true;
+      act(() => {
+        for (const listener of listeners) listener();
+      });
     },
     rename(next: string) {
       named = { ...named, name: next } as Agent;
@@ -285,11 +293,9 @@ function Rows({
 const choose = () => screen.queryAllByRole("button", { name: "Choose avatar" });
 
 it("draws the action only on an offer the first agent signed in the owner's greeted DM", () => {
-  const f = fixture();
   const plain = row(agent, "Want to pick an avatar for me?");
   const theirs = row(stranger, "Pick one", { messageData: offerData });
   const elsewhere = { ...offer(), channelId: otherDm };
-  const relayed = offer();
   const signedByOther = { ...offer(), signerId: stranger };
   const forwarded = {
     ...offer(),
@@ -302,7 +308,14 @@ it("draws the action only on an offer the first agent signed in the owner's gree
       payload: {},
     }),
   });
-  expect(f.renderer.matches(relayed)).toBe(true);
+  const shows = (message: ChannelMessage, options = {}) => {
+    localStorage.clear();
+    const view = fixture([message], options).mountRows();
+    const drawn = choose().length;
+    view.unmount();
+    return drawn;
+  };
+  expect(shows(offer())).toBe(1);
   for (const message of [
     plain,
     theirs,
@@ -311,14 +324,42 @@ it("draws the action only on an offer the first agent signed in the owner's gree
     forwarded,
     otherSchema,
   ])
-    expect(f.renderer.matches(message)).toBe(false);
-  localStorage.clear();
-  const ungreeted = fixture([], { greeted: false });
-  expect(ungreeted.renderer.matches(offer())).toBe(false);
+    expect(shows(message)).toBe(0);
+  expect(shows(offer(), { greeted: false })).toBe(0);
   // A DM greeted while the rollout was on draws nothing once it is off.
-  localStorage.clear();
-  const off = fixture([], { rollout: false });
-  expect(off.renderer.matches(offer())).toBe(false);
+  expect(shows(offer(), { rollout: false })).toBe(0);
+});
+
+it("offers the avatar once the rollout and the greeting arrive after the offer showed, and goes on only then", async () => {
+  const made = offer();
+  const f = fixture([made], { rollout: false, greeted: false });
+  // A save from before whose go-ahead was cut off.
+  writeView(scope, `onboarding-avatar.v1:${agent}`, {
+    offer: made.id,
+    step: "saved",
+  });
+  f.mountRows();
+  expect(screen.getByText("Want to pick an avatar for me?")).toBeVisible();
+  f.enterRollout();
+  act(() => {
+    writeView(scope, firstDmKey, { agent, dm });
+  });
+  expect(f.greet).not.toHaveBeenCalled();
+  act(() => {
+    writeView(scope, firstDmKey, { agent, dm, greeted: true });
+  });
+  await waitFor(() => expect(screen.getByText("Avatar saved.")).toBeVisible());
+  expect(f.greet).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ pubkey: agent, solo: dm, afterAvatar: true }),
+  );
+});
+
+it("draws Choose avatar on an offer that showed before the rollout reached the account", () => {
+  const f = fixture([offer()], { rollout: false });
+  f.mountRows();
+  expect(choose()).toHaveLength(0);
+  f.enterRollout();
+  expect(choose()).toHaveLength(1);
 });
 
 it("lets the owner choose from the newest open offer, whether or not they named the agent, and through replies after it", async () => {

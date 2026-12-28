@@ -253,13 +253,14 @@ export function bindMessageNotifications(
               return false;
             // Before any wait: a plugin quieting the conversation, or its
             // mentions, meanwhile cancels the alert for good, as does
-            // anything else that leaves the message ineligible.
+            // anything else that leaves the message ineligible. A channel
+            // post is always ineligible; its level is checked below.
             const attention = owned.unread.attention(
               message.channelId,
               message.messageId,
             );
             if (
-              attention.status === "ineligible" ||
+              (attention.status === "ineligible" && category !== "post") ||
               owned.quietAgentIncoming(message, !!attention.mentioned)
             )
               return false;

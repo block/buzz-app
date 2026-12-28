@@ -119,9 +119,13 @@ import {
   ContextMenuRoot,
   ContextMenuTrigger,
   createMenuHandle,
+  MenuGroup,
+  MenuGroupLabel,
   MenuIcon,
   MenuItem,
   MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
   MenuRoot,
   MenuSeparator,
   MenuSubmenu,
@@ -2195,11 +2199,7 @@ export function ChannelInventory({
           : "mentions";
       // Leaving Mute needs the same confirmed write as entering it.
       const writable = muteable && !!mute;
-      const icon = muted ? (
-        <BellSlashIcon size={14} />
-      ) : (
-        <BellIcon size={14} />
-      );
+      const icon = muted ? <BellSlashIcon size={14} /> : <BellIcon size={14} />;
       // Two entries keep the levels in their own submenu even when no plugin
       // joins the Notifications group, since single-entry groups flatten.
       entries.push(
@@ -2249,8 +2249,7 @@ export function ChannelInventory({
                 value="mute"
                 closeOnClick={false}
                 disabled={
-                  (surface?.pending ?? readWrite?.pending ?? false) ||
-                  !writable
+                  (surface?.pending ?? readWrite?.pending ?? false) || !writable
                 }
               >
                 Mute

@@ -28,11 +28,11 @@ export async function openExplorePlugins(page) {
 
 /** Opens a channel menu's Notifications submenu: All new posts, Just mentions, Mute. */
 export async function notificationLevels(page, menu) {
-  // Sidebar preferences add Move to… above Notifications when they load. A menu
+  // Sidebar preferences add Move to above Notifications when they load. A menu
   // opened right after a reload can gain it while the submenu is open, which
   // pulls focus back to the parent menu, so wait for the settled item list.
   await expect(
-    menu.getByRole("menuitem", { name: "Move to…", exact: true }),
+    menu.getByRole("menuitem", { name: "Move to", exact: true }),
   ).toBeVisible();
   // A pointer left by an earlier click can rest where the trigger opens. WebKit
   // hovers it late, after focus has entered the submenu, and pulls focus back.

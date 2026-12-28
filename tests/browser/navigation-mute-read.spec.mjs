@@ -424,7 +424,13 @@ test.describe("workspace Mark all as read", () => {
     const gamma = work.locator('[data-channel-id="gamma"]');
     // A muted conversation's ordinary traffic doesn't show in Unreads.
     await gamma.click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Mute", exact: true }).click();
+    await notificationLevel(
+      await notificationLevels(
+        page,
+        page.getByRole("menu", { name: "Actions for Gamma" }),
+      ),
+      "Mute",
+    ).click();
     const more = page.getByRole("button", { name: "More actions for Work" });
     await clickSidebarHeadingAction(more);
     await page.getByRole("menuitem", { name: "Filter", exact: true }).click();

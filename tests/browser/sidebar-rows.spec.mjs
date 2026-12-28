@@ -9,6 +9,9 @@ import {
   settleShellToggle,
   openSortMenu,
   closeMenus,
+  expectNotificationLevel,
+  notificationLevel,
+  notificationLevels,
   waitForSidebarSave,
 } from "./navigation.mjs";
 import { setPluginEnabled } from "./plugin-settings.mjs";
@@ -362,7 +365,10 @@ appTest.describe("channel menu in a plugin page", () => {
       await expect(
         menu.getByRole("menuitem", { name: "Mark as unread", exact: true }),
       ).toBeVisible();
-      await menu.getByRole("menuitem", { name: "Mute", exact: true }).click();
+      await notificationLevel(
+        await notificationLevels(page, menu),
+        "Mute",
+      ).click();
       await expect(menu).toHaveCount(0);
       await expect
         .poll(() => app.report.sidebarPublications?.at(-1))
@@ -383,9 +389,7 @@ appTest.describe("channel menu in a plugin page", () => {
       await closeMenus(page);
       await expect(beta).toBeHidden();
       await trigger.press("ContextMenu");
-      await expect(
-        menu.getByRole("menuitem", { name: "Unmute", exact: true }),
-      ).toBeVisible();
+      await expectNotificationLevel(page, menu, "Mute");
       await page.mouse.click(1200, 640);
       await expect(menu).toHaveCount(0);
       await expect(beta).toBeHidden();
@@ -396,7 +400,7 @@ appTest.describe("channel menu in a plugin page", () => {
       await settleShellToggle(page);
       await trigger.click({ button: "right" });
       await expect(
-        menu.getByRole("menuitem", { name: "Unmute", exact: true }),
+        menu.getByRole("menuitem", { name: "Notifications", exact: true }),
       ).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(trigger).toBeFocused();

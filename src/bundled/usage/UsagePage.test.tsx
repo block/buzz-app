@@ -116,7 +116,11 @@ function host(
     snapshot: () => snapshot,
     types: () => types,
     subscribe: () => () => {},
-    conversationReads: () => ({ ownerReadable: () => true }),
+    conversationReads: () => ({
+      ownerReadable: () => true,
+      subscribeChannels: () => () => {},
+    }),
+    relay: () => undefined,
   } as unknown as Agents;
 }
 

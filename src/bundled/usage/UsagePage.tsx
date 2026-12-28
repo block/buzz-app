@@ -15,7 +15,7 @@ import type {
 import { relayOrigin } from "../../features/communities/destination";
 import { PROCESS_LIMIT } from "../../features/host/service";
 import { ownerUsage } from "../../features/agents/owner-view";
-import { ownerReads } from "../../features/agents/reads";
+import { followChannels, ownerReads } from "../../features/agents/reads";
 import {
   type UsageCache,
   usageCache,
@@ -682,6 +682,9 @@ export function UsagePage({
         readable,
       ),
       unread: failed.length > 0,
+      // Some of the agents shown failed, and none of them had anything read.
+      nothing:
+        failed.length > 0 && !load.usage.some((entry) => included(entry.agent)),
     };
   }, [load, agentFilter, harnessFilter, period, types, today]);
   const loading = !load || load.pending.length > 0;
@@ -716,11 +719,10 @@ export function UsagePage({
       (agent) => !((covered.get(readKey(agent)) ?? Infinity) <= from),
     );
     // Nor are reads that all failed, which would save nothing as nothing spent.
-    if (short || !targets.length || (load.failed.length && !load.usage.length))
-      return;
+    if (short || !targets.length || shown.nothing) return;
     return {
       summary: summarize(shown.result, period, load.at),
-      complete: !load.failed.length,
+      complete: !shown.unread,
     };
   }, [load, shown, period, targets, covered]);
   const saved = useSaved(
@@ -731,16 +733,51 @@ export function UsagePage({
   );
   // Saved results stand in until every agent is read again, or when none
   // could be.
+  // An empty one says nothing a read can't, and would pass for a new one.
   const stale =
-    saved &&
+    saved?.result.sessions &&
     // Yesterday's "Today" is not today's.
     (range !== "1" || saved.period.start === period.start) &&
-    (!load ||
-      missing.length > 0 ||
-      (load.failed.length > 0 && !load.usage.length))
+    (!load || missing.length > 0 || shown?.nothing)
       ? saved
       : undefined;
-  const result = stale?.result ?? shown?.result;
+  // A saved session keeps its title and link only while the owner can still
+  // read its channel, which the community's channel list tells.
+  const [, relisted] = useState(0);
+  const readsOf = (agent: Agent) =>
+    agents.conversationReads?.(agent.key) ??
+    ownerReads(agents.relay(agent.key), agent.pubkey);
+  const showingSaved = !!stale;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `readsOf` reads through `agents`.
+  useEffect(() => {
+    if (!showingSaved) return;
+    const changed = () => relisted((count) => count + 1);
+    const stops = targets.map((agent) =>
+      followChannels(
+        () => readsOf(agent),
+        (listener) =>
+          agents.relay(agent.key)?.subscribe(listener) ?? (() => {}),
+        changed,
+      ),
+    );
+    return () => {
+      for (const stop of stops) stop();
+    };
+  }, [agents, targets, showingSaved]);
+  const result = stale
+    ? {
+        ...stale.result,
+        costliest: stale.result.costliest.map((entry) => ({
+          ...entry,
+          session: ownerUsage(
+            [entry.session],
+            readsOf(entry.agent),
+          )[0] as SessionUsage,
+        })),
+      }
+    : (shown?.result ??
+      // Filters already shown stay, though nothing has been read since.
+      (load ? undefined : stats([], period, new Set())));
   // Totals wait for every agent; after a moment, what was read shows, with
   // the totals marked as still coming.
   const partial = missing.length > 0;
@@ -752,10 +789,10 @@ export function UsagePage({
     !!shown &&
     (!partial ||
       (!!(load?.usage.length || load?.failed.length) && (waited || revealed)));
-  // Once shown, the dashboard stays while later reads run.
+  // Once shown, the dashboard and its filters stay while later reads run.
   useEffect(() => {
-    if (ready) setRevealed(true);
-  }, [ready]);
+    if (ready || stale) setRevealed(true);
+  }, [ready, stale]);
   const total = targets.filter(
     (agent) =>
       (agentFilter === ALL || agent.pubkey === agentFilter) &&
@@ -819,7 +856,10 @@ export function UsagePage({
         description={snapshot.error || "Try again in a moment."}
       />
     );
-  else if (snapshot.status !== "ready" || (targets.length && !ready && !stale))
+  else if (
+    snapshot.status !== "ready" ||
+    (targets.length && !ready && !stale && !(revealed && result))
+  )
     body = <p className={styles.status}>Reading your agents’ sessions…</p>;
   else if (!targets.length || !result)
     body = (
@@ -849,6 +889,7 @@ export function UsagePage({
         days={days}
         {...describe(range, period)}
         result={result}
+        blank={!ready && !stale}
         unread={!stale && (shown?.unread ?? false)}
         series={
           harnessFilter === ALL
@@ -1027,6 +1068,7 @@ function Dashboard({
   during,
   before: previous,
   result,
+  blank,
   unread,
   series,
   colorOf,
@@ -1048,6 +1090,8 @@ function Dashboard({
   /** The period before it, of as many days. */
   before: string;
   result: ReturnType<typeof stats>;
+  /** Whether there is nothing to show yet for the filters chosen. */
+  blank: boolean;
   /** Whether a read of an agent shown failed. */
   unread: boolean;
   series: readonly Series[];
@@ -1110,7 +1154,9 @@ function Dashboard({
     <div className={styles.body}>
       {filters}
       {notice}
-      {!result.sessions && !progress && unread ? (
+      {blank ? (
+        <p className={styles.status}>Reading your agents’ sessions…</p>
+      ) : !result.sessions && !progress && unread ? (
         <EmptyState
           icon={<ChartBarIcon size="1.5rem" />}
           title="No sessions read"

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import type {
   Agent,
@@ -120,9 +121,21 @@ function host(agents: Agent[], usage: RegisteredAgentType["usage"]) {
     snapshot: () => snapshot,
     types: () => types,
     subscribe: () => () => {},
-    conversationReads: () => ({ ownerReadable: () => true }),
+    conversationReads: () => ({
+      connection: snapshot,
+      ownerReadable: () => readable,
+      subscribeChannels: (listener: () => void) => {
+        listed.add(listener);
+        return () => listed.delete(listener);
+      },
+    }),
+    relay: () => undefined,
   } as unknown as Agents;
 }
+/** Whether the owner can read the sessions' channel, and who hears the
+ * channel list change. */
+let readable = true;
+const listed = new Set<() => void>();
 /** The scope the usage cache is kept in for `agent`'s community and viewer. */
 const scopeOf = ({ relay, owner }: Agent) =>
   relayPartition(relayOrigin(relay), owner);
@@ -131,6 +144,7 @@ afterEach(async () => {
   cleanup();
   await purgeUsageCache(scopeOf(agent("Pixel")));
   rows.clear();
+  readable = true;
 });
 const hero = () => screen.findByRole("region", { name: "Estimated cost" });
 const never = () => new Promise<never>(() => {});
@@ -205,4 +219,78 @@ it("shows nothing saved to another viewer, or once the cache is cleared", async 
   render(<UsagePage agents={host([agent("Pixel")], never)} open={vi.fn()} />);
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(screen.queryByRole("region", { name: "Estimated cost" })).toBeNull();
+});
+
+it("drops a saved session's title once the owner can't read its channel", async () => {
+  await visit();
+  render(<UsagePage agents={host([agent("Pixel")], never)} open={vi.fn()} />);
+  await screen.findByText("Session a");
+  readable = false;
+  act(() => {
+    for (const listener of listed) listener();
+  });
+  expect(screen.queryByText("Session a")).toBeNull();
+  expect(within(await hero()).getByText("$3.00")).toBeTruthy();
+});
+
+it("shows no empty saved result as if it were current", async () => {
+  const empty = render(
+    <UsagePage
+      agents={host([agent("Pixel")], async () => [])}
+      open={vi.fn()}
+    />,
+  );
+  await screen.findByText("No sessions in this period");
+  await vi.waitFor(() => expect(rows.size).toBe(1));
+  empty.unmount();
+  render(<UsagePage agents={host([agent("Pixel")], never)} open={vi.fn()} />);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(screen.queryByText("No sessions in this period")).toBeNull();
+  expect(screen.getByText("Reading your agents’ sessions…")).toBeTruthy();
+});
+
+const choose = async (label: string, option: string) => {
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("combobox", { name: label }));
+  await user.click(await screen.findByRole("option", { name: option }));
+};
+
+it("keeps the filters on screen while a choice with nothing saved is read", async () => {
+  await visit();
+  render(<UsagePage agents={host([agent("Pixel")], never)} open={vi.fn()} />);
+  await hero();
+  const period = screen.getByRole("combobox", { name: "Period" });
+  await choose("Period", "Today");
+  await screen.findByText("Reading your agents’ sessions…");
+  expect(await screen.findByRole("combobox", { name: "Period" })).toBe(period);
+});
+
+it("keeps a filtered agent's saved results when only that agent fails", async () => {
+  const both = [agent("Pixel"), agent("Relay")];
+  const read = async ({ name }: Agent) => [
+    session(name, name === "Pixel" ? 750_000 : 250_000),
+  ];
+  const first = render(<UsagePage agents={host(both, read)} open={vi.fn()} />);
+  await hero();
+  await vi.waitFor(() => expect(rows.size).toBe(1));
+  await choose("Agent", "Relay");
+  await vi.waitFor(() => expect(rows.size).toBe(2));
+  first.unmount();
+  render(
+    <UsagePage
+      agents={host(both, (target) =>
+        target.name === "Relay"
+          ? Promise.reject(new Error("gone"))
+          : read(target),
+      )}
+      open={vi.fn()}
+    />,
+  );
+  await screen.findByRole("button", { name: "Try again" }, { timeout: 2000 });
+  await choose("Agent", "Relay");
+  await vi.waitFor(async () =>
+    expect(within(await hero()).getByText("$1.00")).toBeTruthy(),
+  );
+  expect(screen.getByText(/results saved/)).toBeTruthy();
+  expect(screen.queryByText("No sessions read")).toBeNull();
 });

@@ -53,6 +53,7 @@ import {
 } from "./integrations";
 import { IdentityName, OwnerName, RowAvatar } from "./IdentityName";
 import { MessageDataPreview } from "./MessageDataPreview";
+import { LINEAR_SETUP, summarizeLinearFilter } from "./linear";
 import { summarizePagerDutyFilter } from "./pagerduty-filter";
 import { parseSubscription, SUBSCRIPTION_TYPE } from "./subscriptions";
 import styles from "./Webhooks.module.css";
@@ -841,6 +842,9 @@ function Form({
               : "Send your webhook requests to this URL:"}
           </p>
           <WebhookUrl url={registered.url} copyText={host.writeClipboardText} />
+          {provider.provider === "linear" && (
+            <p className={styles.help}>{LINEAR_SETUP}</p>
+          )}
           {provider.secret === "optional" && (
             <Secret
               gateway={gateway}
@@ -1032,7 +1036,9 @@ function IntegrationDetail({
               <li key={channel}>
                 <span className={styles.rowName}>#{channelName(channel)}</span>
                 <span className={styles.hint}>
-                  {summarizePagerDutyFilter(filter) ?? "custom expression"}
+                  {summarizePagerDutyFilter(filter) ??
+                    summarizeLinearFilter(filter) ??
+                    "custom expression"}
                 </span>
               </li>
             ))}

@@ -20,6 +20,7 @@ import {
 import { abbreviatedPublicKey } from "../../shared/identity/public-key";
 import { createTrigger } from "./create-trigger";
 import { type GatewayIntegration, PAGERDUTY_CARD_LAYOUT } from "./gateway";
+import { LINEAR_CARD_LAYOUT, LINEAR_GROUP_ID } from "./linear";
 import { INTEGRATION_SOURCE_TAG } from "./message-data";
 import {
   evaluatePreview,
@@ -443,7 +444,12 @@ afterEach(() => {
 it("lists the supported providers and delivery modes and asks for a channel expression only when the provider selects the channel", async () => {
   await setup();
   await ready();
-  expect(await options("Provider")).toEqual(["PagerDuty", "GitHub", "Custom"]);
+  expect(await options("Provider")).toEqual([
+    "PagerDuty",
+    "GitHub",
+    "Linear",
+    "Custom",
+  ]);
   expect(await options("Updates")).toEqual([
     "Post a new message",
     "Reply in thread",
@@ -540,6 +546,30 @@ it("pre-fills PagerDuty's card layout, clears it for a provider without a preset
   expect(webhookGateway.createIntegration.mock.calls[0]?.[1]).toMatchObject({
     message_data_expr: PAGERDUTY_CARD_LAYOUT.trim(),
   });
+});
+
+it("creates a Linear webhook that threads an issue's updates and tells the admin where to paste the secret", async () => {
+  const { webhookGateway } = await setup();
+  await ready();
+  await choose("Provider", "Linear");
+  expect(nameField().value).toBe("Linear");
+  expect(combobox("Updates").textContent).toBe("Reply in thread");
+  expect(
+    screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Group id expression",
+    }).value,
+  ).toBe(LINEAR_GROUP_ID);
+  create();
+
+  await waitFor(() => expect(delivery()).toContain("Webhook created"));
+  expect(webhookGateway.createIntegration.mock.calls[0]?.[1]).toMatchObject({
+    provider: "linear",
+    message_data_expr: LINEAR_CARD_LAYOUT.trim(),
+    group_key_expr: LINEAR_GROUP_ID,
+    group_key_action: "reply_in_thread",
+  });
+  expect(screen.getByText(/Only a Linear workspace admin/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Save secret" })).toBeTruthy();
 });
 
 it("previews the draft card with local sample data and only sends the expression", async () => {

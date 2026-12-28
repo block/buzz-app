@@ -21,6 +21,7 @@ import { choices, FilterEditor } from "./FilterEditor";
 import { type GatewayHost, useGateway } from "./gateway";
 import { IdentityName, OwnerName, RowAvatar } from "./IdentityName";
 import { ownerLabel, useIdentities, useIntegrations } from "./integrations";
+import { summarizeLinearFilter } from "./linear";
 import { summarizePagerDutyFilter } from "./pagerduty-filter";
 import {
   addMember,
@@ -304,6 +305,7 @@ function ChannelSubscriptions({
                       />{" "}
                       ·{" "}
                       {summarizePagerDutyFilter(subscription.filter) ??
+                        summarizeLinearFilter(subscription.filter) ??
                         "custom expression"}
                     </span>
                   </button>

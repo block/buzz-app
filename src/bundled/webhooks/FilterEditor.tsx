@@ -13,6 +13,7 @@ import {
   parsePagerDutyFilter,
   URGENCIES,
 } from "./pagerduty-filter";
+import { LINEAR_FILTERS } from "./linear";
 import styles from "./Webhooks.module.css";
 
 type Mode = "pagerduty" | "custom";
@@ -66,6 +67,20 @@ export function FilterEditor({
     return (
       <>
         {modes}
+        <Select
+          label="Linear examples"
+          variant="field"
+          description="Fills in the filter below. Edit it to match your workspace."
+          value=""
+          disabled={disabled}
+          groups={choices([
+            ["", "Choose an example…"],
+            ...LINEAR_FILTERS.map(
+              ({ label, expression }) => [expression, label] as const,
+            ),
+          ])}
+          onValueChange={(expression) => expression && onChange(expression)}
+        />
         <Field
           label="Filter"
           description='A CEL expression over event and payload, such as event.provider == "pagerduty".'

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { WebhookGatewayHost } from "../../features/host/service";
+import { LINEAR_CARD_LAYOUT, LINEAR_GROUP_ID, LINEAR_MESSAGE } from "./linear";
 
 export type GatewayHost = Readonly<{
   webhookGateway?: Pick<WebhookGatewayHost, "discover"> | undefined;
@@ -167,6 +168,7 @@ export function isVendor(provider: WebhookGatewayProvider) {
 export const PROVIDERS: readonly WebhookGatewayProvider[] = [
   { provider: "pagerduty", name: "PagerDuty", secret: "optional" },
   { provider: "github", name: "GitHub", secret: "required" },
+  { provider: "linear", name: "Linear", secret: "optional" },
   { provider: "internal", name: "Custom", secret: "optional" },
 ];
 
@@ -265,6 +267,13 @@ export const PROVIDER_DEFAULTS: Readonly<
     messageData: PAGERDUTY_CARD_LAYOUT,
     groupId: "payload.event.data.id",
     behaviour: "update_message",
+  },
+  linear: {
+    channel: DEFAULT_CHANNEL_EXPRESSION,
+    message: LINEAR_MESSAGE,
+    messageData: LINEAR_CARD_LAYOUT,
+    groupId: LINEAR_GROUP_ID,
+    behaviour: "reply_in_thread",
   },
 };
 

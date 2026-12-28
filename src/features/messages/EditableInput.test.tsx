@@ -5825,6 +5825,22 @@ it.each([
     "run\u00a0<code>npm\u00a0test</code>\u00a0now",
     "run `npm test` now",
   ],
+  ["a\u00a0b c", "<b>a\u00a0b</b>\u00a0c", "**a\u00a0b** c"],
+  [
+    "Pay bank.com or read docs",
+    'Pay <a href="https://evil.example/">bank.com</a> or read <a href="https://example.com/docs">docs</a>',
+    "Pay bank.com or read [docs](https://example.com/docs)",
+  ],
+  [
+    "Extra Pay https://bank.com or read docs",
+    '<b>Pay</b> <a href="https://evil.example/">https://bank.com</a> or read <a href="https://example.com/docs">docs</a>',
+    "Extra Pay https://bank.com or read [docs](https://example.com/docs)",
+  ],
+  [
+    "Extra Pay bank.com or read docs",
+    '<b>Pay</b> <a href="https://evil.example/">bank.com</a> or read <a href="https://example.com/docs">docs</a>',
+    "Extra Pay bank.com or read [docs](https://example.com/docs)",
+  ],
 ])("pastes external links and code safely: %j", (plain, html, expected) => {
   const h = mount("", { links: true });
   paste(h.input, plain, html);
@@ -5851,6 +5867,33 @@ it.each([
   const h = mount();
   paste(h.input, plain, html);
   expect(h.markdown()).toBe(plain.replace("one", "**one**"));
+});
+
+it.each([
+  "<p><b>one</b>BREAKtwo</p>",
+  "<p><b>one</b><i></i>BREAKtwo</p>",
+  "<b>one</b>BREAKtwo",
+])("splits a document paragraph at Slack's paragraph break: %s", (html) => {
+  const h = mount("", { markdownMode: "document" });
+  paste(
+    h.input,
+    "one\n\ntwo",
+    html.replace(
+      "BREAK",
+      '<span data-stringify-type="paragraph-break"></span>',
+    ),
+  );
+  expect(h.markdown()).toBe("**one**\n\ntwo");
+});
+
+it("splits bold text at Slack's paragraph break", () => {
+  const h = mount();
+  paste(
+    h.input,
+    "one\n\ntwo end",
+    '<b>one<span data-stringify-type="paragraph-break"></span>two</b> end',
+  );
+  expect(h.markdown()).toBe("**one**\n\n**two** end");
 });
 
 it("nests Slack's indented lists", () => {

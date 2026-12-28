@@ -854,16 +854,11 @@ function externalClipboardBody(html: string, plain?: string) {
       element.remove();
   }
   // Slack uses empty paragraph-break spans instead of <br> or block tags, and
-  // shows each as a blank line.
-  for (const br of body.querySelectorAll(
-    '[data-stringify-type="paragraph-break"]',
-  )) {
-    if (!br.textContent)
-      br.replaceWith(
-        body.ownerDocument.createElement("br"),
-        body.ownerDocument.createElement("br"),
-      );
-  }
+  // shows each as a blank line. Last first, so each split moves only its text.
+  for (const br of [
+    ...body.querySelectorAll('[data-stringify-type="paragraph-break"]'),
+  ].reverse())
+    if (!br.textContent) splitParagraph(br);
   // Browser text/plain can include an inline image's alt text or Slack emoji
   // shortcodes. Preserve them as literal text before stripping attributes.
   for (const image of body.querySelectorAll("img")) {
@@ -962,6 +957,36 @@ function styleMarks(element: Element): string[] | null {
   return marks;
 }
 
+/** Break the text at Slack's `mark` into paragraphs, splitting the formatting
+ * around it. Outside a paragraph element, two line breaks show the break. */
+function splitParagraph(mark: Element) {
+  const html = mark.ownerDocument;
+  const breaks = [html.createElement("br"), html.createElement("br")];
+  let top = mark;
+  while (
+    top.parentElement &&
+    top.parentElement !== html.body &&
+    !top.parentElement.matches(externalBlockChild)
+  )
+    top = top.parentElement;
+  const block = top.parentElement;
+  const paragraph = block?.tagName === "P" ? block : undefined;
+  if (mark.closest("a") || (top === mark && !paragraph)) {
+    mark.replaceWith(...breaks);
+    return;
+  }
+  const after = html.createRange();
+  after.setStartAfter(mark);
+  after.setEndAfter(paragraph?.lastChild ?? top);
+  const rest = after.extractContents();
+  mark.remove();
+  if (paragraph) {
+    const next = html.createElement("p");
+    next.append(rest);
+    paragraph.after(html.createElement("p"), next);
+  } else top.after(...breaks, rest);
+}
+
 /** Whether a link's label reads as a web address of its own. */
 function isUrlLabel(text: string): boolean {
   const label = text.trim();
@@ -969,6 +994,14 @@ function isUrlLabel(text: string): boolean {
     /^[a-z][a-z\d+.-]*:\/\/\S+$/i.test(label) ||
     bareHostParts(label)[1]?.text === label
   );
+}
+
+/** Whether a URL label names a different host than its link opens. */
+function namesOtherSite(label: string, href: string): boolean {
+  if (!isUrlLabel(label)) return false;
+  const host = (url: string) =>
+    URL.canParse(url) ? new URL(url).host.replace(/^www\./, "") : undefined;
+  return host(bareHostParts(label)[1]?.url ?? label) !== host(href);
 }
 
 /** A link's label is one line of source text, so a line break or block inside
@@ -1232,13 +1265,21 @@ type CopyWord = {
   marks: CopyMark[];
   word: string;
   loose: boolean;
+  /** The non-breaking spaces in `gap`. */
+  nbsp: { text: Text; at: number }[];
 };
 
 /** The rebuilt copy's words, each with the whitespace and structure before it. */
 function copyWords(copy: Element): CopyWord[] {
   const words: CopyWord[] = [];
-  const blank = () => ({ gap: "", marks: [], word: "", loose: false });
-  let current: CopyWord = blank();
+  const blank = (): CopyWord => ({
+    gap: "",
+    marks: [],
+    word: "",
+    loose: false,
+    nbsp: [],
+  });
+  let current = blank();
   const emit = () => {
     if (!current.word) return;
     words.push(current);
@@ -1251,12 +1292,16 @@ function copyWords(copy: Element): CopyWord[] {
   let inLink = false;
   const walk = (node: Node) => {
     if (node.nodeType === Node.TEXT_NODE) {
+      let at = 0;
       for (const character of (node as Text).data) {
         if (/\s/.test(character)) {
           emit();
+          if (character === "\u00a0")
+            current.nbsp.push({ text: node as Text, at });
           current.gap += character;
           current.loose ||= inLink;
         } else current.word += character;
+        at += character.length;
       }
       return;
     }
@@ -1319,7 +1364,7 @@ function showsPlain(
     code = undefined;
     return shown === value;
   };
-  for (const { gap, marks, word, loose } of copyWords(copy)) {
+  for (const { gap, marks, word, loose, nbsp } of copyWords(copy)) {
     let paragraph: Element | undefined;
     for (const { kind, element } of marks) {
       if (kind === "close" && !closeCode()) return false;
@@ -1340,6 +1385,9 @@ function showsPlain(
       newlines(between) !== newlines(gap)
     )
       return false;
+    // Safari writes some ordinary spaces as non-breaking ones.
+    if (!between.includes("\u00a0"))
+      for (const { text: space, at } of nbsp) space.replaceData(at, 1, " ");
     const previous = paragraph?.previousElementSibling;
     if (
       paragraph &&
@@ -1803,7 +1851,9 @@ export function externalLinkMarkdown(
     const href = rawHref ? safeLinkUrl(rawHref) : undefined;
     for (const attribute of [...element.attributes])
       element.removeAttribute(attribute.name);
-    if (href && element.textContent?.trim()) {
+    const label = element.textContent?.trim();
+    // A label naming one site can't disguise a link to another.
+    if (href && label && !namesOtherSite(label, href)) {
       element.setAttribute("href", href);
       rawHrefs.set(element, rawHref);
       linked = true;

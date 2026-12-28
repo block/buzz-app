@@ -35,7 +35,7 @@ An agent's command watches run on the host as they do on the desktop: anyone who
 
 ## Resuming interrupted turns
 
-Set `BUZZ_AGENT_HOST_AUTO_RESUME=1` to resume, at the next start, the mentions a host restart or crash stopped: those running and those waiting. It is off by default, as on the desktop, and unsetting it turns it off again. Mentions older than 24 hours, ones already resumed once, ones in channels the agent can no longer read, and ones superseded since don't resume; with no desktop to ask, they are dropped. Mentions posted while the host was down are answered either way.
+Set `BUZZ_AGENT_HOST_AUTO_RESUME=1` to resume, at the next start, the mentions a host restart or crash stopped: those running and those waiting. It is off by default, as on the desktop, and unsetting it turns it off again. Mentions older than 24 hours, ones already resumed once, ones in channels the agent can no longer read, and ones superseded since don't resume; with no desktop to ask about them, they are not automatically retried. A mention stopped with Stop, or one that finished as the host stopped, never resumes. Mentions posted while the host was down are answered either way.
 
 ## Decisions (Jev)
 

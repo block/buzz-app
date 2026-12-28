@@ -2381,6 +2381,9 @@ export class AgentRunners {
         let overflow = 0;
         for (const event of batch.events) {
           if (batch.replay && event.created_at < since) continue;
+          // Replay starts at the saved second, which can hold a mention this
+          // agent already heard and answered or was stopped on.
+          if (batch.replay && this.heardMention(runner, agent, event)) continue;
           if (!batch.replay && !this.restartHeld) {
             this.hear(runner, agent, event, batch.channelId);
             continue;
@@ -2619,6 +2622,18 @@ export class AgentRunners {
   }
   /** Adds `event` to what the stream heard past its checkpoint, unless it is
    * not past it; returns whether the checkpoints need saving for it. */
+  /** Whether the saved mention checkpoint names `event` as heard, or is past
+   * its second. An unnamed mention in the checkpoint's own second may still
+   * be unheard, so it is not skipped. */
+  private heardMention(runner: Runner, agent: Agent, event: RelayEvent) {
+    const checkpoint = this.checkpoints[streamKey(runner.key, MENTIONS)];
+    return (
+      !!checkpoint &&
+      addressedTo(event, agent.pubkey) &&
+      (event.created_at < checkpoint.through ||
+        !!checkpoint.heard?.some(({ id }) => id === event.id))
+    );
+  }
   private heardIn(key: string, event: RelayEvent) {
     const recent = this.restartCoverage.get(key);
     if (recent && undelivered(recent, event))
@@ -3669,7 +3684,6 @@ export class AgentRunners {
     );
   }
   private unmark(key: AgentKey, ids: readonly string[]) {
-    if (this.keepingInterrupted) return;
     for (const id of ids) {
       this.offeredReconnected.delete(`${key}:${id}`);
       this.failedTurns.delete(`${key}:${id}`);
@@ -3690,7 +3704,7 @@ export class AgentRunners {
     const kept = Object.fromEntries(
       Object.entries(turns).filter(([id]) => !ids.includes(id)),
     );
-    this.saveTurns(
+    return this.saveTurns(
       key,
       Object.keys(kept).length ? { ...rest, [key]: kept } : rest,
     );
@@ -5631,7 +5645,8 @@ export class AgentRunners {
     for (const job of [...runner.queues.mention])
       job.guardedWake?.drop("unavailable");
     runner.queues.mention.length = 0;
-    if (forget && saved.length) this.unmark(runner.key, saved);
+    if (forget && saved.length && !this.keepingInterrupted)
+      this.unmark(runner.key, saved);
   }
 
   private showWork(runner: Runner, job: Job, destination?: ConversationWake) {
@@ -6167,7 +6182,7 @@ export class AgentRunners {
             const stop = new AbortController();
             selecting = true;
             job.work?.interruptible(async () => {
-              working.ownerStop();
+              await working.ownerStop()?.catch(() => {});
               stop.abort(new Error("The owner stopped the request"));
               await harnessStop?.().catch(() => {});
             });
@@ -6365,8 +6380,8 @@ export class AgentRunners {
               },
               superseded: () => job.work?.supersede(),
               interruptible: (stop: () => Promise<void>) => {
-                harnessStop = () => {
-                  working.ownerStop();
+                harnessStop = async () => {
+                  await working.ownerStop()?.catch(() => {});
                   return stop();
                 };
                 // While a route chooses, its Stop calls this one too.
@@ -6936,6 +6951,9 @@ export class AgentRunners {
       this.noteWorking();
       typing?.();
       if (request) request.state = "settled";
+      // A turn the stopping host cut off stays to resume at its next start;
+      // one that finished in the shutdown grace is done.
+      const kept = this.keepingInterrupted && lifetime.aborted && !ownerStopped;
       if (switched && mentionId)
         this.leave(runner.key, mentionId, entry(!!job.nativePlacement));
       else if (resumable && signedOut && !outcome.ok) {
@@ -6956,10 +6974,10 @@ export class AgentRunners {
           at: seconds(),
           resumed,
         };
-        if (failure === "failed") this.unmark(runner.key, [resumable]);
+        if (failure === "failed" && !kept) this.unmark(runner.key, [resumable]);
         this.failedTurns.set(`${runner.key}:${resumable}`, turn);
         if (failure === "lost") this.keepCutOff(turn);
-      } else if (resumable) this.unmark(runner.key, [resumable]);
+      } else if (resumable && !kept) this.unmark(runner.key, [resumable]);
       this.pruneRequests(runner.key);
     };
     /** Whether the settled turn failed, and as the connection was lost. */
@@ -7102,6 +7120,8 @@ export class AgentRunners {
       ok: () => outcome.ok && !outcome.stopped,
       ownerStop: () => {
         ownerStopped = true;
+        // Saved before the Stop is answered, so a crash cannot resume it.
+        return resumable ? this.unmark(runner.key, [resumable]) : undefined;
       },
       undelivered: () => undelivered,
       /** Settles once the run and all it handed off have, or it is retired. */

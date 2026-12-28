@@ -181,7 +181,16 @@ function fixture(
   } = { status: "ready", rows, hasNewer: false, refreshing: false };
   const windowListeners = new Set<() => void>();
   const send = vi.fn(() => "e".repeat(64));
-  const refreshChoices = vi.fn(async () => {});
+  // The composer's agent choices, read from the listing when refreshed.
+  let choices = [{ pubkey: agent, name }];
+  const choiceListeners = new Set<() => void>();
+  const refreshChoices = vi.fn(async () => {
+    choices = [{ pubkey: agent, name: named.name }];
+    act(() => {
+      for (const listener of choiceListeners) listener();
+    });
+  });
+  const lifetime = new AbortController();
   // Making a channel current, as reading its window does.
   const ensure = vi.fn(() => () => {});
   const session = {
@@ -196,7 +205,15 @@ function fixture(
         return () => windowListeners.delete(listener);
       },
     },
-    agentChoices: { refresh: refreshChoices },
+    lifetimeSignal: lifetime.signal,
+    agentChoices: {
+      refresh: refreshChoices,
+      snapshot: () => choices,
+      subscribe: (listener: () => void) => {
+        choiceListeners.add(listener);
+        return () => choiceListeners.delete(listener);
+      },
+    },
     messages: { send },
   } as unknown as RelaySession;
   const relay = { snapshot: () => ({ session, scope }) };
@@ -238,6 +255,10 @@ function fixture(
     },
     /** The agent's name as Agents and the composer show it. */
     mountName: () => render(<Name agents={agents} />),
+    /** The composer's agent picker, as its session's choices show it. */
+    mountPicker: () => render(<Picker session={session} />),
+    /** The relay session ending, as on sign-out. */
+    retire: () => lifetime.abort(),
     /** The provider publishing a name the agent gave itself. */
     publish(name: string) {
       published = name;
@@ -313,6 +334,21 @@ function fixture(
       });
     },
   };
+}
+
+function Picker({ session }: { session: RelaySession }) {
+  const choices = session.agentChoices as unknown as {
+    snapshot(): readonly { pubkey: string; name: string }[];
+    subscribe(listener: () => void): () => void;
+  };
+  const shown = useSyncExternalStore(choices.subscribe, choices.snapshot);
+  return (
+    <ul aria-label="Agents">
+      {shown.map((choice) => (
+        <li key={choice.pubkey}>{choice.name}</li>
+      ))}
+    </ul>
+  );
 }
 
 function Name({ agents }: { agents: Agents }) {
@@ -605,6 +641,34 @@ it("shows the name in a new session whose check waited for the previous session'
   release();
   expect(await screen.findByText("Pip")).toBeVisible();
 });
+
+it.each([
+  ["lives on", true],
+  ["has ended", false],
+])(
+  "shows a name found after the composer closed in the picker while its session %s",
+  async (_, live) => {
+    const f = fixture([
+      row(agent, "Hi! What should I call you?"),
+      row(viewer, "Call yourself Pip"),
+      row(agent, "Pip it is, saved."),
+    ]);
+    f.mountPicker();
+    const picker = screen.getByRole("list", { name: "Agents" });
+    expect(within(picker).getByText(FIRST_AGENT_NAME)).toBeVisible();
+    f.publish("Pip");
+    const release = f.holdReads();
+    const composer = f.mountAccessory();
+    composer.unmount();
+    if (!live) f.retire();
+    release();
+    await settle();
+    await settle();
+    expect(
+      within(picker).getByText(live ? "Pip" : FIRST_AGENT_NAME),
+    ).toBeVisible();
+  },
+);
 
 it.each(["the rollout turns off", "the composer closes"])(
   "checks no name and refreshes no choices once %s while the check on opening is still reading",

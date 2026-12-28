@@ -332,7 +332,10 @@ async function refreshNames(
     } finally {
       if (nameAdoptions.get(pubkey) === adopting) nameAdoptions.delete(pubkey);
     }
-    if (!alive()) return false;
+    // A name the agent gave itself is listed now; its session's choices, if
+    // that session lives on, show it even once this composer has closed.
+    const renamed = agents.find(pubkey)?.name !== FIRST_AGENT_NAME;
+    if (!alive() && !(renamed && !session.lifetimeSignal.aborted)) return false;
     await session.agentChoices.refresh(true, { fresh: true });
     return true;
   } catch (error) {

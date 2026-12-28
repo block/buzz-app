@@ -334,16 +334,24 @@ it("signs in with a method Check offers, cancels it, and checks again after one 
   const google = screen.getByRole("button", { name: "Sign in: Google" });
   await userEvent.click(google);
   expect(signIn).toHaveBeenCalledWith(expect.anything(), "oauth", signals[0]);
-  expect(google).toBeDisabled();
+  // The pressed method keeps focus and shows it is waiting.
+  expect(google).toHaveAttribute("aria-busy", "true");
+  expect(google).toHaveFocus();
   expect(button).toBeDisabled();
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "Waiting for you to finish signing in",
+  );
   await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(signals[0]?.aborted).toBe(true);
-  await waitFor(() => expect(google).toBeEnabled());
+  await waitFor(() => expect(google).toHaveFocus());
+  expect(google).not.toHaveAttribute("aria-busy", "true");
+  expect(screen.getByRole("status")).toHaveTextContent("Sign-in cancelled.");
+  expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   expect(check).toHaveBeenCalledTimes(1);
   expect(screen.queryByText(/Sign-in failed/)).toBeNull();
   await userEvent.click(google);
   finish();
-  expect(await screen.findByRole("status")).toHaveTextContent(READY);
+  expect(await screen.findByText(READY)).toHaveAttribute("role", "status");
   expect(check).toHaveBeenCalledTimes(2);
 });
 

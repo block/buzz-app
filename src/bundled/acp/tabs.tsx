@@ -425,8 +425,22 @@ export function createTabs({
     const signing = useRef<
       { launch: string; controller: AbortController } | undefined
     >(undefined);
-    const [signingIn, setSigningIn] = useState(false);
+    // The method signing in now, and whether its Cancel has been pressed.
+    const [signingWith, setSigningWith] = useState<string>();
+    const signingIn = signingWith !== undefined;
+    const [cancelling, setCancelling] = useState(false);
     const [signInError, setSignInError] = useState("");
+    const [signInStatus, setSignInStatus] = useState("");
+    // The method whose button takes focus back once Cancel has gone.
+    const signInRow = useRef<HTMLDivElement>(null);
+    const [refocus, setRefocus] = useState<string>();
+    useEffect(() => {
+      if (refocus === undefined) return;
+      signInRow.current
+        ?.querySelector<HTMLElement>(`[data-sign-in="${CSS.escape(refocus)}"]`)
+        ?.focus();
+      setRefocus(undefined);
+    }, [refocus]);
     const savedLaunch = launchOf(saved);
     const checked = lastCheck?.launch === savedLaunch ? lastCheck : undefined;
     useEffect(
@@ -515,6 +529,7 @@ export function createTabs({
       setChecking(true);
       setChecked(undefined);
       setSignInError("");
+      setSignInStatus("");
       try {
         const result = await check(saved);
         setChecked(
@@ -544,8 +559,9 @@ export function createTabs({
       const controller = new AbortController();
       const run = { launch: savedLaunch, controller };
       signing.current = run;
-      setSigningIn(true);
+      setSigningWith(methodId);
       setSignInError("");
+      setSignInStatus("Waiting for you to finish signing in…");
       try {
         await signIn(saved, methodId, controller.signal);
         // Check again only for the launch and tab that signed in.
@@ -555,7 +571,12 @@ export function createTabs({
       } finally {
         if (signing.current === run) {
           signing.current = undefined;
-          setSigningIn(false);
+          setSigningWith(undefined);
+          setCancelling(false);
+          setSignInStatus(
+            controller.signal.aborted ? "Sign-in cancelled." : "",
+          );
+          if (controller.signal.aborted) setRefocus(methodId);
         }
       }
     };
@@ -767,17 +788,21 @@ export function createTabs({
                     Sign-in failed: {signInError}
                   </p>
                 )}
-                <div className="flex flex-wrap gap-2">
+                {signInStatus && <p role="status">{signInStatus}</p>}
+                <div ref={signInRow} className="flex flex-wrap gap-2">
                   {checked.signIn.map((method) => (
                     <Button
                       key={method.id}
+                      data-sign-in={method.id}
+                      // The pressed one stays focusable while it waits.
+                      loading={signingWith === method.id}
                       disabled={
                         form.unavailable ||
                         configChanged ||
                         !current ||
                         busy ||
                         checking ||
-                        signingIn
+                        (signingIn && signingWith !== method.id)
                       }
                       title={method.description}
                       onClick={() => void runSignIn(method.id)}
@@ -787,11 +812,13 @@ export function createTabs({
                   ))}
                   {signingIn && (
                     <Button
-                      onClick={() =>
+                      loading={cancelling}
+                      onClick={() => {
+                        setCancelling(true);
                         signing.current?.controller.abort(
                           new Error("Sign-in was cancelled"),
-                        )
-                      }
+                        );
+                      }}
                     >
                       Cancel
                     </Button>

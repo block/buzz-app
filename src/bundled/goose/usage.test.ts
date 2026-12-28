@@ -497,6 +497,19 @@ describe("listing again", () => {
       .filter((message) => message.method === method)
       .map((message) => (message.params as { sessionId?: string }).sessionId);
 
+  it("loads a cache again after a load that fails", async () => {
+    const cache = cacheOf();
+    const first = fakeSpawn({ home: "/home/test", history: [...old] });
+    await read(new GooseHistory(first), cache);
+    // Deleted in goose since: only the cache has it.
+    const history = new GooseHistory(
+      fakeSpawn({ home: "/home/test", history: old.slice(1) }),
+    );
+    vi.spyOn(cache, "load").mockRejectedValueOnce(new Error("aborted"));
+    expect(await read(history, cache)).toHaveLength(2);
+    expect(await read(history, cache)).toHaveLength(3);
+  });
+
   it("lists only back to the last message of a session goose may still be saving to", async () => {
     const goose = fakeSpawn({
       home: "/home/test",

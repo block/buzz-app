@@ -141,7 +141,9 @@ export type Saved<T> = Readonly<{ stamp: string; value: T }>;
  * cache: reads that cannot reach it read their sources instead. */
 export type UsageCache = Readonly<{
   /** The kept entries whose keys start with `prefix`, or what `pick` takes of
-   * each: entries can be large together, and only one is held at a time. */
+   * each: entries can be large together, and only one is held at a time.
+   * Rejects when the cache cannot be read, which says nothing of what it
+   * holds: ask again later. */
   load<T, P = T>(
     harness: string,
     prefix: string,
@@ -164,6 +166,10 @@ const ENTRIES = "entries";
 /** How long an entry outlives its last write: a session whose transcript its
  * harness deleted still counts, for at most this long. */
 const KEEP_MS = 365 * 24 * 60 * 60 * 1000;
+/** Every agent loads hundreds of megabytes in turn, each load's time running
+ * while it waits. Giving up costs far more than waiting: the sources are read
+ * again, and what only the cache holds is missing. */
+const LIMIT_MS = 60_000;
 
 type Entry = {
   scope: string;
@@ -176,9 +182,14 @@ type Entry = {
 
 let usageDb: ReturnType<typeof createCacheDatabase> | undefined;
 const usageDatabase = () =>
-  (usageDb ??= createCacheDatabase(USAGE_DB, 1, (db) => {
-    db.createObjectStore(ENTRIES, { keyPath: ["scope", "harness", "key"] });
-  }));
+  (usageDb ??= createCacheDatabase(
+    USAGE_DB,
+    1,
+    (db) => {
+      db.createObjectStore(ENTRIES, { keyPath: ["scope", "harness", "key"] });
+    },
+    LIMIT_MS,
+  ));
 
 const caches = new Map<string, UsageCache>();
 /** The usage cache of the community and viewer `agent` reads for. */
@@ -253,33 +264,31 @@ function scopeCache(scope: string): UsageCache {
       prefix: string,
       pick: (value: T) => P = (value) => value as unknown as P,
     ) =>
-      queue.writing
-        .then(() =>
-          usageDatabase().transact<Map<string, Saved<P>>>(
-            "readwrite",
-            ENTRIES,
-            (tx, done, then) => {
-              const found = new Map<string, Saved<P>>();
-              done(found);
-              const expired = Date.now() - KEEP_MS;
-              const request = tx
-                .objectStore(ENTRIES)
-                .openCursor(range(scope, harness, prefix));
-              then(request, (cursor: IDBCursorWithValue | null) => {
-                if (!cursor) return;
-                const entry = cursor.value as Entry;
-                if (entry.savedAt < expired) cursor.delete();
-                else
-                  found.set(entry.key, {
-                    stamp: entry.stamp,
-                    value: pick(entry.value as T),
-                  });
-                cursor.continue();
-              });
-            },
-          ),
-        )
-        .catch(() => new Map<string, Saved<P>>()),
+      queue.writing.then(() =>
+        usageDatabase().transact<Map<string, Saved<P>>>(
+          "readwrite",
+          ENTRIES,
+          (tx, done, then) => {
+            const found = new Map<string, Saved<P>>();
+            done(found);
+            const expired = Date.now() - KEEP_MS;
+            const request = tx
+              .objectStore(ENTRIES)
+              .openCursor(range(scope, harness, prefix));
+            then(request, (cursor: IDBCursorWithValue | null) => {
+              if (!cursor) return;
+              const entry = cursor.value as Entry;
+              if (entry.savedAt < expired) cursor.delete();
+              else
+                found.set(entry.key, {
+                  stamp: entry.stamp,
+                  value: pick(entry.value as T),
+                });
+              cursor.continue();
+            });
+          },
+        ),
+      ),
     save(harness, key, stamp, value, written) {
       if (!current()) return;
       if (written) queue.written.push(written);

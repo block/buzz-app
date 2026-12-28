@@ -869,6 +869,100 @@ it("restores once for agents read together after a restart, reading and saving n
   expect(theirs.map((session) => session.id)).toEqual(["gone"]);
 });
 
+it("reads the files when its cache cannot be loaded, saving over none of it, and restores on the next read", async () => {
+  const base = mkdtempSync(join(tmpdir(), "claude-usage-"));
+  home = base;
+  const project = join(base, ".claude/projects/-Users-me--buzz");
+  mkdirSync(project, { recursive: true });
+  const write = (id: string, who: string) =>
+    writeFileSync(
+      join(project, `${id}.jsonl`),
+      `${threadPrompt(who)}\n${reply(1000, id, usage(1, 2))}`,
+    );
+  write("one", agent);
+  write("gone", agent);
+  // Another agent's, so this agent's reads never take its digest again.
+  write("theirs", other);
+  const cache = usageStore();
+  let module = await import("./usage");
+  let host = desktop(base);
+  const read = async (who = agent) =>
+    (
+      await module.readUsage(
+        { ...host, usage: cache },
+        "~/.buzz",
+        who,
+        [],
+        0,
+        new AbortController().signal,
+      )
+    )
+      .map((session) => session.id)
+      .sort();
+  await read();
+  await read(other);
+  rmSync(join(project, "gone.jsonl"));
+  const saved = new Map(cache.entries);
+  vi.resetModules();
+  module = await import("./usage");
+  host = desktop(base);
+  vi.spyOn(cache, "load").mockRejectedValueOnce(new Error("aborted"));
+  expect(await read()).toEqual(["one"]);
+  expect(cache.entries).toEqual(saved);
+  expect(await read()).toEqual(["gone", "one"]);
+});
+
+it("reads a file again when its saved digest cannot be loaded, and fails for one that is gone", async () => {
+  const base = mkdtempSync(join(tmpdir(), "claude-usage-"));
+  home = base;
+  const project = join(base, ".claude/projects/-Users-me--buzz");
+  mkdirSync(project, { recursive: true });
+  for (const id of ["one", "gone"])
+    writeFileSync(
+      join(project, `${id}.jsonl`),
+      `${threadPrompt()}\n${reply(1000, id, usage(1, 2))}`,
+    );
+  const cache = usageStore();
+  let module = await import("./usage");
+  const reads: string[] = [];
+  let host = desktop(base);
+  const read = async () =>
+    (
+      await module.readUsage(
+        { ...host, usage: cache },
+        "~/.buzz",
+        agent,
+        [],
+        0,
+        new AbortController().signal,
+      )
+    )
+      .map((session) => session.id)
+      .sort();
+  await read();
+  vi.resetModules();
+  module = await import("./usage");
+  host = desktop(base, reads);
+  // The restore loads; each file's own digest does not.
+  const { load } = cache;
+  const unreadable = vi
+    .spyOn(cache, "load")
+    .mockImplementation((harness, prefix, pick) =>
+      prefix.endsWith(".jsonl")
+        ? Promise.reject(new Error("aborted"))
+        : load(harness, prefix, pick),
+    );
+  expect(await read()).toEqual(["gone", "one"]);
+  expect(reads.sort()).toEqual(["gone.jsonl", "one.jsonl"]);
+  rmSync(join(project, "gone.jsonl"));
+  vi.resetModules();
+  module = await import("./usage");
+  host = desktop(base);
+  await expect(read()).rejects.toThrow("aborted");
+  unreadable.mockRestore();
+  expect(await read()).toEqual(["gone", "one"]);
+});
+
 it("holds little of its transcripts at a time, however many and large", async () => {
   home = mkdtempSync(join(tmpdir(), "claude-usage-"));
   const project = join(home, ".claude/projects/-Users-me--buzz");

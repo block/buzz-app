@@ -497,7 +497,11 @@ async function listing(
           (found) => {
             for (const id of found) markers.add(id);
           },
-          () => {},
+          // The next read restores again.
+          () => {
+            if (current.restored.get(usage) === restored)
+              current.restored.delete(usage);
+          },
         ),
       };
       current.restored.set(usage, restored);

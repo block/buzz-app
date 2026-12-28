@@ -430,6 +430,32 @@ it("remembers settled threads across restarts in the usage cache", async () => {
   const sessions = await run(second);
   expect(second).toEqual([]);
   expect(sessions[0]?.observations).toHaveLength(1);
+
+  // A cache that cannot be loaded is loaded again, and only until it answers.
+  rmSync(path);
+  vi.resetModules();
+  const restarted = await import("./usage");
+  const load = vi
+    .spyOn(usage, "load")
+    .mockRejectedValueOnce(new Error("aborted"));
+  const ids = async () =>
+    (
+      await restarted.readUsage(
+        {
+          spawn,
+          usage,
+          readFile: async (file: string) =>
+            new Uint8Array(await readFile(file)),
+        },
+        { ...sol, name: "Sol" },
+        hour - HOUR,
+        new AbortController().signal,
+      )
+    ).map((session) => session.id);
+  expect(await ids()).toEqual([]);
+  expect(await ids()).toEqual(["mine"]);
+  expect(await ids()).toEqual(["mine"]);
+  expect(load).toHaveBeenCalledTimes(2);
 });
 
 it("upgrades a settled cached thread missing prompt once, and preserves cached subagent usage when a child rollout is gone across restart", async () => {

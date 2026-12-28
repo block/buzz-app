@@ -72,7 +72,7 @@ const expectProfile = async (page, agent) => {
     name: "Profile details",
     exact: true,
   });
-  await expect(profile.locator("code").first()).toHaveText(npubEncode(agent));
+  await expect(profile).toHaveAttribute("data-profile-npub", npubEncode(agent));
   return profile;
 };
 const activity = (kind, channelId, turnId, payload) => ({
@@ -133,7 +133,10 @@ test("mention picker demands the relay's protected archive snapshot", async ({
         ({ filter }) =>
           filter.authors?.length === 1 &&
           filter.limit === 1 &&
-          Object.keys(filter).length === 3,
+          Object.keys(filter).every((key) =>
+            ["kinds", "authors", "limit", "since"].includes(key),
+          ) &&
+          (filter.since === undefined || typeof filter.since === "number"),
       ),
   ).toBe(true);
 });

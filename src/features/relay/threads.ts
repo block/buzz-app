@@ -15,7 +15,7 @@ import { listByteSize } from "./budget";
 import { foldMessages } from "./fold";
 import { compareMessages, MessageClock } from "./message-order";
 import { shareMessageRows } from "./row-identity";
-import { RESUME_READ_AGE } from "./live";
+import { LIVE_RESUME_LAG, RESUME_READ_AGE } from "./live";
 import { freezeArray } from "../../shared/freeze-array.ts";
 
 const AUX = new Set([5, 7, 9005, 40003, 39005, 39006]);
@@ -55,6 +55,9 @@ export type ThreadSnapshot = Readonly<{
   /** Rows include a closed view's resumed rows, until this view's first
    * refresh settles either way. */
   resumed?: true | undefined;
+  /** A kept view was opened again with unread, and what the live stream may
+   * have lost is still being read: a reply missing here can be unread too. */
+  catchingUp?: true | undefined;
   /** History not read yet may hold the parent of a reply shown without it. */
   seeking?: true | undefined;
   /** A read failed and waits on session recovery, which retries it. */
@@ -983,6 +986,7 @@ export function createThreadView({
         ? "Thread read interrupted. Refresh to continue."
         : "This channel is no longer available.",
       readKind: undefined,
+      catchingUp: undefined,
     });
     recover?.();
   }
@@ -1179,12 +1183,13 @@ export function createThreadView({
   }
   /** A hinted opening's early reads can miss what reached the thread before
    * the view knew its root, which live traffic drops until then. Admitting
-   * anything about the thread since they started recovers it. */
+   * anything about the thread since they started recovers it. False: it
+   * failed. */
   function catchUp(root: string, rows: readonly string[], since: number) {
     catchingUp?.abort();
     const owned = new AbortController();
     catchingUp = owned;
-    reader
+    return reader
       .read(
         [
           {
@@ -1200,8 +1205,9 @@ export function createThreadView({
       )
       .then((events) => {
         if (!disposed && !owned.signal.aborted && canAccess()) admit(events);
+        return true;
       })
-      .catch(() => undefined)
+      .catch(() => owned.signal.aborted)
       .finally(() => {
         if (catchingUp === owned) catchingUp = undefined;
       });
@@ -1585,7 +1591,7 @@ export function createThreadView({
       });
       void lookUpOwn();
       if (confirmed)
-        catchUp(
+        void catchUp(
           threadRoot,
           [
             messageId,
@@ -1823,6 +1829,18 @@ export function createThreadView({
       !again &&
       !ownReading &&
       (!!ownLookup || !ownWanted),
+    /** For a kept view opened again with unread: the relay can drop a live
+     * reply without a notice, so this reads what came since the last refresh.
+     * It only adds to the rows; a refresh takes over if it fails. */
+    async catchUp() {
+      if (!rootId) return run(true);
+      publishStatus({ catchingUp: true });
+      const since = Math.floor(readAt / 1000) - LIVE_RESUME_LAG;
+      const read = await catchUp(rootId, [], since);
+      const refreshed = read ? undefined : run(true);
+      publish({ catchingUp: undefined });
+      await refreshed;
+    },
     /** For a settled view nobody shows: it keeps taking live evidence, but
      * folds, publishes and reads nothing until it resumes. */
     pause(next: boolean) {

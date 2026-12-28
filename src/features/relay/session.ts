@@ -5366,6 +5366,12 @@ export function createRelaySession(
             const fresh = current && status === "ready" && root;
             current = false;
             if (!fresh) return thread.view.refresh(selection);
+            const { observedCount } = unreadCapability.snapshot({
+              kind: "thread",
+              channelId,
+              rootId: messageId,
+            });
+            if (observedCount) return thread.catchUp();
           },
           loadMore: async (through) =>
             left ? undefined : thread.view.loadMore(through),

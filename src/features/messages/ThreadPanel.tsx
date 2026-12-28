@@ -1343,6 +1343,8 @@ function ThreadMessages({
       ? undefined
       : view.place,
   );
+  /** The unread line was placed while the view was still catching up. */
+  const placedEarly = useRef(false);
   const olderDemand = useRef(false);
   // The latest message, when it is details that drew themselves expanded.
   const autoOpened = useRef<string | undefined>(undefined);
@@ -2095,7 +2097,27 @@ function ThreadMessages({
   useEffect(() => {
     // Attention and read marks change without a new thread snapshot.
     void threadUnread;
+    // A requested read time outlasts the read that opened the thread: unread
+    // is judged as of that time.
+    const since = unreadRequest?.readThrough;
+    const unread = (row: ChannelMessage): boolean => {
+      const attention = session.unread.attention(channelId, row.id, since);
+      return attention.unread || (tree.children.get(row.id) ?? []).some(unread);
+    };
+    const firstUnread = () => (tree.children.get(undefined) ?? []).find(unread);
     if (boundary.id !== undefined) {
+      // The read behind a line placed early can bring an earlier unread reply.
+      if (
+        placedEarly.current &&
+        !snapshot.catchingUp &&
+        snapshot.status === "ready"
+      ) {
+        placedEarly.current = false;
+        const first = firstUnread();
+        if (boundary.id && first && first.id !== boundary.id)
+          setBoundary({ opening: boundary.opening });
+        return;
+      }
       // A failed read decided nothing: decide again once it recovers, unless
       // the reader has left the latest reply since.
       if (
@@ -2144,14 +2166,7 @@ function ThreadMessages({
       if (shown) setBoundary({ ...boundary, id: null });
       return;
     }
-    // A requested read time outlasts the read that opened the thread: unread
-    // is judged as of that time.
-    const since = unreadRequest?.readThrough;
-    const unread = (row: ChannelMessage): boolean => {
-      const attention = session.unread.attention(channelId, row.id, since);
-      return attention.unread || (tree.children.get(row.id) ?? []).some(unread);
-    };
-    const first = (tree.children.get(undefined) ?? []).find(unread);
+    const first = firstUnread();
     // A requested read time follows a read of the whole thread, so a nested
     // unread reply shows no new count: reveal it, as a reply target is.
     const nested = (row: ChannelMessage): string | undefined => {
@@ -2211,6 +2226,7 @@ function ThreadMessages({
     }
     const revealed = shown ?? (since !== undefined && first && nested(first));
     if (revealed) reveal(revealed);
+    placedEarly.current = !!first && !!snapshot.catchingUp;
     setBoundary({ ...boundary, id: first?.id ?? null });
   }, [
     boundary,
@@ -2690,8 +2706,14 @@ function ThreadMessages({
       const anchor = traversed
         ? (traversed.position(THREAD_PLACE) as ThreadPlace).anchor
         : keptPlace;
-      const closed = anchor
-        ? tree.ancestors(anchor.id).filter((id) => !expanded.has(id))
+      // The row itself may have been deleted while its parent stays.
+      const loaded =
+        anchor &&
+        [anchor.id, ...anchor.ancestors].find((id) =>
+          snapshot.replies.some((row) => row.id === id),
+        );
+      const closed = loaded
+        ? tree.ancestors(loaded).filter((id) => !expanded.has(id))
         : [];
       if (closed.length) {
         setExpanded((current) => new Set([...current, ...closed]));
@@ -2700,8 +2722,8 @@ function ThreadMessages({
       // A place inside a folded group reopens that group before it is
       // measured: every member, so either side of the unread line opens.
       const folded =
-        anchor && !messageElement(element, anchor.id)
-          ? foldedGroupOf(anchor.id)
+        loaded && !messageElement(element, loaded)
+          ? foldedGroupOf(loaded)
           : undefined;
       if (folded?.some((id) => !expandedActivity.has(id))) {
         setExpandedActivity((current) => new Set([...current, ...folded]));
@@ -2864,7 +2886,7 @@ function ThreadMessages({
       (navigation && !rootTarget && revealed.current !== navigation.signal)
     )
       return;
-    if (snapshot.status === "ready") {
+    if (snapshot.status === "ready" && !snapshot.catchingUp) {
       readingSettled.current = true;
       readingPositioned(scroller.current);
     }

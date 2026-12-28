@@ -2114,11 +2114,18 @@ export const test = base.extend({
       }
       // A thread's catch-up read: its replies since a time.
       if (filter.since !== undefined && filter["#e"]?.length === 1)
-        return (
-          community === "primary"
+        return [
+          ...(histories.get(`${community}/${filter["#h"]?.[0]}`) ?? []),
+          ...(community === "primary"
             ? (threadReplies.get(filter["#e"][0]) ?? [])
-            : []
-        ).filter((event) => event.created_at >= filter.since);
+            : []),
+        ].filter(
+          (event) =>
+            event.created_at >= filter.since &&
+            event.tags.some(
+              ([key, value]) => key === "e" && value === filter["#e"][0],
+            ),
+        );
       // Unread conversation lookup: the viewer's replies to undecided parents.
       if (
         filter.kinds?.includes(9) &&

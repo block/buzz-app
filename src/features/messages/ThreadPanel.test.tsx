@@ -4034,7 +4034,10 @@ it.each([
   expect(h.element).not.toHaveAttribute("data-positioning");
 });
 
-it("Back to a place inside a folded relayed group reopens that group at it", () => {
+it.each([
+  ["a place inside a folded relayed group", false],
+  ["a deleted reply whose parent is inside one", true],
+])("Back to %s reopens that group at it", (_, deleted) => {
   setThreadTitlePresentation("scope", "channel", "rows");
   const { places, visit } = visitPlaces();
   const relayed = ["d", "e", "f"].map((id, index) => ({
@@ -4048,7 +4051,9 @@ it("Back to a place inside a folded relayed group reopens that group at it", () 
   const place = relayed[1];
   if (!place) throw new Error("Missing relayed fixture");
   places.set("thread-visit:thread", {
-    anchor: { id: place.id, top: -100, ancestors: [] },
+    anchor: deleted
+      ? { id: "9".repeat(64), top: -100, ancestors: [place.id] }
+      : { id: place.id, top: -100, ancestors: [] },
   });
   const h = messagesHarness(visit("thread-visit", true));
   h.snapshot.replies = relayed;

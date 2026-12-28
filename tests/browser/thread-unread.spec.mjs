@@ -1183,7 +1183,8 @@ for (const { paneOpen, width } of [
   });
 
 // The thread's data stays live behind the next channel: nothing there marks it
-// read, and coming back decides its unread line anew.
+// read. Coming back shows it at once, but marks nothing read before a read
+// of what the live stream may have lost.
 test("a reply to a thread left open in another channel stays unread until return", async ({
   page,
   app,
@@ -1213,23 +1214,37 @@ test("a reply to a thread left open in another channel stays unread until return
     .click();
   await expect.poll(unread).toBe(0);
   const reads = threadReads(page, root.id);
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/relay/primary/query", async (route) => {
+    const filters = route.request().postDataJSON();
+    if (filters?.some?.((f) => f.since && f["#e"]?.[0] === root.id)) await held;
+    await route.fallback();
+  });
   await panel.getByRole("textbox").fill("Half a reply");
   await page.locator("button[data-channel-id=beta]").click();
   await expect(
     page.getByRole("textbox", { name: "Message #Beta", exact: true }),
   ).toBeFocused();
-  // Newer than the replies just read.
-  app.append(
-    "primary",
-    "alpha",
-    "While away",
-    true,
-    false,
-    root.id,
-    undefined,
-    [],
-    1700000500,
-  );
+  // Newer than the replies just read; the first never reaches the live stream.
+  const now = Math.floor(Date.now() / 1000);
+  for (const [content, live, at] of [
+    ["Lost on the way", false, now + 10],
+    ["While away", true, now + 20],
+  ])
+    app.append(
+      "primary",
+      "alpha",
+      content,
+      live,
+      false,
+      root.id,
+      undefined,
+      [],
+      at,
+    );
   await expect.poll(unread).toBe(1);
   // Longer than a visible reply takes to be read.
   await page.clock.runFor(1500);
@@ -1240,6 +1255,12 @@ test("a reply to a thread left open in another channel stays unread until return
     /Unread reply 1.*New messages.*While away/s,
   );
   await expect(panel.getByRole("textbox")).toHaveText("Half a reply");
+  await page.clock.runFor(1500);
+  expect(await unread()).toBe(1);
+  release();
+  await expect(panel.getByLabel("Thread messages")).toContainText(
+    /Unread reply 1.*New messages.*Lost on the way.*While away/s,
+  );
   await expect.poll(unread).toBe(0);
   expect(reads).toEqual([]);
 });

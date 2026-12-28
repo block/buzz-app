@@ -2821,9 +2821,16 @@ export function ChannelInventory({
       if (to === "mute") return;
       const posts = alerts.snapshot().preferences.allPosts;
       const listed = posts.includes(channel.id);
-      if (to === "all" && !listed)
-        alerts.updatePreferences({ allPosts: [...posts, channel.id] });
-      else if (to === "mentions" && listed)
+      if (to === "all" && !listed) {
+        // Another channel can take the last slot while an unmute is unsaved,
+        // so the menu's own limit check is stale by the time Retry gets here.
+        if (posts.length >= MAX_ALL_POSTS_CHANNELS)
+          notify(
+            `Unmuted ${channel.name}, but couldn’t save All new posts: ${MAX_ALL_POSTS_CHANNELS} channels already use it.`,
+            "error",
+          );
+        else alerts.updatePreferences({ allPosts: [...posts, channel.id] });
+      } else if (to === "mentions" && listed)
         alerts.updatePreferences({
           allPosts: posts.filter((id) => id !== channel.id),
         });

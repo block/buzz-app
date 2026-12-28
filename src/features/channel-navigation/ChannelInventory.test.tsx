@@ -1337,6 +1337,26 @@ it("chooses All new posts, Mute and Just mentions for a channel; DMs keep the Mu
       expect.any(AbortSignal),
     );
 
+    // Another channel takes the last All new posts slot before Retry.
+    const others = Array.from({ length: 499 }, (_, index) => `other-${index}`);
+    alerts.updatePreferences({ allPosts: others });
+    await level("Mute");
+    await waitFor(() =>
+      expect(preferences.queries.snapshot().data?.muted).toEqual(["alpha"]),
+    );
+    write.mockRejectedValueOnce(new Error("offline"));
+    await level("All new posts");
+    const failed = await screen.findByRole("dialog", {
+      name: "Couldn’t unmute alpha",
+    });
+    alerts.updatePreferences({ allPosts: [...others, "last"] });
+    fireEvent.click(within(failed).getByRole("button", { name: "Retry" }));
+    expect(
+      await screen.findByText(/couldn’t save All new posts/),
+    ).toBeVisible();
+    expect(preferences.queries.snapshot().data?.muted).toEqual([]);
+    expect(alerts.snapshot().preferences.allPosts).toEqual([...others, "last"]);
+
     // Every DM message already alerts, so a DM offers only Mute.
     fireEvent.keyDown(screen.getByRole("button", { name: "Alice" }), {
       key: "ContextMenu",

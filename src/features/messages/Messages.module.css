@@ -76,6 +76,11 @@
   scrollbar-gutter: stable;
   scrollbar-width: thin;
 }
+/* A page of folded messages can shrink below the viewport as it measures.
+   Keep the latest row at the end even when there is no room to scroll. */
+.feed:has(> .edge[data-history-space="paged"]) {
+  align-content: safe end;
+}
 /* The details sheet adds room after the last row without resizing history. */
 .feed::after {
   content: "";
@@ -5055,6 +5060,7 @@ html[data-keyboard-navigation] .activityExpansion {
 }
 
 /* The painted bubble and its interactive area must have the same bounds. */
+.raisedBubble:has(> .activityBubbleControls),
 .messageBubble:has(> :is(.activityBubbleTrigger, .activityBubbleControls)) {
   padding: 0;
 }

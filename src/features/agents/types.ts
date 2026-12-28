@@ -1418,8 +1418,8 @@ export type AgentType<Config = unknown> = {
   /** Per-run deadline in milliseconds, up to 30 minutes; defaults to 60 seconds. */
   timeoutMs?: number;
   /** Its turns run in this page, so closing or reloading the app stops them.
-   * With this, a mention turn still working then is kept, and given to `run`
-   * again marked `resumed` if the owner chooses to resume it, to carry on in
+   * With this, a mention turn still working or waiting then is kept, and given
+   * to `run` marked `resumed` if the owner chooses to resume it, to carry on in
    * the conversation's saved session, or in a new one shown the conversation. */
   resumes?: boolean;
   /** Calls `listener` when the harness can sign in again, such as after a

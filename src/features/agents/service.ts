@@ -854,6 +854,10 @@ export function connectAgent(
 let prepareAgentRestart: (
   service: AgentsService,
 ) => Promise<(() => Promise<void>) | null>;
+let restartMarkOf: (service: AgentsService) => {
+  save: () => Promise<void>;
+  clear: () => Promise<void>;
+};
 /** Restart admission belongs to the host. Cordis exposes service methods
  * to plugins, including methods omitted from the plugin's TypeScript type. */
 export function agentRestartControls(service: AgentsService) {
@@ -862,6 +866,8 @@ export function agentRestartControls(service: AgentsService) {
     hasPendingWork: () => runners.hasPendingWork(),
     holdStarts: () => runners.holdStarts(),
     holdForRestart: () => prepareAgentRestart(service),
+    /** For a restart a person chose, which holds no agent and so never waits. */
+    restartMark: restartMarkOf(service),
   };
 }
 
@@ -869,6 +875,14 @@ export class AgentsService extends Service implements Agents {
   static {
     bindOwn = (service, agent, live) => service.#connectAgent(agent, live);
     prepareAgentRestart = (service) => service.#holdForRestart();
+    restartMarkOf = (service) => ({
+      // Progress first: a saved start time alone reads back over heard mentions.
+      save: async () => {
+        await runnersOf(service).saveProgress();
+        await service.mentionListeners.prepareRestart();
+      },
+      clear: () => service.mentionListeners.cancelRestart(),
+    });
   }
   private readonly sessionAdmissions;
   readonly invocationSubthreads = true as const;
@@ -10478,7 +10492,8 @@ export class AgentsService extends Service implements Agents {
         connection.since = now ? Math.floor(Date.now() / 1000) : undefined;
         if (!now) connection.dropped = Math.floor(Date.now() / 1000);
       }
-      if (now && !connected) {
+      const reconnected = now && !connected;
+      if (reconnected) {
         this.sync();
         this.refreshCore(heard);
         void this.moveTeams(origin, true);
@@ -10488,7 +10503,7 @@ export class AgentsService extends Service implements Agents {
       const wasProven = proven;
       proven = now && !session.live.snapshot().checking;
       if (proven && !wasProven) runnersOf(this).tick();
-      runnersOf(this).catchUp(false);
+      runnersOf(this).catchUp(false, reconnected ? heard : undefined);
       runnersOf(this).relayChanged();
     });
     // A roster the relay confirms decides the events held for it.

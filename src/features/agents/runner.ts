@@ -49,6 +49,7 @@ import { actualTurnNotes } from "./mention-context";
 import { threadReference } from "../relay/thread-reference";
 import {
   hasEventProof,
+  sentPage,
   type ReadFilter,
   type RelayEvent,
 } from "../relay/events";
@@ -66,7 +67,9 @@ import { STANDALONE_DEADLINE_MS } from "../agent-harness/standalone";
 import { EFFORT_TAG, MODEL_TAG } from "../relay/messages";
 import type { LiveBatch } from "../relay/incoming";
 import { CHANNEL_KINDS, LIVE_REPLAY_LIMIT } from "../relay/live";
+import { BACKGROUND_READS, LARGE_READ_DEADLINE_MS } from "../relay/reader";
 import type { RelaySession } from "../relay/session";
+import { limited } from "./session-usage";
 import {
   addressedTo,
   CHAT_KINDS,
@@ -113,13 +116,14 @@ import type { Start } from "./agent-start";
 import { type Pulses, pulseTyping } from "./typing";
 import {
   admitted,
-  CATCH_UP_PAGES,
+  CATCH_UP_EVENTS,
   finished,
   heardAfter,
   heardOf,
   inStream,
   MENTIONS,
   oldestFirst,
+  ownerOf,
   PRIVATE_MENTIONS,
   POLL_OVERLAP,
   readWindow,
@@ -322,9 +326,13 @@ const CATCH_UP_RETRY_BASE_MAX_MS = 240_000;
  * seconds that read stays behind now, for events the relay stores late. */
 const CATCH_UP_POLL_MS = 30_000;
 const CATCH_UP_POLL_LAG = 10;
-/** How often a checkpoint that only moved up to now, with nothing heard, is
- * saved. Heard events save at once, so a restart replays at most this much
- * more of a quiet stream, and what it heard there stays deduped. */
+/** Catch-up reads under way at once in one session. The rest wait here, as the
+ * session's reader fails a read that waits long to be sent, and its other
+ * background reads keep a slot. */
+const CATCH_UP_READS = BACKGROUND_READS - 1;
+/** How often checkpoints that only moved up, with nothing heard or read, are
+ * saved. Heard events save their agent's at once, so a restart replays at most
+ * this much more of a quiet stream, and what it heard there stays deduped. */
 const CHECKPOINT_ADVANCE_SAVE_MS = 60_000;
 
 /** Classifier calls in flight per agent. */
@@ -668,6 +676,25 @@ type Runner = {
     watches: readonly CompiledWatch[];
   };
 };
+/** A turn as it is saved (`interrupted.ts`). `native` is whether it kept its
+ * native placement. */
+const turnEntry = (
+  channel: string,
+  native: boolean,
+  given: InterruptedMention | undefined,
+): InterruptedTurns[string] =>
+  given
+    ? {
+        channel,
+        ...(native ? {} : { placement: "pending" as const }),
+        mention: given,
+      }
+    : native
+      ? channel
+      : { channel, placement: "pending" };
+/** What a plugin has given a queued job so far. */
+const givenTo = ({ placed, note }: Job): InterruptedMention | undefined =>
+  placed ?? (note ? { notes: [note] } : undefined);
 /** Whether a runner has a job in a lane or a turn still working. */
 const hasWork = (runner: Runner) => runner.busy.size > 0 || runner.working > 0;
 
@@ -1105,7 +1132,8 @@ export class AgentRunners {
   /** `checkpoints` as last saved, which a restart starts from. */
   private savedCheckpoints: Readonly<Record<string, Checkpoint>>;
   private batchingCheckpoints = false;
-  private heardCheckpointDirty = false;
+  /** Agents whose progress is saved at once, not with the next save of all. */
+  private readonly saveDue = new Set<AgentKey>();
   private checkpointFlushQueued = false;
   private readonly checkpointWrites = new Set<Promise<void>>();
   private checkpointsSavedAt = 0;
@@ -1114,6 +1142,11 @@ export class AgentRunners {
   private readonly restartCoverage = new Map<string, Checkpoint>();
   /** By agent, its catch-up running or last run. */
   private passes = new Map<string, Pass>();
+  /** By community, what holds its catch-up reads to `CATCH_UP_READS`. */
+  private readonly readTurns = new WeakMap<
+    LiveCommunity,
+    ReturnType<typeof limited>
+  >();
   /** By community, for its connect, when each channel's route was first seen
    * live since it last was not. A route that comes back covers only what is
    * sent after that, not what it missed while down. */
@@ -1281,6 +1314,15 @@ export class AgentRunners {
       for (const runner of this.runners.values()) void this.drain(runner);
     };
   }
+  /** Writes what has been heard, for a restart that holds no agent. Rejects
+   * when a write fails, so the restart does not read back past it. */
+  async saveProgress() {
+    // A failed write rewinds what the next one compares with.
+    await Promise.allSettled(this.checkpointWrites);
+    await this.writeCheckpoints();
+    for (const result of await Promise.allSettled(this.checkpointWrites))
+      if (result.status === "rejected") throw result.reason;
+  }
   /** Freezes relay progress and refuses new wakes until Quit or release. */
   async holdForRestart() {
     if (this.restartHeld || this.hasPendingWork()) return null;
@@ -1297,7 +1339,7 @@ export class AgentRunners {
       this.liveSince = new WeakMap();
       for (const runner of this.runners.values()) this.admit(runner);
       this.catchUp(false);
-      if (this.heardCheckpointDirty) this.saveCheckpoints();
+      if (this.saveDue.size) this.saveCheckpoints();
       releaseStarts();
     };
     try {
@@ -2186,7 +2228,7 @@ export class AgentRunners {
   }
   /** Retires every runner, as when the host stops. */
   clear() {
-    if (this.heardCheckpointDirty) this.saveCheckpoints();
+    if (!this.checkpointsShared) this.saveCheckpoints(true);
     for (const runner of this.runners.values()) this.retire(runner);
     this.runners.clear();
     for (const off of this.renewals.values()) off();
@@ -2267,7 +2309,7 @@ export class AgentRunners {
       this.passes.delete(key);
     }
     this.clearActivity(runner);
-    this.dropMentions(runner, true);
+    this.dropMentions(runner, "all");
     this.dropWatchWork(runner);
     runner.held.clear();
     runner.backlog.length = 0;
@@ -2562,8 +2604,8 @@ export class AgentRunners {
       if ((!done || done.has(stream.slug)) && inStream(stream, event))
         changed = this.heardIn(stream.key, event) || changed;
     if (!changed) return;
-    if (this.batchingCheckpoints) this.heardCheckpointDirty = true;
-    else this.saveCheckpoints();
+    this.saveDue.add(agent.key);
+    if (!this.batchingCheckpoints) this.saveCheckpoints();
   }
   /** Adds `event` to what the stream heard past its checkpoint, unless it is
    * not past it; returns whether the checkpoints need saving for it. */
@@ -2650,12 +2692,11 @@ export class AgentRunners {
    * moves its checkpoint to now; a quit or a drop leaves the checkpoint where
    * the next catch-up starts. Any other stream, and one whose checkpoint is
    * still before the connect or before its route came back, is read again,
-   * up to a little before now. */
-  catchUp(tick: boolean) {
+   * up to a little before now. `reconnected` says which agents this is a
+   * reconnect for. */
+  catchUp(tick: boolean, reconnected?: (agent: Agent) => boolean) {
     if (this.restartHeld) return;
     const now = seconds();
-    let changed = false;
-    let advanced = false;
     const observed = new Set<LiveCommunity>();
     /** The community's live channels, each with when it was first seen live. */
     const liveOf = (community: LiveCommunity) => {
@@ -2682,16 +2723,6 @@ export class AgentRunners {
           if (!seen.channels.has(id)) seen.channels.set(id, now);
       }
       return seen.channels;
-    };
-    const move = (key: string, checkpoint: Checkpoint) => {
-      this.setCheckpoint(key, checkpoint);
-      changed = true;
-    };
-    // Only `through` moves up to now: saved with the next change, or by
-    // CHECKPOINT_ADVANCE_SAVE_MS.
-    const advance = (key: string, checkpoint: Checkpoint) => {
-      this.setCheckpoint(key, checkpoint);
-      advanced = true;
     };
     // Until plugins finish starting or Attention is shown, every checkpoint
     // stays put, so the first catch-up still reads what the app missed while
@@ -2750,20 +2781,25 @@ export class AgentRunners {
         const enabled =
           (stream.mentions ? runner.type?.run : on) && stream.enabled;
         if (!enabled) {
-          // Saved too, within CHECKPOINT_ADVANCE_SAVE_MS, so one turned on
-          // after a restart starts from at most that long before this copy
-          // last saw it off, or from when Attention is shown.
+          // Saved too, at once when it goes off and on a reconnect, else
+          // within CHECKPOINT_ADVANCE_SAVE_MS, so one turned on after a
+          // restart starts from at most that long before this copy last saw
+          // it off, or from when Attention is shown.
+          const atOnce =
+            !this.quiet.has(stream.key) || !!(agent && reconnected?.(agent));
           this.quiet.add(stream.key);
           this.started.delete(stream.key);
           this.restartCoverage.delete(stream.key);
-          if (
-            (checkpoint?.through ?? 0) < now ||
-            (hidden && !checkpoint?.hidden)
-          )
-            (checkpoint && !checkpoint.hidden === !hidden ? advance : move)(
-              stream.key,
-              { through: now, ...(hidden && { hidden: true }) },
-            );
+          // It may have moved to now already, unsaved.
+          const last = atOnce ? this.savedCheckpoints[stream.key] : checkpoint;
+          if ((last?.through ?? 0) < now || (hidden && !last?.hidden)) {
+            this.setCheckpoint(stream.key, {
+              through: now,
+              ...(hidden && { hidden: true }),
+            });
+            if (atOnce || !checkpoint || !checkpoint.hidden !== !hidden)
+              this.saveDue.add(runner.key);
+          }
         } else if (
           this.quiet.delete(stream.key) ||
           !checkpoint ||
@@ -2771,7 +2807,8 @@ export class AgentRunners {
         ) {
           // A stream new to catch-up, as every one is on an upgrade, starts
           // now: an earlier `since` does not replay older events.
-          move(stream.key, { through: now });
+          this.setCheckpoint(stream.key, { through: now });
+          this.saveDue.add(runner.key);
           this.started.set(stream.key, now);
           this.restartCoverage.delete(stream.key);
         }
@@ -2877,7 +2914,7 @@ export class AgentRunners {
               const checkpoint = this.checkpoints[stream.key];
               if (checkpoint && !checkpoint.upper && checkpoint.through < now) {
                 this.noteRestartCoverage(stream.key, now);
-                advance(stream.key, { through: now });
+                this.setCheckpoint(stream.key, { through: now });
               }
             }
           const behind = streams.filter(
@@ -2956,11 +2993,11 @@ export class AgentRunners {
       this.releaseHeld((agent) => read.includes(agent.key));
     }
     if (
-      changed ||
-      (advanced &&
-        Date.now() - this.checkpointsSavedAt >= CHECKPOINT_ADVANCE_SAVE_MS)
+      !this.checkpointsShared &&
+      Date.now() - this.checkpointsSavedAt >= CHECKPOINT_ADVANCE_SAVE_MS
     )
-      this.saveCheckpoints();
+      this.saveCheckpoints(true);
+    else if (this.saveDue.size) this.saveCheckpoints();
   }
   /** Once the owner chose to resume them, gives the agent again the mention
    * turns the app left it working on, when its community is connected: each
@@ -3680,6 +3717,13 @@ export class AgentRunners {
     );
     return saved;
   }
+  /** Runs `read` once fewer than `CATCH_UP_READS` of the community's are under
+   * way, first come first served. */
+  private readInTurn<T>(community: LiveCommunity, read: () => Promise<T>) {
+    const inTurn = this.readTurns.get(community) ?? limited(CATCH_UP_READS);
+    this.readTurns.set(community, inTurn);
+    return inTurn(read);
+  }
   /** Reads each stream's missed events through `upper`, or its own `upper`
    * when that is a function, a window at a time,
    * and delivers them oldest first, in batches, saving its checkpoint after
@@ -3709,12 +3753,16 @@ export class AgentRunners {
         ? agent && this.host.readPrivateMentions
           ? await this.host.readPrivateMentions(agent, filter, signal)
           : []
-        : await pass.community.session.readRemote([filter], {
-            signal,
-            priority: "background",
-            fresh: true,
-            // Of every channel: a public one the session does not know yet too.
-            ...(filter["#h"] ? {} : { resolveChannels: true }),
+        : await this.readInTurn(pass.community, () => {
+            signal.throwIfAborted();
+            return pass.community.session.readRemote([filter], {
+              signal,
+              priority: "background",
+              fresh: true,
+              deadlineMs: LARGE_READ_DEADLINE_MS,
+              // Of every channel: a public one the session does not know yet too.
+              ...(filter["#h"] ? {} : { resolveChannels: true }),
+            });
           });
       signal.throwIfAborted();
       // Only what the relay signed.
@@ -3727,10 +3775,11 @@ export class AgentRunners {
             // The owner's mentions stream gives the rest.
             (!stream.private || !!this.host.ownerHidden?.(agent, event)),
         );
-      return signed;
+      return { events: signed, sent: sentPage(events) };
     };
     const progress = (key: string, checkpoint: Checkpoint) => {
       this.setCheckpoint(key, checkpoint);
+      this.saveDue.add(runner.key);
       this.saveCheckpoints();
     };
     try {
@@ -3789,9 +3838,8 @@ export class AgentRunners {
             if (!window) break;
             if (window.skipped)
               console.warn(
-                `Agent ${name()} skipped the oldest events ${slug} missed: catch-up reads at most ${CATCH_UP_PAGES} pages`,
+                `Agent ${name()} skipped the oldest events ${slug} missed: catch-up reads at most ${CATCH_UP_EVENTS} events`,
               );
-            progress(stream.key, window.checkpoint);
             // A mention the owner's app would not hear for the owner, or
             // from someone who can't direct the agent, wakes only watches,
             // which their own pass reads: the mention pass passes it, so a
@@ -3807,6 +3855,7 @@ export class AgentRunners {
                     (this.takesAsMention(agent, event) ||
                       (event.kind === 9 && this.host.dm(agent, event))))),
             );
+            if (events.length) progress(stream.key, window.checkpoint);
             let skipped = window.skipped;
             for (let index = 0; index < events.length; ) {
               const taken = await this.caughtUp(
@@ -3837,14 +3886,15 @@ export class AgentRunners {
               );
             }
             this.noteRestartCoverage(stream.key, window.upper, window.read);
-            progress(
-              stream.key,
-              finished(
-                window,
-                this.checkpoints[stream.key]?.heard,
-                overlap(stream),
-              ),
+            const done = finished(
+              window,
+              this.checkpoints[stream.key]?.heard,
+              overlap(stream),
             );
+            // With nothing new it only moved up, as a tick moves one.
+            if (window.events.length || window.skipped)
+              progress(stream.key, done);
+            else this.setCheckpoint(stream.key, done);
           }
         if (runner.catching.has(slug)) {
           const catching = new Set(runner.catching);
@@ -4057,7 +4107,10 @@ export class AgentRunners {
         this.heardIn(streamOf(runner.key, trigger as WatchTrigger), event) ||
         changed;
     }
-    if (changed) this.saveCheckpoints();
+    if (changed) {
+      this.saveDue.add(runner.key);
+      this.saveCheckpoints();
+    }
     const done = runner.fanning?.id === event.id ? runner.fanning.done : [];
     runner.fanning = {
       id: event.id,
@@ -4084,7 +4137,10 @@ export class AgentRunners {
           addressedTo(trigger.event, agent.pubkey)
         )
           changed = this.heardIn(key, trigger.event) || changed;
-      if (changed) this.saveCheckpoints();
+      if (changed) {
+        this.saveDue.add(runner.key);
+        this.saveCheckpoints();
+      }
     }
     for (const { trigger, channel } of mentions)
       this.enqueue(runner, {
@@ -4125,22 +4181,22 @@ export class AgentRunners {
       run();
     } finally {
       this.batchingCheckpoints = false;
-      if (this.heardCheckpointDirty && !this.checkpointFlushQueued) {
+      if (this.saveDue.size && !this.checkpointFlushQueued) {
         this.checkpointFlushQueued = true;
         queueMicrotask(() => {
           this.checkpointFlushQueued = false;
-          if (this.heardCheckpointDirty) this.saveCheckpoints();
+          if (this.saveDue.size) this.saveCheckpoints();
         });
       }
     }
   }
-  /** Saves the checkpoints of watches that still exist. Unsaved, catch-up
-   * starts from the last saved one again, which `seen` dedupes until a
-   * restart, and each stream's saved `heard` after one. */
-  private saveCheckpoints() {
+  /** Saves the checkpoints of watches that still exist: those of the agents
+   * in `saveDue`, or of `all`. Unsaved, catch-up starts from the last saved
+   * one again, which `seen` dedupes until a restart, and each stream's saved
+   * `heard` after one. */
+  private saveCheckpoints(all = false) {
     if (this.restartHeld) return;
-    this.checkpointsSavedAt = Date.now();
-    const write = this.writeCheckpoints();
+    const write = this.writeCheckpoints(all);
     this.checkpointWrites.add(write);
     void write
       .catch((error) =>
@@ -4148,8 +4204,9 @@ export class AgentRunners {
       )
       .finally(() => this.checkpointWrites.delete(write));
   }
-  private async writeCheckpoints() {
-    this.heardCheckpointDirty = false;
+  private async writeCheckpoints(all = true) {
+    const due = new Set<string | undefined>(this.saveDue);
+    this.saveDue.clear();
     const keys = new Set([
       ...this.host.records().flatMap((record) =>
         // A record's `pubkey` is its membership's key.
@@ -4171,10 +4228,19 @@ export class AgentRunners {
       );
       for (const key of this.restartCoverage.keys())
         if (!keys.has(key)) this.restartCoverage.delete(key);
+      all = true;
     }
-    this.checkpointsShared = true;
-    this.savedCheckpoints = this.checkpoints;
-    await this.host.checkpoints.write(this.checkpoints);
+    if (all) {
+      this.checkpointsSavedAt = Date.now();
+      this.checkpointsShared = true;
+      this.savedCheckpoints = this.checkpoints;
+    } else {
+      const saved = { ...this.savedCheckpoints };
+      for (const [key, checkpoint] of Object.entries(this.checkpoints))
+        if (due.has(ownerOf(key))) saved[key] = checkpoint;
+      this.savedCheckpoints = saved;
+    }
+    await this.host.checkpoints.write(this.savedCheckpoints);
   }
   /** Matches the held events of a community's agents again, as its rosters
    * change: one now confirmed wakes the watches it matches, or none. They go
@@ -5505,16 +5571,46 @@ export class AgentRunners {
     job.attentionFire = crypto.randomUUID();
     this.host.attentionFired(key, job.matched.object, job.attentionFire);
   }
-  /** Drops the queued mentions. `forget` forgets the resumed ones saved as
-   * working too; otherwise they stay saved for the copy that runs the agent. */
-  private dropMentions(runner: Runner, forget = false) {
-    const resumed = runner.queues.mention.flatMap(({ trigger }) =>
-      trigger.type === "mention" && trigger.resumed ? [trigger.event.id] : [],
+  /** Saves the mentions left waiting, as turns are, so the next start gives
+   * them again. One that starts at once is saved by its turn alone. */
+  private saveWaiting(runner: Runner) {
+    if (!runner.type?.resumes) return;
+    const { key } = runner;
+    const waiting = runner.queues.mention.flatMap((job) => {
+      const { trigger } = job;
+      if (
+        trigger.type !== "mention" ||
+        this.turns[key]?.[trigger.event.id] !== undefined
+      )
+        return [];
+      const entry = turnEntry(
+        job.channelId ?? channelOf(trigger.event) ?? "",
+        !!job.nativePlacement,
+        givenTo(job),
+      );
+      return [[trigger.event.id, entry] as const];
+    });
+    if (waiting.length)
+      void this.saveTurns(key, {
+        ...this.turns,
+        [key]: { ...this.turns[key], ...Object.fromEntries(waiting) },
+      });
+  }
+  /** Drops the queued mentions. Those saved stay so for the copy that runs
+   * the agent, unless `forget` names them: "all", or only the ones "waiting"
+   * for a first run, keeping those being resumed. */
+  private dropMentions(runner: Runner, forget?: "all" | "waiting") {
+    const saved = runner.queues.mention.flatMap(({ trigger }) =>
+      trigger.type === "mention" &&
+      !(forget === "waiting" && trigger.resumed) &&
+      this.turns[runner.key]?.[trigger.event.id] !== undefined
+        ? [trigger.event.id]
+        : [],
     );
     for (const job of [...runner.queues.mention])
       job.guardedWake?.drop("unavailable");
     runner.queues.mention.length = 0;
-    if (forget && resumed.length) this.unmark(runner.key, resumed);
+    if (forget && saved.length) this.unmark(runner.key, saved);
   }
 
   private showWork(runner: Runner, job: Job, destination?: ConversationWake) {
@@ -5663,7 +5759,8 @@ export class AgentRunners {
       if (!agent || !type || !run) {
         if (agent) {
           this.clearActivity(runner);
-          this.dropMentions(runner);
+          // Its harness is gone: the waiting ones are lost with the running.
+          this.dropMentions(runner, "waiting");
           runner.queues.watch.length = 0;
         }
         await this.release(runner);
@@ -5697,9 +5794,11 @@ export class AgentRunners {
       for (const queued of runner.queues.watch)
         if (!queued.attentionFire && this.current(runner, agent, queued))
           this.recordFire(runner.key, queued);
-      if (this.startHolds > 0) break;
-      const next = this.next(runner, agent);
-      if (!next) break;
+      const next = this.startHolds > 0 ? undefined : this.next(runner, agent);
+      if (!next) {
+        this.saveWaiting(runner);
+        break;
+      }
       // Taking a job made room: held and backlogged work may go in now.
       this.admit(runner);
       if (next.job) this.start(runner, agent, type, run, next.lane, next.job);
@@ -6733,19 +6832,14 @@ export class AgentRunners {
     // The root of the subthread a plugin routed it to, if one did.
     let routedTo: string | undefined;
     // What a plugin gave it, saved with it so it resumes with them.
-    let given = job.placed;
-    const entry = (native: boolean): InterruptedTurns[string] =>
-      given
-        ? {
-            channel: channel ?? "",
-            ...(native ? {} : { placement: "pending" as const }),
-            mention: given,
-          }
-        : native
-          ? (channel ?? "")
-          : { channel: channel ?? "", placement: "pending" };
+    let given = givenTo(job);
+    const entry = (native: boolean) => turnEntry(channel ?? "", native, given);
     if (resumable) this.mark(runner.key, resumable, entry(!!nativePlacement));
-    else if (trigger.type === "mention" && trigger.resumed)
+    // It waited under a harness that resumes, or was being resumed.
+    else if (
+      trigger.type === "mention" &&
+      (trigger.resumed || this.turns[runner.key]?.[trigger.event.id])
+    )
       this.unmark(runner.key, [trigger.event.id]);
     const beginTyping = () => {
       if (typing || !event || !channel) return;

@@ -3,7 +3,7 @@ import { ReadError } from "./errors";
 import { getEventHash } from "nostr-tools";
 import { authTagOwner, withinTimeBounds } from "../agents/owner-attestation";
 import { byteSize } from "./budget";
-import { newer, type RelayEvent } from "./events";
+import { newer, signedAsRequested, type RelayEvent } from "./events";
 import {
   archiveRequestTemplate,
   type IdentityArchiveAction,
@@ -373,11 +373,7 @@ export function createIdentityArchives(
       const signed = await writer.sign(structuredClone(template), signal);
       signal.throwIfAborted();
       if (
-        signed.pubkey !== viewer ||
-        signed.kind !== template.kind ||
-        signed.created_at !== template.created_at ||
-        signed.content !== template.content ||
-        JSON.stringify(signed.tags) !== JSON.stringify(template.tags) ||
+        !signedAsRequested(signed, template, viewer) ||
         getEventHash(signed) !== signed.id
       )
         throw new Error("Signer changed the archive request");

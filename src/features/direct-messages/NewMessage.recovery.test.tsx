@@ -1301,6 +1301,10 @@ it("gives a failed forward its added file back when no draft is left for its peo
       `filename ${photo.name}`,
     ],
   ]);
+  // Their people are still chosen, so files alone would be kept as a draft.
+  const avery = [{ pubkey: other.pubkey, name: "Avery" }];
+  writeView(scope, "direct-message:recipients", avery);
+  writeView(scope, "direct-message:draft-for", avery);
   // A page that can show files.
   attachable(t);
   expect(
@@ -1309,9 +1313,12 @@ it("gives a failed forward its added file back when no draft is left for its peo
   await waitFor(() => expect(send()).toBeEnabled());
   await t.user.click(send());
   await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
-  expect(t.publish.mock.lastCall?.[0].tags).toContainEqual(
+  const [sent] = t.publish.mock.lastCall ?? [];
+  expect(sent?.tags).toContainEqual(
     expect.arrayContaining(["imeta", `x ${photo.sha256}`]),
   );
+  // The file came back with the forward, not in place of it.
+  expect(forwardOf(sent)).toContain("Look at this");
 });
 
 it("never sends a failed forward without the message it forwards", async () => {

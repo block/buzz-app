@@ -506,7 +506,10 @@ export function NewMessage({
             failed &&
             !stale &&
             keyFor(owner) === saved.recipients &&
-            !written(keeping, own)
+            !written(keeping, own) &&
+            // Its draft first: files alone are kept as an empty draft, which
+            // would stand in for this one.
+            writeView(scope, own, newConversationDraft(saved.draft))
           )
             for (const upload of imetaAttachments(saved.attachments))
               keptFiles(keeping, own).addUploaded(upload);

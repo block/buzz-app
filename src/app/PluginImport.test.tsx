@@ -34,6 +34,9 @@ const gitSizeRefusalMessages = {
   scopedFileCountSuffix: " has more than 20,000 files; choose a smaller folder",
 };
 
+const reviewLink = async () =>
+  fireEvent.click(await screen.findByRole("button", { name: "Review plugin" }));
+
 function startReview(updates: ReturnType<typeof createPluginUpdates>) {
   return updates.startNextReview(() => () => {});
 }
@@ -221,6 +224,7 @@ it("does not suggest changing a bound or pinned link source after a size refusal
     />,
   );
   expect(screen.queryByText(gitReferenceDescription)).toBeNull();
+  await reviewLink();
   expect(await screen.findByRole("alert")).toHaveTextContent(error);
   expect(screen.queryByText(gitOutputRecoveryHint)).toBeNull();
   expect(git).toHaveBeenCalledExactlyOnceWith(
@@ -3053,7 +3057,7 @@ it.each(["folder", "git"])(
   },
 );
 
-it("previews a linked Git source once and waits for install confirmation", async () => {
+it("reads a linked Git source only on request, then waits to install", async () => {
   const source = {
     repository: "https://github.com/example/plugin",
     reference: "release/stable",
@@ -3078,6 +3082,7 @@ it("previews a linked Git source once and waits for install confirmation", async
   };
   const git = vi.fn(async () => preview);
   const installImport = vi.fn(async () => true);
+  const authorizeGit = vi.fn(async () => null);
   const manager = {
     imports: { git, discard: vi.fn(async () => {}) },
     installImport,
@@ -3087,6 +3092,7 @@ it("previews a linked Git source once and waits for install confirmation", async
     <StrictMode>
       <PluginImport
         initialGit={source}
+        authorizeGit={authorizeGit}
         plugins={manager}
         catalog={{ profile: "test", location: "test", plugins: [] }}
         busy={false}
@@ -3100,7 +3106,10 @@ it("previews a linked Git source once and waits for install confirmation", async
   expect(within(dialog).getByLabelText("Branch or tag (optional)")).toHaveValue(
     source.reference,
   );
-  expect(installImport).not.toHaveBeenCalled();
+  await act(async () => {});
+  expect(git).not.toHaveBeenCalled();
+  expect(authorizeGit).not.toHaveBeenCalled();
+  await reviewLink();
   const install = await screen.findByRole("button", { name: "Install plugin" });
   expect(git).toHaveBeenCalledExactlyOnceWith(
     source.repository,
@@ -3163,6 +3172,7 @@ it.each([true, false])(
         }}
       />,
     );
+    await reviewLink();
     const install = await screen.findByRole("button", {
       name: "Install plugin",
     });
@@ -3227,6 +3237,7 @@ it("keeps a late close bound to the replaced import", async () => {
       }}
     />,
   );
+  await reviewLink();
   const review = await screen.findByRole("dialog", {
     name: /^Review .+ access$/,
   });
@@ -3243,6 +3254,7 @@ it("keeps a late close bound to the replaced import", async () => {
       }}
     />,
   );
+  await reviewLink();
   await screen.findByRole("dialog", { name: /^Review .+ access$/ });
   await act(async () => finish());
   expect(firstClosed).toHaveBeenCalledTimes(1);
@@ -3287,14 +3299,17 @@ it("waits for an occupied native acquisition slot and previews the latest link",
   const view = render(
     <PluginImport key="first" {...props} initialGit={source("first")} />,
   );
+  await reviewLink();
   await waitFor(() => expect(git).toHaveBeenCalledTimes(1));
   view.rerender(
     <PluginImport key="second" {...props} initialGit={source("second")} />,
   );
+  await reviewLink();
   await screen.findByRole("status");
   view.rerender(
     <PluginImport key="latest" {...props} initialGit={source("latest")} />,
   );
+  await reviewLink();
   await act(async () =>
     finish({
       ...rememberedPreview,
@@ -3348,6 +3363,7 @@ it.each(["Escape", "Close"])(
       />,
     );
     try {
+      await reviewLink();
       await waitFor(() => expect(git).toHaveBeenCalledTimes(1));
       const dialog = screen.getByRole("dialog", { name: "Add a plugin" });
       expect(
@@ -3377,6 +3393,9 @@ it.each(["Escape", "Close"])(
           }}
         />,
       );
+      await act(async () => {});
+      expect(git).toHaveBeenCalledTimes(1);
+      await reviewLink();
       await screen.findByRole("dialog", { name: /^Review .+ access$/ });
       expect(git).toHaveBeenCalledTimes(2);
     } finally {
@@ -3410,6 +3429,7 @@ it("keeps a manual acquisition protected after returning from a linked preview",
     />,
   );
   try {
+    await reviewLink();
     const review = await screen.findByRole("dialog", {
       name: /^Review .+ access$/,
     });
@@ -4068,7 +4088,7 @@ it("cancels a bound request when a plugin link opens the dialog", async () => {
   );
   expect(field).toHaveValue("https://example.com/linked.git");
   expect(field).not.toHaveAttribute("readonly");
-  expect(screen.getByRole("dialog")).not.toHaveTextContent("Opened from");
+  expect(screen.getByRole("dialog")).not.toHaveTextContent("Market");
 });
 
 it("claims the request, holds a review open while it shows, and releases it on close", async () => {
@@ -4157,6 +4177,7 @@ it("pins a linked source to its commit and installs the linked folder", async ()
     { commit: pinned, path: "plugins/b" },
   );
   render(element);
+  await reviewLink();
   await screen.findByRole("dialog", { name: /^Review .+ access$/ });
   expect(git).toHaveBeenCalledExactlyOnceWith(
     "https://example.com/plugins.git",
@@ -4183,6 +4204,7 @@ it("refuses a linked source whose fetched commit differs from the pin", async ()
     { commit: pinned },
   );
   render(element);
+  await reviewLink();
   const dialog = await screen.findByRole("dialog", {
     name: /^Review .+ access$/,
   });
@@ -4198,6 +4220,7 @@ it("refuses a linked repository that lacks the linked folder", async () => {
     { path: "plugins/b" },
   );
   render(element);
+  await reviewLink();
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "This repository has no plugin at plugins/b. Nothing was installed.",
   );
@@ -4211,6 +4234,7 @@ it("locks a pinned link's source and keeps the pin when Find is retried", async 
     path: ".",
   });
   render(element);
+  await reviewLink();
   const review = await screen.findByRole("dialog", {
     name: /^Review .+ access$/,
   });
@@ -4235,6 +4259,7 @@ it("locks a pinned link's source and keeps the pin when Find is retried", async 
 it("leaves an unconstrained link editable and unpinned", async () => {
   const { git, element } = linkedHarness(requestedPreview(null), {});
   render(element);
+  await reviewLink();
   await screen.findByRole("dialog", { name: /^Review .+ access$/ });
   expect(git).toHaveBeenCalledExactlyOnceWith(
     "https://example.com/plugins.git",
@@ -4368,6 +4393,7 @@ it("reviews a pinned link to the installed plugin's source as an update instead 
     [installedFromLink()],
   );
   render(element);
+  await reviewLink();
   const dialog = await screen.findByRole("dialog", {
     name: "Update Requested",
   });
@@ -4397,6 +4423,7 @@ it("keeps a disabled plugin disabled when a pinned link updates it", async () =>
     [installedFromLink({ enabled: false })],
   );
   render(element);
+  await reviewLink();
   const dialog = await screen.findByRole("dialog", {
     name: "Update Requested",
   });
@@ -4414,6 +4441,7 @@ it("keeps rejecting an installed plugin as a duplicate when the link is not pinn
       [installedFromLink()],
     );
     const view = render(element);
+    await reviewLink();
     const dialog = await screen.findByRole("dialog", {
       name: "Already installed",
     });
@@ -4448,6 +4476,7 @@ it("refuses a pinned link update from another repository or folder than the inst
       [installedFromLink({ updateSource })],
     );
     const view = render(element);
+    await reviewLink();
     const dialog = await screen.findByRole("dialog", {
       name: "Already installed",
     });
@@ -4482,6 +4511,7 @@ it("reviews a pinned link ref change even when the installed code is identical",
       ],
     );
     const view = render(element);
+    await reviewLink();
     const dialog = await screen.findByRole("dialog", {
       name: "Update Requested",
     });
@@ -4507,6 +4537,7 @@ it("keeps rejecting a pinned link to a bundled plugin as a duplicate", async () 
     [installedFromLink({ source: "bundled", updateSource: null })],
   );
   render(element);
+  await reviewLink();
   const dialog = await screen.findByRole("dialog", {
     name: "Already installed",
   });
@@ -4529,6 +4560,7 @@ it("installs a pinned link as a new plugin when only another plugin ID is instal
     ],
   );
   render(element);
+  await reviewLink();
   await screen.findByRole("dialog", { name: /^Review .+ access$/ });
   expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
   expect(
@@ -4555,6 +4587,7 @@ it("does not offer a pinned link update when the fetched commit differs from the
     [installedFromLink()],
   );
   render(element);
+  await reviewLink();
   const dialog = await screen.findByRole("dialog", {
     name: "Update Requested",
   });
@@ -4570,6 +4603,7 @@ it("discards a pinned link update review on cancel without installing", async ()
     [installedFromLink()],
   );
   render(element);
+  await reviewLink();
   await screen.findByRole("dialog", { name: "Update Requested" });
   fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -4591,6 +4625,7 @@ it("refuses a pinned link update when the installed plugin changed after the rev
       [installedFromLink()],
     );
     const view = render(element);
+    await reviewLink();
     await screen.findByRole("dialog", { name: "Update Requested" });
     live.plugins = [changed];
     fireEvent.click(screen.getByRole("button", { name: "Update" }));
@@ -4678,6 +4713,7 @@ it("shows a link's folder as read-only and sends it with the pinned commit", asy
     { commit: pinned, path: "plugins/b" },
   );
   render(element);
+  await reviewLink();
   await screen.findByRole("dialog", { name: /^Review .+ access$/ });
   expect(git).toHaveBeenCalledExactlyOnceWith(
     "https://example.com/plugins.git",

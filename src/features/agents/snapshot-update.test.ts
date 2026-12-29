@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { AttentionValue } from "./attention";
 import type { Agent, RegisteredAgentType } from "./service";
-import { snapshotUpdate } from "./snapshot-update";
+import { type AttentionEntry, snapshotUpdate } from "./snapshot-update";
 
 const interest = (instructions: string): AttentionValue => ({
   type: "interest",
@@ -69,11 +69,11 @@ it("makes the agent's attention the file's, removing what only the agent has", (
     },
     "Scout ahead.",
   );
-  expect(plan.attention).toEqual({
-    added: ["interest/new"],
-    changed: ["interest/sweep"],
-    removed: ["interest/old", "watch/old"],
-  });
+  const slugs = (entries: readonly AttentionEntry[] = []) =>
+    entries.map(({ slug }) => slug);
+  expect(slugs(plan.attention?.added)).toEqual(["interest/new"]);
+  expect(slugs(plan.attention?.changed)).toEqual(["interest/sweep"]);
+  expect(slugs(plan.attention?.removed)).toEqual(["interest/old", "watch/old"]);
   expect(plan.change).toEqual({
     attention: {
       "interest/old": null,
@@ -135,4 +135,46 @@ it("leaves the agent's attention alone for a file without it, and refuses to rep
       "Scout on.",
     ),
   ).toThrow("Scout's attention hasn't loaded yet");
+});
+
+it.each([
+  ["type", { type: "event", interest_id: "sweep" }],
+  ["Interest", { ...timer("other", "Run."), interest_id: "other" }],
+])("refuses to change a watch's %s, naming the watch", (_, value) => {
+  const agent = mine({
+    "interest/sweep": interest("Sweep."),
+    "interest/other": interest("Other."),
+    "watch/nightly": timer("sweep", "Run."),
+  });
+  expect(() =>
+    snapshotUpdate(
+      agent,
+      scout,
+      {
+        ...file,
+        instructions: "Scout ahead.",
+        attention: {
+          "interest/sweep": interest("Sweep."),
+          "interest/other": interest("Other."),
+          "watch/nightly": value as AttentionValue,
+        },
+      },
+      "Scout ahead.",
+    ),
+  ).toThrow("watch nightly");
+});
+
+it.each([
+  [{ model: "" }, false],
+  [{ runtime: "scout", model: "" }, false],
+  [{ model: "scout-2" }, true],
+  [{ runtime: "other", model: "scout-1" }, true],
+])("compares only the harness and model a file names: %j", (named, differs) => {
+  const plan = snapshotUpdate(
+    mine({}),
+    scout,
+    { name: "Scout", instructions: "Scout ahead.", ...named },
+    "Scout ahead.",
+  );
+  expect(plan.modelDiffers).toBe(differs);
 });

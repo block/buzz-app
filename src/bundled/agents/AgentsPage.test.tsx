@@ -1984,79 +1984,88 @@ it("imports an exported agent file as a new agent of the type that runs it", asy
   ).toBeInTheDocument();
 });
 
-it("updates the agent with the file's name in place from an exported file", async () => {
-  const user = userEvent.setup();
-  const scout = {
-    key: "test/scout",
-    title: "Scout",
-    defaults: () => ({ config: { model: "" } }),
-    importShared: (source: { runtime?: string; model: string }) =>
-      source.runtime === "scout" ? { model: source.model } : undefined,
-    exportShared: (config: { model: string }) => ({
-      runtime: "scout",
-      model: config.model,
-    }),
-    carry: (config: { instructions: string }) => ({
-      instructions: config.instructions,
-    }),
-    adopt: (carry: { instructions?: string }, config: object) => ({
-      ...config,
-      instructions: carry.instructions,
-    }),
-  } as unknown as RegisteredAgentType;
-  const mine = {
-    ...agent("Scout", 1),
-    type: "test/scout",
-    config: { model: "scout-1", instructions: "Old.", workspace: "~/w" },
-  };
-  // One of the same name on another device can't be updated from here.
-  const away = {
-    ...agent("Scout", 2),
-    type: "test/scout",
-    place: "elsewhere" as const,
-    config: undefined,
-  };
-  const { agents } = setup([mine, away], { more: [scout] });
+/** A type whose agents a snapshot file can update. */
+const scoutType = {
+  key: "test/scout",
+  title: "Scout",
+  defaults: () => ({ config: { model: "" } }),
+  importShared: (source: { runtime?: string; model: string }) =>
+    source.runtime === "scout" ? { model: source.model } : undefined,
+  exportShared: (config: { model: string }) => ({
+    runtime: "scout",
+    model: config.model,
+  }),
+  carry: (config: { instructions: string }) => ({
+    instructions: config.instructions,
+  }),
+  adopt: (carry: { instructions?: string }, config: object) => ({
+    ...config,
+    instructions: carry.instructions,
+  }),
+} as unknown as RegisteredAgentType;
+const scoutAgent = (n: number): Agent => ({
+  ...agent("Scout", n),
+  type: "test/scout",
+  config: { model: "scout-1", instructions: "Old.", workspace: "~/w" },
+});
+
+/** Opens Import with a file for Scout, and returns its confirmation. */
+async function openScoutFile(
+  user: ReturnType<typeof userEvent.setup>,
+  file: { systemPrompt: string; attention?: object },
+) {
   await user.click(screen.getByRole("button", { name: "New agent" }));
   await user.click(
     await screen.findByRole("menuitem", { name: "Import an agent" }),
   );
   const dialog = screen.getByRole("dialog", { name: "Import an agent" });
-  const hourly = mine.attention["watch/hourly"]?.value;
+  const { systemPrompt, attention } = file;
+  const snapshot = {
+    format: "buzz-agent-snapshot",
+    version: 1,
+    definition: {
+      name: "Scout",
+      systemPrompt,
+      runtime: "scout",
+      model: "scout-1",
+    },
+    profile: { displayName: "Scout" },
+    memory: { level: "none", entries: [] },
+    ...(attention && { attention }),
+  };
   await user.upload(
     within(dialog).getByLabelText("Choose file"),
-    new File(
-      [
-        JSON.stringify({
-          format: "buzz-agent-snapshot",
-          version: 1,
-          definition: {
-            name: "Scout",
-            systemPrompt: "Scout ahead.",
-            runtime: "scout",
-            model: "scout-1",
-          },
-          profile: { displayName: "Scout" },
-          memory: { level: "none", entries: [] },
-          attention: {
-            interests: {
-              default: { type: "interest", instructions: "Help." },
-            },
-            // The same timer, armed elsewhere: it keeps its schedule here.
-            watches: { hourly: { ...hourly, armed_at: undefined } },
-          },
-        }),
-      ],
-      "Scout.agent.json",
-      { type: "application/json" },
-    ),
+    new File([JSON.stringify(snapshot)], "Scout.agent.json", {
+      type: "application/json",
+    }),
   );
-  const confirmation = await screen.findByRole("dialog", { name: "Scout" });
+  return screen.findByRole("dialog", { name: "Scout" });
+}
+
+it("updates the agent with the file's name in place from an exported file", async () => {
+  const user = userEvent.setup();
+  const mine = scoutAgent(1);
+  // One of the same name on another device can't be updated from here.
+  const away = {
+    ...scoutAgent(2),
+    place: "elsewhere" as const,
+    config: undefined,
+  };
+  const { agents } = setup([mine, away], { more: [scoutType] });
+  const hourly = mine.attention["watch/hourly"]?.value;
+  const confirmation = await openScoutFile(user, {
+    systemPrompt: "Scout ahead.",
+    attention: {
+      interests: { default: { type: "interest", instructions: "Help." } },
+      // The same timer, armed elsewhere: it keeps its schedule here.
+      watches: { hourly: { ...hourly, armed_at: undefined } },
+    },
+  });
   expect(
     within(confirmation).getByRole("combobox", { name: "Import as" }),
   ).toHaveTextContent("Scout");
   expect(confirmation).toHaveTextContent(
-    "Updates Scout's instructions. Its key, chats and channels stay.",
+    "Changes its instructions. Its key, chats and channels stay.",
   );
   await user.click(
     within(confirmation).getByRole("button", { name: "Update Scout" }),
@@ -2071,6 +2080,68 @@ it("updates the agent with the file's name in place from an exported file", asyn
     attention: {},
     attentionExpected: mine.attention,
   });
+});
+
+it("names what an update does to the agent's attention, with the new instructions to open", async () => {
+  const user = userEvent.setup();
+  setup([scoutAgent(1)], { more: [scoutType] });
+  const confirmation = await openScoutFile(user, {
+    systemPrompt: "Old.",
+    attention: {
+      interests: {
+        default: { type: "interest", instructions: "Help more." },
+        sweep: {
+          type: "interest",
+          title: "Sweeps",
+          instructions: "Sweep the floor.",
+        },
+      },
+    },
+  });
+  expect(confirmation).toHaveTextContent(
+    "Adds Interest Sweeps. Replaces Interest default. Removes watch hourly. Its key, chats and channels stay.",
+  );
+  await user.click(
+    within(confirmation).getByRole("button", { name: "Sweeps instructions" }),
+  );
+  expect(within(confirmation).getByText("Sweep the floor.")).toBeVisible();
+});
+
+it("refuses to overwrite an edit made since the agent to update was picked", async () => {
+  const user = userEvent.setup();
+  const mine = scoutAgent(1);
+  const { agents, show } = setup([mine], { more: [scoutType] });
+  const confirmation = await openScoutFile(user, {
+    systemPrompt: "Scout ahead.",
+  });
+  act(() =>
+    show([{ ...mine, config: { ...(mine.config as object), model: "new" } }]),
+  );
+  expect(within(confirmation).getByRole("alert")).toHaveTextContent(
+    "Scout changed while this was open.",
+  );
+  expect(
+    within(confirmation).getByRole("button", { name: "Update Scout" }),
+  ).toBeDisabled();
+  expect(agents.save).not.toHaveBeenCalled();
+});
+
+it("tells agents of the same name apart, and says nothing of a file's empty attention", async () => {
+  const user = userEvent.setup();
+  setup([scoutAgent(1), scoutAgent(2)], { more: [scoutType] });
+  const confirmation = await openScoutFile(user, {
+    systemPrompt: "Scout ahead.",
+    attention: {},
+  });
+  // Neither is picked for the owner, so this makes a new agent.
+  expect(confirmation).not.toHaveTextContent("Also imports");
+  await user.click(
+    within(confirmation).getByRole("combobox", { name: "Import as" }),
+  );
+  const options = await screen.findAllByRole("option", {
+    name: /^Scout · npub/,
+  });
+  expect(new Set(options.map((option) => option.textContent)).size).toBe(2);
 });
 
 it("queues several imports in a row and keeps the dialog open until they finish", async () => {

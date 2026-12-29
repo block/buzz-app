@@ -683,6 +683,7 @@ if that desktop app is up and running.
   one of yours in place, keeping its key, chats and channels: the file's name,
   instructions and any picture replace the agent's, and its Interests and
   watches, when the file has them, become the agent's. Model and harness stay.
+  A watch that changes type or Interest needs a new ID in the file.
 - **Workspace lookup.** An agent running in Buzz Desktop can find the workspace
   you filed the current conversation in and list the conversations it can read
   in one of your workspaces. Ask from your direct message with the agent or

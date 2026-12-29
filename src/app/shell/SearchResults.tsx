@@ -792,6 +792,13 @@ export function SearchResults({
   if (movedFor !== undefined && movedFor !== searchKey) setMovedFor(undefined);
   // The search whose relay hits stopped waiting for a rerank.
   const releasedRef = useRef<string>(undefined);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Coming back to a search, as by its order, waits for a rerank again.
+  useLayoutEffect(
+    () => () => {
+      releasedRef.current = undefined;
+    },
+    [searchKey],
+  );
   const [, release] = useReducer((count: number) => count + 1, 0);
   // Where device rows first placed Messages among the sections, by search.
   const messageStrengthRef = useRef<{
@@ -3376,8 +3383,13 @@ export function SearchResults({
             : undefined
         }
         groups={groups}
+        sort={chosenSort}
+        // One conversation's results are messages alone: nothing to lead.
         lead={
-          chosenSort === "newest" && !effectiveChannelId
+          messagesLead &&
+          messagesPlaced &&
+          !scopedChannelId &&
+          parsed.in === null
             ? messageGroup.label
             : undefined
         }
@@ -3411,12 +3423,13 @@ export function SearchResults({
         }
         // While a plugin still answers, an exact chat that leads alone may
         // yet give way to an exact plugin row, so an untouched Enter waits
-        // for the plugin, as any first row does for messages that are to
-        // lead. A row the user highlighted opens at once.
+        // for the plugin, as any first result does for messages that are to
+        // lead. Suggestions don't depend on messages, so they never wait. A
+        // row the user highlighted opens at once.
         holdFirst={
           asking || guideOpen
             ? undefined
-            : messagesLeadPending
+            : messagesLeadPending && resultsShown && !typedFilter?.lead
               ? () => true
               : pluginPending && exactChats
                 ? (key) => key === exactChats.destinations[0]?.key

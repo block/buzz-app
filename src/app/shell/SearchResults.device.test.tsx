@@ -282,7 +282,17 @@ async function chooseMostRecent(before: () => void = () => {}) {
 }
 
 it.each([
-  { from: "a moved highlight", before: () => press("ArrowDown") },
+  {
+    from: "a row under the pointer",
+    before: () => {
+      // The channel, whose row stays as the order changes.
+      const [row] = screen.getAllByRole("option");
+      if (!row) return;
+      fireEvent.pointerMove(row, { clientX: 1, clientY: 1 });
+      fireEvent.pointerMove(row, { clientX: 2, clientY: 2 });
+      expect(row).toHaveAttribute("aria-selected", "true");
+    },
+  },
   {
     from: "a highlight scrolled out of view",
     before: () => {
@@ -328,22 +338,71 @@ it("keeps the newest messages first when the highlight moves before they arrive"
   }
 });
 
-it("drops an Enter waiting in Messages when none are found", async () => {
-  const { answer, openConversation, dispose } = await chooseMostRecent(() =>
-    openGroup(/^Messages/),
-  );
+it.each([
+  { from: "Top results", before: () => {} },
+  { from: "Messages shown whole", before: () => openGroup(/^Messages/) },
+])(
+  "drops an Enter waiting for the newest messages when none are found, from $from",
+  async ({ before }) => {
+    const { answer, openConversation, dispose } =
+      await chooseMostRecent(before);
+    try {
+      press("Enter");
+      await answer([]);
+      expect(groups()).toEqual(["Channels"]);
+      expect(
+        screen.getByRole("button", { name: /^Channels.*Best match/ }),
+      ).toBeVisible();
+      expect(openConversation).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+  },
+);
+
+it("keeps a failed search's Enter and moved highlight off other results, and leads again on retry", async () => {
+  const { answer, wire, known, newest, openConversation, dispose } =
+    await chooseMostRecent();
+  const highlighted = () => screen.getByRole("option", { selected: true });
   try {
     press("Enter");
-    await answer([]);
-    expect(groups()).toEqual(["Channels"]);
+    await settle();
+    await act(async () => wire.next().fail(new Error("relay down")));
     expect(openConversation).not.toHaveBeenCalled();
+    press("ArrowDown");
+    const row = highlighted().textContent;
+    fireEvent.click(screen.getByRole("button", { name: /^Retry/ }));
+    await answer([newest, known]);
+    expect(groups()).toEqual(["Messages", "Channels"]);
+    expect(highlighted()).toHaveTextContent(row ?? "");
   } finally {
     dispose();
   }
 });
 
-it("adds the relay's hits once, reranked, or as they came when the rerank runs late", async () => {
-  // Each call waits until the test answers it, favouring the runbook.
+it("adds a suggested date at once while the newest messages load", async () => {
+  setMessageSortPreference("newest");
+  const { props, dispose } = await deviceSearch({ searchSort: true });
+  const onQueryChange = vi.fn();
+  try {
+    render(
+      <SearchResults
+        {...props}
+        query="rollback after:"
+        onQueryChange={onQueryChange}
+        scopedChannelId="crew"
+        onScopeChange={() => {}}
+      />,
+    );
+    press("Enter");
+    expect(onQueryChange).toHaveBeenCalledOnce();
+  } finally {
+    dispose();
+  }
+});
+
+/** A rerank favouring the runbook. Each call waits until the test answers. */
+function favourRunbook() {
   const answers: (() => void)[] = [];
   const decisions = {
     status: () => "ready",
@@ -371,6 +430,11 @@ it("adds the relay's hits once, reranked, or as they came when the rerank runs l
         );
       }),
   } as unknown as Decisions;
+  return { decisions, answers };
+}
+
+it("adds the relay's hits once, reranked, or as they came when the rerank runs late", async () => {
+  const { decisions, answers } = favourRunbook();
   const { viewer, wire, known, props, dispose } = await deviceSearch();
   const relayHits = (query: string, tag = query, at = 1700000200) =>
     act(async () => {
@@ -452,6 +516,43 @@ it("adds the relay's hits once, reranked, or as they came when the rerank runs l
     expect(rows().at(-1)).toEqual(
       expect.stringContaining("rollbacks revisit note"),
     );
+  } finally {
+    dispose();
+  }
+});
+
+it("reranks again on going back to Most relevant", async () => {
+  const { decisions, answers } = favourRunbook();
+  const { viewer, wire, known, props, dispose } = await deviceSearch({
+    searchSort: true,
+  });
+  const note = message(viewer, "crew", "rollback note", 1700000200);
+  const runbook = message(viewer, "crew", "rollback runbook", 1700000100);
+  const sortBy = async (name: string) => {
+    openGroup(/^Sort messages/);
+    await settle();
+    fireEvent.click(screen.getByRole("menuitemradio", { name }));
+  };
+  const answer = async () => {
+    await settle();
+    await act(async () => wire.next().respond([note, runbook, known]));
+  };
+  const device = [expect.stringContaining("deploy rollback notes")];
+  try {
+    render(<SearchResults {...props} decisions={decisions} query="rollback" />);
+    await answer();
+    await act(async () => vi.advanceTimersByTimeAsync(RERANK_WAIT));
+    expect(rows()).toHaveLength(3);
+    answers.length = 0;
+
+    await sortBy("Most recent");
+    await answer();
+    await sortBy("Most relevant");
+    await answer();
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(rows()).toEqual(device);
+    await act(async () => answers.at(-1)?.());
+    expect(rows()[0]).toContain("rollback runbook");
   } finally {
     dispose();
   }

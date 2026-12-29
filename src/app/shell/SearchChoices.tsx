@@ -259,6 +259,7 @@ const rowKeysOf = (elements: readonly Element[]) =>
 
 export function SearchChoices({
   groups: originalGroups,
+  sort,
   lead,
   query,
   onQueryChange,
@@ -289,9 +290,12 @@ export function SearchChoices({
   onBack,
 }: SearchInputProps & {
   groups: readonly SearchGroup[];
-  /** The group the person asked to see first, by `label`. Asking drops the
-   * highlight and order kept from before, and leaves any other group shown
-   * whole. */
+  /** The order the person chose here, if any. Choosing another drops the
+   * highlight and order kept from before, and leaves a group shown whole
+   * unless it is to `lead`. */
+  sort?: string | undefined;
+  /** The group that order puts first, by `label`, while it has rows or may
+   * still get them. */
   lead?: string | undefined;
   children?: ReactNode;
   /** Kept below the results, outside their scrollport, so it stays in view
@@ -400,11 +404,17 @@ export function SearchChoices({
   const frozen = useRef<{ query: string; labels: string[] }>(undefined);
   if (frozen.current && frozen.current.query !== query)
     frozen.current = undefined;
+  const [sortedBy, setSortedBy] = useState(sort);
+  if (sortedBy !== sort) {
+    setSortedBy(sort);
+    frozen.current = undefined;
+    if (lead && peekScope !== lead) setPeekScope(undefined);
+  }
+  // A group that comes to lead, as on a retry, goes above the places kept.
   const [ledBy, setLedBy] = useState(lead);
   if (ledBy !== lead) {
     setLedBy(lead);
-    frozen.current = undefined;
-    if (lead && peekScope !== lead) setPeekScope(undefined);
+    if (lead) frozen.current = undefined;
   }
   const order = peek?.ranked ? frozen.current?.labels : undefined;
   if (order) {
@@ -431,12 +441,8 @@ export function SearchChoices({
     !!peekScope &&
     (!!peek?.busy || Object.hasOwn(peek?.unsearched ?? {}, peekScope));
   // Peek turned off (a filter such as `in:` added) lets it go too.
-  // An Enter waiting for its rows is let go too, not spent on another group.
-  const [releases, setReleases] = useState(0);
-  if (peekScope && (!peek?.ranked || (!chosen && !awaited))) {
+  if (peekScope && (!peek?.ranked || (!chosen && !awaited)))
     setPeekScope(undefined);
-    setReleases(releases + 1);
-  }
   // A held group keeps the name it was chosen by while its rows are away.
   const titles = useRef(new Map<string, string>());
   for (const { label, title } of merged)
@@ -545,7 +551,8 @@ export function SearchChoices({
     passOver: (key) => passed.has(key),
     highlightEmpty,
     followFirst: !!peek?.ranked,
-    within: JSON.stringify([scope?.id, lead, releases]),
+    within: JSON.stringify([scope?.id, sort]),
+    lead,
     // A kept place keeps its row: Enter never chooses a row scrolled away.
     ...(place?.key && keys.includes(place.key)
       ? { initial: place.key }
@@ -581,7 +588,7 @@ export function SearchChoices({
         .filter((group) => group.destinations.length || group.label === lead)
         .map(({ label }) => label),
     };
-  }, [moved, query]);
+  }, [moved, query, lead]);
   // A highlight is kept only while its row is in view: one scrolled away
   // would reopen with Enter choosing a row nobody can see.
   useEffect(() => {
@@ -1230,7 +1237,7 @@ export function SearchChoices({
                 )}
                 {/* A group asked for leads by choice, not by its match. */}
                 {index === 1 &&
-                  !lead &&
+                  group?.label !== lead &&
                   group !== landing &&
                   !!query.trim() && (
                     <Badge size="xs" tone="success">

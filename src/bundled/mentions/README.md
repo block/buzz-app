@@ -394,7 +394,8 @@ no recipient, shown as still resolving. When the full choice set is known it
 applies this section to the pending name as if Space had been typed then: a
 selection becomes the recipient (checked for admission as any selection is);
 anything else, including a failed or truncated search or a bounded wait
-expiring (desktop: 8 s), returns the text to prose. A name the client has
+expiring (desktop: 8 s), returns the text to prose. A member's name still
+loading does not hold back a name step 2 selects. A name the client has
 already declined is not pending: a trailing space or punctuation, a multi-word
 query that continues no name, a saved team with the same or a longer name, or
 a known choice whose name continues the query and blocks it whatever else

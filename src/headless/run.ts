@@ -393,7 +393,7 @@ export async function run(root: string) {
     connecting--;
   };
   const startQueued = () => {
-    while (connecting < Math.min(STARTING, queue.length)) void starter();
+    while (connecting < STARTING && queue.length > 0) void starter();
   };
   startQueued();
   /** Starts agents paired since the host started, beside the running ones. */
@@ -405,21 +405,30 @@ export async function run(root: string) {
       (grant) => !seen.has(grant.pubkey),
     );
     if (!fresh?.length || signal.aborted) return;
-    for (const grant of fresh) seen.add(grant.pubkey);
     const added: HostedAgent[] = [];
     for (const grant of fresh)
       if (grant.auth[1] === owner) added.push({ ...grant, relay });
-      else
+      else {
+        seen.add(grant.pubkey);
         console.log(
           `${grant.name} belongs to another owner: restart \`run\` to start it`,
         );
+      }
     if (!added.length) return;
     await toRelay(added);
     config.adopt(added.map((agent) => agent.pubkey));
-    // Appended, so the running agents and their turns carry on.
-    agents = [...agents, ...added];
+    // Appended, so the running agents and their turns carry on; a retry
+    // after a failed refresh doesn't add them twice.
+    agents = [
+      ...agents,
+      ...added.filter(
+        (agent) => !agents.some((had) => had.pubkey === agent.pubkey),
+      ),
+    ];
     await service.refresh();
     if (signal.aborted) return;
+    // Seen once queued, so a failed setup above is tried again next pass.
+    for (const agent of added) seen.add(agent.pubkey);
     queue.push(...added);
     startQueued();
   };

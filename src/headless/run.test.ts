@@ -14,6 +14,7 @@ const hoisted = vi.hoisted(() => ({
   disposed: [] as string[],
   adopt: vi.fn((_pubkeys: readonly string[]) => {}),
   refused: false,
+  relayFails: false,
   list: vi.fn(async () => [
     {
       pubkey: "b".repeat(64),
@@ -55,9 +56,18 @@ vi.mock("./archive-watch", () => ({
     return () => {};
   },
 }));
-vi.mock("./history", () => ({ forgetClosedPi: hoisted.forget }));
+vi.mock("./history", () => ({
+  forgetClosedPi: hoisted.forget,
+  forgetOwedPi: async () => {},
+}));
 vi.mock("./attention-storage", () => ({
-  attentionOnRelay: async () => ({ supported: true, kept: [] }),
+  attentionOnRelay: async () => {
+    if (hoisted.relayFails) {
+      hoisted.relayFails = false;
+      throw new Error("relay down");
+    }
+    return { supported: true, kept: [] };
+  },
 }));
 vi.mock("./decisions", () => ({ hostDecisions: () => undefined }));
 vi.mock("./file-storage", () => ({ fileStorage: () => ({}) }));
@@ -294,7 +304,7 @@ const late = {
 };
 
 /** A host running Lime, then Late paired beside it. */
-async function pairLate(beforeLate = () => {}) {
+async function pairLate(beforeLate = () => {}, started = 1) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { run } = await import("./run");
   vi.spyOn(console, "log").mockImplementation(() => {});
@@ -306,7 +316,7 @@ async function pairLate(beforeLate = () => {}) {
   hoisted.adopt.mockClear();
   connect.mockClear();
   const running = run("/nowhere");
-  await vi.waitFor(() => expect(hoisted.removed.size).toBe(1));
+  await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(started));
   beforeLate();
   hoisted.list.mockResolvedValue([lime, late]);
   await vi.advanceTimersByTimeAsync(1000);
@@ -353,3 +363,36 @@ it("test_sigterm_stops_a_host_while_a_late_agent_connects", async () => {
   await running;
   hoisted.ready = Promise.resolve();
 });
+
+it("test_a_late_agent_starts_while_another_connection_is_still_held", async () => {
+  hoisted.ready = new Promise(() => {});
+  const { running } = await pairLate(() => {
+    hoisted.ready = Promise.resolve();
+  }).catch(async (error) => {
+    hoisted.ready = Promise.resolve();
+    throw error;
+  });
+  vi.useRealTimers();
+  await vi.waitFor(() => expect(hoisted.removed.has(late.pubkey)).toBe(true));
+  expect(hoisted.removed.has(lime.pubkey)).toBe(false);
+  process.emit("SIGTERM");
+  await running;
+});
+
+for (const failing of ["toRelay", "refresh"] as const)
+  it(`test_a_late_agent_whose_${failing}_fails_once_starts_on_the_next_pass`, async () => {
+    const { running, error } = await pairLate(() => {
+      if (failing === "toRelay") hoisted.relayFails = true;
+      else hoisted.refresh.mockRejectedValueOnce(new Error("refresh failed"));
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(hoisted.removed.has(late.pubkey)).toBe(true));
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining("Could not start newly paired agents"),
+    );
+    // One connection each, and Late adopted on each try.
+    expect(connect).toHaveBeenCalledTimes(2);
+    process.emit("SIGTERM");
+    await running;
+  });

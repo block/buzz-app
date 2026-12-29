@@ -244,22 +244,23 @@ function othersDraft(
   // Nor is an empty one that holds just the files the forward added: those
   // outlive its cleared draft until the forward is released.
   const urls = (files: readonly { url: string }[]) =>
-    JSON.stringify(files.map((file) => file.url).sort());
-  if (
-    !hasDraftContent(kept) &&
-    urls(
-      keptFiles(keeping, key)
-        .snapshot()
-        .flatMap((file) => (file.uploaded ? [file.uploaded] : [])),
-    ) === urls(imetaAttachments(held.attachments))
-  )
+    files.map((file) => file.url).sort();
+  const own = urls(imetaAttachments(held.attachments));
+  const files = urls(
+    keptFiles(keeping, key)
+      .snapshot()
+      .flatMap((file) => (file.uploaded ? [file.uploaded] : [])),
+  );
+  if (!hasDraftContent(kept) && JSON.stringify(files) === JSON.stringify(own))
     return false;
   const attached = (draft: MentionDraft) =>
     JSON.stringify([draft.chatCards ?? [], draft.gifs ?? []]);
   return (
     kept.text !== held.draft.text ||
     kept.forward?.id !== held.draft.forward?.id ||
-    attached(kept) !== attached(held.draft)
+    attached(kept) !== attached(held.draft) ||
+    // A file the forward didn't send was added to its draft since.
+    files.some((url) => !own.includes(url))
   );
 }
 

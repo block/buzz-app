@@ -1361,6 +1361,24 @@ it.each([
   },
 );
 
+it("keeps a file added to a forward's kept draft when the forward only needs confirming", async () => {
+  const t = setup();
+  const sent = await failedForward(t, "unknown");
+  const saved = t.records().find((item) => item.event.id === sent.id);
+  const key = `direct-message:draft:${other.pubkey}`;
+  // A release that doesn't read this forward kept its draft and took a file.
+  const draft = JSON.parse(saved?.recovery?.value ?? "{}").draft;
+  writeView(scope, key, draft);
+  writeView(scope, `${key}:files`, [photo]);
+  t.mount(t.create());
+  await t.user.click(await screen.findByRole("button", { name: "Retry send" }));
+  await waitFor(() =>
+    expect(t.onStarted).toHaveBeenCalledWith(channel, sent.id),
+  );
+  expect(readView(scope, `${key}:files`, null)).toEqual([photo]);
+  expect(readView(scope, key, null)).toMatchObject(draft);
+});
+
 it("holds a failed forward whose added file can't be given back", async () => {
   const t = setup();
   await failedForward(t, "failed", true, [

@@ -312,18 +312,18 @@ export function observeCommunityUnread(
     return relayCount.value;
   };
   /** Whether the sidebar leaves the row out. Known hidden DMs are not saved,
-   * so until they load, a DM is one when it or its thread is unread in the
-   * list but not in the total. */
+   * so until they load, a DM is one when the totals count none of what the
+   * list has unread in it. */
   const rowHidden = (id: string) => {
     if (hidden.has(id)) return true;
     const list = decidingList(session);
-    if (!dms.has(id) || !list?.totals) return false;
+    const totals = list?.totals;
+    if (!dms.has(id) || !totals) return false;
     const { conversation, threads } = indexRows(list.rows);
-    return (
-      (list.totals.dm === 0 && !!conversation.get(id)?.unread) ||
-      (list.totals.thread === 0 &&
-        !!threads.get(id)?.some((row) => row.unread && !row.muted))
+    const unread = [conversation.get(id), ...(threads.get(id) ?? [])].filter(
+      (row): row is ActivityRow => !!row?.unread && !row.muted,
     );
+    return unread.length > 0 && unread.every((row) => !totals[row.kind]);
   };
   const recount = (watch: Watch) => {
     const snapshot = session.unread.snapshot(watch.target);

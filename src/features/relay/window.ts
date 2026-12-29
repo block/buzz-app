@@ -46,7 +46,8 @@ const EDIT_PAGE = 10;
 /** Read a window page. An aux closure holds every edit of every row, each with
  * the whole message again, so one often-edited message can put the page past
  * the response budget. Then read the rows bare, and only their newest edits:
- * the fold shows no other. The relay already leaves out deleted edits. */
+ * the fold shows no other. As in the closure, deletions of those edits and
+ * reactions follow: the relay can still return one deleted long ago. */
 export async function readWindow(
   source: Pick<RelayReader, "read">,
   filters: readonly [ReadFilter, ...ReadFilter[]],
@@ -64,18 +65,18 @@ export async function readWindow(
     .map((event) => event.id);
   if (!ids.length) return events;
   // By `#e` alone: a deletion need not carry the channel's `h` tag.
-  events.push(
+  const found = [
     ...(await source.read(
       [{ kinds: [5, 7, 9005], "#e": ids, limit: 500 }],
       options,
     )),
-  );
+  ];
   while (ids.length) {
     const edits = await source.read(
       [{ kinds: [40003], "#h": bare["#h"] ?? [], "#e": ids, limit: EDIT_PAGE }],
       options,
     );
-    events.push(...edits);
+    found.push(...edits);
     if (edits.length < EDIT_PAGE) break;
     // A full page is the newest edits, so a row in it has its latest one. Ask
     // again for the rows it crowded out.
@@ -85,6 +86,23 @@ export async function readWindow(
     if (left.length === ids.length) break;
     ids = left;
   }
+  events.push(...found);
+  const removable = found
+    .filter((event) => event.kind === 7 || event.kind === 40003)
+    .map((event) => event.id);
+  for (let at = 0; at < removable.length; at += 500)
+    events.push(
+      ...(await source.read(
+        [
+          {
+            kinds: [5, 9005],
+            "#e": removable.slice(at, at + 500),
+            limit: 500,
+          },
+        ],
+        options,
+      )),
+    );
   return events;
 }
 /** The relay's membership notices in a channel, newest first, below `cursor`

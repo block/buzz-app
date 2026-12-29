@@ -381,10 +381,19 @@ describe("channel store", () => {
     };
     const [older, newer] = [status(10), status(20)];
     const plain = message(alice, "c", "typo", 30);
+    // An old relay write kept this deletion but not its effect on the edit.
+    const withdrawn = edit(plain, "withdrawn", 45);
     const aux = [
       ...older.edits,
       ...newer.edits,
       edit(plain, "fixed", 40),
+      withdrawn,
+      signed(alice, {
+        kind: 5,
+        content: "",
+        created_at: 46,
+        tags: [["e", withdrawn.id]],
+      }),
       signed(viewer, {
         kind: 7,
         content: "+",

@@ -76,6 +76,31 @@ export type AuthMethod = Readonly<{
   type?: string;
 }>;
 
+/** The well-formed sign-in methods in an `initialize` reply, each id once. */
+export function authMethodsOf(raw: unknown): AuthMethod[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const methods: AuthMethod[] = [];
+  for (const m of raw) {
+    if (typeof m !== "object" || m === null) continue;
+    const { id, name, description, type } = m as Record<string, unknown>;
+    if (typeof id !== "string" || !id || typeof name !== "string" || !name)
+      continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    methods.push({
+      id,
+      name,
+      ...(typeof description === "string" && { description }),
+      // A type that isn't text is unknown, never "agent".
+      ...(type !== undefined && {
+        type: typeof type === "string" ? type : "unknown",
+      }),
+    });
+  }
+  return methods;
+}
+
 type Wire = {
   jsonrpc?: string;
   id?: number | string | null;
@@ -284,11 +309,11 @@ export class AcpProcess {
         agentCapabilities?: Record<string, unknown> & {
           mcpCapabilities?: { http?: boolean };
         };
-        authMethods?: AuthMethod[];
+        authMethods?: unknown;
       };
       signal?.throwIfAborted();
       acp.capabilities = init.agentCapabilities ?? {};
-      acp.authMethods = init.authMethods ?? [];
+      acp.authMethods = authMethodsOf(init.authMethods);
       if (init.agentCapabilities?.mcpCapabilities?.http !== true)
         throw new Error(
           `This ${hooks.label} cannot reach Buzz tools (no HTTP MCP support)`,

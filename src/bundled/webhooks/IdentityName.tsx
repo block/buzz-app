@@ -1,5 +1,5 @@
 import { Avatar } from "../../shared/design-system/ui/Avatar";
-import type { Identity } from "./integrations";
+import { type Identity, ownerLabel } from "./integrations";
 import styles from "./Webhooks.module.css";
 
 /** An identity's avatar, squircle for an agent and round for a person, as
@@ -22,17 +22,7 @@ export function IdentityAvatar({
   );
 }
 
-/** A small avatar and name, inline in a line of text. */
-export function IdentityName({ identity }: { identity: Identity }) {
-  return (
-    <span className={styles.identity}>
-      <IdentityAvatar identity={identity} size="tiny" />
-      {identity.name}
-    </span>
-  );
-}
-
-/** "Yours", "Owner" with the owner's avatar and name, or "Unknown owner". */
+/** Keep the verified byline visible even in the narrow channel picker. */
 export function OwnerName({
   viewer,
   owner,
@@ -42,11 +32,10 @@ export function OwnerName({
   owner: string | undefined;
   identity: (pubkey: string) => Identity;
 }) {
-  if (!owner) return "Unknown owner";
-  if (owner === viewer) return "Yours";
   return (
-    <>
-      Owner <IdentityName identity={identity(owner)} />
-    </>
+    <span className={styles.identity}>
+      {owner && <IdentityAvatar identity={identity(owner)} size="tiny" />}
+      {ownerLabel(viewer, owner, identity)}
+    </span>
   );
 }

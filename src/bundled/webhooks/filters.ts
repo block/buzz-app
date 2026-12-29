@@ -1,4 +1,7 @@
-import { summarizePagerDutyFilter } from "./pagerduty-filter";
+import {
+  parsePagerDutyFilter,
+  summarizePagerDutyFilter,
+} from "./pagerduty-filter";
 import { buildBlocked } from "./providers";
 
 export const FILTER_MODES = [
@@ -6,7 +9,7 @@ export const FILTER_MODES = [
   ["pagerduty", "PagerDuty incidents"],
   ["github", "GitHub events"],
   ["all", "All events"],
-  ["custom", "Custom expression"],
+  ["custom", "Advanced"],
 ] as const;
 
 export const RESULTS = [
@@ -103,5 +106,53 @@ export function summarizeFilter(source: string) {
   }
   const github = parseGitHubFilter(source);
   if (github) return `${github.repo} · ${github.label}`;
-  return summarizePagerDutyFilter(source) ?? "Custom expression";
+  return summarizePagerDutyFilter(source) ?? "Advanced";
+}
+
+// Describe the saved expression as well as the live draft. Only the exact
+// templates above can be explained without guessing at custom conditions.
+const buildResult: Record<string, string> = {
+  failed: "fails",
+  blocked: "is blocked",
+  passed: "passes",
+  canceled: "is canceled",
+  skipped: "is skipped",
+  "": "finishes",
+};
+const githubEvent: Record<string, string> = {
+  "pull_request.opened": "a pull request opens",
+  "pull_request.closed": "a pull request closes or merges",
+  "issues.opened": "an issue opens",
+  push: "someone pushes changes",
+  "": "an event arrives",
+};
+const alternatives = new Intl.ListFormat("en", { type: "disjunction" });
+
+export function describeDelivery(source: string, channel: string) {
+  const posts = `Posts in ${channel}`;
+  if (source === "true")
+    return `${posts} for every event this integration sends.`;
+  const build = parseBuildFilter(source);
+  if (build)
+    return `${posts} when a build ${buildResult[build.result]} on ${build.branch || "any branch"} in the ${build.pipeline} pipeline.`;
+  const github = parseGitHubFilter(source);
+  if (github)
+    return `${posts} when ${githubEvent[github.event]} in ${github.repo}.`;
+  const pager = parsePagerDutyFilter(source);
+  if (pager) {
+    const incident = pager.urgency
+      ? `a ${pager.urgency}-urgency incident`
+      : "an incident";
+    const when = pager.events
+      ? `is ${alternatives.format(pager.events.split(",").map((type) => type.replace("incident.", "")))}`
+      : "changes";
+    const services = pager.services.length
+      ? ` for ${alternatives.format(pager.services)}`
+      : "";
+    const teams = pager.teams.length
+      ? ` on ${alternatives.format(pager.teams)}`
+      : "";
+    return `${posts} when ${incident}${services}${teams} ${when} in PagerDuty.`;
+  }
+  return `${posts} when an event matches your advanced rule.`;
 }

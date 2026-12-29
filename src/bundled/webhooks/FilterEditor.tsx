@@ -27,10 +27,12 @@ import styles from "./Webhooks.module.css";
 
 export function FilterEditor({
   value,
+  suggestion,
   disabled,
   onChange,
 }: {
   value: string;
+  suggestion?: string | undefined;
   disabled: boolean;
   onChange: (value: string) => void;
 }) {
@@ -40,7 +42,7 @@ export function FilterEditor({
   const github = parseGitHubFilter(initial);
   const [mode, setMode] = useState<string>(
     !initial
-      ? ""
+      ? (suggestion ?? "")
       : initial === "true"
         ? "all"
         : pagerDuty
@@ -98,7 +100,16 @@ export function FilterEditor({
       <Select
         label="Which updates?"
         variant="field"
-        placeholder="Choose the matching service or all events"
+        placeholder="Choose updates"
+        description={
+          suggestion &&
+          mode &&
+          suggestion !== mode &&
+          mode !== "custom" &&
+          mode !== "all"
+            ? "This choice differs from the integration’s name. Check the service with your admin or you may miss updates."
+            : undefined
+        }
         value={mode}
         disabled={disabled}
         groups={choices(FILTER_MODES)}
@@ -114,19 +125,16 @@ export function FilterEditor({
         />
       )}
       {mode === "all" && (
-        <p className={styles.help}>
-          Every event from this integration will post here. A busy service can
-          send many messages.
-        </p>
+        <p className={styles.help}>A busy service can send many messages.</p>
       )}
       {mode === "buildkite" && (
         <>
           <Field
-            label="Pipeline"
-            description="Use a pipeline URL or slug from this integration’s organization."
+            label="Which pipeline?"
+            description="Paste the link to its page in Buildkite."
             error={
               build.pipeline.trim() && !pipelineSlug(build.pipeline)
-                ? "Use a pipeline URL or a slug like checkout."
+                ? "Paste a Buildkite pipeline link or enter a name like checkout."
                 : undefined
             }
           >
@@ -138,7 +146,7 @@ export function FilterEditor({
             />
           </Field>
           <div className={styles.pair}>
-            <Field label="Branch" description="Exact name or any branch.">
+            <Field label="Branch" description="Leave empty for every branch.">
               <Input
                 value={build.branch}
                 placeholder="Any branch"
@@ -147,7 +155,7 @@ export function FilterEditor({
               />
             </Field>
             <Select
-              label="Result"
+              label="When"
               variant="field"
               value={build.result}
               disabled={disabled}

@@ -345,7 +345,6 @@
   color: var(--text-metadata);
 }
 .byline,
-.summary,
 .integration[data-compact] .integrationName {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -354,8 +353,12 @@
 .byline {
   flex: 0 1 auto;
 }
-.summary {
-  flex: 1;
+.integrationMeta:has(.sourceKey) {
+  flex-wrap: wrap;
+}
+.integrationMeta:has(.sourceKey) .byline {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .sourceKey {
   margin-inline-start: auto;
@@ -368,10 +371,6 @@
   display: flex;
   align-items: center;
   gap: var(--space-3);
-}
-.integration[data-compact] .integrationMeta {
-  max-inline-size: 40%;
-  flex-shrink: 0;
 }
 .identity {
   display: inline-flex;
@@ -557,7 +556,7 @@ summary.sectionTitle {
   flex: initial;
 }
 
-.progress span {
+.progress span[aria-hidden] {
   display: grid;
   place-items: center;
   inline-size: var(--space-6);
@@ -571,12 +570,12 @@ summary.sectionTitle {
   font-weight: var(--type-weight-medium);
 }
 
-.progress [aria-current] span {
+.progress [aria-current] span[aria-hidden] {
   background: var(--surface-categorical-blue);
   color: var(--text-categorical-blue);
 }
 
-.progress [data-done] span {
+.progress [data-done] span[aria-hidden] {
   background: var(--surface-categorical-green);
   color: var(--text-categorical-green);
 }
@@ -632,6 +631,13 @@ summary.sectionTitle {
   flex: none;
 }
 
+.pickerTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
 .subscriptions .form {
   gap: var(--space-3);
 }
@@ -639,10 +645,12 @@ summary.sectionTitle {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
 }
 .subscriptions .callout {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-1) var(--space-3);
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-2);
+}
+.subscriptions .callout svg {
+  margin-block-start: var(--space-half);
 }
 .subscriptions .hint {
   overflow-wrap: anywhere;
@@ -650,13 +658,10 @@ summary.sectionTitle {
 .settings .form {
   max-inline-size: 48rem;
 }
-.settings .list ul {
-  max-block-size: min(65vh, 45rem);
-  overflow-y: auto;
-}
-@container (max-width: 40rem) {
+@container (width > 40rem) {
   .settings .list ul {
-    max-block-size: 10rem;
+    max-block-size: min(65vh, 45rem);
+    overflow-y: auto;
   }
 }
 

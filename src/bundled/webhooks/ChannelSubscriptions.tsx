@@ -36,8 +36,11 @@ import {
   useIntegrations,
   useAddPolicy,
   isTestName,
+  providerHint,
+  type Integration,
 } from "./integrations";
-import { summarizeFilter } from "./filters";
+import { ANY_PAGERDUTY, pagerDutyFilter } from "./pagerduty-filter";
+import { describeDelivery, FILTER_MODES } from "./filters";
 import {
   addMember,
   ensureSubscription,
@@ -59,7 +62,7 @@ const subscribable = new Set(["stream", "forum"]);
 
 const ADD = "+";
 const NO_MEMBER_CHANGES =
-  "This connection can't change channel members, so subscriptions can't be changed here.";
+  "This connection can't change channel members, so integrations can't be changed here.";
 const unsubscribed = () => () => {};
 const noList = () => undefined;
 const LOADING: ReturnType<SyncView["snapshot"]> = {
@@ -110,7 +113,8 @@ function ChannelSubscriptions({
     subscriptions.map((entry) => entry.agent),
   );
   const [selected, setSelected] = useState<string>();
-  const [agent, setAgent] = useState("");
+  // Keep the initial hint stable if the published profile changes mid-edit.
+  const [picked, setPicked] = useState<Pick<Integration, "agent" | "name">>();
   const [filter, setFilter] = useState("");
   const [showTests, setShowTests] = useState(false);
   const [action, setAction] = useState<"edit" | "remove">();
@@ -163,7 +167,12 @@ function ChannelSubscriptions({
     subscriptions.find((entry) => entry.agent === selected) ??
     (selected === ADD ? undefined : subscriptions[0]);
   const adding = !current;
-  const choice = available.find((entry) => entry.agent === agent);
+  const choice = available.find((entry) => entry.agent === picked?.agent);
+  const hint = adding && choice ? providerHint(picked?.name) : undefined;
+  const suggestion = FILTER_MODES.find(([id]) => id === hint)?.[0];
+  const initialFilter =
+    current?.filter ??
+    (suggestion === "pagerduty" ? pagerDutyFilter(ANY_PAGERDUTY) : "");
   const chosen = current?.agent ?? choice?.agent ?? "";
   const policy = useAddPolicy(session, adding ? choice?.agent : undefined);
   const dirty = current ? filter.trim() !== current.filter : true;
@@ -212,7 +221,7 @@ function ChannelSubscriptions({
   const readOnly = !members.available
     ? NO_MEMBER_CHANGES
     : roles.status === "ready"
-      ? "Only a channel manager can change this channel's subscriptions."
+      ? "Only a channel manager can change this channel's integrations."
       : roles.status === "error"
         ? "Couldn't check your role in this channel."
         : "Checking your role in this channel…";
@@ -223,11 +232,11 @@ function ChannelSubscriptions({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a different subscription resets the form even when its filter is the same.
   useEffect(() => {
-    setFilter(current?.filter ?? "");
+    setFilter(initialFilter);
     setForm((count) => count + 1);
     setError("");
     setAction(undefined);
-  }, [current?.agent, current?.filter, choice?.agent]);
+  }, [current?.agent, initialFilter, choice?.agent]);
 
   useEffect(() => {
     if (!focusPicker || !adding || !available.length) return;
@@ -277,7 +286,7 @@ function ChannelSubscriptions({
           reason instanceof Error ? reason.message : String(reason);
         if (added && reason instanceof SubscriptionUnconfirmed)
           throw new Error(
-            `${message} The integration stays in the channel's members in case the subscription went through; check this channel's subscriptions before removing it.`,
+            `${message} The integration stays in the channel's members in case the subscription went through; check this channel's integrations before removing it.`,
           );
         // Another manager may have subscribed the same agent meanwhile; its
         // membership then belongs to their subscription.
@@ -301,14 +310,10 @@ function ChannelSubscriptions({
     });
     if (saved) {
       setAction(undefined);
-      setNotice(
-        adding
-          ? `Subscribed. Check ${channelName} after the next matching event.`
-          : "Filter saved.",
-      );
+      setNotice(adding ? `Added to ${channelName}.` : "Changes saved.");
     }
     if (saved && adding) {
-      setAgent("");
+      setPicked(undefined);
       setSelected(target);
     }
   }
@@ -317,13 +322,13 @@ function ChannelSubscriptions({
     const removed = await run(target, async () => {
       if (!session.memberAdministration.available)
         throw new Error(NO_MEMBER_CHANGES);
-      // Revoke access first: a failed delete keeps the row, and its Unsubscribe, to retry.
+      // Revoke access first: a failed delete keeps the row, and its Remove, to retry.
       await removeMember(session.memberAdministration, channelId, target);
       await removeSubscription(session, channelId, target);
     });
     if (removed && current?.agent === target) {
       setSelected(undefined);
-      setNotice(`Unsubscribed from ${sourceOf(target).name}.`);
+      setNotice(`Removed ${sourceOf(target).name} from ${channelName}.`);
     }
   }
 
@@ -336,28 +341,43 @@ function ChannelSubscriptions({
 
   function cancel() {
     setAction(undefined);
-    setFilter(current?.filter ?? "");
+    setFilter(initialFilter);
     setForm((count) => count + 1);
     setNotice("");
     setError("");
   }
 
+  function preview(rule: string) {
+    return (
+      <p className={styles.callout} aria-live="polite">
+        <BellIcon size={16} aria-hidden="true" />
+        {describeDelivery(rule, channelName)}
+      </p>
+    );
+  }
+
+  if (status === "loading")
+    return (
+      <p role="status" className={styles.help}>
+        Loading integrations…
+      </p>
+    );
   if (status === "unsupported")
     return (
       <p role="status" className={styles.help}>
-        This community can't list channel subscriptions.
+        This community can't list channel integrations.
       </p>
     );
   if (status === "restricted")
     return (
       <p role="status" className={styles.help}>
-        You can't read this channel's subscriptions.
+        You can't read this channel's integrations.
       </p>
     );
   return (
     <div className={styles.subscriptions}>
       <nav
-        aria-label="Subscriptions"
+        aria-label="Integrations"
         className={
           !subscriptions.length && inventory && !syncError
             ? "sr-only"
@@ -365,60 +385,51 @@ function ChannelSubscriptions({
         }
       >
         <h3 className={styles.listTitle}>
-          {status === "loading"
-            ? "Subscriptions"
-            : `${subscriptions.length} ${subscriptions.length === 1 ? "subscription" : "subscriptions"}`}
+          {`${subscriptions.length} ${subscriptions.length === 1 ? "integration" : "integrations"}`}
         </h3>
-        {status === "loading" ? (
-          <p role="status" className={styles.empty}>
-            Loading subscriptions…
-          </p>
-        ) : (
-          <ul>
-            {subscriptions.map((subscription) => {
-              const integration = describe(subscription.agent);
-              const source = sourceOf(subscription.agent);
-              const active = current?.agent === subscription.agent;
-              return (
-                <li key={subscription.agent}>
-                  <button
-                    type="button"
-                    className={styles.row}
-                    aria-current={active || undefined}
-                    disabled={!!busy}
-                    onClick={() => {
-                      setSelected(subscription.agent);
-                      setNotice("");
-                    }}
-                  >
-                    <IntegrationRow
-                      source={source}
-                      name={integration?.name}
-                      viewer={session.viewer}
-                      owner={integration?.owner}
-                      identity={identity}
-                      summary={summarizeFilter(subscription.filter)}
-                    />
-                  </button>
-                </li>
-              );
-            })}
-            {canManage && !adding && (
-              <li>
+        <ul>
+          {subscriptions.map((subscription) => {
+            const integration = describe(subscription.agent);
+            const source = sourceOf(subscription.agent);
+            const active = current?.agent === subscription.agent;
+            return (
+              <li key={subscription.agent}>
                 <button
                   type="button"
                   className={styles.row}
-                  data-add=""
-                  aria-current={adding || undefined}
+                  aria-current={active || undefined}
                   disabled={!!busy}
-                  onClick={startAdding}
+                  onClick={() => {
+                    setSelected(subscription.agent);
+                    setNotice("");
+                  }}
                 >
-                  + Add subscription
+                  <IntegrationRow
+                    source={source}
+                    name={integration?.name}
+                    viewer={session.viewer}
+                    owner={integration?.owner}
+                    identity={identity}
+                  />
                 </button>
               </li>
-            )}
-          </ul>
-        )}
+            );
+          })}
+          {canManage && !adding && (
+            <li>
+              <button
+                type="button"
+                className={styles.row}
+                data-add=""
+                aria-current={adding || undefined}
+                disabled={!!busy}
+                onClick={startAdding}
+              >
+                + Add integration
+              </button>
+            </li>
+          )}
+        </ul>
         {syncError && (
           <p role="alert" className={styles.error}>
             {syncError}
@@ -428,7 +439,7 @@ function ChannelSubscriptions({
 
       <section
         ref={formRef}
-        aria-label={adding ? "Add subscription" : "Subscription detail"}
+        aria-label={adding ? "Add integration" : "Integration detail"}
         className={styles.form}
         data-first={subscriptions.length === 0 || undefined}
       >
@@ -445,10 +456,25 @@ function ChannelSubscriptions({
         ) : adding ? (
           <>
             <header className={styles.paneHeader}>
-              <h3 className={styles.paneTitle}>Add subscription</h3>
-              {!choice && (
+              <div className={styles.pickerTitle}>
+                <h3 className={styles.paneTitle}>Add integration</h3>
+                {candidates.some((entry) => isTestName(entry.name)) && (
+                  <Checkbox
+                    label="Show tests"
+                    size="sm"
+                    checked={showTests}
+                    disabled={!!busy}
+                    onCheckedChange={(checked) => {
+                      if (!checked && isTestName(choice?.name))
+                        setPicked(undefined);
+                      setShowTests(checked);
+                    }}
+                  />
+                )}
+              </div>
+              {!choice && available.length > 0 && (
                 <p className={styles.help}>
-                  Choose an existing integration. No URL or secret needed.
+                  Pick a tool your admin has connected.
                 </p>
               )}
             </header>
@@ -490,7 +516,7 @@ function ChannelSubscriptions({
                     autoHighlight
                     onValueChange={(item) => {
                       if (item) {
-                        setAgent(item.key);
+                        setPicked(item.entry);
                         setNotice("");
                       }
                     }}
@@ -519,43 +545,43 @@ function ChannelSubscriptions({
                     </Combobox.Popup>
                   </Combobox.Root>
                 )}
-                {candidates.some((entry) => isTestName(entry.name)) && (
-                  <Checkbox
-                    label="Show tests"
-                    size="sm"
-                    checked={showTests}
-                    disabled={!!busy}
-                    onCheckedChange={(checked) => {
-                      if (!checked && isTestName(choice?.name)) setAgent("");
-                      setShowTests(checked);
-                    }}
-                  />
-                )}
                 {!available.length && (
                   <p className={styles.help}>
-                    Only live tests are available. Ask the service admin to
-                    connect a reusable integration.
+                    Only tests are available. Ask an admin to connect a tool
+                    like Buildkite.
                   </p>
                 )}
                 {choice && (
-                  <p className={styles.hint}>
-                    {isTestName(choice.name) &&
-                      "This is a live test. Its owner may delete it. "}
-                    {alreadyMember
-                      ? "This agent is already a channel member."
-                      : blocked
-                        ? "This agent has disabled new invitations."
-                        : policy === "owner_only" && !mine(choice.owner)
-                          ? "Invitations are restricted. Check with the agent’s owner or a Buzz admin first."
-                          : "Subscribing adds this agent as a channel member. Choose a sender you trust."}
-                  </p>
+                  <div className={styles.paneHeader}>
+                    <p className={styles.help}>
+                      <OwnerName
+                        viewer={session.viewer}
+                        owner={choice.owner}
+                        identity={identity}
+                      />
+                      {" · "}
+                      <strong>{abbreviatedPublicKey(choice.agent)}</strong>
+                    </p>
+                    <p className={styles.hint}>
+                      Match this key to your admin’s instructions.{" "}
+                      {isTestName(choice.name) &&
+                        "This is a test. Its owner may delete it. "}
+                      {alreadyMember
+                        ? "This sender is already a channel member."
+                        : blocked
+                          ? "This sender has disabled new invitations."
+                          : policy === "owner_only" && !mine(choice.owner)
+                            ? "Invitations are restricted. Check with the owner or a Buzz admin first."
+                            : "Adding this integration makes the sender a channel member."}
+                    </p>
+                  </div>
                 )}
               </>
             ) : (
               <p className={styles.help}>
                 {subscriptions.length
-                  ? "No other integrations are available to subscribe to."
-                  : "No integrations yet. Ask the service admin to connect one on the Webhooks page."}
+                  ? "All available integrations are already in this channel."
+                  : "No integrations yet. Ask an admin to connect a tool like Buildkite."}
               </p>
             )}
           </>
@@ -593,13 +619,13 @@ function ChannelSubscriptions({
                 disabled={!!busy}
                 onClick={() => void remove(current.agent)}
               >
-                Remove subscription
+                Remove integration
               </Button>
             </div>
           </>
         ) : current && action !== "edit" && canManage ? (
           <>
-            <p className={styles.help}>{summarizeFilter(current.filter)}</p>
+            {preview(current.filter)}
             <div className={styles.buttons}>
               <Button
                 variant="subtle"
@@ -609,7 +635,7 @@ function ChannelSubscriptions({
                   setNotice("");
                 }}
               >
-                Edit filter
+                Edit
               </Button>
               <Button
                 variant="outline"
@@ -619,7 +645,7 @@ function ChannelSubscriptions({
                   setNotice("");
                 }}
               >
-                Unsubscribe
+                Remove
               </Button>
             </div>
           </>
@@ -629,23 +655,14 @@ function ChannelSubscriptions({
               <FilterEditor
                 key={`${chosen}:${form}`}
                 value={filter}
+                suggestion={suggestion}
                 disabled={!!busy || !canManage}
                 onChange={(value) => {
                   setNotice("");
                   setFilter(value);
                 }}
               />
-              {filter.trim() && (
-                <div className={styles.callout}>
-                  <h4 className={styles.deliveryTitle}>
-                    <BellIcon size={16} aria-hidden="true" />
-                    {channelName}
-                  </h4>
-                  <p className={styles.help}>
-                    {summarizeFilter(filter.trim())}
-                  </p>
-                </div>
-              )}
+              {filter.trim() && preview(filter.trim())}
               {canManage && (
                 <div className={styles.buttons}>
                   {current && (
@@ -659,7 +676,7 @@ function ChannelSubscriptions({
                     disabled={!!busy || !chosen || !dirty || !filter.trim()}
                     onClick={() => void save()}
                   >
-                    {adding ? "Subscribe" : "Save filter"}
+                    {adding ? "Add to channel" : "Save"}
                   </Button>
                 </div>
               )}
@@ -689,12 +706,12 @@ function Panel({ channelContext, relay, host }: PanelProps & Services) {
   const connection = useSession(relay, channelContext?.scope);
   const gateway = useGateway(host, connection?.origin);
   return (
-    <section className={styles.panel} aria-label="Webhook subscriptions">
+    <section className={styles.panel} aria-label="Channel integrations">
       <Header
         title={
           channelContext?.channelName
-            ? `Webhooks in #${channelContext.channelName}`
-            : "Webhooks"
+            ? `Integrations in #${channelContext.channelName}`
+            : "Integrations"
         }
       />
       {gateway === false ? (
@@ -720,7 +737,7 @@ function Panel({ channelContext, relay, host }: PanelProps & Services) {
         )
       ) : (
         <p role="status" className={styles.help}>
-          Connect to this channel to manage its webhooks.
+          Connect to this channel to manage its integrations.
         </p>
       )}
     </section>
@@ -750,8 +767,8 @@ function Launcher({
     <IconButton
       size="toolbar"
       icon={<WebhooksLogoIcon size={16} aria-hidden="true" />}
-      aria-label="Webhooks"
-      title="Webhooks"
+      aria-label="Integrations"
+      title="Integrations"
       aria-expanded={pressed}
       onClick={(event) => {
         event.currentTarget.focus();

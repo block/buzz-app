@@ -4,23 +4,12 @@ import {
 } from "../../shared/design-system/icons";
 import { abbreviatedPublicKey } from "../../shared/identity/public-key";
 import { IdentityAvatar } from "./IdentityName";
-import { type Identity, TEST_PREFIX } from "./integrations";
+import { type Identity, ownerLabel, providerHint } from "./integrations";
 import buildkite from "./vendor/buildkite.svg";
 import datadogDark from "./vendor/datadog-white.svg";
 import datadog from "./vendor/datadog-purple.svg";
 import pagerduty from "./vendor/pagerduty.svg";
 import styles from "./Webhooks.module.css";
-
-// Public source profiles do not advertise the provider. A leading brand in
-// the sender's published name is decoration only, never a routing decision.
-function markFor(name: string | undefined) {
-  const label = name?.startsWith(TEST_PREFIX)
-    ? name.slice(TEST_PREFIX.length)
-    : name;
-  return /^(buildkite|github|pagerduty|datadog)\b/i
-    .exec(label ?? "")?.[1]
-    ?.toLowerCase();
-}
 
 export function ProviderMark({
   provider,
@@ -83,7 +72,6 @@ export function IntegrationRow({
   compact = false,
   heading = false,
   showKey = false,
-  summary,
 }: {
   source: Identity;
   name: string | undefined;
@@ -95,11 +83,10 @@ export function IntegrationRow({
   compact?: boolean;
   heading?: boolean;
   showKey?: boolean;
-  summary?: string;
 }) {
   // The registration manager and the verified owner of a shared sender can differ.
-  const contact = owner ?? (managed ? viewer : undefined);
-  const person = contact ? identity(contact) : undefined;
+  const person = owner ? identity(owner) : undefined;
+  const showOwner = !managed || (owner !== viewer && (heading || !!owner));
   const key = abbreviatedPublicKey(source.pubkey);
   const Container = heading ? "div" : "span";
   return (
@@ -109,7 +96,7 @@ export function IntegrationRow({
       title={key}
     >
       <ProviderMark
-        provider={provider ?? markFor(name)}
+        provider={provider ?? providerHint(name)}
         source={source}
         compact={compact}
       />
@@ -119,28 +106,18 @@ export function IntegrationRow({
         ) : (
           <span className={styles.integrationName}>{source.name}</span>
         )}
-        <span className={styles.integrationMeta}>
-          {person && <IdentityAvatar identity={person} size="tiny" />}
-          <span className={styles.byline}>
-            {managed && (!owner || owner === viewer) ? (
-              "Managed by you"
-            ) : !person ? (
-              "Unknown owner"
-            ) : owner === viewer ? (
-              "Yours"
-            ) : (
-              <>
-                <span className="sr-only">Owner </span>
-                {person.name}
-                {managed && " · Managed by you"}
-              </>
+        {!compact && (
+          <span className={styles.integrationMeta}>
+            {person && <IdentityAvatar identity={person} size="tiny" />}
+            <span className={styles.byline}>
+              {showOwner && ownerLabel(viewer, owner, identity)}
+              {managed && (showOwner ? " · Managed by you" : "Managed by you")}
+            </span>
+            {(showKey || heading) && key && source.name !== key && (
+              <span className={styles.sourceKey}>{key}</span>
             )}
           </span>
-          {summary && <span className={styles.summary}> · {summary}</span>}
-          {(showKey || heading) && key && source.name !== key && (
-            <span className={styles.sourceKey}>{key}</span>
-          )}
-        </span>
+        )}
       </Container>
     </Container>
   );

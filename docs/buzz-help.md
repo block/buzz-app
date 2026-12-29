@@ -1223,7 +1223,7 @@ the decision; agents can read recent decisions with `smart_routing_log`.
   setups you started.
 - **Settings → Security** and **Settings → External apps** list connections and
   revoke them.
-- **Webhooks** post another service's events, such as PagerDuty incidents,
+- **Integrations** post another service's events, such as PagerDuty incidents,
   into channels as cards. Choose a title marked ↗ to open the event at its
   source. A card can carry action buttons, such as
   **Acknowledge** and **Resolve** on a PagerDuty incident, which run as you
@@ -1232,47 +1232,49 @@ the decision; agents can read recent decisions with `smart_routing_log`.
 
 ### Get updates in a channel
 
-In the channel header, open **Webhooks**. A channel manager can choose **Add
-subscription**, search by integration or owner, and choose which updates to
-receive. Check the name and owner before subscribing. A logo can come from
-the sender’s name. Buzz adds its agent as a channel
-member. For Buildkite, paste a pipeline URL or slug, optionally enter a branch,
-and choose a result. **All events** can be noisy. Choose **Subscribe** and
-check the next matching event. To change or remove it, open the subscription
-and choose **Save filter** or **Unsubscribe**. Removing it also removes the
-agent from the channel.
+Open **Integrations** in the channel header. A channel manager can choose
+**Add integration** and search by name or owner. Check the owner and match
+the short key to the admin’s instructions. The logo and suggested service
+can come from the sender’s name. Change **Which updates?** if needed.
+
+For Buildkite, paste the pipeline link. Leave Branch empty for all branches.
+Failures are selected by default. Check the sentence describing what will
+post, then choose **Add to channel**. This adds the sender as a member.
+To change updates, select the integration, choose **Edit**, make changes
+and choose **Save**. **Remove** stops posts and removes the sender.
 
 ### Connect a service
 
-Check the **Webhooks** page for an existing integration first. **New webhook**
-or the **Create a webhook** shortcut starts setup. You need access to the
-service’s webhook settings. A new sender belongs to your account and needs a
-community sign-in server. To use a shared agent, ask your Buzz admin to
+Check **Integrations** for an existing connection. **New integration** or
+the **Create an integration** shortcut starts setup. You need access to the
+service’s webhook settings. Buzz creates a sender under your account through
+the community’s sign-in server. For a shared sender, ask a Buzz admin to
 provision it, authorize you on the gateway and give you its public key.
 
-**Reusable integration** lets multiple channels subscribe where the agent
-allows invitations. Limit sensitive events at the service. **Live test** adds
-a name prefix and puts the sender under **Show tests** in channels. It uses
-real events with the same access rules.
+**Delivery** is permanent. With **Channel subscriptions**, managers who can
+add the sender can choose all events. Limit sensitive events at the service.
+**Mark as a test** hides a disposable sender under **Show tests** in channels.
+It uses real events and the same access rules.
 
-For a live test, choose **Create test channel** in **Verify**. Buzz creates
-a private channel and subscribes it to all events from this sender. Trigger
-an event at the service and watch for the first post in setup. If the
-button is unavailable, use **Show tests** to subscribe a private channel
-yourself. For webhooks that choose their own destination, send the event
-to a private channel the sender has joined.
+For Buildkite, paste the webhook URL into your organization’s settings,
+enable HMAC signatures and select only `build.finished`. Save its token in Buzz.
+**Copy channel instructions** includes the sender key and invitation limits
+without the URL or secret. Reopen an integration to edit expressions, choose
+**Reset secret** or delete it.
 
-Disable the webhook at the service, then choose **End test** to unsubscribe
-and archive the temporary channel. It also archives after one day without
-activity. Archiving keeps existing messages. To remove the registration
-from Buzz, choose **View webhook** and **Delete**.
+### Verify delivery
 
-For Buildkite, create one webhook per organization. Paste the URL into
-Buildkite, enable HMAC signatures and select only `build.finished`. Save its
-token as the signing secret in Buzz. Subscribe a channel and finish a matching
-build to verify delivery. **Copy channel instructions** leaves out the URL
-and secret. Reopen a webhook you manage to finish setup, reset the secret,
-edit expressions or delete it.
+With channel subscriptions, choose **Create test channel** in **Verify**,
+even for a connection you plan to keep. A temporary private channel receives
+all events from this sender. Trigger an event at the service and watch for
+its post in setup. For Buildkite, finish a build. If the button is unavailable,
+add the integration to a private channel yourself. If the provider chooses
+the destination, send the event to a private channel the sender has joined.
+
+Choose **End test** here or reopen the integration in the same session.
+**Unsubscribe and archive** keeps the messages and the webhook. The channel
+also archives after a day of inactivity. To stop deliveries to every channel,
+disable the webhook at the service and confirm **Delete webhook** in Buzz.
 
 ## Troubleshooting
 

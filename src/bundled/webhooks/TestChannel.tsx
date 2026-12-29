@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useChannelWindow } from "../../features/relay/react";
 import type { RelaySession } from "../../features/relay/session";
 import {
@@ -38,7 +38,8 @@ function TestDelivery({
   agent,
   provider,
   onEnd,
-}: Props & { channel: string; onEnd: () => void }) {
+  verified,
+}: Props & { channel: string; onEnd: () => void; verified: () => void }) {
   const window = useChannelWindow(session.channels, channel);
   const trusted = useSyncExternalStore(session.profiles.subscribe, () =>
     isIntegrationSource(session.profiles, agent),
@@ -53,6 +54,9 @@ function TestDelivery({
         !row.delivery &&
         !row.forward,
     );
+  useEffect(() => {
+    if (post) verified();
+  }, [post, verified]);
   const card = post && trusted && messageCard(post);
   return (
     <>
@@ -78,11 +82,11 @@ function TestDelivery({
           </p>
           <p className={styles.help}>
             {provider === "buildkite"
-              ? "Finish a build in the test pipeline. A Buildkite ping won’t post."
+              ? "Finish a build in a connected pipeline. A Buildkite ping won’t post."
               : provider === "pagerduty"
-                ? "Trigger an incident on your test service."
+                ? "Trigger an incident on a connected service."
                 : provider === "github"
-                  ? "Trigger a selected event in your test repository."
+                  ? "Trigger a selected event in a connected repository."
                   : "Send a signed event to the webhook URL."}{" "}
             The message will appear here.
           </p>
@@ -107,57 +111,63 @@ function TestDelivery({
   );
 }
 
-export function TestChannel({
-  session,
-  agent,
-  provider,
-  active,
-}: Props & { active: boolean }) {
-  const [name] = useState(
-    () => `webhook-test-${crypto.randomUUID().slice(0, 8)}`,
-  );
-  const [channel, setChannel] = useState<string>();
-  const [phase, setPhase] = useState<
-    "setup" | "watching" | "closing" | "archiving" | "ended"
-  >("setup");
-  const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const lifetime = useRef(new AbortController());
-  useEffect(() => {
-    const mounted = new AbortController();
-    lifetime.current = mounted;
-    return () => mounted.abort();
-  }, []);
+type TestState = {
+  name: string;
+  channel?: string;
+  phase: "setup" | "watching" | "closing" | "archiving" | "ended";
+  busy: boolean;
+  error: string;
+  verified: boolean;
+};
 
-  function endTest() {
-    setError("");
-    setConfirming(true);
+// A test belongs to this registration and signed-in session. Navigating away can
+// stop watching messages, but must not interrupt a confirmed cleanup or
+// lose its channel id. Never identify a test by a channel name.
+const tests = new WeakMap<
+  RelaySession,
+  Map<string, ReturnType<typeof createTest>>
+>();
+
+function createTest(session: RelaySession, agent: string) {
+  let state: TestState = {
+    name: "",
+    phase: "setup",
+    busy: false,
+    error: "",
+    verified: false,
+  };
+  const listeners = new Set<() => void>();
+  function update(change: Partial<TestState>) {
+    state = { ...state, ...change };
+    for (const notify of listeners) notify();
   }
 
   async function run(action: "subscribe" | "archive") {
-    if (busy) return;
-    const { signal } = lifetime.current;
-    setBusy(true);
-    setError("");
+    const { busy, phase, channel } = state;
+    if (busy || phase === "ended") return;
+    const signal = session.lifetimeSignal;
+    const name =
+      state.name || `webhook-test-${crypto.randomUUID().slice(0, 8)}`;
+    update({ busy: true, error: "", name });
     try {
+      signal.throwIfAborted();
       if (action === "archive") {
         if (!channel) return;
         if (phase !== "archiving") {
-          setPhase("closing");
+          update({ phase: "closing" });
           await removeMember(session.memberAdministration, channel, agent);
           signal.throwIfAborted();
           await removeSubscription(session, channel, agent);
           signal.throwIfAborted();
-          setPhase("archiving");
+          update({ phase: "archiving" });
         }
         if (
           !session.channels.list().channels.find((room) => room.id === channel)
             ?.archived
         )
           await session.channelLifecycle.run("archive", channel, signal);
-        setPhase("ended");
-        return;
+        update({ phase: "ended" });
+        return true;
       }
       // Retain the returned id even on partial failure. Never pick an existing
       // channel by its name, and never create another to retry membership.
@@ -168,8 +178,8 @@ export function TestChannel({
           visibility: "private",
           ttlSeconds: DAY,
         }));
+      update({ channel: id });
       signal.throwIfAborted();
-      setChannel(id);
       const room = session.channels
         .list()
         .channels.find((item) => item.id === id);
@@ -190,13 +200,68 @@ export function TestChannel({
         signal.throwIfAborted();
         await ensureSubscription(session, id, agent, "true", { adding: true });
       }
-      setPhase("watching");
+      update({ phase: "watching" });
     } catch (reason) {
-      if (!signal.aborted)
-        setError(reason instanceof Error ? reason.message : String(reason));
+      update({
+        error: reason instanceof Error ? reason.message : String(reason),
+      });
     } finally {
-      if (!signal.aborted) setBusy(false);
+      update({ busy: false });
     }
+  }
+  return {
+    run,
+    markVerified: () => {
+      if (!state.verified) update({ verified: true });
+    },
+    snapshot: () => state,
+    subscribe(notify: () => void) {
+      listeners.add(notify);
+      return () => listeners.delete(notify);
+    },
+  };
+}
+
+const idle = () => undefined;
+const noop = () => () => {};
+export function useChannelTest(
+  session: RelaySession,
+  agent: string | undefined,
+  integrationId: string | undefined,
+) {
+  let active = tests.get(session);
+  if (!active) {
+    active = new Map();
+    tests.set(session, active);
+  }
+  const key = agent && integrationId ? `${integrationId}/${agent}` : undefined;
+  let store = key ? active.get(key) : undefined;
+  if (key && agent && !store) {
+    store = createTest(session, agent);
+    active.set(key, store);
+  }
+  const state = useSyncExternalStore<TestState | undefined>(
+    store?.subscribe ?? noop,
+    store?.snapshot ?? idle,
+  );
+  return store && state ? { ...store, ...state } : undefined;
+}
+
+export function TestChannel({
+  session,
+  agent,
+  provider,
+  test,
+  reviewDelete,
+}: Props & {
+  test: NonNullable<ReturnType<typeof useChannelTest>>;
+  reviewDelete: () => void;
+}) {
+  const { name, channel, phase, busy, error, run } = test;
+  const [confirming, setConfirming] = useState(false);
+  const closing = phase === "closing" || phase === "archiving";
+  function endTest() {
+    setConfirming(true);
   }
 
   return (
@@ -212,11 +277,11 @@ export function TestChannel({
           <p className={styles.help}>
             {channel
               ? "Finish subscribing this test channel to see the first post here."
-              : "See the first post here. Buzz will create a private channel for you and the sender, subscribe it to all test events and archive it after a day of inactivity."}
+              : "See the first post here. A private channel for you and the sender will receive all its events. It archives after a day of inactivity."}
           </p>
           <p className={styles.help}>
-            Other eligible channels can still subscribe to this sender. Limit
-            events at the provider.
+            Limit events at the service. Other eligible channels can still
+            receive them.
           </p>
           <div className={styles.buttons}>
             <Button
@@ -235,21 +300,22 @@ export function TestChannel({
           </div>
         </>
       )}
-      {active && phase === "watching" && !confirming && channel && (
+      {phase === "watching" && !confirming && channel && (
         <TestDelivery
           session={session}
           channel={channel}
           agent={agent}
           provider={provider}
           onEnd={endTest}
+          verified={test.markVerified}
         />
       )}
-      {confirming && phase !== "ended" && (
+      {(confirming || closing) && phase !== "ended" && (
         <>
           <p>
-            Disable the webhook at the provider first. Buzz will remove the
-            sender, unsubscribe this channel and archive it. Existing messages
-            will stay.
+            Buzz will remove the sender from this test channel, unsubscribe it
+            and archive it. Messages stay in the archive. The webhook stays
+            active for other channels unless you delete it separately.
           </p>
           <div className={styles.buttons}>
             {(phase === "setup" || phase === "watching") && (
@@ -267,8 +333,19 @@ export function TestChannel({
               disabled={busy}
               onClick={() => void run("archive")}
             >
-              {error ? "Retry cleanup" : "Unsubscribe and archive"}
+              {closing && error ? "Retry cleanup" : "Unsubscribe and archive"}
             </Button>
+            {!closing && (
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={async () => {
+                  if (await run("archive")) reviewDelete();
+                }}
+              >
+                Archive, then review deletion
+              </Button>
+            )}
           </div>
         </>
       )}
@@ -279,9 +356,14 @@ export function TestChannel({
             Test channel archived
           </p>
           <p className={styles.help}>
-            To remove the test registration too, choose View webhook, then
-            Delete.
+            The webhook is still active. If you’re finished with it, disable it
+            at the service before deleting it here.
           </p>
+          <div className={styles.buttons}>
+            <Button variant="outline" size="sm" onClick={reviewDelete}>
+              Delete webhook…
+            </Button>
+          </div>
         </>
       )}
       {error && (

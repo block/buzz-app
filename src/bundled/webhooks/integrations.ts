@@ -135,18 +135,17 @@ export function useIdentities(
   );
 }
 
-/** "Yours", "Owner <name>" or "Unknown owner" for an integration's owner,
- * where only text fits, such as a select option. */
+/** An owner comes only from the verified profile directory. */
 export const ownerLabel = (
   viewer: string | undefined,
   owner: string | undefined,
   identity: (pubkey: string) => Identity,
 ) =>
   !owner
-    ? "Unknown owner"
+    ? "No verified owner"
     : owner === viewer
-      ? "Yours"
-      : `Owner ${identity(owner).name}`;
+      ? "Owned by you"
+      : `Owned by ${identity(owner).name}`;
 
 /** Channel names from the channel store, including open channels the viewer
  * hasn't joined, which it looks up while mounted, as channel links do. Falls
@@ -256,6 +255,17 @@ export function useIntegrations(
 export const TEST_PREFIX = "Test - ";
 export const isTestName = (name: string | undefined) =>
   !!name?.startsWith(TEST_PREFIX);
+
+// A name can suggest a starting point for the editor and a logo. It
+// tells us nothing about the sender's identity or invitation policy.
+export function providerHint(name: string | undefined) {
+  const label = name?.startsWith(TEST_PREFIX)
+    ? name.slice(TEST_PREFIX.length)
+    : name;
+  return /^(buildkite|github|pagerduty|datadog)\b/i
+    .exec(label ?? "")?.[1]
+    ?.toLowerCase();
+}
 
 type Policy = "anyone" | "owner_only" | "nobody" | "unknown";
 

@@ -1,4 +1,4 @@
-# Webhooks
+# Integrations
 
 Shows messages posted by a community's integrations as cards, so an incident or alert is easy to scan.
 
@@ -38,24 +38,27 @@ Cards read the message's signed `message-data` tag. Text is shown as text, and l
 
 ## Channel subscriptions
 
-Where the community runs a webhook gateway, a channel's header has a Webhooks button. It lists the integrations that post into the channel and lets a channel manager subscribe one, filter what it posts, or remove it.
+On Buzz desktop in a community with a webhook gateway, open **Integrations** in the channel header. Choose **Add integration**, search by name or owner and match the public key to the admin’s instructions. Buzz gets the sender’s public profile. A familiar name suggests a logo and an editable service under **Which updates?**. Only the verified profile directory establishes ownership.
 
-Choose an integration by name and owner, then choose a filter. Channels see the public sender profile. They don't get the owner's provider settings or URL. Choose the matching service. For Buildkite, paste the pipeline URL or slug, optionally enter an exact branch, and choose a result. The default is failures. A blocked build matches the blocked filter even if its state is passed. For GitHub, enter the owner/repository and choose an event. For PagerDuty, filter by event, service, team and urgency. **All events** is explicit. Existing custom expressions remain editable.
+For Buildkite, paste a pipeline link or name, optionally enter an exact branch and choose a result. The default is failures. A blocked build matches the blocked filter even if its state is passed. For GitHub, enter the owner/repository and choose an event. For PagerDuty, choose events, services, teams and urgency. **All events** is explicit. **Advanced** lets you write a custom expression.
 
-Subscribing adds the sender as a channel member. The relay checks its invitation policy. Unsubscribing removes the sender from the channel and deletes the subscription.
+Check the delivery summary and choose **Add to channel**. This adds the sender as a member. The relay checks its invitation policy. To change the updates, select the integration, choose **Edit**, adjust the fields and choose **Save**. **Remove** removes the sender and deletes the subscription.
 
 ## Creating a webhook
 
-On Buzz desktop, open **Webhooks → New webhook** or use **Create a webhook** in Settings → Shortcuts. Check for an existing integration before creating one. Connect the service once and give channel managers **Copy channel instructions**. Limit events at the service to what subscribing channels may see. A manager can choose all events.
+Open **Integrations → New integration** or use **Create an integration** in Settings → Shortcuts. Check for an existing connection first. Connect the service once and use **Copy channel instructions** to give channel managers the name, short key, invitation limits and setup steps. The instructions omit the URL and secret.
 
-- **Reusable integration** creates a sender under your account through the community’s sign-in server. For a centrally managed sender, choose **Use an existing shared agent** and paste its public key. A community operator must provision the source agent and [authorize the registration on the gateway](https://github.com/block/buzz/tree/main/crates/buzz-webhook-gateway). The registering admin manages the webhook. Entering a public key grants no rights.
-- **Live test** creates a real webhook with a `Test - ` prefix on its sender. Channel managers can turn on **Show tests** to find it. The prefix is only a naming convention. Older tests without it remain in the regular list. Limit events at the provider before connecting.
+Buzz creates a sender under your account through the community’s sign-in server. For a centrally managed sender, choose **Use an existing shared agent** and paste its public key. A community operator must provision the agent and [authorize the registration on the gateway](https://github.com/block/buzz/tree/main/crates/buzz-webhook-gateway). The registering admin manages the webhook. An agent without a verified owner posts plain text.
 
-For a channel-based live test, choose **Create test channel** in **Verify**. Buzz checks that the new channel is private and set to archive after one day of inactivity, adds the sender and subscribes to all of its events. Trigger a real event at the provider. The first post signed by the sender appears in setup. If your sign-in lacks channel or subscription controls, subscribe a private channel manually. A webhook that chooses its own destination needs a valid channel in the request.
+Choose **Delivery** before creating the integration. Eligible channels can subscribe to all events, so limit them at the service. Use **Mark as a test** only for a sender you plan to delete. Its `Test - ` prefix puts it under **Show tests** in channels without changing access. Older tests without the prefix remain in the regular list.
 
-Disable the test webhook at the provider first. **End test** removes the sender and subscription and archives the channel. Messages remain in the archive. Choose **View webhook → Delete** to remove the registration separately.
+## Testing and cleanup
 
-An agent without a verified owner posts plain text. Check invitation restrictions before sharing the setup instructions. Deleting a registration only archives its source if you own the agent and archiving is available.
+For any integration with channel subscriptions, choose **Create test channel** in **Verify**. Buzz checks that the new channel is private and set to archive after a day of inactivity, adds the sender and subscribes to all its events. Trigger a real event at the provider. The first post signed by that sender completes Verify. If your sign-in lacks channel controls, add the sender to a private channel manually. A webhook that chooses its own destination needs a valid channel in the request.
+
+Choose **End test** in Verify or on the integration’s page during this session. **Unsubscribe and archive** removes the sender and subscription from the test channel and archives it. Cleanup continues if you close Settings. The messages remain in the archive and the webhook stays active. To stop deliveries everywhere, disable the webhook at the service and confirm **Delete webhook** in Buzz. This only archives the sender if you own it and archiving is available.
+
+## Provider setup
 
 For **GitHub**, choose a signing secret in Buzz and use the same value in GitHub. The preset posts the event type and the repository name when available.
 

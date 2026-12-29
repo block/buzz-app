@@ -23724,16 +23724,23 @@ it.each([
 );
 
 it.each([
-  ["selects a member who turns out to have it", "Sam", "@Sam "],
-  ["returns to text when only the outside person has it", "Pat", "@sam "],
+  ["an outside Sam, then selects a member of that name", "Sam", "Sam", "@Sam "],
+  ["an outside Sam, then returns to text", "Sam", "Pat", "@sam "],
+  ["a longer outside name", "Sam Examples", "Sam", "@Sam "],
+  ["a failed directory search", undefined, "Sam", "@Sam "],
 ])(
-  "holds an outside person's exact name on Space while a Solo member's name loads, then %s",
-  async (_, name, text) => {
+  "holds a name on Space while a Solo member's name loads beside %s",
+  async (_, found, name, text) => {
     const member = "c".repeat(64);
-    const outside = { pubkey: "f".repeat(64), name: "Sam" };
     const names = deferred<void>();
     onTestFinished(() => names.resolve());
-    const people = vi.fn(async () => ({ people: [outside], hasMore: false }));
+    const people = vi.fn(async () => {
+      if (!found) throw new Error("Directory unavailable");
+      return {
+        people: [{ pubkey: "f".repeat(64), name: found }],
+        hasMore: false,
+      };
+    });
     const h = mountSavedSoloMention({
       member,
       people,
@@ -23762,6 +23769,29 @@ it.each([
     expect(h.input()).toHaveValue(text);
   },
 );
+
+it("tags a named Solo member held on Space while another member's name read never settles", async () => {
+  const stalled = "c".repeat(64);
+  const search = deferred<{ people: MentionRecipient[]; hasMore: boolean }>();
+  const people = vi.fn(() => search.promise);
+  const h = mountSavedSoloMention({
+    member: stalled,
+    people,
+    ensure: (ids) =>
+      ids.includes(stalled) ? new Promise<void>(() => {}) : Promise.resolve(),
+  });
+  h.setLibrary([h.claude]);
+  await h.user.type(h.input(), "@claude");
+  await waitFor(() => expect(people).toHaveBeenCalled());
+  await h.user.keyboard(" ");
+  const chip = () =>
+    within(h.input()).queryByRole("img", { name: "Resolving mention claude" });
+  expect(chip()).toHaveAttribute("aria-busy", "true");
+  await act(async () => search.resolve({ people: [], hasMore: false }));
+  await waitFor(() => expect(chip()).toBeNull());
+  expect(h.chips()).toEqual(["@Claude"]);
+  expect(h.input()).toHaveValue("@Claude ");
+});
 
 it("mentions a saved Solo chat's member when the owner's longer-named agent outside it is typed out in full", async () => {
   const h = mountSavedSoloMention();

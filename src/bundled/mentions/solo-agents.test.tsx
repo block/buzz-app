@@ -17,6 +17,7 @@ import { localAgentsFixture } from "../../features/agents/local-testing";
 import { AgentsContext } from "../../features/agents/react";
 import type { Agents } from "../../features/agents/service";
 import type { RelaySession } from "../../features/relay/session";
+import { ToolbarAgentsContext } from "../../features/messages/selected-mention-context";
 import { MentionPicker } from "./MentionPicker";
 import { MentionCompletion, QuietMentionCompletion } from "./MentionCompletion";
 import { useChannelLabels } from "../channels/useChannelLabels";
@@ -2705,6 +2706,8 @@ function soloMentionOrderFixture(
   knownMember = false,
   memberName = "Example Agent",
   quiet = false,
+  /** Names the known member, and picks them in the Solo toolbar. */
+  toolbarAgent?: string,
 ) {
   vi.useFakeTimers();
   vi.stubGlobal(
@@ -2743,7 +2746,7 @@ function soloMentionOrderFixture(
   }[] = [];
   let cancelledReads = 0;
   let profiles = new Map<string, { name: string }>(
-    knownMember ? [[t.key, { name: "Example Ready" }]] : [],
+    knownMember ? [[t.key, { name: toolbarAgent ?? "Example Ready" }]] : [],
   );
   let list = {
     ...t.session.channels.list(),
@@ -2799,6 +2802,7 @@ function soloMentionOrderFixture(
   };
   bundledContribution(provider);
   const providers = [provider];
+  const toolbar = toolbarAgent ? [t.key] : [];
   const text = `@${quiet ? "." : ""}${query}`;
   const composers: { unmount: () => void; input: HTMLElement }[] = [];
   const mountComposer = (channelId = "parent", members = [t.member]) => {
@@ -2824,17 +2828,19 @@ function soloMentionOrderFixture(
     document.body.append(input);
     const replace = vi.fn((_edit: unknown) => true);
     const view = render(
-      <ComposerCompletions
-        registry={{ snapshot: () => providers, subscribe: () => () => {} }}
-        editor={editor}
-        input={{ current: input }}
-        replace={replace}
-        resolved={{ text, recipients: [] }}
-        session={session}
-        scope="test"
-        channelId={channelId}
-        inviteAgents
-      />,
+      <ToolbarAgentsContext.Provider value={toolbar}>
+        <ComposerCompletions
+          registry={{ snapshot: () => providers, subscribe: () => () => {} }}
+          editor={editor}
+          input={{ current: input }}
+          replace={replace}
+          resolved={{ text, recipients: [] }}
+          session={session}
+          scope="test"
+          channelId={channelId}
+          inviteAgents
+        />
+      </ToolbarAgentsContext.Provider>,
     );
     const pressKey = (key: "Enter" | "Tab") => {
       let handled: boolean | undefined;
@@ -3081,15 +3087,37 @@ it("holds outside Solo suggestions until the overlapping member retry settles", 
   }
 });
 
-it.each([false, true])(
-  "owns Enter and Tab while a Solo chooser waits with no matching rows, then selects after release (quiet: %s)",
-  async (quiet) => {
-    const h = soloMentionOrderFixture("sam", false, "Example Agent", quiet);
+it.each([
+  { quiet: false },
+  { quiet: true },
+  // The `@.` chooser leaves out the toolbar's agents, so their names decide
+  // nothing here.
+  { quiet: true, toolbarAgent: "Sam" },
+  { quiet: true, toolbarAgent: "Sam Jr" },
+  { quiet: true, toolbarAgent: "Sam", retried: true },
+])(
+  "owns Enter and Tab while a Solo chooser waits with no matching rows, then selects after release ($quiet, $toolbarAgent, $retried)",
+  async ({ quiet, toolbarAgent, retried }) => {
+    const h = soloMentionOrderFixture(
+      "sam",
+      !!toolbarAgent,
+      "Example Agent",
+      quiet,
+      toolbarAgent,
+    );
     try {
-      await h.finishDirectory();
+      await h.finishDirectory(retried ? "failed" : "ready");
       await h.finishAgents();
+      if (retried) {
+        await h.finishNames();
+        fireEvent.click(
+          screen.getByRole("option", { name: "Retry suggestions" }),
+        );
+      }
       expect(screen.queryAllByRole("option")).toEqual([]);
-      expect(screen.getByRole("status")).toHaveTextContent(/Loading/);
+      expect(screen.getByRole("status")).toHaveTextContent(
+        retried ? /Searching/ : /Loading/,
+      );
       expect
         .soft({ Enter: h.pressKey("Enter"), Tab: h.pressKey("Tab") })
         .toEqual({
@@ -3098,7 +3126,8 @@ it.each([false, true])(
         });
       expect(h.replace).not.toHaveBeenCalled();
 
-      await h.finishNames();
+      if (retried) await h.finishDirectory("ready", 2);
+      else await h.finishNames();
       expect(screen.getAllByRole("option")[0]).toHaveTextContent(
         "Sam Examples",
       );

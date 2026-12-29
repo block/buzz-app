@@ -249,6 +249,9 @@ export function sessionTitle(
 }
 
 type Entry = {
+  /** Which of its mentions a final reply answered, for a stopping host's
+   * warning; its own, as its sessions share keys with other agents'. */
+  finalReplies: FinalReplies;
   project: ProjectSource;
   lifetime: AbortController;
   protected?: boolean;
@@ -323,8 +326,6 @@ export class GooseRuntime {
   private readonly agents = new Map<string, Entry>();
   /** Where a stopping host's warning was posted, once for each place. */
   private readonly hostStopped = new Set<string>();
-  /** Which mentions a final reply answered, for a stopping host's warning. */
-  private readonly finalReplies = new FinalReplies();
   readonly voiceSettings: GooseVoiceSettings;
   private readonly voiceSeats = new Set<AbortController>();
   /** Agents whose process still has the previous voice switch, each with
@@ -1213,7 +1214,7 @@ export class GooseRuntime {
           delivered: () => {
             acceptProject?.();
             if (hostStop && !mention)
-              mention = this.finalReplies.add(
+              mention = entry.finalReplies.add(
                 key,
                 channel,
                 topLevel
@@ -2181,6 +2182,7 @@ export class GooseRuntime {
       steerers: new Map(),
       waiting: new Map(),
       contexts: new Map(),
+      finalReplies: new FinalReplies(),
       folders: new Map(),
       located: new Map(),
       policies: new Map(),
@@ -2196,7 +2198,7 @@ export class GooseRuntime {
       normalCompletionReason,
     ) => {
       const noted =
-        entry.handle && this.finalReplies.call(conversation, entry.handle);
+        entry.handle && entry.finalReplies.call(conversation, entry.handle);
       const handle = noted?.handle;
       // A call in a conversation answers only while its turn runs unstopped.
       // A forwarded turn's session runs in its own goose, outside `sessions`;

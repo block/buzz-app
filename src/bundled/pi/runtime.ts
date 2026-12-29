@@ -1417,6 +1417,10 @@ export class PiRuntime {
     const receipts = [
       ...(entry?.active.get(call.conversation)?.values() ?? []),
     ];
+    /** Those placed there as it began, which a final reply covers. */
+    const placed = [...(entry?.receipts.values() ?? [])].filter(
+      (receipt) => receipt.placed === call.conversation,
+    );
     const client = () =>
       entry?.handle &&
       appClient(entry.handle, {
@@ -1484,12 +1488,8 @@ export class PiRuntime {
       }
       // Earlier requests it replaced there were answered by it too.
       if (final)
-        for (const receipt of entry?.receipts.values() ?? [])
-          if (
-            receipt.placed === call.conversation &&
-            (!where || receipt.scope === where)
-          )
-            receipt.answered = true;
+        for (const receipt of placed)
+          if (!where || receipt.scope === where) receipt.answered = true;
       const ended = final && receipts.every(({ answered }) => answered);
       return {
         content: content(reply),

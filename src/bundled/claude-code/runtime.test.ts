@@ -7922,5 +7922,73 @@ it.each([
     expect(warned.map(({ content }) => content)).toEqual(
       Array(warnings).fill(HOST_STOPPED_REPORT),
     );
+    expect(
+      warned.map(({ tags }) => tags.find(([name]) => name === "e")?.[1]),
+    ).toEqual(final ? [two.id] : [one.id, two.id]);
   },
 );
+
+it("warns an agent whose thread another agent of its type answered", async () => {
+  const thread = message("1", "A thread");
+  const mention = message("2", "@Claude look", {
+    tags: [
+      ["h", channel],
+      ["e", thread.id, "", "reply"],
+      ["p", self],
+    ],
+  });
+  const f = setup([thread, mention], { hold: true });
+  f.agent.query.mockImplementation(async () => [thread]);
+  const other = "d".repeat(64);
+  for (const key of [self, other])
+    await f.deliver(
+      { type: "mention", event: mention },
+      {
+        agent: { ...f.agent, key, pubkey: key } as unknown as Delivery["agent"],
+        hostStop: () => "warn",
+      },
+    );
+  await flush(10);
+  const [answering] = f.claudes().filter((process) => process.prompts.length);
+  const sent = (await mcp(answering, 1, "tools/call", {
+    name: "send",
+    arguments: { text: "Done", audience: "everyone", final: true },
+  })) as { isError?: boolean } | undefined;
+  expect(sent?.isError).not.toBe(true);
+  const before = f.published.length;
+  for (const process of f.claudes())
+    if (process.prompts.length) process.exit(143);
+  await flush(20);
+  expect(f.published.slice(before).map(({ content }) => content)).toEqual([
+    HOST_STOPPED_REPORT,
+  ]);
+});
+
+it("knows a routed mention answered by its final reply in the routed thread", async () => {
+  const root = "1".repeat(64);
+  const parent = "2".repeat(64);
+  const mention = message("3", "@Claude look", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const f = setup([mention], { hold: true });
+  await f.deliver(
+    { type: "mention", event: mention },
+    {
+      hostStop: () => "warn",
+      routeConversation: async () => ({ root, parent }),
+    },
+  );
+  await flush(10);
+  const claude = f.claudes().find((process) => process.prompts.length);
+  await send(claude, "final", { text: "Done", final: true });
+  expect(
+    f.published.find(({ content }) => content === "Done")?.tags,
+  ).toContainEqual(["e", parent, "", "reply"]);
+  const before = f.published.length;
+  claude?.exit(143);
+  await flush(20);
+  expect(f.published.slice(before)).toEqual([]);
+});

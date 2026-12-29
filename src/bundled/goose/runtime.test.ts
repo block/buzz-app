@@ -8343,3 +8343,41 @@ it.each([
     }
   },
 );
+
+it("warns an agent whose thread another agent of its type answered", async () => {
+  const thread = message("1", "A thread");
+  const mention = message("2", "@Gander", {
+    tags: [
+      ["h", channel],
+      ["e", thread.id, "", "reply"],
+      ["p", self],
+    ],
+  });
+  const f = setup({ hold: true });
+  f.agent.query.mockImplementation(async () => [thread]);
+  const other = "d".repeat(64);
+  try {
+    for (const key of [self, other])
+      await f.deliver(mention, {
+        agent: { ...f.agent, key, pubkey: key } as unknown as Delivery["agent"],
+        hostStop: () => "warn",
+      });
+    await flush(100);
+    const process = f.goose();
+    const id = process?.turns[0]?.sessionId;
+    if (!process || !id) throw new Error("Missing turn");
+    const sent = await process.mcp(id, "tools/call", {
+      name: "send",
+      arguments: { text: "Done", audience: "everyone", final: true },
+    });
+    expect(sent).not.toMatchObject({ result: { isError: true } });
+    const before = f.published.length;
+    for (const key of [self, other]) await f.runtime.retire(key);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(f.published.slice(before).map(({ content }) => content)).toEqual([
+      HOST_STOPPED_REPORT,
+    ]);
+  } finally {
+    f.runtime.dispose();
+  }
+});

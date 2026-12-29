@@ -256,6 +256,9 @@ const agentEnv = (
 };
 
 type Entry = {
+  /** Which of its mentions a final reply answered, for a stopping host's
+   * warning; its own, as its sessions share keys with other agents'. */
+  finalReplies: FinalReplies;
   project: ProjectSource;
   protected?: boolean;
   sessions: AgentSessions;
@@ -403,8 +406,6 @@ export class ClaudeRuntime {
   private readonly confirmedRemote = new Set<AgentKey>();
   /** Where a stopping host's warning was posted, once for each place. */
   private readonly hostStopped = new Set<string>();
-  /** Which mentions a final reply answered, for a stopping host's warning. */
-  private readonly finalReplies = new FinalReplies();
   private readonly remote = new Map<
     string,
     {
@@ -1937,12 +1938,13 @@ export class ClaudeRuntime {
           delivered: () => {
             acceptProject?.();
             if (hostStop && !mention)
-              mention = this.finalReplies.add(
+              mention = entry.finalReplies.add(
                 key,
                 channel,
+                // A routed reply's thread root, as its post tags it.
                 topLevel
                   ? undefined
-                  : (threadReference(event)?.rootId ?? event.id),
+                  : (route?.root ?? threadReference(event)?.rootId ?? event.id),
               );
           },
           ...(acknowledged ? { acknowledged } : {}),
@@ -2711,6 +2713,7 @@ export class ClaudeRuntime {
       team: "",
       sessions: undefined as unknown as AgentSessions,
       contexts: new Map(),
+      finalReplies: new FinalReplies(),
       policies: new Map(),
       directories: new Map(),
       referenced: new Map(),
@@ -2724,7 +2727,7 @@ export class ClaudeRuntime {
           ? entry.contexts.get(conversation)
           : undefined;
         const given = toolContext?.handle ?? entry.handle;
-        const noted = given && this.finalReplies.call(conversation, given);
+        const noted = given && entry.finalReplies.call(conversation, given);
         const handle = noted?.handle;
         const client = () =>
           handle &&

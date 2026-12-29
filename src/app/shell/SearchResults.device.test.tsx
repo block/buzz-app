@@ -232,69 +232,81 @@ it("leaves Most recent to the relay's order", async () => {
   }
 });
 
+const settle = () =>
+  act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
+const press = (key: string) =>
+  fireEvent.keyDown(screen.getByRole("combobox"), { key });
+const openGroup = (name: RegExp) =>
+  fireEvent.click(screen.getByRole("button", { name }));
+const groups = () =>
+  screen
+    .getAllByRole("group")
+    .map((group) => group.getAttribute("aria-label"))
+    .filter((label) => label === "Channels" || label === "Messages");
+
+/** ⌘K with a channel above one message, then `before`, then Most recent,
+ * which the relay has not answered yet. */
+async function chooseMostRecent(before: () => void = () => {}) {
+  const search = await deviceSearch({
+    searchSort: true,
+    channelName: "rollback",
+  });
+  const openConversation = vi.fn();
+  render(
+    <SearchResults
+      {...search.props}
+      query="rollback"
+      openConversation={openConversation}
+    />,
+  );
+  await settle();
+  await act(async () => search.wire.next().respond([search.known]));
+  expect(groups()).toEqual(["Channels", "Messages"]);
+  before();
+  openGroup(/^Sort messages/);
+  await settle();
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Most recent" }));
+  return {
+    ...search,
+    openConversation,
+    newest: message(search.viewer, "crew", "rollback runbook", 1700000100),
+    async answer(
+      hits: Parameters<ReturnType<typeof search.wire.next>["respond"]>[0],
+    ) {
+      await settle();
+      const request = search.wire.next();
+      expect(request.filters[0]).toMatchObject({ search_sort: "newest" });
+      await act(async () => request.respond(hits));
+    },
+  };
+}
+
 it.each([
+  { from: "a moved highlight", before: () => press("ArrowDown") },
   {
-    from: "a moved highlight in Top results",
-    before: () =>
-      fireEvent.keyDown(screen.getByRole("combobox"), { key: "ArrowDown" }),
+    from: "a highlight scrolled out of view",
+    before: () => {
+      const results = document.querySelector(".search-palette-scroll");
+      if (results) fireEvent.scroll(results);
+    },
   },
+  { from: "Channels shown whole", before: () => openGroup(/^Channels/) },
   {
-    from: "another group shown whole",
-    before: () =>
-      fireEvent.click(screen.getByRole("button", { name: /^Channels/ })),
+    from: "Messages shown whole",
+    before: () => openGroup(/^Messages/),
+    shown: ["Messages"],
   },
 ])(
-  "leads every kind of result with the newest messages, from $from",
-  async ({ before }) => {
-    const { viewer, wire, known, props, dispose } = await deviceSearch({
-      searchSort: true,
-      channelName: "rollback",
-    });
-    const openConversation = vi.fn();
-    const input = createRef<HTMLInputElement>();
-    const groups = () =>
-      screen
-        .getAllByRole("group")
-        .map((group) => group.getAttribute("aria-label"))
-        .filter((label) => label === "Channels" || label === "Messages");
-    const settle = () =>
-      act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
+  "leads with the newest messages, and Enter waits for them, from $from",
+  async ({ before, shown = ["Messages", "Channels"] }) => {
+    const { answer, known, newest, openConversation, dispose } =
+      await chooseMostRecent(before);
     try {
-      render(
-        <SearchResults
-          {...props}
-          input={input}
-          query="rollback"
-          openConversation={openConversation}
-        />,
-      );
-      await settle();
-      await act(async () => wire.next().respond([known]));
-      expect(groups()).toEqual(["Channels", "Messages"]);
-      before();
-
-      fireEvent.click(
-        screen.getByRole("button", { name: "Sort messages: Most relevant" }),
-      );
-      await settle();
-      fireEvent.click(
-        screen.getByRole("menuitemradio", { name: "Most recent" }),
-      );
-      // Messages take their place at once, and Enter waits for them.
-      expect(groups()).toEqual(["Messages", "Channels"]);
-      fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+      expect(groups()).toEqual(shown);
+      press("Enter");
       expect(openConversation).not.toHaveBeenCalled();
-
-      await settle();
-      const newest = message(viewer, "crew", "rollback runbook", 1700000100);
-      const request = wire.next();
-      expect(request.filters[0]).toMatchObject({ search_sort: "newest" });
-      await act(async () => request.respond([newest, known]));
-      expect(groups()).toEqual(["Messages", "Channels"]);
-      expect(rows().slice(0, 2)).toEqual([
-        expect.stringContaining("rollback runbook"),
-        expect.stringContaining("deploy rollback notes"),
-      ]);
+      await answer([newest, known]);
+      expect(groups()).toEqual(shown);
       expect(openConversation).toHaveBeenCalledExactlyOnceWith(
         "crew",
         newest.id,
@@ -304,6 +316,31 @@ it.each([
     }
   },
 );
+
+it("keeps the newest messages first when the highlight moves before they arrive", async () => {
+  const { answer, known, newest, dispose } = await chooseMostRecent();
+  try {
+    press("ArrowDown");
+    await answer([newest, known]);
+    expect(groups()).toEqual(["Messages", "Channels"]);
+  } finally {
+    dispose();
+  }
+});
+
+it("drops an Enter waiting in Messages when none are found", async () => {
+  const { answer, openConversation, dispose } = await chooseMostRecent(() =>
+    openGroup(/^Messages/),
+  );
+  try {
+    press("Enter");
+    await answer([]);
+    expect(groups()).toEqual(["Channels"]);
+    expect(openConversation).not.toHaveBeenCalled();
+  } finally {
+    dispose();
+  }
+});
 
 it("adds the relay's hits once, reranked, or as they came when the rerank runs late", async () => {
   // Each call waits until the test answers it, favouring the runbook.

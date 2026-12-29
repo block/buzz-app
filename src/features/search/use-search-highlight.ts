@@ -78,8 +78,8 @@ export function useSearchHighlight({
    * row that was first. Enter chooses the row highlighted on screen. */
   followFirst?: boolean;
   /** What the rows search and what leads them, such as one conversation.
-   * Changing it keeps the text but not a waiting Enter or a move, which were
-   * meant for the rows before. */
+   * Changing it keeps the text but not a waiting Enter, a move or a cleared
+   * highlight, which were meant for the rows before. */
   within?: string | undefined;
 }) {
   const id = useId();
@@ -132,6 +132,7 @@ export function useSearchHighlight({
     setSelection((previous) => ({
       ...previous,
       pointer: false,
+      cleared: false,
       moves: 0,
       untouched: true,
     }));

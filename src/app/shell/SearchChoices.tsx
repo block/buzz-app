@@ -431,8 +431,12 @@ export function SearchChoices({
     !!peekScope &&
     (!!peek?.busy || Object.hasOwn(peek?.unsearched ?? {}, peekScope));
   // Peek turned off (a filter such as `in:` added) lets it go too.
-  if (peekScope && (!peek?.ranked || (!chosen && !awaited)))
+  // An Enter waiting for its rows is let go too, not spent on another group.
+  const [releases, setReleases] = useState(0);
+  if (peekScope && (!peek?.ranked || (!chosen && !awaited))) {
     setPeekScope(undefined);
+    setReleases(releases + 1);
+  }
   // A held group keeps the name it was chosen by while its rows are away.
   const titles = useRef(new Map<string, string>());
   for (const { label, title } of merged)
@@ -535,13 +539,13 @@ export function SearchChoices({
       destinations.find((row) => row.key === key)?.run();
     },
     open,
-    pending,
+    pending: pending || (!!landing && !!peek?.busy),
     holdFirst: scoped ? undefined : holdFirst,
     isAction,
     passOver: (key) => passed.has(key),
     highlightEmpty,
     followFirst: !!peek?.ranked,
-    within: JSON.stringify([scope?.id, lead]),
+    within: JSON.stringify([scope?.id, lead, releases]),
     // A kept place keeps its row: Enter never chooses a row scrolled away.
     ...(place?.key && keys.includes(place.key)
       ? { initial: place.key }
@@ -569,11 +573,12 @@ export function SearchChoices({
   // biome-ignore lint/correctness/useExhaustiveDependencies: Freezes the order just shown, once per text.
   useLayoutEffect(() => {
     if (!moved || frozen.current) return;
-    // Only groups on screen keep a place; one still empty arrives later.
+    // Only groups on screen keep a place; one still empty arrives later,
+    // unless it was asked to lead.
     frozen.current = {
       query,
       labels: merged
-        .filter((group) => group.destinations.length)
+        .filter((group) => group.destinations.length || group.label === lead)
         .map(({ label }) => label),
     };
   }, [moved, query]);

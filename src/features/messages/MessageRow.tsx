@@ -103,6 +103,7 @@ import {
 import { useListedChannel } from "../relay/listed-channel";
 import type { RelaySession } from "../relay/session";
 import { useThreadUnread } from "./use-thread-unread";
+import { useGroupHandles, withGroupHandles } from "./use-group-handles";
 import type { UnreadCapability } from "../relay/unread";
 import type { MediaPlayback } from "./MediaAttachment";
 import { parseMediaTimeReply } from "./media-timecode";
@@ -1535,10 +1536,18 @@ function MessageRowContent({
       inChannel={session ? () => session.messages.inChannel(row.id) : undefined}
       link={messageCopyLink(row, scope)}
       copyText={() =>
-        messageCopyText(row, directory.profiles, directory.agents)
+        messageCopyText(
+          withGroupHandles(row, session),
+          directory.profiles,
+          directory.agents,
+        )
       }
       copyHtml={() =>
-        messageCopyHtml(row, directory.profiles, directory.agents)
+        messageCopyHtml(
+          withGroupHandles(row, session),
+          directory.profiles,
+          directory.agents,
+        )
       }
       toolbarItems={
         <RowActions
@@ -2602,13 +2611,18 @@ function AgentsMessageRow(
   // This row names people and agents only.
   const directory = useReferenceDirectory(references, participantProfiles, []);
   const shown = useMemo(() => withoutRelayNoticeRow(row), [row]);
+  const groupHandles = useGroupHandles(session, row.mentionGroups);
   const { recipients: addressedRecipients, body } = useMemo(
     () =>
       addressedMessage(
         shown,
-        profileMentionParts(shown, directory.profiles, directory.agents),
+        profileMentionParts(
+          groupHandles ? { ...shown, groupHandles } : shown,
+          directory.profiles,
+          directory.agents,
+        ),
       ),
-    [shown, directory.profiles, directory.agents],
+    [shown, groupHandles, directory.profiles, directory.agents],
   );
   const recipients = row.relayedFrom?.verified
     ? addressedRecipients.filter((pubkey) => pubkey !== authorId)

@@ -6521,6 +6521,78 @@ it.each([false, true])(
   },
 );
 
+it("copies and addresses a mentioned group's handle as text, never as a person who shares it", async () => {
+  const owner = createRelaySession(null);
+  const mic = "b".repeat(64);
+  const group = "33333333-3333-4333-8333-333333333333";
+  const groups = { groups: [{ id: group, handle: "design" }] };
+  const session = {
+    ...owner.session,
+    groupMentions: {
+      ...owner.session.groupMentions,
+      snapshot: () => groups,
+      subscribe: () => () => {},
+    },
+  } as unknown as RelaySession;
+  const write = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", {
+    ...navigator,
+    clipboard: { writeText: write },
+  });
+  const show = (change: Partial<ChannelMessage>) =>
+    renderDom(
+      <ToastProvider>
+        <MessageRow
+          row={{
+            ...row,
+            id: "ab".repeat(32),
+            mentions: [mic],
+            mentionGroups: [group],
+            ...change,
+          }}
+          session={session}
+          profile={{ name: "Morgarita" }}
+          participantProfiles={
+            new Map([
+              [
+                mic,
+                {
+                  name: "Mic",
+                  verified: { status: "checked", username: "design" },
+                } as Profile,
+              ],
+            ])
+          }
+          media={() => undefined}
+          onOpenLink={() => false}
+          day={false}
+          retry={undefined}
+        />
+      </ToastProvider>,
+    );
+  try {
+    show({ content: "@design can you look" });
+    fireEvent.contextMenu(screen.getByText(/can you look/), {
+      clientX: 20,
+      clientY: 20,
+      button: 2,
+    });
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Copy message" }),
+    );
+    expect(write).toHaveBeenCalledExactlyOnceWith("@design can you look");
+    cleanup();
+    // An agents line opens "to" the people its leading names bind.
+    show({ content: "@design can you look", audience: "agents" });
+    expect(screen.queryByRole("button", { name: /Morgarita to / })).toBeNull();
+    screen.getByRole("button", { name: /Morgarita/ });
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+    owner.dispose();
+  }
+});
+
 it("keeps an agents message that opens with prose, or is only a mention, as written", () => {
   const rivet = "b".repeat(64);
   const line = (content: string) => {

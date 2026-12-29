@@ -8,6 +8,7 @@ import { EditableInput } from "./EditableInput";
 import type { ComposerInputElement } from "./composer-dom";
 import { composerDOMFixture } from "./composer-testing";
 import { composerSchema } from "./composer-document";
+import { composerMarkdown } from "./composer-markdown";
 import { mentionDraft, type MentionDraft } from "./mention-draft";
 
 composerDOMFixture();
@@ -102,4 +103,30 @@ it("restores a saved group chip, and a build without group chips keeps it as an 
     semantic: null,
   });
   expect(doc.textContent).toBe("Ping @design ");
+});
+
+it("sends a person named like a mentioned group's handle by key, and the group as its handle", () => {
+  const person = { pubkey: "a".repeat(64), name: "Design" };
+  const f = mount("");
+  act(() => {
+    f.input.insertText("", person);
+    f.input.insertGroup(design, {
+      start: f.input.value.length,
+      end: f.input.value.length,
+    });
+  });
+  expect(composerMarkdown(f.draft()).trim()).toBe(
+    `@Design (${person.pubkey}) @design`,
+  );
+  // Someone whose name differs needs no key beside the group.
+  cleanup();
+  const other = mount("");
+  act(() => {
+    other.input.insertText("", { ...person, name: "Mic" });
+    other.input.insertGroup(design, {
+      start: other.input.value.length,
+      end: other.input.value.length,
+    });
+  });
+  expect(composerMarkdown(other.draft()).trim()).toBe("@Mic @design");
 });

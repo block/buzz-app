@@ -23,6 +23,7 @@ import {
 } from "prosemirror-model";
 import {
   composerSchema,
+  groupChip,
   readComposerDocument,
   splitTeams,
   type SourceRange,
@@ -172,8 +173,10 @@ function withoutCodeBlockExits(doc: EditorNode): EditorNode {
 
 /** The timeline binds a bare `@Name` only when one tagged key carries the name.
  * Chips of different keys sharing a name, ignoring case, are therefore sent as
- * `@Name (<hex>)`, the form that names one key. A chip the timeline cannot bind,
- * inside code, a link, an image, a definition or HTML, stays as typed. */
+ * `@Name (<hex>)`, the form that names one key. A person's chip named like a
+ * mentioned group's handle is too; a group's chip has no such form. A chip the
+ * timeline cannot bind, inside code, a link, an image, a definition or HTML,
+ * stays as typed. */
 function qualifyNamesakes(
   doc: EditorNode,
   mode: "chat" | "document",
@@ -193,6 +196,12 @@ function qualifyNamesakes(
       keys.set(
         found.name.toLowerCase(),
         (keys.get(found.name.toLowerCase()) ?? new Set()).add(found.pubkey),
+      );
+    const group = groupChip(node.attrs.group);
+    if (group)
+      keys.set(
+        group.handle.toLowerCase(),
+        (keys.get(group.handle.toLowerCase()) ?? new Set()).add(group.id),
       );
   });
   if (![...keys.values()].some((set) => set.size > 1)) return doc;

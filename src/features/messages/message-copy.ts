@@ -6,8 +6,10 @@ import { splitPartition } from "../relay/partition";
 import { profileKey } from "../profiles/target";
 import {
   bindsProfileMentions,
+  isGroupMentionTarget,
   namedWithoutNotifying,
   profileMentionParts,
+  type GroupHandles,
 } from "./profile-mentions";
 import { escapeHtml } from "./selection-copy";
 import { isLiteralMarkdownContext } from "./markdown-preparation";
@@ -18,7 +20,7 @@ type CopyPart = { text: string; link?: { label: string; target: string } };
 /** The message's prose as parts: names chat draws as chips become links to
  * the person, and its attachments' original destinations follow. */
 function copyParts(
-  row: ChannelMessage,
+  row: ChannelMessage & GroupHandles,
   profiles: Parameters<typeof profileMentionParts>[1],
   agents: Parameters<typeof profileMentionParts>[2],
 ): CopyPart[] {
@@ -45,7 +47,9 @@ function copyParts(
       parts = profileMentionParts(row, profiles, agents).map((part) => {
         const start = offset;
         offset += part.text.length;
+        // A group has no link form, so its mention stays the text it is.
         return !part.target ||
+          isGroupMentionTarget(part.target) ||
           ranges.some((range) => start < range.end && offset > range.start)
           ? { text: part.text }
           : {
@@ -137,7 +141,7 @@ const copyLabel = (row: ChannelMessage, link: NonNullable<CopyPart["link"]>) =>
     : link.label;
 
 export function messageCopyText(
-  row: ChannelMessage,
+  row: ChannelMessage & GroupHandles,
   profiles: Parameters<typeof profileMentionParts>[1],
   agents: Parameters<typeof profileMentionParts>[2],
 ): string {
@@ -154,7 +158,7 @@ export function messageCopyText(
  * named without notifying, so a paste keeps that name quiet: its plain-text
  * link would paste as a recipient. Undefined when no name is quiet. */
 export function messageCopyHtml(
-  row: ChannelMessage,
+  row: ChannelMessage & GroupHandles,
   profiles: Parameters<typeof profileMentionParts>[1],
   agents: Parameters<typeof profileMentionParts>[2],
 ): string | undefined {

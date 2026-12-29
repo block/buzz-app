@@ -84,6 +84,7 @@ import {
   markdownRanges,
 } from "./composer-document";
 import { useMessageEdit, lastEditableMessage } from "./useMessageEdit";
+import { withGroupHandles } from "./use-group-handles";
 import {
   editMentionText,
   messageEditDraft,
@@ -2980,7 +2981,7 @@ function Composer({
     });
     const text = row
       ? messageEditText(
-          row,
+          withGroupHandles(row, session),
           session.profiles.snapshot(),
           session.agentLibrary.snapshot().identities,
         )

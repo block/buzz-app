@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { ChannelMessage } from "../relay/contracts";
+import type { RelaySession } from "../relay/session";
 import { buzzLinkTarget } from "../navigation/buzz-links";
 import { deepLinkStep } from "../navigation/deep-links";
 import { profileTarget } from "../profiles/target";
@@ -8,6 +9,7 @@ import {
   messageCopyText,
   messageCopyLink,
 } from "./message-copy";
+import { withGroupHandles } from "./use-group-handles";
 const person = "a".repeat(64);
 const row: ChannelMessage = {
   id: "b".repeat(64),
@@ -148,4 +150,36 @@ it("does not create links for pending, failed, unavailable or malformed targets"
     ).toBeUndefined();
   expect(messageCopyLink(row, undefined)).toBeUndefined();
   expect(messageCopyLink(row, "invalid")).toBeUndefined();
+});
+
+it("copies a mentioned group's handle as text, never as a person who shares it", () => {
+  const group = "33333333-3333-4333-8333-333333333333";
+  const verified = new Map([
+    [
+      person,
+      {
+        name: "Morgan",
+        verified: { status: "checked" as const, username: "design" },
+      },
+    ],
+  ]) as unknown as Parameters<typeof messageCopyText>[1];
+  const copy = (
+    content: string,
+    groups?: readonly { id: string; handle: string }[],
+  ) =>
+    messageCopyText(
+      withGroupHandles({ ...row, content, mentionGroups: [group] }, {
+        groupMentions: { snapshot: () => ({ groups }) },
+      } as unknown as RelaySession),
+      verified,
+      [],
+    );
+  const known = [{ id: group, handle: "design" }];
+  expect(copy(`@design (${person}) and @design`, known)).toBe(
+    `[@design (${person})](${profileTarget(person)}) and @design`,
+  );
+  // A group nobody shares a handle with has no link to copy either.
+  expect(copy("ask @design2", [{ id: group, handle: "design2" }])).toBe(
+    "ask @design2",
+  );
 });

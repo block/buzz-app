@@ -515,3 +515,36 @@ it("binds a mentioned group's handle to the group, and leaves other handles text
     profileMentionParts({ ...row, mentions: [], content: "@design" }, profiles),
   ).toEqual([{ text: "@design" }]);
 });
+
+it("never gives a group's handle to a person who shares it", () => {
+  const group = "33333333-3333-4333-8333-333333333333";
+  const target = groupMentionTarget(group);
+  const groupHandles = new Map([[group, "design"]]);
+  const parts = (person: Profile, content = "ask @design") =>
+    profileMentionParts(
+      { ...row, mentions: [mic], content, groupHandles },
+      new Map([[mic, person]]),
+    );
+  const verified = {
+    name: "Mic",
+    verified: { status: "checked", username: "design" },
+  } as Profile;
+  // Tagged with a person of the same username, the handle names neither.
+  expect(parts(verified)).toEqual([{ text: "ask @design" }]);
+  // The person's key still says which one is meant.
+  expect(parts(verified, `@design (${mic})`)).toEqual([
+    { text: `@design (${mic})`, target: profileTarget(mic) },
+  ]);
+  // Neither does a name both go by, as with two people.
+  expect(parts({ name: "design" } as Profile)).toEqual([
+    { text: "ask @design" },
+  ]);
+  // Someone whose longer name starts with the handle keeps it whole.
+  expect(
+    parts({ name: "design team" } as Profile, "@design team @design"),
+  ).toEqual([
+    { text: "@design team", target: profileTarget(mic) },
+    { text: " " },
+    { text: "@design", target },
+  ]);
+});

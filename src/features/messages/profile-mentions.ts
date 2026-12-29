@@ -71,6 +71,8 @@ export const bindsProfileMentions = (
 export type GroupHandles = { groupHandles?: ReadonlyMap<string, string> };
 /** The chip target of a bound group mention; it opens nothing. */
 export const groupMentionTarget = (id: string) => `buzz:group:${id}`;
+export const isGroupMentionTarget = (target: string) =>
+  target.startsWith(groupMentionTarget(""));
 
 type Part = { text: string; target?: string | undefined };
 /** Display only: signed recipients bound by an unedited body's exact known names.
@@ -143,12 +145,14 @@ export function profileMentionParts(
       names.set(name, keys);
     }
   }
-  // A group binds by its handle alone: the handle is unique among
-  // mentionable groups, and a signed `g` tag names the group.
+  // A group binds by its handle, as a person does by a name: shared with a
+  // tagged person, in either's name or username, it names neither.
   for (const [id, handle] of row.groupHandles ?? []) {
+    const target = groupMentionTarget(id);
     const keys = names.get(handle) ?? new Set<string>();
-    keys.add(groupMentionTarget(id));
+    keys.add(target);
     names.set(handle, keys);
+    handles.get(handle.toLowerCase())?.add(target);
     // A handle continues through `-` and `.` as a username does: @design
     // never binds inside @design-system.
     usernames.add(handle.toLowerCase());

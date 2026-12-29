@@ -1499,6 +1499,8 @@ control is there, but every frame ends as `unavailable`.
   press of Back, and can remove the frame as one that left its page, so scroll
   with `scrollIntoView` instead. Nor do `document.open`, `write` and `writeln`,
   and a right-click on what `code` draws opens no menu.
+- Don't give the frame secrets. `code` can still post what it gets to other
+  frames on the page, such as an embed, and those can reach the network.
 - Treat every message on the port as a stranger's input: accept known types,
   look IDs up in your own current data, and never act on an address or command
   the frame supplies. Frames on the page can also post to each other's windows,

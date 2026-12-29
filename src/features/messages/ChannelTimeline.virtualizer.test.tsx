@@ -124,11 +124,13 @@ async function mount({
   tail = 0,
   // Messages between the first one and the title.
   lead = 0,
-  // Someone joins after each of the further titles, inside their gutter run.
+  // Someone joins after each title but the last, inside its gutter run.
   joins = false,
   // Titles after the first message with a message after each, so that each
   // title has a gutter mark of its own.
   marks = 0,
+  // Each of those titles starts a new day.
+  days = false,
   // False leaves the rows unmeasured: Virtua knows only the viewport.
   measure = true,
 } = {}) {
@@ -153,26 +155,30 @@ async function mount({
       message(other, "c", `${text} ${i}`, ++at, tags),
     );
   const first = message(other, "c", "First message", ++at);
+  const joined: ReturnType<typeof message>[] = [];
+  const join = () => {
+    const event = message(other, "c", "Someone joined", ++at);
+    joined.push(event);
+    return event;
+  };
   const before = [
-    ...Array.from({ length: marks }, () => [
-      message(other, "c", "A title alone", ++at, [["thread-title", "1"]]),
-      message(other, "c", "A message between", ++at),
-    ]).flat(),
+    ...Array.from({ length: marks }, () => {
+      if (days) at += 172_800;
+      return [
+        message(other, "c", "A title alone", ++at, [["thread-title", "1"]]),
+        ...(joins ? [join()] : []),
+        message(other, "c", "A message between", ++at),
+      ];
+    }).flat(),
     ...many(lead, "Earlier message"),
   ];
   const coordination = message(other, "c", "Agent coordination", ++at, [
     ["audience", "agents"],
   ]);
   const titleAt = ++at;
-  const joined: ReturnType<typeof message>[] = [];
   const titles = many(moreTitles, "Another title", [
     ["thread-title", "1"],
-  ]).flatMap((event) => {
-    if (!joins) return [event];
-    const join = message(other, "c", "Someone joined", ++at);
-    joined.push(join);
-    return [event, join];
-  });
+  ]).flatMap((event) => (joins ? [event, join()] : [event]));
   const last = message(other, "c", "Last message", ++at);
   const title = message(
     other,
@@ -340,9 +346,34 @@ it("shows the messages before a gutter run that people joined in before any row 
   expect(h.row(h.last.id)).not.toBeNull();
 });
 
-it("leaves room for every gutter mark before any row is measured", async () => {
+it("shows the messages between gutter marks together before any row is measured", async () => {
   const h = await mount({ gutter: true, marks: 10, measure: false });
   expect(h.row(h.first.id)).not.toBeNull();
-  // Marks given no height would let the whole channel mount.
+  // A closed mark's own row has no height: giving each one room would push
+  // the last message out, and take that room back once the marks measure.
+  expect(h.row(h.last.id)).not.toBeNull();
+});
+
+it("leaves room for the day line above a gutter mark before any row is measured", async () => {
+  const h = await mount({
+    gutter: true,
+    marks: 10,
+    days: true,
+    measure: false,
+  });
+  expect(h.row(h.first.id)).not.toBeNull();
+  // Each mark's row also shows its day: given no height, the whole channel
+  // would mount.
+  expect(h.row(h.last.id)).toBeNull();
+});
+
+it("leaves room for the people who joined at a gutter mark before any row is measured", async () => {
+  const h = await mount({
+    gutter: true,
+    marks: 10,
+    joins: true,
+    measure: false,
+  });
+  expect(h.row(h.first.id)).not.toBeNull();
   expect(h.row(h.last.id)).toBeNull();
 });

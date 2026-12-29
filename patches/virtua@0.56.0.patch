@@ -1,5 +1,5 @@
 diff --git a/lib/index.js b/lib/index.js
-index 107e6871c670d58f40ded2b03cac928983b64102..7d5a90794b78d3915b7eb0213efdf109e4267dc3 100644
+index 107e6871c670d58f40ded2b03cac928983b64102..3e40d829fe75868773780c83262fef7f0cf38f27 100644
 --- a/lib/index.js
 +++ b/lib/index.js
 @@ -6,6 +6,13 @@ import { jsx as c } from "react/jsx-runtime";
@@ -25,8 +25,8 @@ index 107e6871c670d58f40ded2b03cac928983b64102..7d5a90794b78d3915b7eb0213efdf109
      let a = !!f, u = 1, $ = 0, p = 0, m = 0, w = 0, _ = 0, S = 0, v = 0, z = 0, x = null, I = [ 0, a ? h(f - 1, 0) : -1 ], b = !1;
 -    const R = /* @__PURE__ */ new Set, O = () => m - p, T = () => O() + _ + w, k = (e, t) => {
 +    // Several sizes can flush before one scroll event. A final small gutter
-+    // adjustment must not make the earlier corrections look like a reversal
-+    // and evict the buffer ahead of the reader. S still holds just one flush.
++    // adjustment must not make the earlier corrections look like a reversal:
++    // direction decides which resized rows move the reader. S holds one flush.
 +    let corrections = 0;
 +    // A shift compensates every resize until scroll-end, a 150ms timer from
 +    // its jump's scroll event, but the rows it prepends measure in the frame
@@ -85,9 +85,9 @@ index 107e6871c670d58f40ded2b03cac928983b64102..7d5a90794b78d3915b7eb0213efdf109
              if (!b || a || S) [o, n] = I; else {
                  let r = T(), l = r + $;
 -                c() || (t = h(0, t), 1 !== v && (r -= t), 2 !== v && (l += t)), [o, n] = I = !x && (l <= 0 || r >= s()) ? [ 0, -1 ] : e(h(0, r), h(0, l)), 
-+                // Direction is frozen outside native scrolling, such as after a
-+                // shift until inferred idle; it cannot choose one buffered side.
-+                c() || (t = h(0, t), (1 !== v || z) && (r -= t), (2 !== v || z) && (l += t)), [o, n] = I = !x && (l <= 0 || r >= s()) ? [ 0, -1 ] : e(h(0, r), h(0, l)), 
++                // Buffer both sides in every state: mounting the side behind the
++                // reader only at rest is one long render, and a quick reversal is blank.
++                c() || (t = h(0, t), r -= t, l += t), [o, n] = I = !x && (l <= 0 || r >= s()) ? [ 0, -1 ] : e(h(0, r), h(0, l)), 
                  x && (o = d(o, x[0]), n = h(n, x[1]));
              }
              return [ o, d(n, l() - 1) ];
@@ -97,7 +97,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..7d5a90794b78d3915b7eb0213efdf109
          k: () => p,
 -        t: s,
 -        C: () => (S = w, w = 0, [ S, 2 === z ]),
-+        t: () => s() - held(),
++        t: () => s() - (wheel ? _ : 0),
 +        index: e => t(e - p + held()),
 +        C: () => (corrections += w, S = w, w = 0, [ S, 2 === z, page && !(page = !1) ]),
 +        // Keep resizing rows anchored without interrupting a native wheel.
@@ -219,7 +219,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..7d5a90794b78d3915b7eb0213efdf109
                case 8:
 -                z = 1;
 +                // Restore the full extent before an imperative jump to the end.
-+                held() && (d = 1, f = !0);
++                wheel && _ && (d = 1, f = !0);
 +                release(!0), z = 1, wheelShift = !1;
                  break;
  
@@ -257,7 +257,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..7d5a90794b78d3915b7eb0213efdf109
          },
          I: () => s,
          A: () => [ l.slice(), n ]
-@@ -415,26 +541,63 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -415,26 +541,64 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          }
      };
  }, j = (e, t, o, n, r, s, l, i) => {
@@ -318,9 +318,10 @@ index 107e6871c670d58f40ded2b03cac928983b64102..7d5a90794b78d3915b7eb0213efdf109
          u = !1, y() && (d = !0);
 +    }, adjusted = () => {
 +        // The app is about to move the offset for layout outside the list, such
-+        // as a footer that grew. Limit the adjustment to that single scroll
-+        // event so neither buffered side unmounts, without setting jump state
-+        // that would block a reader wheel starting before idle.
++        // as a footer that grew. Read that single scroll event as layout, not
++        // as the reader's: it sets no scroll direction, which decides which
++        // resized rows move the reading position, and no jump state that
++        // would block a reader wheel starting before idle.
 +        layoutAdjust = !0;
      };
 -    return o.addEventListener("scroll", I), o.addEventListener("wheel", b, {
@@ -328,7 +329,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..7d5a90794b78d3915b7eb0213efdf109
          passive: !0
      }), o.addEventListener("touchstart", R, {
          passive: !0
-@@ -446,20 +609,49 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -446,20 +610,49 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          D: () => {
              m() !== e.O() ? I() : i && e.h(7, i());
          },
@@ -384,7 +385,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..7d5a90794b78d3915b7eb0213efdf109
              }
              return o;
          },
-@@ -488,7 +680,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -488,7 +681,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          }
      };
  }, G = (e, t, o) => {
@@ -413,7 +414,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..7d5a90794b78d3915b7eb0213efdf109
      const i = /* @__PURE__ */ new Map, c = /* @__PURE__ */ new WeakMap, f = J(s => {
          const l = [], f = [];
          for (const {target: a, contentRect: {width: u, height: d}} of s) if (a === n) (u || d) && (r.D(), 
-@@ -502,7 +714,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -502,7 +715,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
      });
      return {
          N(l, i = l.parentElement) {
@@ -428,7 +429,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..7d5a90794b78d3915b7eb0213efdf109
                  const e = o ? "overflowX" : "overflowY", t = i.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -510,7 +728,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -510,7 +729,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
              }), s[1](!0);
          },
          U() {
@@ -438,7 +439,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..7d5a90794b78d3915b7eb0213efdf109
          },
          Z: (e, t) => (i.set(e, t), f.J(e), () => {
              i.delete(e), f.j(e);
-@@ -612,7 +831,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -612,7 +832,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          },
          N(c, a = c.parentElement) {
              f.J(r = a);
@@ -448,7 +449,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..7d5a90794b78d3915b7eb0213efdf109
                  const e = o ? "overflowX" : "overflowY", t = a.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -678,10 +898,12 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -678,10 +899,12 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          return N(e, t), t;
      })(e);
      return [ e => o[e], o.length ];
@@ -463,7 +464,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..7d5a90794b78d3915b7eb0213efdf109
          return [ o, t, G(o, t, e), e ];
      });
      L.h(5, R, s), L.h(7, h);
-@@ -713,7 +935,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -713,7 +936,7 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          get viewportSize() {
              return L.o();
          },
@@ -472,7 +473,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..7d5a90794b78d3915b7eb0213efdf109
          getItemOffset: L.i,
          getItemSize: A.m,
          scrollToIndex: H.ee,
-@@ -1268,4 +1490,3 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -1268,4 +1491,3 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
  });
  
  export { ce as VGrid, ne as VList, ue as VMasonry, oe as Virtualizer, he as WindowMasonry, re as WindowVirtualizer };

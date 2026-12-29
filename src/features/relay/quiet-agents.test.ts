@@ -33,6 +33,7 @@ import {
   applied,
 } from "./activity-relay-fixture";
 import { SOLO_LABEL } from "../solo/labels";
+import { observeCommunityUnread } from "../notifications/community-unread";
 
 const ORIGIN = "https://relay.example.com";
 const owners: ReturnType<typeof createRelaySession>[] = [];
@@ -640,16 +641,46 @@ it("a quiet post cannot bring back a read thread or Solo chat in Activity", asyn
   // Neither preview has been retained yet. Policy alone must refresh
   // subscribers, even though the same local items and relay rows remain.
   const seen: number[] = [];
+  const seenThreads: number[] = [];
   onTestFinished(h.unread.subscribeInbox(() => seen.push(unread().length)));
+  onTestFinished(
+    h.unread.subscribeActivity("room", () =>
+      seenThreads.push(h.unread.activity("room").items?.length ?? 0),
+    ),
+  );
+  let dot: boolean | undefined;
+  onTestFinished(
+    observeCommunityUnread(
+      h.session,
+      h.viewer.pubkey,
+      ORIGIN,
+      (state) => {
+        dot = state?.unread;
+      },
+      {
+        allows: (target) =>
+          target.kind === "conversation" && target.channelId === "room",
+        subscribe: () => () => {},
+      },
+      { sidebarRows: true },
+    ),
+  );
   expect(unread()).toEqual([]);
+  expect(h.unread.activity("room").items).toEqual([]);
   list.set([]);
+  expect(dot).toBe(true);
   expect(seen.at(-1)).toBe(2);
+  expect(seenThreads.at(-1)).toBe(1);
+  expect(h.unread.activity("room").items).toMatchObject([{ rootId: root.id }]);
   list.set([
     { channelId: "room", rootId: root.id },
     // Until the broadcast loads, its preview ID cannot identify the thread.
     { channelId: "solo", rootId: chat.id },
   ]);
+  expect(dot).toBe(false);
   expect(seen.at(-1)).toBe(0);
+  expect(seenThreads.at(-1)).toBe(0);
+  expect(h.unread.activity("room").items).toEqual([]);
   seen.length = 0;
   h.emit([quiet, update]);
   await flush();
@@ -661,8 +692,10 @@ it("a quiet post cannot bring back a read thread or Solo chat in Activity", asyn
   expect(h.unread.inbox().items).toHaveLength(2);
   expect(seen.at(-1)).toBe(0);
   expect(unread()).toEqual([]);
+  expect(h.unread.activity("room").items).toEqual([]);
   list.remove();
   expect(unread()).toEqual([]);
+  expect(h.unread.activity("room").items).toEqual([]);
   const mentions = h.lists.add(
     "mentions",
     [{ channelId: "room" }, { channelId: "solo" }],

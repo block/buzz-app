@@ -103,7 +103,6 @@ export const apply: PluginModule["apply"] = (ctx) => {
     component: (props) => (
       <DocsUiProvider value={ui}>
         <WorkingDocPanel
-          key={props.target}
           {...props}
           relay={relay}
           getWorkspace={getWorkspace}

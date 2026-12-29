@@ -140,6 +140,7 @@ export class ThreadScrollController {
   private publishFrame = 0;
   private inTask = false;
   private unreadSettling = false;
+  private tallPlacements = 0;
   private _positioned = false;
   private _landed = false;
 
@@ -510,11 +511,17 @@ export class ThreadScrollController {
   };
 
   /**
-   * Re-pins a thread that was already following at the bottom without raising
-   * navigation intent (e.g., when a reply-hold release remounts the composer).
+   * Returns a re-pin for a thread that was following at the bottom, without
+   * raising navigation intent (e.g., when a reply-hold release remounts the
+   * composer). It does nothing once tall latest details have shown from their
+   * start since this call: `tallLatest` reports them only once.
    */
-  repinBottom = (): void => {
-    this.enterFollowing(false);
+  repinner = (): (() => void) => {
+    const placements = this.tallPlacements;
+    return () => {
+      this.flushPending(false);
+      if (this.tallPlacements === placements) this.enterFollowing(false);
+    };
   };
 
   jumpToLatest = (): void => {
@@ -848,6 +855,7 @@ export class ThreadScrollController {
     if (!row) return false;
     const box = row.getBoundingClientRect();
     if (box.height <= pane.clientHeight) return false;
+    this.tallPlacements++;
     this.mode = "reading";
     this.unreadSettling = false;
     this.flushShift();

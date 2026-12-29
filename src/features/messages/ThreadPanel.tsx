@@ -2821,12 +2821,13 @@ function ThreadMessages({
     wasHeld.current = replyHeld;
     if (!released || !controller.positioned || !controller.following) return;
     const since = intent.current;
+    const repin = controller.repinner();
     // Latest details that no longer fit show from their start and stop
     // following there; a later pass must not take that back.
     let left = false;
     const restore = () => {
       if (left || intent.current !== since) return;
-      controller.repinBottom();
+      repin();
       left = !controller.following;
     };
     // The composer remounts in the commit after this one, before paint; the
@@ -3768,10 +3769,14 @@ function HeldRoot({
   children: ReactNode;
 }) {
   // One tree either way, so revealing the root keeps its row and media.
+  // Stay block boxes when unheld: `display: contents` rebuilds the root row,
+  // and WebKit first lays out a rebuilt container-query row (`.message`) at
+  // its padding alone (16 px, shorter than the 32 px loading row). That clamps
+  // `scrollTop`, which reads as reader scrolling and drops bottom follow.
   return (
-    <div className={held ? styles.threadRootHeld : styles.threadRoot}>
+    <div className={held ? styles.threadRootHeld : undefined}>
       <div
-        className={held ? styles.threadRootPlaceholder : styles.threadRoot}
+        className={held ? styles.threadRootPlaceholder : undefined}
         data-thread-root=""
         data-held-root={held ? "" : undefined}
         inert={held}

@@ -112,7 +112,8 @@ function owner(profiles = new Map<string, Profile>()) {
       },
       activity: () => activity,
       inbox: () => inbox,
-      subscribeInbox: (listener: () => void) => {
+      rowInbox: () => inbox,
+      subscribeRowInbox: (listener: () => void) => {
         inboxListeners.add(listener);
         return () => inboxListeners.delete(listener);
       },

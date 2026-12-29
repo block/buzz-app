@@ -34,8 +34,8 @@ test("generated author package exposes shared messages, captured-read Undo, host
       `
 import { createElement } from "react";
 import type { ChannelCreationErrorCode, ChannelCreationNames, Context, DocumentEditorProps, DocumentEditorHandle, DocumentEditorSelection, ChannelMembersDialogProps, ChannelGeneralAccessProps, GeneralAccessPolicy, MemberChange, Delivery, HarnessConversation, McpHandler, StandaloneTurn, TurnResult, DecisionResult, Host, HostRequestOnceOptions, AddedTool, AddedToolContext, AddedToolReply, BuzzClient, Media, HostByteUpload, HostByteRequest, HostByteResponse, HostBytePostRequest, HostBytePostResponse, HostSavedBytes, HostRetrieveFileRequest, HostRetrievedFile, WebhookGatewayError, PluginManifest, NamingPolicy, PageNavigation, PageReloadHandler, PagePreviewProps, PageSidebarProps, SidebarCardBodyProps, SidebarCardContribution, SidebarSectionContribution, SidebarSections, SidebarRowContribution, SidebarRowMenuGroup, SidebarRowMenuItem, SidebarRows, SoloNavigation, SoloRegionBinding, ReadMutationResult, UnreadCapability, Backdrops, PluginUi, OutgoingMessage, SendGate, ComposerDefault, ComposerRecipientSet, DetailsPolicy, DetailsPolicyContext, ConversationKind, Seen, Notices, NotificationDockBadge, DeviceSettings, SettingState } from "@buzz/author";
-import type { WorkflowPageViews } from "@buzz/author";
-import type { NavigationToolbar, MinimizationPolicy, MinimizedMessageContext, MinimizedMessagePresentation } from "@buzz/author";
+import type { Browser, BrowserViewProps, WorkflowPageViews } from "@buzz/author";
+import type { NavigationToolbar, OutgoingTitlePolicy, MinimizationPolicy, MinimizedMessageContext, MinimizedMessagePresentation } from "@buzz/author";
 export const manifest: PluginManifest = {
   id: "example.plugin", name: "Example", apiVersion: 1,
   host: {
@@ -55,8 +55,19 @@ const ExampleSidebar = ({ target, children }: PageSidebarProps) => {
 };
 const ExamplePreview = ({ close }: PagePreviewProps) =>
   createElement("button", { type: "button", onClick: close }, "Open");
-export const inject = ["agents", "decisions", "host", "identityNames", "notifications", "pages", "relay"];
+export const inject = ["agents", "browser", "decisions", "host", "identityNames", "notifications", "pages", "relay"];
 export function apply(ctx: Context) {
+  const browser: Browser = ctx.browser;
+  const supportsPark: true | undefined = browser.supportsPark;
+  const browserProps: BrowserViewProps = {
+    url: "https://example.org/report",
+    storage: "example-storage",
+    park: supportsPark === true ? false : undefined,
+  };
+  createElement(browser.View, browserProps);
+  // @ts-expect-error park must be a boolean or undefined.
+  const invalidBrowserProps: BrowserViewProps = { url: "https://example.org/", park: "never" };
+  void invalidBrowserProps;
   const settings: DeviceSettings | undefined = ctx.reflect.get("deviceSettings");
   const mode: SettingState | undefined = settings?.get("appearance.mode");
   void mode?.schema.type;
@@ -124,6 +135,17 @@ export function apply(ctx: Context) {
   ctx.conversation.registerMinimizationPolicy(minimization);
   ctx.conversation.registerMinimizationPolicy?.(minimization);
   ctx.conversation.registerGutterMark?.({ id: "count", title: "Count", matches: () => true, badge: ({ message }) => createElement("span", null, message?.replyCount) });
+  const title: OutgoingTitlePolicy = {
+    id: "updates",
+    requestTitle: ({ channelId, recipients }) => channelId === "updates" && !recipients.length,
+  };
+  // @ts-expect-error Older hosts omit outgoing title policies.
+  ctx.conversation.registerOutgoingTitlePolicy(title);
+  ctx.conversation.registerOutgoingTitlePolicy?.(title);
+  // @ts-expect-error A title policy must decide synchronously.
+  ctx.conversation.registerOutgoingTitlePolicy?.({ id: "late", requestTitle: async () => true });
+  // @ts-expect-error A policy cannot rewrite a message.
+  ctx.conversation.registerOutgoingTitlePolicy?.({ id: "rewrite", requestTitle: () => ({ text: "changed" }) });
   const gate: SendGate = { id: "later", hold: (message: OutgoingMessage) => message.text === "Later" };
   ctx.conversation.registerSendGate(gate);
   const detailsPolicy: DetailsPolicy = { id: "solo", title: "Solo", opensByDefault: (_message, context: DetailsPolicyContext) => { const kind: ConversationKind | undefined = context.conversationKind; return kind === "solo" && !context.isLatest ? true : undefined; } };
@@ -541,7 +563,7 @@ import type { createServices } from "@buzz/author";
       join(dir, "document-consumer.ts"),
       `
 import type { ComponentProps } from "react";
-import type { Agents, Context, ConversationFolderFallback, Delivery, HarnessConversation, ImageViewerProps, MarkdownProps, PanelWorkspaceItem, PanelWorkspaceProps, PanelSplit, TurnFolder, TurnFolderErrorCode, TurnResult } from "@buzz/author";
+import type { Agents, Context, ConversationFolderFallback, Delivery, DraftMessage, MentionDraft, HarnessConversation, ImageViewerProps, MarkdownProps, PanelWorkspaceItem, PanelWorkspaceProps, PanelSplit, TurnFolder, TurnFolderErrorCode, TurnResult } from "@buzz/author";
 export const inject = ["react", "agents", "conversation", "host", "panels"];
 export function apply(ctx: Context) {
   const React = ctx.react;
@@ -686,6 +708,15 @@ export function apply(ctx: Context) {
   const missing: PanelWorkspaceItem = { id: "page", label: "Page" };
   const picture: ImageViewerProps = { src: "https://example.test/a.png", name: "A", onClose: () => {} };
   React.createElement(ctx.conversation.ui.ImageViewer, picture);
+  const written: MentionDraft = { text: "Hello", recipients: [] };
+  const delivered: DraftMessage | undefined = ctx.conversation.ui.draftMessage?.(written);
+  // @ts-expect-error Older hosts omit draftMessage; callers must check it first.
+  ctx.conversation.ui.draftMessage(written);
+  const submission: NonNullable<Parameters<typeof ctx.conversation.ui.Composer>[0]["submission"]> = {
+    draftKey: "example", locked: false, disabled: false, sendButton: false,
+    onDraftRestore: (draft: MentionDraft) => void draft, submit: () => {},
+  };
+  void [delivered, submission];
   const supportsActionHeaderRef: true | undefined = ctx.conversation.ui.Message.supportsActionHeaderRef;
   // @ts-expect-error Older hosts omit supportsActionHeaderRef; callers must check === true.
   const alwaysSupportsActionHeaderRef: true = ctx.conversation.ui.Message.supportsActionHeaderRef;

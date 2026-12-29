@@ -25,17 +25,17 @@ export type FoldState = Readonly<{
         id: string;
         natural: number;
         taken: boolean;
-        /** Controls that came back with it, their width not known yet. */
-        guessed: readonly string[];
+        /** Controls that came back with it, with the width assumed for each. */
+        guessed: Readonly<Record<string, number>>;
       }>
     | undefined;
-  /** The fold before the last change, at this width, so a wrong guess
-   * settles instead of going back and forth, and what the row held at the
-   * first read after it: once that changes, the guess is open again. */
+  /** Folds already visited during this settle, at this width, so a wrong guess
+   * settles instead of cycling, and what the row held at the first read after
+   * it: once that changes, the guess is open again. */
   trail?:
     | Readonly<{
         available: number;
-        hidden: readonly string[];
+        seen: readonly (readonly string[])[];
         holds?: string | undefined;
       }>
     | undefined;
@@ -114,8 +114,8 @@ export function solveFold(
   const widths: Record<string, number> = { ...state.widths, ...read.live };
   if (state.expect) {
     const { id, taken, guessed } = state.expect;
-    const expected = guessed.reduce(
-      (sum, control) => sum + (read.live[control] ?? 0),
+    const expected = Object.entries(guessed).reduce(
+      (sum, [control, assumed]) => sum + (read.live[control] ?? 0) - assumed,
       // On the first fold the menu can appear with the step. Its width
       // was unknown then, so don't charge it against what the step freed.
       state.expect.natural +
@@ -209,20 +209,21 @@ export function solveFold(
     if (slot.kind === "control" && !hidden.has(slot.id)) content -= width;
     if (slot.kind === "step" && hidden.has(slot.id)) content += width;
   }
-  const holds = `${Math.round(content)}|${slots
+  const holds = `${read.kept ? 1 : 0}|${Math.round(content)}|${slots
     .filter((slot) => slot.kind === "control")
     .map((slot) => `${slot.id}:${Math.round(widths[slot.id] ?? 0)}`)
     .join(",")}`;
   const trail = state.trail;
-  // Back to where it just was, at this width and with the same content: a
-  // guess was wrong both ways, so keep the deeper fold rather than flip.
+  const candidate = groups.slice(0, target).flat();
+  // Back to a fold already tried at this width and with the same content: a
+  // guess was wrong, so keep the deeper fold rather than cycle.
   const back =
     trail?.available === available &&
     (trail.holds ?? holds) === holds &&
     target !== current &&
-    same(groups.slice(0, target).flat(), trail.hidden);
+    trail.seen.some((prior) => same(candidate, prior));
   if (back) target = Math.max(target, current);
-  const next = groups.slice(0, target).flat();
+  const next = back ? groups.slice(0, target).flat() : candidate;
   // A change across one step relearns that step's width from the next read; one
   // across more, the width not known yet, which only one of them can lack.
   const between = groups.slice(
@@ -244,8 +245,13 @@ export function solveFold(
           natural: cost(target) + (taken ? 1 : -1) * (widths[step] ?? 0),
           taken,
           guessed: taken
-            ? []
-            : between.flat().filter((id) => widths[id] === undefined),
+            ? {}
+            : Object.fromEntries(
+                between
+                  .flat()
+                  .filter((id) => kinds.get(id) === "control")
+                  .map((id) => [id, widths[id] ?? 0]),
+              ),
         };
   const changed = !same(next, state.hidden);
   // Only once every slot has folded and each width is known; the row is
@@ -277,13 +283,21 @@ export function solveFold(
     scale === state.scale
   )
     return state;
+  const continuing =
+    trail?.available === available &&
+    (trail.holds === undefined || trail.holds === holds);
+  const seen = continuing
+    ? trail.seen.some((prior) => same(state.hidden, prior))
+      ? trail.seen
+      : [...trail.seen, state.hidden]
+    : [state.hidden];
   return {
     hidden: changed ? next : state.hidden,
     widths,
     more,
     expect,
     trail: changed
-      ? { available, hidden: state.hidden }
+      ? { available, seen }
       : settling
         ? { ...trail, holds }
         : trail,
@@ -298,11 +312,22 @@ export function solveFold(
 
 const pixels = (value: string) => Number.parseFloat(value) || 0;
 
+/** How much a running transform, such as an opening sheet's, scales the row.
+ * WebKit advances it between reads, so rects are divided by it: the same
+ * control must read the same width each time, or the fold never settles. */
+function rowScale(row: HTMLElement) {
+  const scale = row.getBoundingClientRect().width / row.offsetWidth;
+  return scale > 0 && Number.isFinite(scale) ? scale : 1;
+}
+
+/** Drops what dividing by the scale leaves past a hundredth of a pixel. */
+const hundredths = (width: number) => Math.round(width * 100) / 100;
+
 /** The width a slot's controls take on the row, with the gap they leave. A
  * slot is a `display: contents` box, so the boxes it lays out are read, with
  * their margins. A box a pixel or less each way, as content only a screen
  * reader gets is, draws nothing, so it doesn't count; a divider does. */
-function slotWidth(slot: Element) {
+function slotWidth(slot: Element, scale: number) {
   let left = Number.POSITIVE_INFINITY;
   let right = Number.NEGATIVE_INFINITY;
   const visit = (parent: Element) => {
@@ -314,13 +339,19 @@ function slotWidth(slot: Element) {
       }
       const rect = child.getBoundingClientRect();
       if (!rect.width || !rect.height) continue;
-      if (rect.width <= 1 && rect.height <= 1) continue;
-      left = Math.min(left, rect.left - pixels(style.marginLeft));
-      right = Math.max(right, rect.right + pixels(style.marginRight));
+      // Rounded, as the scale is off by a hair when the row's width is
+      // fractional.
+      if (
+        Math.round(rect.width / scale) <= 1 &&
+        Math.round(rect.height / scale) <= 1
+      )
+        continue;
+      left = Math.min(left, rect.left / scale - pixels(style.marginLeft));
+      right = Math.max(right, rect.right / scale + pixels(style.marginRight));
     }
   };
   visit(slot);
-  return withGap(slot, right > left ? right - left : 0);
+  return withGap(slot, right > left ? hundredths(right - left) : 0);
 }
 
 /** A width on the row with the gap its flex parent leaves beside it. */
@@ -404,6 +435,7 @@ export function useToolbarFold(
     const hidden = new Set(before.hidden);
     element.setAttribute("data-measuring", "");
     const natural = element.scrollWidth;
+    const scale = rowScale(element);
     const found = new Map<string, number>();
     // Installed tools with no button to press from the menu: not foldable.
     const inert = new Set<string>();
@@ -411,13 +443,16 @@ export function useToolbarFold(
       const id = slot.getAttribute("data-fold-slot");
       if (id && slot.hasAttribute("data-installed-tool") && !drawsButton(slot))
         inert.add(id);
-      else if (id) found.set(id, (found.get(id) ?? 0) + slotWidth(slot));
+      else if (id) found.set(id, (found.get(id) ?? 0) + slotWidth(slot, scale));
     }
     const button = element.querySelector<HTMLElement>(
       "[data-tool-menu]:not([hidden])",
     );
     const more = button
-      ? withGap(button, button.getBoundingClientRect().width)
+      ? withGap(
+          button,
+          hundredths(button.getBoundingClientRect().width / scale),
+        )
       : 0;
     element.removeAttribute("data-measuring");
     // A control on the row that isn't drawn frees nothing.
@@ -425,10 +460,15 @@ export function useToolbarFold(
     for (const slot of current.slots)
       if (slot.kind === "control" && !hidden.has(slot.id))
         live[slot.id] = found.get(slot.id) ?? 0;
-    for (const id of inert) live[id] = 0;
     // A control in the menu whose row there draws nothing, or says what the
-    // control shows.
+    // control shows. A parked installed tool whose button stopped drawing
+    // comes back through `empty` so it stays on the row if unparking restores
+    // it instead of folding and unfolding forever.
     const empty: string[] = [];
+    for (const id of inert) {
+      if (hidden.has(id)) empty.push(id);
+      else live[id] = 0;
+    }
     const shows: Record<string, string> = {};
     for (const row of current.menu?.querySelectorAll("[data-fold-row]") ?? []) {
       const id = row.getAttribute("data-fold-row");

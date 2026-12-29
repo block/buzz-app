@@ -1176,7 +1176,9 @@ it("a side panel's launcher reads unpressed while the closed pane hides it, and 
 
 it("Close other tabs on a main-pane tab keeps a launcher's side panel open beside it", () => {
   setThreadPlacementPreference("main");
-  onTestFinished(() => setThreadPlacementPreference("side"));
+  onTestFinished(() => {
+    setThreadPlacementPreference("side");
+  });
   const h = launcherHarness(true, "side");
   h.toggle("alpha");
   act(() => {
@@ -3043,3 +3045,90 @@ it.each([
     );
   },
 );
+
+it("normal and route.edit=false links to one Doc share a single tab", () => {
+  const editUrl =
+    "buzz://plugin?id=buzz.docs&page=docs&route.view=doc&route.community=https%3A%2F%2Fdocs.example.test&route.channel=11111111-1111-4111-8111-111111111111&route.id=22222222-2222-4222-8222-222222222222";
+  const viewUrl = `${editUrl}&route.edit=false`;
+  const otherEditUrl =
+    "buzz://plugin?id=buzz.docs&page=docs&route.view=doc&route.community=https%3A%2F%2Fdocs.example.test&route.channel=11111111-1111-4111-8111-111111111111&route.id=33333333-3333-4333-8333-333333333333";
+  const docPanel: RegisteredPanel = {
+    key: "buzz.docs/doc",
+    pluginId: "buzz.docs",
+    id: "doc",
+    revision: "1",
+    title: "Docs",
+    keepOpen: true,
+    channelPlacement: "tab",
+    matches: (url) => url.startsWith("buzz://plugin?id=buzz.docs"),
+    component: () => null,
+  };
+  const available = [docPanel];
+  const session = {
+    viewer: "viewer",
+    channels: { window: () => ({ rows: [] }) },
+  } as unknown as RelaySession;
+  const panels = {
+    snapshot: () => available,
+    subscribe: () => () => {},
+    resolve: (url: string) => available.find((panel) => panel.matches(url)),
+  } as unknown as Panels;
+  const relay = {
+    snapshot: () => ({ status: "ready", session }),
+  } as unknown as RelayData;
+  const current = { id: "alpha", name: "Alpha" };
+  const h = renderHook(() => {
+    const state = useChannelTabState(session, "alpha");
+    const workspace = useConversationTabs({
+      profiles: new Map(),
+      state,
+      relay,
+      session,
+      panels,
+      current,
+      channels: [current],
+      scope: "scope:viewer",
+      conversationIcon: () => null,
+      leadingIds: [],
+      continuingVisit: true,
+      isLive: () => true,
+      openLink: () => false,
+    });
+    return { state, workspace };
+  });
+
+  act(() => {
+    h.result.current.workspace.openConversationLink("alpha", editUrl);
+  });
+  expect(h.result.current.state.entries.map((entry) => entry.target)).toEqual([
+    editUrl,
+  ]);
+  const initialId = h.result.current.workspace.items[0]?.id;
+
+  // Opening the route.edit=false link to the same Doc updates the single tab in place.
+  act(() => {
+    h.result.current.workspace.openConversationLink("alpha", viewUrl);
+  });
+  expect(h.result.current.state.entries.map((entry) => entry.target)).toEqual([
+    viewUrl,
+  ]);
+  expect(h.result.current.workspace.items[0]?.id).toBe(initialId);
+
+  // Opening a second Doc creates a second tab; navigating from it back to the
+  // first Doc's edit link merges into the first tab instead of duplicating it.
+  act(() => {
+    h.result.current.workspace.openConversationLink("alpha", otherEditUrl);
+  });
+  expect(h.result.current.state.entries).toHaveLength(2);
+  const secondItem = h.result.current.workspace.items.find(
+    (item) => item.id !== initialId,
+  );
+  if (!secondItem) throw new Error("expected second doc tab");
+  const { context } = (
+    secondItem.content as { props: { context: PanelContext } }
+  ).props;
+  act(() => expect(context.open(editUrl)).toBe(true));
+  expect(h.result.current.state.entries.map((entry) => entry.target)).toEqual([
+    editUrl,
+  ]);
+});

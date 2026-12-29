@@ -22,6 +22,7 @@ import {
   profileHistoryBase,
   profilePanelKey,
 } from "../../features/profiles/target";
+import { PLUGIN_ID, docLink, parseDocLink } from "../docs/links";
 
 export type ConversationTab =
   | {
@@ -157,13 +158,20 @@ export const profileContentPanel = (entry: PanelOpening) =>
   )?.profileHistory === true &&
     !!(profilePanelKey(entry.target) ?? profileActivityViewKey(entry.target)));
 
-/** A version inspector changes the address within one profile, not its tab. */
-export const panelContentTarget = (entry: PanelOpening) =>
-  profileContentPanel(entry) &&
-  profileHistoryActive(entry.target) &&
-  profilePanelKey(entry.target)
-    ? (entry.target.split("#")[0] as string)
-    : entry.target;
+/** Addresses that inspect the same content share one tab. */
+export const panelContentTarget = (entry: PanelOpening) => {
+  if (
+    profileContentPanel(entry) &&
+    profileHistoryActive(entry.target) &&
+    profilePanelKey(entry.target)
+  )
+    return entry.target.split("#")[0] as string;
+  if (entry.panel.key === `${PLUGIN_ID}/doc`) {
+    const doc = parseDocLink(entry.target);
+    if (doc) return docLink(doc, doc.community);
+  }
+  return entry.target;
+};
 export const panelTabId = (entry: PanelOpening) =>
   `${entry.panel.key}:${panelContentTarget(entry)}`;
 /** Which pane a panel tab is in, given its state's main-pane ids. */
@@ -1187,11 +1195,17 @@ export function useChannelTabState(
       update((s) => {
         // A closed panel tab forgets its pane.
         const ids = new Set(entries.map(panelTabId));
-        const mainEntries = s.mainEntries?.filter((id) => ids.has(id));
+        const kept = s.mainEntries?.filter((id) => ids.has(id));
         return {
           ...s,
           entries,
-          mainEntries: mainEntries?.length ? mainEntries : undefined,
+          // Unchanged panes keep their list, so saving tabs isn't a change.
+          mainEntries:
+            kept?.length === s.mainEntries?.length
+              ? s.mainEntries
+              : kept?.length
+                ? kept
+                : undefined,
         };
       }),
     [update],
@@ -1410,7 +1424,11 @@ export function useChannelTabState(
         const left = entryPane(state.mainEntries, entry) !== pane;
         const others = (state.mainEntries ?? []).filter((item) => item !== id);
         const placed = pane === "main" ? [...others, id] : others;
-        const mainEntries = placed.length ? placed : undefined;
+        const mainEntries = !left
+          ? state.mainEntries
+          : placed.length
+            ? placed
+            : undefined;
         return {
           ...state,
           mainEntries,
@@ -1602,6 +1620,23 @@ export function useChannelTabState(
       }),
     [update],
   );
+  /** Closes the side pane's tabs, leaving the main pane as it is. */
+  const closeSideTabs = useCallback(
+    () =>
+      update((s) => ({
+        ...s,
+        entries: s.entries.filter(
+          (entry) => entryPane(s.mainEntries, entry) === "main",
+        ),
+        tabs: s.tabs.filter((tab) => tabPane(tab) === "main"),
+        selected: "",
+        // A launcher's side panel is not a tab, so a pane showing one stays.
+        paneOpen: s.paneOpen && !!s.sidePanel,
+        thread: undefined,
+        settings: undefined,
+      })),
+    [update],
+  );
   const setPaneOpen = useCallback(
     (paneOpen: boolean) => update((s) => ({ ...s, paneOpen })),
     [update],
@@ -1683,6 +1718,10 @@ export function useChannelTabState(
     () => snapshot()[key]?.mainSelected,
     [key, snapshot],
   );
+  const getMainEntries = useCallback(
+    () => snapshot()[key]?.mainEntries,
+    [key, snapshot],
+  );
   const getSelection = useCallback(
     () => selectionOf(snapshot()[key] ?? empty),
     [key, snapshot],
@@ -1698,6 +1737,7 @@ export function useChannelTabState(
       getEntries,
       getSelected,
       getMainSelected,
+      getMainEntries,
       getSelection,
       threadVisits,
       detailVisits,
@@ -1720,6 +1760,7 @@ export function useChannelTabState(
       setSideDrawer,
       renameTab,
       closeTabs,
+      closeSideTabs,
     }),
     [
       state,
@@ -1727,6 +1768,7 @@ export function useChannelTabState(
       key,
       getSelected,
       getMainSelected,
+      getMainEntries,
       getSelection,
       threadVisits,
       detailVisits,
@@ -1749,6 +1791,7 @@ export function useChannelTabState(
       setSideDrawer,
       renameTab,
       closeTabs,
+      closeSideTabs,
     ],
   );
 }

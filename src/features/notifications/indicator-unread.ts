@@ -8,7 +8,8 @@ import { observeCommunityUnread, type UnreadGates } from "./community-unread";
 export type IndicatorGates = UnreadGates;
 
 /** Activity conversations that may notify: muted conversations contribute only
- * their explicit mentions, including DMs. The Activity list stays unchanged. */
+ * their explicit mentions, including DMs, and a channel's sidebar row having
+ * seen a message quiets it here too. The Activity list stays unchanged. */
 function observeCommunityActivity(
   session: RelaySession,
   scope: Readonly<{ viewer: string; communityOrigin: string }>,
@@ -30,7 +31,7 @@ function observeCommunityActivity(
       return publish(0);
     const muted = new Set(relayMutes ?? preferences.data?.muted);
     publish(
-      session.unread.inbox().items.filter((item) => {
+      session.unread.rowInbox().items.filter((item) => {
         // DMs use the direct category even for signed mentions, so their
         // mention projection is absent. Check the existing message evidence.
         const unread = !muted.has(item.channelId)
@@ -59,7 +60,7 @@ function observeCommunityActivity(
   // status matters here.
   let status = session.live.snapshot().status;
   const stops = [
-    session.unread.subscribeInbox(changed),
+    session.unread.subscribeRowInbox(changed),
     session.sidebarPreferences.subscribe(changed),
     session.relayActivity?.subscribeMuted(changed) ?? (() => {}),
     session.live.subscribe(() => {

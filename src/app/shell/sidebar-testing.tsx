@@ -213,7 +213,9 @@ export function fixture(
       activity: () => threads,
       // Like the real store, the same snapshot until the inbox changes.
       inbox: () => emptyInbox,
+      rowInbox: () => emptyInbox,
       subscribeInbox: () => () => {},
+      subscribeRowInbox: () => () => {},
       subscribeActivity: (_id, listener) => subscribe(listener),
       markThrough,
     },

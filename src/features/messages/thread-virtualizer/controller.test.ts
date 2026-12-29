@@ -49,6 +49,7 @@ async function followed() {
   controller.commit(model(), new Set(), true);
   return {
     controller,
+    model,
     pane,
     openTall: () => {
       tall = row;
@@ -63,7 +64,7 @@ async function followed() {
 it("keeps tall details at their start when a re-pin finds a waiting commit", async () => {
   const h = await followed();
   h.openTall();
-  h.controller.repinBottom();
+  h.controller.repinner()();
   expect(h.pane.scrollTop).toBe(900);
   expect(h.controller.following).toBe(false);
   h.detach();
@@ -74,8 +75,21 @@ it("re-pins a thread that a browser clamp stopped following", async () => {
   h.pane.scrollTop = 1000;
   h.pane.dispatchEvent(new Event("scroll"));
   expect(h.controller.following).toBe(false);
-  h.controller.repinBottom();
+  h.controller.repinner()();
   expect(h.pane.scrollTop).toBe(2000 - VIEW);
   expect(h.controller.following).toBe(true);
+  h.detach();
+});
+
+it("keeps tall details that showed between two re-pins of one release", async () => {
+  const h = await followed();
+  const repin = h.controller.repinner();
+  repin();
+  h.openTall();
+  h.controller.commit(h.model(), new Set(), true, { immediate: true });
+  expect(h.pane.scrollTop).toBe(900);
+  repin();
+  expect(h.pane.scrollTop).toBe(900);
+  expect(h.controller.following).toBe(false);
   h.detach();
 });

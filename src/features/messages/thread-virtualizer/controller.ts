@@ -511,16 +511,17 @@ export class ThreadScrollController {
   };
 
   /**
-   * Re-pins a thread that was already following at the bottom without raising
-   * navigation intent (e.g., when a reply-hold release remounts the composer).
+   * Returns a re-pin for a thread that was following at the bottom, without
+   * raising navigation intent (e.g., when a reply-hold release remounts the
+   * composer). It does nothing once tall latest details have shown from their
+   * start since this call: `tallLatest` reports them only once.
    */
-  repinBottom = (): void => {
-    // A waiting commit can show tall latest details from their start, which
-    // `tallLatest` reports only once, so re-pinning would lose that place.
+  repinner = (): (() => void) => {
     const placements = this.tallPlacements;
-    this.flushPending(false);
-    if (this.tallPlacements !== placements) return;
-    this.enterFollowing(false);
+    return () => {
+      this.flushPending(false);
+      if (this.tallPlacements === placements) this.enterFollowing(false);
+    };
   };
 
   jumpToLatest = (): void => {

@@ -2,14 +2,11 @@ import {
   type CSSProperties,
   type ReactNode,
   type SyntheticEvent,
-  createContext,
   useCallback,
-  useContext,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
 import type { LinkPreviewContent } from "../conversation/contracts";
 import { ScrollRow } from "../../shared/design-system/ui/ScrollRow";
 import { briefOf } from "./live-media";
@@ -39,14 +36,6 @@ const kindOrder: Readonly<Record<RailItem["kind"], number>> = {
 };
 
 const isLarge = ({ slot }: RailItem) => slot !== undefined && slot !== "small";
-
-/** Where a host puts the large cards' rail instead of right after the small
- * one: the composer keeps it apart from its attachments' row. Null while the
- * host's target mounts; the rail waits rather than drawing inline and
- * remounting every large card in the portal a moment later. */
-export const LargeRailTarget = createContext<HTMLElement | null | undefined>(
-  undefined,
-);
 
 /** The small slot of a preview rail, for a card a host draws outside one. */
 export function RailSlot({
@@ -255,8 +244,7 @@ function LargeRail({
   label: string;
   children: ReactNode;
 }) {
-  const target = useContext(LargeRailTarget);
-  const row = (
+  return (
     <ScrollRow
       ref={rail}
       className={`${styles.rail} ${styles.previews}`}
@@ -273,8 +261,6 @@ function LargeRail({
       {children}
     </ScrollRow>
   );
-  if (target === undefined) return row;
-  return target && createPortal(row, target);
 }
 
 /** A message's or draft's preview rails: a small one, then a large one when
@@ -312,8 +298,8 @@ export function PreviewRail({
     (a, b) => kindOrder[a.kind] - kindOrder[b.kind],
   );
   const small = useRef<HTMLDivElement>(null);
-  // State, not a ref: a host's target can mount the large rail after this
-  // renders, and blank cards in it must still be measured.
+  // State, not a ref: the large rail mounts and unmounts with its cards, and
+  // blank cards in it must still be measured.
   const [large, setLarge] = useState<HTMLDivElement | null>(null);
   const blanks = useBlanks(small, large);
   const { contents, reporter } = useReports();

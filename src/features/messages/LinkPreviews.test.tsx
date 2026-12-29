@@ -17,7 +17,6 @@ import type {
 } from "../conversation/contracts";
 import { TargetOpenerProvider } from "../conversation/opener";
 import { LinkPreviews } from "./LinkPreviews";
-import { LargeRailTarget } from "./PreviewRail";
 
 afterEach(() => {
   cleanup();
@@ -163,27 +162,32 @@ it("draws a message's large cards in a rail after the small one", () => {
   expect(rails(container)).toEqual([smallRail, largeRail]);
 });
 
-it("draws a draft's large cards in the host's target once it mounts, mounting each card once", () => {
-  const mounted = vi.fn();
-  const Mounting = (props: LinkPreviewProps) => {
-    useLayoutEffect(() => mounted(props.url), [props.url]);
-    return sized(props);
-  };
-  const props = mixed(Mounting);
-  const draw = (target: HTMLElement | null) => (
-    <LargeRailTarget.Provider value={target}>
-      <LinkPreviews {...props} />
-    </LargeRailTarget.Provider>
+it("draws a draft's cards small, and the host's own card for one that can only be large", () => {
+  const { container } = render(
+    <LinkPreviews
+      {...mixed(sized)}
+      registry={reader([
+        sizedRenderer("frame", sized, largeOnly),
+        sizedRenderer("chart", sized, () => ({
+          small: true,
+          large: { aspect: 1 },
+          prefer: "large",
+        })),
+        sizedRenderer("issue", sized),
+      ])}
+    />,
   );
-  const view = render(draw(null));
-  expect(rails(document.body)).toEqual([smallRail]);
-  const target = document.createElement("div");
-  document.body.append(target);
-  view.rerender(draw(target));
-  expect(rails(view.container)).toEqual([smallRail]);
-  expect(rails(target)).toEqual([largeRail]);
-  expect(mounted).toHaveBeenCalledTimes(3);
-  target.remove();
+  expect(rails(container)).toEqual([
+    [
+      "Link previews and attachments",
+      [
+        "notes.md",
+        "frame.exampleframe",
+        "https://chart.example/ small",
+        "https://issue.example/ small",
+      ],
+    ],
+  ]);
 });
 
 it("tracks and quiets a large card's player with the row's attachments", () => {

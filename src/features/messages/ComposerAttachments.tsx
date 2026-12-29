@@ -30,7 +30,6 @@ import type { DraftAttachment } from "./attachment-draft";
 import styles from "./ComposerAttachments.module.css";
 import railStyles from "./LinkPreviews.module.css";
 import { useMediaElementSource } from "./use-media-element-source";
-import { LargeRailTarget } from "./PreviewRail";
 
 /** Follows the relay's refusal of a file's type, which offers no Retry. */
 const UNSUPPORTED_GUIDANCE = " Remove it to send.";
@@ -64,7 +63,8 @@ export function ComposerAttachments({
   remove(id: string): void;
   /** Without it, failed uploads offer no Retry. */
   retry?: ((id: string) => void) | undefined;
-  /** The draft's link cards, which lead the row as a sent message's do. */
+  /** The draft's link cards, which follow its attachments as a sent
+   * message's do. */
   links?: ReactNode;
   /** Whether any of `links` draws; blank cards alone leave the section hidden. */
   linksDrawn?: boolean;
@@ -77,7 +77,6 @@ export function ComposerAttachments({
     return !image && !video;
   });
   const [selected, setSelected] = useState<string>();
-  const [largeRail, setLargeRail] = useState<HTMLDivElement | null>(null);
   const restoreFocus = useRef<HTMLElement | null>(null);
   const reducedMotion = useReducedMotion();
   const instant =
@@ -125,19 +124,11 @@ export function ComposerAttachments({
               ease: [0.23, 1, 0.32, 1],
             }}
           >
-            <div ref={setLargeRail} className={styles.largeRail} />
             <ScrollRow
               as="ul"
               className={`${railStyles.rail} ${styles.list}`}
               data-compact-media={mixed || !!links || undefined}
             >
-              {links && (
-                <li className={styles.links} hidden={!linksDrawn}>
-                  <LargeRailTarget.Provider value={largeRail}>
-                    {links}
-                  </LargeRailTarget.Provider>
-                </li>
-              )}
               <AnimatePresence initial={!instant && !restored} propagate>
                 {/* GIFs precede uploads in the sent message, so here as well. */}
                 {gifs.map((gif) => (
@@ -164,6 +155,11 @@ export function ComposerAttachments({
                   />
                 ))}
               </AnimatePresence>
+              {links && (
+                <li className={styles.links} hidden={!linksDrawn}>
+                  {links}
+                </li>
+              )}
             </ScrollRow>
           </motion.section>
         )}

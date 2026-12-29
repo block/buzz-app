@@ -19597,7 +19597,7 @@ it.each([false, true])(
   },
 );
 
-it("leads the attachments row with a draft's link cards, and a blank card alone takes no place", async () => {
+it("follows a draft's attachments with its link cards, and a blank card alone takes no place", async () => {
   const web = {
     id: "web",
     key: "test/web",
@@ -19641,8 +19641,8 @@ it("leads the attachments row with a draft's link cards, and a blank card alone 
     within(h.container).getByRole("region", { name: "Attachments" }),
   ).findAllByRole("listitem");
   expect(rows.map((row) => row.textContent)).toEqual([
-    "Card https://pages.example/1",
     expect.stringContaining("pending.txt"),
+    "Card https://pages.example/1",
   ]);
   // A draft whose only link is a plugin's gets that plugin's card too.
   const plugin = "buzz://plugin?id=test&page=home";

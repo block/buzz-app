@@ -393,6 +393,8 @@ function Details({ backup }: { backup: BackupDto }) {
             <div className="flex flex-col gap-1">
               <p className="text-body-sm font-medium">Restore this backup</p>
               <p className="text-body-sm text-secondary">
+                If verify failed only on git repositories, the backup still
+                restores; those repositories come back as broken as they were.
                 Restore runs offline, on the same Buzz version that made the
                 backup ({backup.buzzVersion}). On Compose, the command verifies
                 the backup, asks before deleting the bundled database, object

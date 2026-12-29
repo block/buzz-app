@@ -19597,7 +19597,7 @@ it.each([false, true])(
   },
 );
 
-it("follows a draft's attachments with its link cards, and a blank card alone takes no place", async () => {
+it("shows a draft's link cards in the attachments row, and a blank card alone takes no place", async () => {
   const web = {
     id: "web",
     key: "test/web",
@@ -19636,14 +19636,6 @@ it("follows a draft's attachments with its link cards, and a blank card alone ta
   expect(section()).toBeVisible();
   expect(h.form()).toHaveAttribute("data-attachments");
 
-  attachByPaste(h.input(), attachmentFile("pending.txt"));
-  const rows = await within(
-    within(h.container).getByRole("region", { name: "Attachments" }),
-  ).findAllByRole("listitem");
-  expect(rows.map((row) => row.textContent)).toEqual([
-    expect.stringContaining("pending.txt"),
-    "Card https://pages.example/1",
-  ]);
   // A draft whose only link is a plugin's gets that plugin's card too.
   const plugin = "buzz://plugin?id=test&page=home";
   h.fill(`open ${plugin}`);

@@ -168,7 +168,12 @@ it.each([
 ])(
   "places a reaction from a member of $place $context",
   async ({ channel, context }) => {
-    const target = message(viewer, "dm", "My message", 1);
+    const target = signed(viewer, {
+      kind: 40008,
+      content: `+see [@Old](${profileTarget(bob.pubkey)})`,
+      tags: [["h", "dm"]],
+      created_at: 1,
+    });
     const folded = foldMessages("dm", viewer.pubkey, [target])[0];
     if (!folded) throw new Error("Missing fixture message");
     const view = render(
@@ -195,50 +200,12 @@ it.each([
     );
     // The emoji's name loads after first render; the row is settled once it shows.
     await view.findByRole("button", {
-      name: "Alice reacted with heart to your message: My message",
+      name: "Alice reacted with heart to your message: +see @Old",
     });
+    expect(view.container.querySelector("[data-profile-target]")).toBeNull();
     expect(view.getByText(context)).toBeInTheDocument();
   },
 );
-
-it("keeps profile links in a reacted patch as plain text", async () => {
-  const target = signed(viewer, {
-    kind: 40008,
-    content: `+see [@Old](${profileTarget(bob.pubkey)}) done`,
-    tags: [["h", "dm"]],
-    created_at: 1,
-  });
-  const [patch] = foldMessages("dm", viewer.pubkey, [target]);
-  if (!patch) throw new Error("Missing patch");
-  const reaction = signed(alice, {
-    kind: 7,
-    content: "❤️",
-    created_at: 2,
-    tags: [["e", target.id]],
-  });
-  const view = render(
-    <ReactionRowButton
-      item={{
-        id: `reaction:${target.id}`,
-        channelId: "dm",
-        message: patch,
-        createdAt: 2,
-        events: [reaction],
-      }}
-      session={
-        {
-          ...session,
-          profiles: { subscribe: () => () => {}, snapshot: () => profiles },
-        } as unknown as RelaySession
-      }
-      profiles={profiles}
-      name={name}
-      channel={dm(alice)}
-    />,
-  );
-  await view.findByRole("button", { name: /heart.*\+see @Old done/ });
-  expect(view.container.querySelector("[data-profile-target]")).toBeNull();
-});
 
 it("draws the reacted message's custom emoji in its preview and reads it by shortcode", async () => {
   const url = "https://example.org/party.png";

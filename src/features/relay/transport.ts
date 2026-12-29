@@ -420,6 +420,9 @@ function parseJsonResponse(text: string): unknown {
   }
 }
 
+/** How long `parseEvents` works before it gives the page a turn. */
+const PARSE_SLICE_MS = 8;
+
 export async function parseEvents(
   raw: unknown,
   verify: EventVerifier,
@@ -430,17 +433,26 @@ export async function parseEvents(
       "invalid-response",
       "Relay response is not an event array",
     );
-  // Hashing and shape validation are CPU work too. Yield between small batches so
-  // speculative head/profile responses cannot monopolize input and rendering; the
-  // host verifies uncached BIP-340 signatures off the main thread in `settle`.
+  // Hashing and shape validation are CPU work too. Yield so speculative head and
+  // profile responses cannot monopolize input and rendering, but by time spent,
+  // not events done: each yield waits behind the page's other tasks, so a large
+  // answer that yields often misses its read deadline on a busy page. The host
+  // verifies uncached BIP-340 signatures off the main thread in `settle`.
   const prepared = [];
+  let sliceStarted = performance.now();
   for (let index = 0; index < raw.length; index += 12) {
     if (signal?.aborted) throw new DOMException("Read cancelled", "AbortError");
     const started = performance.now();
     const batch = raw.slice(index, index + 12).map(verify.prepare);
     clientMetrics.cpu("verify.read", performance.now() - started, batch.length);
     prepared.push(...batch);
-    if (index + 12 < raw.length) await yieldToHost();
+    if (
+      index + 12 < raw.length &&
+      performance.now() - sliceStarted >= PARSE_SLICE_MS
+    ) {
+      await yieldToHost();
+      sliceStarted = performance.now();
+    }
   }
   const events = await verify.settle(prepared, signal);
   if (signal?.aborted) throw new DOMException("Read cancelled", "AbortError");

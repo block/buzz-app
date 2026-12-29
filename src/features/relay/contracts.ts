@@ -156,6 +156,8 @@ export type ChannelMessage = Readonly<{
   content: string;
   /** Unprojected current body when attachment presentation removed Markdown. */
   sourceContent?: string;
+  /** Start of the forwarded quote in the projected body. */
+  quoteStart?: number;
   /** Unverified forwarded copy; the ordinary content remains readable on older clients. */
   forward?: Readonly<{ snapshot: ForwardSnapshot; note: string }>;
   /** Original kind 40002, regardless of edits; self-declared display evidence, not authority. */

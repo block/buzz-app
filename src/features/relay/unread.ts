@@ -521,6 +521,7 @@ const samePreviewMentions = (a?: PreviewMentions, b?: PreviewMentions) =>
     !!b &&
     a.content === b.content &&
     a.edited === b.edited &&
+    a.quoteStart === b.quoteStart &&
     a.sentFromThread === b.sentFromThread &&
     sameList(a.mentions, b.mentions) &&
     sameList(a.mentionReferences, b.mentionReferences) &&

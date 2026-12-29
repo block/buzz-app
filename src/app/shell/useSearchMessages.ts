@@ -14,8 +14,11 @@ import {
   sentFromThread,
   threadReference,
 } from "../../features/relay/thread-reference";
-import { imetaAttachmentUrls } from "../../features/relay/fold";
-import { projectMarkdownAttachments } from "../../features/relay/message-content";
+import { readForward } from "../../features/relay/forwarded-message";
+import {
+  imetaAttachmentUrls,
+  projectMessageBody,
+} from "../../features/relay/fold";
 import type { PreviewMentions } from "../../features/messages/PreviewText";
 import { readTeamMentions } from "../../features/relay/team-mentions";
 import type { RelaySession } from "../../features/relay/session";
@@ -82,16 +85,6 @@ type IndexedEvent = {
   tags: readonly (readonly string[])[];
 };
 
-/** An indexed event's body as its conversation binds it, with its images
- * and attachment links projected out the same way. */
-function eventBody(event: IndexedEvent) {
-  const content = eventText(event);
-  const urls = imetaAttachmentUrls(event);
-  return content.includes("![") || urls.size
-    ? projectMarkdownAttachments(content, urls)
-    : { content, seams: [] };
-}
-
 /** An indexed event's text as it reads, without Markdown syntax and with
  * spoilers hidden, for snippets and previews. It keeps the raw body, with
  * attachment names and image markers, so a search for a file name shows it;
@@ -118,10 +111,16 @@ export function eventMentions(event: IndexedEvent): PreviewMentions {
   const mentionReferences = keys(
     (tag) => tag.length === 2 && tag[0] === "mention",
   );
-  if (!mentions.length && !mentionReferences.length)
-    return { content: eventText(event), mentions };
-  const { content, seams } = eventBody(event);
   const copy = sentFromThread(event);
+  const forward = readForward(event);
+  if (!mentions.length && !mentionReferences.length && !copy && !forward)
+    return { content: eventText(event), mentions };
+  const { content, seams, quoteStart } = projectMessageBody(
+    event.kind,
+    eventText(event),
+    imetaAttachmentUrls(event),
+    forward,
+  );
   const teams = readTeamMentions(event.tags);
   return {
     content,
@@ -129,6 +128,7 @@ export function eventMentions(event: IndexedEvent): PreviewMentions {
     mentionReferences,
     ...(teams.length ? { teamMentions: teams } : {}),
     ...(seams.length ? { attachmentSeams: seams } : {}),
+    ...(quoteStart !== undefined ? { quoteStart } : {}),
     ...(copy ? { sentFromThread: copy } : {}),
   };
 }

@@ -86,6 +86,29 @@ export function projectForward(
     snapshotUrls,
   };
 }
+export function projectMessageBody(
+  kind: number,
+  content: string,
+  urls: ReadonlySet<string>,
+  forward: ChannelMessage["forward"],
+): ReturnType<typeof projectMarkdownAttachments> & { quoteStart?: number } {
+  // Every CommonMark image begins with `![`, and every attachment title link
+  // needs an imeta URL match; avoid parsing ordinary messages.
+  return kind !== 40008 && (content.includes("![") || urls.size)
+    ? forward
+      ? projectForwardBody(forward, urls)
+      : projectMarkdownAttachments(content, urls)
+    : {
+        content,
+        ...(forward
+          ? { quoteStart: forward.note ? forward.note.length + 2 : 0 }
+          : {}),
+        seams: freezeArray([] as number[]),
+        urls: freezeArray([] as string[]),
+        names: freezeArray([]),
+      };
+}
+
 function projectForwardBody(
   forward: NonNullable<ChannelMessage["forward"]>,
   urls: ReadonlySet<string>,
@@ -108,6 +131,7 @@ function projectForwardBody(
   });
   return {
     content,
+    quoteStart: content.length - quote.length,
     seams: freezeArray([...note.seams, ...copiedSeams.reverse()]),
     urls: [...note.urls, ...snapshot.urls],
     names: [...note.names, ...snapshot.names],
@@ -567,19 +591,12 @@ export function foldMessages(
       event;
     const imetaUrls = imetaAttachmentUrls(attachmentEvent);
     const forward = readForward({ ...event, content });
-    // Every CommonMark image begins with `![`, and every attachment title link
-    // needs an imeta URL match; avoid parsing ordinary messages.
-    const projected =
-      event.kind !== 40008 && (content.includes("![") || imetaUrls.size)
-        ? forward
-          ? projectForwardBody(forward, imetaUrls)
-          : projectMarkdownAttachments(content, imetaUrls)
-        : {
-            content,
-            seams: freezeArray([] as number[]),
-            urls: freezeArray([] as string[]),
-            names: freezeArray([]),
-          };
+    const projected = projectMessageBody(
+      event.kind,
+      content,
+      imetaUrls,
+      forward,
+    );
     const attachmentNames = new Map<string, string>();
     for (const { url, name } of projected.names)
       if (!attachmentNames.has(url)) attachmentNames.set(url, name);
@@ -628,6 +645,9 @@ export function foldMessages(
         createdAtMs: eventMs(event),
         content: projected.content,
         ...(forward ? { forward } : {}),
+        ...(projected.quoteStart !== undefined
+          ? { quoteStart: projected.quoteStart }
+          : {}),
         ...(projected.content !== content ? { sourceContent: content } : {}),
         ...(event.kind === 40002 ? { agentEnvelope: true as const } : {}),
         ...(audience ? { audience } : {}),

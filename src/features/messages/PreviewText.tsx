@@ -17,7 +17,7 @@ import { useChannelIdentityNames } from "../identity-names/react";
 import { buzzLinkKind, parseBuzzLink } from "../navigation/buzz-links";
 import { type CustomEmoji as Emoji, emojiMatches } from "../relay/emoji";
 import { splitPartition } from "../relay/partition";
-import { spoilerText } from "../markdown/plain-text";
+import { plainText, spoilerText } from "../markdown/plain-text";
 import { explicitProfileIds, profileKey } from "../profiles/target";
 import { PROFILE_CACHE_BASE } from "../relay/budget";
 import type { ChannelMessage, Profile } from "../relay/contracts";
@@ -60,6 +60,7 @@ export type PreviewMentions = Pick<
   | "teamMentions"
   | "edited"
   | "attachmentSeams"
+  | "quoteStart"
   | "sentFromThread"
   | "emoji"
 >;
@@ -68,6 +69,7 @@ type Part = {
   text: string;
   target?: string | undefined;
   signed?: boolean;
+  quoted?: boolean;
   emoji?: Emoji | undefined;
   team?: TeamPart["team"];
   names?: TeamPart["names"];
@@ -245,7 +247,6 @@ function flatParts(
   emoji: readonly Emoji[],
   communityOrigin?: string,
 ): Part[] | undefined {
-  if (content.length > LONGEST_BODY) return undefined;
   const prepared = preparedMarkdown(content);
   if (prepared.kind === "plain") return undefined;
   const protectedContent = protectInlineContent(
@@ -402,6 +403,7 @@ export function PreviewText({
   const {
     content,
     edited,
+    quoteStart,
     attachmentSeams: seams,
     teamMentions: teams,
   } = mentions;
@@ -449,6 +451,7 @@ export function PreviewText({
       return [{ text }];
     const bound = named ? parsed : [];
     const key = JSON.stringify([
+      quoteStart,
       bound,
       teams ?? [],
       emoji,
@@ -460,17 +463,36 @@ export function PreviewText({
       communityOrigin ?? "",
     ]);
     return recentParts(key, () => {
-      const flat = flatParts(
-        content,
-        seams,
-        bound,
-        teams,
-        emoji,
-        communityOrigin,
-      );
+      if (content.length > LONGEST_BODY) return [{ text }];
+      const note = content.slice(0, quoteStart);
+      const flat = flatParts(note, seams, bound, teams, emoji, communityOrigin);
+      // The forwarder's signed names and notification intent end at the note.
+      if (quoteStart !== undefined) {
+        const quote = content.slice(quoteStart);
+        const copied = flatParts(
+          quote,
+          undefined,
+          [],
+          undefined,
+          emoji,
+          communityOrigin,
+        );
+        const literal = (body: string) => [
+          { text: plainText(body, { limit: Infinity }) },
+        ];
+        const parts = [
+          ...(note ? [...(flat ?? literal(note)), { text: " " }] : []),
+          ...(copied ?? literal(quote)).map((part) => ({
+            ...part,
+            quoted: true,
+          })),
+        ];
+        return previewParts(parts, full, text, start) ?? [{ text }];
+      }
       return (flat && previewParts(flat, full, text, start)) ?? [{ text }];
     });
   }, [
+    quoteStart,
     shown.near,
     edited,
     labels,
@@ -557,7 +579,10 @@ export function PreviewText({
         viewer={session?.viewer}
         resolveName={resolveName}
         signed={!!part.signed}
-        reference={namedWithoutNotifying(mentions, profileKey(part.target))}
+        reference={
+          !part.quoted &&
+          namedWithoutNotifying(mentions, profileKey(part.target))
+        }
         media={session?.media}
       />
     );

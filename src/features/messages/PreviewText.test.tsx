@@ -8,6 +8,9 @@ import { LinkContentContext } from "../conversation/LinkLabelContext";
 import { plainText } from "../markdown/plain-text";
 import { messagePreview } from "../notifications/content";
 import { profileTarget } from "../profiles/target";
+import { forwardBody, forwardTag } from "../relay/forwarded-message";
+import { rowPreviewMentions } from "../relay/inbox";
+import { foldMessages } from "../relay/fold";
 import type { Profile } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 import { snippet } from "../search/snippet";
@@ -240,6 +243,55 @@ it("shows edited profile links by current identity and keeps cuts in label coord
   expect(cut).toHaveTextContent("…ormer Name and @O…");
 });
 
+it("keeps the viewer highlight on a thread copy without recipient tags", () => {
+  const content = `[Old](${profileTarget(viewer)})`;
+  const signed = eventMentions({
+    kind: 9,
+    content,
+    tags: [["buzz:sent-from-thread", tomb]],
+  });
+  expect(
+    preview(content, signed, {
+      text: "Old",
+      session: namedSession,
+    }).querySelector("[data-mention-self]"),
+  ).toHaveTextContent("me");
+});
+
+it("exempts only the quoted profile link in Activity and search", () => {
+  const note = `[Old](${profileTarget(viewer)})`;
+  const snapshot = {
+    id: tomb,
+    channelId: "room",
+    authorId: tomb,
+    authorName: "T",
+    createdAt: 1,
+    content: note,
+  };
+  const content = forwardBody(snapshot, note);
+  const event = {
+    id: stranger,
+    pubkey: tomb,
+    created_at: 2,
+    kind: 9,
+    content,
+    tags: [["h", "room"], forwardTag(snapshot)],
+  };
+  const [row] = foldMessages("room", viewer, [event]);
+  if (!row) throw new Error("Missing forward");
+  for (const signed of [eventMentions(event), rowPreviewMentions(row)]) {
+    const view = preview(content, signed, {
+      text: plainText(content),
+      session: namedSession,
+    });
+    expect(chips(view)).toEqual(["me", "me"]);
+    const [original, quoted] = view.querySelectorAll("[data-mention-kind]");
+    expect(original).toHaveAttribute("data-mention-reference");
+    expect(quoted).not.toHaveAttribute("data-mention-reference");
+    expect(quoted).toHaveAttribute("data-mention-self");
+  }
+});
+
 it("collapses padding around links without shifting later chips", () => {
   const body = `See [ @Old ](${profileTarget(tomb)}) [   ](${profileTarget(stranger)}) and [@Viewer](${profileTarget(viewer)})`;
   const view = preview(
@@ -253,14 +305,14 @@ it("collapses padding around links without shifting later chips", () => {
 
 it("keeps untagged profile links separate from bare names, code and spoilers", () => {
   const link = `[Alias](${profileTarget(tomb)})`;
-  const body = `[Alias][person] @tomb \`${link}\` ||${link}||\n\n[person]: ${profileTarget(tomb)}`;
+  const body = `${link} [Alias][person] [^1] @tomb \`${link}\` ||${link}||\n\n[person]: ${profileTarget(tomb)}\n[^1]: ${profileTarget(viewer)}`;
   const view = preview(
     body,
     { mentions: [] },
     { session: namedSession, text: plainText(body) },
   );
   expect(chips(view)).toEqual(["tomb"]);
-  expect(view).toHaveTextContent(`tomb @tomb ${link} [Spoiler]`);
+  expect(view).toHaveTextContent(`tomb Alias ^1 @tomb ${link} [Spoiler]`);
 });
 
 it("does not chip a body that its conversation shows as text past the table budget", () => {

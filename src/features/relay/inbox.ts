@@ -14,6 +14,7 @@ export const rowPreviewMentions = (row: ChannelMessage): PreviewMentions => ({
   ...(row.teamMentions && !row.diff ? { teamMentions: row.teamMentions } : {}),
   ...(row.edited ? { edited: true as const } : {}),
   ...(row.attachmentSeams ? { attachmentSeams: row.attachmentSeams } : {}),
+  ...(row.quoteStart !== undefined ? { quoteStart: row.quoteStart } : {}),
   ...(row.sentFromThread ? { sentFromThread: row.sentFromThread } : {}),
   ...(row.emoji?.length && !row.diff ? { emoji: row.emoji } : {}),
 });

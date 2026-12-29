@@ -178,7 +178,11 @@ export type RelayUnreadMessages = Readonly<{
   ready(): Promise<void>;
   refresh(): Promise<void>;
   position(channelId: string, rootId?: string): ActivityRow | undefined;
-  mention(id: string, createdAt: number): boolean | undefined;
+  mention(
+    id: string,
+    createdAt: number,
+    seq: number | undefined,
+  ): boolean | undefined;
   freshness(): "observed" | "stale" | undefined;
   subscribe(
     channels: ReadonlySet<string>,
@@ -1718,17 +1722,20 @@ export function createUnread({
     // An Activity click can mark the thread before the panel opens.
     if (row && threadReadThrough !== undefined && entry.parentId)
       return event.created_at > threadReadThrough;
-    // A mention has a read state of its own, even in an unlisted scope.
-    if (
-      entry.mentioned &&
-      !dm &&
-      threadReadThrough === undefined &&
-      (!row || row.unread || row.muted)
-    ) {
-      const mentioned = relayUnread?.mention(event.id, event.created_at);
+    // Mention reads are independent of the enclosing row. Until a settled
+    // list covers the mention, fall back to its local receipt in muted scopes.
+    const mention = entry.mentioned && !dm && threadReadThrough === undefined;
+    if (mention && relayUnread?.primary()) {
+      if (!row?.unreadFrom && state.frontiers[`msg:${event.id}`] !== undefined)
+        return false;
+      const mentioned = relayUnread.mention(
+        event.id,
+        event.created_at,
+        incomingSeq.get(event.id),
+      );
       if (mentioned !== undefined) return mentioned;
     }
-    if (row) {
+    if (row && !(mention && (row.muted || mutedThreads === undefined))) {
       // The visit that marked a message unread deliberately withholds
       // its catch-up. Newer messages it went on to read still look read here.
       if (
@@ -1744,9 +1751,7 @@ export function createUnread({
       // conversation stays unread. A relay rewind supersedes receipts.
       if (!row.unreadFrom && state.frontiers[`msg:${event.id}`] !== undefined)
         return false;
-      const unread =
-        (row.unread || (row.muted && entry.mentioned)) &&
-        pastPosition(entry, row);
+      const unread = row.unread && pastPosition(entry, row);
       if (unread || !entry.broadcast) return unread;
       const timeline = relayUnread?.position(channelId);
       return !!timeline?.unread && pastPosition(entry, timeline);
@@ -4874,7 +4879,16 @@ export function createUnread({
     revision: reads.intentRevision,
     generation: () => epoch,
     retrySync: async () => {
-      if (relayUnread?.primary()) return relayUnread.refresh();
+      if (relayUnread?.primary()) {
+        // The sync notice also reports failed compatibility writes. Retry
+        // only the failed writer, leaving idle legacy state asleep.
+        await Promise.all([
+          relayUnread.refresh(),
+          reads.snapshot().status === "error" && reads.flush(),
+          follows.syncHealth?.().status === "failed" && follows.retry?.(),
+        ]);
+        return;
+      }
       await reads.refresh();
       await reads.flush();
       await follows.retry?.();
@@ -5987,7 +6001,12 @@ export function createUnread({
       if (!(await readChunk(ids.slice(at, at + 500)))) return false;
     return true;
   }
-  type Retained = readonly Readonly<{ channelId: string; messageId: string }>[];
+  // A named mention has no channel until its verified event arrives.
+  // admit checks membership against the event's actual channel in either case.
+  type Retained = readonly Readonly<{
+    channelId?: string;
+    messageId: string;
+  }>[];
   let retaining = false;
   /** The newest `retain` call not yet started. */
   let toRetain: Retained | undefined;
@@ -6003,7 +6022,7 @@ export function createUnread({
       while (toRetain) {
         const ids = new Set(
           toRetain.flatMap(({ channelId, messageId }) =>
-            allowed(channelId) ? [messageId] : [],
+            channelId === undefined || allowed(channelId) ? [messageId] : [],
           ),
         );
         toRetain = undefined;

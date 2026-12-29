@@ -2685,8 +2685,8 @@ export function createRelaySession(
           deferredPreviews.delete(rowKey);
       }
       if (shown) {
-        // A muted scope stays read even when its preview is an unread
-        // mention. Hydrate named previews only while showing Activity.
+        // Mentions have their own read state and may precede the preview
+        // or have no listed scope. Only fetch them while Activity is open.
         const named = new Set(mentions);
         const targets = [
           ...[...rows.values()].flatMap((row) =>
@@ -2695,6 +2695,7 @@ export function createRelaySession(
               ? rowTargets(row)
               : [],
           ),
+          ...[...named].map((messageId) => ({ messageId })),
           ...(upgrade ? listedThreads : []),
           ...deferredPreviews.values(),
         ];

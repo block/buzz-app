@@ -856,6 +856,7 @@ function Timeline({
           baseline.position,
           chronologicalRows.filter((row) => baseline.messageIds?.has(row.id)),
           classifiable,
+          messageVisit.entryHistoryComplete,
         ),
       };
     if (
@@ -1030,6 +1031,7 @@ function Timeline({
         unreadSnapshot.position,
         chronologicalRows,
         classifiable,
+        messageVisit.entryHistoryComplete,
       );
       const arrival = chronologicalRows.find((row) => row.id === first);
       return arrival &&

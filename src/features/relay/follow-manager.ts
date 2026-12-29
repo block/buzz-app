@@ -237,6 +237,7 @@ export function createThreadFollowSync({
   capacity?: {
     admit(events: readonly RelayEvent[]): void;
     observeSize(event: RelayEvent): void;
+    observeSnapshot?(events: readonly RelayEvent[]): void;
     refresh(): Promise<void>;
     /** The read-state owner's own-author reads: gap repair and snapshots. */
     subscribeOwn?(
@@ -249,8 +250,8 @@ export function createThreadFollowSync({
   /** Whether the relay's own choices show. In shadow mode they only date a
    * new choice, so its comparison sees NIP-RS alone. */
   showRelay?: boolean;
-  /** Save dated edits in the existing journal. The activity binding
-   * exchanges them with the relay without recovering NIP-RS slots. */
+  /** Save dated choices locally for immediate activity sync. Defer NIP-RS
+   * recovery until a publication actually needs the owned heads. */
   relayPrimary?: () => boolean;
 }) {
   const synced =
@@ -521,8 +522,7 @@ export function createThreadFollowSync({
     clearTimeout(timer);
     timer = setTimeout(() => void flush(), delay);
   }
-  const snapshotted = () =>
-    !relayPrimary() && !!host?.communityId && !!reader.readStateSnapshot;
+  const snapshotted = () => !!host?.communityId && !!reader.readStateSnapshot;
   const budget = (snapshot = false) =>
     AbortSignal.any([
       lifetime.signal,
@@ -536,10 +536,13 @@ export function createThreadFollowSync({
     priority: "foreground" | "background",
   ) {
     if (snapshotted() && reader.readStateSnapshot) {
-      await ingest(
-        await reader.readStateSnapshot({ signal, priority, fresh: true }),
+      const events = await reader.readStateSnapshot({
         signal,
-      );
+        priority,
+        fresh: true,
+      });
+      if (relayPrimary()) capacity?.observeSnapshot?.(events);
+      await ingest(events, signal);
       ready = true;
       return true;
     }
@@ -602,10 +605,14 @@ export function createThreadFollowSync({
         // Re-read a lost capacity basis before taking the shared publisher
         // lock: read state's refresh may be queued behind a flush that is
         // itself waiting for that lock.
-        try {
-          capacity?.admit([]);
-        } catch {
-          await capacity?.refresh();
+        // With activity primary, recover() above supplies the complete
+        // snapshot inside the lock, including the shared size budget.
+        if (!relayPrimary() || !capacity?.observeSnapshot) {
+          try {
+            capacity?.admit([]);
+          } catch {
+            await capacity?.refresh();
+          }
         }
         await (lock ? lock(signal, run) : run());
         settled();
@@ -856,7 +863,8 @@ export function createThreadFollowSync({
         // A relay without the snapshot keeps the tap as a local edit. Known
         // gap: a later full recovery can retire it if the bounded read missed
         // a newer own head.
-        if (!ready && snapshotted()) throw new Error(NOT_READY);
+        if (!ready && snapshotted() && !relayPrimary())
+          throw new Error(NOT_READY);
         const saved = await save((current, journal) => {
           if (ownUnreadable(current)) throw new Error(UNREADABLE);
           const placed = place(shared(current, journal), key, follow);

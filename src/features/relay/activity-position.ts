@@ -27,10 +27,20 @@ export function firstActivityUnread<
   position: ActivityPosition,
   rows: readonly T[],
   eligible: (message: T) => boolean,
+  historyComplete = true,
 ) {
   if (!position.unread) return;
   const anchor = position.unreadFrom ?? position.readThrough;
   const at = anchor ? rows.findIndex((row) => row.id === anchor) : -1;
+  // Without the anchor, a page entirely at or after the timestamp could
+  // begin in the middle of the unread range, even in the same second.
+  if (
+    at < 0 &&
+    !historyComplete &&
+    (position.readAt === undefined ||
+      (rows[0]?.createdAt ?? Infinity) >= position.readAt)
+  )
+    return;
   return rows.find(
     (row, index) =>
       eligible(row) &&

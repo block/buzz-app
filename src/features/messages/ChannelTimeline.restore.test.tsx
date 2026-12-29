@@ -731,6 +731,34 @@ it("keeps the entry relay anchor through a read without a sample, skipping own m
   expect(precedes(divider(), screen.getByText("Next reply"))).toBe(true);
 });
 
+it.each([
+  { complete: false, first: 21, line: false },
+  { complete: false, first: 20, line: false },
+  { complete: false, first: 19, line: true },
+  { complete: true, first: 21, line: true },
+])(
+  "uses a missing relay anchor only when the entry page reaches its boundary: %j",
+  async ({ complete, first, line }) => {
+    const h = boundaryFixture();
+    const rows = Array.from({ length: 20 }, (_, i) =>
+      h.row(message(h.peer, "c", `Post ${first + i}`, first + i)),
+    );
+    h.setPosition({ unread: true, readThrough: "missing", readAt: 20 });
+    render(h.tree("c", rows, !complete));
+    await h.completeEntry();
+    if (line) {
+      expect(
+        precedes(divider(), screen.getByText(`Post ${Math.max(20, first)}`)),
+      ).toBe(true);
+      if (first < 20)
+        expect(precedes(screen.getByText("Post 19"), divider())).toBe(true);
+    } else
+      expect(
+        screen.queryByRole("separator", { name: "New messages" }),
+      ).toBeNull();
+  },
+);
+
 it.each([{ presented: true }, { presented: false }])(
   "places the entry boundary inside incomplete history when the oldest unread message is loaded: %j",
   async ({ presented }) => {

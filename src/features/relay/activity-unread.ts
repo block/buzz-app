@@ -216,12 +216,11 @@ export function relayUnreadMessages(
       if (store.isCarried && loaded(state))
         return state.status === "ready" ? "observed" : "stale";
     },
-    mention(id, createdAt) {
+    mention(id, createdAt, seq) {
       const state = store.snapshot();
       if (!store.isCarried || !loaded(state) || !state.mentions) return;
       if (state.mentions.includes(id)) return true;
-      if (state.mentionsAfter !== undefined && createdAt > state.mentionsAfter)
-        return false;
+      if (coversMention(state, createdAt, seq)) return false;
     },
     subscribe(channels, listener) {
       let previous = store.snapshot();
@@ -233,6 +232,7 @@ export function relayUnreadMessages(
           !carried ||
           previous.status !== next.status ||
           previous.mentionsAfter !== next.mentionsAfter ||
+          previous.mentionsCoveredSeq !== next.mentionsCoveredSeq ||
           previous.mentions !== next.mentions;
         const before = previous;
         previous = next;
@@ -469,12 +469,31 @@ const unreadOnRelay = (row: ActivityRow | undefined) =>
  * arrival `mentionsAfter` so a fast-clock mention is never cleared early. */
 const MENTION_CLOCK_SKEW_SECS = 900;
 
-type MentionState = Readonly<{
-  ids: ReadonlySet<string>;
-  after: number | undefined;
-  coveredSeq: number | undefined;
-  readAt: number | undefined;
-}>;
+type MentionWindow = Pick<
+  ActivityState,
+  "mentionsAfter" | "mentionsCoveredSeq" | "mentionsReadAt"
+>;
+
+type MentionState = MentionWindow & Readonly<{ ids: ReadonlySet<string> }>;
+
+/** Absence can clear a mention only if the settled read covered it. */
+function coversMention(
+  { mentionsAfter, mentionsCoveredSeq, mentionsReadAt }: MentionWindow,
+  createdAt: number,
+  seq: number | undefined,
+) {
+  if (mentionsCoveredSeq === undefined) return false;
+  if (
+    (seq === undefined || seq > mentionsCoveredSeq) &&
+    mentionsReadAt !== undefined &&
+    createdAt >= mentionsReadAt - MENTION_CLOCK_SKEW_SECS
+  )
+    return false;
+  return (
+    mentionsAfter !== undefined &&
+    createdAt > mentionsAfter + MENTION_CLOCK_SKEW_SECS
+  );
+}
 
 type RelayContext = Readonly<{
   base: UnreadCapability;
@@ -518,20 +537,13 @@ function mentionReadOnRelay(
   if (mentions?.ids.has(message.id)) return false;
   if (readOnRelay(messageRow(ctx, channelId, message.id, fallbackRootId).row))
     return true;
-  if (!mentions || mentions.coveredSeq === undefined) return false;
-  const found = event(message.id);
-  if (!found || !isContent(found)) return false;
-  const seq = eventSeq?.(message.id);
   if (
-    (seq === undefined || seq > mentions.coveredSeq) &&
-    mentions.readAt !== undefined &&
-    message.createdAt >= mentions.readAt - MENTION_CLOCK_SKEW_SECS
+    !mentions ||
+    !coversMention(mentions, message.createdAt, eventSeq?.(message.id))
   )
     return false;
-  return (
-    mentions.after !== undefined &&
-    message.createdAt > mentions.after + MENTION_CLOCK_SKEW_SECS
-  );
+  const found = event(message.id);
+  return !!found && isContent(found);
 }
 
 /** Whether `unread_mentions` names `messageId` unread (after pending local
@@ -1725,9 +1737,9 @@ function rowViews(
       for (const id of raw) if (!isClearedMention(id)) ids.add(id);
       return Object.freeze({
         ids,
-        after,
-        coveredSeq,
-        readAt,
+        mentionsAfter: after,
+        mentionsCoveredSeq: coveredSeq,
+        mentionsReadAt: readAt,
       });
     },
   );

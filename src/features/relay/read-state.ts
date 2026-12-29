@@ -395,8 +395,8 @@ export function createReadState({
   viewer: string;
   reader: RelayReader;
   host: ReadStateHost | undefined;
-  /** Keep the shared journal for local receipts, undo and older clients.
-   * Once carried, only the activity API exchanges marks with the relay. */
+  /** After carryover, recover NIP-RS only to publish an actual edit for
+   * clients that still use it. The activity API owns display and recovery. */
   relayPrimary?: () => boolean;
   storage: ReadStateStorage;
   lock?: ReadPublisherLock | undefined;
@@ -1010,10 +1010,12 @@ export function createReadState({
       });
     }
   }
+  // A carried window must not wake the compatibility writer just by opening
+  // a journal with old pending work, or when a peer announces that journal.
   function schedule() {
     if (
       closed ||
-      relayPrimary() ||
+      (relayPrimary() && (journal?.revision ?? 0) <= openedRevision) ||
       capability !== "frontier-sync" ||
       timer ||
       publishing
@@ -1542,7 +1544,16 @@ export function createReadState({
           status: capability === "frontier-sync" ? "pending" : "local",
           error: undefined,
         });
-        if (synced) schedule();
+        const deferred =
+          unread === true &&
+          !synced &&
+          relayPrimary() &&
+          capability === "frontier-sync" &&
+          channelContext(key) &&
+          snapshotted() &&
+          snapshot.completeness !== "snapshot";
+        if (deferred) pendingReminders.set(key, saved.revision);
+        if (synced || deferred) schedule();
         const undo = undoLocalRead(
           saved.slot,
           saved.revision,
@@ -1567,14 +1578,36 @@ export function createReadState({
       }
     });
   }
+  // A channel reminder needs a complete snapshot to stamp its baseline.
+  // Save locally first so the activity intent never waits on that snapshot.
+  // After recovery, only promote the exact mark still present in the journal.
+  const pendingReminders = new Map<string, number>();
+  async function promoteReminders() {
+    if (!pendingReminders.size) return;
+    await save((current) => {
+      let state = current.state;
+      const localUnread = { ...current.localUnread };
+      for (const [key, revision] of pendingReminders) {
+        if (ownValue(localUnread, key) !== revision) continue;
+        const next = changeGroups({ ...current, state }, key, true, []);
+        if (!next) continue;
+        state = next;
+        delete localUnread[key];
+      }
+      return state === current.state
+        ? current
+        : {
+            ...current,
+            state,
+            localUnread,
+            localCovers: keptCovers(current.localCovers ?? {}, localUnread),
+            revision: current.revision + 1,
+          };
+    });
+    pendingReminders.clear();
+  }
   async function flush() {
-    if (
-      closed ||
-      relayPrimary() ||
-      capability !== "frontier-sync" ||
-      !lock ||
-      !host?.sign
-    )
+    if (closed || capability !== "frontier-sync" || !lock || !host?.sign)
       return;
     if (publishing) return publishing;
     if (timer) {
@@ -1584,29 +1617,50 @@ export function createReadState({
     }
     let signal = budget(false);
     const sign = host.sign;
-    const task = queue(async () => {
-      try {
+    const snapshotForWrite = () => {
+      if ((snapshotSizes && !pendingReminders.size) || !snapshotted()) return;
+      signal = budget(true);
+      return reader.readStateSnapshot?.({
+        signal,
+        priority: "background",
+        fresh: true,
+      });
+    };
+    const serialize = (publish: () => Promise<void>) =>
+      queue(async () => {
         await ready;
         attemptedRevision = journal?.revision ?? attemptedRevision;
-        await lock(signal, async () => {
+        await lock(signal, publish);
+      });
+    const task = (async () => {
+      try {
+        // A cold compatibility snapshot can be slow. Fetch it outside the
+        // mutation queue so another read (including clearing a reminder)
+        // can still be saved and sent to the activity API immediately.
+        let prefetched: readonly RelayEvent[] | undefined;
+        const started = epoch;
+        if (relayPrimary()) {
+          attemptedRevision = journal?.revision ?? attemptedRevision;
+          prefetched = await snapshotForWrite();
+          if (closed || started !== epoch) return;
+        }
+        await serialize(async () => {
           await save((current) => current, false);
           if (!journal) throw new Error("Saved read state unavailable");
           attemptedRevision = journal.revision;
-          // A restart or gap leaves no capacity basis: take one before any send.
-          if (!snapshotSizes && snapshotted() && reader.readStateSnapshot) {
-            // Decided here, not at the call: a gap while this flush waited
-            // can drop the basis. The lock only uses its signal to acquire.
-            signal = budget(true);
-            const generation = epoch;
-            const observed = await reader.readStateSnapshot({
-              signal,
-              priority: "background",
-              fresh: true,
-            });
+          // A gap while waiting for the lock invalidates the capacity basis
+          // and any prefetch. Check again immediately before publishing.
+          const generation = epoch;
+          const observed =
+            (started === generation ? prefetched : undefined) ??
+            (await snapshotForWrite());
+          if (observed) {
             await ingest(observed, signal, generation);
             // A gap during the fetch invalidates this basis too.
             if (closed || generation !== epoch) return;
             basis(observed);
+            if (relayPrimary()) health({ completeness: "snapshot" });
+            await promoteReminders();
           }
           // Unknown outcomes retry exact bytes; only expired, rejected state may be renewed.
           if (journal.pending) {
@@ -1875,7 +1929,7 @@ export function createReadState({
               : undefined;
         }
       }
-    });
+    })();
     publishing = task.finally(() => {
       publishing = undefined;
       if (rebuild) {
@@ -2143,6 +2197,8 @@ export function createReadState({
     /** Snapshot preflight for another own kind-30078 shape (thread follows):
      * throws unless the complete snapshot still fits with `events`. */
     admit,
+    /** A follow publication already fetched the complete capacity basis. */
+    observeSnapshot: basis,
     /** Keeps the capacity basis current for an accepted own event. */
     observeSize(event: RelayEvent) {
       noteSize(event);

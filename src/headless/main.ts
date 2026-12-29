@@ -62,7 +62,9 @@ async function pair(link: string | undefined) {
         "A failed add couldn't be undone; check: buzz-agent-host status",
       );
     if (!stored) throw new Error("No agents were added");
-    console.log("Agents added. Start them with: buzz-agent-host run");
+    console.log(
+      "Agents added. A running `buzz-agent-host run` with no agents starts them; otherwise restart it",
+    );
   });
 }
 

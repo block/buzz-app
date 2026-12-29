@@ -1815,6 +1815,9 @@ export function createRelaySession(
   let retainedQuiet:
     | ((id: string) => "quiet" | "mention" | undefined)
     | undefined;
+  /** Whether a message mentions the viewer through a group they're in, once
+   * unread exists. */
+  let mentionsByGroup: typeof unread.groupMention | undefined;
   /** A live message's thread, resolved again now that more of its ancestry
    * may be retained. */
   const incomingRoot = (message: IncomingMessage) => {
@@ -1843,9 +1846,10 @@ export function createRelaySession(
         mentioned:
           !!transport?.viewer &&
           !agentAudience(event) &&
-          event.tags.some(
+          (event.tags.some(
             ([name, value]) => name === "p" && value === transport.viewer,
-          ),
+          ) ||
+            !!mentionsByGroup?.(event)),
       })
     );
   };
@@ -2519,6 +2523,7 @@ export function createRelaySession(
   });
   threadRoot = unread.threadRoot;
   retainedQuiet = unread.agentQuiet;
+  mentionsByGroup = unread.groupMention;
   latestEligible = unread.latestEligible;
   // An agent's message that advanced a channel before its profile, its
   // attestation or its conversation's list arrived stops counting then, and

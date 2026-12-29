@@ -495,6 +495,29 @@ it("the viewer's relay of their agent's group mention counts as the agent's, as 
   });
 });
 
+it("Recent counts a quiet agent's mention of the viewer's group before unread holds it, as a p mention", async () => {
+  const h = setup({ groupMentions: true });
+  await h.profiles();
+  const group = (id: string, member: string) => [
+    roster(h.relay, id, [member], 11),
+    metadata(h.relay, id, id, 11, [
+      ["t", "group"],
+      ["handle", id],
+      ["mentionable"],
+    ]),
+  ];
+  h.emit([
+    ...group("team", h.viewer.pubkey),
+    ...group("others", h.person.pubkey),
+  ]);
+  h.lists.add("example-ci", [{ channelId: "room" }], "count");
+  const quiet = (tag: string[]) =>
+    h.session.quietAgentEvent(message(h.agent, "room", "done", 12, [tag]));
+  expect(quiet(["p", h.viewer.pubkey])).toBe(false);
+  expect(quiet(["g", "team"])).toBe(false);
+  expect(quiet(["g", "others"])).toBe(true);
+});
+
 it("the host ignores a listed DM: an agent's messages there count as usual", async () => {
   const h = setup();
   await h.profiles();

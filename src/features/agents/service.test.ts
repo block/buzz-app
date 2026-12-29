@@ -82,6 +82,7 @@ import {
 } from "../solo/default-agent";
 import { AgentConfigStore, type Subject } from "./agent-config";
 import { attentionOnRelay } from "../../headless/attention-storage";
+import type { ConfigBinding } from "./types";
 import { artifactTemplate } from "./agent-config-artifacts";
 import { type ConfigAgent, fields } from "./community-config";
 import type { Mode } from "./agent-start";
@@ -6205,7 +6206,7 @@ describe("a type without synced settings", () => {
     expect(f.service.find(bot)).toBeUndefined();
   });
 
-  it("starts a paired host agent whose first settings revision comes after it connects", async () => {
+  it("starts a paired host agent with instructions, then with its first settings revision", async () => {
     const storage = memoryStorage();
     await attentionOnRelay(storage as never, [bot], {
       supported_extensions: ["nip-cl", "nip-ar"],
@@ -6216,6 +6217,13 @@ describe("a type without synced settings", () => {
         sync: { version: 1, max_events: 500 },
       },
     });
+    const instructions = {
+      ...subject,
+      type: "buzz.agent.instructions" as const,
+    };
+    let binding: ConfigBinding = {
+      instructions: { mode: "synced", subject: instructions },
+    };
     const f = await setup({
       storage,
       identities: [
@@ -6228,39 +6236,63 @@ describe("a type without synced settings", () => {
           deleted: false,
         },
       ],
-      binding: () => ({ settings: { mode: "synced", subject } }),
+      binding: () => binding,
     });
     fixtures.push(f);
     const { configStore } = internals(f.service);
-    configStore.applyRead(subject, configStore.capture(subject), {
-      kind: "head",
-      event: finalizeEvent(
+    const head = (content: object) =>
+      finalizeEvent(
         {
           kind: 45010,
           created_at: 1,
-          content: JSON.stringify({
-            version: 1,
-            agentType: "example/echo",
-            settings: {},
-          }),
+          content: JSON.stringify(content),
           tags: [["op", "create"]],
         },
         generateSecretKey(),
-      ) as RelayEvent,
+      ) as RelayEvent;
+    const desktop = head({ version: 1, text: "desktop instructions" });
+    configStore.applyRead(instructions, configStore.capture(instructions), {
+      kind: "head",
+      event: desktop,
     });
-    f.emit({
-      events: [
-        event("1", {
-          pubkey: viewer,
-          tags: [
-            ["h", channel],
-            ["p", bot],
-          ],
-        }),
-      ],
-      channelId: channel,
-    });
+    const mention = (id: string) =>
+      f.emit({
+        events: [
+          event(id, {
+            pubkey: viewer,
+            tags: [
+              ["h", channel],
+              ["p", bot],
+            ],
+          }),
+        ],
+        channelId: channel,
+      });
+    mention("1");
     await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
+    expect(f.run.mock.calls[0]?.[0]).toMatchObject({
+      config: { instructions: "desktop instructions" },
+      revisions: [desktop.id],
+    });
+    // Its first settings revision comes, as the host's reader binds it.
+    binding = { ...binding, settings: { mode: "synced", subject } };
+    const settings = head({
+      version: 1,
+      agentType: "example/echo",
+      settings: {},
+    });
+    configStore.applyRead(subject, configStore.capture(subject), {
+      kind: "head",
+      event: settings,
+    });
+    mention("2");
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+    expect(f.run.mock.calls[1]?.[0]).toMatchObject({
+      config: { instructions: "desktop instructions" },
+    });
+    expect(f.run.mock.calls[1]?.[0].revisions).toEqual(
+      expect.arrayContaining([desktop.id, settings.id]),
+    );
   });
 
   it.each(["local", "migrating"] as const)(

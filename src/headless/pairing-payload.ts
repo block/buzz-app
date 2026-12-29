@@ -9,6 +9,7 @@ export const TOOLS = [
   "buzz.goose/goose",
   "buzz.codex/codex",
   "buzz.claude-code/claude-code",
+  "buzz.pi/pi",
 ] as const;
 
 export type PairedAgent = Readonly<{
@@ -48,7 +49,7 @@ export async function readPairingPayload(
     throw new Error("The payload has missing or unknown fields");
   if (body.app !== REMOTE_AGENTS_APP)
     throw new Error("Not a remote-agents payload");
-  if (body.version !== 1) throw new Error("Unsupported payload version");
+  if (body.version !== 2) throw new Error("Unsupported payload version");
   const entries = body.agents;
   if (!Array.isArray(entries) || entries.length < 1 || entries.length > 10)
     throw new Error("A batch has 1 to 10 agents");

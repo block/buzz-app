@@ -23,8 +23,9 @@ const HANDOVER_MS = 2 * 60_000;
 
 export const inject = ["agents", "host", "agentProtection", "settingsCards"];
 export const apply: PluginModule["apply"] = (ctx) => {
-  // Only the desktop app can start the Pi host; no unusable type elsewhere.
-  if (!isTauri()) return;
+  // Only the desktop app or buzz-agent-host can start the Pi host; no
+  // unusable type elsewhere.
+  if (!isTauri() && !ctx.host.headless) return;
   const { agents, host } = ctx;
   const typeKey = `${ctx.pluginOwner?.id ?? "buzz.pi"}/${TYPE_ID}`;
   const runtime = new PiRuntime(

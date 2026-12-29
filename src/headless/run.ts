@@ -4,6 +4,7 @@ import { join } from "node:path";
 import * as claudeCode from "../bundled/claude-code";
 import * as codex from "../bundled/codex";
 import * as goose from "../bundled/goose";
+import * as pi from "../bundled/pi";
 import type { AgentBinding } from "../features/agents/community-config";
 import {
   AgentsService,
@@ -191,6 +192,8 @@ export async function run(root: string) {
     ["buzz.goose", goose],
     ["buzz.codex", codex],
     ["buzz.claude-code", claudeCode],
+
+    ["buzz.pi", pi],
   ] as const)
     ctx
       .extend({ pluginOwner: bundledOwner({ id }) } as never)

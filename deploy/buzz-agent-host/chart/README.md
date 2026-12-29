@@ -8,7 +8,7 @@ image with the agent tools you run.
 
 The plain image (`deploy/buzz-agent-host/Dockerfile`) has no agent tools.
 Build your own image on top of it with the tools you use, pinned to a
-version; buzz-agent-host never downloads or updates them:
+version; buzz-agent-host never downloads or updates them, except Pi's (below):
 
 ```dockerfile
 FROM buzz-agent-host
@@ -19,12 +19,21 @@ USER node
 ```
 
 Each tool is found on `PATH`, or at `GOOSE_BIN`, `CODEX_BIN` or `CLAUDE_BIN`.
+Pi needs only the image's Node (22.19 or later), but on its first start it
+installs its own pinned copy of Pi's packages with npm, so the host needs
+npm registry access then. The image keeps them, and Pi's conversations,
+under `XDG_DATA_HOME` (`/data/share`).
 
 ## Credentials
 
 Put each tool's credentials in a Secret and name it in `envFromSecret`, for
 example `OPENAI_API_KEY` for Codex, `ANTHROPIC_API_KEY` for Claude Code and
-goose's `GOOSE_PROVIDER`, `GOOSE_MODEL` and provider key. Every tool gets the
+goose's `GOOSE_PROVIDER`, `GOOSE_MODEL` and provider key. Pi takes its
+model from `defaultProvider` and `defaultModel` in `settings.json` in
+`PI_CODING_AGENT_DIR` (`~/.pi/agent` by default), for example
+`{"defaultProvider": "anthropic", "defaultModel": "claude-sonnet-4-5"}`,
+and signs in with that provider's key variable (`ANTHROPIC_API_KEY`) or
+`auth.json` in the same folder. Protected agents don't run on the host. Every tool gets the
 container's full environment except `BUZZ_*` and `NOSTR_*`
 variables, so any variable set here (for example a
 `GITHUB_TOKEN` for `gh`) reaches every agent.

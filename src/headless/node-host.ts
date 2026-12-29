@@ -22,7 +22,7 @@ import {
   utimes,
   writeFile,
 } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { arch, platform } from "node:process";
@@ -38,17 +38,21 @@ import type {
   McpHandler,
 } from "../features/host/service";
 
+/** Runs a process given an agent connection inside that connection's MCP
+ * session, as the desktop does. */
+const helper = () => process.env.BUZZ_AGENT_COMMAND_BIN ?? "buzz-agent-command";
 /** What each manifest process id starts here. */
 const PROGRAMS: Readonly<Record<string, readonly string[]>> = {
   goose: [process.env.GOOSE_BIN ?? "goose", "acp"],
   codex: [process.env.CODEX_BIN ?? "codex"],
   claude: [process.env.CLAUDE_BIN ?? "claude"],
+  // Pi's host, on the agent's environment. Its protected processes are left
+  // out: nothing here enforces their hidden and read-only paths.
+  "pi-sh": ["bash", "-c"],
+  node: ["node", "--input-type=module", "-e"],
   // The command a watch names, as the desktop's manifest runs it.
   "attention-command": ["bash", "-c", 'exec "$@"', "attention"],
 };
-/** Runs a process given an agent connection inside that connection's MCP
- * session, as the desktop does. */
-const helper = () => process.env.BUZZ_AGENT_COMMAND_BIN ?? "buzz-agent-command";
 /** All a command watch gets of the operator's environment: no provider
  * secrets. */
 const COMMAND_ENV = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "TZ", "TMPDIR"];
@@ -106,9 +110,45 @@ export function signedIn(id: string, from: NodeJS.ProcessEnv) {
         ) ||
         (!!from.ANTHROPIC_AUTH_TOKEN && !!from.ANTHROPIC_BASE_URL)
       );
+    case "pi":
+      return piSignedIn(from);
     default:
       return false;
   }
+}
+/** What `status` runs to see that a tool is installed: Pi runs on Node
+ * 22.19 or later, the first with `node:sqlite`. */
+const PROBES: Readonly<Record<string, readonly string[]>> = {
+  pi: [
+    "node",
+    "-e",
+    'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 19) ? 0 : 1)',
+  ],
+};
+/** Whether Pi's default model, from its `settings.json`, has a credential:
+ * a key or sign-in for that provider in its `auth.json`, or the provider's
+ * key variable, as Pi resolves them (`choose` in the bundled host). */
+function piSignedIn(from: NodeJS.ProcessEnv) {
+  const dir =
+    from.PI_CODING_AGENT_DIR?.replace(/^~(?=$|\/)/, homedir()) ??
+    join(homedir(), ".pi", "agent");
+  const json = (name: string): Record<string, unknown> => {
+    try {
+      return JSON.parse(readFileSync(join(dir, name), "utf8"));
+    } catch {
+      return {};
+    }
+  };
+  const { defaultProvider: provider, defaultModel: model } =
+    json("settings.json");
+  if (typeof provider !== "string" || !provider) return false;
+  if (typeof model !== "string" || !model) return false;
+  if (json("auth.json")[provider]) return true;
+  const key =
+    provider === "google"
+      ? "GEMINI_API_KEY"
+      : `${provider.toUpperCase().replace(/-/g, "_")}_API_KEY`;
+  return !!from[key];
 }
 /** A provider credential goose can sign in with: a key, token or host. */
 const credential = (from: NodeJS.ProcessEnv) =>
@@ -125,7 +165,7 @@ export async function toolStatus(
   from: NodeJS.ProcessEnv = process.env,
   statusTimeoutMs = CLAUDE_STATUS_TIMEOUT_MS,
 ): Promise<"ready" | "missing" | "signed out"> {
-  const [command = ""] = PROGRAMS[id] ?? [];
+  const [command = ""] = PROGRAMS[id] ?? PROBES[id] ?? [];
   const run = (args: readonly string[], timeout = 0) =>
     new Promise<{ failed: boolean; stdout: string }>((done) =>
       execFile(
@@ -136,7 +176,8 @@ export async function toolStatus(
         (error, stdout) => done({ failed: !!error, stdout }),
       ),
     );
-  if ((await run(["--version"])).failed) return "missing";
+  const probe = PROBES[id]?.slice(1) ?? ["--version"];
+  if ((await run(probe)).failed) return "missing";
   if (signedIn(id, from)) return "ready";
   // Claude Code's own sign-in is in its folder or, on macOS, the Keychain,
   // so only Claude can say. Signed out, it exits 1; a probe that fails or
@@ -198,9 +239,10 @@ const message = (line: string): Record<string, unknown> | undefined => {
   }
 };
 
-/** The turns a tool has open, in the three protocols the harnesses speak:
+/** The turns a tool has open, in the four protocols the harnesses speak:
  * an ACP `session/prompt` until its answer, a Codex `turn/start` until
- * `turn/completed`, a Claude Code `user` message until its `result`. */
+ * `turn/completed`, a Claude Code `user` message until its `result`, and a
+ * Pi `deliver` or `wait` until its answer. */
 export class Turns {
   private readonly prompts = new Set<unknown>();
   /** Codex `turn/start` requests not yet answered. */
@@ -213,7 +255,12 @@ export class Turns {
   }
   sent(line: string) {
     const sent = message(line);
-    if (sent?.method === "session/prompt" && sent.id !== undefined)
+    if (
+      (sent?.method === "session/prompt" ||
+        sent?.method === "deliver" ||
+        sent?.method === "wait") &&
+      sent.id !== undefined
+    )
       this.prompts.add(sent.id);
     else if (sent?.method === "turn/start") {
       this.codex = true;
@@ -246,9 +293,11 @@ function lines(each: (line: string) => void) {
 }
 
 const expand = (path: string, cwd?: string): string =>
-  path.startsWith("~/")
-    ? resolve(homedir(), path.slice(2))
-    : resolve(cwd ? expand(cwd) : homedir(), path);
+  path === "~"
+    ? homedir()
+    : path.startsWith("~/")
+      ? resolve(homedir(), path.slice(2))
+      : resolve(cwd ? expand(cwd) : homedir(), path);
 
 /** Signals the tool's whole process group, so its children stop too. */
 function signal(child: ChildProcess, name: NodeJS.Signals) {
@@ -266,6 +315,9 @@ function signal(child: ChildProcess, name: NodeJS.Signals) {
 export function spawn(id: string, options: HostProcessOptions = {}) {
   const program = PROGRAMS[id];
   if (!program) return Promise.reject(new Error(`No process ${id} here`));
+  // Protection this host can't enforce is refused, never claimed.
+  if (options.protection)
+    return Promise.reject(new Error("Protected agents don't run on this host"));
   if (!options.mcp)
     return startTool(id, program, spawnEnv(id, options), options);
   return startTool(

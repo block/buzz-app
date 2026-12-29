@@ -27,6 +27,8 @@ COPY --from=helper /helper/target/release/buzz-agent-command /usr/local/bin/
 # Fails the build if the helper cannot load here, e.g. on a newer glibc.
 RUN buzz-agent-command > /dev/null
 ENV BUZZ_AGENT_HOST_DATA=/data
+# Pi keeps its packages and conversations here, so they survive the pod.
+ENV XDG_DATA_HOME=/data/share
 RUN mkdir -p /data && chown node:node /data
 VOLUME /data
 USER node

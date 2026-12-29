@@ -32,7 +32,7 @@ const wrap = (inner: unknown) =>
     payload: JSON.stringify(inner),
   });
 const payload = (agents: unknown[], extra = {}) =>
-  wrap({ app: REMOTE_AGENTS_APP, version: 1, agents, ...extra });
+  wrap({ app: REMOTE_AGENTS_APP, version: 2, agents, ...extra });
 
 describe("readPairingPayload", () => {
   it("test_valid_batch_returns_agents_and_owner", async () => {
@@ -63,12 +63,18 @@ describe("readPairingPayload", () => {
     ).resolves.toBeDefined();
   });
 
+  it("test_pi_agent_is_accepted", async () => {
+    const pi = { ...(await entry()), tool: "buzz.pi/pi" };
+    const { agents } = await readPairingPayload(payload([pi]));
+    expect(agents[0]?.tool).toBe("buzz.pi/pi");
+  });
+
   it("test_defective_batch_is_rejected_whole", async () => {
     const good = await entry();
     const cases: string[] = [
       payload([good], { extra: 1 }),
       payload([{ ...good, extra: 1 }]),
-      wrap({ app: REMOTE_AGENTS_APP, version: 2, agents: [good] }),
+      wrap({ app: REMOTE_AGENTS_APP, version: 1, agents: [good] }),
       JSON.stringify({
         type: "payload",
         payload_type: "nostrconnect",
@@ -83,7 +89,7 @@ describe("readPairingPayload", () => {
       payload([{ ...good, name: " \u3000 " }]),
       payload([{ ...good, name: "Ada\u200b" }]),
 
-      payload([{ ...good, tool: "buzz.pi/pi" }]),
+      payload([{ ...good, tool: "buzz.acp/acp" }]),
       payload([{ ...good, name: "x".repeat(9000) }]),
     ];
     for (const text of cases)
@@ -93,7 +99,7 @@ describe("readPairingPayload", () => {
   it("test_field_named_twice_is_rejected", async () => {
     const good = payload([await entry()]);
     for (const text of [
-      good.replace('\\"version\\":1', '\\"version\\":1,\\"version\\":1'),
+      good.replace('\\"version\\":2', '\\"version\\":2,\\"version\\":2'),
       good.replace(
         '"type":"payload"',
         '"type":"payload","t\\u0079pe":"payload"',

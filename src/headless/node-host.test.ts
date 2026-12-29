@@ -7,7 +7,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { request } from "node:http";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { codexLauncher } from "../bundled/codex/launcher";
@@ -21,6 +21,7 @@ import {
   startTool,
   toolEnv,
   toolStatus,
+  Turns,
 } from "./node-host";
 
 async function mcp(options?: { sharedSession?: boolean }) {
@@ -151,10 +152,62 @@ it("test_a_command_with_a_connection_runs_under_the_helper", async () => {
   }
 });
 
-it("test_spawn_refuses_an_undeclared_process", async () => {
-  await expect(spawn("read-protected")).rejects.toThrow(
-    "No process read-protected here",
+it("test_pi_starts_on_bash_from_the_home_folder", async () => {
+  let out = "";
+  const tool = await spawn("pi-sh", {
+    args: ['echo "$PWD" "$1"', "pi.sh", "x"],
+    cwd: "~",
+    onStdout: (data) => (out += data),
+  });
+  expect(await tool.exited).toBe(0);
+  expect(out).toBe(`${await realpath(homedir())} x\n`);
+});
+
+it("test_a_protected_process_is_refused", async () => {
+  await expect(spawn("pi-protected-sh")).rejects.toThrow(
+    "No process pi-protected-sh here",
   );
+  await expect(
+    spawn("pi-sh", { protection: { readOnlyPaths: [], hiddenPaths: [] } }),
+  ).rejects.toThrow("Protected agents don't run on this host");
+});
+
+it("test_pi_signs_in_with_a_credential_for_its_default_model", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-"));
+  const env = { HOME: root, PI_CODING_AGENT_DIR: root };
+  const key = { ...env, ANTHROPIC_API_KEY: "k" };
+  expect(signedIn("pi", key)).toBe(false);
+  await writeFile(
+    join(root, "settings.json"),
+    JSON.stringify({ defaultProvider: "anthropic" }),
+  );
+  expect(signedIn("pi", key)).toBe(false);
+  await writeFile(
+    join(root, "settings.json"),
+    JSON.stringify({ defaultProvider: "anthropic", defaultModel: "m" }),
+  );
+  expect(signedIn("pi", env)).toBe(false);
+  expect(signedIn("pi", { ...env, OPENAI_API_KEY: "k" })).toBe(false);
+  expect(signedIn("pi", key)).toBe(true);
+  await writeFile(
+    join(root, "auth.json"),
+    JSON.stringify({ anthropic: { type: "api_key", key: "k" } }),
+  );
+  expect(signedIn("pi", env)).toBe(true);
+});
+
+it("test_a_pi_request_stays_open_until_its_answer", () => {
+  const turns = new Turns();
+  turns.sent(JSON.stringify({ id: 1, method: "wait", params: {} }));
+  turns.sent(JSON.stringify({ id: 2, method: "deliver", params: {} }));
+  turns.heard(JSON.stringify({ id: 1, result: {} }));
+  expect(turns.open).toBe(true);
+  turns.heard(JSON.stringify({ id: 2, result: {} }));
+  expect(turns.open).toBe(false);
+});
+
+it("test_spawn_refuses_an_undeclared_process", async () => {
+  await expect(spawn("read")).rejects.toThrow("No process read here");
 });
 
 it("test_codex_home_links_to_the_operators_codex_home", async () => {
@@ -326,7 +379,6 @@ it("test_crashes_of_a_working_tool_trip_the_breaker_but_probes_do_not", async ()
 });
 
 it("test_a_steered_claude_turn_or_a_refused_codex_start_closes", async () => {
-  const { Turns } = await import("./node-host");
   const turns = new Turns();
   turns.sent('{"type":"user"}');
   turns.sent('{"type":"user"}');

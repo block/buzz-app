@@ -195,8 +195,9 @@ export type AgentChange<Config = unknown> = Readonly<{
   attentionEnabled?: boolean;
   /** Slug to new value; `null` deletes the object. */
   attention?: Readonly<Record<string, AttentionValue | null>>;
-  /** Rejects an Attention edit if any displayed object changed before saving. */
-  attentionExpected?: Readonly<Record<string, AttentionObject>>;
+  /** Rejects an Attention edit if any displayed object changed before saving.
+   * `undefined` expects the slug to have no object. */
+  attentionExpected?: Readonly<Record<string, AttentionObject | undefined>>;
   /** Sets only a watch's enabled state, if the displayed object is still current. */
   watchEnabled?: Readonly<
     Record<string, Readonly<{ enabled: boolean; expected: AttentionObject }>>

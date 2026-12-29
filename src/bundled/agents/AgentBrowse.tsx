@@ -846,9 +846,12 @@ export function SharedImportDialog({
   updates?: boolean;
 }) {
   const { snapshot, types: known } = useAgents(agents);
+  // One on another device shows no settings or attention to update here.
   const candidates = updates
-    ? snapshot.agents.filter((agent) =>
-        types.some((type) => type.key === agent.type),
+    ? snapshot.agents.filter(
+        (agent) =>
+          agent.place === "here" &&
+          types.some((type) => type.key === agent.type),
       )
     : [];
   const [targetKey, setTargetKey] = useState(

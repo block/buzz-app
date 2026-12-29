@@ -52,7 +52,13 @@ export function snapshotUpdate(
     }),
     ...(attention && {
       attention: attention.values,
-      attentionExpected: agent.attention,
+      // One made since under a slug this adds is not overwritten unseen.
+      attentionExpected: {
+        ...agent.attention,
+        ...Object.fromEntries(
+          attention.summary.added.map((slug) => [slug, undefined]),
+        ),
+      },
     }),
   };
   return {

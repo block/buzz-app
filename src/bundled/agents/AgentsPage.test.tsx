@@ -2009,7 +2009,14 @@ it("updates the agent with the file's name in place from an exported file", asyn
     type: "test/scout",
     config: { model: "scout-1", instructions: "Old.", workspace: "~/w" },
   };
-  const { agents } = setup([mine], { more: [scout] });
+  // One of the same name on another device can't be updated from here.
+  const away = {
+    ...agent("Scout", 2),
+    type: "test/scout",
+    place: "elsewhere" as const,
+    config: undefined,
+  };
+  const { agents } = setup([mine, away], { more: [scout] });
   await user.click(screen.getByRole("button", { name: "New agent" }));
   await user.click(
     await screen.findByRole("menuitem", { name: "Import an agent" }),

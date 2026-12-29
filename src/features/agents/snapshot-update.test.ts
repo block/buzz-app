@@ -81,8 +81,10 @@ it("makes the agent's attention the file's, removing what only the agent has", (
       "interest/sweep": interest("Sweep the floor."),
       "interest/new": interest("New."),
     },
-    attentionExpected: agent.attention,
+    attentionExpected: { ...agent.attention, "interest/new": undefined },
   });
+  // What it adds must still be absent when it saves.
+  expect(plan.change.attentionExpected).toHaveProperty("interest/new");
   // They save in order, so removals make room under the limit first.
   expect(Object.keys(plan.change.attention ?? {}).slice(0, 2)).toEqual([
     "interest/old",

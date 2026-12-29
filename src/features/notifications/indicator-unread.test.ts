@@ -3,6 +3,7 @@ import type { Communities } from "../communities/service";
 import { createRelaySession } from "../relay/session";
 import type { RelayEvent } from "../relay/events";
 import { readJournal, type ReadJournal } from "../relay/read-state-storage";
+import { memoryThreadFollows } from "../relay/thread-follows";
 import type {
   SidebarDecoder,
   SidebarMuteMutator,
@@ -55,6 +56,7 @@ function setup(
     },
     {
       readStateFloor: () => 0,
+      threadFollows: memoryThreadFollows(),
       readStateStorage: {
         capture: async () => structuredClone(journal),
         async update(change) {
@@ -265,7 +267,7 @@ function mutedSetup() {
   });
 }
 
-it("keeps muted unread out of the Dock, except explicit mentions, without reading it", async () => {
+it("keeps ordinary muted unread out of the Dock while counting explicit mentions and followed threads", async () => {
   vi.useFakeTimers();
   cleanups.push(() => vi.useRealTimers());
   const h = mutedSetup();
@@ -304,25 +306,35 @@ it("keeps muted unread out of the Dock, except explicit mentions, without readin
   expect(h.project).toHaveBeenLastCalledWith(false);
   await h.session.unread.clearUnreadLocal(target);
 
+  // Followed thread replies in a muted channel count in the Dock until unfollowed.
   const root = message(h.viewer, "room", "my thread", 14);
   const reply = message(h.peer, "room", "followed reply", 15, [
     ["e", root.id, "", "reply"],
   ]);
   arrive([root, reply]);
   expect(h.project).toHaveBeenLastCalledWith(false);
-  expect(activity).toHaveBeenLastCalledWith(0);
+  expect(activity).toHaveBeenLastCalledWith(1);
   expect(h.session.unread.attention("room", reply.id).unread).toBe(true);
 
-  // Restoring existing muted unread must stay quiet too.
+  // Restoring an existing muted channel keeps its followed thread counted.
   stop();
   h.bind(undefined, activity);
   expect(h.project).toHaveBeenLastCalledWith(false);
+  expect(activity).toHaveBeenLastCalledWith(1);
+  await h.session.unread.follow("room", root.id, false);
   expect(activity).toHaveBeenLastCalledWith(0);
+  await h.session.unread.follow("room", root.id, true);
+  expect(activity).toHaveBeenLastCalledWith(1);
   await h.session.sidebarPreferences.setMute("room", false);
   expect(h.project).toHaveBeenLastCalledWith(true);
   expect(activity).toHaveBeenLastCalledWith(1);
   await h.session.sidebarPreferences.setMute("room", true);
   expect(h.project).toHaveBeenLastCalledWith(false);
+  expect(activity).toHaveBeenLastCalledWith(1);
+  await h.session.unread.markThrough(
+    { kind: "thread", channelId: "room", rootId: root.id },
+    reply.id,
+  );
   expect(activity).toHaveBeenLastCalledWith(0);
 
   h.grant("other");

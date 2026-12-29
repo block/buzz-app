@@ -5,6 +5,7 @@ import { Context } from "@deepseek-ai/cordis";
 import { PluginRuntime } from "../../plugins/runtime";
 import { expect, vi } from "vitest";
 import { createRelaySession } from "../relay/session";
+import { memoryThreadFollows } from "../relay/thread-follows";
 import type {
   SidebarDecoder,
   SidebarMuteMutator,
@@ -156,6 +157,9 @@ export async function setup(
     },
     {
       readStateFloor: () => 0,
+      ...(typeof globalThis.localStorage === "undefined"
+        ? { threadFollows: memoryThreadFollows() }
+        : {}),
       ...(quietAgents ? { quietAgents } : {}),
       identityNames,
       ...(readIntent

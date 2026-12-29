@@ -1,15 +1,16 @@
 import type { Communities } from "../communities/service";
 import type { RelaySession } from "../relay/session";
 import { communityDestination } from "../communities/destination";
-import { hasUnread } from "../relay/inbox";
+import { hasUnread, mutedConversation } from "../relay/inbox";
 import { observeCommunityUnread, type UnreadGates } from "./community-unread";
 
 /** Notification gates: only conversations they allow light the indicator. */
 export type IndicatorGates = UnreadGates;
 
-/** Activity conversations that may notify: muted conversations contribute only
- * their explicit mentions, including DMs, and a channel's sidebar row having
- * seen a message quiets it here too. The Activity list stays unchanged. */
+/** Activity conversations that may notify: muted non-DM channels contribute
+ * their followed threads and explicit mentions, muted DMs contribute only
+ * explicit mentions, and a channel's sidebar row having seen a message quiets
+ * it here too. The Activity list stays unchanged. */
 function observeCommunityActivity(
   session: RelaySession,
   scope: Readonly<{ viewer: string; communityOrigin: string }>,
@@ -34,15 +35,20 @@ function observeCommunityActivity(
       session.unread.rowInbox().items.filter((item) => {
         // DMs use the direct category even for signed mentions, so their
         // mention projection is absent. Check the existing message evidence.
-        const unread = !muted.has(item.channelId)
-          ? hasUnread(item)
+        const channelMuted = muted.has(item.channelId);
+        const visible = !channelMuted
+          ? item
           : item.target.kind === "channel"
+            ? undefined
+            : mutedConversation(item);
+        const unread =
+          channelMuted && item.target.kind === "channel"
             ? item.messages.some(
                 (message) =>
                   message.mentioned &&
                   session.unread.attention(item.channelId, message.id).unread,
               )
-            : !!item.mention && hasUnread(item.mention);
+            : !!visible && hasUnread(visible);
         return (
           unread &&
           (!gates ||
@@ -78,8 +84,9 @@ function observeCommunityActivity(
 }
 
 /** A host projection of the selected community's existing evidence, never a
- * new read owner. The dot excludes muted rows; the count includes only explicit
- * mentions in muted conversations. */
+ * new read owner. The dot excludes muted rows; the count includes followed
+ * threads and explicit mentions in muted channels, and only explicit mentions
+ * in muted DMs. */
 export function bindUnreadIndicator(
   communities: Communities,
   project: (unread: boolean) => void,

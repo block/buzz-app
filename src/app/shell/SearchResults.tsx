@@ -2250,6 +2250,7 @@ export function SearchResults({
     unreadIds.has(id) &&
     (!muted.includes(id) ||
       !!reasons.get(id)?.mention ||
+      !!reasons.get(id)?.thread ||
       !!reasons.get(id)?.marked);
   const tier = ({ id, channelType }: ChannelSummary) =>
     channelType === "dm"

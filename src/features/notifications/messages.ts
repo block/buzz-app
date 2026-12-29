@@ -292,14 +292,16 @@ export function bindMessageNotifications(
             )
               return false;
             const sync = owned.unread.sync();
-            // Explicit mentions bypass channel mute, as in the legacy policy —
-            // including p-tagged messages in DM channels, whose category is
-            // "direct". Unknown preferences must not briefly release ordinary
+            // Explicit mentions and followed-thread replies bypass channel mute
+            // — including p-tagged messages in DM channels, whose category is
+            // "direct". Unfollowed thread replies are ineligible before this
+            // check. Unknown preferences must not briefly release ordinary
             // alerts at startup; a display-only saved copy cannot cancel them.
+            const bypassMute = !!attention.mentioned || category === "thread";
             const relayMutes = owned.relayActivity?.muted();
-            if (!attention.mentioned && relayMutes) {
+            if (!bypassMute && relayMutes) {
               if (relayMutes.includes(message.channelId)) return false;
-            } else if (!attention.mentioned) {
+            } else if (!bypassMute) {
               const preferences = owned.sidebarPreferences.snapshot();
               if (
                 !preferences.cached &&

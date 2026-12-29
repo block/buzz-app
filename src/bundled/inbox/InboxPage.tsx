@@ -43,7 +43,7 @@ import {
   rowProfileIds,
 } from "./InboxRow";
 import { withMentionedIds } from "../../features/messages/PreviewText";
-import { activityConversation } from "./useActivityMutes";
+import { activityConversation, mutedConversation } from "./useActivityMutes";
 import { useActivityProfiles, useInboxActivity } from "./useInboxActivity";
 import { useRelayConnection } from "../../features/relay/react";
 import { useIdentityNames } from "../../features/identity-names/react";
@@ -1675,7 +1675,8 @@ function InboxList({
                         unread &&
                           activity !== "mentions" &&
                           (item.target.kind === "channel" ||
-                            !muted.has(item.channelId)) &&
+                            !muted.has(item.channelId) ||
+                            mutedConversation(item) === item) &&
                           selectedId !== item.id,
                       )
                 )

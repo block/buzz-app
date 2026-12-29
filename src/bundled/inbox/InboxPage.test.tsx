@@ -6177,7 +6177,7 @@ it.each(["solo", "dm", "thread"] as const)(
 );
 
 it.each(["page", "preview"] as const)(
-  "keeps direct mentions and DMs in the %s when channels are muted",
+  "keeps followed threads, direct mentions, and DMs in the %s when channels are muted, while hiding reactions and unfollowed threads",
   async (surface) => {
     const h = fixture({ withDm: true, withMutes: true });
     const root = h.root;
@@ -6211,14 +6211,21 @@ it.each(["page", "preview"] as const)(
       await preferences.setMute("room", true);
     });
     expect(screen.getByText("A direct reply")).toBeVisible();
-    expect(screen.queryByText("A thread update")).not.toBeInTheDocument();
+    expect(screen.getByText("A thread update")).toBeVisible();
     expect(screen.getByText("Please review this")).toBeVisible();
     expect(screen.queryByRole("button", reaction)).not.toBeInTheDocument();
-    expect(screen.getByRole("img", { name: "2 unread" })).toBeVisible();
+    expect(screen.getByRole("img", { name: "3 unread" })).toBeVisible();
     if (surface === "preview")
       expect(
-        screen.getByText("2 unread · 1 mention · 1 DM"),
+        screen.getByText("3 unread · 1 mention · 1 thread · 1 DM"),
       ).toBeInTheDocument();
+
+    // Unfollowing the thread hides its ordinary replies while preserving direct mentions.
+    await act(async () => {
+      await h.session.unread.follow("room", root.id, false);
+    });
+    expect(screen.queryByText("A thread update")).not.toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "2 unread" })).toBeVisible();
 
     const threadMention = message(
       h.alice,
@@ -6235,14 +6242,6 @@ it.each(["page", "preview"] as const)(
     ]);
     act(() => h.emit([threadMention, laterReply]));
     await screen.findByText("Direct mention in thread");
-    // Wait for the session to project the reply so its absence proves the mute.
-    await waitFor(() =>
-      expect(
-        h.session.unread
-          .inbox()
-          .items.some((item) => item.messageIds.includes(laterReply.id)),
-      ).toBe(true),
-    );
     expect(screen.queryByText("Another thread reply")).not.toBeInTheDocument();
     expect(screen.getByRole("img", { name: "3 unread" })).toBeVisible();
 
@@ -6255,13 +6254,20 @@ it.each(["page", "preview"] as const)(
     expect(screen.getByText("Direct mention in thread")).toBeVisible();
     expect(screen.getByRole("img", { name: "2 unread" })).toBeVisible();
 
+    // Re-following brings ordinary thread replies back through channel mute.
     await act(async () => {
-      await preferences.setMute("room", false);
+      await h.session.unread.follow("room", root.id, true);
     });
     expect(screen.getByText("Another thread reply")).toBeVisible();
     expect(
       screen.queryByText("Direct mention in thread"),
     ).not.toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "3 unread" })).toBeVisible();
+
+    await act(async () => {
+      await preferences.setMute("room", false);
+    });
+    expect(screen.getByText("Another thread reply")).toBeVisible();
     expect(screen.getByText("Please review this")).toBeVisible();
     expect(screen.getByRole("button", reaction)).toBeVisible();
     expect(screen.getByRole("img", { name: "3 unread" })).toBeVisible();
@@ -6314,7 +6320,7 @@ it.each(["page", "preview"] as const)(
   },
 );
 
-it("hides an ordinary Activity-row Mark as unread after its channel is muted", async () => {
+it("keeps a followed thread's Mark as unread in Activity after its channel is muted", async () => {
   const h = fixture({ withMutes: true });
   const preferences = h.session.sidebarPreferences;
   await preferences.ensure();
@@ -6340,8 +6346,8 @@ it("hides an ordinary Activity-row Mark as unread after its channel is muted", a
   await act(async () => {
     await preferences.setMute("room", true);
   });
-  expect(screen.queryByText("A thread update")).not.toBeInTheDocument();
-  expect(screen.queryByRole("img", { name: "1 unread" })).toBeNull();
+  expect(screen.getByText("A thread update")).toBeVisible();
+  expect(screen.getByRole("img", { name: "1 unread" })).toBeVisible();
 
   page.unmount();
   render(
@@ -6350,8 +6356,8 @@ it("hides an ordinary Activity-row Mark as unread after its channel is muted", a
       <InboxBadge relay={h.relay} />
     </>,
   );
-  expect(screen.queryByText("A thread update")).not.toBeInTheDocument();
-  expect(screen.queryByRole("img", { name: "1 unread" })).toBeNull();
+  expect(screen.getByText("A thread update")).toBeVisible();
+  expect(screen.getByRole("img", { name: "1 unread" })).toBeVisible();
 });
 
 it("opens a muted mention at the mention rather than an ordinary reply", async () => {

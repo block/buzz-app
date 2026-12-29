@@ -626,11 +626,14 @@ it("bounds profile links read per preview and skips oversized bodies", () => {
     profileTarget(i.toString(16).padStart(64, "0")),
   );
   const invalid = links
-    .slice(0, 32)
+    .slice(0, 63)
     .map((link) => link?.replace(/.$/, (end) => (end === "q" ? "p" : "q")));
   const bodies = [
     `${profileTarget(stranger)}`.padEnd(17_000),
-    [...invalid, profileTarget(stranger)].join(" "),
+    // Repeats are free: tomb is the 64th different link, stranger the 65th.
+    [...invalid, ...invalid, profileTarget(tomb), profileTarget(stranger)].join(
+      " ",
+    ),
     links.join(" "),
     viewerLink,
   ];
@@ -639,7 +642,8 @@ it("bounds profile links read per preview and skips oversized bodies", () => {
     bodies.map((content) => ({ content, mentions: [] })),
   );
   expect(read).not.toContain(stranger);
-  expect(read).toHaveLength(33);
+  expect(read).toContain(tomb);
+  expect(read).toHaveLength(34);
   expect(read.at(-1)).toBe(viewer);
 });
 

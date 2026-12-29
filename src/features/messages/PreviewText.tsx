@@ -84,9 +84,10 @@ export const mentionedIds = (mentioned: PreviewMentions) => [
   ...(mentioned.mentionReferences ?? []),
 ];
 
-// Reserve room for other rows when one body contains many profile links, and
-// stop reading a body at this many invalid ones.
+// Reserve room for other rows when one body contains many profile links.
 const PROFILE_LINKS_PER_PREVIEW = 32;
+// Different links decoded per body, with room for people already named.
+const DECODED_LINKS_PER_PREVIEW = 64;
 
 /** `ids`, then the identities `mentioned` previews name, within the profile
  * directory's default budget: a request over it reads nobody. */
@@ -101,7 +102,7 @@ export const withMentionedIds = (
     if (named.size >= limit) break;
     if (content.length > LONGEST_BODY) continue;
     const end = Math.min(limit, named.size + PROFILE_LINKS_PER_PREVIEW);
-    for (const id of explicitProfileIds(content, PROFILE_LINKS_PER_PREVIEW)) {
+    for (const id of explicitProfileIds(content, DECODED_LINKS_PER_PREVIEW)) {
       named.add(id);
       if (named.size >= end) break;
     }

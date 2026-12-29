@@ -4140,9 +4140,10 @@ it("carries a pinned commit through the signed community branch", async () => {
 
 function linkedHarness(
   preview: ImportPreview,
-  source: Partial<{ path: string; commit: string }>,
+  source: Partial<{ path: string; commit: string; reference: string }>,
   plugins: Catalog["plugins"] = [],
 ) {
+  const openInstalled = vi.fn();
   const git = vi.fn(async () => preview);
   const discard = vi.fn(async () => {});
   const installImport = vi.fn(async () => true);
@@ -4165,10 +4166,18 @@ function linkedHarness(
       plugins={manager}
       catalog={{ profile: "test", location: "test", plugins }}
       busy={false}
-      onOpenInstalled={vi.fn()}
+      onOpenInstalled={openInstalled}
     />
   );
-  return { git, discard, installImport, change, live, element };
+  return {
+    git,
+    discard,
+    installImport,
+    change,
+    live,
+    openInstalled,
+    element,
+  };
 }
 
 it("pins a linked source to its commit and installs the linked folder", async () => {
@@ -4550,7 +4559,7 @@ it("keeps rejecting a pinned link to a bundled plugin as a duplicate", async () 
 });
 
 it("installs a pinned link as a new plugin when only another plugin ID is installed from that source", async () => {
-  const { installImport, change, element } = linkedHarness(
+  const { installImport, change, openInstalled, element } = linkedHarness(
     requestedPreview(pinned, ["plugins/b"]),
     pinnedLink,
     [
@@ -4578,6 +4587,25 @@ it("installs a pinned link as a new plugin when only another plugin ID is instal
   fireEvent.click(screen.getByRole("button", { name: "Install plugin" }));
   await waitFor(() => expect(installImport).toHaveBeenCalledOnce());
   expect(change).toHaveBeenCalledWith("enable", "example.requested");
+  await waitFor(() =>
+    expect(openInstalled).toHaveBeenCalledExactlyOnceWith("example.requested"),
+  );
+});
+
+it("says a linked pull request may be from a fork instead of naming the repository's owner", async () => {
+  const { element } = linkedHarness(
+    {
+      ...requestedPreview(pinned, ["."]),
+      source: "https://github.com/example/plugins",
+    },
+    { commit: pinned, reference: "refs/pull/42/head" },
+  );
+  render(element);
+  await reviewLink();
+  await screen.findByRole("dialog", { name: /^Review .+ access$/ });
+  expect(screen.getByText("Pull request")).toBeVisible();
+  expect(screen.getByText(/^#42\..*fork/)).toBeVisible();
+  expect(screen.queryByText("Repo owner")).toBeNull();
 });
 
 it("does not offer a pinned link update when the fetched commit differs from the pin", async () => {

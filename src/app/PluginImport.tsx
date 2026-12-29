@@ -553,6 +553,7 @@ export function PluginImport({
     !productDialog
       ? {
           repository: reviewPreview.source,
+          reference,
           commit: reviewPreview.commit,
           pluginIds: installTargets.map(({ manifest }) => manifest.id),
         }
@@ -1156,6 +1157,9 @@ export function PluginImport({
         return;
       }
       setOpen(false);
+      // A linked plugin starts off, so show it where the user can turn it on.
+      if (initialGit && !existing && targets.length === 1 && targets[0])
+        onOpenInstalled?.(targets[0].manifest.id);
       onClosed?.();
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : String(reason);
@@ -1693,13 +1697,13 @@ export function PluginImport({
                       />
                     </Field>
                     {awaitingLinkReview && (
-                      <p className="m-0 break-all text-caption text-muted">
+                      <p className="m-0 wrap-anywhere text-caption text-muted">
                         Repository:{" "}
                         <code className={styles.sourcePath}>{repository}</code>
                       </p>
                     )}
                     {(bound || linkConstrained || awaitingLinkReview) && (
-                      <p className="m-0 break-all text-caption text-muted">
+                      <p className="m-0 wrap-anywhere text-caption text-muted">
                         {bound
                           ? `Opened from ${requester(bound.origin)}. `
                           : "Opened from a link. "}

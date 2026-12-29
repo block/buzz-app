@@ -932,7 +932,8 @@ sheet even when the plugin is off. Opening a link never enables a plugin.
 Choose **Install** to review permissions. Nothing installs until you confirm.
 A Git install link's review shows the repository and commit, and leaves
 **Enable plugin** off, so the plugin doesn't run until you turn it on.
-For GitHub repositories, select the commit to view its files on GitHub.
+For `https://github.com` repositories, select the commit to view its files on
+GitHub.
 The confirmation shows setup steps when available. Choose **Close** or
 **View plugin details**. To revisit setup, choose **Review setup steps**
 from the plugin’s actions menu.

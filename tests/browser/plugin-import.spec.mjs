@@ -2530,6 +2530,9 @@ test("plugin deep link opens the consent flow", async ({ page, app }) => {
     )
     .toBe(1);
   await expect(review).toBeHidden();
+  const details = page.getByRole("dialog", { name: "Plugin details" });
+  await expect(button(details, "Enable")).toBeVisible();
+  await button(details, "Close").click();
   await selectSettingsSection(page, "Appearance");
   await page.goBack();
   await expect(review).toBeHidden();

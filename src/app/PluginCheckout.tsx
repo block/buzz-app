@@ -41,16 +41,20 @@ function CheckoutValue({ value, label }: { value: string; label: string }) {
 
 export function GitInstallDetails({
   repository,
+  reference,
   commit,
   pluginIds,
 }: {
   repository: string;
+  reference: string;
   commit: string;
   pluginIds: readonly string[];
 }) {
   const github = /^https:\/\/github\.com\/([a-z0-9-]+)\/([\w.-]+)\/?$/i.exec(
     repository,
   );
+  // A pull request's code can come from a fork, so the repository's owner may not have written it.
+  const pullRequest = /^(?:refs\/)?pull\/(\d+)\//.exec(reference)?.[1];
   const owner = github?.[1];
   const repo = github?.[2]?.replace(/\.git$/i, "");
   const codeUrl =
@@ -72,7 +76,19 @@ export function GitInstallDetails({
           />
         </dd>
       </div>
-      {owner && (
+      {reference && (
+        <div>
+          <dt className="text-caption text-metadata">
+            {pullRequest ? "Pull request" : "Branch or tag"}
+          </dt>
+          <dd className="m-0">
+            {pullRequest
+              ? `#${pullRequest}. Its code may come from someone else’s fork.`
+              : reference}
+          </dd>
+        </div>
+      )}
+      {owner && !pullRequest && (
         <div>
           <dt className="text-caption text-metadata">Repo owner</dt>
           <dd className="m-0">{owner}</dd>

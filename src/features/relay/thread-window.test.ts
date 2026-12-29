@@ -1429,8 +1429,18 @@ it("drops a reply deleted while a later page of the same load is read", async ()
   h.traffic.receive(rows);
   const view = h.session.thread(channel, gone.id, { deletedRoot: true });
   await view.refresh();
+  const other = h.session.thread(channel, gone.id, { deletedRoot: true });
+  await other.refresh();
+  let shown = false;
+  for (const each of [view, other])
+    each.subscribe(() => {
+      shown ||=
+        pages === 2 &&
+        each.snapshot().replies.some((row) => row.id === rows[0]?.id);
+    });
   await view.loadMore(() => 0);
   expect(pages).toBe(2);
+  expect(shown).toBe(false);
   expect(view.snapshot()).toMatchObject({
     status: "ready",
     deletedRoot: gone.id,
@@ -1440,6 +1450,7 @@ it("drops a reply deleted while a later page of the same load is read", async ()
     rows.slice(1).map((row) => row.id),
   );
   view.dispose();
+  other.dispose();
 });
 
 it.each([

@@ -1294,8 +1294,8 @@ export function createThreadView({
         ? { until: nextCursor.created_at, before_id: nextCursor.id }
         : {}),
     });
-    const readWindow = (id: string, fresh = false) =>
-      reader.read([windowFilter(id)], {
+    const readWindow = (id: string, fresh = false, source = reader) =>
+      source.read([windowFilter(id)], {
         signal: owned.signal,
         fresh,
         ...yielding,
@@ -1500,7 +1500,9 @@ export function createThreadView({
         }
         if (proofEpoch === rootProofEpoch) verifiedRootId = threadRoot;
       };
-      const windowRead = () => readWindow(threadRoot);
+      // A deleted root's pages stay unadmitted until joined to their deletions.
+      const windowRead = () =>
+        readWindow(threadRoot, false, rootDeleted ? targetReader : reader);
       // Window requests cannot batch an ID lookup with a window. Admit the
       // verified root first so channel-less root aux has visibility evidence:
       // the first window's rows are read only after it.
@@ -1583,7 +1585,9 @@ export function createThreadView({
         const events =
           served === deletedWindow
             ? rows
-            : admit([...root, ...(rootDeleted ? withDeletions(rows) : rows)]);
+            : rootDeleted
+              ? acceptTarget(withDeletions(rows))
+              : admit([...root, ...rows]);
         if (!active()) return;
         requireRoot(events);
         // Count traversal rows before presentation filtering.

@@ -1028,6 +1028,7 @@ type Ending =
   | "kept twice"
   | "forgotten"
   | "finished in grace"
+  | "cut off in grace"
   | "stopped, crashed";
 
 /** A host resuming without asking, on a state file, runs A while B waits,
@@ -1080,11 +1081,14 @@ async function restartedHost(
     for (let i = 0; i < 5; i++)
       await new Promise((resolve) => setTimeout(resolve, 20));
   };
-  let finish = () => {};
+  let finish: (result?: unknown) => void = () => {};
   const hold = (run: Awaited<ReturnType<typeof setup>>["run"]) =>
     run.mockImplementation((delivery) => {
       delivery.interruptible?.(async () => {});
-      return new Promise<void>((done) => (finish = done));
+      // Its result reaches the runner as a harness reports one.
+      const done = new Promise<unknown>((resolve) => (finish = resolve));
+      delivery.workingUntil?.(done);
+      return done.then(() => {});
     });
   /** Starts again on `file`, its relay holding `history`. */
   const restart = async (
@@ -1164,6 +1168,13 @@ async function restartedHost(
       finish();
       await settle();
     }
+    if (ending === "cut off in grace") {
+      // Its harness ends A as the stopping host retires it, as Pi does,
+      // before the runner stops.
+      disconnect();
+      finish({ ok: true, interrupted: true });
+      await settle();
+    }
     await first.ctx.fiber.dispose();
   }
   // The operator unset the variable before this start.
@@ -1241,6 +1252,10 @@ it("forgets a host's stopped mentions unless it keeps them", async () => {
 
 it("does not resume a mention that finished in the shutdown grace", async () => {
   expect(await restartedHost("finished in grace")).toEqual(["b", "c"]);
+});
+
+it("resumes a mention its harness says the stopping host cut off in the grace", async () => {
+  expect(await restartedHost("cut off in grace")).toEqual(["a", "b", "c"]);
 });
 
 it("never resumes or replays a mention stopped before a crash", async () => {

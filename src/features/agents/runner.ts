@@ -6933,6 +6933,8 @@ export class AgentRunners {
     let holds = 1;
     let outcome: WorkOutcome = { ok: true };
     let undelivered = false;
+    /** The harness says its run was cut off by the host stopping it. */
+    let cutOff = false;
     // The harness said the turn failed as it was signed out, or ran it.
     let signedOut = false;
     let worked = false;
@@ -6980,7 +6982,10 @@ export class AgentRunners {
       if (request) request.state = "settled";
       // A turn the stopping host cut off stays to resume at its next start;
       // one that finished in the shutdown grace is done.
-      const kept = this.keepingInterrupted && lifetime.aborted && !ownerStopped;
+      const kept =
+        this.keepingInterrupted &&
+        (lifetime.aborted || cutOff) &&
+        !ownerStopped;
       if (switched && mentionId)
         this.leave(runner.key, mentionId, entry(!!job.nativePlacement));
       else if (resumable && signedOut && !outcome.ok) {
@@ -7060,6 +7065,8 @@ export class AgentRunners {
       }
       if (result && typeof result === "object" && "undelivered" in result)
         undelivered ||= result.undelivered === true;
+      if (result && typeof result === "object" && "interrupted" in result)
+        cutOff ||= result.interrupted === true;
       if (
         result &&
         typeof result === "object" &&

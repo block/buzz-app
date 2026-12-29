@@ -21,6 +21,7 @@ import {
 // (`runOnce`), in a one-off conversation. Pi acts in Buzz with the in-process
 // Buzz tools, signed by the agent's native-held key. The runtime reports a
 // turn that fails; what Pi writes without `send` stays in local activity.
+import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
 import { isFinalMessage } from "../../buzz-mcp/session-tools";
 import { appClient, readFile } from "../../buzz-mcp/app-client";
 import {
@@ -157,6 +158,9 @@ export const config = (value: unknown): Config => ({
   ...(value && typeof value === "object" ? (value as Partial<Config>) : {}),
   scope: sessionScope((value as Partial<Config> | undefined)?.scope),
 });
+
+/** A resumed turn's note: its interrupted tool call may have taken effect. */
+const RESUMED_TOOLS_PROMPT = `${RESUMED_PROMPT} A tool call that was running when it stopped may already have taken effect: check before you repeat it.`;
 
 /** How long an adopted run's mention is looked for. */
 const READ_MS = 10_000;
@@ -886,7 +890,15 @@ export class PiRuntime {
             ),
           )
         : prior && (same ? prior.handed : prior.settled);
-    const request = wake?.type === "plugin" ? `${WAKE}${wake.id}` : event.id;
+    const resumed = trigger.type === "mention" && !!trigger.resumed;
+    // A resumed mention is a new Pi submission: Pi answers a request ID it
+    // already has, even a dropped one, with that submission.
+    const request =
+      wake?.type === "plugin"
+        ? `${WAKE}${wake.id}`
+        : resumed
+          ? `resume/${event.id}/${crypto.randomUUID()}`
+          : event.id;
     let submitted: Delivered | false | undefined;
     let submitting = false;
     let stopping: Promise<void> | undefined;
@@ -956,14 +968,16 @@ export class PiRuntime {
           canvas,
           () => !interrupted && (!current || current()),
           sections,
+          resumed,
         );
         acceptProject = built.acceptProject;
-        return turnPrompt({
+        const text = turnPrompt({
           ...built,
           agent: agent.key,
           channelLevel: topLevel && !solo,
           ...(wake ? { wake: { ...wake, text: wakePrompt ?? wake.text } } : {}),
         });
+        return resumed ? `${text}\n\n${RESUMED_TOOLS_PROMPT}` : text;
       };
       // A conversation's tools default to its thread; a conversation shared
       // by several threads is told which to reply in instead.
@@ -1098,6 +1112,8 @@ export class PiRuntime {
         this.notify();
     });
     const handed = handoff.done;
+    /** Its run finished, so a close that follows cut nothing off. */
+    let finished = false;
     const settled = handed
       .then(async (): Promise<TurnResult & { stopped?: true }> => {
         // Interrupted before Pi had it, it says nothing.
@@ -1112,7 +1128,10 @@ export class PiRuntime {
           saveReply ? request : undefined,
         );
         // An answer Pi wrote without `send` stays in local activity.
-        if (waited.status === "done") return { ok: true };
+        if (waited.status === "done") {
+          finished = true;
+          return { ok: true };
+        }
         // A turn the owner stopped, or a removed agent's, says nothing more.
         // A run that finished before the stop took effect is done, above.
         if (waited.status === "closed") return { ok: true };
@@ -1126,10 +1145,12 @@ export class PiRuntime {
           error: errorText(error),
         }),
       )
-      .then((result) => {
+      .then((result): TurnResult & { interrupted?: true } => {
         this.forget(entry, request);
-        // A removed agent's turn continues when it is back.
-        return entry.closed ? { ok: true } : result;
+        // A removed agent's turn continues when it is back; a stopping host
+        // keeps it to resume.
+        if (!entry.closed) return result;
+        return finished ? { ok: true } : { ok: true, interrupted: true };
       });
     let foregroundDone = false;
     void settled.then(() => {
@@ -2028,6 +2049,8 @@ export class PiRuntime {
     /** The section choices its Canvas is read with: the current ones unless
      * given. */
     sections = this.agents.get(agent.key)?.handle?.promptSections?.(channelId),
+    /** Given again after a restart: its conversation is read whole. */
+    resumed = false,
   ) {
     const reads = this.reads(agent.key);
     const summary = await reads?.channel(channelId);
@@ -2044,7 +2067,12 @@ export class PiRuntime {
         channelId,
         channel: summary,
         topLevel,
-        unseen: unseenAfter(key === COMMUNITY_SESSION ? 0 : seen, agent.pubkey),
+        resumed,
+        // Its run never saw the thread since, its own replies included.
+        unseen: unseenAfter(
+          key === COMMUNITY_SESSION || resumed ? 0 : seen,
+          agent.pubkey,
+        ),
       }),
       solo
         ? readProject(

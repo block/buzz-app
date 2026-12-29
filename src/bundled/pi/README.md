@@ -171,7 +171,9 @@ Responses transport is verified.
 - Pi packages load from a local folder or from where `pi install npm:…`
   put them, never from git, and only their `pi.durable` parts, when the host
   starts. See [`EXTENSIONS.md`](EXTENSIONS.md).
-- Runs left unfinished when the app quit continue at the next turn. A
+- Runs left unfinished when the app quit continue at the next turn. On
+  buzz-agent-host, a run a stopped host left is dropped and, with auto-resume
+  on, its mention starts again as a new run. A
   mention's run posts only what the agent sends, plus a report if it fails,
   and shows no steps; its thread's session controls interrupt it. An
   unaddressed watch's or timer's run is ended, and so is a plugin wake's

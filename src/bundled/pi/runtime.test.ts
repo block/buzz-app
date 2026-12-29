@@ -1,4 +1,7 @@
-import { TOP_LEVEL_MENTION_PROMPT } from "../../buzz-mcp/prompt";
+import {
+  RESUMED_PROMPT,
+  TOP_LEVEL_MENTION_PROMPT,
+} from "../../buzz-mcp/prompt";
 import { workspaceCanvas } from "../../features/solo/workspace";
 import type { SectionChoices } from "../../features/agent-harness/sections/choices";
 import { afterEach, expect, it, vi } from "vitest";
@@ -1912,7 +1915,7 @@ it("settles a removed agent's aborted run as done, not stopped", async () => {
   await vi.waitFor(() => expect(host.requests("wait")).toHaveLength(1));
   runtime.sync([]);
   answered.resolve({ status: "unanswered", reason: "aborted" });
-  await expect(settled(turn)).resolves.toEqual({ ok: true });
+  await expect(settled(turn)).resolves.toEqual({ ok: true, interrupted: true });
 });
 
 it("interrupts a run an earlier app left from its thread's session controls", async () => {
@@ -2591,6 +2594,181 @@ it("keeps a run a live request shares when a Pi child that stopped mid-run is ba
   expect(back.filter((r) => r.method === "abort").map((r) => r.params)).toEqual(
     [{ agent: self, conversation: 6 }],
   );
+});
+
+/** A mention the runner gives again after the host restarted. */
+const resumedMention = (event: RelayEvent) =>
+  ({ type: "mention", event, resumed: true }) as const;
+const resumeId = (event: RelayEvent) =>
+  expect.stringMatching(new RegExp(`^resume/${event.id}/.+`));
+
+it("resumes an interrupted mention on buzz-agent-host as a new Pi submission that warns about its tool calls", async () => {
+  const mention = reply("2", "@Pi look");
+  const left = { submission: 41, conversation: 5, request: mention.id };
+  const { host, desktop, deliver } = setup({
+    unfinished: () => ({
+      submissions: [{ ...left, context: { channel, root: root.id } }],
+    }),
+  });
+  desktop.headless = true;
+  await deliver(resumedMention(mention)).run;
+  // Its old submission, which Pi would answer the same request ID with, goes
+  // before the resumed one is delivered.
+  expect(host.requests("drop").map((item) => item.params)).toEqual([
+    { agent: self, submissions: [{ submission: 41, conversation: 5 }] },
+  ]);
+  const methods = host.processes[0]?.requests.map((item) => item.method) ?? [];
+  expect(methods.indexOf("abort")).toBeLessThan(methods.indexOf("deliver"));
+  const [sent] = host.requests("deliver").map((item) => item.params);
+  expect(sent?.request).toEqual(resumeId(mention));
+  for (const text of [sent?.text, sent?.steer]) {
+    expect(text).toContain(RESUMED_PROMPT);
+    expect(text).toContain("may already have taken effect");
+  }
+});
+
+it("reads a resumed mention's whole thread on buzz-agent-host, with the agent's own earlier reply", async () => {
+  const mention = reply("2", "@Pi look");
+  const own = message("4", "Started on it", {
+    pubkey: self,
+    created_at: 120,
+    tags: [
+      ["h", channel],
+      ["e", root.id, "", "reply"],
+    ],
+  });
+  const f = setup({ place: () => ({ seen: 200 }) });
+  f.desktop.headless = true;
+  f.session.read.mockResolvedValue([root, mention, own]);
+  await f.deliver(resumedMention(mention)).run;
+  expect(f.host.requests("deliver")[0]?.params.text).toContain("Started on it");
+});
+
+it("resumes two interrupted mentions in one Pi conversation on buzz-agent-host once each", async () => {
+  const a = reply("2", "@Pi first");
+  const b = reply("3", "@Pi second");
+  const { host, desktop, deliver, settled } = setup({
+    unfinished: () => ({
+      submissions: [
+        { submission: 41, conversation: 5, request: a.id },
+        { submission: 42, conversation: 5, request: b.id },
+      ].map((one) => ({ ...one, context: { channel, root: root.id } })),
+    }),
+    wait: ({ submission }) =>
+      submission === 41 || submission === 42
+        ? new Promise(() => {})
+        : { status: "done", answer: 5, text: "Done." },
+  });
+  desktop.headless = true;
+  const first = deliver(resumedMention(a));
+  const second = deliver(resumedMention(b));
+  await Promise.all([first.run, second.run]);
+  await expect(settled(first)).resolves.toEqual({ ok: true });
+  await expect(settled(second)).resolves.toEqual({ ok: true });
+  expect(host.requests("deliver").map((item) => item.params.request)).toEqual([
+    resumeId(a),
+    resumeId(b),
+  ]);
+  expect(
+    host.requests("drop").flatMap((item) => item.params.submissions),
+  ).toEqual([
+    { submission: 41, conversation: 5 },
+    { submission: 42, conversation: 5 },
+  ]);
+});
+
+it("drops a resumed run a host stopped again before resuming it once more on buzz-agent-host", async () => {
+  const mention = reply("2", "@Pi look");
+  // The last start's resumed submission, which that stop cut off.
+  const left = {
+    submission: 41,
+    conversation: 5,
+    request: `resume/${mention.id}/earlier`,
+  };
+  const { host, desktop, deliver } = setup({
+    unfinished: () => ({
+      submissions: [{ ...left, context: { channel, root: root.id } }],
+    }),
+  });
+  desktop.headless = true;
+  await deliver(resumedMention(mention)).run;
+  expect(host.requests("drop").map((item) => item.params)).toEqual([
+    { agent: self, submissions: [{ submission: 41, conversation: 5 }] },
+  ]);
+  const requests = host.requests("deliver").map((item) => item.params.request);
+  expect(requests).toEqual([resumeId(mention)]);
+  expect(requests[0]).not.toBe(left.request);
+  expect(host.requests("wait").map((item) => item.params)).not.toContainEqual(
+    expect.objectContaining({ submission: 41 }),
+  );
+});
+
+it("keeps a resumed mention's submission when its Pi child stops mid-run on buzz-agent-host", async () => {
+  const mention = reply("2", "@Pi look");
+  let hosts = 0;
+  const f = setup({
+    deliver: () => ({ submission: 1, conversation: 5 }),
+    unfinished: () => ({
+      submissions:
+        hosts === 0
+          ? []
+          : [
+              {
+                submission: 1,
+                conversation: 5,
+                request: f.host.requests("deliver")[0]?.params.request,
+                context: { channel, root: root.id },
+              },
+            ],
+    }),
+    wait: (_params, process) => {
+      if (++hosts === 1) {
+        queueMicrotask(() => process.exit(1, "Killed\n"));
+        return new Promise(() => {});
+      }
+      return { status: "done", answer: 5, text: "Done." };
+    },
+  });
+  f.desktop.headless = true;
+  const turn = f.deliver(resumedMention(mention));
+  await turn.run;
+  await expect(f.settled(turn)).resolves.toEqual({ ok: true });
+  expect(f.host.processes).toHaveLength(2);
+  expect(f.host.requests("deliver")).toHaveLength(1);
+  expect(f.host.requests("drop")).toEqual([]);
+  expect(f.host.requests("wait").map((item) => item.params.submission)).toEqual(
+    [1, 1],
+  );
+});
+
+it("withdraws a resumed mention Pi doesn't have yet under its own submission ID when the owner stops it", async () => {
+  const held = deferred<unknown>();
+  let delivers = 0;
+  const { host, desktop, deliver, settled } = setup({
+    // The resumed one waits in the host, as for a run in the other mode.
+    deliver: () =>
+      ++delivers === 1
+        ? { submission: 1, conversation: CONVERSATION }
+        : held.promise,
+    cancel: () => {
+      held.resolve(false);
+      return {};
+    },
+  });
+  desktop.headless = true;
+  await deliver({ type: "mention", event: reply("2", "@Pi look") }).run;
+  const mention = reply("3", "@Pi and this");
+  const interruptible = vi.fn<NonNullable<Delivery["interruptible"]>>();
+  const turn = deliver(resumedMention(mention), { interruptible });
+  await turn.run;
+  await vi.waitFor(() => expect(host.requests("deliver")).toHaveLength(2));
+  await interruptible.mock.calls[0]?.[0]();
+  const sent = host.requests("deliver")[1]?.params;
+  expect(sent?.request).toEqual(resumeId(mention));
+  expect(host.requests("cancel").map((r) => r.params)).toEqual([
+    { agent: self, key: sent?.key, request: sent?.request },
+  ]);
+  await expect(settled(turn)).resolves.toEqual({ ok: true });
 });
 
 it("reads a file a run an earlier app left names from its folder while Buzz reconnects", async () => {
@@ -3279,7 +3457,7 @@ it("hands over no queued mention of an agent removed while it waited", async () 
   runtime.sync([]);
   first.resolve({ submission: 1, conversation: CONVERSATION });
   await one.run;
-  await expect(settled(two)).resolves.toEqual({ ok: true });
+  await expect(settled(two)).resolves.toEqual({ ok: true, interrupted: true });
   expect(host.requests("deliver")).toHaveLength(1);
   expect(host.requests("open")).toHaveLength(1);
   expect(published).toEqual([]);
@@ -3299,7 +3477,7 @@ it("leaves a removed agent's turn in Pi's storage without a report", async () =>
   await turn.run;
   await vi.waitFor(() => expect(host.requests("wait")).toHaveLength(1));
   runtime.sync([]);
-  await expect(settled(turn)).resolves.toEqual({ ok: true });
+  await expect(settled(turn)).resolves.toEqual({ ok: true, interrupted: true });
   expect(host.requests("close")[0]?.params).toEqual({ agent: self });
   expect(published).toEqual([]);
 });

@@ -114,6 +114,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
   agents.register<Config>({
     supportsGuardedWake: true,
     id: TYPE_ID,
+    // buzz-agent-host resumes an interrupted mention as other harnesses do;
+    // the app's Pi continues its own runs.
+    ...(ctx.host.headless ? { resumes: true } : {}),
     hooks: { events: ["beforeTool", "afterTool"] },
     retire: (pubkey) => runtime.retire(pubkey),
     protection: true,

@@ -2,6 +2,7 @@ import { createInterface } from "node:readline/promises";
 import { nip19 } from "nostr-tools";
 import { communityDestination } from "../features/communities/destination";
 import { AgentStore, RollbackFailed } from "./agent-store";
+import { forgetHistory } from "./history";
 import { toolStatus } from "./node-host";
 import { acceptBatch } from "./profiles";
 import { pairAsTarget, parsePairingLink } from "./nip-ab";
@@ -115,9 +116,13 @@ async function remove(argument: string | undefined) {
   if (!pubkey) throw new Error(USAGE);
   const store = new AgentStore(root);
   await locked(store, async () => {
-    if (!(await store.entries()).some((agent) => agent.pubkey === pubkey))
-      throw new Error("No such agent on this host");
+    const agent = (await store.entries()).find(
+      (entry) => entry.pubkey === pubkey,
+    );
+    if (!agent) throw new Error("No such agent on this host");
     await store.remove(pubkey);
+    const kept = await forgetHistory(root, agent.pubkey, agent.tool);
+    if (kept) console.log(`Its conversations stay in ${kept}`);
     console.log("Removed. Restart `run` to stop it if it's running.");
   });
 }

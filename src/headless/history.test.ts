@@ -1,10 +1,17 @@
 // @vitest-environment node
-import { chmod, mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentStore } from "./agent-store";
-import { removeAgent } from "./history";
+import { forgetClosedPi, removeAgent } from "./history";
 
 const pubkey = "b".repeat(64);
 const other = "c".repeat(64);
@@ -78,4 +85,41 @@ it("test_removing_another_harness_agent_says_where_its_conversations_stay", asyn
       pubkey,
     ),
   ).toBe("/data/claude/projects");
+});
+
+it("test_a_removed_pi_agents_leftovers_wait_for_pi_to_release_its_lock", async () => {
+  const dir = await piFolder();
+  for (const name of [
+    `${pubkey}.sqlite`,
+    `${pubkey}.sqlite-wal`,
+    `${other}.sqlite`,
+  ])
+    await writeFile(join(dir, name), "");
+  await mkdir(join(dir, `${pubkey}.sqlite.lock`));
+  const forgetting = forgetClosedPi(pubkey, "buzz.pi/pi");
+  await new Promise((done) => setTimeout(done, 500));
+  // Pi still holds it: nothing is deleted, the lock least of all.
+  expect((await readdir(dir)).sort()).toEqual(
+    [
+      `${pubkey}.sqlite`,
+      `${pubkey}.sqlite-wal`,
+      `${pubkey}.sqlite.lock`,
+      `${other}.sqlite`,
+    ].sort(),
+  );
+  await rm(join(dir, `${pubkey}.sqlite.lock`), { recursive: true });
+  await forgetting;
+  expect(await readdir(dir)).toEqual([`${other}.sqlite`]);
+});
+
+it("test_a_pi_close_that_never_ends_leaves_the_files_and_lock", async () => {
+  const dir = await piFolder();
+  await writeFile(join(dir, `${pubkey}.sqlite`), "");
+  await mkdir(join(dir, `${pubkey}.sqlite.lock`));
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  await forgetClosedPi(pubkey, "buzz.pi/pi", 300);
+  expect(error).toHaveBeenCalled();
+  expect((await readdir(dir)).sort()).toEqual(
+    [`${pubkey}.sqlite`, `${pubkey}.sqlite.lock`].sort(),
+  );
 });

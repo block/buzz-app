@@ -18,7 +18,10 @@ export function watchArchive(
     await archives.refresh().catch(() => {});
     if (done || archives.state(pubkey) !== "archived") return;
     stop();
-    await removed();
+    // One agent's failure never stops the host's others.
+    await removed().catch((error) =>
+      console.error(`Could not stop removed agent ${pubkey}: ${String(error)}`),
+    );
   };
   const timer = setInterval(() => void check(), ARCHIVE_CHECK_MS);
   const stop = () => {

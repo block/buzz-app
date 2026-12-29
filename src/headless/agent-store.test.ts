@@ -189,3 +189,12 @@ it("test_lock_held_here_refuses_another_store_on_the_same_root", async () => {
   await release();
   await (await new AgentStore(root).lock())();
 });
+
+it("test_retiring_an_agent_remove_already_deleted_leaves_no_folder_or_marker", async () => {
+  const root = await mkdtemp(join(tmpdir(), "store-"));
+  const store = new AgentStore(root);
+  const pubkey = "e".repeat(64);
+  expect(await store.retire(pubkey)).toBe(false);
+  expect(await readdir(join(root, ".tmp"))).toEqual([]);
+  await expect(readdir(join(root, "agents", pubkey))).rejects.toThrow();
+});

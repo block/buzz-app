@@ -198,9 +198,18 @@ export class AgentStore {
   }
 
   /** Replaces the key of an agent its relay archived, so `run` never starts
-   * it again; only `remove` clears it. */
+   * it again; only `remove` clears it. Returns false when `remove` already
+   * deleted the agent, whose folder it doesn't recreate. */
   async retire(pubkey: string) {
-    await this.place(join(this.root, ".tmp"), pubkey, "key", REMOVED);
+    const tmp = join(this.root, ".tmp");
+    return this.place(tmp, pubkey, "key", REMOVED).then(
+      () => true,
+      async (error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+        await rm(join(tmp, `${pubkey}.key`), { force: true });
+        return false;
+      },
+    );
   }
 
   /** Deletes an agent's key, then the rest of it, so no grant outlives a

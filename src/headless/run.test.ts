@@ -8,6 +8,10 @@ const hoisted = vi.hoisted(() => ({
   busy: false,
   silentRelay: false,
   ready: Promise.resolve() as Promise<unknown>,
+  removed: new Map<string, () => Promise<void>>(),
+  retire: vi.fn(async (_pubkey: string): Promise<boolean> => true),
+  forget: vi.fn(async (_pubkey: string, _tool: string) => {}),
+  disposed: [] as string[],
   list: vi.fn(async () => [
     {
       pubkey: "b".repeat(64),
@@ -32,13 +36,24 @@ vi.mock("./agent-store", () => {
         return async () => {};
       };
       recover = async () => {};
+      retire = hoisted.retire;
       list = hoisted.list;
     },
   };
 });
 vi.mock("./agent-control", () => ({ secretOf: () => "s" }));
 vi.mock("./agent-signer", () => ({ agentSigner: () => ({}) }));
-vi.mock("./archive-watch", () => ({ watchArchive: () => () => {} }));
+vi.mock("./archive-watch", () => ({
+  watchArchive: (
+    _archives: unknown,
+    pubkey: string,
+    removed: () => Promise<void>,
+  ) => {
+    hoisted.removed.set(pubkey, removed);
+    return () => {};
+  },
+}));
+vi.mock("./history", () => ({ forgetClosedPi: hoisted.forget }));
 vi.mock("./attention-storage", () => ({
   attentionOnRelay: async () => ({ supported: true, kept: [] }),
 }));
@@ -79,7 +94,9 @@ vi.mock("./agent-connection", () => ({
     return {
       session: { archives: {} },
       origin: "https://relay.test",
-      dispose: async () => {},
+      dispose: async () => {
+        hoisted.disposed.push("agent");
+      },
     };
   },
 }));
@@ -201,4 +218,62 @@ it("test_sigterm_stops_a_host_whose_relay_never_answers_discovery", async () => 
   await running;
   hoisted.silentRelay = false;
   expect(connect).not.toHaveBeenCalled();
+});
+
+const two = [
+  {
+    pubkey: "b".repeat(64),
+    name: "Lime",
+    tool: "buzz.pi/pi",
+    auth: ["auth", "a".repeat(64), "", ""],
+  },
+  {
+    pubkey: "d".repeat(64),
+    name: "Fig",
+    tool: "buzz.pi/pi",
+    auth: ["auth", "a".repeat(64), "", ""],
+  },
+];
+
+const lime = two[0] as (typeof two)[number];
+
+async function removeOneOfTwo(retire: () => Promise<boolean>) {
+  const { run } = await import("./run");
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  process.env.BUZZ_RELAY_URL = "wss://relay.test";
+  hoisted.list.mockResolvedValue(two);
+  hoisted.removed.clear();
+  hoisted.disposed.length = 0;
+  hoisted.forget.mockClear();
+  hoisted.retire.mockImplementation(retire);
+  const running = run("/nowhere");
+  let ended = false;
+  void running.then(() => (ended = true));
+  await vi.waitFor(() => expect(hoisted.removed.size).toBe(2));
+  await hoisted.removed.get(lime.pubkey)?.();
+  expect(ended).toBe(false);
+  // The removed agent stopped and its survivor keeps running.
+  expect(hoisted.disposed).toHaveLength(1);
+  return { running, error };
+}
+
+it("test_an_agent_remove_already_deleted_stops_and_the_host_stays_up", async () => {
+  const { running } = await removeOneOfTwo(async () => false);
+  expect(hoisted.forget).toHaveBeenCalledWith(lime.pubkey, "buzz.pi/pi");
+  process.emit("SIGTERM");
+  await running;
+  expect(hoisted.disposed).toHaveLength(2);
+});
+
+it("test_an_agent_whose_removal_mark_fails_still_stops_and_the_host_stays_up", async () => {
+  const { running, error } = await removeOneOfTwo(async () => {
+    throw Object.assign(new Error("denied"), { code: "EACCES" });
+  });
+  expect(error).toHaveBeenCalledWith(
+    "Lime could not be marked removed: Error: denied",
+  );
+  expect(hoisted.forget).not.toHaveBeenCalled();
+  process.emit("SIGTERM");
+  await running;
 });

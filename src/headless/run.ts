@@ -28,6 +28,7 @@ import { attentionOnRelay } from "./attention-storage";
 import { hostDecisions } from "./decisions";
 import { fileStorage } from "./file-storage";
 import { fileStore } from "./file-store";
+import { forgetClosedPi } from "./history";
 import { type HostedAgent, headlessNative } from "./native";
 import { nodeFileWrites, nodeHost } from "./node-host";
 import { postEvent } from "./profiles";
@@ -343,12 +344,22 @@ export async function run(root: string) {
       agent.pubkey,
       async () => {
         console.log(`${name} was removed from the community; stopping it`);
-        await store.retire(agent.pubkey);
         found.delete(agent.pubkey);
         teamsFound(community);
         agents = agents.filter((item) => item.pubkey !== agent.pubkey);
-        await shutdown();
+        // Marked at once, not after the offline grace, so a restart meanwhile
+        // can't start it; it stops even when the mark fails.
+        const closing = shutdown();
+        const retired = await store.retire(agent.pubkey).catch((error) => {
+          console.error(
+            `${name} could not be marked removed: ${String(error)}`,
+          );
+          return true;
+        });
+        await closing;
         await service.refresh();
+        // `remove` deleted it while Pi still ran, which can leave files behind.
+        if (!retired) await forgetClosedPi(agent.pubkey, agent.tool);
       },
     );
     return shutdown;

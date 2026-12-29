@@ -1044,6 +1044,9 @@ test.describe("Inline", () => {
     }
     expect((await address(page)).layer).toMatchObject({ rootId: root.id });
     await expect(thread(page)).toHaveAttribute("data-tall", "true");
+    // The profile takes focus a frame after it shows; a link focused before
+    // that would lose it.
+    await expect(profile(page)).toBeFocused();
     // From the mounted thread, the pull request replaces the profile.
     await activate(pullLink(thread(page)));
     await expect(pullHeading(github(page))).toBeVisible();

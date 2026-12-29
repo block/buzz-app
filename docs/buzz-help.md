@@ -107,6 +107,19 @@ if that desktop app is up and running.
   elsewhere and keep working while that computer is off, but can't open its
   files.
 - **Teams**: saved groups of agents that can be mentioned together and carry instructions.
+- **Groups**: named lists of people in a community, on the **Groups** page in
+  the sidebar's **Plugins** card. The Groups plugin is on by default; turn it
+  off in **Settings → Plugins → Manage plugins** to hide the page.
+  Anyone can make one and becomes its owner. Owners and admins add and remove
+  people and rename the group; owners can make others owners too. Anyone in a
+  group can leave it, except its only owner. Everyone in the community can see
+  who's in it, and the group page names whom to ask to join. Groups hold people
+  only, not agents, and never appear in the channel list. The relay must
+  support them. Where the relay supports mentioning groups, owners and admins
+  can open **Mention settings** from the group's ⋯ menu to let anyone mention the
+  group and to set the handle people use, such as `@design-team`. When
+  another service decides who's in a group, its page says so and shows no
+  members or member changes.
 - **Canvas**: shared Markdown notes for a channel.
 - **Memory**: an agent's own notes, shown in its **Memory** tab. For an agent
   that runs on this device, you can edit, add or delete entries there
@@ -147,7 +160,8 @@ if that desktop app is up and running.
   pane and order on this device after a restart, once their conversations are
   available. The side pane keeps its selection and whether it was shown or
   hidden. The main pane starts on the conversation unless you open a thread
-  link. Closed tabs stay closed; inline sheets do not reopen. Calls and apps
+  link. Closing a tab returns to the last one you viewed in its pane.
+  Closed tabs stay closed; inline sheets do not reopen. Calls and apps
   always open as tabs on the right. The **X** at the top right of the side pane
   closes all of its tabs; tabs in the main pane stay open, and unsent drafts
   are kept.
@@ -171,8 +185,9 @@ if that desktop app is up and running.
   **Small** (default), **Medium** and **Large**. Interface size scales them with
   the text.
 - **Left Sidebar**: a stack of cards. The **Plugins** card includes your pinned
-  plugin pages. Open **All plugins** to find other pages, pin or unpin a plugin,
-  or reorder your pins. Then come **Solo**,
+  plugin pages, such as **Agents** and **Workflows**. Open **All plugins** to
+  find other pages, pin or unpin a plugin, or reorder your pins. Then come
+  **Solo**,
   **Favorites**, your workspaces (which organize groups of channels/chats/dms),
   **Team** and **Direct messages**, with "new" buttons for creating more of the
   same. Cards that plugins add, including extra Solo sections, start at the
@@ -202,6 +217,13 @@ if that desktop app is up and running.
     Settings and also available in **Personal space**.
   - **Community admin**: **Membership** for owners and admins: members,
     roles and, on relays that support it, **Make maintainer**.
+  - **Moderation** (desktop only, relay staff only): **Reports**, **Feedback**
+    and **Communities**, plus **Staff** and **Backfills** for operators. They
+    show only when the relay says you're staff and its admin host answers. If
+    they're missing, check that you can reach the admin host (it may need a
+    VPN), then reopen Settings. Where the relay's admin sign-in is turned off,
+    everyone who can reach the admin host sees **Reports**, **Feedback** and
+    **Communities**, read-only.
   - **Buzz**: **Identity**, **Security** (desktop only), **Appearance**,
     **Notifications**, **Shortcuts**, **Agent setup**, **Decisions API**,
     **Speech to text**, **External apps** and **Software updates**. In the
@@ -402,7 +424,8 @@ if that desktop app is up and running.
   menu adds it to the pin list, up to 250. Open **Channel actions → View
   pinned messages** to see the Pinned tab. The header pin appears when the
   channel has pins or the tab is open. The pin beside a message's timestamp
-  opens the same tab. Solo chats have no pins.
+  opens the same tab. Each pin shows its message with its photos, videos and
+  files; **Show full message** opens a long one. Solo chats have no pins.
   Anyone who can post can pin or unpin any message. Forum posts can't be
   pinned. A community that doesn't take pins refuses them, and Buzz says so.
   Agents pin with the `pin` tool.
@@ -562,6 +585,8 @@ if that desktop app is up and running.
   conversation; failed sends keep **Retry**. Sent previews let you reply in
   place. A thread preview’s **In #channel** link opens it beside its original
   message in that conversation.
+  **Sent** lists your latest 100 messages; **Load older** at the end shows
+  your latest 500.
 - **Charts.** With the Charts plugin on, a `buzz-chart` code block of JSON
   draws a chart, for example
   `{"version":1,"type":"bar","title":"…","x":"team","y":"issues","data":[…]}`.

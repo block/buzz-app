@@ -13,17 +13,27 @@ export const ResponseOwner = createContext<
       messageId: string;
       authorId: string;
       register: RegisterResponseBoundary | undefined;
+      keepMounted: (() => () => void) | undefined;
     }
   | undefined
 >(undefined);
 
 /** A response by another speaker ends the group at the message it follows. */
 export function useResponseSpeakers(entries: readonly { agent: string }[]) {
-  const { messageId, authorId, register } = useContext(ResponseOwner) ?? {};
+  const { messageId, authorId, register, keepMounted } =
+    useContext(ResponseOwner) ?? {};
   const foreign = entries.some((entry) => entry.agent !== authorId);
   useLayoutEffect(() => {
-    if (messageId && foreign) return register?.(messageId);
-  }, [messageId, foreign, register]);
+    if (!messageId || !foreign || !register) return;
+    // Evicting the request would remove the follow-up's byline. That height
+    // change can bring the request back into range and repeat indefinitely.
+    const release = keepMounted?.();
+    const unregister = register(messageId);
+    return () => {
+      unregister();
+      release?.();
+    };
+  }, [messageId, foreign, register, keepMounted]);
 }
 
 /** Count each response separately so removing one cannot hide another. */

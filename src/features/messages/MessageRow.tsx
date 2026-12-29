@@ -1898,6 +1898,7 @@ function MessageRowContent({
           messageId: row.id,
           authorId: row.authorId,
           register: registerResponseBoundary,
+          keepMounted: keepRowMounted,
         }}
       >
         <MessageGroupContext value={messageGroup}>

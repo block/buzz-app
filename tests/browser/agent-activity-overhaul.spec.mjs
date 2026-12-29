@@ -101,6 +101,42 @@ test.describe("author grouping across agent activity", () => {
       await expect(byline(followUp)).toBeVisible();
       await expect(avatar(followUp)).toBeVisible();
 
+      if (view === thread) {
+        // Move the request past the virtual list's buffer while the response
+        // still separates the two messages, then scroll back to read them.
+        for (let i = 0; i < 45; i++) {
+          app.append(
+            "primary",
+            "alpha",
+            `Later reply ${i}`,
+            true,
+            false,
+            root.id,
+          );
+        }
+        const last = thread.getByText("Later reply 44", { exact: true });
+        await expect(last).toBeInViewport();
+        const readRequest = async () => {
+          await thread.evaluate((pane) => {
+            pane.scrollTop = 0;
+          });
+          await expect(working).toBeInViewport();
+          await expect(byline(followUp)).toBeInViewport();
+          await expect(avatar(followUp)).toBeInViewport();
+        };
+        await readRequest();
+        await settle(page, thread);
+        await thread.evaluate(async (pane) => {
+          const bottom = pane.scrollHeight - pane.clientHeight;
+          for (let top = 0; top < bottom; top += 10) {
+            pane.scrollTop = top;
+            await new Promise(requestAnimationFrame);
+          }
+        });
+        await expect(last).toBeInViewport();
+        await readRequest();
+      }
+
       report("turn_completed", 2, {});
       await expect(activity).toHaveCount(0);
       await assertGrouped(request, followUp);

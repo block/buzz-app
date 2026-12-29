@@ -94,12 +94,18 @@ beforeEach(() => {
   });
 });
 
-/** Waits until Enter takes a row that just arrived. */
-const afterShift = () =>
-  act(async () => {
-    if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(SHIFT_GUARD_MS);
-    else await new Promise((done) => setTimeout(done, SHIFT_GUARD_MS));
-  });
+/** Waits for a highlighted row, then until Enter takes one that just arrived.
+ * Real timers can fire a little early by the clock the guard reads. */
+const afterShift = async () => {
+  if (vi.isFakeTimers()) {
+    await act(async () => vi.advanceTimersByTimeAsync(SHIFT_GUARD_MS));
+    return;
+  }
+  await screen.findByRole("option", { selected: true });
+  await act(
+    () => new Promise<void>((done) => setTimeout(done, SHIFT_GUARD_MS + 20)),
+  );
+};
 afterEach(() => {
   vi.unstubAllGlobals();
   cleanup();
@@ -11648,6 +11654,7 @@ it("keeps Enter off a section holding the letters only in order while a person i
     expect(openSection).not.toHaveBeenCalled();
     expect(openNewMessage).not.toHaveBeenCalled();
     await act(async () => answer());
+    await screen.findByRole("option", { name: /Champa Rao/ });
     await afterShift();
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
       key: "Enter",

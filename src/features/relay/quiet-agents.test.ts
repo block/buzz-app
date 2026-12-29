@@ -614,8 +614,14 @@ it("a quiet post cannot bring back a read thread or Solo chat in Activity", asyn
     ["broadcast", "1"],
   ]);
   rows.push(
-    threadRow(root.id, "room", { preview: quiet.id }),
-    conversationRow("solo", { kind: "solo", preview: update.id }),
+    {
+      ...threadRow(root.id, "room", { preview: quiet.id }),
+      read_through: { id: root.id, at: 10 },
+    },
+    {
+      ...conversationRow("solo", { kind: "solo", preview: update.id }),
+      read_through: { id: null, at: 10 },
+    },
   );
   await h.profiles();
   h.emit([

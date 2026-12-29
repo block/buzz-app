@@ -48,7 +48,6 @@ async function setup(
   const store = createActivityStore({
     host: relay.host,
     storage,
-    nipRsSettled: true,
   });
   stores.push(store);
   await store.sync();
@@ -80,7 +79,6 @@ async function restart(
   const store = createActivityStore({
     host: relay.host,
     storage,
-    nipRsSettled: true,
   });
   stores.push(store);
   await store.sync();
@@ -287,7 +285,6 @@ it("keeps the marker from before a two-conversation mute when the second conflic
   const store = createActivityStore({
     host: relay.host,
     storage,
-    nipRsSettled: true,
   });
   stores.push(store);
   await store.sync();
@@ -574,7 +571,6 @@ it("bindRelayActivity sends a confirmed mute after a failed preferences refresh"
   const store = createActivityStore({
     host: relay.host,
     storage: movedStorage(),
-    nipRsSettled: true,
   });
   stores.push(store);
 

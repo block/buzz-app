@@ -234,9 +234,8 @@ export function disposeStores() {
  * the carryover settled, so marks go out. */
 export function loaded(
   rows: unknown[] = [conversationRow(CHANNEL), threadRow(ROOT, CHANNEL)],
-  options: { carried?: boolean; nipRsSettled?: boolean } = {
+  options: { carried?: boolean } = {
     carried: true,
-    nipRsSettled: true,
   },
 ) {
   const relay = scriptedRelay();

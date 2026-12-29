@@ -780,7 +780,6 @@ it.each([1, 0])(
 it("a mark does not wait for a follow being sent", async () => {
   const h = harness();
   h.store.setCarried();
-  h.store.setNipRsSettled();
   h.relay.read(page([], 3));
   await h.follows.read();
   const held = holdWrites(h.relay);
@@ -798,7 +797,6 @@ it("a mark does not wait for a follow being sent", async () => {
 it("a follow's Activity read covers the one a mark was waiting for", async () => {
   const h = harness({}, { followSync: true }, 1_000);
   h.store.setCarried();
-  h.store.setNipRsSettled();
   h.relay.read(page([], 3));
   await h.follows.read();
   h.relay.write({ outcomes: ["applied"], rows: [] });
@@ -872,7 +870,6 @@ it("reconnect clears network and 5xx backoff for reads and writes after the spre
   vi.setSystemTime(1_000_000);
   const h = boundRelay();
   h.store.setCarried(true);
-  h.store.setNipRsSettled(true);
   h.channels.push({ id: CHANNEL, dm: false });
   h.known.confirmed = true;
   await h.settle();

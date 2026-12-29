@@ -1,6 +1,19 @@
-import { afterEach, assert, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, onTestFinished, vi } from "vitest";
 import type { ReadFilter, RelayEvent } from "./events";
-import type { LiveCallbacks } from "./live";
+import type { LiveCallbacks, LiveProvenance } from "./live";
+import {
+  signReadState,
+  // @ts-expect-error Test the production Node codec with disposable identities.
+} from "../../../browser-host/read-state.mjs";
+import type { ActivityApiHost } from "./activity-api";
+import type { ReadStateSigning } from "./read-state-host";
+import { memoryThreadFollows } from "./thread-follows";
+import {
+  conversationRow,
+  memoryStorage,
+  threadRow,
+  totals,
+} from "./activity-relay-fixture";
 import { createRelaySession, UNREAD_BACKSTOP_INTERVAL } from "./session";
 import {
   newReadJournal,
@@ -1843,4 +1856,315 @@ it("renaming a channel does not move the batches, so they keep their bounds", as
     recent - 960,
     recent - 960,
   ]);
+});
+
+/** A start after time away, on a relay with `/buzz/v1`: `count` channels, one
+ * unread there and one unread thread, both by messages only a read by id
+ * finds. `carried`: the one-time move from NIP-RS is done. */
+function away({
+  count = 300,
+  carried = true,
+  mode = "on" as "on" | "shadow",
+} = {}) {
+  vi.useFakeTimers();
+  const [viewer, relay, peer] = [keypair(), keypair(), keypair()];
+  const root = message(viewer, "room-1", "my question", 50);
+  const reply = message(peer, "room-1", "an answer", 60, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const older = message(peer, "room-2", "read before", 70);
+  const newer = message(peer, "room-2", "missed", 80);
+  const channels = Array.from({ length: count }, (_, i) => `room-${i}`).flatMap(
+    (id) => [
+      roster(relay, id, [viewer.pubkey], 10),
+      metadata(relay, id, id, 10),
+    ],
+  );
+  const stored: RelayEvent[] = [root, reply, older, newer];
+  const reads: string[] = [];
+  let writes = Promise.resolve();
+  let journal: ReadJournal | undefined;
+  const intents: unknown[] = [];
+  let live: LiveCallbacks | undefined;
+  const query = async (filters: readonly ReadFilter[]) => {
+    for (const filter of filters)
+      reads.push(
+        filter.kinds?.includes(30078)
+          ? "read-state"
+          : filter.ids
+            ? "by-id"
+            : filter["#h"] && filter.include_aux && !filter["#e"]
+              ? "sweep"
+              : filter.kinds?.includes(40003)
+                ? "edits"
+                : "other",
+      );
+    if (filters.some(({ kinds }) => kinds?.includes(39002))) return channels;
+    return stored.filter((event) =>
+      filters.some(
+        ({ ids, kinds, ...filter }) =>
+          ids?.includes(event.id) ||
+          (kinds?.includes(event.kind) &&
+            event.tags.some(
+              ([name, id]) => name === "e" && filter["#e"]?.includes(id ?? ""),
+            )),
+      ),
+    );
+  };
+  const rows: Record<string, unknown>[] = [
+    {
+      ...conversationRow("room-2", { preview: newer.id, createdAt: 80 }),
+      unread_from: newer.id,
+      read_through: { id: older.id, at: 70 },
+    },
+    {
+      ...threadRow(root.id, "room-1", { preview: reply.id }),
+      read_through: { id: root.id, at: 50 },
+    },
+  ];
+  const activityApi: ActivityApiHost = {
+    async request(_path, body) {
+      if (body !== undefined) {
+        intents.push(...(body as { intents: unknown[] }).intents);
+        await writes;
+      }
+      return Response.json(
+        body === undefined
+          ? {
+              rows,
+              totals: totals({ channel: 1, thread: 1 }),
+              marker: "100.6",
+              next: null,
+            }
+          : {
+              outcomes: (body as { intents: unknown[] }).intents.map(
+                () => "applied",
+              ),
+              rows: [],
+            },
+      );
+    },
+  };
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      query,
+      media: () => undefined,
+      readState: {
+        communityId: "test-community",
+        decode: async () => [],
+        sign: async (intent: ReadStateSigning) =>
+          signReadState(intent, viewer.secret),
+        publish: async () => {},
+      },
+      readStateSnapshot: () =>
+        query([{ kinds: [30078], authors: [viewer.pubkey], limit: 500 }]),
+      activityApi,
+      subscribe(callbacks) {
+        live = callbacks;
+        return { update() {}, retry() {}, dispose() {} };
+      },
+    },
+    {
+      activityMode: mode,
+      activityStorage: memoryStorage(undefined, {
+        v: 1,
+        carried,
+        mutesMoved: carried,
+      }),
+      readStateFloor: () => 0,
+      outboxStorage: { load: () => [], save() {} },
+      threadFollows: memoryThreadFollows(),
+      readStateStorage: {
+        capture: async () => structuredClone(journal),
+        async update(change) {
+          journal = readJournal(change(journal), viewer.pubkey);
+          return journal;
+        },
+        close() {},
+      },
+    },
+  );
+  owners.push(owner);
+  live?.receive(channels);
+  const { unread } = owner.session;
+  const stop = unread.subscribeInbox(() => {});
+  onTestFinished(() => {
+    stop();
+    vi.useRealTimers();
+  });
+  const connect = () => {
+    assert(live);
+    live.state({ status: "retrying", routes: [] });
+    live.state({ status: "connected", routes: [] });
+    live.established();
+  };
+  return {
+    unread,
+    ...{ root, reply, older, newer, rows, reads, intents, connect },
+    ...{ viewer, relay, peer, stored },
+    receive: (events: readonly RelayEvent[], provenance?: LiveProvenance) =>
+      live?.receive(events, provenance),
+    /** No mark is answered from now on. */
+    holdWrites() {
+      writes = new Promise(() => {});
+    },
+    recover: () => live?.recover?.(),
+    async start() {
+      connect();
+      await unread.ensure();
+      await vi.advanceTimersByTimeAsync(20_000);
+    },
+    /** The NIP-RS and cross-channel reads since the last call. */
+    swept: () =>
+      reads
+        .splice(0)
+        .filter((kind) => kind === "read-state" || kind === "sweep"),
+    room: () => unread.snapshot({ kind: "channel", channelId: "room-2" }),
+    journal: () => journal,
+  };
+}
+
+it("once the relay holds read state, a start, a reconnect and the backstop read no NIP-RS and sample no channels, and what is unread still shows", async () => {
+  const h = away();
+  await h.start();
+  expect(h.swept()).toEqual([]);
+  expect(h.unread.sync()).toMatchObject({ completeness: "snapshot" });
+  expect(h.unread.inbox()).toMatchObject({
+    status: "ready",
+    items: [{ target: { rootId: h.root.id }, preview: "an answer" }],
+  });
+
+  h.connect();
+  await vi.advanceTimersByTimeAsync(20_000);
+  await vi.advanceTimersByTimeAsync(UNREAD_BACKSTOP_INTERVAL);
+  h.recover();
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(h.swept()).toEqual([]);
+  expect(h.unread.inbox().items).toMatchObject([
+    { target: { rootId: h.root.id }, unreadCount: 1 },
+  ]);
+});
+
+it.each([
+  ["in shadow mode", { mode: "shadow" }],
+  ["before the move from NIP-RS is done", { carried: false }],
+] as const)("%s, a start still reads both", async (_, options) => {
+  const h = away(options);
+  await h.start();
+  expect(new Set(h.swept())).toEqual(new Set(["read-state", "sweep"]));
+});
+
+it("places what is new from the relay's row, and marks go out at once", async () => {
+  const h = away({ count: 3 });
+  await h.start();
+  // As when the conversation opens and its history loads.
+  h.receive([h.older, h.newer]);
+  const unread = () =>
+    [h.older, h.newer].map(({ id }) => h.unread.attention("room-2", id).unread);
+  expect(unread()).toEqual([false, true]);
+  expect(h.unread.attention("room-2", h.older.id).prefixRead).toBe(true);
+  expect(h.room()).toMatchObject({ sampled: true, oldestUnreadId: h.newer.id });
+  expect(h.unread.threadReadThrough("room-1", h.root.id)).toBe(50);
+
+  await h.unread.markChannelRead("room-2");
+  expect(unread()).toEqual([false, false]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.intents).toMatchObject([
+    { type: "mark_through", message_id: h.newer.id },
+  ]);
+
+  // Marked unread on another device, from an older message.
+  h.rows[0] = {
+    ...conversationRow("room-2", { preview: h.newer.id, createdAt: 80 }),
+    unread_from: h.older.id,
+    read_through: { id: h.older.id, at: 70 },
+  };
+  await h.unread.refresh();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(unread()).toEqual([true, true]);
+  expect(h.room().oldestUnreadId).toBe(h.older.id);
+  expect(h.swept()).toEqual([]);
+});
+
+it("a mark the relay has not answered yet leaves what was read here read, through a new message", async () => {
+  const h = away({ count: 3 });
+  h.rows[0] = {
+    ...conversationRow("room-2", { preview: h.newer.id, createdAt: 80 }),
+    unread_from: h.older.id,
+    read_through: { id: null, at: 60 },
+  };
+  await h.start();
+  h.receive([h.older, h.newer]);
+  const unread = (id: string) => h.unread.attention("room-2", id).unread;
+  expect(unread(h.older.id)).toBe(true);
+  h.holdWrites();
+  await h.unread.markChannelRead("room-2");
+  const next = message(
+    h.peer,
+    "room-2",
+    "after",
+    Math.ceil(Date.now() / 1_000) + 5,
+  );
+  h.receive([next], { phase: "live", channelId: "room-2" });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect([h.older, h.newer, next].map(({ id }) => unread(id))).toEqual([
+    false,
+    false,
+    true,
+  ]);
+});
+
+it("a message deleted during a dropped connection leaves Activity", async () => {
+  const h = away({ count: 3 });
+  await h.start();
+  expect(h.unread.inbox().items).toHaveLength(1);
+  h.stored.push(
+    signed(h.peer, {
+      kind: 5,
+      created_at: 61,
+      content: "",
+      tags: [
+        ["h", "room-1"],
+        ["e", h.reply.id],
+      ],
+    }),
+  );
+  h.connect();
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(h.unread.inbox().items).toEqual([]);
+});
+
+it("a channel left and joined again shows its unread thread again", async () => {
+  const h = away({ count: 3 });
+  await h.start();
+  const roots = () =>
+    h.unread
+      .inbox()
+      .items.map(({ target }) => "rootId" in target && target.rootId);
+  expect(roots()).toEqual([h.root.id]);
+  const join = async (members: string[], at: number) => {
+    h.receive([roster(h.relay, "room-1", members, at)]);
+    await vi.advanceTimersByTimeAsync(5_000);
+  };
+  await join([h.peer.pubkey], 20);
+  expect(roots()).toEqual([]);
+  await join([h.peer.pubkey, h.viewer.pubkey], 30);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(roots()).toEqual([h.root.id]);
+});
+
+it("a channel marked unread reaches clients that only read NIP-RS, reading it first", async () => {
+  const h = away({ count: 3 });
+  await h.start();
+  const channelId = "room-0";
+  await h.unread.markUnreadLocal({ kind: "channel", channelId });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.intents).toMatchObject([
+    { type: "mark_unread", target: { channel_id: channelId } },
+  ]);
+  expect(h.swept()).toEqual(["read-state"]);
+  expect(h.journal()?.state.overrides[channelId]).toBeDefined();
+  expect(h.journal()?.localUnread).toEqual({});
 });

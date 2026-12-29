@@ -998,6 +998,43 @@ it("startup gate: a tap after complete recovery works, and a new writer starts c
   expect(again.read().get(K)).toBe(false);
 });
 
+it("opened from the saved choices, reads the account once, for the first tap", async () => {
+  const r = relay();
+  const disk = memoryStorage();
+  const first = setup(r, { now: 1000 }, { storage: disk.storage });
+  await first.refresh();
+  await first.set(K, true);
+  await first.flush();
+  first.dispose();
+  const beforeRead = vi.fn(async () => {});
+  const sync = setup(r, { now: 1001 }, { storage: disk.storage, beforeRead });
+  await sync.open();
+  expect(sync.read().get(K)).toBe(true);
+  expect(sync.snapshot().status).toBe("synchronized");
+  expect(beforeRead).not.toHaveBeenCalled();
+  await sync.set(K, false);
+  expect(beforeRead).toHaveBeenCalledTimes(1);
+  await sync.flush();
+  expect(await fresh(r)).toBe(false);
+  sync.dispose();
+});
+
+it("opening with a choice still to send reads the account at once", async () => {
+  const r = relay();
+  const disk = memoryStorage();
+  const first = setup(r, { now: 1000 }, { storage: disk.storage });
+  await first.refresh();
+  await first.set(K, true);
+  first.dispose();
+  const beforeRead = vi.fn(async () => {});
+  const sync = setup(r, { now: 1001 }, { storage: disk.storage, beforeRead });
+  await sync.open();
+  expect(beforeRead).toHaveBeenCalled();
+  await sync.flush();
+  expect(await fresh(r)).toBe(true);
+  sync.dispose();
+});
+
 it("startup gate: a reconnect's complete snapshot opens the gate without a follow retry", async () => {
   const r = relay();
   let repair!: (events: readonly RelayEvent[], complete: boolean) => void;

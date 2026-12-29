@@ -1013,6 +1013,18 @@ export function createReadState({
       void flush();
     }, debounceMs);
   }
+  /** Healthy again without a read: anything unsent is sent. */
+  function settleSaves(completeness = snapshot.completeness) {
+    if (!journal) return;
+    const pending =
+      journal.pending || journal.revision > journal.acceptedRevision;
+    health({
+      status: pending ? "pending" : "reconciled",
+      completeness,
+      error: undefined,
+    });
+    if (pending) schedule();
+  }
   async function decode(events: readonly RelayEvent[], signal: AbortSignal) {
     if (!host) throw new Error("Read-state decoding unsupported by this host");
     const selected = new Map<string, RelayEvent>();
@@ -2673,6 +2685,35 @@ export function createReadState({
         pendingLocalUnread.delete(attempt);
       }
     },
+    /** Sends a channel mark unread saved before a complete load, for the
+     * clients that only read NIP-RS: takes that load, then moves the mark, if
+     * it still stands, to the synced groups. One that can't sync stays here. */
+    async syncLocalUnread(key: string, revision: number) {
+      if (snapshot.completeness !== "snapshot") await refresh("foreground");
+      await queue(async () => {
+        if (!journal || closed) return;
+        let synced = false;
+        await save((current) => {
+          synced = false;
+          if (ownValue(current.localUnread, key) !== revision) return current;
+          const groups = changeGroups(current, key, true, []);
+          if (!groups) return current;
+          synced = true;
+          const localUnread = { ...current.localUnread };
+          delete localUnread[key];
+          return {
+            ...current,
+            revision: current.revision + 1,
+            state: groups,
+            localUnread,
+            localCovers: keptCovers(current.localCovers ?? {}, localUnread),
+          };
+        });
+        if (!synced) return;
+        health({ status: "pending", error: undefined });
+        schedule();
+      });
+    },
     accept(events: readonly RelayEvent[]) {
       if (
         closed ||
@@ -2736,20 +2777,27 @@ export function createReadState({
           return false;
         resumable = undefined;
         observationOwed = false;
-        const pending =
-          journal.pending || journal.revision > journal.acceptedRevision;
-        health({
-          status: pending ? "pending" : "reconciled",
-          completeness,
-          error: undefined,
-        });
-        if (pending) schedule();
+        settleSaves(completeness);
         return true;
       })
         .catch(() => false)
         .then((resumed) =>
           resumed || closed || generation !== epoch ? undefined : refresh(),
         );
+    },
+    /** In place of a read, while the relay's own list holds read positions:
+     * sends what a restart or a drop left unsent, and asks for no other
+     * device's markers. Completeness stays unknown, so what needs a complete
+     * load still takes one first. */
+    resumeSaves(): Promise<void> {
+      if (closed || !host) return Promise.resolve();
+      const generation = epoch;
+      return queue(async () => {
+        await ready;
+        if (!journal || closed || generation !== epoch) return;
+        observationOwed = false;
+        settleSaves();
+      }).catch(() => undefined);
     },
     dispose() {
       closed = true;

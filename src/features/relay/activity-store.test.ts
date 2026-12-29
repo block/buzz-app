@@ -220,7 +220,6 @@ async function holding(rows = [conversationRow(CHANNEL)]) {
   const store = createTestStore({
     host: relay.host,
     storage,
-    nipRsSettled: true,
   });
   await store.sync();
   return { relay, storage, store };
@@ -476,7 +475,6 @@ test("a message you send leaves a row marked unread from a message unread until 
     host: relay.host,
     storage: memoryStorage(),
     carried: true,
-    nipRsSettled: true,
     postWriteSyncDebounceMs: POST_WRITE_SYNC_DEBOUNCE_MS,
   });
   await store.sync();
@@ -525,7 +523,6 @@ test.each([
       host: relay.host,
       storage: memoryStorage(),
       carried: true,
-      nipRsSettled: true,
       postWriteSyncDebounceMs: POST_WRITE_SYNC_DEBOUNCE_MS,
     });
     await store.sync();
@@ -675,7 +672,6 @@ test.each([true, false])(
         host: tagged.host,
         storage: memoryStorage(),
         carried: true,
-        nipRsSettled: true,
       });
       await store.sync();
       expect(store.snapshot().totals?.mention).toBe(1);
@@ -1145,7 +1141,7 @@ test("a full or blocked storage keeps the list in memory only", async () => {
   expect(() => storage.clear()).not.toThrow();
 });
 
-test("writes are held with optimistic rows until both carried and nipRsSettled open, then flush in order <=100 per request", async () => {
+test("writes are held with optimistic rows until carried, then flush in order <=100 per request", async () => {
   const relay = scriptedRelay();
   relay.read(
     firstPage([conversationRow(CHANNEL), conversationRow(DM, { kind: "dm" })]),
@@ -1174,13 +1170,7 @@ test("writes are held with optimistic rows until both carried and nipRsSettled o
   expect(store.heldCount).toBe(150);
   expect(relay.writes()).toEqual([]);
 
-  // Opening only one gate still holds.
-  store.setNipRsSettled(true);
-  await Promise.resolve();
-  expect(relay.writes()).toEqual([]);
-  expect(store.heldCount).toBe(150);
-
-  // Opening the second gate flushes in order, <=100 per request.
+  // The move from NIP-RS done, they flush in order, <=100 per request.
   relay.write(applied(100));
   relay.write(applied(50));
   relay.read({ rows: [], totals: null, marker: "101.0" });
@@ -1207,7 +1197,6 @@ test("held queue caps at 1,000 intents, dropping the oldest and their optimistic
     [conversationRow(CHANNEL), conversationRow(DM, { kind: "dm" })],
     {
       carried: false,
-      nipRsSettled: false,
     },
   );
   await store.sync();
@@ -1227,7 +1216,6 @@ test("held queue caps at 1,000 intents, dropping the oldest and their optimistic
   for (let batch = 0; batch < MAX_HELD_INTENTS / 100; batch++)
     relay.write(applied(100));
   relay.read({ rows: [], totals: null, marker: "101.0" });
-  store.setNipRsSettled(true);
   store.setCarried(true);
   await store.whenFlushed();
 
@@ -1248,7 +1236,6 @@ test("held queue caps at 1,000 intents, dropping the oldest and their optimistic
 test("a newer live message overrides a held mark_through in snapshot and during flush", async () => {
   const { relay, store } = loaded([conversationRow(CHANNEL)], {
     carried: false,
-    nipRsSettled: false,
   });
   await store.sync();
   await store.send([through(CHANNEL, hex("a"))]);
@@ -1264,7 +1251,6 @@ test("a newer live message overrides a held mark_through in snapshot and during 
   const held = holdWrites(relay);
   relay.write(applied(1));
   relay.read({ rows: [], totals: null, marker: "101.0" });
-  store.setNipRsSettled(true);
   store.setCarried(true);
   await vi.waitFor(() => expect(held.waiting()).toBe(true));
   expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(true);
@@ -1276,7 +1262,6 @@ test("a newer live message overrides a held mark_through in snapshot and during 
 test("a held mark still covers its row when your own message from elsewhere follows", async () => {
   const { relay, store } = loaded([conversationRow(CHANNEL)], {
     carried: false,
-    nipRsSettled: false,
   });
   await store.sync();
   await store.send([through(CHANNEL, hex("a"))]);
@@ -1340,7 +1325,6 @@ test.each(["before", "after"])(
       host: relay.host,
       storage: memoryStorage(),
       carried: true,
-      nipRsSettled: true,
       postWriteSyncDebounceMs: 1_000,
     });
     await store.sync();
@@ -1377,7 +1361,6 @@ test("a stream of your own messages from elsewhere never puts off asking the rel
     host: relay.host,
     storage: memoryStorage(),
     carried: true,
-    nipRsSettled: true,
     postWriteSyncDebounceMs: 1_000,
   });
   await store.sync();
@@ -1406,7 +1389,6 @@ test("short bursts of your own messages from elsewhere coalesce into one read, a
     host: burstRelay.host,
     storage: memoryStorage(),
     carried: true,
-    nipRsSettled: true,
     postWriteSyncDebounceMs: 1_000,
   });
   await burstStore.sync();
@@ -1424,7 +1406,6 @@ test("short bursts of your own messages from elsewhere coalesce into one read, a
     host: markRelay.host,
     storage: memoryStorage(),
     carried: true,
-    nipRsSettled: true,
     postWriteSyncDebounceMs: 1_000,
   });
   await markStore.sync();
@@ -1453,7 +1434,6 @@ test("a jittered deletion check coalesces with an earlier mark, yields to an ear
       host: relay.host,
       storage: memoryStorage(),
       carried: true,
-      nipRsSettled: true,
       postWriteSyncDebounceMs: POST_WRITE_SYNC_DEBOUNCE_MS,
       random: () => 0.95,
     });
@@ -1477,7 +1457,6 @@ test("a jittered deletion check coalesces with an earlier mark, yields to an ear
       host: relay.host,
       storage: memoryStorage(),
       carried: true,
-      nipRsSettled: true,
       postWriteSyncDebounceMs: POST_WRITE_SYNC_DEBOUNCE_MS,
       random: () => 0.95,
     });
@@ -1498,7 +1477,6 @@ test("a jittered deletion check coalesces with an earlier mark, yields to an ear
       host: relay.host,
       storage: memoryStorage(),
       carried: true,
-      nipRsSettled: true,
       postWriteSyncDebounceMs: POST_WRITE_SYNC_DEBOUNCE_MS,
       random: () => 0.95,
     });
@@ -2146,7 +2124,6 @@ test("a held since response preserves newer live updates and reconciles totals",
       host: relay.host,
       storage,
       carried: true,
-      nipRsSettled: true,
       postWriteSyncDebounceMs: 1_000,
     });
     await store.sync();
@@ -2284,7 +2261,6 @@ test("a held since response preserves newer live updates and reconciles totals",
       host: relay.host,
       storage: memoryStorage(),
       carried: true,
-      nipRsSettled: true,
     });
     await store.sync();
     expect(store.snapshot().rows.size).toBe(LIST_MAX_ROWS);
@@ -2378,7 +2354,6 @@ test("a held since response preserves newer live updates and reconciles totals",
       host: relay.host,
       storage: memoryStorage(),
       carried: true,
-      nipRsSettled: true,
       postWriteSyncDebounceMs: 1_000,
     });
     await store.sync();
@@ -2424,7 +2399,6 @@ test("a mute while a check is queued lets its refresh cover both, and a failed w
       host: relay.host,
       storage: memoryStorage(),
       carried: true,
-      nipRsSettled: true,
       postWriteSyncDebounceMs: 1_000,
     });
     await store.sync();
@@ -2509,7 +2483,6 @@ test("a mute while a check is queued lets its refresh cover both, and a failed w
       host: relay.host,
       storage: memoryStorage(),
       carried: true,
-      nipRsSettled: true,
       postWriteSyncDebounceMs: 1_000,
     });
     await store.sync();
@@ -2564,7 +2537,6 @@ test("a mute while a check is queued lets its refresh cover both, and a failed w
       host: relay.host,
       storage: memoryStorage(),
       carried: true,
-      nipRsSettled: true,
       postWriteSyncDebounceMs: 1_000,
     });
     await store.sync();
@@ -2608,7 +2580,6 @@ test("a mute while a check is queued lets its refresh cover both, and a failed w
 test("a since read returning a newer unread preview overrides a held mark_through", async () => {
   const { relay, store } = loaded([conversationRow(CHANNEL)], {
     carried: false,
-    nipRsSettled: false,
   });
   await store.sync();
   await store.send([through(CHANNEL, hex("a"))]);
@@ -2749,7 +2720,6 @@ test("a failed held-mark flush keeps only unknown and unsent batches for backoff
     ]),
   );
   relay.write({}, { status: 500 });
-  store.setNipRsSettled(true);
   store.setCarried(true);
   await store.whenFlushed();
 
@@ -2813,7 +2783,6 @@ test("appending during an in-flight held flush at the 1,000 cap never drops unse
   for (let b = 1; b < MAX_HELD_INTENTS / 100; b++) relay.write(applied(100));
   relay.write(applied(1));
   relay.read({ rows: [], totals: null, marker: "100.6" });
-  store.setNipRsSettled(true);
   store.setCarried(true);
   await vi.waitFor(() => expect(releaseFirstWrite).toBeDefined());
 
@@ -2880,7 +2849,6 @@ test("flushHeld does not retry an older unknown mark_through superseded by a lat
   // Opposite-direction writes on the same scope serialize: batch 1 sends the reads first,
   // retries one left unknown, and only sends mark_unread once they settle.
   relay.write({ outcomes: ["unknown", "unknown"], rows: [] });
-  store.setNipRsSettled(true);
   store.setCarried(true);
   await store.whenFlushed();
   expect(store.heldCount).toBe(3);
@@ -2971,7 +2939,6 @@ test("suppresses a held mark_unread once a later mark_through clears it even aft
     host: relay.host,
     storage: memoryStorage(),
     carried: false,
-    nipRsSettled: true,
   });
   await store.sync();
 
@@ -3081,7 +3048,6 @@ test("trims list to LIST_MAX_ROWS evicting oldest read unmuted rows on reads and
     host: relay.host,
     storage: memoryStorage(),
     carried: true,
-    nipRsSettled: true,
   });
   await store.sync();
   expect(store.snapshot().rows.size).toBe(LIST_MAX_ROWS);
@@ -3117,7 +3083,6 @@ test("only the latest LIST_MAX_ROWS distinct echoes stay fresh between list read
     host: relay.host,
     storage: memoryStorage(),
     carried: true,
-    nipRsSettled: true,
     postWriteSyncDebounceMs: 1000,
   });
   await store.sync();
@@ -3153,7 +3118,6 @@ test("healthSnapshot counts each write outcome, read kind and failure, and a mar
     host: relay.host,
     storage: memoryStorage(),
     carried: true,
-    nipRsSettled: true,
   });
   await store.sync();
   // A throttled read, then the retry finds the marker gone and fills again.
@@ -3205,7 +3169,7 @@ test("healthSnapshot counts each write outcome, read kind and failure, and a mar
 test("an HTTP 400 is terminal and does not stall the marks behind it", async () => {
   const { relay, store } = loaded(
     [conversationRow(CHANNEL), conversationRow(DM, { kind: "dm" })],
-    { carried: false, nipRsSettled: false },
+    { carried: false },
   );
   await store.sync();
   // Opposite directions on one scope go out as two POSTs.
@@ -3214,7 +3178,6 @@ test("an HTTP 400 is terminal and does not stall the marks behind it", async () 
   relay.write({ error: { code: "invalid_request" } }, { status: 400 });
   relay.write(applied(1, [conversationRow(CHANNEL)]));
   relay.read({ rows: [], totals: null, marker: "100.6" });
-  store.setNipRsSettled(true);
   store.settleCarryover();
   await store.whenFlushed();
 
@@ -3270,7 +3233,6 @@ test("a mark goes out at once, marks queued behind it share the next POST, and o
     host: relay.host,
     storage: memoryStorage(),
     carried: true,
-    nipRsSettled: true,
     postWriteSyncDebounceMs: POST_WRITE_SYNC_DEBOUNCE_MS,
   });
   await store.sync();
@@ -3326,7 +3288,6 @@ test("no-change since reads skip list persistence while changed reads persist", 
     host: relay.host,
     storage,
     carried: true,
-    nipRsSettled: true,
   });
   await store.sync();
   expect(listSaves).toBe(1);
@@ -3464,7 +3425,6 @@ test("marks held behind the move retry until they land", async () => {
     storage: memoryStorage(),
     random: () => 0,
     carried: false,
-    nipRsSettled: false,
   });
   await holdStore.sync();
   await holdStore.send([through(CHANNEL, hex("a"))]);
@@ -3473,7 +3433,6 @@ test("marks held behind the move retry until they land", async () => {
   }
   holdRelay.write(applied(1, [conversationRow(CHANNEL, { unread: false })]));
   holdRelay.read({ rows: [], totals: null, marker: "100.6" });
-  holdStore.setNipRsSettled(true);
   holdStore.setCarried(true);
   for (let i = 0; i < 11; i++) {
     await vi.advanceTimersByTimeAsync(5 * 60_000);
@@ -3491,7 +3450,6 @@ test("a POST echo never overwrites a newer since row", async () => {
     host: echoRelay.host,
     storage: memoryStorage(),
     carried: true,
-    nipRsSettled: true,
   });
   await echoStore.sync();
   const writeGate = holdWrites(echoRelay);
@@ -3734,7 +3692,6 @@ test("a live message arriving during an in-flight read merges onto a newly liste
     host: relay.host,
     storage: memoryStorage(),
     carried: true,
-    nipRsSettled: true,
   });
   await store.sync();
   expect(row(store, `dm:${DM}`)).toBeUndefined();
@@ -3809,7 +3766,6 @@ test("a live message arriving during an in-flight read merges onto a newly liste
     host: nullRelay.host,
     storage: memoryStorage(),
     carried: true,
-    nipRsSettled: true,
   });
   await nullStore.sync();
 

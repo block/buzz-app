@@ -167,7 +167,6 @@ async function setup(
     host: relay.host,
     storage: memoryStorage(saved),
     carried,
-    nipRsSettled: true,
   });
   if (carried) store.settleCarryover();
   const base = nipRs();

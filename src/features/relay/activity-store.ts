@@ -228,8 +228,6 @@ export type ActivityStoreOptions = Readonly<{
   random?: () => number;
   /** Initial carryover gate (default `false`: writes held until opened). */
   carried?: boolean;
-  /** Initial NIP-RS settled gate (default `false`: writes held until opened). */
-  nipRsSettled?: boolean;
   /** Debounce delay before the post-write `since` read refreshes totals
    * (default `POST_WRITE_SYNC_DEBOUNCE_MS`; 0 reads immediately). */
   postWriteSyncDebounceMs?: number;
@@ -280,7 +278,7 @@ type HeldIntent = {
   /** Queue order, so carryover can tell marks queued before a plan pass. */
   seq: number;
   intent: ReadIntent;
-  /** Queued while writes were held behind carryover/NIP-RS settle (retried
+  /** Queued while writes were held behind carryover (retried
    * without the open-write attempt cap). */
   duringHold?: true | undefined;
   attempts?: number | undefined;
@@ -525,7 +523,14 @@ class ActivityList {
     const unread = message.own
       ? row.unread && (!message.sentHere || !!row.unreadFrom)
       : row.unread || !row.muted;
-    const next = { ...row, at, preview: { id, pubkey, createdAt }, unread };
+    const next = {
+      ...row,
+      at,
+      preview: { id, pubkey, createdAt },
+      unread,
+      // Sending here reads through it, so the next message starts there.
+      ...(message.own && message.sentHere && !unread && { readThrough: id }),
+    };
     if (!unread && (row.unread || readHere.has(row))) readHere.add(next);
     this.put(next, true);
     return next;
@@ -630,7 +635,6 @@ export class ActivityStore {
   private rewoundMarker: { marker: string | null } | undefined;
   private flagsOwed = false;
   private flagsQueued = false;
-  private nipRsSettled: boolean;
   private heldSeq = 0;
   private held: HeldIntent[] = [];
   private heldInFlight: HeldIntent[] = [];
@@ -720,7 +724,6 @@ export class ActivityStore {
     now,
     random,
     carried,
-    nipRsSettled = false,
     postWriteSyncDebounceMs = POST_WRITE_SYNC_DEBOUNCE_MS,
   }: ActivityStoreOptions) {
     this.host = host;
@@ -734,7 +737,6 @@ export class ActivityStore {
     this.carryImport = flags.carryImport;
     this._pendingMutes = flags.pendingMutes;
     this._preferredMutes = flags.preferredMutes;
-    this.nipRsSettled = nipRsSettled;
     let rawSaved: unknown;
     try {
       rawSaved = storage.load();
@@ -771,6 +773,21 @@ export class ActivityStore {
 
   get isRefreshed() {
     return this.refreshed;
+  }
+
+  /** Whether the latest list read failed; another is scheduled. */
+  get readFailed() {
+    return this.failures > 0;
+  }
+
+  /** Whether a mark made here on `target` still waits for the relay. */
+  hasPendingMark(target: ActivityTarget) {
+    if (!this.held.length && !this.heldInFlight.length) return false;
+    const scope = scopeKeyOf(target);
+    return [...this.heldInFlight, ...this.held].some(
+      ({ intent }) =>
+        intent.type.startsWith("mark_") && scopeKeyOf(intent.target) === scope,
+    );
   }
 
   /** Whether the relay applied this `mark_through` or `mark_unread`. */
@@ -952,8 +969,10 @@ export class ActivityStore {
     this.pendingMutesChanged();
   }
 
+  /** Marks wait only for the one-time move from NIP-RS, never for a later
+   * start to read NIP-RS again. */
   get writesOpen() {
-    return this.carried && this.nipRsSettled;
+    return this.carried;
   }
 
   get heldCount() {
@@ -1025,8 +1044,8 @@ export class ActivityStore {
     return this.sinceCompleted;
   }
 
-  /** Opens or closes the carryover write gate; flushes held intents once both
-   * gates are open. */
+  /** Opens or closes the carryover write gate; flushes held intents once it is
+   * open. */
   setCarried(value = true) {
     if (this.closed || this.carried === value) return;
     this.carried = value;
@@ -1048,8 +1067,7 @@ export class ActivityStore {
   /** Marks one-time NIP-RS carryover done, drops each held `mark_through` at
    * or before `heldCursor` on a scope the move just carried as unread (the
    * plan already reflected it, so sending it after `carry_unread` would clear
-   * the carry), persists the flag, and opens the write hold once NIP-RS has
-   * settled. */
+   * the carry), persists the flag, and opens the write hold. */
   settleCarryover(carriedScopes?: ReadonlySet<string>, heldCursor = 0) {
     if (this.closed || this.carried) return;
     this.carried = true;
@@ -1061,7 +1079,7 @@ export class ActivityStore {
         !carriedScopes.has(scopeKeyOf(entry.intent.target)),
     );
     this.persistFlags();
-    if (this.writesOpen) this.flushHeld();
+    this.flushHeld();
     this.emit();
   }
 
@@ -1070,14 +1088,6 @@ export class ActivityStore {
     if (this.closed || this.mutesMoved) return;
     this.mutesMoved = true;
     this.persistFlags();
-    this.emit();
-  }
-  /** Opens or closes the NIP-RS settled write gate; flushes held intents once
-   * both gates are open. */
-  setNipRsSettled(value = true) {
-    if (this.closed || this.nipRsSettled === value) return;
-    this.nipRsSettled = value;
-    if (this.writesOpen) this.flushHeld();
     this.emit();
   }
 

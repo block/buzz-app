@@ -263,6 +263,8 @@ export function createThreadFollowSync({
   // recovery; set also refuses while an owned head is unreadable. Cached
   // choices still display.
   let ready = false;
+  /** The startup read was left to the first tap (`open`). */
+  let deferred = false;
   let merged: ThreadFollows | undefined;
   /** The relay's own copy of the choices (`/buzz/v1`), when it keeps one. */
   let relay: RelayFollows | undefined;
@@ -761,6 +763,25 @@ export function createThreadFollowSync({
     )
       schedule(0);
   }
+  /** Starts from the saved choices, for a relay that keeps its own copy
+   * (`setRelay`): the account's are read by the first tap or send. Choices
+   * still to import, send or decode need that read now. */
+  async function open() {
+    if (closed) return;
+    await queue(load).catch(() => {});
+    if (
+      closed ||
+      !synced ||
+      !stored.imported ||
+      unreadable() ||
+      dirtySlots(stored.state).length ||
+      Object.keys(stored.state.packets).length
+    )
+      return refresh();
+    deferred = true;
+    complete = true;
+    settled();
+  }
   async function refresh() {
     if (closed) return;
     return queue(async () => {
@@ -846,8 +867,10 @@ export function createThreadFollowSync({
         emit();
         return Promise.resolve();
       }
-      // Local only: never queued behind signing, sending or reads (§3).
+      // Local only: never queued behind signing, sending or reads (§3), except
+      // the one read `open` left to the first tap.
       return (async () => {
+        if (!ready && snapshotted() && deferred) await refresh();
         // A relay without the snapshot keeps the tap as a local edit. Known
         // gap: a later full recovery can retire it if the bounded read missed
         // a newer own head.
@@ -897,6 +920,7 @@ export function createThreadFollowSync({
       await refresh();
       await flush();
     },
+    open,
     refresh,
     flush,
     /** Live own events: echoes and other devices' slots. */

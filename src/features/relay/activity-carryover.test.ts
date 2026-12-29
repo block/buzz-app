@@ -80,7 +80,6 @@ function makeStore(
   storage = memoryStorage(),
   options: {
     carried?: boolean;
-    nipRsSettled?: boolean;
     carryState?: boolean;
   } = {},
 ) {
@@ -658,7 +657,6 @@ it("keeps a held thread read acknowledged before the debounced refresh", async (
   const store = createTestStore({
     host: relay.host,
     storage: memoryStorage(),
-    nipRsSettled: true,
     postWriteSyncDebounceMs: 1000,
   });
   stores.push(store);

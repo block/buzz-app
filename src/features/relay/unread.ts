@@ -177,8 +177,23 @@ export type RelayUnreadMessages = Readonly<{
   has(messageId: string): boolean;
   /** Whether the relay has the channel, or its thread, marked unread. */
   marked(channelId: string, rootId: string): boolean;
-  /** A new value whenever `marked` may answer differently. */
-  rows(): unknown;
+  /** The relay's rows by key: a new map whenever any may differ. */
+  rows(): ReadonlyMap<string, ActivityRow> | undefined;
+  /** Whether the relay's list holds the read positions, its one-time move from
+   * NIP-RS done. This device then reads no other device's markers and samples
+   * no history to find unread messages. */
+  owns(): boolean;
+  /** The row a message's scope has, while the relay `owns` positions and has
+   * answered every mark made here on it. */
+  row(channelId: string, rootId?: string): ActivityRow | undefined;
+  /** The list's reads this session: how many landed, whether it is `fresh`
+   * from one, and whether the latest failed; and its unread mentions. */
+  list(): Readonly<{
+    landed: number;
+    fresh: boolean;
+    failed: boolean;
+    mentions?: readonly string[] | undefined;
+  }>;
 }>;
 /** Whether a channel's sidebar row shows unread. Opening a channel quiets
  * its row (`row`); a muted channel still shows its mentions and messages
@@ -745,6 +760,13 @@ export function createUnread({
    * repair has completed since. Live traffic marks evidence observed again
    * but does not pay this. */
   let owing = false;
+  /** The relay's list as last published, while it owns read positions. */
+  let relaySeen:
+    | (ReturnType<RelayUnreadMessages["list"]> & {
+        rows: ReturnType<RelayUnreadMessages["rows"]>;
+      })
+    | undefined;
+  const relayOwns = () => !!relayUnread?.owns();
   let error: string | undefined;
   let refresh: Promise<void> | undefined;
   const lifetime = new AbortController();
@@ -1489,10 +1511,26 @@ export function createUnread({
   /** Read-state health, with a follow publication error that happened after
    * its tap surfaced in the same notice. Stable while neither changes. */
   let shown:
-    | { reads: ReadSyncSnapshot; error?: string; out: ReadSyncSnapshot }
+    | {
+        /** This device's own state, and whether `reads` answers for it with
+         * the relay's list complete. */
+        local: ReadSyncSnapshot;
+        owned: boolean;
+        reads: ReadSyncSnapshot;
+        error?: string;
+        out: ReadSyncSnapshot;
+      }
     | undefined;
   function sync(): ReadSyncSnapshot {
-    const current = reads.snapshot();
+    const local = reads.snapshot();
+    // The relay's list is the whole read state: no marker can be missing.
+    const owned = relayOwns() && local.completeness !== "snapshot";
+    const current =
+      owned && shown?.local === local && shown.owned
+        ? shown.reads
+        : owned
+          ? { ...local, completeness: "snapshot" as const }
+          : local;
     const health = follows.syncHealth?.();
     const failed = health?.status === "failed";
     // Missing peer choices are a warning, not a failed read sync.
@@ -1509,6 +1547,8 @@ export function createUnread({
             : undefined;
     if (shown?.reads !== current || shown.error !== error)
       shown = {
+        local,
+        owned,
         reads: current,
         ...(error ? { error } : {}),
         out: error
@@ -1635,6 +1675,63 @@ export function createUnread({
       afterFrontier(entry, state, dm, seen, threadReadThrough)
     );
   }
+  /** How far the relay's row for a scope has read, by the messages' own times.
+   * Past `through` a message is unread when `exact`; otherwise the relay says
+   * nothing of it and this device's marks decide: it is newer than a read row,
+   * the relay never recorded a position, or the mark unread that moved it was
+   * made here, where each message read since is known. */
+  function relayPosition(channelId: string, rootId?: string) {
+    const row = relayUnread?.row(channelId, rootId);
+    // Until the relay answers a mark made here, its row names no message.
+    if (
+      !row ||
+      (row.unreadFrom
+        ? reads.localUnread(`msg:${row.unreadFrom}`)
+        : row.unread && markedHere(channelId, rootId))
+    )
+      return;
+    const at = (id: string | undefined) =>
+      id === undefined ? undefined : events.get(id)?.created_at;
+    const anchor = at(row.readThrough);
+    /** Unread by name, whatever its sender's clock says. */
+    const names = (id: string) =>
+      row.unread && (id === row.preview?.id || id === row.unreadFrom);
+    if (!row.unread && !row.muted)
+      return {
+        names,
+        through: Math.max(row.preview?.createdAt ?? -1, anchor ?? -1),
+        exact: false,
+      };
+    const from = at(row.unreadFrom);
+    return {
+      names,
+      through:
+        from !== undefined ? from - 1 : (anchor ?? (row.readAt ?? 0) - 1),
+      exact: !!(row.unreadFrom ?? row.readThrough),
+    };
+  }
+  /** Whether the relay has read `entry`; undefined leaves it to this device's
+   * marks. A reply also sent to the channel is read with either. */
+  function relayRead(entry: Evidence): boolean | undefined {
+    if (!relayUnread) return;
+    const { event, channelId, parentId, rootId, threadRootId } = entry;
+    const root = rootId ?? threadRootId;
+    const thread =
+      parentId && root ? relayPosition(channelId, root) : undefined;
+    const channel =
+      !parentId || (entry.broadcast && parentId === root)
+        ? relayPosition(channelId)
+        : undefined;
+    if (thread?.names(event.id) || channel?.names(event.id)) return false;
+    const { created_at } = event;
+    if (
+      (thread && created_at <= thread.through) ||
+      (channel && created_at <= channel.through)
+    )
+      // A mention the list still names may have been read here since.
+      return relayUnread.has(event.id) ? undefined : true;
+    return thread?.exact || channel?.exact ? false : undefined;
+  }
   /** The read-state half of unread, before conversation relevance. With
    * `threadReadThrough`, that earlier time stands for the thread's own marks. */
   function afterFrontier(
@@ -1646,6 +1743,13 @@ export function createUnread({
   ) {
     const { event, channelId } = entry;
     const earlier = entry.rootId === undefined ? undefined : threadReadThrough;
+    const relay = relayRead(entry);
+    if (relay !== undefined) {
+      if (relay && earlier === undefined) return false;
+      // A message read on its own here is read before its row is.
+      const own = ownValue(state.frontiers, `msg:${event.id}`) ?? -1;
+      return event.created_at > Math.max(own, earlier ?? -1, seen);
+    }
     const rootId = earlier === undefined ? entry.rootId : undefined;
     const own = effectiveFrontier(state, `msg:${event.id}`, channelId, rootId);
     const frontier = earlier === undefined ? own : Math.max(own ?? -1, earlier);
@@ -1791,6 +1895,9 @@ export function createUnread({
   }
   function hasMarked(channelId: string, rootId?: string) {
     indexEvidence();
+    return markedHere(channelId, rootId);
+  }
+  function markedHere(channelId: string, rootId?: string) {
     return reads.localUnreadKeys().some((key) => {
       if (!key.startsWith("msg:")) return false;
       const entry = byId.get(key.slice(4));
@@ -2020,14 +2127,17 @@ export function createUnread({
         view.visible(messageId, view.ids.has(messageId)),
     );
     const state = reads.state();
+    const relayPrefix = relayPosition(channelId);
     const prefixRead =
-      Math.max(
-        ownValue(state.frontiers, channelId) ?? -1,
-        timeline(entry, dm)
-          ? (state.frontiers[`activity:${channelId}`] ?? -1)
-          : -1,
-        reads.floor(),
-      ) >= event.created_at;
+      (relayPrefix && event.created_at <= relayPrefix.through) ||
+      (!relayPrefix?.exact &&
+        Math.max(
+          ownValue(state.frontiers, channelId) ?? -1,
+          timeline(entry, dm)
+            ? (state.frontiers[`activity:${channelId}`] ?? -1)
+            : -1,
+          reads.floor(),
+        ) >= event.created_at);
     return Object.freeze({
       status: kind
         ? "eligible"
@@ -2277,6 +2387,9 @@ export function createUnread({
     }
     return manualThreadIndex.get(channelId);
   }
+  /** Whether what is unread is known beyond the loaded messages: from a list
+   * read of the relay that owns it, or from a repair's sample. */
+  const isSampled = () => (relayOwns() ? !!relayUnread?.list().fresh : sampled);
   function compute(target: ReadTarget): UnreadSnapshot {
     // Prunes verified roots first, so a thread's access does not depend on
     // when the last rebuild ran.
@@ -2327,15 +2440,17 @@ export function createUnread({
         ? { latestMessage: { id: latest.id, createdAt: latest.created_at } }
         : {}),
       ...(evidence && oldest ? { oldestUnreadId: oldest.id } : {}),
-      ...(evidence && target.kind === "channel" && sampled
+      ...(evidence && target.kind === "channel" && isSampled()
         ? { sampled: true as const }
         : {}),
       // `repairAgain` spans a restart's gap: the settling repair publishes
       // before the next one begins.
       ...(evidence &&
       target.kind === "channel" &&
-      !sampled &&
-      (!requested || refresh || repairAgain)
+      !isSampled() &&
+      (relayOwns()
+        ? !relayUnread?.list().failed
+        : !requested || refresh || repairAgain)
         ? { sampling: true as const }
         : {}),
       observedCount: evidence ? count : null,
@@ -2627,7 +2742,9 @@ export function createUnread({
       channelId,
       items: freezeArray(items),
       ...(unread.length > items.length ? { truncated: true as const } : {}),
-      ...(!sampled ||
+      ...(!isSampled() ||
+      // The relay names each unread row's newest message, not every one.
+      (relayOwns() && !!relayUnread?.in(channelId).length) ||
       freshness !== "observed" ||
       narrowed.has(channelId) ||
       cutOff(channelId, state)
@@ -2812,6 +2929,12 @@ export function createUnread({
     }
     return changed;
   }
+  /** The relay's list, or the first messages its rows name, are on the way. */
+  const relayLoading = () => {
+    if (!relayUnread?.owns()) return false;
+    const { fresh, failed } = relayUnread.list();
+    return fresh ? filling : requested && !failed;
+  };
   function inbox(): InboxSnapshot {
     if (inboxSnapshot && !inboxDirty) return inboxSnapshot;
     inboxDirty = false;
@@ -3127,7 +3250,7 @@ export function createUnread({
     const next: InboxSnapshot = Object.freeze({
       status: error
         ? "error"
-        : inboxLoading
+        : inboxLoading || relayLoading()
           ? "loading"
           : freshness === "unknown"
             ? "idle"
@@ -3419,6 +3542,7 @@ export function createUnread({
     // A revoke/regrant must not revive a transaction accepted under the old access epoch.
     epoch++;
     forget();
+    retainedIds = new Set();
     repairLimits.clear();
     for (const channelId of channelReadGenerations.keys())
       if (!allowed(channelId)) channelReadGenerations.delete(channelId);
@@ -3881,8 +4005,11 @@ export function createUnread({
         for (const id of ids) unedited.delete(id);
         const page = new AbortController();
         editPage = page;
+        // No repair finds a deletion missed in a gap while the relay's list
+        // stands in for one.
+        const editKinds = relayOwns() ? [40003, 5, 9005] : [40003];
         const found = await reader
-          .read([{ kinds: [40003], "#e": ids, limit: 500 }], {
+          .read([{ kinds: editKinds, "#e": ids, limit: 500 }], {
             signal: AbortSignal.any([lookupSignal(), page.signal]),
             priority: "background",
           })
@@ -3911,6 +4038,7 @@ export function createUnread({
   async function repair(priority: Priority = "foreground") {
     requested = true;
     if (closed) return;
+    if (relayOwns()) return reads.ready;
     if (refresh) return refresh;
     editPage?.abort();
     repairAgain = false;
@@ -4024,7 +4152,7 @@ export function createUnread({
         error = undefined;
         sampled = true;
         repairs++;
-        retained = new Set();
+        retainedIds = new Set();
         publish();
         notifyEvidence();
         void findHomes(generation);
@@ -4378,6 +4506,7 @@ export function createUnread({
         capped.clear();
         narrowed.clear();
         sampled = false;
+        retainedIds = new Set();
         bytes = 0;
         error = "Unread observation capacity reached; refresh available";
         freshness = "stale";
@@ -4716,6 +4845,13 @@ export function createUnread({
       // An explicit refresh re-observes everything. The reset fences a running
       // repair, which the refresh waits out rather than joins.
       forget();
+      if (relayOwns()) {
+        // The caller reads the relay's list: it is asked again for the messages
+        // it names, too.
+        repairs++;
+        retainedIds = new Set();
+        return reads.ready;
+      }
       const running = refresh;
       await reads.refresh("foreground");
       await running?.catch(() => undefined);
@@ -4731,8 +4867,11 @@ export function createUnread({
     syncedManualUnread: false,
     threadReadThrough(channelId, rootId) {
       if (closed || !allowed(channelId)) return -1;
+      const relay = relayPosition(channelId, rootId);
+      if (relay?.exact) return relay.through;
       const { frontiers } = reads.state();
       return Math.max(
+        relay?.through ?? -1,
         frontiers[`thread:${rootId}`] ?? -1,
         frontiers[`thread-activity:${rootId}`] ?? -1,
         ownValue(frontiers, channelId) ?? -1,
@@ -5509,6 +5648,14 @@ export function createUnread({
         target.kind === "thread" ? { channelId: target.channelId } : undefined,
       );
       endCoveredLocal();
+      // The relay has its own mark; this one is for clients without `/buzz/v1`.
+      if (
+        relayOwns() &&
+        target.kind === "channel" &&
+        result.sync === "local-only" &&
+        result.revision !== undefined
+      )
+        void reads.syncLocalUnread(key, result.revision).catch(() => undefined);
       // A reply in a thread you don't follow would never show as unread, so
       // marking it follows the thread, as replying would. Save an explicit
       // follow when only a temporary tag (not an explicit choice or own
@@ -5823,17 +5970,23 @@ export function createUnread({
       if (!(await readChunk(ids.slice(at, at + 500)))) return false;
     return true;
   }
-  type Retained = readonly Readonly<{ channelId: string; messageId: string }>[];
+  /** A mention the relay lists may not say which channel it is in. */
+  type Retained = readonly Readonly<{
+    channelId?: string;
+    messageId: string;
+  }>[];
   let retaining = false;
+  /** Reading the first messages the relay's list named this session. */
+  let filling = false;
   /** The newest `retain` call not yet started. */
   let toRetain: Retained | undefined;
   /** What passes since the last repair covered, found or not. */
-  let retained = new Set<string>();
+  let retainedIds = new Set<string>();
   /** Reads messages the repair's newest sample missed into evidence, one pass
    * at a time. Until the next repair, a pass asks only for messages the last
    * one did not cover. Does nothing until the first sample is in. */
   async function retain(targets: Retained): Promise<void> {
-    if (closed || !sampled) return;
+    if (closed || !isSampled()) return;
     toRetain = targets;
     if (retaining) return;
     retaining = true;
@@ -5841,14 +5994,18 @@ export function createUnread({
       while (toRetain) {
         const ids = new Set(
           toRetain.flatMap(({ channelId, messageId }) =>
-            allowed(channelId) ? [messageId] : [],
+            channelId === undefined || allowed(channelId) ? [messageId] : [],
           ),
         );
         toRetain = undefined;
         const missing = [...ids].filter(
-          (id) => !retained.has(id) && !events.has(id),
+          (id) => !retainedIds.has(id) && !events.has(id),
         );
         if (missing.length) editPage?.abort();
+        if (missing.length && relaySeen?.landed === 1 && !retainedIds.size) {
+          filling = true;
+          publish(new Set());
+        }
         const repair = repairs;
         if (
           (await readIdsInBatches(missing, contentKinds, true, (found) =>
@@ -5856,14 +6013,58 @@ export function createUnread({
           )) &&
           repair === repairs
         ) {
-          if (retained.size > 10_000) retained = ids;
-          else for (const id of ids) retained.add(id);
+          if (retainedIds.size > 10_000) retainedIds = ids;
+          else for (const id of ids) retainedIds.add(id);
         }
       }
     } finally {
       retaining = false;
+      if (filling) {
+        filling = false;
+        publish(new Set());
+      }
       void readEdits();
     }
+  }
+  /** Follows the relay's list while it owns read positions: a read of it is
+   * the observation a repair's sample otherwise is, and a changed row changes
+   * what its channel has unread. */
+  function relayChanged() {
+    if (closed || !relayUnread?.owns()) return;
+    const before = relaySeen;
+    const rows = relayUnread.rows();
+    const now = { ...relayUnread.list(), rows };
+    relaySeen = now;
+    const { fresh, failed, landed } = now;
+    let all = fresh !== before?.fresh || failed !== before?.failed;
+    if (fresh && landed !== before?.landed) {
+      all ||= freshness !== "observed" || !!error;
+      freshness = "observed";
+      error = undefined;
+      owing = false;
+      settledEvictions = evictions;
+    } else if (failed && !fresh && !before?.failed) {
+      freshness = "stale";
+      error = "Unread observation failed";
+    }
+    if (all) publish();
+    else if (rows !== before?.rows || now.mentions !== before?.mentions) {
+      const changed = new Set<string>();
+      for (const [key, row] of rows ?? [])
+        if (before?.rows?.get(key) !== row) changed.add(row.channelId);
+      for (const [key, row] of before?.rows ?? [])
+        if (!rows?.has(key)) changed.add(row.channelId);
+      const [was, is] = [before?.mentions, now.mentions].map(
+        (ids) => new Set(ids),
+      );
+      for (const id of new Set([...(was ?? []), ...(is ?? [])])) {
+        const event = was?.has(id) === is?.has(id) ? undefined : events.get(id);
+        const channelId = event && channelOf(event);
+        if (channelId) changed.add(channelId);
+      }
+      if (changed.size) publish(changed, true);
+    }
+    void readEdits();
   }
   /** Replaces the threads the relay lists as muted; undefined when its list
    * isn't read yet. */
@@ -6851,13 +7052,22 @@ export function createUnread({
     repairs: () => repairs,
     rememberDeletions,
     setMutedThreads,
+    relayChanged,
     purge,
     /** `covered`: the membership route's replay was continuous, so read state
      * resumes from it instead of reading its snapshot again. */
     /** A repair is still owed: evidence (see `owing`) or read-state markers. */
-    owed: () => requested && (owing || reads.owed()),
+    owed: () => !relayOwns() && requested && (owing || reads.owed()),
     reconnect(covered = false) {
-      if (requested)
+      if (relayOwns()) {
+        // The relay's list is read again on its own. A gap may hold edits to
+        // the messages it named before, and any not found is asked for again.
+        if (!covered) {
+          for (const id of retainedIds) if (events.has(id)) unedited.add(id);
+          retainedIds = new Set();
+        }
+        void reads.resumeSaves();
+      } else if (requested)
         void (covered ? reads.resume() : reads.refresh()).then(() =>
           repair("background"),
         );
@@ -6890,6 +7100,7 @@ export function createUnread({
       capped.clear();
       narrowed.clear();
       sampled = false;
+      retainedIds = new Set();
       previewEvents.clear();
       receiptHomes.clear();
       checkedReceiptIds.clear();

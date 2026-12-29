@@ -459,7 +459,6 @@ function readyMutes(
 ) {
   if (store.relayStatus !== "ready" || !store.isRefreshed) return;
   if (!nipRsSettled(source.base.sync())) return;
-  store.setNipRsSettled(true);
   return mutes.muted();
 }
 

@@ -204,6 +204,7 @@ export function previewMentions({
 export function relayUnreadMessages(
   store: ActivityStore,
   event: EventLookup,
+  owns: () => boolean,
 ): RelayUnreadMessages {
   let cached: { state: ActivityState; ids: ReadonlySet<string> } | undefined;
   const loaded = ({ status }: ActivityState) =>
@@ -256,6 +257,26 @@ export function relayUnreadMessages(
       ].some((row) => !!row && markedOnRelay(row));
     },
     rows: () => store.snapshot().rows,
+    owns,
+    row(channelId, rootId) {
+      if (
+        !owns() ||
+        store.hasPendingMark({ channelId, ...(rootId && { rootId }) })
+      )
+        return;
+      const state = store.snapshot();
+      if (!loaded(state)) return;
+      const { conversation, thread } = indexRows(state.rows);
+      return rootId === undefined
+        ? conversation.get(channelId)
+        : thread.get(threadKey(channelId, rootId));
+    },
+    list: () => ({
+      landed: store.listReads,
+      fresh: store.isRefreshed,
+      failed: store.readFailed,
+      mentions: store.snapshot().mentions,
+    }),
   };
 }
 

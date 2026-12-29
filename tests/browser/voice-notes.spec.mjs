@@ -579,3 +579,43 @@ test("a draft's attachments lead its link card, each in the small slot", async (
   expect(chipBox.height).toBe(cardBox.height);
   expect(chipBox.width).toBe(cardBox.width);
 });
+
+test("a link card that draws after a draft's attachments scrolls into view", async ({
+  page,
+}) => {
+  const composer = page.getByRole("form", {
+    name: "Send a message to general",
+  });
+  await composer.getByLabel("Choose attachments").setInputFiles(
+    [1, 2, 3].map((n) => ({
+      name: `notes-${n}.txt`,
+      mimeType: "text/plain",
+      buffer: Buffer.from("notes"),
+    })),
+  );
+  await expect(
+    composer.getByRole("listitem").filter({ hasText: "notes-3.txt" }),
+  ).toContainText("Ready");
+  await composer.getByRole("textbox").click();
+  await page.keyboard.type("see https://pages.example/1");
+  const card = composer
+    .locator("[data-rail-slot]")
+    .filter({ hasText: "Example page" });
+  await expect(card).toBeVisible();
+  const rail = composer.getByRole("list");
+  expect(await rail.evaluate((row) => row.scrollWidth > row.clientWidth)).toBe(
+    true,
+  );
+  await expect
+    .poll(async () => {
+      const [cardBox, railBox] = [
+        await card.boundingBox(),
+        await rail.boundingBox(),
+      ];
+      return (
+        cardBox.x >= railBox.x &&
+        cardBox.x + cardBox.width <= railBox.x + railBox.width
+      );
+    })
+    .toBe(true);
+});

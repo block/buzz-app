@@ -1823,8 +1823,9 @@ The host chooses which declared size each place draws, passes it as `size`,
 and sizes the slot. Today a sent message draws a card large when it can only
 be large or prefers large, and a draft in the composer draws every card small
 so the text keeps its room. That may change, so draw every size you declare
-well, and fill the slot rather than assuming its dimensions: crop an image to
-it, with `object-fit: cover`, rather than adding bars. Where a place draws a
+well, and fill the slot rather than assuming its dimensions. A large slot can
+be much wider than `aspect`, such as for a card alone in its row, so crop an
+image to it, with `object-fit: cover`, rather than adding bars. Where a place draws a
 size the card didn't declare, such as a large-only card in a draft, the host
 draws its own small link card instead. The host ignores keys it doesn't
 know, so a later size or hint won't change what your renderer gets. A large

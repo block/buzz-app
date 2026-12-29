@@ -324,8 +324,9 @@ export type LinkPreviewProps = Readonly<{
    * declared size each place draws and how big its slot is, and may change
    * both, so fill the slot rather than assuming its dimensions. `small` fits
    * an optional tile, a one-line title and one caption line, as `ui.SmallCard`
-   * draws them. `large` is roughly the declared aspect; crop to the slot
-   * rather than letterboxing. Absent on hosts that predate it. */
+   * draws them. `large` is roughly the declared aspect, though a slot can be
+   * much wider, such as a card alone in its row; crop to the slot rather than
+   * letterboxing. Absent on hosts that predate it. */
   size?: "small" | "large" | undefined;
 }>;
 /** What `AttachmentRenderer.sizes` is told about an attachment. */

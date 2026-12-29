@@ -257,16 +257,19 @@ function hostCardItem(
     dismiss,
   }: Pick<ComponentProps<typeof LinkPreviewCard>, "open" | "dismiss">,
 ): RailItem {
+  // A `buzz://plugin` link's host is always "plugin"; the renderer names it.
+  const plugin = url.startsWith("buzz:");
   return {
     key: `host:${contributionKey(renderer)}:${url}`,
     kind: "link",
     slot: "small",
+    reports: true,
     render: () => (
       <SmallCard
         url={url}
         open={open}
-        title={hostOf(url)}
-        caption={renderer.title}
+        title={plugin ? renderer.title : hostOf(url)}
+        caption={plugin ? undefined : renderer.title}
         dismiss={dismiss}
       />
     ),

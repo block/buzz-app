@@ -16,6 +16,7 @@ import type {
   LinkPreviewRenderer,
 } from "../conversation/contracts";
 import { TargetOpenerProvider } from "../conversation/opener";
+import { issuedContribution } from "../../plugins/provenance";
 import { LinkPreviews } from "./LinkPreviews";
 
 afterEach(() => {
@@ -188,6 +189,31 @@ it("draws a draft's cards small, and the host's own card for one that can only b
       ],
     ],
   ]);
+});
+
+it("counts the host's card for a large-only draft link as found, titled by its renderer for a plugin link", () => {
+  const Empty = ({ url, report }: LinkPreviewProps) => {
+    useLayoutEffect(() => report?.("empty"), [report]);
+    return <span>{url}</span>;
+  };
+  const frame = sizedRenderer("frame", Empty, largeOnly);
+  issuedContribution(frame);
+  const { container } = render(
+    <LinkPreviews
+      links={[
+        { url: "https://frame.example/" },
+        { url: "buzz://plugin?id=frame&page=board" },
+        { url: "https://issue.example/" },
+      ]}
+      registry={reader([frame, sizedRenderer("issue", Empty)])}
+      onOpenLink={() => true}
+    />,
+  );
+  expect(
+    [...container.querySelectorAll("[data-rail-slot]:not([hidden])")].map(
+      (slot) => slot.textContent,
+    ),
+  ).toEqual(["frame.exampleframe", "frame"]);
 });
 
 it("tracks and quiets a large card's player with the row's attachments", () => {

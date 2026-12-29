@@ -225,8 +225,8 @@ const mediaHandlers = (
   onError: onMedia,
 });
 
-/** The rail of a message's or draft's large cards, apart from the small one,
- * so a small card never sits beside a large one. */
+/** The rail of a message's large cards, apart from the small one, so a small
+ * card never sits beside a large one. */
 function LargeRail({
   rail,
   drawn,
@@ -264,7 +264,7 @@ function LargeRail({
 }
 
 /** A message's or draft's preview rails: a small one, then a large one when
- * any card draws large. Each card's source decides its slot; the rail orders
+ * any card draws large, which a draft's never do. Each card's source decides its slot; the rail orders
  * the cards by kind, lays them out, and keeps focus and blank cards in hand. */
 export function PreviewRail({
   items,

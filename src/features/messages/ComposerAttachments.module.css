@@ -16,13 +16,11 @@
   align-items: center;
   gap: var(--space-1h);
   list-style: none;
-  /* Scroll beneath the composer edge; keep the resting tiles inset. */
+  /* Room for focus rings and hover lifts, cancelled so tiles rest inset. */
   margin: calc(-1 * var(--space-1h)) calc(-1 * var(--space-1h))
-    calc(-1 * var(--space-3));
-  padding: var(--space-1h) var(--space-1h) var(--space-3);
+    calc(-1 * var(--space-1));
+  padding: var(--space-1h) var(--space-1h) var(--space-1);
   scroll-padding-inline: var(--space-1h);
-  border-start-start-radius: calc(var(--radius-icon-button) + var(--space-1h));
-  border-start-end-radius: calc(var(--radius-icon-button) + var(--space-1h));
 }
 .item {
   display: flex;
@@ -100,7 +98,8 @@ html[data-keyboard-navigation] .preview:focus-visible {
 .links > [role="group"] {
   display: contents;
 }
-/* A lone link card leaves room for the chip beside it to peek in. */
+/* A link card leaves room for the attachment before it to peek in once the
+   row scrolls to it. */
 .list:has(> li:not(.links, [hidden]))
   .links:not([hidden])
   > [role="group"]
@@ -109,7 +108,7 @@ html[data-keyboard-navigation] .preview:focus-visible {
 }
 /* The draft's attachments and its link cards sit in one row here, but go to
    separate places in the sent message; a rule between them says so. */
-.list > li:not([hidden]) ~ .links:not([hidden])::before {
+.list > li:not([hidden], [aria-hidden="true"]) ~ .links:not([hidden])::before {
   content: "";
   flex: none;
   align-self: center;

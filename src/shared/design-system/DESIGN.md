@@ -105,7 +105,8 @@ and `--rail-small-width` on the rail. The slot clips whatever draws past it.
 Under the viewer's own bubble the cards end at its edge, as the bubble does; a
 row too wide to fit starts at its first card and scrolls. Compact mode and the
 composer start them at the start edge. In the composer, a draft's link cards
-lead its attachment row, which keeps its images and videos as compact tiles.
+follow its attachments in one row, which keeps its images and videos as
+compact tiles.
 File and audio chips take the small slot; a chip whose upload failed leaves
 it, so its error and recovery fit.
 In a sent message, a card with its row to itself grows up to 40rem, or the

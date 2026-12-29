@@ -1,4 +1,6 @@
 import { ReadError } from "../relay/errors";
+import { artifactD, checkedHead, readHead } from "./agent-config-artifacts";
+import { AGENT_MODELS_TYPE, agentModelsFrom } from "./agent-models";
 import { createAgentWorkspaces } from "./agent-workspaces";
 import { connectExternalAgent } from "./external-bridge";
 import { MODEL_FIELDS, resolveModelRoute, routable } from "./model-routing";
@@ -5384,6 +5386,24 @@ export class AgentsService extends Service implements Agents {
         return revertOutcome(await config.revise(pubkey, side, template));
       },
     };
+  };
+  agentModels = async (key: AgentKey, signal?: AbortSignal) => {
+    const agent =
+      this.liveMember(key) ?? this.selfHostedIdentity(pubkeyOf(key));
+    const pubkey = pubkeyOf(key);
+    const config = agent && this.communityConfigs.get(this.configHome(agent));
+    const channel = config?.history(pubkey)[0]?.expected.channel;
+    if (!agent || !config || !channel) return undefined;
+    const expected = {
+      channel,
+      type: AGENT_MODELS_TYPE,
+      d: await artifactD(AGENT_MODELS_TYPE, channel),
+    } as const;
+    const head = await readHead(config.read, channel, expected.d, signal);
+    // Only the verified current revision of this channel's list counts.
+    return head && !checkedHead(head, expected).problem
+      ? agentModelsFrom(head, pubkey, agent.type)
+      : undefined;
   };
   teamHistory = (id: string): ConfigHistory | undefined => {
     const community = this.teamHome(id, undefined);

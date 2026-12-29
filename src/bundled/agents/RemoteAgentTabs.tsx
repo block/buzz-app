@@ -1,4 +1,5 @@
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useState, useSyncExternalStore } from "react";
+import type { AgentModels } from "../../features/agents/agent-models";
 import { useAgentSaveState } from "../../features/agents/AgentSaveButton";
 import type { AgentSection } from "../../features/agents/tabs";
 import type { ConfigBase } from "../../features/agents/community-config";
@@ -22,7 +23,12 @@ export function selfHostedSections({
 }: {
   agents: Pick<
     Agents,
-    "save" | "snapshot" | "subscribe" | "configHistory" | "addedTabs"
+    | "save"
+    | "snapshot"
+    | "subscribe"
+    | "configHistory"
+    | "addedTabs"
+    | "agentModels"
   >;
   agent: Agent;
   type: RegisteredAgentType | undefined;
@@ -203,10 +209,12 @@ function Settings({
   agent,
   schema,
 }: {
-  agents: Pick<Agents, "save">;
+  agents: Pick<Agents, "save" | "agentModels">;
   agent: Agent;
   schema: NonNullable<RegisteredAgentType["syncedSettings"]>["schema"];
 }) {
+  const listed = useAgentModels(agents, agent);
+  const listId = useId();
   const form = useDraft(
     agents,
     agent,
@@ -232,8 +240,9 @@ function Settings({
       }}
     >
       <p className="m-0 text-body-sm text-secondary">
-        Its server reads these when it starts the agent. Leave a field empty to
-        use the server's default.
+        {listed
+          ? "Suggestions are the models its server last reported. If one doesn't work, the agent says so in its reply to the next mention."
+          : "Leave a field empty to use the server's default."}
       </p>
       {Object.entries(schema).map(([name, rule]) => (
         <div key={name} className="flex flex-col gap-1 text-label-sm">
@@ -242,6 +251,7 @@ function Settings({
             <Input
               aria-label={FIELD_LABELS[name] ?? name}
               placeholder="Server default"
+              list={`${listId}-${name}`}
               value={values[name] ?? ""}
               disabled={form.locked}
               onChange={(event) =>
@@ -269,6 +279,15 @@ function Settings({
             />
           )}
         </div>
+      ))}
+      {Object.entries(suggestions(listed, values)).map(([name, options]) => (
+        <datalist key={name} id={`${listId}-${name}`}>
+          {options.map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </datalist>
       ))}
       {form.waiting && <Waiting />}
       <SaveRow
@@ -330,4 +349,42 @@ function SaveRow({
       </Button>
     </>
   );
+}
+
+/** The agent's server-reported model list, read once per agent. */
+function useAgentModels(agents: Pick<Agents, "agentModels">, agent: Agent) {
+  const [models, setModels] = useState<AgentModels>();
+  useEffect(() => {
+    setModels(undefined);
+    const abort = new AbortController();
+    agents
+      .agentModels?.(agent.key, abort.signal)
+      .then((found) => !abort.signal.aborted && setModels(found))
+      .catch(() => {
+        // No list: the fields stay typed.
+      });
+    return () => abort.abort();
+  }, [agents, agent.key]);
+  return models;
+}
+
+/** Typed-entry suggestions from the list: providers, then the chosen
+ * provider's models, then the chosen model's efforts. A typed value is never
+ * replaced, so one the list lacks still shows. */
+export function suggestions(
+  listed: AgentModels | undefined,
+  values: Record<string, string | undefined>,
+): Record<string, [string, string][]> {
+  if (!listed) return {};
+  const rows = listed.models.filter(
+    (row) => !values.provider || row.provider === values.provider,
+  );
+  const model = rows.find((row) => row.id === values.model);
+  return {
+    provider: [
+      ...new Set(listed.models.flatMap((row) => row.provider ?? [])),
+    ].map((provider) => [provider, provider]),
+    model: rows.map((row) => [row.id, row.label]),
+    effort: (model?.efforts ?? []).map((effort) => [effort, effort]),
+  };
 }

@@ -12,7 +12,8 @@ export const ARTIFACT_KIND = 45010;
 export type ArtifactType =
   | "buzz.agent.settings"
   | "buzz.agent.instructions"
-  | "buzz.team";
+  | "buzz.team"
+  | "buzz.agent.models";
 export const ARTIFACT_MAX_CONTENT_BYTES = 131_072;
 export const SETTINGS_MAX_CONTENT_BYTES = 65_535;
 const MAX_TAGS = 256;
@@ -119,6 +120,8 @@ export function artifactProblem(event: EventData, expected: Expected) {
       : value.text.includes("\u0000")
         ? "Instructions contain U+0000"
         : undefined;
+  // Its content rules are the model list parser's (agent-models.ts).
+  if (expected.type === "buzz.agent.models") return undefined;
   if (expected.type === "buzz.agent.settings")
     return value.settings &&
       typeof value.settings === "object" &&

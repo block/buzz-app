@@ -41,6 +41,7 @@ import type { SettingsSchema, Subject } from "./agent-config";
 import type { Mode } from "./agent-start";
 import type { ConfigBase, Side } from "./community-config";
 import type { Expected, SnapshotRead } from "./agent-config-artifacts";
+import type { AgentModels } from "./agent-models";
 import type { revertTemplate, SettingsCheck } from "./agent-config-history";
 import type { RevertOutcome } from "./AgentConfigHistory";
 import type { PanelSubview } from "../panels/PanelSubview";
@@ -2255,6 +2256,12 @@ export type Agents = {
   /** The History of each of the agent's synced config sides; undefined while
    * none syncs here. */
   configHistory(agent: AgentKey): ConfigHistory | undefined;
+  /** The models the agent's server last reported, when the agent signed the
+   * current list for its current type; undefined otherwise. */
+  agentModels?(
+    agent: AgentKey,
+    signal?: AbortSignal,
+  ): Promise<AgentModels | undefined>;
   /** The History of a synced team's name and instructions; undefined for a
    * team kept only on this device. */
   teamHistory(id: string): ConfigHistory | undefined;

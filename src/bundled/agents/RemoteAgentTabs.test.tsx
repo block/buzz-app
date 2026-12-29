@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Agent, Agents } from "../../features/agents/types";
 import { useState } from "react";
-import { selfHostedSections } from "./RemoteAgentTabs";
+import { selfHostedSections, suggestions } from "./RemoteAgentTabs";
 
 afterEach(cleanup);
 
@@ -218,4 +218,75 @@ it("locks the instructions while a save is out, so a later edit isn't lost", asy
   await vi.waitFor(() => expect(field.disabled).toBe(true));
   finish();
   await vi.waitFor(() => expect(field.disabled).toBe(false));
+});
+
+const goose = {
+  syncedSettings: {
+    schema: { model: "string", provider: "string", effort: "string" },
+  },
+} as never;
+const listed = {
+  version: 1 as const,
+  agentType: "buzz.goose/goose",
+  models: [
+    { id: "m1", label: "Model one", provider: "p1", efforts: ["low", "high"] },
+    { id: "m2", label: "Model two", provider: "p2" },
+  ],
+};
+
+it("suggests the server's models and says what they are", async () => {
+  const service = {
+    ...agents([]),
+    agentModels: vi.fn(async () => listed),
+  } as unknown as Agents;
+  render(
+    <RemoteAgentTabs
+      agents={service}
+      agent={
+        {
+          ...agent,
+          config: { model: "typed-own" },
+          configBase: { settings: "s1" },
+        } as Agent
+      }
+      type={goose}
+    />,
+  );
+  fireEvent.click(screen.getByRole("tab", { name: "Model" }));
+  await screen.findByText(/models its server last reported/);
+  expect(screen.queryByText(/checks/)).toBeNull();
+  const model = screen.getByLabelText("Model") as HTMLInputElement;
+  // A saved value the list lacks still shows, unchanged.
+  expect(model.value).toBe("typed-own");
+  const options = [...(model.list?.options ?? [])].map((o) => o.value);
+  expect(options).toEqual(["m1", "m2"]);
+});
+
+it("without a list, keeps the fields typed with no suggestions", () => {
+  render(
+    <RemoteAgentTabs
+      agents={agents([])}
+      agent={{ ...agent, configBase: { settings: "s1" } } as Agent}
+      type={goose}
+    />,
+  );
+  fireEvent.click(screen.getByRole("tab", { name: "Model" }));
+  expect((screen.getByLabelText("Model") as HTMLInputElement).list).toBeNull();
+  expect(screen.getByText(/server's default/)).toBeTruthy();
+});
+
+it("narrows models to the provider and efforts to the model", () => {
+  expect(suggestions(listed, { provider: "p1", model: "m1" })).toEqual({
+    provider: [
+      ["p1", "p1"],
+      ["p2", "p2"],
+    ],
+    model: [["m1", "Model one"]],
+    effort: [
+      ["low", "low"],
+      ["high", "high"],
+    ],
+  });
+  expect(suggestions(listed, { model: "m2" }).effort).toEqual([]);
+  expect(suggestions(undefined, {})).toEqual({});
 });

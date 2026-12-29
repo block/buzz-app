@@ -544,15 +544,23 @@ it.each([
     thread: true,
     keepsMuted: true,
   },
+  {
+    name: "manual unread",
+    dm: false,
+    solo: true,
+    thread: false,
+    keepsMuted: false,
+  },
 ])(
   "edge cues under mute for $name (keepsMuted=$keepsMuted)",
   async ({ name, dm, solo, thread, keepsMuted }) => {
     const owner = createRelaySession(null);
     const base = owner.session;
     const target = { kind: "channel" as const, channelId: "muted" };
+    const manual = name === "manual unread";
     const snapshot = {
       ...base.unread.snapshot(target),
-      manual: "none" as const,
+      manual: manual ? ("local-only" as const) : ("none" as const),
       observedCount: thread ? 0 : 2,
       attentionCount: thread ? 0 : 1,
     };
@@ -612,8 +620,8 @@ it.each([
                 },
                 thread: false,
                 timeline: true as const,
-                unreadCount: 1,
-                manual: false,
+                unreadCount: manual ? 0 : 1,
+                manual,
               }
     ) as InboxItem;
     // Activity counts this conversation, so it waits on you.

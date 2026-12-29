@@ -1816,14 +1816,19 @@ export function createUnread({
   /** `item` with only the messages its channel's row has not seen. */
   function rowItem(item: InboxItem): InboxItem {
     const mention = item.mention && rowItem(item.mention);
+    const muted = item.muted && rowItem(item.muted);
     const messages =
       item.unreadCount > 0 && !item.manual
         ? item.messages.filter(({ id }) => !hasSeen(item.channelId, id))
         : item.messages;
     if (messages.length === item.messages.length)
-      return mention === item.mention
+      return mention === item.mention && muted === item.muted
         ? item
-        : Object.freeze({ ...item, mention });
+        : Object.freeze({
+            ...item,
+            mention,
+            ...(muted !== undefined ? { muted } : {}),
+          });
     const { moreUnread: _, ...rest } = item;
     const state = reads.state();
     const dm = isDm(item.channelId);
@@ -1835,6 +1840,7 @@ export function createUnread({
         return !!entry && isUnread(entry, state, dm);
       }).length,
       mention,
+      ...(muted !== undefined ? { muted } : {}),
     });
   }
   function rowInbox(): InboxSnapshot {

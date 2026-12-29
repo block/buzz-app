@@ -6440,6 +6440,21 @@ it("strips an ordinary Solo thread root under channel mute so reading the thread
   expect(soloItem?.muted?.messageId).toBe(aliceReply.id);
   expect(soloItem?.muted?.rootId).toBe(soloRoot.id);
 
+  // Opening the muted Solo chat clears its sidebar/Dock row projection (`rowInbox`).
+  const rowBefore = h.session.unread
+    .rowInbox()
+    .items.find((entry) => entry.id === `solo-room:${soloRoot.id}`);
+  expect(rowBefore?.muted?.unreadCount).toBe(1);
+  await act(async () => {
+    await h.session.unread.enterChannel("solo-room");
+  });
+  const rowAfter = h.session.unread
+    .rowInbox()
+    .items.find((entry) => entry.id === `solo-room:${soloRoot.id}`);
+  expect(rowAfter?.muted?.unreadCount).toBe(0);
+  // Activity still keeps the thread unread until the thread itself is marked read.
+  expect(screen.getByRole("img", { name: "3 unread" })).toBeVisible();
+
   // Marking the thread read clears the muted Solo thread even while its ordinary root stays unread.
   await act(async () => {
     await h.session.unread.markThrough(

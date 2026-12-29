@@ -1075,6 +1075,69 @@ it("keeps muted-channel pending reply bursts out of the global alert queue and a
   expect(h.show.mock.calls[1]?.[0].body).toBe("resolved followed reply");
 });
 
+it.each(["startup", "mute-during-lookup"] as const)(
+  "a late-resolving followed reply still alerts when channel mute settles during parent lookup (%s)",
+  async (timing) => {
+    vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
+    let releaseMutes!: () => void;
+    const mutesReady = new Promise<void>((resolve) => {
+      releaseMutes = resolve;
+    });
+    const h = await setup(Promise.resolve(), undefined, undefined, {
+      decode: async () => {
+        if (timing === "startup") await mutesReady;
+        return {
+          sections: [],
+          assignments: {},
+          starred: [],
+          muted: timing === "startup" ? ["room"] : [],
+        };
+      },
+      write: async ({ muted }) => (muted ? ["room"] : []),
+    });
+    if (timing === "mute-during-lookup")
+      await h.owner.session.sidebarPreferences.ensure();
+    const followedRoot = message(
+      h.viewer,
+      "room",
+      "old viewer root",
+      1_779_990_000,
+    );
+    const lookups: ((events: RelayEvent[]) => void)[] = [];
+    h.query.mockImplementation((filters) => {
+      if (filters.some((filter) => !!filter.ids?.length)) {
+        return new Promise<RelayEvent[]>((resolve) => {
+          lookups.push(resolve);
+        });
+      }
+      return Promise.resolve([]);
+    });
+    const reply = message(
+      h.peer,
+      "room",
+      "late followed reply",
+      1_780_000_000,
+      [["e", followedRoot.id, "", "reply"]],
+    );
+    h.emit([reply], "live");
+    await vi.waitFor(() => expect(lookups.length).toBeGreaterThan(0));
+    if (timing === "startup") {
+      releaseMutes();
+      await vi.waitFor(() =>
+        expect(h.owner.session.sidebarPreferences.snapshot().status).toBe(
+          "ready",
+        ),
+      );
+    } else {
+      await h.owner.session.sidebarPreferences.setMute("room", true);
+    }
+    h.query.mockResolvedValue([followedRoot]);
+    for (const resolve of lookups.splice(0)) resolve([followedRoot]);
+    await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+    expect(h.show.mock.calls[0]?.[0].body).toBe("late followed reply");
+  },
+);
+
 it("a confirmed mute cancels an alert waiting on permission, even after unmute", async () => {
   vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
   const h = await setup(Promise.resolve(), undefined, undefined, {

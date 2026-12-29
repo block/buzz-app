@@ -74,7 +74,7 @@ import {
   type ThreadView,
 } from "../relay/threads";
 import { useProfileGeneration, useRowProfiles } from "../relay/react";
-import { diffPreview, rowProfileIds } from "../relay/membership";
+import { diffPreview, rowsProfileIds } from "../relay/membership";
 import { plainText } from "../markdown/plain-text";
 import { mediaTimeTargets, parseMediaTimeReply } from "./media-timecode";
 import { createMediaSeek, type MediaSeek } from "./collapsed-media";
@@ -1226,13 +1226,10 @@ function ThreadMessages({
     agentChoices,
   ]);
   // The reply box needs the names of everyone its seed tags, shown or not.
-  const authors = [
-    ...new Set([
-      ...rows.flatMap(rowProfileIds),
-      ...(threadSeed?.mentions ?? []),
-      ...(threadSeed?.latest?.mentions ?? []),
-    ]),
-  ]
+  const authors = rowsProfileIds(rows, session.profiles.limit?.(), [
+    ...(threadSeed?.mentions ?? []),
+    ...(threadSeed?.latest?.mentions ?? []),
+  ])
     .sort()
     .join(":");
   const profileGeneration = useProfileGeneration(session.profiles);

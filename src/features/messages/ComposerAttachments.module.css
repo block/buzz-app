@@ -1,7 +1,6 @@
 .attachments {
   /* Cancel the content-only inset so media aligns with the toolbar. */
   margin-inline-start: calc(-1 * var(--space-1));
-  margin-block-start: calc(-1 * var(--space-1));
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -11,23 +10,17 @@
 .attachments[hidden] {
   display: none;
 }
-/* Large link cards get a rail of their own above the small items. */
-.largeRail:not(:has(> [data-drawn])) {
-  display: none;
-}
 .list {
   /* The rail's small slot, so chips, tiles and link cards share one line. */
   --attachment-chip-height: var(--rail-small-height);
   align-items: center;
   gap: var(--space-1h);
   list-style: none;
-  /* Scroll beneath the composer edge; keep the resting tiles inset. */
+  /* Room for focus rings and hover lifts, cancelled so tiles rest inset. */
   margin: calc(-1 * var(--space-1h)) calc(-1 * var(--space-1h))
-    calc(-1 * var(--space-3));
-  padding: var(--space-1h) var(--space-1h) var(--space-3);
+    calc(-1 * var(--space-1));
+  padding: var(--space-1h) var(--space-1h) var(--space-1);
   scroll-padding-inline: var(--space-1h);
-  border-start-start-radius: calc(var(--radius-icon-button) + var(--space-1h));
-  border-start-end-radius: calc(var(--radius-icon-button) + var(--space-1h));
 }
 .item {
   display: flex;
@@ -105,12 +98,24 @@ html[data-keyboard-navigation] .preview:focus-visible {
 .links > [role="group"] {
   display: contents;
 }
-/* A lone link card leaves room for the chip beside it to peek in. */
-.list:has(> .links:not([hidden]) ~ li:not([hidden]))
-  .links
+/* Beside each other, attachments and link cards each leave room for the
+   other to peek in past the row's edge. */
+.list:has(> .links:not([hidden])) > :is(.item, .voiceItem),
+.list:has(> li:not(.links, [hidden]))
+  .links:not([hidden])
   > [role="group"]
   > * {
   max-width: calc(100% - var(--space-8));
+}
+/* The draft's attachments and its link cards sit in one row here, but go to
+   separate places in the sent message; a rule between them says so. */
+.list > li:not([hidden], [aria-hidden="true"]) ~ .links:not([hidden])::before {
+  content: "";
+  flex: none;
+  align-self: center;
+  width: 1px;
+  height: calc(var(--rail-small-height) - 2 * var(--space-2));
+  background: var(--border-standard);
 }
 .details {
   flex: 1;

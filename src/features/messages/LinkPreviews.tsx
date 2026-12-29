@@ -26,6 +26,7 @@ import { combineStatuses, linkPreviewStatus } from "./link-preview-status";
 import type { PreviewLink } from "./preview-links";
 import { cardChoice, cardSize } from "./card-sizes";
 import { PreviewRail, type RailItem } from "./PreviewRail";
+import { SmallCard } from "./SmallCard";
 import styles from "./LinkPreviews.module.css";
 
 /** A message previews this many of its links; the rest stay plain links. */
@@ -171,12 +172,16 @@ function useRendererStates(
   return { statusOf, sectionOf };
 }
 
-/** The slot a ready card gets, from what its renderer declares. */
+/** The slot a ready card gets, from what its renderer declares. A draft
+ * draws every card small, so the text keeps the composer's room; a card that
+ * can't draw small has no slot there. */
 function linkSlot(
   renderer: Contribution<LinkPreviewRenderer>,
   url: string,
-): NonNullable<RailItem["slot"]> {
+  draft: boolean,
+): NonNullable<RailItem["slot"]> | undefined {
   const choice = cardChoice(renderer, url, url);
+  if (draft) return choice.small ? "small" : undefined;
   return cardSize(choice) === "large" && choice.large !== undefined
     ? { large: choice.large }
     : "small";
@@ -243,6 +248,34 @@ function setupItem(
   };
 }
 
+/** The host's small card for a link whose renderer only draws large, in a
+ * draft, where every card is small. */
+function hostCardItem(
+  { url, renderer }: Claim,
+  {
+    open,
+    dismiss,
+  }: Pick<ComponentProps<typeof LinkPreviewCard>, "open" | "dismiss">,
+): RailItem {
+  // A `buzz://plugin` link's host is always "plugin"; the renderer names it.
+  const plugin = /^buzz:/i.test(url);
+  return {
+    key: `host:${contributionKey(renderer)}:${url}`,
+    kind: "link",
+    slot: "small",
+    reports: true,
+    render: () => (
+      <SmallCard
+        url={url}
+        open={open}
+        title={plugin ? renderer.title : hostOf(url)}
+        caption={plugin ? undefined : renderer.title}
+        dismiss={dismiss}
+      />
+    ),
+  };
+}
+
 /** The card a ready renderer draws for its link. */
 function cardItem(
   { url, renderer }: Claim,
@@ -252,7 +285,8 @@ function cardItem(
   > & { reader: ContributionReader<LinkPreviewRenderer> },
 ): RailItem {
   const key = contributionKey(renderer);
-  const slot = linkSlot(renderer, url);
+  const slot = linkSlot(renderer, url, card.messageId === undefined);
+  if (!slot) return hostCardItem({ url, renderer }, card);
   return {
     key: `${key}:${url}`,
     kind: "link",

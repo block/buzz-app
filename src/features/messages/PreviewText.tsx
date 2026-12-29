@@ -35,6 +35,7 @@ import type { AgentLibrary } from "../agents/library";
 import {
   checkedHandle,
   checkedNames,
+  mayHaveIdentityLink,
   namedWithoutNotifying,
   profileMentionNames,
 } from "./profile-mentions";
@@ -42,9 +43,11 @@ import {
   channelForLink,
   channelLinkLabel,
   ProfileMention,
+  profileLinkChipReady,
   type ReferenceChannel,
   TeamMentionChip,
   useReferenceDirectory,
+  useUnnamedProfiles,
 } from "./ReferenceText";
 import { copiedTeam, type TeamPart } from "./team-chips";
 
@@ -86,6 +89,8 @@ export const mentionedIds = (mentioned: PreviewMentions) => [
 
 // Reserve room for other rows when one body contains many profile links.
 const PROFILE_LINKS_PER_PREVIEW = 32;
+// Different links decoded per body, with room for people already named.
+const DECODED_LINKS_PER_PREVIEW = 64;
 
 /** `ids`, then the identities `mentioned` previews name, within the profile
  * directory's default budget: a request over it reads nobody. */
@@ -100,7 +105,7 @@ export const withMentionedIds = (
     if (named.size >= limit) break;
     if (content.length > LONGEST_BODY) continue;
     const end = Math.min(limit, named.size + PROFILE_LINKS_PER_PREVIEW);
-    for (const id of explicitProfileIds(content)) {
+    for (const id of explicitProfileIds(content, DECODED_LINKS_PER_PREVIEW)) {
       named.add(id);
       if (named.size >= end) break;
     }
@@ -422,10 +427,13 @@ export function PreviewText({
     undefined,
     hasBuzzLink ? undefined : emptyReferenceScope,
   );
+  const mayHaveProfileLink =
+    hasProfileLink || (mayBind && mayHaveIdentityLink(content));
   const resolveName = useChannelIdentityNames(
-    hasMentions || hasProfileLink ? session : undefined,
+    hasMentions || mayHaveProfileLink ? session : undefined,
     channelId,
   );
+  const unnamed = useUnnamedProfiles(session, mayHaveProfileLink);
   // Previews without mentions, links or custom emoji never parse Markdown,
   // so skip scroll-pane geometry reads, IntersectionObserver, and the sync 2nd
   // render.
@@ -517,8 +525,9 @@ export function PreviewText({
     const positions = matches
       ?.filter((at) => at >= start && at < start + length)
       .map((at) => at - start);
+    const targetKey = part.target ? profileKey(part.target) : undefined;
     const channel =
-      part.target && !profileKey(part.target)
+      part.target && !targetKey
         ? channelForLink(part.target, directory.channels, communityOrigin)
         : undefined;
     if (part.emoji && session)
@@ -555,7 +564,19 @@ export function PreviewText({
         chip
       );
     }
-    if (!part.target || (!profileKey(part.target) && !channel))
+    if (
+      !part.target ||
+      (!targetKey && !channel) ||
+      (targetKey &&
+        !part.signed &&
+        !profileLinkChipReady(
+          targetKey,
+          directory.profiles,
+          directory.agents,
+          resolveName,
+          unnamed,
+        ))
+    )
       return (
         <MatchedLabel key={start} label={part.text} positions={positions} />
       );
@@ -579,10 +600,7 @@ export function PreviewText({
         viewer={session?.viewer}
         resolveName={resolveName}
         signed={!!part.signed}
-        reference={
-          !part.quoted &&
-          namedWithoutNotifying(mentions, profileKey(part.target))
-        }
+        reference={!part.quoted && namedWithoutNotifying(mentions, targetKey)}
         media={session?.media}
       />
     );

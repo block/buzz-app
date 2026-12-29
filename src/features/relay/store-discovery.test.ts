@@ -2148,6 +2148,71 @@ it("finds the community's groups oldest first without listing them", async () =>
   ).toBe(false);
 });
 
+it.each(["access loss", "second access loss", "failed read", "one group"])(
+  "restarts a group listing once after losing another channel: %s",
+  async (then) => {
+    const h = setup({}, { groups: true });
+    h.channels.ensureList();
+    (await h.next(39002)).respond([
+      roster(relay, "one", [viewer.pubkey], 10),
+      roster(relay, "two", [viewer.pubkey], 10),
+    ]);
+    (await h.next(39000)).respond([
+      metadata(relay, "one", "One"),
+      metadata(relay, "two", "Two"),
+    ]);
+    await h.settled();
+    const id = "aaaa0000-0000-4000-8000-000000000001";
+    const group = metadata(relay, id, "design", 1_700_000_000, [
+      ["public"],
+      ["t", "group"],
+    ]);
+    // A restart asks for the same groups as the first attempt.
+    const only = then === "one group" ? { ids: [id] } : undefined;
+    const listing = only
+      ? { "#t": ["group"], "#d": [id], limit: 1 }
+      : { "#t": ["group"], limit: 100 };
+    const done = h.channels.findGroups?.(only);
+    assert.exists(done);
+    const outcome = done.then(
+      (groups) => groups.map((found) => found.id),
+      (error: Error) => error.message,
+    );
+    const first = await h.next(39000);
+    expect(first.filters[0]).toMatchObject(listing);
+    if (then === "failed read") {
+      // A read that fails by itself is the caller's to retry.
+      first.fail(new Error("Relay read failed"));
+      expect(await outcome).toBe("Relay read failed");
+      expect(h.pending).toHaveLength(0);
+      return;
+    }
+    h.emit([roster(relay, "one", [], 11)]);
+    const again = await h.next(39000);
+    expect(again.filters[0]).toMatchObject(listing);
+    if (then === "second access loss") {
+      h.emit([roster(relay, "two", [], 11)]);
+      expect(await outcome).toBe("Relay read cancelled");
+      expect(h.pending).toHaveLength(0);
+      return;
+    }
+    again.respond([group]);
+    (await h.next(39002)).respond([
+      signed(relay, {
+        kind: 39002,
+        content: "",
+        tags: [
+          ["d", id],
+          ["t", "group"],
+          ["p", keypair().pubkey, "", "owner"],
+        ],
+      }),
+    ]);
+    (await h.next(39000)).respond([group]);
+    expect(await outcome).toEqual([id]);
+  },
+);
+
 it("finds a labeled system channel whose roster arrived before its metadata", async () => {
   const h = setup({}, { channelIdentity: true });
   h.channels.ensureList();

@@ -363,9 +363,9 @@ if that desktop app is up and running.
   removes one link's preview for everyone on your own message or your agent's;
   Buzz puts that link's address in `<…>`, keeping any label, and the message
   isn't marked edited.
-  Previews that support drafts appear above the message box once you pause
-  typing, in one row with the draft's attachments, links first; their × sends
-  the link as `<…>`.
+  Previews that support drafts appear small below the text once you pause
+  typing, in one row after the draft's attachments; their × sends the link as
+  `<…>`.
 - **Reading long threads.** By default, ↑ in an empty reply box selects the
   newest message. If it's collapsed or too far away to be shown, ↑ selects
   the last visible message that isn't covered by a card.
@@ -844,7 +844,9 @@ if that desktop app is up and running.
   gave its own folder works there, and a change to a conversation's
   instructions starts a new session on its next turn. The agent's **History**
   tab replays a session only when the harness supports it. A custom ACP agent
-  starts with only its own environment list, never the device list.
+  starts with only its own environment list, never the device list. If **Check** says the harness needs you to sign in, its **Sign in** buttons
+  start the harness's own sign-in, usually in your browser; **Cancel** stops it. A harness Buzz can't sign
+  in needs its own sign-in command, run in a terminal.
 - **Auto models.** Some builds add choices such as **Auto Balanced** to the
   Model menu of Claude Code, Codex and Goose agents. Before each new turn, the build
   picks a model and thinking level for that message, and the turn's activity
@@ -916,8 +918,9 @@ Each spoken line posts to the transcript after a second of quiet.
 Workflows are a plugin, off by default. A workflow belongs to a channel and
 runs on a message, reaction, schedule or webhook. It starts disabled, and only
 its author can edit, enable or run it. Your agents follow only workflows that
-you or your agents own. Plugins can add other views of the Workflows page, and
-Buzz remembers which one you pick.
+you or your agents own. Plugins can add other views of the Workflows page. Pick
+one with **Change view** in the page header; Buzz remembers your pick on this
+device. Until you pick, a plugin's view may show first.
 
 ### Webhook workflows
 

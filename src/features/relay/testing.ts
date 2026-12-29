@@ -136,6 +136,28 @@ export const nativeSignatureChecks = (args: unknown) =>
   ).claims.map(({ id, pubkey, sig }) =>
     schnorr.verify(hexToBytes(sig), hexToBytes(id), hexToBytes(pubkey)),
   );
+export const nativeEventChecks = (args: unknown) =>
+  (
+    args as {
+      events: {
+        id: string;
+        pubkey: string;
+        created_at: number;
+        kind: number;
+        tags: string[][];
+        content: string;
+        sig: string;
+      }[];
+    }
+  ).events.map(
+    (event) =>
+      getEventHash(event) === event.id &&
+      schnorr.verify(
+        hexToBytes(event.sig),
+        hexToBytes(event.id),
+        hexToBytes(event.pubkey),
+      ),
+  );
 /** Real BIP-340 `SignatureVerifier` for unit tests and mocked hosts. */
 export const verifyTestSignatures: SignatureVerifier = async (claims) =>
   nativeSignatureChecks({ claims });

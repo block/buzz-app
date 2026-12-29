@@ -576,6 +576,222 @@ it("lets an owner make a group mentionable with a handle, and checks an unconfir
   ).toBeChecked();
 });
 
+it("checks an unconfirmed mention change in Mention settings, not as a rename", async () => {
+  const user = userEvent.setup();
+  later.push(
+    withMetadata(
+      design,
+      [["handle", "design-reviews"], ["mentionable"]],
+      1_700_000_150,
+    ),
+  );
+  setup(design, { mentionableGroups: true });
+  await screen.findByText("Priya Raman");
+  await user.click(screen.getByRole("button", { name: "Group options" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Mention settings" }),
+  );
+  const settings = await screen.findByRole("dialog", {
+    name: "Mention settings",
+  });
+  // Turning mentions off sends no handle, only the flag.
+  await user.click(
+    await within(settings).findByRole("switch", {
+      name: "Anyone can mention this group",
+    }),
+  );
+  await user.click(within(settings).getByRole("button", { name: "Save" }));
+  await within(settings).findByRole("button", { name: "Check change" });
+  await user.click(within(settings).getByRole("button", { name: "Cancel" }));
+  await user.click(screen.getByRole("button", { name: "Group options" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Rename group" }),
+  );
+  const rename = await screen.findByRole("dialog", { name: "Rename group" });
+  expect(within(rename).getByRole("status")).toHaveTextContent(
+    "A change to this group's mention settings may have been saved.",
+  );
+  expect(within(rename).queryByRole("button", { name: "Check rename" })).toBe(
+    null,
+  );
+  await user.click(
+    within(rename).getByRole("button", { name: "Open Mention settings" }),
+  );
+  const back = await screen.findByRole("dialog", { name: "Mention settings" });
+  expect(screen.queryByRole("dialog", { name: "Rename group" })).toBeNull();
+  const check = await within(back).findByRole("button", {
+    name: "Check change",
+  });
+  expect(
+    await within(back).findByRole("switch", {
+      name: "Anyone can mention this group",
+    }),
+  ).not.toBeChecked();
+  later.push(withMetadata(design, [["handle", "design-reviews"]]));
+  await user.click(check);
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(published.filter(({ kind }) => kind === 9002)).toHaveLength(1);
+});
+
+it("checks an unconfirmed rename in Rename group, not as a mention change", async () => {
+  const user = userEvent.setup();
+  const handle = [["handle", "design-reviews"]];
+  later.push(withMetadata(design, handle, 1_700_000_050));
+  const { reads } = setup(design, { mentionableGroups: true });
+  await screen.findByText("Priya Raman");
+  await user.click(screen.getByRole("button", { name: "Group options" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Rename group" }),
+  );
+  const rename = await screen.findByRole("dialog", { name: "Rename group" });
+  const field = within(rename).getByRole("textbox", { name: "Name" });
+  await user.clear(field);
+  await user.type(field, "Design crit");
+  await user.click(within(rename).getByRole("button", { name: "Save" }));
+  await within(rename).findByRole("button", { name: "Check rename" });
+  await user.click(within(rename).getByRole("button", { name: "Cancel" }));
+  // Mention settings says so without reading the group's settings.
+  reads.length = 0;
+  await user.click(screen.getByRole("button", { name: "Group options" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Mention settings" }),
+  );
+  const settings = await screen.findByRole("dialog", {
+    name: "Mention settings",
+  });
+  expect(await within(settings).findByRole("status")).toHaveTextContent(
+    "A rename of this group may have been saved.",
+  );
+  expect(within(settings).queryByRole("button", { name: "Check change" })).toBe(
+    null,
+  );
+  expect(reads).toEqual([]);
+  expect(within(settings).queryByRole("textbox", { name: "Handle" })).toBe(
+    null,
+  );
+  await user.click(
+    within(settings).getByRole("button", { name: "Open Rename group" }),
+  );
+  const back = await screen.findByRole("dialog", { name: "Rename group" });
+  expect(within(back).getByRole("textbox", { name: "Name" })).toHaveValue(
+    "Design crit",
+  );
+  later.push(
+    signed(relay, {
+      kind: 39000,
+      content: "",
+      created_at: 1_700_000_100,
+      tags: [...renamed(design, "Design crit").tags, ...handle],
+    }),
+  );
+  await user.click(within(back).getByRole("button", { name: "Check rename" }));
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(published.filter(({ kind }) => kind === 9002)).toHaveLength(1);
+});
+
+it("names a handle change as a mention change in Rename group", async () => {
+  const user = userEvent.setup();
+  later.push(
+    withMetadata(design, [["handle", "design-reviews"]], 1_700_000_150),
+  );
+  setup(design, { mentionableGroups: true });
+  await screen.findByText("Priya Raman");
+  await user.click(screen.getByRole("button", { name: "Group options" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Mention settings" }),
+  );
+  const settings = await screen.findByRole("dialog", {
+    name: "Mention settings",
+  });
+  const handle = await within(settings).findByRole("textbox", {
+    name: "Handle",
+  });
+  await user.clear(handle);
+  await user.type(handle, "design-crit");
+  await user.click(within(settings).getByRole("button", { name: "Save" }));
+  await within(settings).findByRole("button", { name: "Check change" });
+  await user.click(within(settings).getByRole("button", { name: "Cancel" }));
+  await user.click(screen.getByRole("button", { name: "Group options" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Rename group" }),
+  );
+  const rename = await screen.findByRole("dialog", { name: "Rename group" });
+  expect(within(rename).getByRole("status")).toHaveTextContent(
+    "A change to this group's mention settings may have been saved.",
+  );
+  expect(
+    within(rename).getByRole("button", { name: "Open Mention settings" }),
+  ).toBeVisible();
+});
+
+it.each([
+  { change: "off", before: [["mentionable"]], after: [], handle: "" },
+  {
+    change: "on",
+    before: [],
+    after: [["mentionable"]],
+    handle: "design-reviews-2",
+  },
+])(
+  "checks turning mentions $change when the settings couldn't load",
+  async ({ before, after, handle }) => {
+    const user = userEvent.setup();
+    later.push(
+      withMetadata(
+        design,
+        [["handle", "design-reviews"], ...before],
+        1_700_000_150,
+      ),
+    );
+    setup(design, { mentionableGroups: true });
+    await screen.findByText("Priya Raman");
+    const open = async () => {
+      await user.click(screen.getByRole("button", { name: "Group options" }));
+      await user.click(
+        await screen.findByRole("menuitem", { name: "Mention settings" }),
+      );
+      return screen.findByRole("dialog", { name: "Mention settings" });
+    };
+    const first = await open();
+    await user.click(
+      await within(first).findByRole("switch", {
+        name: "Anyone can mention this group",
+      }),
+    );
+    await user.click(within(first).getByRole("button", { name: "Save" }));
+    await within(first).findByRole("button", { name: "Check change" });
+    await user.click(within(first).getByRole("button", { name: "Cancel" }));
+    refused = (filters) => filters.some(({ kinds }) => kinds?.includes(39000));
+    const again = await open();
+    expect(await within(again).findByRole("alert")).toBeVisible();
+    expect(within(again).getByRole("status")).toHaveTextContent(
+      "The change may have been saved.",
+    );
+    refused = () => false;
+    later.push(
+      withMetadata(design, [["handle", handle || "design-reviews"], ...after]),
+    );
+    await user.click(
+      within(again).getByRole("button", { name: "Check change" }),
+    );
+    if (!handle) {
+      // The handle didn't change, so there is nothing more to say.
+      await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      return;
+    }
+    // Turning mentions on can change it, so the form says what it is now.
+    await vi.waitFor(() =>
+      expect(within(again).getByRole("status")).toHaveTextContent(
+        `This group's handle is now @${handle}.`,
+      ),
+    );
+    expect(within(again).queryByRole("alert")).toBeNull();
+    expect(within(again).getByRole("textbox", { name: "Handle" })).toHaveValue(
+      handle,
+    );
+  },
+);
+
 it("sends only the mention setting the form changed", async () => {
   const user = userEvent.setup();
   later.push(

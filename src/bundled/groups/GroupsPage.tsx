@@ -31,6 +31,7 @@ import {
 import type { ChannelSummary } from "../../features/relay/contracts";
 import {
   type ChannelDetails,
+  type ChannelDetailsDraft,
   validGroupHandle,
 } from "../../features/relay/channel-details-protocol";
 import { useHeaderChannel } from "../../features/relay/listed-channel";
@@ -1134,6 +1135,7 @@ function GroupDetail({
           id={id}
           current={title}
           onClose={() => setConfirming(undefined)}
+          onMentions={() => setConfirming({ kind: "mentions" })}
         />
       )}
       {confirming?.kind === "mentions" && (
@@ -1141,6 +1143,7 @@ function GroupDetail({
           session={session}
           id={id}
           onClose={() => setConfirming(undefined)}
+          onRename={() => setConfirming({ kind: "rename" })}
         />
       )}
     </section>
@@ -1201,17 +1204,25 @@ function ConfirmDialog({
   );
 }
 
+/** Whether an edit of a group's details came from Mention settings: only that
+ * form sends either value, including to turn mentions off. */
+const mentionEdit = (draft: ChannelDetailsDraft) =>
+  draft.handle !== undefined || draft.mentionable !== undefined;
+
 /** Renames a group through its details, keeping everything else as read. */
 function RenameDialog({
   session,
   id,
   current,
   onClose,
+  onMentions,
 }: {
   session: RelaySession;
   id: string;
   current: string;
   onClose(): void;
+  /** Opens Mention settings, to check a change made there. */
+  onMentions(): void;
 }) {
   const details = session.channelDetails;
   // A rename that published but wasn't read back blocks every later save
@@ -1220,6 +1231,9 @@ function RenameDialog({
     details.snapshot(id),
   );
   const unconfirmed = attempt?.status === "unconfirmed";
+  // Any unconfirmed change blocks a rename, but only the form that made it
+  // can say what it was and check it.
+  const elsewhere = unconfirmed && mentionEdit(attempt.draft);
   const [name, setName] = useState(attempt?.draft.name ?? current);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -1237,6 +1251,7 @@ function RenameDialog({
     }
   };
   const save = async () => {
+    if (elsewhere) return onMentions();
     if (unconfirmed) return check();
     if (pending || !next) return;
     if (next === current) return onClose();
@@ -1279,7 +1294,11 @@ function RenameDialog({
             disabled={!unconfirmed && !next}
             onClick={() => void save()}
           >
-            {unconfirmed ? "Check rename" : "Save"}
+            {elsewhere
+              ? "Open Mention settings"
+              : unconfirmed
+                ? "Check rename"
+                : "Save"}
           </Button>
         </>
       }
@@ -1292,8 +1311,9 @@ function RenameDialog({
       >
         {unconfirmed && (
           <p role="status" className="text-body-sm text-subtle">
-            The rename may have been saved. Check it before trying again.
-            Checking never sends it again.
+            {elsewhere
+              ? "A change to this group's mention settings may have been saved. Check it there before renaming the group."
+              : "The rename may have been saved. Check it before trying again. Checking never sends it again."}
           </p>
         )}
         <Field label="Name" error={error || undefined}>
@@ -1315,16 +1335,21 @@ function MentionsDialog({
   session,
   id,
   onClose,
+  onRename,
 }: {
   session: RelaySession;
   id: string;
   onClose(): void;
+  /** Opens Rename group, to check a rename made there. */
+  onRename(): void;
 }) {
   const details = session.channelDetails;
   const attempt = useSyncExternalStore(details.subscribe, () =>
     details.snapshot(id),
   );
   const unconfirmed = attempt?.status === "unconfirmed";
+  // As in RenameDialog: a rename is checked where it was made.
+  const elsewhere = unconfirmed && !mentionEdit(attempt.draft);
   const [base, setBase] = useState<ChannelDetails>();
   const [handle, setHandle] = useState("");
   const [mentionable, setMentionable] = useState(false);
@@ -1333,6 +1358,8 @@ function MentionsDialog({
   const [notice, setNotice] = useState("");
   const [loadError, setLoadError] = useState("");
   useEffect(() => {
+    // Nothing here can change until the rename is checked, so don't read it.
+    if (elsewhere) return;
     const controller = new AbortController();
     details.load(id, controller.signal).then(
       (loaded) => {
@@ -1348,7 +1375,7 @@ function MentionsDialog({
       },
     );
     return () => controller.abort();
-  }, [details, id]);
+  }, [details, id, elsewhere]);
   // People paste `@Handle`; the relay stores it bare and lowercase.
   const next = handle.trim().replace(/^@+/, "").toLowerCase();
   const handleError =
@@ -1363,13 +1390,20 @@ function MentionsDialog({
     // Whatever Check settles, the form then shows the group as it is now,
     // never the values of a change it has let go of.
     const reseed = (current: ChannelDetails) => {
+      setLoadError("");
       setBase(current);
       setHandle(current.handle ?? "");
       setMentionable(!!current.mentionable);
     };
     try {
       const confirmed = await details.check(id);
-      if (confirmed?.handle && confirmed.handle !== sent) {
+      // Before the settings load, the earlier handle is unknown. Only turning
+      // mentions on can have changed it.
+      if (
+        confirmed?.handle &&
+        confirmed.handle !== sent &&
+        (sent !== undefined || attempt?.draft.mentionable)
+      ) {
         reseed(confirmed);
         setNotice(`Saved. This group's handle is now @${confirmed.handle}.`);
         setPending(false);
@@ -1393,6 +1427,7 @@ function MentionsDialog({
     }
   };
   const save = async () => {
+    if (elsewhere) return onRename();
     if (unconfirmed) return check();
     if (pending || !base || !next || handleError) return;
     if (next === base.handle && mentionable === !!base.mentionable)
@@ -1466,73 +1501,79 @@ function MentionsDialog({
             disabled={!unconfirmed && (!base || !next || !!handleError)}
             onClick={() => void save()}
           >
-            {unconfirmed ? "Check change" : "Save"}
+            {elsewhere
+              ? "Open Rename group"
+              : unconfirmed
+                ? "Check change"
+                : "Save"}
           </Button>
         </>
       }
     >
-      {loadError ? (
-        <p role="alert" className="text-body-sm">
-          {loadError}
-        </p>
-      ) : !base ? (
-        <LoadingRegion
-          statusVisibility="screen-reader"
-          pending
-          label="Loading settings…"
-        >
-          {null}
-        </LoadingRegion>
-      ) : (
-        <form
-          className={styles.stack}
-          onSubmit={(event) => {
-            event.preventDefault();
-            void save();
-          }}
-        >
-          {unconfirmed && (
-            <p role="status" className="text-body-sm text-subtle">
-              The change may have been saved. Check it before trying again.
-              Checking never sends it again.
-            </p>
-          )}
-          {error && (
-            <p role="alert" className="text-body-sm">
-              {error}
-            </p>
-          )}
-          {notice && (
-            <p role="status" className="text-body-sm">
-              {notice}
-            </p>
-          )}
-          <SettingsGroup layout="form">
-            <SwitchPreferenceRow
-              label="Anyone can mention this group"
-              checked={mentionable}
-              disabled={pending || unconfirmed}
-              onCheckedChange={setMentionable}
-            />
-            <Field
-              label="Handle"
-              description={
-                next && !handleError
-                  ? `People mention it as @${next}.`
-                  : "Lowercase letters, numbers and hyphens."
-              }
-              error={handleError || undefined}
-            >
-              <Input
-                value={handle}
-                maxLength={65}
+      <div className={styles.stack}>
+        {unconfirmed && (
+          <p role="status" className="text-body-sm text-subtle">
+            {elsewhere
+              ? "A rename of this group may have been saved. Check it there before changing mention settings."
+              : "The change may have been saved. Check it before trying again. Checking never sends it again."}
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="text-body-sm">
+            {error}
+          </p>
+        )}
+        {notice && (
+          <p role="status" className="text-body-sm">
+            {notice}
+          </p>
+        )}
+        {elsewhere ? null : loadError ? (
+          <p role="alert" className="text-body-sm">
+            {loadError}
+          </p>
+        ) : !base ? (
+          <LoadingRegion
+            statusVisibility="screen-reader"
+            pending
+            label="Loading settings…"
+          >
+            {null}
+          </LoadingRegion>
+        ) : (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void save();
+            }}
+          >
+            <SettingsGroup layout="form">
+              <SwitchPreferenceRow
+                label="Anyone can mention this group"
+                checked={mentionable}
                 disabled={pending || unconfirmed}
-                onChange={(event) => setHandle(event.target.value)}
+                onCheckedChange={setMentionable}
               />
-            </Field>
-          </SettingsGroup>
-        </form>
-      )}
+              <Field
+                label="Handle"
+                description={
+                  next && !handleError
+                    ? `People mention it as @${next}.`
+                    : "Lowercase letters, numbers and hyphens."
+                }
+                error={handleError || undefined}
+              >
+                <Input
+                  value={handle}
+                  maxLength={65}
+                  disabled={pending || unconfirmed}
+                  onChange={(event) => setHandle(event.target.value)}
+                />
+              </Field>
+            </SettingsGroup>
+          </form>
+        )}
+      </div>
     </Dialog>
   );
 }

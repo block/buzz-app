@@ -366,6 +366,274 @@ test("a thread or Solo chat the relay lists unread shows unread, and items it ca
   expect(unreadIds(h.unread)).toEqual([ROOT_A, hex("7"), hex("8")]);
 });
 
+test("channel activity promotes locally-read threads the relay lists unread", async () => {
+  const ROOT_C = hex("3");
+  const MENTION_NEW = hex("4");
+  const MENTION_OLD = hex("5");
+  const REPLY_NEW = hex("6");
+  const DM_ROOT = hex("7");
+  const DM_REPLY = hex("8");
+  const h = await setup(
+    [],
+    [
+      conversationRow(CHANNEL, { unread: false }),
+      conversationRow(DM, { kind: "dm", unread: false }),
+      {
+        ...threadRow(ROOT_A, CHANNEL, { unread: true, preview: MENTION_NEW }),
+        read_through: { id: null, at: 100 },
+      },
+      {
+        ...threadRow(ROOT_B, CHANNEL, { unread: true, preview: REPLY_NEW }),
+        read_through: { id: null, at: 100 },
+      },
+      threadRow(ROOT_C, CHANNEL, { unread: false }),
+      threadRow(DM_ROOT, DM, { unread: true, preview: DM_REPLY }),
+    ],
+  );
+  const inboxListeners = new Set<() => void>();
+  vi.spyOn(h.base, "subscribeInbox").mockImplementation((listener) => {
+    inboxListeners.add(listener);
+    return () => inboxListeners.delete(listener);
+  });
+  const emptyActivities = new Map<string, ReturnType<typeof h.base.activity>>();
+  vi.spyOn(h.base, "activity").mockImplementation((channelId) => {
+    let snapshot = emptyActivities.get(channelId);
+    if (!snapshot) {
+      snapshot = Object.freeze({
+        channelId,
+        coverage: "observed" as const,
+        freshness: "observed" as const,
+        items: [],
+      });
+      emptyActivities.set(channelId, snapshot);
+    }
+    return snapshot;
+  });
+  const readThread = (
+    rootId: string,
+    latestMessageId: string,
+    createdAt: number,
+    fields: Partial<InboxItem> = {},
+  ) =>
+    ({
+      ...inboxItem(CHANNEL, rootId),
+      latestMessageId,
+      authorId: peer.pubkey,
+      createdAt,
+      preview: `preview ${rootId.slice(0, 4)}`,
+      unreadCount: 0,
+      ...fields,
+    }) as InboxItem;
+  let currentInbox: InboxSnapshot = {
+    status: "ready",
+    freshness: "observed",
+    items: [],
+  };
+  vi.spyOn(h.base, "inbox").mockImplementation(() => currentInbox);
+  const unread = createActivityUnread({
+    base: h.base,
+    store: h.store,
+    viewer: me.pubkey,
+    event: (id) => h.event.get(id),
+    eventsRevision: () => 0,
+    seen: nothingSeen,
+    projection: (channelId, messageId) =>
+      channelId === DM && messageId === DM_REPLY
+        ? {
+            rootId: DM_ROOT,
+            reply: true,
+            authorId: peer.pubkey,
+            preview: "dm thread reply",
+            previewMessageId: DM_REPLY,
+            previewMentions: { content: "dm thread reply", mentions: [] },
+            createdAt: 250,
+          }
+        : undefined,
+    markChannelsReadThrough: noBatch,
+  });
+  const activityNotified = vi.fn();
+  const stop = unread.subscribeActivity(CHANNEL, activityNotified);
+  await h.loaded();
+  expect(unread.activity(CHANNEL).items).toEqual([]);
+  expect(unread.activity(DM).items).toMatchObject([
+    {
+      channelId: DM,
+      rootId: DM_ROOT,
+      latestMessageId: DM_REPLY,
+      preview: "dm thread reply",
+      unreadCount: 1,
+      participating: true,
+    },
+  ]);
+
+  // Once the threads' Inbox items load locally, subscribeActivity hears it and
+  // activity(CHANNEL) surfaces the relay-unread threads newest first.
+  activityNotified.mockClear();
+  currentInbox = {
+    status: "ready",
+    freshness: "observed",
+    items: [
+      readThread(ROOT_A, MENTION_NEW, 200, {
+        mentioned: true,
+        messages: [{ id: MENTION_NEW, createdAt: 200, mentioned: true }],
+        mention: readThread(ROOT_A, MENTION_NEW, 200, {
+          messageIds: [MENTION_NEW],
+        }),
+      }),
+      // Older read mention with a future-skewed author timestamp (> row.readAt)
+      // is not resurfaced as an unread mention, while the newer non-mention
+      // reply still lists the thread.
+      readThread(ROOT_B, REPLY_NEW, 150, {
+        mentioned: true,
+        messages: [
+          { id: MENTION_OLD, createdAt: 500, mentioned: true },
+          { id: REPLY_NEW, createdAt: 150, mentioned: false },
+        ],
+        mention: readThread(ROOT_B, MENTION_OLD, 500, {
+          messageIds: [MENTION_OLD],
+        }),
+      }),
+      readThread(ROOT_C, hex("9"), 300),
+    ],
+  };
+  for (const listener of inboxListeners) listener();
+  expect(activityNotified).toHaveBeenCalledTimes(1);
+  const first = unread.activity(CHANNEL);
+  expect(first.items).toMatchObject([
+    {
+      rootId: ROOT_A,
+      latestMessageId: MENTION_NEW,
+      unreadCount: 1,
+      mention: { messageId: MENTION_NEW },
+    },
+    {
+      rootId: ROOT_B,
+      latestMessageId: REPLY_NEW,
+      unreadCount: 1,
+      participating: true,
+    },
+  ]);
+  expect(first.items?.[1]?.mention).toBeUndefined();
+  // An unrelated Inbox update keeps the exact same snapshot identity.
+  currentInbox = {
+    ...currentInbox,
+    items: [...currentInbox.items, inboxItem(DM)],
+  };
+  expect(unread.activity(CHANNEL)).toBe(first);
+  stop();
+});
+
+test("channel activity promotes muted locally-marked threads and rejects malformed relay rows", async () => {
+  const OTHER_CHANNEL = "other-channel";
+  const MUTED_MARKED = hex("3");
+  const MUTED_AND_UNREAD = hex("4");
+  const WRONG_CHANNEL = hex("5");
+  const FORGED_DM_THREAD = hex("6");
+  const FORGED_DM_REPLY = hex("7");
+  const h = await setup(
+    [],
+    [
+      // Forged kind: "dm" on a non-DM channel.
+      conversationRow(CHANNEL, { kind: "dm", unread: false }),
+      // Muted thread marked unread locally.
+      {
+        ...threadRow(MUTED_MARKED, CHANNEL, { unread: false }),
+        state: "muted",
+      },
+      // Malformed row with both muted and unread set.
+      {
+        ...threadRow(MUTED_AND_UNREAD, CHANNEL, { unread: true }),
+        state: "muted",
+      },
+      // Thread row claiming another channel_id for a root in CHANNEL.
+      threadRow(WRONG_CHANNEL, OTHER_CHANNEL, { unread: true }),
+      // Unfollowed thread on a channel the relay mislabeled kind: "dm".
+      threadRow(FORGED_DM_THREAD, CHANNEL, {
+        unread: true,
+        preview: FORGED_DM_REPLY,
+      }),
+    ],
+  );
+  const emptyActivities = new Map<string, ReturnType<typeof h.base.activity>>();
+  vi.spyOn(h.base, "activity").mockImplementation((channelId) => {
+    let snapshot = emptyActivities.get(channelId);
+    if (!snapshot) {
+      snapshot = Object.freeze({
+        channelId,
+        coverage: "observed" as const,
+        freshness: "observed" as const,
+        items: [],
+      });
+      emptyActivities.set(channelId, snapshot);
+    }
+    return snapshot;
+  });
+  const currentInbox: InboxSnapshot = {
+    status: "ready",
+    freshness: "observed",
+    items: [
+      {
+        ...inboxItem(CHANNEL, MUTED_MARKED),
+        latestMessageId: hex("a"),
+        authorId: peer.pubkey,
+        createdAt: 200,
+        preview: "marked in muted thread",
+        unreadCount: 0,
+        manual: true,
+      } as InboxItem,
+      {
+        ...inboxItem(CHANNEL, MUTED_AND_UNREAD),
+        latestMessageId: hex("b"),
+        authorId: peer.pubkey,
+        createdAt: 210,
+        preview: "malformed muted unread",
+        unreadCount: 0,
+        manual: false,
+      } as InboxItem,
+      {
+        ...inboxItem(CHANNEL, WRONG_CHANNEL),
+        latestMessageId: hex("c"),
+        authorId: peer.pubkey,
+        createdAt: 220,
+        preview: "wrong channel thread",
+        unreadCount: 0,
+        manual: false,
+      } as InboxItem,
+    ],
+  };
+  vi.spyOn(h.base, "inbox").mockImplementation(() => currentInbox);
+  const unread = createActivityUnread({
+    base: h.base,
+    store: h.store,
+    viewer: me.pubkey,
+    event: (id) => h.event.get(id),
+    eventsRevision: () => 0,
+    seen: nothingSeen,
+    isDm: (channelId) => channelId === DM,
+    projection: (channelId, messageId) =>
+      channelId === CHANNEL && messageId === FORGED_DM_REPLY
+        ? {
+            rootId: FORGED_DM_THREAD,
+            reply: true,
+            authorId: peer.pubkey,
+            preview: "unfollowed thread",
+            previewMessageId: FORGED_DM_REPLY,
+            previewMentions: { content: "unfollowed thread", mentions: [] },
+            createdAt: 230,
+          }
+        : undefined,
+    markChannelsReadThrough: noBatch,
+  });
+  await h.loaded();
+  expect(unread.activity(CHANNEL).items).toMatchObject([
+    {
+      rootId: MUTED_MARKED,
+      preview: "marked in muted thread",
+      relayOnly: true,
+    },
+  ]);
+});
+
 test("live messages count only the relay's eligible kinds", () => {
   const event = message(peer, CHANNEL, "hello", 5);
   expect(liveMessage(event, me.pubkey)?.channelId).toBe(CHANNEL);
@@ -1519,7 +1787,7 @@ test("messages that tag you read together while the row lists unread are not res
 });
 
 test("empty relay conversations disallow Mark as unread until a message or read anchor exists", async () => {
-  const SOLO = "11111111-2222-3333-abcd-555555555555";
+  const SOLO = "11111111-2222-3333-4444-55555555555a";
   const AGENTS_ONLY = "22222222-3333-4444-5555-666666666666";
   const agentMsgId = hex("9");
   const emptyChannel = {

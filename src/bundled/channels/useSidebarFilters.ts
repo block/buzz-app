@@ -223,7 +223,7 @@ export function useUnreadThreadOnly(unread: UnreadCapability, targets: string) {
           const items = unread.activity(channelId).items ?? [];
           const state = unread.snapshot({ kind: "channel", channelId });
           const replies = items.reduce(
-            (sum, item) => sum + item.unreadCount,
+            (sum, item) => sum + (item.relayOnly ? 0 : item.unreadCount),
             0,
           );
           return items[0] &&

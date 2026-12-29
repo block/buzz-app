@@ -1365,7 +1365,9 @@ and a member of the huddle.
 
 Each Claude agent runs a separate process for each active conversation, and
 each process starts its own copies of the MCP servers you switched on for
-the agent. A conversation's process stops after 15 minutes idle. To lower the
+the agent. A conversation's process stops after 15 minutes idle, or sooner when many
+are running: starting another then stops the longest-idle one, if it has been
+idle for 5 minutes. To lower the
 cost, remove MCP servers your agents don't need.
 
 ### An agent can't find a command

@@ -2729,6 +2729,9 @@ it("Activity lists unread conversations whose messages the newest sample missed,
   await vi.waitFor(() =>
     expect(h.session.relayActivity?.snapshot().status).toBe("ready"),
   );
+  // Subscribing to channel activity alone must not register an Inbox view or
+  // trigger deferred DM/Solo preview reads.
+  const stopHover = h.session.unread.subscribeActivity(CHANNEL, () => {});
   const background = [h.root.id, h.reply.id].sort();
   await vi.waitFor(() =>
     expect(h.byId.map((ids) => [...ids].sort())).toEqual([background]),
@@ -2737,6 +2740,7 @@ it("Activity lists unread conversations whose messages the newest sample missed,
   // Open only for its agents or its badge, the community reads only unmuted
   // threads, leaving DM and Solo rows for Activity.
   expect(h.byId.map((ids) => [...ids].sort())).toEqual([background]);
+  stopHover();
   h.show();
   await vi.waitFor(() =>
     expect(h.unread()).toMatchObject([
@@ -2776,6 +2780,8 @@ it("a thread and a Solo chat read here show unread once the relay lists them unr
   vi.useFakeTimers();
   const h = behindBusyChannels(CARRIED_FLAGS);
   const listed = () => h.unread().map(({ preview }) => preview);
+  const channelThreads = () =>
+    h.session.unread.activity(CHANNEL).items?.map(({ preview }) => preview);
   const read = async () => {
     const [chat, , reply] = h.unread();
     if (!chat || !reply) throw new Error("not listed");
@@ -2788,14 +2794,148 @@ it("a thread and a Solo chat read here show unread once the relay lists them unr
   await vi.advanceTimersByTimeAsync(1_000);
   const all = ["quiet result", "quiet hello", "quiet answer"];
   expect(listed()).toEqual(all);
+  expect(channelThreads()).toEqual(["quiet answer"]);
   await read();
   expect(listed()).toEqual([]);
+  expect(channelThreads()).toEqual([]);
   // This relay's next list still has every row unread, as after a Mark as
-  // unread on another device.
+  // unread on another device. Both Activity and the channel hover popover
+  // surface the thread again.
   await vi.advanceTimersByTimeAsync(10_000);
   expect(listed()).toEqual(all);
-  await read();
+  expect(channelThreads()).toEqual(["quiet answer"]);
+  const [thread] = h.session.unread.activity(CHANNEL).items ?? [];
+  expect(thread).toBeDefined();
+  if (!thread) throw new Error("thread missing from channel activity");
+  // Marking the thread read from the channel hover popover clears it in both
+  // the hover popover and Activity.
+  await h.session.unread.markReadThrough([
+    {
+      target: { kind: "thread", channelId: CHANNEL, rootId: thread.rootId },
+      messageId: thread.latestMessageId,
+      wholeItem: true,
+    },
+  ]);
+  expect(channelThreads()).toEqual([]);
+  expect(listed()).toEqual(["quiet result", "quiet hello"]);
+  const [chat] = h.unread();
+  if (!chat) throw new Error("not listed");
+  await h.session.unread.markTimelineRead("chat", chat.messageIds);
+  await h.session.unread.prepareChannelRead(DM)();
   expect(listed()).toEqual([]);
+  expect(channelThreads()).toEqual([]);
+});
+
+it("hover Mark as read clears a thread whose unread_from sits on a newer self-authored reply", async () => {
+  const h = behindBusyChannels(CARRIED_FLAGS);
+  const ownReminder = message(h.viewer, CHANNEL, "my later note", 13, [
+    ["e", h.root.id, "", "reply"],
+  ]);
+  h.upstream.extra.push(ownReminder);
+  h.upstream.rows = [
+    {
+      ...threadRow(h.root.id, CHANNEL, {
+        unread: true,
+        preview: ownReminder.id,
+      }),
+      preview: {
+        id: ownReminder.id,
+        pubkey: h.viewer.pubkey,
+        created_at: 13,
+      },
+      unread_from: ownReminder.id,
+    },
+  ];
+  await h.session.unread.ensure();
+  h.receive([h.root, h.reply, ownReminder]);
+  await vi.waitFor(() =>
+    expect(h.session.unread.activity(CHANNEL).items).toMatchObject([
+      { rootId: h.root.id, latestMessageId: h.reply.id },
+    ]),
+  );
+  const [item] = h.session.unread.activity(CHANNEL).items ?? [];
+  if (!item) throw new Error("missing thread");
+  await h.session.unread.markReadThrough([
+    {
+      target: { kind: "thread", channelId: CHANNEL, rootId: item.rootId },
+      messageId: item.latestMessageId,
+      wholeItem: true,
+    },
+  ]);
+  await vi.waitFor(() =>
+    expect(h.marks).toEqual(
+      [h.reply.id, ownReminder.id].map((message_id) => ({
+        type: "mark_through",
+        target: { channel_id: CHANNEL, root_id: h.root.id },
+        message_id,
+      })),
+    ),
+  );
+});
+
+it("DM channel activity refreshes edited replies, skips agent-only previews, and falls back when the preview is self-authored", async () => {
+  vi.useFakeTimers();
+  const h = behindBusyChannels(CARRIED_FLAGS);
+  const dmRoot = message(h.viewer, DM, "dm topic", 10);
+  const dmReply = message(h.peer, DM, "before edit", 12, [
+    ["e", dmRoot.id, "", "reply"],
+  ]);
+  const ownReply = message(h.viewer, DM, "my follow-up", 13, [
+    ["e", dmRoot.id, "", "reply"],
+  ]);
+  const newerDm = message(h.peer, DM, "newer top-level dm", 20);
+  const agentRoot = message(h.viewer, DM, "agent topic", 14);
+  const agentReply = message(h.peer, DM, "internal coordination", 15, [
+    ["e", agentRoot.id, "", "reply"],
+    ["audience", "agents"],
+  ]);
+  h.upstream.extra.push(
+    dmRoot,
+    dmReply,
+    ownReply,
+    newerDm,
+    agentRoot,
+    agentReply,
+  );
+  h.upstream.rows = [
+    conversationRow(DM, { kind: "dm", unread: false, preview: newerDm.id }),
+    {
+      ...threadRow(dmRoot.id, DM, { unread: true, preview: ownReply.id }),
+      preview: { id: ownReply.id, pubkey: h.viewer.pubkey, created_at: 13 },
+    },
+    threadRow(agentRoot.id, DM, { unread: true, preview: agentReply.id }),
+  ];
+  await h.session.unread.ensure();
+  h.receive([dmRoot, dmReply, ownReply, newerDm, agentRoot, agentReply]);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(h.session.relayActivity?.snapshot().status).toBe("ready");
+  // Read everything locally so only relay-promoted DM threads remain.
+  await h.session.unread.markChannelRead(DM);
+  // Next list read returns the relay rows unread again.
+  await vi.advanceTimersByTimeAsync(10_000);
+  // Self-authored preview with no unread_from falls back to peer's reply;
+  // audience=agents reply is excluded.
+  expect(h.session.unread.activity(DM).items).toMatchObject([
+    { rootId: dmRoot.id, latestMessageId: dmReply.id, preview: "before edit" },
+  ]);
+  // Editing the older DM thread reply notifies subscribeActivity and updates the preview.
+  const notified = vi.fn();
+  const stop = h.session.unread.subscribeActivity(DM, notified);
+  const replyEdit = signed(h.peer, {
+    kind: 40003,
+    content: "after edit",
+    created_at: 25,
+    tags: [
+      ["h", DM],
+      ["e", dmReply.id],
+    ],
+  });
+  h.receive([replyEdit]);
+  expect(notified).toHaveBeenCalled();
+  expect(h.session.unread.activity(DM).items).toMatchObject([
+    { rootId: dmRoot.id, latestMessageId: dmReply.id, preview: "after edit" },
+  ]);
+  stop();
 });
 
 it("Mark as read clears a thread whose newest arrival has an older author time than the reply read before it", async () => {

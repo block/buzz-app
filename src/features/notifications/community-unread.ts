@@ -4,6 +4,7 @@ import type { RelayData } from "../relay/service";
 import type { ChannelSummary } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 import { viewerMember } from "../relay/membership";
+import { needsYou } from "../relay/inbox";
 import { rowAttention, rowUnread } from "../relay/unread";
 import type { ReadTarget } from "../relay/read-state-model";
 import type { OpenTarget } from "../navigation/targets";
@@ -325,7 +326,9 @@ export function observeCommunityUnread(
     const unread =
       counted &&
       !(sidebarRows && (isMuted || rowHidden(watch.id))) &&
-      rowUnread(snapshot, dms.has(watch.id), isMuted);
+      (rowUnread(snapshot, dms.has(watch.id), isMuted) ||
+        // A thread reply can need you while its conversation is read.
+        (sidebarRows && needsYou(session.unread.rowInbox(), watch.id).waiting));
     const attention = counted
       ? rowAttention(
           snapshot,
@@ -495,9 +498,9 @@ export function observeCommunityUnread(
   const stopRoster = session.channels.subscribeList(roster, { traffic: false });
   const stopGates = gates?.subscribe(roster) ?? (() => {});
   const stopLive = known ? session.live.subscribe(changed) : () => {};
-  // Rows hear relay changes through their own subscriptions.
-  const stopRelay =
-    !sidebarRows && session.relayActivity?.mode === "on"
+  const stopRelay = sidebarRows
+    ? session.unread.subscribeRowInbox(changed)
+    : session.relayActivity?.mode === "on"
       ? session.relayActivity.subscribe(changed)
       : () => {};
   roster();

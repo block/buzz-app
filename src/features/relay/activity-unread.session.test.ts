@@ -4657,6 +4657,33 @@ it("keeps the Dock dot off for relay threads and mentions no sidebar row shows",
   expect(dot()).toBe(false);
 });
 
+it("lights the Dock dot for a followed thread's reply in a read channel", async () => {
+  const peer = keypair();
+  const root = message(peer, CHANNEL, "root", 11);
+  const reply = message(peer, CHANNEL, "reply", 12, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const list = {
+    ...saved(false),
+    rows: [
+      conversationRow(CHANNEL, { unread: false, preview: reply.id }),
+      threadRow(root.id, CHANNEL, { preview: reply.id }),
+    ],
+    totals: totals({ thread: 1 }),
+  };
+  const h = setup(memoryStorage(list, CARRIED_FLAGS), "1", peer);
+  h.receive([root, reply]);
+  const dot = dock(h);
+  expect(rowShown(h)).toBe(false);
+  expect(dot()).toBe(false);
+  await h.session.unread.follow(CHANNEL, root.id, true);
+  expect(rowUnread(h.snapshot(), false, false)).toBe(false);
+  expect(rowShown(h)).toBe(true);
+  expect(dot()).toBe(true);
+  await h.session.unread.enterChannel(CHANNEL);
+  expect(dot()).toBe(false);
+});
+
 it("lights the Dock dot for a channel the relay unmuted while preferences still mute it", async () => {
   vi.useFakeTimers();
   const h = setup(undefined, "1", undefined, undefined, {}, [CHANNEL]);

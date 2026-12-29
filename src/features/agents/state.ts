@@ -36,6 +36,7 @@ import {
   UNFINISHED_KEY,
   WAKES_PREFIX,
 } from "./store";
+import { isToolRequestKey } from "./tool-requests";
 
 export { localStore, type AgentStore } from "./store";
 
@@ -75,6 +76,8 @@ export function isAgentKey(key: string) {
     key === SYNCED_TEAMS_KEY ||
     // Local teams' moves to their community, under way.
     key === TEAM_MOVES_KEY ||
+    // Tool calls that wait for the owner, and their answers.
+    isToolRequestKey(key) ||
     // The device-wide defaults that blank agent settings inherit.
     key === "buzz.claude-code.provider-defaults.v1" ||
     key === "buzz.codex.provider-defaults.v1" ||
@@ -186,13 +189,13 @@ export const MOVED_KEY = "buzz.agents.state-moved.v1";
 /** Reads agent storage before the app starts. It moves agent state the app
  * kept in localStorage into it. Before the first move finishes, agent keys in
  * localStorage are the newer copy and replace what agent storage has, but for
- * the request records `UNCOPIED_PREFIXES` names, whose saved value wins. After
- * it, agent storage is the full copy: agent keys in localStorage come from a
- * start that could not use agent storage and began with none, so they fill
- * in only keys agent storage does not have. Agent keys leave localStorage
- * only once every one is saved; if agent storage cannot be read, a copy
- * fails, or this takes longer than `timeoutMs`, the app uses localStorage
- * until the next start. */
+ * the request records `UNCOPIED_PREFIXES` names and tool requests with their
+ * answers, whose saved value wins. After it, agent storage is the full copy:
+ * agent keys in localStorage come from a start that could not use agent
+ * storage and began with none, so they fill in only keys agent storage does
+ * not have. Agent keys leave localStorage only once every one is saved; if
+ * agent storage cannot be read, a copy fails, or this takes longer than
+ * `timeoutMs`, the app uses localStorage until the next start. */
 export async function loadAgentStorage(
   local: Storage = globalThis.localStorage,
   files: Native | undefined = isTauri() ? native : undefined,
@@ -240,8 +243,9 @@ export async function loadAgentStorage(
       const value = local.getItem(key);
       if (value === null || storage.get(key) === value) continue;
       // A saved request record always wins: session admission only adds
-      // them, and the copy does not hold them.
-      if (!finished && !isUncopied(key)) {
+      // them, and the copy does not hold them. So does a saved tool request
+      // or answer: an older copy must not undo an answer or its outcome.
+      if (!finished && !isUncopied(key) && !isToolRequestKey(key)) {
         copies.push(storage.set(key, value));
         continue;
       }

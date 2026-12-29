@@ -671,6 +671,9 @@ export type AgentHandle = Readonly<{
   ): Promise<Readonly<{ requestId: string; saved: false }>>;
   /** This device's plugins, as the agent may read and change them. */
   plugins?: AgentPlugins | undefined;
+  /** On a run's handle only: saves a call of a tool that asks the owner
+   * first (`AddedTool.askOwner`). It can ask, never answer. */
+  toolRequests?: import("./tool-requests").AgentToolRequests | undefined;
   /** On a run's handle only: wakes this agent in another of its
    * conversations, as `Agents.wake` would, telling it the wake is its own. */
   handoff?(handoff: AgentHandoff): void;
@@ -1943,11 +1946,33 @@ export type Agents = {
    * the tools there are when it starts, and one that cannot take a changed
    * list is replaced when it is next used. */
   addTool(tool: AddedTool): void;
+  /** True where a tool's `askOwner` is honored: its calls are saved, shown
+   * to the agent's owner and run by the app on their Yes. An older host
+   * lacks it and would run such a tool unasked, so don't add one there. */
+  readonly toolRequests?: true;
+  /** Set where `approvedRequest`, `pendingRequests` and a tool call's
+   * `context.request` exist. */
+  readonly approvedRequests?: true;
+  /** A request the owner answered Yes to, for a tool this plugin added; any
+   * other id, or another identity signed in, gives undefined. Its `state` is
+   * "approved" only while the app runs that call, so a tool can check the
+   * `context.request` it is given, and then "done", "failed" or, for a call
+   * that was cut off, "unknown". A call told to stop through `client.signal`
+   * stays "approved" until it ends. */
+  approvedRequest?(
+    id: string,
+  ): import("./tool-requests").ApprovedToolRequest | undefined;
+  /** The requests for this plugin's tools that wait for the owner, oldest
+   * first. Only the card answers one. The same array until they change;
+   * `subscribe` tells when, except that an expired one is left out from the
+   * next read on. */
+  pendingRequests?(): readonly import("./tool-requests").PendingToolRequest[];
   /** Host receipts and a guarded wake for messages this plugin's tools queued. */
   readonly messageDelivery?: AgentMessageDelivery | undefined;
   /** A provider keeps the resolver and shares only its operation descriptor. */
   createToolOperation(id: string): AgentToolProvider;
-  /** The tools active plugins add now. A name is only ever one plugin's. */
+  /** The tools active plugins add now. A name is only ever one plugin's.
+   * The `call` of one with `askOwner` asks the owner, whoever calls it. */
   tools(): readonly AddedTool[];
   /** Adds standing instructions to every turn of the agents this copy of the
    * app runs, or of those `when` accepts, while the plugin is on. Each turn
@@ -2111,7 +2136,8 @@ export type Agents = {
    * reports a new step, as its harness names them. */
   subscribeSteps(agent: AgentKey, listener: () => void): () => void;
   /** Whether any local agent has a turn working now, of any kind: mentions,
-   * watches, timers and plugin wakes. Feature-detect. */
+   * watches, timers and plugin wakes; or a call its owner approved
+   * (`AddedTool.askOwner`). Feature-detect. */
   isWorking?(): boolean;
   /** Calls `listener` when `isWorking` changes. Feature-detect. */
   subscribeWorking?(listener: () => void): () => void;
@@ -2195,7 +2221,8 @@ export type Agents = {
   /** Where agent types keep what they save for an agent, such as its
    * sessions. Every program that runs this machine's agents shares it, so
    * keep each agent's state under its own `key`, which is its membership's
-   * in one community. A write is saved only once its promise settles. */
+   * in one community. A write is saved only once its promise settles. Tool
+   * requests that wait for the owner are not in it. */
   readonly storage: AgentStore;
   /** Makes an agent of `type` in the selected community: here, or with a
    * hosted type at its provider. A hosted one whose setup then fails is kept
@@ -2262,7 +2289,8 @@ export type Agents = {
    * destination draft, saved against the `base` its preview showed; returns
    * what of the old config stayed behind. Once it can save, it stops any turn
    * the agent is working on, in every community, leaving the mentions it
-   * stopped `interrupted` for the owner to resume. */
+   * stopped `interrupted` for the owner to resume. Refused while a tool call
+   * its owner approved is running. */
   retype(
     agent: AgentKey,
     type: string,

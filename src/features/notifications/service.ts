@@ -70,7 +70,8 @@ export interface Notifications {
    * sound checks. First valid choice in code-unit contribution-key order wins.
    * Selectors can observe targets/categories beyond their plugin's own alerts;
    * purity is an author contract, not a sandbox. Removing or disabling selectors
-   * restores category defaults, including in-flight alerts. */
+   * restores category defaults, including in-flight alerts. macOS plays the
+   * sound itself, so there it is chosen when the alert is handed over. */
   soundSelector(selector: SoundSelector): () => void;
   /** User-initiated preview. Obeys master alerts/Sound, stops on account changes
    * and plugin disposal; return value stops it on UI dismissal or replacement. */
@@ -779,10 +780,7 @@ export class NotificationsService extends Service implements Notifications {
             ...item.text(),
             ...(decision &&
               this.platform.silence && {
-                sound: resolveCategorySound(
-                  this.state.preferences.sounds,
-                  item.category,
-                ),
+                sound: this.selectedSound(item),
               }),
           },
           () => {

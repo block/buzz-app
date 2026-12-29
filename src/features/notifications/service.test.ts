@@ -1250,6 +1250,22 @@ it("a platform that plays sound gets it with the banner, and Buzz plays nothing 
   ).toEqual(["ping", undefined]);
   expect(t.plays).toEqual([]);
 });
+it("a platform that plays sound gets the sound a plugin chose", async () => {
+  const t = setup({ systemSound: true });
+  let ready = false;
+  t.install({
+    inject: ["notifications"],
+    apply(ctx) {
+      ctx.notifications.soundSelector({ id: "choice", select: () => "ping" });
+      ready = true;
+    },
+  });
+  await vi.waitFor(() => expect(ready).toBe(true));
+  await t.submit("one");
+  await flush();
+  expect(vi.mocked(t.platform.show).mock.calls[0]?.[0].sound).toBe("ping");
+  expect(t.plays).toEqual([]);
+});
 it("sound off delivers silently and a failed submission never plays", async () => {
   const t = setup();
   t.service.updatePreferences({ sound: false });

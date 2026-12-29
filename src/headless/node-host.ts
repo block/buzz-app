@@ -22,7 +22,7 @@ import {
   utimes,
   writeFile,
 } from "node:fs/promises";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { arch, platform } from "node:process";
@@ -37,6 +37,8 @@ import type {
   HostProcessOptions,
   McpHandler,
 } from "../features/host/service";
+import { Pi } from "../bundled/pi/pi";
+import { PiSetup } from "../bundled/pi/setup";
 
 /** Runs a process given an agent connection inside that connection's MCP
  * session, as the desktop does. */
@@ -110,8 +112,6 @@ export function signedIn(id: string, from: NodeJS.ProcessEnv) {
         ) ||
         (!!from.ANTHROPIC_AUTH_TOKEN && !!from.ANTHROPIC_BASE_URL)
       );
-    case "pi":
-      return piSignedIn(from);
     default:
       return false;
   }
@@ -125,30 +125,34 @@ const PROBES: Readonly<Record<string, readonly string[]>> = {
     'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 19) ? 0 : 1)',
   ],
 };
-/** Whether Pi's default model, from its `settings.json`, has a credential:
- * a key or sign-in for that provider in its `auth.json`, or the provider's
- * key variable, as Pi resolves them (`choose` in the bundled host). */
-function piSignedIn(from: NodeJS.ProcessEnv) {
-  const dir =
-    from.PI_CODING_AGENT_DIR?.replace(/^~(?=$|\/)/, homedir()) ??
-    join(homedir(), ".pi", "agent");
-  const json = (name: string): Record<string, unknown> => {
-    try {
-      return JSON.parse(readFileSync(join(dir, name), "utf8"));
-    } catch {
-      return {};
-    }
-  };
-  const { defaultProvider: provider, defaultModel: model } =
-    json("settings.json");
-  if (typeof provider !== "string" || !provider) return false;
-  if (typeof model !== "string" || !model) return false;
-  if (json("auth.json")[provider]) return true;
-  const key =
-    provider === "google"
-      ? "GEMINI_API_KEY"
-      : `${provider.toUpperCase().replace(/-/g, "_")}_API_KEY`;
-  return !!from[key];
+/** Whether Pi itself would run its default model: Pi's host, started as an
+ * agent's is, has a credential for the provider `settings.json` names and
+ * the model it names. */
+export async function piReady(
+  from: NodeJS.ProcessEnv,
+  spawnPi: (
+    id: string,
+    options?: HostProcessOptions,
+  ) => Promise<HostProcess> = (id, options = {}) =>
+    startTool(id, PROGRAMS[id] ?? [], spawnEnv(id, options, from), options),
+) {
+  const pi = new Pi(() => spawnPi, {
+    tool: () => Promise.reject(new Error("No tools in a status check")),
+    event: () => {},
+  });
+  try {
+    const setup = new PiSetup(pi);
+    const { providers, defaults } = await setup.providers();
+    const { provider, model } = defaults;
+    if (!provider || !model) return false;
+    if (!providers.some((one) => one.id === provider && one.configured))
+      return false;
+    return (await setup.models(provider)).some((one) => one.id === model);
+  } catch {
+    return false;
+  } finally {
+    await pi.dispose();
+  }
 }
 /** A provider credential goose can sign in with: a key, token or host. */
 const credential = (from: NodeJS.ProcessEnv) =>
@@ -178,6 +182,7 @@ export async function toolStatus(
     );
   const probe = PROBES[id]?.slice(1) ?? ["--version"];
   if ((await run(probe)).failed) return "missing";
+  if (id === "pi") return (await piReady(from)) ? "ready" : "signed out";
   if (signedIn(id, from)) return "ready";
   // Claude Code's own sign-in is in its folder or, on macOS, the Keychain,
   // so only Claude can say. Signed out, it exits 1; a probe that fails or

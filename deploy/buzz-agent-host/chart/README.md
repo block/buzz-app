@@ -31,9 +31,10 @@ example `OPENAI_API_KEY` for Codex, `ANTHROPIC_API_KEY` for Claude Code and
 goose's `GOOSE_PROVIDER`, `GOOSE_MODEL` and provider key. Pi takes its
 model from `defaultProvider` and `defaultModel` in `settings.json` in
 `PI_CODING_AGENT_DIR` (`~/.pi/agent` by default), for example
-`{"defaultProvider": "anthropic", "defaultModel": "claude-sonnet-4-5"}`,
+`{"defaultProvider": "anthropic", "defaultModel": "claude-opus-4-5"}`,
 and signs in with that provider's key variable (`ANTHROPIC_API_KEY`) or
-`auth.json` in the same folder. Protected agents don't run on the host. Every tool gets the
+`auth.json` in the same folder. `status` asks Pi itself whether it can run
+that model. Protected agents don't run on the host. Every tool gets the
 container's full environment except `BUZZ_*` and `NOSTR_*`
 variables, so any variable set here (for example a
 `GITHUB_TOKEN` for `gh`) reaches every agent.
@@ -44,7 +45,7 @@ An agent's command watches run on the host as they do on the desktop: anyone who
 
 ## Resuming interrupted turns
 
-Set `BUZZ_AGENT_HOST_AUTO_RESUME=1` to resume, at the next start, the mentions a host restart or crash stopped: those running and those waiting. It is off by default, as on the desktop, and unsetting it turns it off again. Mentions older than 24 hours, ones already resumed once, ones in channels the agent can no longer read, and ones superseded since don't resume; with no desktop to ask about them, they are not automatically retried. A mention stopped with Stop, or one that finished as the host stopped, never resumes. Mentions posted while the host was down are answered either way.
+Set `BUZZ_AGENT_HOST_AUTO_RESUME=1` to resume, at the next start, the mentions a host restart or crash stopped: those running and those waiting. It is off by default, as on the desktop, and unsetting it turns it off again. Mentions older than 24 hours, ones already resumed once, ones in channels the agent can no longer read, and ones superseded since don't resume; with no desktop to ask about them, they are not automatically retried. A mention stopped with Stop, or one that finished as the host stopped, never resumes. Mentions posted while the host was down are answered either way. Pi agents never resume an interrupted mention on the host: what a stopped host left unfinished is dropped when Pi starts again.
 
 ## Decisions (Jev)
 

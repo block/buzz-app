@@ -11,6 +11,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { codexLauncher } from "../bundled/codex/launcher";
+import { fakeHost } from "../bundled/pi/pi-testing";
 import {
   nodeFileWrites,
   nodeHost,
@@ -20,6 +21,7 @@ import {
   spawnEnv,
   startTool,
   toolEnv,
+  piReady,
   toolStatus,
   Turns,
 } from "./node-host";
@@ -172,33 +174,53 @@ it("test_a_protected_process_is_refused", async () => {
   ).rejects.toThrow("Protected agents don't run on this host");
 });
 
-it("test_pi_signs_in_with_a_credential_for_its_default_model", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pi-"));
-  const env = { HOME: root, PI_CODING_AGENT_DIR: root };
-  const key = { ...env, ANTHROPIC_API_KEY: "k" };
-  expect(signedIn("pi", key)).toBe(false);
-  await writeFile(
-    join(root, "settings.json"),
-    JSON.stringify({ defaultProvider: "anthropic" }),
-  );
-  expect(signedIn("pi", key)).toBe(false);
-  await writeFile(
-    join(root, "settings.json"),
-    JSON.stringify({ defaultProvider: "anthropic", defaultModel: "m" }),
-  );
-  expect(signedIn("pi", env)).toBe(false);
-  expect(signedIn("pi", { ...env, OPENAI_API_KEY: "k" })).toBe(false);
-  expect(signedIn("pi", key)).toBe(true);
-  await writeFile(
-    join(root, "auth.json"),
-    JSON.stringify({ anthropic: { type: "api_key", key: "k" } }),
-  );
-  expect(signedIn("pi", env)).toBe(true);
+it("test_pi_is_ready_only_for_a_model_pi_itself_can_run", async () => {
+  // Pi's host as it answers: `configured` only where its own auth lookup
+  // found a usable credential, so not a `$NAME` key or an unsigned OAuth
+  // provider such as Databricks.
+  const ready = (
+    defaults: { provider?: string; model?: string },
+    configured: readonly string[],
+  ) => {
+    const pi = fakeHost(
+      {
+        providers: () => ({
+          providers: ["anthropic", "databricks"].map((id) => ({
+            id,
+            name: id,
+            key: id === "anthropic",
+            signsIn: id === "databricks",
+            ...(configured.includes(id) ? { configured: "auth.json" } : {}),
+          })),
+          defaults,
+        }),
+        models: () => [
+          { id: "claude-sonnet-4-5", name: "Sonnet", thinking: [] },
+        ],
+      },
+      { close: true },
+    );
+    return piReady({}, pi.spawn);
+  };
+  const sonnet = { provider: "anthropic", model: "claude-sonnet-4-5" };
+  expect(await ready(sonnet, ["anthropic"])).toBe(true);
+  // An Anthropic key of `$NAME`, which Pi doesn't use.
+  expect(await ready(sonnet, [])).toBe(false);
+  expect(
+    await ready({ provider: "databricks", model: "claude-sonnet-4-5" }, []),
+  ).toBe(false);
+  expect(
+    await ready({ provider: "anthropic", model: "no-such-model" }, [
+      "anthropic",
+    ]),
+  ).toBe(false);
+  expect(await ready({ provider: "anthropic" }, ["anthropic"])).toBe(false);
 });
 
 it("test_a_pi_request_stays_open_until_its_answer", () => {
   const turns = new Turns();
   turns.sent(JSON.stringify({ id: 1, method: "wait", params: {} }));
+  expect(turns.open).toBe(true);
   turns.sent(JSON.stringify({ id: 2, method: "deliver", params: {} }));
   turns.heard(JSON.stringify({ id: 1, result: {} }));
   expect(turns.open).toBe(true);

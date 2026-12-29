@@ -334,7 +334,7 @@ export class PiRuntime {
   constructor(
     private readonly host: Pick<
       Host,
-      "spawn" | "readFile" | "resolveDirectory"
+      "spawn" | "readFile" | "resolveDirectory" | "headless"
     >,
     /** What each agent's turns read of its community, while it can be read. */
     private readonly reads: (key: AgentKey) => AgentReads | undefined,
@@ -1610,6 +1610,12 @@ export class PiRuntime {
         entry.standalone.has(request)
       )
         continue;
+      // buzz-agent-host decides what an interruption resumes, with its own
+      // opt-in and checks, so none of Pi's runs continues by itself there.
+      if (this.host.headless) {
+        dropped.push({ submission, conversation });
+        continue;
+      }
       // Plugin and destinationless community wakes end with the app unless their
       // conversation has a continued request, which ending it would end or
       // leave queued untaken. Then it goes on, and nothing is reported for

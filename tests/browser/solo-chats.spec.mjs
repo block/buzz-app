@@ -794,6 +794,7 @@ test("explicit conversion moves the same conversation from Solo to Messages and 
     ["name", "Alpha"],
     ["about", ""],
     ["visibility", "open"],
+    ["join_role", "member"],
     ["t", ""],
   ]);
   // An unfiled chat has no project assignment to remove.

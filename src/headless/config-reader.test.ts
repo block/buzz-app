@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
 import { AgentConfigStore } from "../features/agents/agent-config";
-import { SETTLE_MS, readConfig } from "./config-reader";
+import { SETTLE_MS, configSides, readConfig } from "./config-reader";
 
 const OWNER = "a".repeat(64);
 const AGENT = "b".repeat(64);
@@ -79,6 +79,7 @@ async function mirrored(listingBy: string) {
     owner: OWNER,
     community: "wss://relay.test",
     store: new AgentConfigStore(new Map() as never),
+    syncsSettings: true,
     teams: () => {},
     changed: () => {},
     named: () => {},
@@ -112,6 +113,7 @@ function reading(
     owner: OWNER,
     community: "wss://relay.test",
     store: new AgentConfigStore(new Map() as never),
+    syncsSettings: true,
     teams: () => {},
     changed: () => {},
     named,
@@ -209,4 +211,24 @@ it("test_ready_waits_for_the_pass_after_one_the_session_cancels", async () => {
   expect(findLabeled.mock.calls.length).toBeGreaterThan(first);
   expect(findLabeled.mock.results.at(-1)?.type).toBe("return");
   expect(named).toHaveBeenCalledTimes(2);
+});
+
+it("test_a_type_without_a_settings_schema_binds_only_its_instructions", () => {
+  const where = { owner: OWNER, community: "c", agent: AGENT, channel: "x" };
+  expect(configSides(where, true).map(({ side }) => side)).toEqual([
+    "settings",
+    "instructions",
+  ]);
+  expect(configSides(where, false)).toEqual([
+    {
+      side: "instructions",
+      subject: {
+        owner: OWNER,
+        community: "c",
+        subject: AGENT,
+        channel: "x",
+        type: "buzz.agent.instructions",
+      },
+    },
+  ]);
 });

@@ -214,6 +214,8 @@ export async function run(root: string) {
       owner,
       community,
       store: config.store,
+      syncsSettings: !!service.types().find((type) => type.key === agent.tool)
+        ?.syncedSettings,
       teams: (teams) => {
         found.set(agent.pubkey, teams);
         teamsFound(community);

@@ -28,6 +28,9 @@ export type ConfigReaderInput = Readonly<{
   owner: string;
   community: string;
   store: AgentConfigStore;
+  /** Whether the agent's type syncs settings; one without a schema syncs
+   * only its instructions, as the desktop binds it. */
+  syncsSettings: boolean;
   /** The teams this agent is in, as each discovery finds them. */
   teams(found: readonly SyncedTeam[]): void;
   /** The agent's binding changed. */
@@ -40,6 +43,30 @@ export type ConfigReaderInput = Readonly<{
     after: number,
   ): Promise<unknown>;
 }>;
+
+/** The sides an agent's config channel binds: a type without a settings
+ * schema and no settings head syncs only its instructions, as the
+ * desktop's `sidesIn` binds it, so its settings stay local rather than wait
+ * for a head that never comes. */
+export function configSides(
+  {
+    owner,
+    community,
+    agent,
+    channel,
+  }: Readonly<Record<"owner" | "community" | "agent" | "channel", string>>,
+  syncsSettings: boolean,
+) {
+  return (
+    [
+      ...(syncsSettings ? [["settings", "buzz.agent.settings"] as const] : []),
+      ["instructions", "buzz.agent.instructions"] as const,
+    ] as const
+  ).map(([side, type]) => ({
+    side,
+    subject: { owner, community, subject: agent, channel, type },
+  }));
+}
 
 /** Starts reading; returns the agent's binding and a stop. Without NIP-AR
  * reads on this session, the agent keeps its local config. */
@@ -118,16 +145,19 @@ export function readConfig(input: ConfigReaderInput) {
       signal.addEventListener("abort", finish, { once: true });
     });
   /** Each side's subject in `channel`. */
+  // A settings head already there, as after a retype, binds settings too.
   const sides = (channel: string) =>
-    (
-      [
-        ["settings", "buzz.agent.settings"],
-        ["instructions", "buzz.agent.instructions"],
-      ] as const
-    ).map(([side, type]) => ({
-      side,
-      subject: { owner, community, subject: agent, channel, type },
-    }));
+    configSides(
+      { owner, community, agent, channel },
+      input.syncsSettings ||
+        store.hadVersion({
+          owner,
+          community,
+          subject: agent,
+          channel,
+          type: "buzz.agent.settings",
+        }),
+    );
   const setBinding = (next: AgentBinding) => {
     if (signal.aborted || JSON.stringify(next) === JSON.stringify(binding))
       return;
@@ -240,6 +270,11 @@ export function readConfig(input: ConfigReaderInput) {
     )
       settle();
   });
+  // A settings head confirmed after the bind, as from a retype, brings the
+  // settings side in.
+  const stopStore = store.subscribe(() => {
+    if (own && !binding.settings && sides(own).length > 1) settle();
+  });
   const stopReconnected = feed.connected(() => void discover());
   const timer = setInterval(() => void discover(), REDISCOVER_MS);
   return {
@@ -253,6 +288,7 @@ export function readConfig(input: ConfigReaderInput) {
       stopLive();
       stopMembership();
       stopReconnected();
+      stopStore();
       sync.dispose();
     },
   };

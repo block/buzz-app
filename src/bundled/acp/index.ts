@@ -62,7 +62,11 @@ export const apply: PluginModule["apply"] = (ctx) => {
           if (key) cache.record(key, state);
         },
       }),
-    signIn: (value, methodId, signal) => signIn(spawn, value, methodId, signal),
+    // The credentials changed even if Cancel came after the harness said so.
+    signIn: async (key, value, methodId, signal) => {
+      await signIn(spawn, value, methodId, signal);
+      runtime.signedIn(key, value);
+    },
     cache,
     runtime,
   });

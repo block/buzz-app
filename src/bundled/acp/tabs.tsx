@@ -23,6 +23,7 @@ import type {
   AgentCreateProps,
   AgentViewProps,
 } from "../../features/agents/service";
+import type { AgentKey } from "../../features/agents/membership";
 import { PanelSubview } from "../../features/panels/PanelSubview";
 import { useClockFormat } from "../../shared/clock-preference";
 import { formatItemTimestamp } from "../../shared/datetime";
@@ -297,7 +298,12 @@ export function createTabs({
   check(config: Config): Promise<string | SignInNeeded>;
   /** Signs the owner in to the saved harness; settles once the harness
    * answers or `signal` aborts. */
-  signIn(config: Config, methodId: string, signal: AbortSignal): Promise<void>;
+  signIn(
+    agent: AgentKey,
+    config: Config,
+    methodId: string,
+    signal: AbortSignal,
+  ): Promise<void>;
   cache: ModelCache;
   runtime: TabsRuntime;
 }>) {
@@ -575,7 +581,7 @@ export function createTabs({
       setSignInStatus("Waiting for you to finish signing in…");
       let succeeded = false;
       try {
-        await signIn(saved, methodId, controller.signal);
+        await signIn(props.agent.key, saved, methodId, controller.signal);
         // Check again only for the launch and tab that signed in.
         if (!controller.signal.aborted) {
           succeeded = true;

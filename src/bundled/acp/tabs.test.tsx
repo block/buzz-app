@@ -56,7 +56,7 @@ function mount(
 ) {
   const { SettingsTab } = createTabs({
     check,
-    signIn,
+    signIn: (_agent, config, id, signal) => signIn(config, id, signal),
     cache: modelCache(localStorage),
     runtime: fakeRuntime(),
   });

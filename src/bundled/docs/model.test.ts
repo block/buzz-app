@@ -1293,6 +1293,46 @@ describe("doc_share", () => {
     expect(narrowed.general).toBe("private");
     expect(f.channels.get(channel)?.roles).not.toHaveProperty(f.sam.pubkey);
   });
+  it("reads and narrows a doc whose storage holds another doc, but won't widen it", async () => {
+    const f = await sharing();
+    const { id, channel } = f.seed("Plan", "Work", false);
+    const other = f.seed("Other", "Added by Sam", false);
+    f.heads.set(
+      other.id,
+      signed(f.sam, {
+        ...other.event,
+        tags: other.event.tags.map((tag) =>
+          tag[0] === "h" ? ["h", channel] : [...tag],
+        ),
+      }),
+    );
+    const storage = f.channels.get(channel);
+    if (!storage) throw new Error("Missing doc storage");
+    storage.visibility = "public";
+    storage.joinRole = "guest";
+    storage.roles[f.sam.pubkey] = "member";
+    expect((await f.share({ id, channel })).general).toBe("view-only");
+    // Refused as a whole: the removal isn't saved either.
+    await expect(
+      f.share({
+        id,
+        channel,
+        general: "edit",
+        members: [{ pubkey: f.sam.pubkey, access: "remove" }],
+      }),
+    ).rejects.toThrow(/other docs/);
+    expect(f.accepted).toEqual([]);
+    const narrowed = await f.share({
+      id,
+      channel,
+      general: "private",
+      members: [{ pubkey: f.sam.pubkey, access: "remove" }],
+    });
+    expect(narrowed).toMatchObject({
+      general: "private",
+      members: [{ pubkey: f.viewer.pubkey, access: "owner" }],
+    });
+  });
   it("restricts read members before raising an already-open doc to community edit", async () => {
     const f = await sharing();
     const { id, channel } = f.seed("Open plan", "Body", false);

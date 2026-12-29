@@ -87,6 +87,16 @@ const memberReach = (role: string | undefined) =>
       : role === "admin" || role === "owner"
         ? 3
         : 0;
+const communityAccess = (access: (typeof GENERAL_ACCESS)[number]) =>
+  access === "edit" ? "public" : access;
+const memberRole = (access: (typeof MEMBER_ACCESS)[number]) =>
+  access === "read" ? "guest" : access === "admin" ? "admin" : "member";
+const widensMember = (
+  access: (typeof MEMBER_ACCESS)[number],
+  previous: string | undefined,
+) =>
+  access !== "remove" &&
+  memberReach(memberRole(access)) > memberReach(previous);
 
 /** Feature-owned orchestration; the session and host retain all signing/access authority. */
 export function createDocsWorkspace(session: RelaySession) {
@@ -237,6 +247,11 @@ export function createDocsWorkspace(session: RelaySession) {
         "This storage contains other docs. Create a separate working copy before sharing this doc.",
       );
   }
+  const currentReach = (state: Awaited<ReturnType<typeof sharing>>) =>
+    communityReach({
+      visibility: state.private ? "private" : "public",
+      joinRole: channelJoinRole(state.metadata),
+    });
   function generalAccess(
     address: DocAddress,
     options: { requireOwner?: boolean } = {},
@@ -268,11 +283,7 @@ export function createDocsWorkspace(session: RelaySession) {
         if (draft.visibility !== "private" && !draft.joinRole)
           throw new Error("Choose view-only or edit access for the community.");
         const state = await guard(base.channelId, caller);
-        const current = {
-          visibility: state.private ? "private" : "public",
-          joinRole: channelJoinRole(state.metadata),
-        } as const;
-        if (communityReach(draft) > communityReach(current))
+        if (communityReach(draft) > currentReach(state))
           await singleDoc(address, caller);
         return details.save(base, draft, caller, active);
       },
@@ -349,10 +360,8 @@ export function createDocsWorkspace(session: RelaySession) {
       throw new Error(
         "This person’s access changed. Refresh access before retrying.",
       );
-    const role =
-      access === "read" ? "guest" : access === "admin" ? "admin" : "member";
-    if (access !== "remove" && memberReach(role) > memberReach(previous))
-      await singleDoc(address, caller);
+    const role = memberRole(access);
+    if (widensMember(access, previous)) await singleDoc(address, caller);
     if (previous) {
       if (access === "remove" || previous !== role) {
         if (
@@ -469,7 +478,6 @@ export function createDocsWorkspace(session: RelaySession) {
       return state;
     };
     const before = await owned();
-    await singleDoc(address, caller);
     const { general, members = [] } = change;
     if (members.length > MAX_SHARE_MEMBERS)
       throw new Error(`Name at most ${MAX_SHARE_MEMBERS} members.`);
@@ -485,6 +493,17 @@ export function createDocsWorkspace(session: RelaySession) {
     }
     if (new Set(members.map(({ pubkey }) => pubkey)).size !== members.length)
       throw new Error("Name each member once.");
+    // Refuse before saving anything, not partway through.
+    if (
+      (general &&
+        communityReach(
+          generalAccessPolicy(communityAccess(general), undefined),
+        ) > currentReach(before)) ||
+      members.some(({ pubkey, access }) =>
+        widensMember(access, before.authority.roles[pubkey]),
+      )
+    )
+      await singleDoc(address, caller);
     const active = () => {
       agent.check();
       return true;
@@ -496,7 +515,7 @@ export function createDocsWorkspace(session: RelaySession) {
       if (access.snapshot(address.channel)?.status === "unconfirmed")
         await access.check(address.channel, caller);
       const base = await access.load(address.channel, caller);
-      const next = target === "edit" ? "public" : target;
+      const next = communityAccess(target);
       if (generalAccessValue(base) !== next) {
         pending = `general access to ${target}`;
         try {

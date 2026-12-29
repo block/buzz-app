@@ -7940,11 +7940,25 @@ it("warns an agent whose thread another agent of its type answered", async () =>
   const f = setup([thread, mention], { hold: true });
   f.agent.query.mockImplementation(async () => [thread]);
   const other = "d".repeat(64);
+  // Each agent posts as itself, so a warning shows whose it is.
+  const spies = Object.fromEntries(
+    [self, other].map((key) => [
+      key,
+      vi.fn((event: Parameters<typeof f.agent.publish>[0]) =>
+        f.agent.publish(event),
+      ),
+    ]),
+  );
   for (const key of [self, other])
     await f.deliver(
       { type: "mention", event: mention },
       {
-        agent: { ...f.agent, key, pubkey: key } as unknown as Delivery["agent"],
+        agent: {
+          ...f.agent,
+          key,
+          pubkey: key,
+          publish: spies[key],
+        } as unknown as Delivery["agent"],
         hostStop: () => "warn",
       },
     );
@@ -7955,13 +7969,18 @@ it("warns an agent whose thread another agent of its type answered", async () =>
     arguments: { text: "Done", audience: "everyone", final: true },
   })) as { isError?: boolean } | undefined;
   expect(sent?.isError).not.toBe(true);
-  const before = f.published.length;
+  const before = {
+    [self]: spies[self]?.mock.calls.length ?? 0,
+    [other]: spies[other]?.mock.calls.length ?? 0,
+  };
   for (const process of f.claudes())
     if (process.prompts.length) process.exit(143);
   await flush(20);
-  expect(f.published.slice(before).map(({ content }) => content)).toEqual([
-    HOST_STOPPED_REPORT,
-  ]);
+  const posts = (key: string) =>
+    spies[key]?.mock.calls.slice(before[key]).map(([event]) => event.content);
+  // The first agent answered; only the second says the host stopped.
+  expect(posts(self)).toEqual([]);
+  expect(posts(other)).toEqual([HOST_STOPPED_REPORT]);
 });
 
 it("knows a routed mention answered by its final reply in the routed thread", async () => {

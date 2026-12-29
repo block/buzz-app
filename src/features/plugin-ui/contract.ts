@@ -796,6 +796,9 @@ export type PluginRelativeTimeProps = Readonly<{
  * `port` is its way to the plugin. It still shares Buzz's process, so a script
  * that never yields blocks the app.
  *
+ * Don't give it secrets: it can post them to other frames on the page, which
+ * can reach the network.
+ *
  * The host decides nothing about the messages: check each one the frame sends,
  * as you would input from a stranger, before acting on it.
  */

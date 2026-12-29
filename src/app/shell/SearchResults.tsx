@@ -125,6 +125,7 @@ import {
   channelChip,
   dateChip,
   flagChip,
+  isFlag,
   personChip,
   useSearchChips,
 } from "./useSearchChips";
@@ -165,6 +166,7 @@ import { peopleRelationships } from "../../features/profiles/relationships";
 import { knownAgentPubkeys } from "../../features/agents/known";
 import { useBestieConversation } from "./bestie-context";
 import { usePersonDirectory } from "./usePersonDirectory";
+import { isNamed } from "./named-person";
 import {
   CHANNEL_PROMPT_RE,
   COMPLETED_AUTHOR_RE,
@@ -177,6 +179,7 @@ import {
   normalizeInChannel,
   parseAuthorKindFilter,
   operatorMatches,
+  operatorTokens,
   parseSearchOperators,
   searchTextSyntax,
 } from "./parseSearchOperators";
@@ -186,6 +189,7 @@ import {
   withMentionedIds,
 } from "../../features/messages/PreviewText";
 import {
+  useVerifiedLookup,
   useVerifiedNames,
   withVerifiedNames,
 } from "../../features/profiles/useVerifiedNames";
@@ -236,6 +240,7 @@ const AUTHOR_ROWS = 12;
 const NO_SUPPLEMENTS: SupplementSource["entries"] = [];
 const NO_SCOPE: SupplementSource["scope"] = { viewer: "", communityOrigin: "" };
 const noMembers: readonly string[] = [];
+const noPeople: readonly { pubkey: string }[] = [];
 
 /** "Show more messages" extends the search and "Ask" hands it to an agent;
  * neither is a result. */
@@ -249,23 +254,15 @@ const joined = (channel: ChannelSummary) =>
 
 /** The filter tokens a space has finished in `query`, past the chip operands
  * that end at `from`. A kind typed twice stays as typed: dates intersect and
- * the parser reads the last `from:` or `in:`, so one chip can't stand for both. */
+ * the parser reads the last `from:`, `to:` or `in:`, so one chip can't stand
+ * for both. Each `is:` and `has:` is a filter of its own. */
 function finishedFilters(query: string, from: number) {
-  const filters = operatorMatches(
-    query,
-    /(?:^|\s)(?:from|in|after|before|on|during):\S+/gi,
-  )
-    .map((match) => {
-      const token = match[0].trimStart();
-      const end = match.index + match[0].length;
-      const kind = token.slice(0, token.indexOf(":")).toLowerCase();
-      return { start: end - token.length, end, token, kind };
-    })
-    .filter(({ start }) => start >= from);
+  const filters = operatorTokens(query).filter(({ start }) => start >= from);
   return filters.filter(
     ({ end, kind }) =>
       end < query.length &&
-      filters.filter((other) => other.kind === kind).length === 1,
+      (isFlag(kind) ||
+        filters.filter((other) => other.kind === kind).length === 1),
   );
 }
 
@@ -734,6 +731,24 @@ export function SearchResults({
       !channel.metadataPending,
   );
   const toName = parsed.to ? normalizeFromHandle(parsed.to) : "";
+  const toPeople =
+    toName && !isViewerHandle(toName) && !isHexPubkey(toName)
+      ? [
+          ...new Set(
+            directChannels.flatMap(({ participants }) => participants ?? []),
+          ),
+        ].map((pubkey) => ({ pubkey }))
+      : noPeople;
+  // Two people can share a name only one of them shows, so a name resolves
+  // once everyone's verified names are known.
+  const { names: toVerified, pending: toNamesPending } = useVerifiedLookup(
+    session,
+    toPeople,
+    { key: toName, priority: "foreground" },
+  );
+  const toOriginals = foldProfiles(
+    toPeople.flatMap(({ pubkey }) => session.profiles.event?.(pubkey) ?? []),
+  );
   const toKeys = !toName
     ? []
     : isViewerHandle(toName)
@@ -742,18 +757,22 @@ export function SearchResults({
         : []
       : isHexPubkey(toName)
         ? [toName.toLowerCase()]
-        : [
-            ...new Set(
-              directChannels.flatMap(({ participants }) => participants ?? []),
-            ),
-          ].filter((key) => {
-            const profile = profiles.get(key);
-            return [
-              resolveName(key, profile?.name ?? key.slice(0, 10)),
-              profile?.name,
-              profile?.username,
-            ].some((name) => sameName(name, toName));
-          });
+        : toNamesPending
+          ? []
+          : toPeople.flatMap(({ pubkey }) => {
+              const profile = profiles.get(pubkey);
+              return isNamed(toName, {
+                profile,
+                original: toOriginals.get(pubkey),
+                verified: profile?.verified ?? toVerified.get(pubkey),
+                called: resolveName(
+                  pubkey,
+                  profile?.name ?? pubkey.slice(0, 10),
+                ),
+              })
+                ? [pubkey]
+                : [];
+            });
   const toKey = toKeys.length === 1 ? toKeys[0] : undefined;
   const toPicking =
     pickerPrompt && /^to:/i.test(authorPrompt?.[0].trimStart() ?? "");
@@ -782,7 +801,11 @@ export function SearchResults({
           link: parsed.has.includes("link"),
         };
   const toProblem =
-    !toName || toPicking || list.status !== "ready" || directIds?.length
+    !toName ||
+    toPicking ||
+    toNamesPending ||
+    list.status !== "ready" ||
+    directIds?.length
       ? undefined
       : toKeys.length > 1
         ? `More than one person is named “${toName}”. Pick one with to:@.`
@@ -1555,6 +1578,7 @@ export function SearchResults({
           ? (session.viewer ?? "")
           : (parsed.from ?? ""),
         operatorPersonKey ?? "",
+        toKey ?? "",
       ].filter(isHexPubkey),
     ],
     messageHits.map((message) => message.mentioned),
@@ -1579,6 +1603,7 @@ export function SearchResults({
   const namedOperands: Record<string, string | undefined> = {
     from: namedAuthor,
     in: namedIn,
+    to: toKey && profiles.get(toKey) && `to:@${toKey}`,
   };
   const resolvedFilters = asking
     ? []
@@ -1587,12 +1612,10 @@ export function SearchResults({
         .filter(({ kind }) => !scopedChannelId || kind !== "in")
         .flatMap((filter) => {
           // A key waits for the profile that names its chip.
-          const key = filter.token
-            .slice(filter.kind.length + 1)
-            .replace(/^@/, "");
+          const key = normalizeFromHandle(filter.value).toLowerCase();
           if (isHexPubkey(key) && !profiles.get(key)) return [];
           const chip =
-            restoreChips(filter.token).chips[0] ??
+            restoreChips(`${filter.kind}:${filter.value}`).chips[0] ??
             restoreChips(namedOperands[filter.kind] ?? "").chips[0];
           return chip ? [{ ...filter, chip }] : [];
         });
@@ -2774,7 +2797,8 @@ export function SearchResults({
     </div>
   ) : undefined;
   const directoryPending = publicChannels.loading || personDirectory.loading;
-  const messagesPending = operatorLookupPending || search.loading;
+  const messagesPending =
+    operatorLookupPending || toNamesPending || search.loading;
   const slowMessages = useDelayedSearch(messagesPending);
   // An author or date picker replaces the result groups, so it announces
   // none of their lookups.
@@ -2820,7 +2844,7 @@ export function SearchResults({
     </p>
   ) : undefined;
   const messageEmpty =
-    offline || operatorLookupPending || search.loading
+    offline || messagesPending
       ? undefined
       : operatorLookupError || search.error
         ? "Message search is unavailable."

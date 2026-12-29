@@ -35,6 +35,7 @@ import {
 import { verifiedName } from "../../features/profiles/useVerifiedNames";
 import { normalizeName } from "../../features/search/person-match";
 import { messageHasLink } from "../../features/search/message-links";
+import { isNamed } from "./named-person";
 import {
   AUTHOR_PROMPT_RE,
   isHexPubkey,
@@ -77,9 +78,11 @@ export const noConstraints: SearchConstraints = {
   link: false,
 };
 
-/** Past this many conversations the relay is not asked to scope a read to
- * them, which keeps the filter small; hits are still limited to them here. */
-const SCOPE_MAX = 100;
+/** The most channels one relay filter may name. Past it the relay is not asked
+ * to scope a read; hits are still limited to those conversations here. */
+const SCOPE_MAX = 2048;
+/** The most channels one `resolve` takes. */
+const RESOLVE_BATCH = 128;
 /** Pages read to fill one page of hits when a read drops some of them. */
 const SCAN_PAGES = 5;
 
@@ -100,8 +103,6 @@ export type SearchMessage = Readonly<{
   mentioned: PreviewMentions;
   /** The thread a reply belongs to, from its signed tags. */
   threadRootId?: string;
-  /** `has:link` matches it (`eventHasLink`). */
-  hasLink?: true;
 }>;
 
 /** Message kinds search returns: chat, agent and diff messages. Ranked
@@ -211,6 +212,17 @@ export function searchChannelId(
   return channelId;
 }
 
+/** The one known, non-huddle channel a searchable message is in, else
+ * undefined. */
+function knownChannelId(
+  session: RelaySession,
+  event: Pick<EventData, "kind" | "tags">,
+) {
+  const channelId = searchChannelId(event);
+  const channel = channelId && session.channels.get?.(channelId);
+  return channel && !channel.huddle ? channelId : undefined;
+}
+
 /** Converts a message event into a search row (`SearchMessage`): one of
  * `SEARCH_KINDS` in exactly one known, non-huddle channel, else undefined.
  * Relay hits and the device index share it. */
@@ -218,10 +230,8 @@ export function searchMessageFromEvent(
   session: RelaySession,
   event: EventData,
 ): SearchMessage | undefined {
-  const channelId = searchChannelId(event);
+  const channelId = knownChannelId(session, event);
   if (!channelId) return undefined;
-  const channel = session.channels.get?.(channelId);
-  if (!channel || channel.huddle) return undefined;
   // Callers apply the message's latest edit first (latest-edits.ts). Exact
   // navigation owns current content/deletion checks when opened.
   const text = searchText(event);
@@ -246,7 +256,6 @@ export function searchMessageFromEvent(
     text,
     mentioned: eventMentions(event),
     ...(root ? { threadRootId: root } : {}),
-    ...(eventHasLink(event) ? { hasLink: true as const } : {}),
   };
 }
 
@@ -257,23 +266,43 @@ async function readPage(
   filter: ReadFilter,
   page: number,
   signal: AbortSignal,
-  allowed: (message: SearchMessage) => boolean = () => true,
+  limits: SearchConstraints = noConstraints,
   /** The relay already applies every limit: nothing is dropped here. */
   exact = true,
 ) {
   // Revalidate public previews on every scoped read. Joined members are
   // skipped by resolve; a retained public preview is not live authority.
-  if (channelId)
-    await session.channels.resolve?.([channelId], {
-      signal,
-      priority: "foreground",
-    });
-  if (channelId && !session.channels.get?.(channelId))
-    return { messages: [], more: false, nextPage: page + 1 };
+  const scope = filter["#h"];
+  if (scope) {
+    for (let start = 0; start < scope.length; start += RESOLVE_BATCH)
+      await session.channels.resolve?.(
+        scope.slice(start, start + RESOLVE_BATCH),
+        { signal, priority: "foreground" },
+      );
+    const known = scope.filter((id) => session.channels.get?.(id));
+    if (!known.length) return { messages: [], more: false, nextPage: page + 1 };
+    // The session refuses a read that names any conversation it still holds
+    // only from the cache, so one of those can't fail the search of the rest.
+    const live = known.filter((id) => !session.channels.get?.(id)?.cached);
+    filter = { ...filter, "#h": live.length ? live : known };
+  }
   const options = { signal, priority: "foreground", fresh: true } as const;
-  const messages: SearchMessage[] = [];
+  const direct = limits.directMessages && new Set(limits.directMessages);
+  // Whether a hit is where, and in the thread, the search asks. An edit
+  // changes neither.
+  const placed = (event: EventData) => {
+    const id = knownChannelId(session, event);
+    return (
+      !!id &&
+      (!channelId || id === channelId) &&
+      (!direct || direct.has(id)) &&
+      (!limits.thread || !!threadReference(event)?.rootId)
+    );
+  };
   // Offsets shift while a read spans pages, so a hit can come back twice.
-  const seen = new Set<string>();
+  const found = new Map<string, EventData>();
+  /** Hits that count toward a page: for `has:link`, by their original text. */
+  let kept = 0;
   let more = false;
   let at = page;
   let limit = filter.limit ?? PAGE_SIZE;
@@ -285,30 +314,28 @@ async function readPage(
       options,
     );
     signal.throwIfAborted();
-    // The relay answers with original messages. Shown as they are, a hit
-    // would still show what an edit took out, and filters would judge it.
-    const current = await readLatestEdits(session, events, options);
-    for (const event of current) {
-      const message = searchMessageFromEvent(session, event);
-      if (
-        message &&
-        (!channelId || message.channelId === channelId) &&
-        allowed(message) &&
-        !seen.has(message.id)
-      ) {
-        seen.add(message.id);
-        messages.push(message);
-      }
+    for (const event of events) {
+      if (found.has(event.id) || !placed(event)) continue;
+      found.set(event.id, event);
+      if (!limits.link || eventHasLink(event)) kept++;
     }
     // The relay pages by offset, so only a full page can have a successor.
     more = relayCount >= limit;
     // Hits this client drops leave a short page: read on, within bounds,
     // until a page's worth is kept.
-    if (exact || !more || messages.length >= PAGE_SIZE || scanned >= SCAN_PAGES)
-      break;
+    if (exact || !more || kept >= PAGE_SIZE || scanned >= SCAN_PAGES) break;
     at = nextPage++;
     limit = PAGE_SIZE;
   }
+  // The relay answers with original messages. Shown as they are, a hit would
+  // still show what an edit took out, and `has:link` would judge it. One read
+  // covers every page scanned.
+  const current = await readLatestEdits(session, [...found.values()], options);
+  const messages = current.flatMap((event) => {
+    if (limits.link && !eventHasLink(event)) return [];
+    const message = searchMessageFromEvent(session, event);
+    return message ? [message] : [];
+  });
   return { messages, more, nextPage };
 }
 
@@ -388,13 +415,6 @@ export function useSearchMessages(
     [channelId, direct],
   );
   const exact = !limits.thread && !limits.link && (!direct || !!scope);
-  const allowed = useCallback(
-    (message: SearchMessage) =>
-      (!direct || direct.includes(message.channelId)) &&
-      (!limits.thread || !!message.threadRootId) &&
-      (!limits.link || !!message.hasLink),
-    [direct, limits.thread, limits.link],
-  );
   const unresolvedChannel =
     !scopedChannelId &&
     !!(parsed.in && normalizeInChannel(parsed.in)) &&
@@ -629,18 +649,12 @@ export function useSearchMessages(
                   : remoteNames
                     ? remoteNames.get(pubkey)
                     : verifiedName(session.profiles, pubkey));
-              return [
-                profile?.name,
-                profile?.username,
-                original?.name,
-                original?.username,
-                verified?.displayName,
-                verified?.username,
-                verified?.fullName,
-                agents.get(pubkey),
-              ].some(
-                (name) => name !== undefined && normalizeName(name) === handle,
-              );
+              return isNamed(typed, {
+                profile,
+                original,
+                verified,
+                called: agents.get(pubkey),
+              });
             };
             // Selectable agents are offered wherever the picker runs, so they
             // are always candidates, alongside members or relay matches.
@@ -727,7 +741,7 @@ export function useSearchMessages(
             { ...filter, limit },
             1,
             controller.signal,
-            allowed,
+            limits,
             exact,
           );
         let pages = firstPages;
@@ -801,7 +815,6 @@ export function useSearchMessages(
     firstPages,
     limits,
     scope,
-    allowed,
     exact,
   ]);
   const loadMore = useCallback(() => {
@@ -818,7 +831,7 @@ export function useSearchMessages(
       filter,
       page,
       controller.signal,
-      allowed,
+      limits,
       exact,
     )
       .then((next) => {
@@ -840,7 +853,7 @@ export function useSearchMessages(
           moreError: `More messages couldn’t load${error instanceof Error && error.message ? `: ${error.message.slice(0, 240)}` : "."}`,
         });
       });
-  }, [owner, replace, session, channelId, newestFirst, allowed, exact]);
+  }, [owner, replace, session, channelId, newestFirst, limits, exact]);
   const current = result?.owner === owner ? result : undefined;
   return {
     messages: (current?.messages ?? []).filter((message) =>

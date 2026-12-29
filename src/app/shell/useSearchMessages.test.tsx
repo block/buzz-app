@@ -14,6 +14,10 @@ import {
 } from "../../features/relay/testing";
 import { eventDto } from "../../features/relay/events";
 import {
+  forwardBody,
+  forwardTag,
+} from "../../features/relay/forwarded-message";
+import {
   eventHasLink,
   noConstraints,
   PAGE_SIZE,
@@ -45,6 +49,29 @@ it.each([
     ).toBe(true);
   },
 );
+
+it("has:link reads a forwarded message's body, and its note as edited", () => {
+  const forward = (content: string, note = "") => {
+    const snapshot = {
+      id: "a".repeat(64),
+      channelId: "crew",
+      authorId: "b".repeat(64),
+      authorName: "Ann",
+      createdAt: 1700000000,
+      content,
+    };
+    return {
+      kind: 9,
+      content: forwardBody(snapshot, note),
+      tags: [forwardTag(snapshot)],
+    };
+  };
+  expect(eventHasLink(forward("see https://example.com"))).toBe(true);
+  expect(eventHasLink(forward("see the notes"))).toBe(false);
+  // An edit replaces the note and keeps the forward's own tags.
+  const edited = forward("see the notes", "from https://example.com");
+  expect(eventHasLink(edited)).toBe(true);
+});
 
 it("has:link never matches a patch's raw text", () => {
   expect(
@@ -746,5 +773,131 @@ it("sends search_from: people across pages only when the relay advertises buzz-s
   } finally {
     cleanup();
     legacy.dispose();
+  }
+});
+
+it("reads edits once for a has:link search that spans pages", async () => {
+  const viewer = keypair();
+  const relay = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const discovery = [
+    metadata(relay, "crew", "crew"),
+    roster(relay, "crew", [viewer.pubkey]),
+  ];
+  const editReads: (readonly string[])[] = [];
+  const owner = createRelaySession({
+    ...wire.transport,
+    query(filters, signal) {
+      if (filters.some((filter) => filter.kinds?.includes(9)))
+        return wire.transport.query(filters, signal);
+      for (const filter of filters)
+        if (filter.kinds?.includes(40003)) editReads.push(filter["#e"] ?? []);
+      return Promise.resolve(
+        discovery.filter((event) =>
+          filters.some((filter) => filter.kinds?.includes(event.kind)),
+        ),
+      );
+    },
+  });
+  try {
+    owner.session.channels.ensureList();
+    await waitFor(() =>
+      expect(owner.session.channels.get?.("crew")).toBeDefined(),
+    );
+    editReads.length = 0;
+    const { result } = renderHook(() =>
+      useSearchMessages(
+        owner.session,
+        "in:crew deploy",
+        undefined,
+        "crew",
+        undefined,
+        "relevance",
+        1,
+        { ...noConstraints, link: true },
+      ),
+    );
+    for (let page = 1; page <= 3; page++) {
+      await waitFor(() => expect(wire.pending).toHaveLength(1));
+      const read = wire.next();
+      expect(read.filters[0]?.page ?? 1).toBe(page);
+      await act(async () =>
+        read.respond(
+          Array.from({ length: page < 3 ? PAGE_SIZE : 1 }, (_, index) =>
+            message(
+              viewer,
+              "crew",
+              `deploy ${page} ${index}${index ? "" : " https://example.com"}`,
+              1700000000 - page * 100 - index,
+            ),
+          ),
+        ),
+      );
+    }
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.messages).toHaveLength(3);
+    expect(editReads.map((ids) => ids.length)).toEqual([PAGE_SIZE * 2 + 1]);
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("scopes a direct message search to every conversation, past any still only cached", async () => {
+  const viewer = keypair();
+  const relay = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const owner = createRelaySession(wire.transport);
+  const ids = Array.from({ length: 300 }, (_, index) => `dm-${index}`);
+  const resolved: (readonly string[])[] = [];
+  const filters: unknown[] = [];
+  const session = {
+    ...owner.session,
+    channels: {
+      ...owner.session.channels,
+      get: (id: string) => ({
+        id,
+        name: id,
+        channelType: "dm" as const,
+        // The relay answers for all but the last, which stays cached.
+        ...(resolved.flat().includes(id) && id !== "dm-299"
+          ? {}
+          : { cached: true as const }),
+      }),
+      resolve: async (batch: readonly string[]) => {
+        resolved.push(batch);
+      },
+    },
+    readPage: async (read: readonly { kinds?: readonly number[] }[]) => {
+      if (read[0]?.kinds?.includes(40003)) return { events: [], relayCount: 0 };
+      filters.push(read);
+      return {
+        events: [eventDto(message(viewer, "dm-150", "deploy", 1700000000))],
+        relayCount: 1,
+      };
+    },
+  } as unknown as typeof owner.session;
+  try {
+    const { result } = renderHook(() =>
+      useSearchMessages(
+        session,
+        "deploy is:dm",
+        undefined,
+        undefined,
+        undefined,
+        "relevance",
+        1,
+        { ...noConstraints, directMessages: ids },
+      ),
+    );
+    await waitFor(() => expect(result.current.messages).toHaveLength(1));
+    expect(resolved.map(({ length }) => length)).toEqual([128, 128, 44]);
+    expect(filters).toEqual([
+      [expect.objectContaining({ "#h": ids.slice(0, -1) })],
+    ]);
+    expect(result.current.error).toBeUndefined();
+  } finally {
+    cleanup();
+    owner.dispose();
   }
 });

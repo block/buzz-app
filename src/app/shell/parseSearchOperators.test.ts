@@ -223,6 +223,16 @@ it("leaves a spaced operator without an @name or #channel as text", () => {
   assert.equal(parseSearchOperators("from: alice").text, "from: alice");
 });
 
+it("joins from: and to: only to an @name, so from: #1234 is text", () => {
+  for (const query of ["from: #1234", "to: #1234"]) {
+    const parsed = parseSearchOperators(query);
+    assert.equal([parsed.from, parsed.to, parsed.text], [null, null, query]);
+    assert.equal(operatorMatches(query, PERSON_PROMPT_RE).length, 0);
+    assert.equal(operatorMatches(query, AUTHOR_PROMPT_RE).length, 0);
+  }
+  assert.equal(parseSearchOperators("in: #1234").in, "#1234");
+});
+
 it("does not read a spaced operator inside quotes", () => {
   const parsed = parseSearchOperators('"from: @alice" deploy');
   assert.equal(parsed.from, null);

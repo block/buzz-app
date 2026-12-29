@@ -50,18 +50,25 @@ const IS_KINDS: readonly SearchIs[] = ["dm", "thread"];
 const HAS_KINDS: readonly SearchHas[] = ["link"];
 
 /**
- * A space between the colon and an `@name` or `#channel` value, as in Slack's
- * `from: @name`. Only a complete value is joined: the sign and a character.
+ * A space between the colon and a value that starts with one of `signs`, as in
+ * Slack's `from: @name`. Only a complete value is joined: the sign and a
+ * character. `from:` and `to:` name people, so they join only an `@name`:
+ * `from: #1234` is text. `in:` also joins a `#channel`.
  */
-const GAP = String.raw`(?:\s+(?=[@#][^\s"]))?`;
+const gap = (signs: string) => String.raw`(?:\s+(?=[${signs}][^\s"]))?`;
+const PERSON_GAP = gap("@");
+const PLACE_GAP = gap("@#");
 
-/** `GAP` for an unfinished token at the end of a query: the sign alone is
+/** `gap` for an unfinished token at the end of a query: the sign alone is
  * enough, so a picker opens on `from: @` as it does on `from:@`. */
-const PROMPT_GAP = String.raw`(?:\s+(?=[@#](?:[^\s"]|$)))?`;
+const promptGap = (signs: string) =>
+  String.raw`(?:\s+(?=[${signs}](?:[^\s"]|$)))?`;
+const PERSON_PROMPT_GAP = promptGap("@");
+const PLACE_PROMPT_GAP = promptGap("@#");
 
 /** Token-start only — not `\b`, which fires after hyphens and slashes. */
 const OPERATOR_RE = new RegExp(
-  String.raw`(?:^|\s)(?:(from|in|to):${GAP}|(after|before|on|during|is|has):)(\S+)`,
+  String.raw`(?:^|\s)(?:(from|to):${PERSON_GAP}|(in):${PLACE_GAP}|(after|before|on|during|is|has):)(\S+)`,
   "gi",
 );
 
@@ -71,29 +78,32 @@ const OPERATOR_RE = new RegExp(
  * `from:` and `to:`; `in:` needs the `@` to name a person.
  */
 export const PERSON_PROMPT_RE = new RegExp(
-  String.raw`(?:^|\s)((?:from|to):${PROMPT_GAP}@?|in:${PROMPT_GAP}@)([^\s]*)$`,
+  String.raw`(?:^|\s)((?:from|to):${PERSON_PROMPT_GAP}@?|in:${PERSON_PROMPT_GAP}@)([^\s]*)$`,
   "gi",
 );
 /** An unfinished `from:` author at the end of a query. */
 export const AUTHOR_PROMPT_RE = new RegExp(
-  String.raw`(?:^|\s)from:${PROMPT_GAP}(@?)([^\s]*)$`,
+  String.raw`(?:^|\s)from:${PERSON_PROMPT_GAP}(@?)([^\s]*)$`,
   "gi",
 );
 /** A finished `from:` author anywhere in a query. */
 export const COMPLETED_AUTHOR_RE = new RegExp(
-  String.raw`(?:^|\s)from:${GAP}(@?)(\S+)`,
+  String.raw`(?:^|\s)from:${PERSON_GAP}(@?)(\S+)`,
   "gi",
 );
 /** An unfinished `in:` channel at the end of a query; `in:@` is a person. */
 export const CHANNEL_PROMPT_RE = new RegExp(
-  String.raw`(?:^|\s)in:${PROMPT_GAP}(?!@)(#?)([^\s]*)$`,
+  String.raw`(?:^|\s)in:${PLACE_PROMPT_GAP}(?!@)(#?)([^\s]*)$`,
   "gi",
 );
 /** An unfinished `is:` or `has:` at the end of a query. */
 export const FLAG_PROMPT_RE = /(?:^|\s)(is|has):([^\s]*)$/gi;
 /** The typed `operator:` tokens of `kind`, to drop when a chip replaces them. */
 export const operatorTokenRe = (kind: string) =>
-  new RegExp(String.raw`"[^"]*"?|(^|\s)${kind}:${GAP}\S+`, "gi");
+  new RegExp(
+    String.raw`"[^"]*"?|(^|\s)${kind}:${kind === "in" ? PLACE_GAP : PERSON_GAP}\S+`,
+    "gi",
+  );
 
 const MONTHS = [
   "january",
@@ -207,6 +217,20 @@ function cleanOperatorValue(value: string): string {
   return value.replace(/[.,;:!?]+$/g, "");
 }
 
+/** Every operator token in `raw` with a value, whether or not the value is one
+ * its operator reads: where it is, and its kind and value without the space or
+ * trailing punctuation the parser drops. */
+export function operatorTokens(raw: string) {
+  return operatorMatches(raw, OPERATOR_RE).map((match) => ({
+    /** The match, with the space before the token. */
+    index: match.index,
+    start: match.index + match[0].length - match[0].trimStart().length,
+    end: match.index + match[0].length,
+    kind: (match[1] ?? match[2] ?? match[3] ?? "").toLowerCase(),
+    value: cleanOperatorValue(match[4] ?? ""),
+  }));
+}
+
 /**
  * Extract `from:` / `in:` / `to:` / `is:` / `has:` / `after:` / `before:` /
  * `on:` / `during:` operators from `raw`, with dates in `now`'s local timezone.
@@ -217,8 +241,8 @@ function cleanOperatorValue(value: string): string {
  * stay in the returned `text`; unreadable dates are also listed in
  * `invalidDates`.
  *
- * A space may follow `from:` / `in:` / `to:` before an `@name` or `#channel`:
- * `from: @alice` reads as `from:@alice`.
+ * A space may follow `from:` / `to:` before an `@name`, and `in:` before an
+ * `@name` or `#channel`: `from: @alice` reads as `from:@alice`.
  *
  * Multi-word handles (`from:@Will Pfleger`) are a known limitation: only the
  * first whitespace-delimited token is captured.
@@ -239,13 +263,10 @@ export function parseSearchOperators(
   const kept: string[] = [];
   let lastIndex = 0;
 
-  for (const match of operatorMatches(raw, OPERATOR_RE)) {
-    const index = match.index ?? 0;
+  for (const { index, end: tokenEnd, kind, value } of operatorTokens(raw)) {
     kept.push(raw.slice(lastIndex, index));
-    lastIndex = index + match[0].length;
-
-    const kind = (match[1] ?? match[2])?.toLowerCase();
-    const value = cleanOperatorValue(match[3] ?? "");
+    lastIndex = tokenEnd;
+    const typed = raw.slice(index, tokenEnd);
 
     if (kind === "from") {
       from = value;
@@ -265,12 +286,12 @@ export function parseSearchOperators(
         is.add(named as SearchIs);
       else if (kind === "has" && HAS_KINDS.includes(named as SearchHas))
         has.add(named as SearchHas);
-      else kept.push(match[0]);
+      else kept.push(typed);
       continue;
     }
     const range = parseDateValue(value, kind === "during", now);
     if (!range) {
-      kept.push(match[0]);
+      kept.push(typed);
       invalidDates.push(`${kind}:${value}`);
       continue;
     }

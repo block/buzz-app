@@ -575,8 +575,8 @@ if that desktop app is up and running.
   `in:@person`, `is:dm`, `is:thread` (replies), `has:link`, `after:`,
   `before:`, `"exact phrase"` and `-word`; type `?` for the full list, or the
   start of a filter's name (`fr`, `bef`) and press Tab to add it. A space is
-  fine after `from:`, `to:` and `in:` before an `@name` or `#channel`
-  (`from: @name`); write `from:people` and `from:agents` without one. A date
+  fine after `from:`, `to:` and `in:` before an `@name`, and after `in:`
+  before a `#channel` (`from: @name`); write `from:people` and `from:agents` without one. A date
   that isn't one, such as `after:soon`, is searched as text, and the results
   say so. `ask:`
   sends the query to your default agent as a new chat. Search also finds

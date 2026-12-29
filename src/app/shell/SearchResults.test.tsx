@@ -7633,6 +7633,9 @@ it.each([
   ["deploy during:7d ", "during:7d deploy "],
   ["deploy from:me ", "from:me deploy "],
   [`deploy from:${alice.pubkey} `, `from:${alice.pubkey} deploy `],
+  ["deploy has:link ", "has:link deploy "],
+  ["deploy is:thread, ", "is:thread deploy "],
+  [`deploy to: @${alice.pubkey} `, `to:@${alice.pubkey} deploy `],
 ])("chips a finished %s as picking it would", async (query, chipped) => {
   const relay = keypair(),
     viewer = keypair();
@@ -7648,6 +7651,56 @@ it.each([
   try {
     render(<SearchResults {...props} query={query} />);
     await waitFor(() => expect(change).toHaveBeenLastCalledWith(chipped));
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("chips each finished is: and has:, but neither of two authors", async () => {
+  const relay = keypair(),
+    viewer = keypair();
+  const { owner } = operatorSession(viewer, relay, [
+    profile(alice, { display_name: "Alice" }),
+  ]);
+  const Field = ({ initial }: { initial: string }) => {
+    const [query, setQuery] = useState(initial);
+    return (
+      <>
+        <output>{query}</output>
+        <SearchResults
+          {...operatorProps}
+          session={owner.session}
+          query={query}
+          onQueryChange={setQuery}
+        />
+      </>
+    );
+  };
+  try {
+    const { container, unmount } = render(
+      <Field initial="deploy is:dm is:thread has:link " />,
+    );
+    await waitFor(() =>
+      expect(container.querySelector("output")?.textContent).toBe(
+        "is:dm is:thread has:link deploy ",
+      ),
+    );
+    unmount();
+    // The parser reads the last author, so a chip for `me` would drop Alice.
+    const change = vi.fn();
+    render(
+      <SearchResults
+        {...operatorProps}
+        session={owner.session}
+        query="deploy from:me from: @alice "
+        onQueryChange={change}
+      />,
+    );
+    await act(
+      () => new Promise((done) => setTimeout(done, SEARCH_DEBOUNCE_MS + 100)),
+    );
+    expect(change).not.toHaveBeenCalled();
   } finally {
     cleanup();
     owner.dispose();
@@ -13219,6 +13272,84 @@ it("explains a to: person with no direct messages, and does not search", async (
     owner.dispose();
   }
 });
+
+it.each(["Robinexample", "robinz"])(
+  "finds direct messages to:@%s by a verified name, and asks which of two people it means",
+  async (name) => {
+    const relay = keypair(),
+      viewer = keypair(),
+      person = keypair(),
+      namesake = keypair();
+    const head = eventDto(
+      signed(relay, {
+        kind: 30382,
+        content: "",
+        tags: [
+          ["d", person.pubkey],
+          ["p", person.pubkey],
+          ["active", "true"],
+          ["display_name", "robinz"],
+          ["username", "robinz"],
+          ["full_name", "Robinexample"],
+          ["issuer_label", "Example"],
+          ["verified_at", "1700000000"],
+        ],
+      }),
+    );
+    for (const shared of [false, true]) {
+      const discovery = [
+        ...directMessage(relay, viewer, "dm-person", [person]),
+        ...directMessage(relay, viewer, "dm-namesake", [namesake]),
+        profile(person, { name: "Robin" }),
+        profile(namesake, { name: shared ? name : "Sam" }),
+        head,
+      ];
+      const reads: Filter[] = [];
+      const owner = createRelaySession({
+        ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+        verifiedProfiles: { pubkey: relay.pubkey, multipleIssuers: false },
+        async query(filters) {
+          if (filters.some((filter) => filter.kinds?.includes(9))) {
+            reads.push(...(filters as Filter[]));
+            return [
+              message(viewer, "dm-person", "deploy to Robin", 1700000001),
+            ];
+          }
+          return discovery.filter((event) =>
+            filters.some((filter) => matchFilter(filter as Filter, event)),
+          );
+        },
+      });
+      try {
+        render(
+          <SearchResults
+            session={owner.session}
+            query={`deploy to:@${name} `}
+            {...operatorProps}
+          />,
+        );
+        if (shared) {
+          expect(
+            await screen.findByText(
+              `More than one person is named “${name}”. Pick one with to:@.`,
+            ),
+          ).toBeVisible();
+          expect(reads).toEqual([]);
+        } else {
+          expect(
+            await screen.findByRole("option", { name: /deploy to Robin/ }),
+          ).toBeVisible();
+          expect(reads).toEqual([
+            expect.objectContaining({ "#h": ["dm-person"] }),
+          ]);
+        }
+      } finally {
+        cleanup();
+        owner.dispose();
+      }
+    }
+  },
+);
 
 it("shows to:, is: and has: filters as chips that remove them", async () => {
   const relay = keypair(),

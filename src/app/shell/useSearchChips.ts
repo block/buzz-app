@@ -68,6 +68,9 @@ export function dateChip(operand: string): SearchChip {
   };
 }
 
+/** `is:` and `has:`, whose values are each a filter of their own. */
+export const isFlag = (kind: string) => kind === "is" || kind === "has";
+
 const operatorOf = (operand: string) =>
   operand.slice(0, operand.indexOf(":")).toLowerCase();
 
@@ -237,7 +240,7 @@ export function useSearchChips({
       [
         // Each `is:` and `has:` value is its own filter.
         ...chips.filter((other) =>
-          kind === "is" || kind === "has"
+          isFlag(kind)
             ? other.operand !== chip.operand
             : operatorOf(other.operand) !== kind,
         ),

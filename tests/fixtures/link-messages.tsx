@@ -201,6 +201,7 @@ const composerScope = "link-composer-preview-v1";
 if (readView(composerScope, "draft:design", null) === null) {
   writeView(composerScope, "draft:design", {
     text: row.content,
+    privateReaders: "public",
     recipients: [...profiles].map(([pubkey, profile]) => ({
       pubkey,
       name: profile.name,

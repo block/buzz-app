@@ -108,7 +108,7 @@ test.describe("workspace heading resize", () => {
     await expect(disclosure).toHaveJSProperty("open", false);
     await arrow.click();
     await expect(
-      page.getByRole("menuitem", { name: "New channel" }),
+      page.getByRole("menuitem", { name: "New public chat" }),
     ).toBeVisible();
   });
 
@@ -377,7 +377,7 @@ creationSidebar(
       .getByRole("navigation", { name: "Subscribed channels" })
       .locator('[data-sidebar-section="channels"]');
     const summary = channels.locator("summary");
-    const create = channels.getByRole("button", { name: "Create channel" });
+    const create = channels.getByRole("button", { name: "New public chat" });
     const createContainer = create.locator("..");
     await expect(createContainer).toHaveCSS("opacity", "0");
     await summary.hover();

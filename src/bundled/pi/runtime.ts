@@ -851,6 +851,8 @@ export class PiRuntime {
     const solo =
       (await this.reads(agent.key)?.soloChat(agent.owner, channel, signal)) ??
       false;
+    const ownChat =
+      solo || !!this.reads(agent.key)?.newChat?.(agent.owner, channel);
     // Where the host placed it; this harness has no rules of its own.
     const turn = turnOf(trigger, delivery, channel, solo);
     if (!turn) return ignored?.();
@@ -941,7 +943,7 @@ export class PiRuntime {
       let acceptProject: (() => void) | undefined;
       const turn = async (
         sections: SectionChoices | undefined,
-        canvas = solo,
+        canvas = ownChat,
       ) => {
         const wakePrompt = wake
           ? ((await wakeText?.()) ?? wake.text)
@@ -993,7 +995,7 @@ export class PiRuntime {
           const chosen = JSON.stringify(sections ?? null);
           const base =
             refresh || unknown || turned?.sections !== chosen
-              ? await turn(sections, solo && !unknown)
+              ? await turn(sections, ownChat && !unknown)
               : turned.text;
           // Against what this attempt was set up with: a host that stopped
           // first is set up with it again.
@@ -2000,7 +2002,7 @@ export class PiRuntime {
     key: string,
     topLevel: boolean,
     seen: number,
-    solo = topLevel,
+    ownChat = topLevel,
     current = () => true,
     /** The section choices its Canvas is read with: the current ones unless
      * given. */
@@ -2013,7 +2015,7 @@ export class PiRuntime {
     // The conversation it was admitted to, not the scope as it is now.
     const scope: Scope = scopeOfSession(key, channelId);
     const owner = this.agents.get(agent.key)?.handle?.owner;
-    // Read alongside the conversation: only a Solo chat's Canvas is handed over.
+    // Read alongside the conversation: only the owner's chats hand over a Canvas.
     const [conversation, loadedProject] = await Promise.all([
       readConversation(reads, {
         label: "Pi",
@@ -2023,7 +2025,7 @@ export class PiRuntime {
         topLevel,
         unseen: unseenAfter(key === COMMUNITY_SESSION ? 0 : seen, agent.pubkey),
       }),
-      solo
+      ownChat
         ? readProject(
             reads,
             owner,
@@ -2038,7 +2040,7 @@ export class PiRuntime {
     const entry = this.agents.get(agent.key);
     const project =
       scope === "community" && entry && current()
-        ? entry.project.preview(channelId, solo ? loadedProject : NO_PROJECT)
+        ? entry.project.preview(channelId, ownChat ? loadedProject : NO_PROJECT)
         : loadedProject;
     const projectContext = [
       project?.section,

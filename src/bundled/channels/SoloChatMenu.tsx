@@ -1,6 +1,9 @@
+import {
+  chatConversion,
+  conversionLabel,
+} from "../../features/solo/conversion";
 import { useSoloNavigation } from "../../features/channel-navigation/solo-navigation-react";
 import type { ReactNode } from "react";
-import { conversionLabel } from "../../features/solo/conversion";
 import { canConvertToChannel } from "../../features/solo/ConvertToChannel";
 import { canShareConversation } from "../../features/solo/share";
 import { canEditLifetime } from "../../features/solo/Lifetime";
@@ -65,6 +68,7 @@ export function SoloChatMenuItems({
   const handoff = useChannelNavigation();
   const regions = useSoloNavigation(session);
   // Archived chats keep only what still applies, including Unarchive.
+
   const active = !channel.archived;
   // Added to an open menu, these would push a host's own items down.
   const showsLifecycle = useValueAtMenuOpen(
@@ -136,7 +140,7 @@ export function SoloChatMenuItems({
           <MenuIcon>
             <ShareIcon size={14} />
           </MenuIcon>
-          Share access
+          Share
         </MenuItem>
       )}
       {includeChannelControls && (
@@ -147,6 +151,7 @@ export function SoloChatMenuItems({
       )}
       {active &&
         !regions.managed.has(channel.id) &&
+        chatConversion(session, channel.id) &&
         onConvert &&
         canConvertToChannel(session, channel) && (
           <MenuItem onClick={onConvert}>

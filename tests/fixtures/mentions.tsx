@@ -633,7 +633,7 @@ if (channels) {
   new ShortcutsService(context);
   provideNavigation(context);
   // Channels requires Agents for its page/settings, neither mounted here.
-  context.provide("agents", {});
+  context.provide("agents", { addInstructions() {} });
   context.provide("communityReader", {
     subscribe: () => () => {},
     snapshot: () => ({

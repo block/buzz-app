@@ -1625,6 +1625,8 @@ export class ClaudeRuntime {
     const solo =
       (await this.reads(agent.key)?.soloChat(agent.owner, channel, signal)) ??
       false;
+    const ownChat =
+      solo || !!this.reads(agent.key)?.newChat?.(agent.owner, channel);
     // Where the host placed it; this harness has no rules of its own.
     const turn = turnOf(trigger, delivery, channel, solo);
     if (!turn) return ignored?.();
@@ -1808,7 +1810,7 @@ export class ClaudeRuntime {
             key,
             topLevel,
             fresh,
-            solo,
+            ownChat,
             () => !interrupted && (!current || current()),
             route,
           );
@@ -2034,7 +2036,7 @@ export class ClaudeRuntime {
       if (error)
         await this.report(agent, channel, event, error, topLevel, route);
     });
-    if (solo && named && settings.scope !== "community")
+    if (ownChat && named && settings.scope !== "community")
       void this.offerTitle(done, agent.key, key, settings.workspace, named);
   }
 
@@ -2530,7 +2532,7 @@ export class ClaudeRuntime {
     key: string,
     topLevel: boolean,
     fresh = false,
-    solo = topLevel,
+    ownChat = topLevel,
     current = () => true,
     route?: InvocationSubthread,
   ) {
@@ -2562,7 +2564,7 @@ export class ClaudeRuntime {
           : undefined;
     const seen = fresh ? 0 : entry.sessions.seen(key, contextRoot);
     const owner = entry.handle?.owner;
-    // Read alongside the conversation: only a Solo chat's Canvas is handed over.
+    // Read alongside the conversation: only the owner's chats hand over a Canvas.
     const [conversation, loadedProject, folders] = await Promise.all([
       readConversation(reads, {
         label: "Claude",
@@ -2573,7 +2575,7 @@ export class ClaudeRuntime {
         route,
         unseen: unseenAfter(seen, agent.pubkey),
       }),
-      solo
+      ownChat
         ? readProject(
             reads,
             owner,
@@ -2589,7 +2591,7 @@ export class ClaudeRuntime {
     const commit = current();
     const project =
       scope === "community" && commit
-        ? entry.project.preview(channelId, solo ? loadedProject : NO_PROJECT)
+        ? entry.project.preview(channelId, ownChat ? loadedProject : NO_PROJECT)
         : loadedProject;
     const referenced = [
       ...new Set([

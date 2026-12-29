@@ -549,7 +549,9 @@ export function SoloWorkspaces({
     !renaming && deleting !== projectId && canEditLifetime(session, channel);
   // Rows find their actions here when used, so their props stay stable.
   const actions: ChatEntryActions = {
-    share: (id) => setSharing({ id, visit: currentVisit() }),
+    share:
+      workspaceComposition?.share ??
+      ((id) => setSharing({ id, visit: currentVisit() })),
     convert: (id) => setConverting({ id, visit: currentVisit() }),
     move,
     star,
@@ -1090,6 +1092,7 @@ export function SoloWorkspaces({
           session={session}
           channelId={sharing.id}
           navigator={navigationController}
+          enableThreads={() => setConverting(sharing)}
           signal={sharing.visit}
           trigger={{
             // Read on close: focus returns to the row's current button.

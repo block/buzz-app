@@ -23,7 +23,7 @@ import type {
   ConversationWake,
   Delivery,
 } from "../agents/service";
-import { soloChat } from "../agents/solo-chat";
+import { newChat, soloChat } from "../agents/solo-chat";
 import type { AgentStore } from "../agents/store";
 import {
   hasFolderFallback,
@@ -412,7 +412,7 @@ export function harnessKit(sources: Sources): HarnessKit {
           ? (shown.threads?.[contextRoot] ?? 0)
           : shown.seen;
       const { sourceRoot } = conversation;
-      // Only a Solo chat's Canvas is handed over.
+      // Only the Canvas of a Solo chat or the owner's New chat is handed over.
       const [read, project] = await Promise.all([
         readConversation(reads, {
           label: "A harness",
@@ -426,7 +426,7 @@ export function harnessKit(sources: Sources): HarnessKit {
             : undefined,
           unseen: unseenAfter(since, agent.pubkey),
         }),
-        solo
+        solo || newChat(sources.relay(agent.key), agent.owner, channelId)
           ? readProject(
               reads,
               agent.owner,

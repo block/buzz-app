@@ -8,6 +8,7 @@ import {
 import { EditorState } from "prosemirror-state";
 import { clearView, readView, writeView } from "../../shared/view-state";
 import type { RelaySession } from "../relay/session";
+import { commonReaders } from "../solo/private-history";
 import type { ComposerRecipientSet } from "../conversation/contracts";
 import { followUpQueue } from "./follow-up-queue";
 import {
@@ -254,15 +255,23 @@ export function carryHeldDraft(
       held,
       (key) => !authored && (!members || members.includes(key)),
     );
-    if (
-      !untouched(incoming) &&
-      !writeView(
-        scope,
-        to,
-        savedDraft(untouched(previous) ? incoming : append(previous, incoming)),
-      )
-    )
-      return false;
+    if (!untouched(incoming)) {
+      const empty = untouched(previous);
+      let next = empty ? incoming : append(previous, incoming);
+      // A file-only draft can have a saved audience or predate tracking.
+      if (
+        !empty ||
+        saved.privateReaders ||
+        readView<unknown[]>(scope, `${to}:files`, [])?.length
+      ) {
+        const readers = commonReaders(
+          saved.privateReaders,
+          held.privateReaders,
+        );
+        if (readers) next = { ...next, privateReaders: readers };
+      }
+      if (!writeView(scope, to, savedDraft(next))) return false;
+    }
   }
   try {
     clearView(scope, from, draftAgentsKey(from));

@@ -1,3 +1,4 @@
+import { ChatRowIcon } from "./ChatIcon";
 import { useSoloRowActivation } from "../../features/channel-navigation/useSoloRowActivation";
 import { SpringLoadedNavigationItem } from "../../features/channel-navigation/SpringLoadedNavigationItem";
 import { useSpringLoaded } from "../../features/messages/spring-loaded-drag";
@@ -642,8 +643,13 @@ function SoloConversationRow({
           {...activation}
           {...springLoaded}
           icon={
-            Icon ? (
-              <Icon session={session} channelId={id} fallback={chatIcon} />
+            channel ? (
+              <ChatRowIcon
+                session={session}
+                channel={channel}
+                provider={Icon}
+                fallback={chatIcon}
+              />
             ) : (
               chatIcon
             )

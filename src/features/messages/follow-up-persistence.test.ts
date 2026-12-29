@@ -30,6 +30,7 @@ const message: FollowUpMessage = {
   channelId: "chat",
   text: "Remember this",
   recipients: [agent],
+  privateReaders: [viewer, agent],
   attachments: [],
   references: [],
   picks: { [agent]: { model: "model", effort: "high" } },
@@ -141,12 +142,14 @@ function fixture(
   let channel = {
     id: "chat",
     channelType: "solo",
+    visibility: "private",
     creator: viewer,
     members: [viewer, agent],
     archived: false,
   };
   let rosterStatus = "ready";
   let channelVisible = true;
+  let membership: "settled" | "transition" = "settled";
   const channelListeners = new Set<() => void>();
   const refresh = vi.fn(async () => channel);
   const messages = createMessages(
@@ -167,12 +170,14 @@ function fixture(
         status: rosterStatus,
         channels: channelVisible ? [channel] : [],
       }),
+      membership: () => ({ signer: viewer, status: membership }),
       subscribeList: (listener: () => void) => {
         channelListeners.add(listener);
         return () => channelListeners.delete(listener);
       },
     },
     channelWrites: { refreshMembership: refresh },
+    profiles: { owner: (key: string) => (key === agent ? viewer : undefined) },
     agentChoices: {
       subscribe: (listener: () => void) => {
         listeners.add(listener);
@@ -265,6 +270,12 @@ function fixture(
       complete = ready;
       selectable = keys.map((pubkey) => ({ pubkey }));
       for (const listener of listeners) listener();
+    },
+    membership(status: typeof membership) {
+      membership = status;
+    },
+    access(change: Partial<typeof channel>) {
+      channel = { ...channel, ...change };
     },
     deny() {
       channel = { ...channel, members: [viewer] };
@@ -1332,6 +1343,127 @@ it("rechecks resumed automatic sends at the final publication boundary", async (
       restarted.queue.snapshot()[0]?.id ?? "missing",
     ),
   ).toBe(false);
+});
+
+it("asks before an earlier release's saved message goes to anyone but the owner and their agents", async () => {
+  const { privateReaders: _, ...earlier } = message;
+  fixture().enqueue(earlier);
+  const own = fixture();
+  own.finish();
+  own.queue.sendNow(own.queue.snapshot()[0]?.id ?? "missing");
+  await vi.waitFor(() => expect(own.send).toHaveBeenCalledOnce());
+
+  localStorage.clear();
+  fixture().enqueue(earlier);
+  const shared = fixture();
+  shared.finish();
+  shared.access({ visibility: "public" });
+  const id = shared.queue.snapshot()[0]?.id ?? "missing";
+  shared.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(shared.queue.snapshot()[0]?.error).toContain("Everyone"),
+  );
+  expect(shared.send).not.toHaveBeenCalled();
+  shared.queue.sendNow(id);
+  await vi.waitFor(() => expect(shared.send).toHaveBeenCalledOnce());
+});
+
+it("checks readers again when membership changes hands during a queued release", async () => {
+  fixture().enqueue();
+  const restored = fixture();
+  restored.finish();
+  const id = restored.queue.snapshot()[0]?.id ?? "missing";
+  // The handoff arrives just after the release read the roster.
+  restored.refresh.mockImplementationOnce(async () => {
+    const before = restored.session.channels.list().channels[0];
+    restored.membership("transition");
+    return before as never;
+  });
+  restored.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(restored.queue.snapshot()[0]?.error).toContain("Can’t verify"),
+  );
+  restored.membership("settled");
+  restored.access({ members: [viewer, agent, "c".repeat(64)] });
+  restored.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(restored.queue.snapshot()[0]?.error).toContain("More people"),
+  );
+  expect(restored.send).not.toHaveBeenCalled();
+});
+
+it("sends a restored message queued while its chat was already public", async () => {
+  fixture().enqueue({ ...message, privateReaders: "public" });
+  const restored = fixture();
+  restored.finish();
+  restored.access({ visibility: "public" });
+  restored.queue.sendNow(restored.queue.snapshot()[0]?.id ?? "missing");
+  await vi.waitFor(() => expect(restored.send).toHaveBeenCalledOnce());
+});
+
+it("asks before text edited while its chat was private goes to everyone", async () => {
+  fixture().enqueue({ ...message, privateReaders: "public" });
+  const restored = fixture();
+  restored.finish();
+  const other = fixture();
+  other.finish();
+  const id = restored.queue.snapshot()[0]?.id ?? "missing";
+  // Another window's edit counts too.
+  await other.queue.edit(id).save("Private now");
+  restored.access({ visibility: "public" });
+  restored.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(restored.queue.snapshot()[0]?.error).toContain("Everyone"),
+  );
+  expect(restored.send).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["when Edit opened", "private", "public", "public"],
+  ["while the edit was open", "public", "private", "public"],
+] as const)(
+  "asks before text edited while its chat was private %s goes to everyone",
+  async (_when, opened, during, saved) => {
+    fixture().enqueue({ ...message, privateReaders: "public" });
+    const restored = fixture();
+    restored.finish();
+    const show = (visibility: "private" | "public") => {
+      restored.access({ visibility });
+      restored.roster("ready", true);
+    };
+    show(opened);
+    const id = restored.queue.snapshot()[0]?.id ?? "missing";
+    const edit = restored.queue.edit(id);
+    show(during);
+    show(saved);
+    await edit.save("Private now");
+    restored.queue.sendNow(id);
+    await vi.waitFor(() =>
+      expect(restored.queue.snapshot()[0]?.error).toContain("Everyone"),
+    );
+    expect(restored.send).not.toHaveBeenCalled();
+  },
+);
+
+it("asks before text edited while a reader was out reaches them again", async () => {
+  const reader = "c".repeat(64);
+  fixture().enqueue({ ...message, privateReaders: [viewer, agent, reader] });
+  const restored = fixture();
+  restored.finish();
+  const id = restored.queue.snapshot()[0]?.id ?? "missing";
+  restored.access({ members: [viewer, agent] });
+  // Saving the same text shares nothing new with anyone.
+  await restored.queue.edit(id).save(message.text);
+  expect(restored.queue.snapshot()[0]?.message?.privateReaders).toContain(
+    reader,
+  );
+  await restored.queue.edit(id).save("Without them");
+  restored.access({ members: [viewer, agent, reader] });
+  restored.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(restored.queue.snapshot()[0]?.error).toContain("More people"),
+  );
+  expect(restored.send).not.toHaveBeenCalled();
 });
 
 it("waits for every resumed agent in a chat before releasing its first saved message", async () => {

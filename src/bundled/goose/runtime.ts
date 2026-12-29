@@ -77,7 +77,7 @@ import {
   type RecommendedCandidate,
   type RecommendedRun,
 } from "../../features/agents/recommended";
-import { soloChat } from "../../features/agents/solo-chat";
+import { newChat, soloChat } from "../../features/agents/solo-chat";
 import { SessionControls } from "../../features/agent-harness/session-control";
 import type {
   SessionPlace,
@@ -1045,6 +1045,8 @@ export class GooseRuntime {
       signal,
       agent.pubkey,
     );
+    const ownChat =
+      solo || newChat(this.relay(agent.key), agent.owner, channel);
     // Where the host placed it; this harness has no rules of its own.
     const turn = turnOf(trigger, delivery, channel, solo);
     if (!turn) return ignored?.();
@@ -1074,7 +1076,7 @@ export class GooseRuntime {
         topLevel,
         fresh,
         resumed,
-        solo,
+        ownChat,
         admitted,
         current,
       );
@@ -1302,8 +1304,8 @@ export class GooseRuntime {
             );
             return marking ? marked(text, marking) : text;
           },
-          // A Solo chat takes the name goose gives its first session.
-          ...(solo && named ? { named } : {}),
+          // The owner's chat takes the name goose gives its first session.
+          ...(ownChat && named ? { named } : {}),
         });
         void delivered.then(waited, waited);
       },
@@ -2018,7 +2020,7 @@ export class GooseRuntime {
     /** Given again after a reload stopped it: it is shown what came after it,
      * its own replies included, as its new session cannot know them. */
     resumed = false,
-    solo = topLevel,
+    ownChat = topLevel,
     admitted?: string,
     current = () => true,
   ) {
@@ -2043,7 +2045,7 @@ export class GooseRuntime {
       fresh || resumed || key === COMMUNITY_SESSION
         ? 0
         : entry.sessions.seen(key);
-    // Read alongside the conversation: only a Solo chat's Canvas is handed over.
+    // Read alongside the conversation: only the owner's chats hand over a Canvas.
     const owner = entry.handle?.owner;
     // Keyed as its session launches: a community session has no folder of
     // its own, whatever folder the chat kept.
@@ -2059,13 +2061,13 @@ export class GooseRuntime {
         resumed,
         unseen: unseenAfter(seen, agent.pubkey),
       }),
-      solo
+      ownChat
         ? readProject(reads, owner, channelId, worksElsewhere(folder, chosen))
         : undefined,
     ]);
     const turnProject =
       scope === "community" && admitted && current()
-        ? entry.project.preview(channelId, solo ? loadedProject : NO_PROJECT)
+        ? entry.project.preview(channelId, ownChat ? loadedProject : NO_PROJECT)
         : loadedProject;
     const projectContext = [
       turnProject?.section,

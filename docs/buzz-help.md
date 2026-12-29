@@ -531,8 +531,9 @@ if that desktop app is up and running.
   everywhere. Thread replies still unread after that stay unread here.
   **Mute** on a channel silences ordinary posts and reactions while keeping
   direct mentions and replies in threads you follow (**Unfollow thread**
-  silences a specific thread). Muting a DM quiets its sidebar cue and alerts
-  except explicit mentions while keeping its messages in Activity.
+  silences a specific thread). Muting a DM quiets its sidebar cue, and silences
+  its alerts except for explicit mentions, while keeping its messages in
+  Activity.
 - **Mark as unread** on a message keeps it unread while you stay in the
   conversation. When read state comes from the relay, its channel or thread
   also shows unread on your other devices, until you read it again on any of

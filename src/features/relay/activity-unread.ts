@@ -409,10 +409,12 @@ const unreadOnRelay = (row: ActivityRow | undefined) =>
  * thread leaves the DM conversation row read while flagging its thread row
  * unread, so DM items must also check their matching (or listed) thread rows. */
 function itemReadOnRelay(item: InboxItem, index: RowIndex): boolean {
-  if (item.target.kind === "thread")
-    return readOnRelay(
-      index.thread.get(threadKey(item.channelId, item.target.rootId)),
-    );
+  if (item.target.kind !== "channel" && !item.timeline) {
+    const rootId =
+      item.target.kind === "thread" ? item.target.rootId : item.rootId;
+    if (rootId)
+      return readOnRelay(index.thread.get(threadKey(item.channelId, rootId)));
+  }
   const conversation = index.conversation.get(item.channelId);
   if (!readOnRelay(conversation)) return false;
   if (conversation?.kind !== "dm") return true;

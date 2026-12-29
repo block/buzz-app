@@ -355,6 +355,42 @@ test("relayRead and relayUnread propagate through a Solo thread's muted projecti
   expect(unreadItem?.muted?.unreadCount).toBe(1);
 });
 
+test("itemReadOnRelay resolves a message-targeted thread item in a muted channel via rootId", async () => {
+  const h = await setup(
+    [],
+    [
+      conversationRow(CHANNEL, { unread: false, muted: true }),
+      threadRow(ROOT_A, CHANNEL, { unread: false }),
+    ],
+  );
+  const unloadedRootThread = {
+    id: `${CHANNEL}:${ROOT_A}`,
+    channelId: CHANNEL,
+    target: {
+      kind: "message" as const,
+      channelId: CHANNEL,
+      messageId: "reply-1",
+    },
+    rootId: ROOT_A,
+    messageId: "reply-1",
+    latestMessageId: "reply-1",
+    messageIds: ["reply-1"],
+    messages: [{ id: "reply-1", createdAt: 10, mentioned: false }],
+    thread: true,
+    mentioned: false,
+    unreadCount: 1,
+    manual: false,
+    readThrough: [],
+  } as unknown as InboxItem;
+  vi.spyOn(h.base, "inbox").mockReturnValue({
+    status: "ready",
+    freshness: "observed",
+    items: [unloadedRootThread],
+  });
+  await h.loaded();
+  expect(h.unread.inbox().items[0]?.unreadCount).toBe(0);
+});
+
 test("a DM the relay lists unread shows unread, and one it lists read shows read, whatever local evidence says", async () => {
   const OTHER_DM = "5b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e";
   const h = await setup(

@@ -43,7 +43,8 @@ export async function attentionOnRelay(
     const record = records[pubkey] ?? {
       pubkey,
       attention: {},
-      config: undefined,
+      // An object, as the desktop's record holds once it starts an agent.
+      config: {},
     };
     const empty =
       !Object.keys(record.attention).length &&

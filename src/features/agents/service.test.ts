@@ -81,6 +81,7 @@ import {
   forgetDefaultAgent,
 } from "../solo/default-agent";
 import { AgentConfigStore, type Subject } from "./agent-config";
+import { attentionOnRelay } from "../../headless/attention-storage";
 import { artifactTemplate } from "./agent-config-artifacts";
 import { type ConfigAgent, fields } from "./community-config";
 import type { Mode } from "./agent-start";
@@ -6202,6 +6203,64 @@ describe("a type without synced settings", () => {
     records[bot] = { ...records[bot], config: undefined };
     await f.service.remove(bot);
     expect(f.service.find(bot)).toBeUndefined();
+  });
+
+  it("starts a paired host agent whose first settings revision comes after it connects", async () => {
+    const storage = memoryStorage();
+    await attentionOnRelay(storage as never, [bot], {
+      supported_extensions: ["nip-cl", "nip-ar"],
+      artifacts: {
+        version: 1,
+        revision_kind: 45010,
+        modes: ["head"],
+        sync: { version: 1, max_events: 500 },
+      },
+    });
+    const f = await setup({
+      storage,
+      identities: [
+        {
+          pubkey: bot,
+          relay: "wss://relay.example.test",
+          owner: viewer,
+          type: "example/echo",
+          name: "Echo",
+          deleted: false,
+        },
+      ],
+      binding: () => ({ settings: { mode: "synced", subject } }),
+    });
+    fixtures.push(f);
+    const { configStore } = internals(f.service);
+    configStore.applyRead(subject, configStore.capture(subject), {
+      kind: "head",
+      event: finalizeEvent(
+        {
+          kind: 45010,
+          created_at: 1,
+          content: JSON.stringify({
+            version: 1,
+            agentType: "example/echo",
+            settings: {},
+          }),
+          tags: [["op", "create"]],
+        },
+        generateSecretKey(),
+      ) as RelayEvent,
+    });
+    f.emit({
+      events: [
+        event("1", {
+          pubkey: viewer,
+          tags: [
+            ["h", channel],
+            ["p", bot],
+          ],
+        }),
+      ],
+      channelId: channel,
+    });
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
   });
 
   it.each(["local", "migrating"] as const)(

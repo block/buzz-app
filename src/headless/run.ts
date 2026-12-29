@@ -38,6 +38,14 @@ const FIRST_CONFIG_MS = 30_000;
 const STARTING = 4;
 
 /** Runs every paired agent, each on its own relay connection, until SIGTERM. */
+/** Refreshes the agents list without waiting: a failed refresh is reported,
+ * never left to end the host and every agent on it. */
+export function refreshInBackground(service: Pick<AgentsService, "refresh">) {
+  service
+    .refresh()
+    .catch((error) => console.warn("The agents list was not refreshed", error));
+}
+
 export async function run(root: string) {
   const relay = process.env.BUZZ_RELAY_URL;
   if (!relay) throw new Error("Set BUZZ_RELAY_URL to the community's relay");
@@ -220,7 +228,7 @@ export async function run(root: string) {
         found.set(agent.pubkey, teams);
         teamsFound(community);
       },
-      changed: () => void service.refresh(),
+      changed: () => refreshInBackground(service),
       publishProfile: async (content, after) => {
         await postEvent(signer, live.origin, {
           kind: 0,
@@ -238,7 +246,7 @@ export async function run(root: string) {
         agents = agents.map((item) =>
           item.pubkey === agent.pubkey ? { ...item, name } : item,
         );
-        void service.refresh();
+        refreshInBackground(service);
       },
     });
     bindings.set(agent.pubkey, reader.binding);

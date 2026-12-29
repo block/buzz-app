@@ -11,6 +11,7 @@ import {
   CopyIcon,
   ArrowsOutIcon,
   DownloadIcon,
+  FileTextIcon,
   LinkIcon,
 } from "../../shared/design-system/icons";
 import {
@@ -32,6 +33,11 @@ import { copyImageToClipboard, supportsImageCopy } from "./image-copy";
 import { copyNativeImage } from "./native-image-copy";
 import { downloadNativeMedia } from "./native-download";
 import { useMediaActionNotification } from "./MediaActionAnnouncements";
+import { VideoTranscriptDialog } from "./VideoTranscriptDialog";
+import {
+  communityOriginFromMediaUrl,
+  mediaShaFromUrl,
+} from "./video-transcript";
 
 type Target = {
   source: string;
@@ -67,8 +73,13 @@ export function MediaContextMenu({
   const downloading = useRef(new Set<string>());
   const [target, setTarget] = useState<Target>();
   const [open, setOpen] = useState(false);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
   const afterClose = useRef<(() => void) | undefined>(undefined);
   const handingOffFocus = useRef(false);
+  const transcriptSha = mediaShaFromUrl(url);
+  const transcriptCommunity = communityOriginFromMediaUrl(url);
+  const canTranscript =
+    kind === "video" && !!transcriptSha && !!transcriptCommunity;
   useEffect(() => {
     void source;
     void url;
@@ -172,6 +183,23 @@ export function MediaContextMenu({
           );
         },
       })}
+      {canTranscript && source ? (
+        <span
+          style={{
+            display: "flex",
+            gap: 8,
+            alignItems: "center",
+            marginTop: 4,
+            fontSize: 12,
+          }}
+        >
+          <span>{name || "Video"}</span>
+          <a href={source}>Open file</a>
+          <button type="button" onClick={() => setTranscriptOpen(true)}>
+            Transcript
+          </button>
+        </span>
+      ) : null}
       {target && current && (
         <ContextMenuRoot
           open={open}
@@ -245,6 +273,19 @@ export function MediaContextMenu({
               </MenuIcon>
               Copy {kind} URL
             </MenuItem>
+            {canTranscript && (
+              <MenuItem
+                onClick={() => {
+                  handingOffFocus.current = true;
+                  afterClose.current = () => setTranscriptOpen(true);
+                }}
+              >
+                <MenuIcon>
+                  <FileTextIcon size={16} />
+                </MenuIcon>
+                Transcript
+              </MenuItem>
+            )}
             <MenuSeparator />
             {native ? (
               <MenuItem
@@ -273,6 +314,14 @@ export function MediaContextMenu({
           </MenuPopup>
         </ContextMenuRoot>
       )}
+      {canTranscript && transcriptSha && transcriptCommunity ? (
+        <VideoTranscriptDialog
+          open={transcriptOpen}
+          onOpenChange={setTranscriptOpen}
+          community={transcriptCommunity}
+          sha256={transcriptSha}
+        />
+      ) : null}
     </>
   );
 }

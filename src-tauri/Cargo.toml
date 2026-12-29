@@ -85,6 +85,7 @@ rfd = { version = "0.18", default-features = false }
 tempfile = "3"
 fs2 = "0.4"
 arboard = { version = "3", features = ["wayland-data-control"] }
+pulldown-cmark = { version = "0.13", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 # 0.41: mesh-llm's log store requires it, and only one libsqlite3-sys may link sqlite3.
 rusqlite = { version = "0.41", features = ["bundled"] }

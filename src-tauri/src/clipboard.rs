@@ -341,6 +341,21 @@ pub(crate) async fn clipboard_write_text<R: tauri::Runtime>(
 /// only the clear runs on the main thread.
 const READ_OFF_MAIN_THREAD: bool = cfg!(all(unix, not(target_os = "macos")));
 
+/// Read from a worker so WebKitGTK can answer when it owns the clipboard.
+/// A slow provider must not hold the context menu open or stack up reads.
+pub(crate) async fn context_menu_text() -> Option<String> {
+    static READING_MENU: AtomicBool = AtomicBool::new(false);
+    let reading = Reading::begin(&READING_MENU)?;
+    let read = tauri::async_runtime::spawn_blocking(move || {
+        let _reading = reading;
+        arboard::Clipboard::new().ok()?.get_text().ok()
+    });
+    tokio::time::timeout(std::time::Duration::from_millis(250), read)
+        .await
+        .ok()?
+        .ok()?
+}
+
 /// Set while an expiry read runs. A blocking read can't be stopped, and a
 /// Wayland owner that never finishes a transfer holds it forever, so later
 /// checks leave the clipboard alone instead of stacking workers behind it.

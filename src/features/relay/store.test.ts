@@ -381,8 +381,9 @@ describe("channel store", () => {
     };
     const [older, newer] = [status(10), status(20)];
     const plain = message(alice, "c", "typo", 30);
-    // An old relay write kept this deletion but not its effect on the edit.
-    const withdrawn = edit(plain, "withdrawn", 45);
+    // An old relay write kept this deletion but not its effect on the edit. It
+    // is the newest edit, so the status posts' edits crowd out the valid one.
+    const withdrawn = edit(plain, "withdrawn", 1_140);
     const aux = [
       ...older.edits,
       ...newer.edits,
@@ -391,7 +392,7 @@ describe("channel store", () => {
       signed(alice, {
         kind: 5,
         content: "",
-        created_at: 46,
+        created_at: 1_141,
         tags: [["e", withdrawn.id]],
       }),
       signed(viewer, {
@@ -437,9 +438,15 @@ describe("channel store", () => {
             .filter(
               (event) =>
                 filter.kinds?.includes(event.kind) &&
-                about(event, filter["#e"] ?? []),
+                about(event, filter["#e"] ?? []) &&
+                (filter.until === undefined ||
+                  event.created_at < filter.until ||
+                  (event.created_at === filter.until &&
+                    event.id > (filter.before_id ?? ""))),
             )
-            .sort((a, b) => b.created_at - a.created_at)
+            .sort(
+              (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
+            )
             .slice(0, filter.limit);
         });
       },

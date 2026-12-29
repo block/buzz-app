@@ -65,44 +65,50 @@ export async function readWindow(
     .map((event) => event.id);
   if (!ids.length) return events;
   // By `#e` alone: a deletion need not carry the channel's `h` tag.
-  const found = [
-    ...(await source.read(
-      [{ kinds: [5, 7, 9005], "#e": ids, limit: 500 }],
-      options,
-    )),
-  ];
+  const about = await source.read(
+    [{ kinds: [5, 7, 9005], "#e": ids, limit: 500 }],
+    options,
+  );
+  events.push(...about);
+  let removable = about.filter((event) => event.kind === 7);
+  let before: Pick<ReadFilter, "until" | "before_id"> = {};
+  // Newest first, until each row has an edit that stands or has no more.
   while (ids.length) {
     const edits = await source.read(
-      [{ kinds: [40003], "#h": bare["#h"] ?? [], "#e": ids, limit: EDIT_PAGE }],
+      [
+        {
+          kinds: [40003],
+          "#h": bare["#h"] ?? [],
+          "#e": ids,
+          limit: EDIT_PAGE,
+          ...before,
+        },
+      ],
       options,
     );
-    found.push(...edits);
-    if (edits.length < EDIT_PAGE) break;
-    // A full page is the newest edits, so a row in it has its latest one. Ask
-    // again for the rows it crowded out.
-    const left = ids.filter(
-      (id) => !edits.some((edit) => hasTag(edit, "e", id)),
+    removable = [...removable, ...edits];
+    const deletions = removable.length
+      ? await source.read(
+          [
+            {
+              kinds: [5, 9005],
+              "#e": removable.map((event) => event.id),
+              limit: 500,
+            },
+          ],
+          options,
+        )
+      : [];
+    removable = [];
+    events.push(...edits, ...deletions);
+    const last = edits.at(-1);
+    if (!last || edits.length < EDIT_PAGE) break;
+    const standing = edits.filter(
+      (edit) => !deletions.some((deletion) => hasTag(deletion, "e", edit.id)),
     );
-    if (left.length === ids.length) break;
-    ids = left;
+    ids = ids.filter((id) => !standing.some((edit) => hasTag(edit, "e", id)));
+    before = { until: last.created_at, before_id: last.id };
   }
-  events.push(...found);
-  const removable = found
-    .filter((event) => event.kind === 7 || event.kind === 40003)
-    .map((event) => event.id);
-  for (let at = 0; at < removable.length; at += 500)
-    events.push(
-      ...(await source.read(
-        [
-          {
-            kinds: [5, 9005],
-            "#e": removable.slice(at, at + 500),
-            limit: 500,
-          },
-        ],
-        options,
-      )),
-    );
   return events;
 }
 /** The relay's membership notices in a channel, newest first, below `cursor`

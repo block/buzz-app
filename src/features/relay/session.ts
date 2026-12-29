@@ -2597,7 +2597,6 @@ export function createRelaySession(
         eventSeq: unread.eventSeq,
         evidenceSeq: unread.evidenceSeq,
         eventsRevision: unread.eventsRevision,
-        groupMention: unread.groupMention,
         projection: unread.messageProjection,
         seen: unread.seen,
         dmThreadReply: unread.dmThreadReply,

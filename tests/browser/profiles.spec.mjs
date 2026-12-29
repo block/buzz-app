@@ -392,9 +392,12 @@ test("closing a profile beside a main thread preserves the thread destination", 
 // the dock keeps its exit motion. Hold both so a reopen arrives before them.
 async function holdCloseReturn(page) {
   await page.evaluate(() => {
-    const go = history.go.bind(history);
+    const traverseTo = navigation.traverseTo.bind(navigation);
     const held = [];
-    history.go = (delta) => held.push(delta);
+    navigation.traverseTo = (key) => {
+      held.push(key);
+      return {};
+    };
     // Pause the exit while it is still pending, so it cannot finish first.
     const exit = new MutationObserver(() => {
       const dock = document.querySelector("[data-panel-dock][data-closing]");
@@ -410,8 +413,8 @@ async function holdCloseReturn(page) {
     });
     window.releaseReturn = () => {
       exit.disconnect();
-      history.go = go;
-      for (const delta of held) go(delta);
+      navigation.traverseTo = traverseTo;
+      for (const key of held) traverseTo(key);
       return held.length;
     };
   });

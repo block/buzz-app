@@ -2080,6 +2080,7 @@ it.each(["mention", "thread reply"] as const)(
         ...h.session.unread,
         snapshot: () => unread,
         inbox: () => inbox,
+        rowInbox: () => inbox,
       },
     });
     await h.register({
@@ -2657,6 +2658,7 @@ it.each([false, true])(
         snapshot: () => unread,
         // Activity holds a mention, but the muted row never needs you.
         inbox: () => mutedInbox,
+        rowInbox: () => mutedInbox,
       },
     });
     if (!recovery)
@@ -2698,6 +2700,7 @@ it("keeps unread evidence but no needs-you cue on a muted Solo recovery destinat
       ...h.session.unread,
       snapshot: () => unread,
       inbox: () => inbox,
+      rowInbox: () => inbox,
     },
   });
   mount(h);

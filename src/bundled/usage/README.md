@@ -8,6 +8,8 @@ An agent set to one session per community runs its timers and watches in that sh
 
 Claude Code, Codex and goose sessions already read are kept on this computer, so Usage opens only what changed since. A Claude Code session stays counted for a year after its transcript is deleted. Signing out or clearing the cache removes them.
 
+The page also keeps the totals and lists it last showed for each choice of filters, and shows them at once while it reads again, with when they were saved. With none saved, it shows what it has read so far, marked as partial.
+
 ## Getting started
 
 1. Open **Settings → Usage**, under Plugins.

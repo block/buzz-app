@@ -63,7 +63,8 @@ it("keeps menu choices in sync with ordinary, needs-you and working sidebar indi
       subscribe: (_target: unknown, listener: () => void) =>
         subscribe(unreadListeners, listener),
       inbox: () => inbox,
-      subscribeInbox: (listener: () => void) =>
+      rowInbox: () => inbox,
+      subscribeRowInbox: (listener: () => void) =>
         subscribe(unreadListeners, listener),
       subscribeActivity: (_id: string, listener: () => void) =>
         subscribe(unreadListeners, listener),
@@ -246,6 +247,7 @@ it.each([
         snapshot: () => unread,
         activity: () => activity,
         inbox: () => inbox,
+        rowInbox: () => inbox,
       },
       sidebarPreferences: {
         ...owner.session.sidebarPreferences,

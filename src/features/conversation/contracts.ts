@@ -556,6 +556,35 @@ export type MinimizationPolicy = Readonly<{
   subscribe(listener: () => void): () => void;
 }>;
 
+/** What every text preview knows about its message. Lists and notifications
+ * often hold no loaded row, so this is not a `ChannelMessage`. */
+export type MessagePreviewSource = Readonly<{
+  /** The message's community and viewer, the same string as its session's
+   * `scope`. A notification can be for a community that isn't selected. */
+  scope: string;
+  messageId: string;
+  channelId: string;
+  authorId: string;
+  /** The text this surface would preview, which can differ between surfaces.
+   * An ordinary text message's is its body. A details message gives its brief,
+   * and attachments can be Markdown or a label such as "Image". */
+  content: string;
+}>;
+
+/** Text for the message where the host shows a short text preview instead of
+ * the renderer's component. Presentation only: it changes no stored, copied,
+ * forwarded, searched or agent-visible content. */
+export type MessagePreviewPresentation = Readonly<{
+  /** Pure, synchronous and local; it runs for every preview the host draws.
+   * It replaces `matches` here. In contribution-key order, the first non-blank
+   * string wins. The host flattens it as Markdown, hides spoilers and cuts it.
+   * Undefined, blank or throwing leaves the message's own text. */
+  text(message: MessagePreviewSource): string | undefined;
+  /** Notify when an answer may have changed. Lists redraw; a notification
+   * already shown doesn't. */
+  subscribe?(listener: () => void): () => void;
+}>;
+
 /** A whole message body, not an inline Markdown segment. No data or delivery ownership. */
 export type MessageRenderer = Readonly<{
   id: string;
@@ -575,6 +604,9 @@ export type MessageRenderer = Readonly<{
    * a diff. The bubble returns if the component fails and the text shows. */
   ownsSurface?: boolean;
   minimized?: MinimizedMessagePresentation;
+  /** Hosts that support it set `conversation.messagePreviews`; older hosts
+   * ignore it and preview the message's own text. */
+  preview?: MessagePreviewPresentation;
 }>;
 /** The message menu groups a message action can join. */
 export type MessageActionGroup = "primary" | "share" | "more";

@@ -59,6 +59,8 @@ export type RelayActivityBinding = Readonly<{
   author(id: string): string | undefined;
   /** Whether you are in a channel: the relay lists no threads of others. */
   canParticipate(channelId: string): boolean;
+  /** Whether a channel is known to be a DM, listed in Activity or not. */
+  isDm(channelId: string): boolean;
   /** Whether you chose to follow a thread. */
   followed(channelId: string, rootId: string): boolean;
   /** Confirmed mute preferences for the mute sync: continues reporting
@@ -119,6 +121,7 @@ function liveObserver(
   sentHere: (id: string) => boolean,
   author: RelayActivityBinding["author"],
   canParticipate: RelayActivityBinding["canParticipate"],
+  isDm: RelayActivityBinding["isDm"],
   followed: RelayActivityBinding["followed"],
   eventLookup?: (id: string) => RelayEvent | undefined,
 ) {
@@ -145,7 +148,8 @@ function liveObserver(
               ...message,
               listsThread:
                 canParticipate(message.channelId) &&
-                ((!!message.parentId && author(message.parentId) === viewer) ||
+                (isDm(message.channelId) ||
+                  (!!message.parentId && author(message.parentId) === viewer) ||
                   (!!message.rootId &&
                     store.supportsFollowSync &&
                     followed(message.channelId, message.rootId))),
@@ -323,6 +327,7 @@ export function bindRelayActivity({
   event,
   author,
   canParticipate,
+  isDm,
   followed,
   followerMuted,
   subscribeRoster,
@@ -507,6 +512,7 @@ export function bindRelayActivity({
       sentHere,
       author,
       canParticipate,
+      isDm,
       followed,
       event,
     ),

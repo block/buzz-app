@@ -18,6 +18,10 @@ export function relayCapabilities(info: Record<string, unknown>) {
     ...(extensions.includes(MEMBERSHIP_AUTHORITY_EXTENSION)
       ? { membershipAuthority: true as const }
       : {}),
+    ...(extensions.includes("buzz-groups") ? { groups: true as const } : {}),
+    ...(extensions.includes("buzz-mentionable-groups")
+      ? { mentionableGroups: true as const }
+      : {}),
     ...(extensions.includes("buzz-search-sort")
       ? { searchSort: true as const }
       : {}),

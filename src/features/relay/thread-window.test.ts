@@ -1399,6 +1399,44 @@ it.each([1, 0])(
   },
 );
 
+it("drops a reply deleted while a later page of the same load is read", async () => {
+  const gone = message(author, channel, "deleted", 2);
+  const rows = Array.from({ length: 70 }, (_, n) =>
+    message(author, channel, `reply ${n}`, 10 + n, [
+      ["e", gone.id, "", "reply"],
+    ]),
+  );
+  const deletion = (id = "") =>
+    signed(author, {
+      kind: 5,
+      created_at: 500,
+      content: "",
+      tags: [["e", id]],
+    });
+  let pages = 0;
+  const h = await setup((filter) => {
+    if (filter.ids) return [];
+    // The second older page was read before the live deletion.
+    if (filter.until && ++pages === 2)
+      h.traffic.receive([deletion(rows[0]?.id)]);
+    return serving([gone, ...rows, deletion(gone.id)])(filter);
+  });
+  h.traffic.receive(rows);
+  const view = h.session.thread(channel, gone.id, { deletedRoot: true });
+  await view.refresh();
+  await view.loadMore(() => 0);
+  expect(pages).toBe(2);
+  expect(view.snapshot()).toMatchObject({
+    status: "ready",
+    deletedRoot: gone.id,
+    canLoadMore: false,
+  });
+  expect(view.snapshot().replies.map((row) => row.id)).toEqual(
+    rows.slice(1).map((row) => row.id),
+  );
+  view.dispose();
+});
+
 it.each([
   "deleted too",
   "deleted live meanwhile",

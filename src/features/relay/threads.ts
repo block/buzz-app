@@ -1298,6 +1298,16 @@ export function createThreadView({
         fresh,
         ...yielding,
       });
+    /** Live deletions of these rows that this view could not place while it
+     * waited for them. */
+    const missedDeletions = (rows: readonly RelayEvent[]) => {
+      const ids = new Set(rows.map((event) => event.id));
+      return (deletedRootEvidence?.() ?? []).filter(
+        (event) =>
+          !ids.has(event.id) &&
+          [...deletionTargets([event])].some((target) => ids.has(target)),
+      );
+    };
     /** The window of a root the ID lookup lacked, if that root was deleted and
      * replies to it remain. The relay signs bounds only for a root this channel
      * holds, deleted or not, and sends its deletion beside the replies. Read
@@ -1322,14 +1332,7 @@ export function createThreadView({
       if (!active() || !bound || !deletionTargets(served).has(id))
         return undefined;
       const page = visible(served.filter((event) => event !== bound));
-      const ids = new Set(page.map((event) => event.id));
-      // Live deletions of these replies that this view could not place while
-      // it waited.
-      const missed = deletedRootEvidence().filter(
-        (event) =>
-          !ids.has(event.id) &&
-          [...deletionTargets([event])].some((target) => ids.has(target)),
-      );
+      const missed = missedDeletions(page);
       // A refresh needs a reply left on its newest page, even if older ones
       // exist; an older page also counts those loaded before it.
       const remains = (events: readonly RelayEvent[]) => {
@@ -1573,7 +1576,12 @@ export function createThreadView({
         const rows = served.filter((event) => event.kind !== 39007);
         // `readDeleted` already admitted its window.
         const events =
-          served === deletedWindow ? rows : admit([...root, ...rows]);
+          served === deletedWindow
+            ? rows
+            : [
+                ...admit([...root, ...rows]),
+                ...(rootDeleted ? missedDeletions(rows) : []),
+              ];
         if (!active()) return;
         requireRoot(events);
         // Count traversal rows before presentation filtering.

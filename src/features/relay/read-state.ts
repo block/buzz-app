@@ -2629,13 +2629,15 @@ export function createReadState({
           }
           const publishable =
             capability === "frontier-sync" && synced && !captureUndo;
-          health({
-            status:
-              saved.pending || saved.revision > saved.acceptedRevision
-                ? "pending"
-                : "local",
-            error: undefined,
-          });
+          // A receipt-only save cannot retry a failed publish. Leave Retry available.
+          if (synced || snapshot.status !== "error")
+            health({
+              status:
+                saved.pending || saved.revision > saved.acceptedRevision
+                  ? "pending"
+                  : "local",
+              error: undefined,
+            });
           if (publishable) schedule();
           const clearedKeys = [...clearedLocalUnread];
           // Captured inverses recheck selected intent versions, not the save's

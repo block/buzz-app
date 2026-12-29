@@ -812,7 +812,14 @@ describe("durable read-state owner", () => {
       expect.soft(f.reader.read).not.toHaveBeenCalled();
       expect(f.journal()?.acceptedRevision).toBe(owner.revision());
       await owner.read("room", 20, () => true);
+      f.host.publish.mockRejectedValueOnce(new Error("response lost"));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(owner.snapshot().status).toBe("error");
       await save("b");
+      expect(owner.snapshot()).toMatchObject({
+        status: "error",
+        error: "response lost",
+      });
       expect(f.journal()?.acceptedRevision).toBeLessThan(owner.revision());
       await owner.flush();
       expect(f.published().room).toBe(20);

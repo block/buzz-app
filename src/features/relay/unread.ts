@@ -961,6 +961,8 @@ export function createUnread({
    * or deleted, and their roots with the last of them. */
   const verifiedRoots = new Map<string, string>();
   const rootChannels = new Map<string, string>();
+  /** The roots above that the relay confirmed deleted. */
+  const deletedRoots = new Set<string>();
   /** Records a held reply's verified root, in the reply's channel. */
   function recordRoot(event: EventData, rootId: string) {
     const channel = channelOf(event);
@@ -995,6 +997,10 @@ export function createUnread({
    * deleted: no read returns it, so nothing could walk to it. */
   function confirmDeletedRoot(channelId: string, rootId: string) {
     indexEvidence();
+    // Replies that arrive later find a root already verified here.
+    if (deletedRoots.has(rootId) && rootChannels.get(rootId) === channelId)
+      return;
+    deletedRoots.add(rootId);
     const replies = (byChannel.get(channelId) ?? []).filter(
       (entry) => !entry.rootId && entry.threadRootId === rootId,
     );
@@ -1018,6 +1024,8 @@ export function createUnread({
     const held = new Set(verifiedRoots.values());
     for (const id of rootChannels.keys())
       if (!held.has(id)) rootChannels.delete(id);
+    for (const id of deletedRoots)
+      if (!rootChannels.has(id)) deletedRoots.delete(id);
   }
   type Evidence = {
     event: RelayEvent;
@@ -5087,7 +5095,8 @@ export function createUnread({
             const entry = byId.get(id);
             const state = reads.state();
             const rootId = threadReference(event) ? root(event) : undefined;
-            const held = rootId ? structural(rootId) : undefined;
+            const rootDeleted =
+              !!rootId && (deletedRoots.has(rootId) || tombstones.has(rootId));
             if (
               (entry &&
                 !ownValue(state.overrides, targetKey(target)) &&
@@ -5098,7 +5107,7 @@ export function createUnread({
                 channelId,
                 // A reload can't find a deleted root, or the thread's mark by
                 // it, so its replies keep their own.
-                held && !deleted(held) ? rootId : undefined,
+                rootDeleted ? undefined : rootId,
               ) ?? -1) >= event.created_at
             ) {
               // Shown: its own local reminder ends with no new read mark.

@@ -607,6 +607,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
           exact,
           openedRoot: openedRoot(navigation, threadRootId),
           reading: true,
+          deletedRoot: true,
           latestOwn: replyBox,
           ...(localOnly && { localOnly }),
         });
@@ -750,6 +751,7 @@ function OwnedThreadPanel({
         exact,
         openedRoot: openedRoot(navigation, threadRootId),
         reading: true,
+        deletedRoot: true,
         latestOwn: replyBox,
         ...(localOnly && { localOnly }),
         ...(subthreadId ? { subthread: true } : {}),

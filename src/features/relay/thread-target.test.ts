@@ -216,11 +216,10 @@ it("keeps an accessible reply when the original is unavailable, without a compos
   const h = setup();
   const { loading } = await targetRead(h);
   h.next().respond([]);
-  // A window without the root's deletion does not explain its absence.
-  h.next().respond([
-    message(alice, "a", "Hidden", 10002, [["e", root.id, "", "reply"]]),
-  ]);
+  const window = h.next();
   await loading;
+  // No window is read for a root the relay does not serve.
+  expect(window.signal?.aborted).toBe(true);
   expect(h.view.snapshot()).toMatchObject({
     root: undefined,
     targetStatus: "ready",
@@ -389,7 +388,6 @@ it("never verifies a root deleted while a preview lookup was in flight", async (
   const read = await h.sent();
   if (read.filters[0]?.thread_window) read.fail(new Error("offline"));
   else read.respond([]);
-  (await h.sent()).respond([]); // No window explains its absence.
   await loading;
   expect(verified).toBe(false);
   expect(thread.snapshot()).toMatchObject({ missing: true, root: undefined });
@@ -421,10 +419,9 @@ it.each(["missing", "error"])(
       else if (outcome === "error") read.fail(new Error("offline"));
       else read.respond([]);
       await flush();
-      const window = h.pending.findIndex((r) => r.filters[0]?.thread_window);
-      const [request] = window < 0 ? [] : h.pending.splice(window, 1);
-      if (outcome === "missing") request?.respond([]);
-      else request?.fail(new Error("offline"));
+      for (const request of h.pending)
+        if (request.filters[0]?.thread_window)
+          request.fail(new Error("offline"));
       await flush();
       expect(exposed).toBe(false);
       expect(read.filters[0]?.consistency).toBe("strong");

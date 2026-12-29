@@ -1044,6 +1044,52 @@ it("keeps a root edit from a window that answers before an unretained root", asy
   });
 });
 
+it("stops an exact view's overlapped window when the root is missing", async () => {
+  let rootReads = 0;
+  let window:
+    | { filter: ReadFilter; signal: AbortSignal | undefined }
+    | undefined;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const reader = {
+    async read(
+      filters: readonly ReadFilter[],
+      settings?: { signal?: AbortSignal },
+    ) {
+      const [f] = filters;
+      assert.exists(f);
+      if (f.ids) return ++rootReads === 1 ? [root] : [];
+      if (!f.thread_window) return [];
+      window = { filter: f, signal: settings?.signal };
+      await held;
+      return [reply(0), bounds(f)];
+    },
+  };
+  const view = createThreadView({
+    channelId: channel,
+    messageId: root.id,
+    relayAuthor: relay.pubkey,
+    reader,
+    seed: undefined,
+    local: undefined,
+    exact: true,
+    canAccess: () => true,
+    visible: (events) => events,
+    notify: () => {},
+  });
+  // The target read finds the root; the root read that follows does not.
+  const loading = view.view.refresh();
+  await vi.waitFor(() => expect(rootReads).toBe(2));
+  await loading;
+  expect(view.view.snapshot()).toMatchObject({ status: "error" });
+  // The window read started with the root read and is stopped.
+  expect(window?.filter.thread_window).toBe(true);
+  expect(window?.signal?.aborted).toBe(true);
+  release();
+});
+
 it.each([
   [true, false],
   [false, false],
@@ -1115,51 +1161,47 @@ it.each([
   },
 );
 
-it.each(["served", "refused"])(
-  "revalidates a missing strict root before repair and preserves tombstones on retry, its window %s",
-  async (window) => {
-    const row = reply(0);
-    let missing = false;
-    const h = await setup((filter) => {
-      if (filter.ids) return missing ? [] : [root];
-      if (missing && window === "refused")
-        throw new ReadError("invalid-request", "window refused", 400);
-      return [row, bounds(filter)];
-    });
-    await h.view.refresh();
-    h.traffic.receive([
-      signed(author, {
-        kind: 5,
-        created_at: 500,
-        content: "",
-        tags: [["e", row.id]],
-      }),
-    ]);
-    missing = true;
-    await h.view.refresh();
-    expect(h.view.snapshot()).toMatchObject({
-      status: "error",
-      root: undefined,
-      replies: [],
-      canLoadMore: false,
-      missing: true,
-    });
-    expect(h.view.snapshot().error).toContain(
-      window === "served"
-        ? "original thread message is unavailable"
-        : "window refused",
-    );
-    missing = false;
-    await h.view.refresh();
-    expect(h.view.snapshot()).toMatchObject({
-      status: "ready",
-      root: { id: root.id },
-      replies: [],
-      canLoadMore: false,
-    });
-    expect(h.view.snapshot().missing).toBeUndefined();
-  },
-);
+it("revalidates a missing strict root before repair and preserves tombstones on retry", async () => {
+  const row = reply(0);
+  let missing = false;
+  const h = await setup((filter) =>
+    filter.ids ? (missing ? [] : [root]) : [row, bounds(filter)],
+  );
+  await h.view.refresh();
+  h.traffic.receive([
+    signed(author, {
+      kind: 5,
+      created_at: 500,
+      content: "",
+      tags: [["e", row.id]],
+    }),
+  ]);
+  missing = true;
+  const before = h.requests.length;
+  await h.view.refresh();
+  expect(h.requests.slice(before)).toEqual([
+    [{ ids: [root.id], "#h": [channel], limit: 1 }],
+  ]);
+  expect(h.view.snapshot()).toMatchObject({
+    status: "error",
+    root: undefined,
+    replies: [],
+    canLoadMore: false,
+    missing: true,
+  });
+  expect(h.view.snapshot().error).toContain(
+    "original thread message is unavailable",
+  );
+  missing = false;
+  await h.view.refresh();
+  expect(h.view.snapshot()).toMatchObject({
+    status: "ready",
+    root: { id: root.id },
+    replies: [],
+    canLoadMore: false,
+  });
+  expect(h.view.snapshot().missing).toBeUndefined();
+});
 
 it.each([
   ["a root the opening named, which the relay answers without", "root", true],
@@ -1293,7 +1335,7 @@ it.each(["its root", "its root, before the deletion", "a reply"])(
     const view = h.session.thread(
       channel,
       exact ? (rows[11]?.id ?? "") : gone.id,
-      { exact },
+      { exact, deletedRoot: true, latestOwn: () => true },
     );
     await view.refresh();
     if (live) {
@@ -1313,11 +1355,56 @@ it.each(["its root", "its root, before the deletion", "a reply"])(
       canLoadMore: false,
     });
     expect(view.snapshot().replies).toHaveLength(12);
+    // No reply box shows here, so nothing looks up the viewer's last reply.
+    if (!live)
+      expect(h.requests.flat().some((filter) => filter.authors)).toBe(false);
     view.dispose();
   },
 );
 
-it.each(["deleted too", "deleted live meanwhile", "not visible here"])(
+it.each([1, 0])(
+  "drops a reply deleted while a deleted root's first window loads, leaving %d",
+  async (left) => {
+    const gone = message(author, channel, "deleted", 2);
+    const rows = Array.from({ length: left + 1 }, (_, n) =>
+      message(author, channel, `reply ${n}`, 10 + n, [
+        ["e", gone.id, "", "reply"],
+      ]),
+    );
+    const deletion = (id = "") =>
+      signed(author, {
+        kind: 5,
+        created_at: 500,
+        content: "",
+        tags: [["e", id]],
+      });
+    const h = await setup((filter) => {
+      if (filter.ids) return [];
+      // The window was read before the live deletion, and lands after it.
+      h.traffic.receive([deletion(rows[0]?.id)]);
+      return [...rows, deletion(gone.id), bounds(filter)];
+    });
+    h.traffic.receive(rows);
+    const view = h.session.thread(channel, gone.id, { deletedRoot: true });
+    await view.refresh();
+    expect(view.snapshot().replies.map((row) => row.id)).toEqual(
+      rows.slice(1).map((row) => row.id),
+    );
+    expect(view.snapshot()).toMatchObject({
+      status: left ? "ready" : "error",
+      missing: true,
+    });
+    expect(view.snapshot().deletedRoot).toBe(left ? gone.id : undefined);
+    view.dispose();
+  },
+);
+
+it.each([
+  "deleted too",
+  "deleted live meanwhile",
+  "not visible here",
+  "in a window the relay refuses",
+])(
   "keeps a deleted root unavailable when its only reply is %s",
   async (reason) => {
     const hidden = reason === "not visible here";
@@ -1337,6 +1424,8 @@ it.each(["deleted too", "deleted live meanwhile", "not visible here"])(
     const h = await setup((filter) => {
       if (filter.ids) return deleted ? [] : [root];
       if (!deleted) return [row, bounds(filter)];
+      if (reason === "in a window the relay refuses")
+        throw new ReadError("invalid-request", "window refused", 400);
       // The window was read before the live deletion, and lands after it.
       if (live) h.traffic.receive([deletion(row.id)]);
       return [
@@ -1347,18 +1436,19 @@ it.each(["deleted too", "deleted live meanwhile", "not visible here"])(
         bounds(filter, hidden ? row : null),
       ];
     });
-    await h.view.refresh();
+    const view = h.session.thread(channel, root.id, { deletedRoot: true });
+    await view.refresh();
     deleted = true;
-    await h.view.refresh();
-    expect(h.view.snapshot()).toMatchObject({
+    await view.refresh();
+    expect(view.snapshot()).toMatchObject({
       status: "error",
       deletedRoot: undefined,
       replies: [],
       missing: true,
     });
     // The rejected window tells no other view that the root was deleted.
-    h.view.dispose();
-    const reopened = h.session.thread(channel, root.id);
+    view.dispose();
+    const reopened = h.session.thread(channel, root.id, { deletedRoot: true });
     expect(reopened.snapshot().deletedRoot).toBeUndefined();
     reopened.dispose();
   },
@@ -1380,11 +1470,12 @@ it("makes a deleted root unavailable when its loaded replies go while its last p
     h.traffic.receive(rows.map((row) => deletion(row.id)));
     return [deletion(root.id), bounds(filter)];
   });
-  await h.view.refresh();
-  expect(h.view.snapshot().replies).toHaveLength(10);
+  const view = h.session.thread(channel, root.id, { deletedRoot: true });
+  await view.refresh();
+  expect(view.snapshot().replies).toHaveLength(10);
   deleted = true;
-  await h.view.loadMore();
-  expect(h.view.snapshot()).toMatchObject({
+  await view.loadMore();
+  expect(view.snapshot()).toMatchObject({
     status: "error",
     deletedRoot: undefined,
     replies: [],
@@ -1423,6 +1514,7 @@ it("recovers an older page that found the root deleted but could not confirm it"
     notify: () => {},
     now: () => time,
     recover: () => {},
+    deletedRootEvidence: () => [],
   });
   const { view } = thread;
   await view.refresh();

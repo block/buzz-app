@@ -113,7 +113,11 @@ import {
   channelIcon,
   channelIconLabel,
 } from "../../features/channels/channel-icon";
-import { type SearchSort, useSearchMessages } from "./useSearchMessages";
+import {
+  searchedText,
+  type SearchSort,
+  useSearchMessages,
+} from "./useSearchMessages";
 import {
   channelChip,
   dateChip,
@@ -139,7 +143,6 @@ import {
 import {
   PREFIX_SEARCH_MIN_CHARS,
   SEARCH_MIN_CHARS,
-  prefixSearchText,
   searchDebounce,
   searchable,
 } from "../../shared/search-debounce";
@@ -735,9 +738,13 @@ export function SearchResults({
   // The chip or a single resolved `in:` limits results to one conversation.
   const effectiveChannelId = scopedChannelId ?? operatorChannelId;
   const canRerank = useCanRerank(decisions, community);
-  // One search: its text within its conversation. Changing either reads a
-  // new set of hits.
-  const searchKey = JSON.stringify([effectiveChannelId ?? null, query]);
+  // One search: what it asks for within its conversation. Changing either
+  // reads a new set of hits; the first letters of a next word change neither.
+  const searched = searchedText(parsed.text);
+  const searchKey = JSON.stringify([
+    effectiveChannelId ?? null,
+    { ...parsed, text: searched },
+  ]);
   // A provider that stops being able to answer, as a key found missing does,
   // leaves this search's hits and order as they are: only a new search drops
   // them.
@@ -798,7 +805,7 @@ export function SearchResults({
     parsed.until === null &&
     (parsed.in === null || !!effectiveChannelId) &&
     !searchTextSyntax(parsed.text).fullText
-      ? prefixSearchText(parsed.text)
+      ? searched
       : "";
   const deviceMessages = useDeviceMessages(
     deviceIndex,
@@ -2385,7 +2392,7 @@ export function SearchResults({
       ? `#${name}`
       : name;
   };
-  const terms = useMemo(() => searchTerms(parsed.text), [parsed.text]);
+  const terms = useMemo(() => searchTerms(searched), [searched]);
   const authorKind =
     parsed.from && session.searchFrom
       ? parseAuthorKindFilter(parsed.from)
@@ -2393,11 +2400,10 @@ export function SearchResults({
   const rerank = useMessageRerank({
     decisions,
     community,
-    query: parsed.text,
+    query: searched,
     authorKind,
     messages: messageHits,
-    enabled:
-      rerankable && !!parsed.text && !search.newestFirst && !search.loading,
+    enabled: rerankable && !!searched && !search.newestFirst && !search.loading,
     facts: (message) => {
       const channel = session.channels.get?.(message.channelId);
       return {

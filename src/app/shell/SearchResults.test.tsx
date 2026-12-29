@@ -63,7 +63,7 @@ import { messageSortPreference } from "../../features/search/message-sort-prefer
 import { SearchResults } from "./SearchResults";
 import { SUPPLEMENT_WAIT } from "./useSearchSupplements";
 import type { SearchSupplementResult } from "../../features/pages/service";
-import { useSearchMessages } from "./useSearchMessages";
+import { PAGE_SIZE, useSearchMessages } from "./useSearchMessages";
 import { useSearchSettings } from "./SearchSettings";
 import {
   readSearchUsage,
@@ -4193,6 +4193,10 @@ it("an in: operator does not lower the message search minimum", async () => {
   const relay = keypair(),
     viewer = keypair();
   const searches: Filter[][] = [];
+  // A full page of history, so more could follow.
+  const history = Array.from({ length: PAGE_SIZE }, (_, index) =>
+    message(viewer, "crew", `note ${index}`, 1700000100 + index),
+  );
   const owner = createRelaySession({
     ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
     query(filters) {
@@ -4200,6 +4204,8 @@ it("an in: operator does not lower the message search minimum", async () => {
         searches.push(filters as Filter[]);
         return Promise.resolve([]);
       }
+      if (filters.some(({ kinds }) => kinds?.includes(9)))
+        return Promise.resolve(history);
       return Promise.resolve(
         [
           metadata(relay, "crew", "crew"),
@@ -4219,7 +4225,16 @@ it("an in: operator does not lower the message search minimum", async () => {
     openConversation: () => {},
   };
   try {
-    const view = render(<SearchResults {...props} query="in:#crew ab" />);
+    // A filter alone lists the channel's history, until a word is typed.
+    const view = render(<SearchResults {...props} query="in:#crew" />);
+    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
+    view.rerender(<SearchResults {...props} query="in:#crew " />);
+    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
+    expect(screen.getAllByRole("option", { name: /note \d/ })).not.toEqual([]);
+    expect(screen.getByText("Show more messages")).toBeVisible();
+    view.rerender(<SearchResults {...props} query="in:#crew ab" />);
+    expect(screen.queryAllByRole("option", { name: /note \d/ })).toEqual([]);
+    expect(screen.queryByText("Show more messages")).toBeNull();
     await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
     expect(searches).toHaveLength(0);
     expect(

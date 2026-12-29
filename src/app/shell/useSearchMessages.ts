@@ -246,6 +246,12 @@ function appendPage(
     : merged;
 }
 
+/** The part of typed `text` a message search asks the relay for. A prefix
+ * search answers a short last word with no hits, so it is left out; quotes and
+ * exclusions are asked for whole. Empty when no word is long enough. */
+export const searchedText = (text: string) =>
+  searchTextSyntax(text).fullText ? text : prefixSearchText(text);
+
 /** Finite, ranked results belong to this open palette, not a retained event view. */
 export function useSearchMessages(
   session: RelaySession,
@@ -275,8 +281,7 @@ export function useSearchMessages(
   );
   const typed = useMemo(() => parseSearchOperators(query), [query]);
   const { fullText, positive } = searchTextSyntax(typed.text);
-  // A prefix search answers a short last word with no hits, so it is left out.
-  const text = fullText ? typed.text : prefixSearchText(typed.text);
+  const text = searchedText(typed.text);
   // What the relay is asked. A key that doesn't change it, such as a space or
   // the first letters of a next word, keeps the results.
   const { from, in: within, since, until } = typed;
@@ -715,7 +720,9 @@ export function useSearchMessages(
         });
       });
   }, [owner, replace, session, channelId, newestFirst]);
-  const current = result?.owner === owner ? result : undefined;
+  // Typing a first short word after a filter asks nothing new, so the owner
+  // stays, but its history doesn't answer that text.
+  const current = canSearch && result?.owner === owner ? result : undefined;
   return {
     messages: (current?.messages ?? []).filter((message) =>
       ordinaryChannel(message.channelId),

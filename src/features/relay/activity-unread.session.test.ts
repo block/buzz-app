@@ -2776,6 +2776,8 @@ it("a thread and a Solo chat read here show unread once the relay lists them unr
   vi.useFakeTimers();
   const h = behindBusyChannels(CARRIED_FLAGS);
   const listed = () => h.unread().map(({ preview }) => preview);
+  const channelThreads = () =>
+    h.session.unread.activity(CHANNEL).items?.map(({ preview }) => preview);
   const read = async () => {
     const [chat, , reply] = h.unread();
     if (!chat || !reply) throw new Error("not listed");
@@ -2788,14 +2790,33 @@ it("a thread and a Solo chat read here show unread once the relay lists them unr
   await vi.advanceTimersByTimeAsync(1_000);
   const all = ["quiet result", "quiet hello", "quiet answer"];
   expect(listed()).toEqual(all);
+  expect(channelThreads()).toEqual(["quiet answer"]);
   await read();
   expect(listed()).toEqual([]);
+  expect(channelThreads()).toEqual([]);
   // This relay's next list still has every row unread, as after a Mark as
-  // unread on another device.
+  // unread on another device. Both Activity and the channel hover popover
+  // surface the thread again.
   await vi.advanceTimersByTimeAsync(10_000);
   expect(listed()).toEqual(all);
-  await read();
+  expect(channelThreads()).toEqual(["quiet answer"]);
+  const [thread] = h.session.unread.activity(CHANNEL).items ?? [];
+  expect(thread).toBeDefined();
+  if (!thread) throw new Error("thread missing from channel activity");
+  // Marking the thread read from the channel hover popover clears it in both
+  // the hover popover and Activity.
+  await h.session.unread.markThrough(
+    { kind: "thread", channelId: CHANNEL, rootId: thread.rootId },
+    thread.latestMessageId,
+  );
+  expect(channelThreads()).toEqual([]);
+  expect(listed()).toEqual(["quiet result", "quiet hello"]);
+  const [chat] = h.unread();
+  if (!chat) throw new Error("not listed");
+  await h.session.unread.markTimelineRead("chat", chat.messageIds);
+  await h.session.unread.prepareChannelRead(DM)();
   expect(listed()).toEqual([]);
+  expect(channelThreads()).toEqual([]);
 });
 
 it("Mark as read clears a thread whose newest arrival has an older author time than the reply read before it", async () => {

@@ -187,11 +187,12 @@ export function observeCommunityUnread(
   gates?: UnreadGates,
   {
     known = false,
-    excludeMuted = false,
+    sidebarRows = false,
   }: Readonly<{
     known?: boolean;
-    /** The Dock dot excludes muted rows, even those marked unread. */
-    excludeMuted?: boolean;
+    /** Count only what unmuted sidebar rows show, for the Dock dot. The
+     * relay's totals also count threads and mentions no row here shows. */
+    sidebarRows?: boolean;
   }> = {},
 ) {
   let closed = false;
@@ -237,7 +238,7 @@ export function observeCommunityUnread(
       }
     | undefined;
   const visibility =
-    gates && session.relayActivity?.mode === "on"
+    sidebarRows || (gates && session.relayActivity?.mode === "on")
       ? session.channelLifecycle
       : undefined;
   let hidden = new Set(visibility?.snapshot().hidden);
@@ -310,7 +311,7 @@ export function observeCommunityUnread(
     const isMuted = muted.has(watch.id);
     const unread =
       counted &&
-      !(excludeMuted && isMuted) &&
+      !(sidebarRows && (isMuted || hidden.has(watch.id))) &&
       rowUnread(snapshot, dms.has(watch.id), isMuted);
     const attention = counted
       ? rowAttention(
@@ -342,6 +343,10 @@ export function observeCommunityUnread(
   const unavailable = (status: string) =>
     (status !== "ready" && status !== "unsupported") ||
     (known && session.live.snapshot().status !== "connected");
+  /** Confirmed mutes, from where the sidebar's rows read them. */
+  const confirmedMutes = () =>
+    session.relayActivity?.muted() ??
+    session.sidebarPreferences.snapshot().data?.muted;
   const emit = () => {
     if (known && (staleCount || !observedCount)) return publish(undefined);
     publish(
@@ -359,13 +364,16 @@ export function observeCommunityUnread(
     // The relay's totals decide while its list has loaded. The watches'
     // contributions aren't kept then, so `current` stays false and every
     // channel's change comes back here.
-    const relay = relayPublication(session, known, countRelay);
+    const relay = sidebarRows
+      ? undefined
+      : relayPublication(session, known, countRelay);
     if (relay) {
       current = false;
       return publish(relay.value, known);
     }
-    if (preferences.data?.muted !== mutedList) {
-      mutedList = preferences.data?.muted;
+    const mutes = confirmedMutes();
+    if (mutes !== mutedList) {
+      mutedList = mutes;
       muted = new Set(mutedList ?? []);
     }
     for (let i = 0; i < watches.length; i++) recount(watches[i] as Watch);
@@ -378,7 +386,7 @@ export function observeCommunityUnread(
     if (
       !current ||
       unavailable(preferences.status) ||
-      preferences.data?.muted !== mutedList
+      confirmedMutes() !== mutedList
     )
       return changed();
     recount(watch);
@@ -468,14 +476,15 @@ export function observeCommunityUnread(
     if (ids.length === hidden.size && ids.every((id) => hidden.has(id))) return;
     hidden = new Set(ids);
     relayCount = undefined;
-    if (!current) changed();
+    if (!current || sidebarRows) changed();
   });
   const stopPreferences = session.sidebarPreferences.subscribe(changed);
   const stopRoster = session.channels.subscribeList(roster, { traffic: false });
   const stopGates = gates?.subscribe(roster) ?? (() => {});
   const stopLive = known ? session.live.subscribe(changed) : () => {};
+  // Rows hear relay changes through their own subscriptions.
   const stopRelay =
-    session.relayActivity?.mode === "on"
+    !sidebarRows && session.relayActivity?.mode === "on"
       ? session.relayActivity.subscribe(changed)
       : () => {};
   roster();

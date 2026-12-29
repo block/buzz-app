@@ -834,6 +834,7 @@ it("a session on /buzz/v1 waits for carryover before publishing relay totals and
     relayActivity: {
       mode: "on",
       ...unseen,
+      muted: () => undefined,
       get carried() {
         return carried;
       },
@@ -1043,6 +1044,7 @@ it("a session in shadow mode keeps publishing the NIP-RS badge", () => {
   Object.assign(fake.session, {
     relayActivity: {
       mode: "shadow",
+      muted: () => undefined,
       snapshot: () => state,
       subscribe: changes.subscribe,
     },

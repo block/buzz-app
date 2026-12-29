@@ -4128,6 +4128,10 @@ it("hiding an unread DM triggers a since read that drops totals.dm without focus
   await vi.advanceTimersByTimeAsync(0);
   expect(h.session.relayActivity?.snapshot().status).toBe("ready");
   expect(h.session.relayActivity?.snapshot().totals?.dm).toBe(1);
+  // Only the DM's row is left to light the Dock.
+  await h.session.unread.enterChannel(CHANNEL);
+  const dot = dock(h);
+  expect(dot()).toBe(true);
   const readsBefore = h.reads.length;
 
   // Refreshing visibility with an unchanged hidden set starts no list read.
@@ -4140,6 +4144,7 @@ it("hiding an unread DM triggers a since read that drops totals.dm without focus
   await h.session.channelLifecycle.refreshVisibility();
   await vi.advanceTimersByTimeAsync(0);
   expect(h.session.relayActivity?.snapshot().totals?.dm).toBe(0);
+  expect(dot()).toBe(false);
   expect(h.reads).toHaveLength(readsBefore + 1);
   expect(
     h.session.relayActivity?.snapshot().rows.get(`dm:${DM_UUID}`)?.unread,
@@ -4506,8 +4511,12 @@ it("a relayed broadcast can reveal an unlisted thread in an unread channel", asy
   ).toBe(true);
 });
 
-/** What the Dock and the community switcher show for the session. */
-function dock(h: ReturnType<typeof setup>) {
+/** What the community switcher shows for the session, or with `sidebarRows`
+ * the Dock dot. */
+function switcher(
+  h: Pick<ReturnType<typeof setup>, "session" | "viewer">,
+  options?: Parameters<typeof observeCommunityUnread>[5],
+) {
   let value: CommunityUnread | undefined;
   onTestFinished(
     observeCommunityUnread(
@@ -4517,15 +4526,21 @@ function dock(h: ReturnType<typeof setup>) {
       (next) => {
         value = next;
       },
+      undefined,
+      options,
     ),
   );
   return () => value;
 }
+const dock = (h: Parameters<typeof switcher>[0]) => {
+  const shown = switcher(h, { sidebarRows: true });
+  return () => shown()?.unread;
+};
 const rowShown = (h: ReturnType<typeof setup>) =>
   rowUnread(h.snapshot(), false, false) ||
   needsYou(h.session.unread.rowInbox(), CHANNEL).waiting;
 
-it("opening a channel quiets its row and the Dock for a thread not loaded here, across a restart, until a new reply", async () => {
+it("opening a channel quiets its row and the community badge for a thread not loaded here, across a restart, until a new reply", async () => {
   const root = hex("d");
   const list = (preview: string, marker = "100.5") => ({
     v: 2,
@@ -4539,7 +4554,7 @@ it("opening a channel quiets its row and the Dock for a thread not loaded here, 
     mentions: [preview],
   });
   const h = setup(memoryStorage(list(hex("b")), CARRIED_FLAGS));
-  const badge = dock(h);
+  const badge = switcher(h);
   const thread = () =>
     h.session.unread.snapshot({
       kind: "thread",
@@ -4590,14 +4605,49 @@ it("opening a channel quiets its row and the Dock for a thread not loaded here, 
     );
   const again = restart(hex("b"));
   await vi.waitFor(() => expect(rowShown(again)).toBe(false));
-  expect(dock(again)()).toEqual({ unread: false, attention: 0 });
+  expect(switcher(again)()).toEqual({ unread: false, attention: 0 });
 
   const replied = restart(hex("c"));
-  const replyBadge = dock(replied);
+  const replyBadge = switcher(replied);
   await vi.waitFor(() =>
     expect(replyBadge()).toEqual({ unread: true, attention: 1 }),
   );
   expect(rowShown(replied)).toBe(true);
+});
+
+it("keeps the Dock dot off for relay threads and mentions no sidebar row shows", async () => {
+  const list = (unread: boolean) => ({
+    ...saved(unread),
+    rows: [
+      conversationRow(CHANNEL, { unread, preview: hex("a") }),
+      threadRow(hex("d"), CHANNEL),
+    ],
+    totals: totals({ channel: Number(unread), thread: 1, mention: 1 }),
+    mentions: [hex("c")],
+  });
+  const h = setup(memoryStorage(list(false), CARRIED_FLAGS));
+  expect(switcher(h)()).toEqual({ unread: true, attention: 2 });
+  expect(rowShown(h)).toBe(false);
+  expect(dock(h)()).toBe(false);
+
+  const bold = setup(memoryStorage(list(true), CARRIED_FLAGS));
+  expect(rowShown(bold)).toBe(true);
+  const dot = dock(bold);
+  expect(dot()).toBe(true);
+  await bold.session.unread.enterChannel(CHANNEL);
+  expect(dot()).toBe(false);
+});
+
+it("lights the Dock dot for a channel the relay unmuted while preferences still mute it", async () => {
+  vi.useFakeTimers();
+  const h = setup(undefined, "1", undefined, undefined, {}, [CHANNEL]);
+  const dot = dock(h);
+  await h.session.sidebarPreferences.ensure();
+  expect(dot()).toBe(false);
+  h.relay.read({ rows: [], totals: null, marker: "100.6" });
+  await h.session.unread.ensure();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(dot()).toBe(true);
 });
 
 it("a Solo reply delivered after a visit lights the row though its clock runs behind", async () => {
@@ -4622,7 +4672,7 @@ it("a Solo reply delivered after a visit lights the row though its clock runs be
     ]),
     first,
   ]);
-  const badge = dock(h);
+  const badge = switcher(h);
   await vi.waitFor(() => expect(badge()?.attention).toBe(1));
   await h.session.unread.enterChannel(CHANNEL);
   h.session.unread.leaveChannel(CHANNEL);
@@ -4632,7 +4682,7 @@ it("a Solo reply delivered after a visit lights the row though its clock runs be
   expect(needsYou(h.session.unread.rowInbox(), CHANNEL).count).toBe(1);
 });
 
-it("opening a channel quiets a mention in its row and the Dock, and leaves it unread in Activity until marked unread", async () => {
+it("opening a channel quiets a mention in its row and the community badge, and leaves it unread in Activity until marked unread", async () => {
   const peer = keypair();
   const viewer = keypair();
   const mention = message(peer, CHANNEL, "Look", 100, [["p", viewer.pubkey]]);
@@ -4647,7 +4697,7 @@ it("opening a channel quiets a mention in its row and the Dock, and leaves it un
   const h = setup(memoryStorage(undefined, CARRIED_FLAGS), "1", peer, viewer, {
     activityApi: relay.host,
   });
-  const badge = dock(h);
+  const badge = switcher(h);
   const older = message(peer, CHANNEL, "Earlier", 99);
   h.receive([older, mention]);
   await vi.waitFor(() =>
@@ -4790,7 +4840,7 @@ it("opening a muted channel quiets a mention not loaded here, also after leaving
       CARRIED_FLAGS,
     ),
   );
-  const badge = dock(h);
+  const badge = switcher(h);
   expect(badge()?.attention).toBe(1);
   await h.session.unread.enterChannel(CHANNEL);
   expect(badge()?.attention).toBe(0);

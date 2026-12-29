@@ -562,7 +562,7 @@ it.each([
     location: "/plugins/example",
   },
 ])(
-  "shows source locations in choices, then only access in review for $source and $path",
+  "shows source locations in choices, then access and any Git source in review for $source and $path",
   async ({ source, path, commit, location }) => {
     const preview: ImportPreview = {
       token: "preview",
@@ -606,7 +606,11 @@ it.each([
     fireEvent.click(choice);
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(screen.queryByText("Example", { exact: true })).toBeNull();
-    expect(screen.queryByText("example.plugin", { exact: true })).toBeNull();
+    if (commit) {
+      expect(screen.getByRole("button", { name: source })).toBeVisible();
+      expect(screen.getByRole("button", { name: commit })).toBeVisible();
+    } else
+      expect(screen.queryByText("example.plugin", { exact: true })).toBeNull();
     expect(screen.queryByText(/^Source:/)).toBeNull();
     expect(screen.queryByText(/^Commit:/)).toBeNull();
     expect(
@@ -804,7 +808,11 @@ it("selects multiple plugins with checkboxes and Select all, reviews access toge
 
   expect(
     screen.getByRole("dialog", { name: "Review access for 2 plugins" }),
-  ).toHaveAccessibleDescription("Only install code you trust.");
+  ).toHaveAccessibleDescription(/Only install code you trust/);
+  expect(screen.getByRole("button", { name: preview.source })).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: preview.commit ?? "" }),
+  ).toBeVisible();
   expect(screen.getByRole("region", { name: "Computer access" })).toBeVisible();
   expect(
     within(screen.getByRole("region", { name: "Plugin One" })).getByRole(
@@ -3148,10 +3156,9 @@ it.each([true, false])(
     const install = await screen.findByRole("button", {
       name: "Install plugin",
     });
-    if (!enabled)
-      await userEvent.click(
-        screen.getByRole("switch", { name: "Enable plugin" }),
-      );
+    const toggle = screen.getByRole("switch", { name: "Enable plugin" });
+    expect(toggle).not.toBeChecked();
+    if (enabled) await userEvent.click(toggle);
     await userEvent.click(install);
     expect(manager.installImport).toHaveBeenCalledTimes(1);
     view.rerender(
@@ -4514,6 +4521,13 @@ it("installs a pinned link as a new plugin when only another plugin ID is instal
   render(element);
   await screen.findByRole("dialog", { name: /^Review .+ access$/ });
   expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "https://example.com/plugins.git" }),
+  ).toBeVisible();
+  expect(screen.getByRole("button", { name: pinned })).toBeVisible();
+  const toggle = screen.getByRole("switch", { name: "Enable plugin" });
+  expect(toggle).not.toBeChecked();
+  fireEvent.click(toggle);
   fireEvent.click(screen.getByRole("button", { name: "Install plugin" }));
   await waitFor(() => expect(installImport).toHaveBeenCalledOnce());
   expect(change).toHaveBeenCalledWith("enable", "example.requested");

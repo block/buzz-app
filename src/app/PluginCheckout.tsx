@@ -41,7 +41,7 @@ function CheckoutValue({ value, label }: { value: string; label: string }) {
 export function checkoutDescription(
   summary:
     | {
-        id: string;
+        id: string | undefined;
         source: string;
         release?: { label: string; value: string } | undefined;
       }
@@ -53,9 +53,11 @@ export function checkoutDescription(
   return (
     <span className="grid min-w-0 gap-2">
       <span className="flex flex-wrap items-center gap-x-4 gap-y-1 text-caption text-metadata wrap-anywhere">
-        <span>
-          Plugin ID <code className="text-secondary">{id}</code>
-        </span>
+        {id && (
+          <span>
+            Plugin ID <code className="text-secondary">{id}</code>
+          </span>
+        )}
         <span>
           Source{" "}
           <CheckoutValue

@@ -443,7 +443,9 @@ export function PluginImport({
       : undefined;
     setError(recoveryHint ? { message, recoveryHint } : { message });
   }
-  const [enableOnInstall, setEnableOnInstall] = useState(true);
+  // A link can come from anyone, so its plugin waits for the user to turn it on.
+  const enableByDefault = !initialGit;
+  const [enableOnInstall, setEnableOnInstall] = useState(enableByDefault);
   const lifetime = useRef({ active: true, token: "", installing: false });
   const pending = useRef(false);
   const lastClaimed = useRef(0);
@@ -537,6 +539,22 @@ export function PluginImport({
   }, [imports]);
 
   const updating = !!existing;
+  // Every new Git install shows where its code comes from; an update shows its source below.
+  const checkoutSummary =
+    reviewing &&
+    !error &&
+    !showUnchanged &&
+    preview &&
+    ((productDialog && singleReviewTarget) ||
+      (preview.commit && !updating && installTargets.length > 0))
+      ? {
+          id: singleReviewTarget?.manifest.id,
+          source: preview.source,
+          release: preview.commit
+            ? { label: "Commit", value: preview.commit }
+            : undefined,
+        }
+      : undefined;
   const installedSource = existing?.updateSource;
   const conflict =
     requested &&
@@ -721,7 +739,7 @@ export function PluginImport({
     if (!savedSource) setError(null);
     setPreview(null);
     setShowUnchanged(false);
-    setEnableOnInstall(true);
+    setEnableOnInstall(enableByDefault);
     const previous = importOperations.get(imports);
     const acquisition = (async () => {
       if (previous) await previous;
@@ -1350,20 +1368,7 @@ export function PluginImport({
           )
         }
         description={checkoutDescription(
-          productDialog &&
-            reviewing &&
-            !error &&
-            !showUnchanged &&
-            singleReviewTarget &&
-            preview
-            ? {
-                id: singleReviewTarget.manifest.id,
-                source: preview.source,
-                release: preview.commit
-                  ? { label: "Commit", value: preview.commit }
-                  : undefined,
-              }
-            : undefined,
+          checkoutSummary,
           updateAction
             ? "Save unfinished forms and stop active plugin workers before you update. Updating an enabled plugin reloads it immediately."
             : error || showUnchanged

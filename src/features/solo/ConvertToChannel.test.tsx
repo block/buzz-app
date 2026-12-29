@@ -236,7 +236,12 @@ it.each(["private", "public"])(
       ["h", id],
       ["name", "Original"],
       ["about", "Notes"],
-      ...(visibility === "public" ? [["visibility", "open"]] : []),
+      ...(visibility === "public"
+        ? [
+            ["visibility", "open"],
+            ["join_role", "member"],
+          ]
+        : []),
       ["t", "work"],
     ]);
     const saved = await h.details.capability.load(id);

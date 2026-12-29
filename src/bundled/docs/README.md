@@ -23,7 +23,9 @@ Browsing within Docs retains unsaved drafts for the connected session. Unsaved w
 New docs are private. After the first save, use Share doc to manage membership and
 general access. **View only** lets everyone in the community read. **Can edit**
 also lets them change the doc, move it to Trash and restore revisions; people
-added as viewers still only read. The relay won't open a private doc to the
+added as viewers still only read, but removing a viewer lets them edit like
+anyone else. People who join keep their access when you narrow general access,
+until you remove them. The relay won't open a private doc to the
 community once anyone other than you and your agents has been added to it. Links
 grant no access. Sharing includes retained revisions, and the
 relay operator can read the content. Docs is not end-to-end encrypted.

@@ -198,6 +198,14 @@ it.each([undefined, "member", "guest"])(
       expect(event.tags.filter(([key]) => key === "join_role")).toEqual(
         role === joinRole ? [] : [["join_role", role]],
       );
+      // Opening states its admission even when it looks unchanged.
+      const opened = detailsTemplate(
+        id,
+        { ...base, visibility: "public", joinRole: role },
+        { ...base, visibility: "private" },
+      );
+      expect(() => validateDetailsTemplate(opened)).not.toThrow();
+      expect(opened.tags).toContainEqual(["join_role", role]);
     }
   },
 );

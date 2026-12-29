@@ -247,3 +247,39 @@ it("confirms community reading, then community editing, of a doc and all its ret
   );
   await waitFor(() => expect(control).toHaveTextContent("Can edit"));
 });
+
+it.each([
+  ["Can edit", "member", true],
+  ["View only", "guest", false],
+] as const)(
+  "says when removing a viewer from a %s doc lets them edit it",
+  async (_access, joinRole, warns) => {
+    const f = await workspaceFixture();
+    const doc = f.seed("Plan", "Original", false);
+    const channel = f.channels.get(doc.channel);
+    if (!channel) throw new Error("Missing doc channel");
+    channel.roles[f.sam.pubkey] = "guest";
+    channel.visibility = "public";
+    channel.joinRole = joinRole;
+    render(
+      <DocSharing
+        doc={doc}
+        workspace={f.workspace}
+        onClose={vi.fn()}
+        trigger={{ current: null }}
+      />,
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Actions for Sam/ }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: /^Remove from/ }),
+    );
+    const confirm = await screen.findByRole("button", {
+      name: "Remove member",
+    });
+    expect(!!screen.queryByText(/lets them edit it/)).toBe(warns);
+    await userEvent.click(confirm);
+    await waitFor(() => expect(channel.roles[f.sam.pubkey]).toBeUndefined());
+  },
+);

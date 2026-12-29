@@ -1198,6 +1198,21 @@ it("follows community access live for a viewer who isn't a member, and keeps an 
     channel.roles[f.viewer.pubkey] = "guest";
   });
   await waitFor(() => expect(mode()).toBeDisabled());
+  await announce(() => {
+    delete channel.roles[f.viewer.pubkey];
+  });
+  await waitFor(() => expect(mode()).toBeEnabled());
+  // Losing edit access mid-edit keeps the draft and says it isn't saved.
+  const title = () => screen.getByRole("textbox", { name: "Title" });
+  fireEvent.change(title(), { target: { value: "Unsaved title" } });
+  await announce(() => {
+    channel.joinRole = "guest";
+  });
+  await screen.findByText("You have read-only access.");
+  expect(title()).toHaveValue("Unsaved title");
+  expect(title()).toHaveAttribute("readonly");
+  expect(screen.getByText("Unsaved changes")).toBeVisible();
+  expect((await f.workspace.open(doc)).title).toBe("Community plan");
 });
 
 it("reports access loss to the tab before its refresh finishes", async () => {

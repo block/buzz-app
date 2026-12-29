@@ -13,6 +13,8 @@ import type { ChannelDetailsCapability } from "../../features/relay/channel-deta
 import type { RelaySession } from "../../features/relay/session";
 import { hasEventProof, type RelayEvent } from "../../features/relay/events";
 import { channelIdentity } from "../../features/relay/channel-labels";
+import { channelJoinRole } from "../../features/relay/channel-details-protocol";
+import { generalAccessValue } from "../../features/channels/general-access";
 import { PublishRejected } from "../../features/relay/outbox";
 import { createDocLinkTitles } from "./doc-link-titles";
 import {
@@ -60,6 +62,18 @@ type CreatingAgent = {
 export class DocCreationUnconfirmed extends Error {}
 
 const documentLabel = (id: string) => `${DOC_LABEL}.${id}`;
+
+// How much each access allows, to tell widening from narrowing.
+const communityReach = (policy: Parameters<typeof generalAccessValue>[0]) =>
+  ["private", "view-only", "public"].indexOf(generalAccessValue(policy));
+const memberReach = (role: string | undefined) =>
+  role === "guest"
+    ? 1
+    : role === "member" || role === "bot"
+      ? 2
+      : role === "admin" || role === "owner"
+        ? 3
+        : 0;
 
 /** Feature-owned orchestration; the session and host retain all signing/access authority. */
 export function createDocsWorkspace(session: RelaySession) {
@@ -189,6 +203,9 @@ export function createDocsWorkspace(session: RelaySession) {
     address: DocAddress,
     state: Awaited<ReturnType<typeof sharing>>,
   ) => independentDocStorage(address, state.metadata);
+  // Required only to widen access. Anyone who joins a "Can edit" doc could add
+  // another doc to its storage, which must never stop its owner from narrowing
+  // access or removing people.
   async function singleDoc(address: DocAddress, caller?: AbortSignal) {
     const heads = await read(
       [
@@ -212,9 +229,10 @@ export function createDocsWorkspace(session: RelaySession) {
     async function guard(channel: string, caller?: AbortSignal) {
       if (channel !== address.channel) throw new Error("Invalid doc channel.");
       await resolve(address, caller);
-      if (!independent(address, await sharing(channel, caller)))
+      const state = await sharing(channel, caller);
+      if (!independent(address, state))
         throw new Error("This doc does not have independent sharing settings.");
-      await singleDoc(address, caller);
+      return state;
     }
     return {
       available: details.available,
@@ -228,7 +246,13 @@ export function createDocsWorkspace(session: RelaySession) {
         // An open doc states its admission; it never inherits one.
         if (draft.visibility !== "private" && !draft.joinRole)
           throw new Error("Choose view-only or edit access for the community.");
-        await guard(base.channelId, caller);
+        const state = await guard(base.channelId, caller);
+        const current = {
+          visibility: state.private ? "private" : "public",
+          joinRole: channelJoinRole(state.metadata),
+        } as const;
+        if (communityReach(draft) > communityReach(current))
+          await singleDoc(address, caller);
         return details.save(base, draft, caller, active);
       },
       async check(channel, caller) {
@@ -278,7 +302,6 @@ export function createDocsWorkspace(session: RelaySession) {
     const state = await sharing(address.channel, caller);
     if (!independent(address, state))
       throw new Error("This doc does not use independent doc sharing.");
-    await singleDoc(address, caller);
     const roles = state.authority;
     if (
       !roles.canManage ||
@@ -298,6 +321,8 @@ export function createDocsWorkspace(session: RelaySession) {
       );
     const role =
       access === "read" ? "guest" : access === "admin" ? "admin" : "member";
+    if (access !== "remove" && memberReach(role) > memberReach(previous))
+      await singleDoc(address, caller);
     if (previous) {
       if (access === "remove" || previous !== role)
         await session.memberAdministration.run(address.channel, {

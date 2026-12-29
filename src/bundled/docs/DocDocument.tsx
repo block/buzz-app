@@ -448,23 +448,15 @@ export function DocDocument({
     return () => refreshRequest.current?.abort();
   }, [refresh]);
   useEffect(() => {
-    const read = () => {
-      const channel = workspace.session.channels.get?.(address.channel);
-      return {
-        roster: channel?.members?.join(":"),
-        access:
-          channel?.visibility && `${channel.visibility}:${channel.joinRole}`,
-      };
-    };
-    let prior = read();
+    const roster = () =>
+      workspace.session.channels.get?.(address.channel)?.members?.join(":");
+    let prior = roster();
     return workspace.session.channels.subscribeList(() => {
-      const next = read();
-      // The first roster or access to arrive is not a change.
-      const changed =
-        (prior.roster !== undefined && next.roster !== prior.roster) ||
-        (prior.access !== undefined && next.access !== prior.access);
+      const next = roster();
+      if (next === prior) return;
+      const known = prior !== undefined;
       prior = next;
-      if (changed) void refresh();
+      if (known) void refresh();
     });
   }, [workspace, address, refresh]);
   const deletedParent =
@@ -690,13 +682,13 @@ export function DocDocument({
         <DocBylinePlaceholder />
       </div>
     </LoadingRegion>
-  ) : doc && canEdit && !unavailable && !doc.deleted ? (
+  ) : doc && (canEdit || dirty) && !unavailable && !doc.deleted ? (
     <DocTitle
       ref={titleInput}
       value={title}
       onValueChange={setTitle}
       disabled={blocking}
-      readOnly={!editing}
+      readOnly={!editing || !canEdit}
     />
   ) : (
     <h2 className="m-0 text-heading">
@@ -765,7 +757,9 @@ export function DocDocument({
                         : dirty
                           ? "Unsaved changes"
                           : "Saved"
-                    : undefined
+                    : dirty
+                      ? "Unsaved changes"
+                      : undefined
               }
               isAgent={!!profile?.isAgent}
               author={authorName}

@@ -144,6 +144,15 @@ export function DocSharing({
         canAdd: !!roles?.canManage,
         pending: busy || accessAttempt?.status === "saving",
         change,
+        changeNote: ({ expectedRole, role }) => {
+          const current = session.channels.get?.(channel);
+          return role === "remove" &&
+            expectedRole === "guest" &&
+            current?.visibility === "public" &&
+            current.joinRole === "member"
+            ? "Anyone in the community can edit this doc, so removing this viewer lets them edit it."
+            : undefined;
+        },
       }}
       accessSettings={
         <div className={styles.stack}>
@@ -174,7 +183,7 @@ export function DocSharing({
                 description: "Anyone in the community can read and edit.",
                 summary: "New people can edit.",
                 consequence:
-                  "Everyone in this community can read this doc and all retained revisions, edit it, move it to Trash and restore earlier revisions.",
+                  "Everyone in this community can read this doc and all retained revisions, edit it, move it to Trash and restore earlier revisions. Anyone who joins keeps their access if you limit it later, until you remove them.",
               },
               visibilityDescription: (visibility) =>
                 visibility === "public"

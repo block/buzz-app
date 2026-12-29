@@ -1913,9 +1913,7 @@ it("shows which turn a restart interrupted, which one carries it on, and what ne
       at: LIVE_AT,
       type: "prompt" as const,
       text: "Fix it",
-      sections: promptSections(
-        resumed ? `${framed}\n\n${note}` : framed,
-      ),
+      sections: promptSections(resumed ? `${framed}\n\n${note}` : framed),
       steer: false,
     };
   };

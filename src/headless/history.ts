@@ -20,7 +20,10 @@ export async function forgetHistory(
       return undefined;
     }
     case "claude-code":
-      return join(homedir(), ".claude", "projects");
+      return join(
+        process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"),
+        "projects",
+      );
     case "codex":
       return join(root, "private", "codex-home");
     case "goose":

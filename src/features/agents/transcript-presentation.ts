@@ -1060,7 +1060,8 @@ function asked(turn: TranscriptTurn) {
           ids: promptEventIds(item.sections),
           // Text outside any section is Buzz's own: messages are quoted.
           again: item.sections.some(
-            ({ tag, body }) => tag === "text" &&
+            ({ tag, body }) =>
+              tag === "text" &&
               RESUMED_PROMPTS.some((note) => body.includes(note)),
           ),
         }

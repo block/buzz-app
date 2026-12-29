@@ -37,7 +37,7 @@ it("test_removing_another_harness_agent_says_where_its_conversations_stay", asyn
   expect(await forgetHistory("/data", pubkey, "buzz.codex/codex")).toBe(
     "/data/private/codex-home",
   );
-  expect(await forgetHistory("/data", pubkey, "buzz.claude-code/claude-code")).toMatch(
-    /\.claude\/projects$/,
-  );
+  expect(
+    await forgetHistory("/data", pubkey, "buzz.claude-code/claude-code"),
+  ).toMatch(/\.claude\/projects$/);
 });

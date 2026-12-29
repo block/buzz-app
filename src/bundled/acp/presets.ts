@@ -86,7 +86,7 @@ export const PRESETS: readonly Preset[] = [
     command: "agy",
     args: ["acp"],
     install: "Install the Antigravity CLI: https://antigravity.google/cli/",
-    verified: false,
+    verified: true,
   },
 ];
 

@@ -298,8 +298,9 @@ export function SearchChoices({
   /** The group that order puts first, by `label`, while it has rows or may
    * still get them. */
   lead?: string | undefined;
-  /** The rows of `lead` are still to come, so nothing is highlighted, and
-   * Enter does nothing, until they have or the person moves to a row. */
+  /** The rows of `lead` are still to come, so where they would show, nothing
+   * is highlighted, and Enter does nothing, until they have or the person
+   * moves to a row. */
   leadPending?: boolean;
   children?: ReactNode;
   /** Kept below the results, outside their scrollport, so it stays in view
@@ -537,6 +538,8 @@ export function SearchChoices({
       completes && !completes.lead ? destinations.map(({ key }) => key) : [],
     ),
   );
+  // Another group shown whole keeps its rows, so it never waits.
+  const awaitsLead = leadPending && (!scoped || scoped.label === lead);
   const highlight = useSearchHighlight({
     // A view over the results has a highlight of its own, so an Enter
     // waiting for results never runs one of its rows.
@@ -549,10 +552,10 @@ export function SearchChoices({
       destinations.find((row) => row.key === key)?.run();
     },
     open,
-    pending: !leadPending && (pending || (!!landing && !!peek?.busy)),
+    pending: !awaitsLead && pending,
     holdFirst: scoped ? undefined : holdFirst,
     isAction,
-    passOver: (key) => leadPending || passed.has(key),
+    passOver: (key) => awaitsLead || passed.has(key),
     highlightEmpty,
     followFirst: !!peek?.ranked,
     within: JSON.stringify([scope?.id, sort]),
@@ -564,6 +567,7 @@ export function SearchChoices({
         : {}),
   });
   const selected = highlight.active;
+  const nothingToOpen = awaitsLead && !selected;
   // Tab completes from Top results only. In a group's own view it steps on
   // to the next group, and Enter adds a suggestion there.
   const completion = scoped
@@ -1240,7 +1244,7 @@ export function SearchChoices({
                 )}
                 {/* A group asked for leads by choice, not by its match. */}
                 {index === 1 &&
-                  group?.label !== lead &&
+                  !lead &&
                   group !== landing &&
                   !!query.trim() && (
                     <Badge size="xs" tone="success">
@@ -1481,7 +1485,7 @@ export function SearchChoices({
               {(() => {
                 const row =
                   destinations.find(({ key }) => key === selected) ??
-                  (selected
+                  (selected || nothingToOpen
                     ? undefined
                     : destinations.find(({ key }) => !isAction?.(key)));
                 return preview(
@@ -1525,9 +1529,11 @@ export function SearchChoices({
               <kbd>Tab</kbd> Previous
             </span>
           )}
-          <span>
-            <kbd>↵</kbd> {onBack ? "Add" : "Open"}
-          </span>
+          {!nothingToOpen && (
+            <span>
+              <kbd>↵</kbd> {onBack ? "Add" : "Open"}
+            </span>
+          )}
           {conversationShortcut && (
             <span>
               <kbd>{formatBinding(conversationShortcut, apple).text}</kbd> This

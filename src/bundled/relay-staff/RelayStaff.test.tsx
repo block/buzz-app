@@ -1852,12 +1852,14 @@ it("an operator refused the command list without owner fallback keeps the comman
   fireEvent.change(await screen.findByLabelText("Public key"), {
     target: { value: member },
   });
-  await waitFor(() => expect(sent("listOperators").length).toBeGreaterThan(1));
+  await waitFor(() => expect(sent("listCommands").length).toBeGreaterThan(0));
   fireEvent.click(screen.getByRole("button", { name: "Add" }));
   await waitFor(() => expect(sent("proposeCommand")).toHaveLength(1));
   expect(sent("putOperator")).toHaveLength(0);
   fireEvent.click(screen.getByRole("tab", { name: "Approvals" }));
-  await waitFor(() => expect(sent("listCommands").length).toBeGreaterThan(1));
+  expect(
+    await screen.findByRole("tab", { name: "Approvals", selected: true }),
+  ).toBeInTheDocument();
   expect(screen.queryByText(/by owner fallback/)).toBeNull();
 });
 

@@ -77,9 +77,9 @@ export function useSearchHighlight({
    * first row, whichever row that is as results arrive, rather than on the
    * row that was first. Enter chooses the row highlighted on screen. */
   followFirst?: boolean;
-  /** What the rows search, such as one conversation. Narrowing it keeps the
-   * text but not a waiting Enter or a move, which were meant for the rows
-   * before. */
+  /** What the rows search and what leads them, such as one conversation.
+   * Changing it keeps the text but not a waiting Enter or a move, which were
+   * meant for the rows before. */
   within?: string | undefined;
 }) {
   const id = useId();
@@ -129,7 +129,12 @@ export function useSearchHighlight({
     setAwaitedWithin(within);
     setAwaiting(undefined);
     // Moving through the rows before doesn't count as moving through these.
-    setSelection((previous) => ({ ...previous, untouched: true }));
+    setSelection((previous) => ({
+      ...previous,
+      pointer: false,
+      moves: 0,
+      untouched: true,
+    }));
   }
   if (awaiting !== undefined && awaiting !== query) setAwaiting(undefined);
   const choose = (key: string | undefined) => {

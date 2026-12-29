@@ -1967,15 +1967,18 @@ it("sorts a conversation newest first across pages and restarts paging when the 
     expect(resumed.filters).toEqual([{ ...text, search_sort: "newest" }]);
     await act(async () => resumed.respond(hits(20, 1700000100)));
 
-    // Search across conversations has no sort control, so it keeps relevance.
+    // An order chosen in this search still holds across conversations.
     const { scopedChannelId: _, ...unscoped } = scoped;
     mounted.rerender(<SearchResults {...unscoped} query="sortword" />);
     const global = await request();
     const { "#h": __, ...unscopedText } = text;
-    expect(global.filters).toEqual([unscopedText]);
+    expect(global.filters).toEqual([
+      { ...unscopedText, search_sort: "newest" },
+    ]);
     await act(async () => global.respond(hits(1, 1700000001)));
-    expect(screen.getByRole("group", { name: "Messages" })).toBeVisible();
-    expect(screen.queryByRole("button", { name: /^Sort messages/ })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Sort messages: Most recent" }),
+    ).toBeVisible();
 
     mounted.rerender(<SearchResults {...scoped} query="sortword" />);
     const rescoped = await request();
@@ -1988,10 +1991,13 @@ it("sorts a conversation newest first across pages and restarts paging when the 
     const reset = await request();
     expect(reset.filters).toEqual([text]);
 
-    // A saved Most recent seeds each new opening; restart reads it too.
+    // A saved Most recent seeds each new opening of a conversation's search,
+    // but not a search across conversations.
     localStorage.setItem("buzz-search-message-sort.v1", "newest");
     mounted.unmount();
-    render(<SearchResults {...scoped} query="sortword" />);
+    const reopened = render(<SearchResults {...unscoped} query="sortword" />);
+    expect((await request()).filters).toEqual([unscopedText]);
+    reopened.rerender(<SearchResults {...scoped} query="sortword" />);
     expect((await request()).filters).toEqual([
       { ...text, search_sort: "newest" },
     ]);

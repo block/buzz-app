@@ -576,8 +576,11 @@ if that desktop app is up and running.
   sends the query to your default agent as a new chat. Search also finds
   messages this device already received from any letters you remember
   (`dplyrlbk` finds "deploy rollback"), as you type, before the community's
-  results arrive. Sorting a conversation's results by **Most recent** shows
-  only the community's results, newest first.
+  results arrive. While you search for words, **Sort messages** (the arrows in
+  the search field) switches between **Most relevant** and **Most recent**.
+  **Most recent** puts messages above other results and shows only the
+  community's messages, newest first, until you close search. The arrows are
+  missing where the community's relay doesn't support sorting.
   People search ignores word order: `okafor in` finds "Ines Okafor". `@`
   mentions still match from the start of a name.
 - **Voice Jump.** With the Voice Jump plugin on (it's off by default), ⇧⌘J

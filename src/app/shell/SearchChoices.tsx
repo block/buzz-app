@@ -259,6 +259,7 @@ const rowKeysOf = (elements: readonly Element[]) =>
 
 export function SearchChoices({
   groups: originalGroups,
+  lead,
   query,
   onQueryChange,
   chips,
@@ -288,6 +289,10 @@ export function SearchChoices({
   onBack,
 }: SearchInputProps & {
   groups: readonly SearchGroup[];
+  /** The group the person asked to see first, by `label`. Asking drops the
+   * highlight and order kept from before, and leaves any other group shown
+   * whole. */
+  lead?: string | undefined;
   children?: ReactNode;
   /** Kept below the results, outside their scrollport, so it stays in view
    * however long the list: a limit on what is searched and its recovery. */
@@ -395,6 +400,12 @@ export function SearchChoices({
   const frozen = useRef<{ query: string; labels: string[] }>(undefined);
   if (frozen.current && frozen.current.query !== query)
     frozen.current = undefined;
+  const [ledBy, setLedBy] = useState(lead);
+  if (ledBy !== lead) {
+    setLedBy(lead);
+    frozen.current = undefined;
+    if (lead && peekScope !== lead) setPeekScope(undefined);
+  }
   const order = peek?.ranked ? frozen.current?.labels : undefined;
   if (order) {
     const place = (group: SearchGroup) => {
@@ -530,7 +541,7 @@ export function SearchChoices({
     passOver: (key) => passed.has(key),
     highlightEmpty,
     followFirst: !!peek?.ranked,
-    within: scope?.id,
+    within: JSON.stringify([scope?.id, lead]),
     // A kept place keeps its row: Enter never chooses a row scrolled away.
     ...(place?.key && keys.includes(place.key)
       ? { initial: place.key }
@@ -1212,11 +1223,15 @@ export function SearchChoices({
                 {group && group !== landing && (
                   <span className="search-peek-count">{countOf(group)}</span>
                 )}
-                {index === 1 && group !== landing && !!query.trim() && (
-                  <Badge size="xs" tone="success">
-                    Best match
-                  </Badge>
-                )}
+                {/* A group asked for leads by choice, not by its match. */}
+                {index === 1 &&
+                  !lead &&
+                  group !== landing &&
+                  !!query.trim() && (
+                    <Badge size="xs" tone="success">
+                      Best match
+                    </Badge>
+                  )}
               </Button>
             ))}
           </fieldset>

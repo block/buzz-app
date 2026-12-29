@@ -156,14 +156,16 @@ const markedOnRelay = (row: ActivityRow) =>
     !!row.preview &&
     (row.readThrough === row.preview.id || row.readPreview === row.preview.id));
 
-/** Whether `row`'s channel has seen its newest message. */
-export const rowSeen = (row: ActivityRow, seen: SeenRows) =>
-  !!row.preview &&
-  seen.has(
-    row.channelId,
-    row.preview.id,
-    row.kind === "thread" ? row.id : undefined,
+/** Whether `row`'s channel has seen its newest message, and none of its
+ * messages, older ones included, was marked unread here since. */
+export const rowSeen = (row: ActivityRow, seen: SeenRows) => {
+  const rootId = row.kind === "thread" ? row.id : undefined;
+  return (
+    !!row.preview &&
+    seen.has(row.channelId, row.preview.id, rootId) &&
+    !seen.marked(row.channelId, rootId)
   );
+};
 
 /** Where the relay's list places its unread mentions this device may not hold:
  * in the row each is the newest message of. A muted row never says it is

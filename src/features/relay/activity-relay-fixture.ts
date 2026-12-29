@@ -20,6 +20,7 @@ export const hex = (digit: string) => digit.repeat(64);
 /** Channel rows that have seen nothing. */
 export const nothingSeen: SeenRows = {
   has: () => false,
+  marked: () => false,
   revision: () => 0,
   subscribe: () => () => {},
 };

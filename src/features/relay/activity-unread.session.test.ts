@@ -4460,7 +4460,8 @@ it("opening a channel quiets a mention in its row and the Dock, and leaves it un
     activityApi: relay.host,
   });
   const badge = dock(h);
-  h.receive([mention]);
+  const older = message(peer, CHANNEL, "Earlier", 99);
+  h.receive([older, mention]);
   await vi.waitFor(() =>
     expect(badge()).toEqual({ unread: true, attention: 1 }),
   );
@@ -4472,6 +4473,15 @@ it("opening a channel quiets a mention in its row and the Dock, and leaves it un
   expect(badge()).toEqual({ unread: false, attention: 0 });
   expect(h.session.unread.inbox().items.filter(hasUnread)).toHaveLength(1);
   expect(relay.writes()).toEqual([]);
+
+  // Marking an older message relights the row's dot, not the seen mention.
+  await h.session.unread.markUnreadLocal({
+    kind: "message",
+    channelId: CHANNEL,
+    messageId: older.id,
+  });
+  expect(rowShown(h)).toBe(true);
+  expect(badge()).toEqual({ unread: true, attention: 0 });
 
   await h.session.unread.markUnreadLocal({
     kind: "message",

@@ -159,7 +159,10 @@ export type SeenRows = Readonly<{
    * its time: one delivered after the visit can carry an older one. A mark as
    * unread on it, its thread (`rootId`) or its channel shows it again. */
   has(channelId: string, messageId: string, rootId?: string): boolean;
-  /** Changes whenever `has` may answer differently. */
+  /** Whether a message in the channel's timeline, or in its thread `rootId`,
+   * is marked unread on this device. */
+  marked(channelId: string, rootId?: string): boolean;
+  /** Changes whenever `has` or `marked` may answer differently. */
   revision(): number;
   /** With `channelId`, only that channel's changes. */
   subscribe(listener: () => void, channelId?: string): () => void;
@@ -1792,6 +1795,17 @@ export function createUnread({
       !!row?.ids.has(messageId) ||
       state.frontiers[receiptKey(messageId)] !== undefined
     );
+  }
+  function hasMarked(channelId: string, rootId?: string) {
+    indexEvidence();
+    return reads.localUnreadKeys().some((key) => {
+      if (!key.startsWith("msg:")) return false;
+      const entry = byId.get(key.slice(4));
+      if (entry?.channelId !== channelId) return false;
+      return rootId
+        ? rootId === (entry.rootId ?? entry.event.id)
+        : !entry.rootId || !!entry.broadcast;
+    });
   }
   /** `item` with only the messages its channel's row has not seen. */
   function rowItem(item: InboxItem): InboxItem {
@@ -4628,6 +4642,7 @@ export function createUnread({
     );
   const seen: SeenRows = Object.freeze<SeenRows>({
     has: hasSeen,
+    marked: hasMarked,
     revision: () => seenRevision,
     subscribe(listener, channelId) {
       // Its own entry, so one callback can subscribe more than once.

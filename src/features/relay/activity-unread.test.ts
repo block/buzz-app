@@ -17,7 +17,7 @@ import {
 } from "./activity-relay-fixture";
 import type { RelayEvent } from "./events";
 import { hasUnread, type InboxItem, type InboxSnapshot } from "./inbox";
-import { keypair, message } from "./testing";
+import { keypair, message, signed } from "./testing";
 import {
   rowUnread,
   type UnreadCapability,
@@ -2026,4 +2026,1215 @@ test("empty relay conversations disallow Mark as unread until a message or read 
     channelId: DM,
   });
   expect(h.sent.slice(sentBefore)).toEqual([]);
+});
+
+const mentionMsg = (
+  text: string,
+  at: number,
+  opts?: { channel?: string; root?: string; tags?: string[][] },
+) =>
+  message(peer, opts?.channel ?? CHANNEL, text, at, [
+    ...(opts?.root
+      ? [
+          ["e", opts.root, "", "root"],
+          ["e", opts.root, "", "reply"],
+        ]
+      : []),
+    ...(opts?.tags ?? []),
+    ["p", me.pubkey],
+  ]);
+
+const replyMsg = (root: string, text: string, at: number, tags?: string[][]) =>
+  message(peer, CHANNEL, text, at, [
+    ["e", root, "", "root"],
+    ["e", root, "", "reply"],
+    ...(tags ?? []),
+  ]);
+
+const mutedThread = (rootId: string, preview: string, channel = CHANNEL) => ({
+  ...threadRow(rootId, channel, { unread: false, preview }),
+  state: "muted" as const,
+});
+
+const hoverMention = (event: RelayEvent, channelId = CHANNEL) => ({
+  channelId,
+  messageId: event.id,
+  authorId: peer.pubkey,
+  createdAt: event.created_at,
+  preview: event.content,
+  previewMentions: { content: event.content, mentions: [] },
+});
+
+const hoverThread = (
+  rootId: string,
+  event: RelayEvent,
+  opts?: { unread?: number; participating?: true },
+) => ({
+  channelId: CHANNEL,
+  rootId,
+  latestMessageId: event.id,
+  authorId: peer.pubkey,
+  createdAt: event.created_at,
+  preview: event.content,
+  previewMentions: { content: event.content, mentions: [] },
+  unreadCount: opts?.unread ?? 1,
+  ...(opts?.participating ? { participating: true as const } : {}),
+  mention: hoverMention(event),
+});
+
+function mentionInbox(
+  event: RelayEvent,
+  opts?: {
+    channel?: string;
+    root?: string;
+    unread?: number;
+    manual?: boolean;
+    id?: string;
+    messageId?: string;
+    latest?: string;
+    messages?: { event: RelayEvent; mentioned?: boolean }[];
+    timeline?: true;
+    mention?: InboxItem;
+  },
+): InboxItem {
+  const channelId = opts?.channel ?? CHANNEL;
+  const entries = opts?.messages ?? [{ event, mentioned: true }];
+  const core = {
+    ...inboxItem(channelId, opts?.root),
+    ...(opts?.root
+      ? {}
+      : {
+          id: opts?.id ?? `${channelId}:${event.id}`,
+          target: {
+            kind: "message" as const,
+            channelId,
+            messageId: opts?.latest ?? event.id,
+          },
+        }),
+    messageId: opts?.messageId ?? event.id,
+    latestMessageId: opts?.latest ?? event.id,
+    messageIds: entries.map((e) => e.event.id),
+    messages: entries.map((e) => ({
+      id: e.event.id,
+      createdAt: e.event.created_at,
+      mentioned: e.mentioned ?? true,
+    })),
+    mentioned: true,
+    ...(opts?.timeline ? { timeline: true as const } : {}),
+    createdAt: event.created_at,
+    unreadCount: opts?.unread ?? 0,
+    manual: opts?.manual ?? false,
+  } as InboxItem;
+  return { ...core, mention: opts?.mention ?? core } as InboxItem;
+}
+
+type MentionHarnessOptions = {
+  rows: unknown[];
+  mentions?: string[];
+  mentionsAfter?: number;
+  totals?: Parameters<typeof totals>[0];
+  events?: RelayEvent[];
+  seq?: Map<string, number>;
+  evidenceSeq?: () => number;
+  eventsRevision?: () => number;
+  now?: () => number;
+  postWriteSyncDebounceMs?: number;
+  seenIds?: Set<string>;
+  projection?: NonNullable<
+    Parameters<typeof createActivityUnread>[0]["projection"]
+  >;
+  inbox: InboxItem[] | (() => InboxItem[]);
+  rowInbox?: () => InboxItem[];
+  activity?: {
+    items?: ReturnType<typeof hoverThread>[];
+    mentions?: ReturnType<typeof hoverMention>[];
+  };
+  read?: Record<string, unknown>;
+  writes?: unknown[];
+  request?: (
+    base: ReturnType<typeof scriptedRelay>["host"]["request"],
+  ) => ReturnType<typeof scriptedRelay>["host"]["request"];
+  configureBase?: (base: ReturnType<typeof nipRs>) => void;
+};
+
+async function mentionHarness(opts: MentionHarnessOptions) {
+  const relay = scriptedRelay();
+  relay.read(opts.read ?? { rows: [], totals: null, marker: "1.1" });
+  for (const w of opts.writes ?? []) relay.write(w);
+  if (opts.request) relay.host.request = opts.request(relay.host.request);
+  const mentions = opts.mentions ?? [];
+  const storage = memoryStorage({
+    v: 2,
+    marker: "1.0",
+    rows: opts.rows,
+    totals: totals(opts.totals ?? { mention: mentions.length }),
+    mentions,
+    ...(opts.mentionsAfter === undefined
+      ? {}
+      : { mentionsAfter: opts.mentionsAfter }),
+  });
+  const store = createTestStore({
+    host: relay.host,
+    storage,
+    ...(opts.now ? { now: opts.now } : {}),
+    ...(opts.evidenceSeq ? { evidenceSeq: opts.evidenceSeq } : {}),
+    ...(opts.postWriteSyncDebounceMs !== undefined
+      ? { postWriteSyncDebounceMs: opts.postWriteSyncDebounceMs }
+      : {}),
+    carried: true,
+    nipRsSettled: true,
+  });
+  store.settleCarryover();
+  const base = nipRs();
+  (
+    base as unknown as { markMessageRead: ReturnType<typeof vi.fn> }
+  ).markMessageRead = vi.fn(async () => ({
+    operationId: "op",
+    durability: "saved" as const,
+    sync: "pending" as const,
+  }));
+  const inboxOpt = opts.inbox;
+  const getInbox: () => InboxItem[] =
+    typeof inboxOpt === "function" ? inboxOpt : () => inboxOpt;
+  vi.spyOn(base, "inbox").mockImplementation(() => ({
+    status: "ready",
+    freshness: "observed",
+    items: getInbox(),
+  }));
+  if (opts.rowInbox) {
+    const getRowInbox = opts.rowInbox;
+    (base as unknown as { rowInbox: () => InboxSnapshot }).rowInbox = () => ({
+      status: "ready",
+      freshness: "observed",
+      items: getRowInbox(),
+    });
+  }
+  if (opts.activity) {
+    vi.spyOn(base, "activity").mockReturnValue({
+      channelId: CHANNEL,
+      coverage: "observed",
+      freshness: "observed",
+      items: opts.activity.items ?? [],
+      mentions: opts.activity.mentions ?? [],
+    });
+  }
+  opts.configureBase?.(base);
+  const byId = new Map((opts.events ?? []).map((e) => [e.id, e]));
+  const unread = createActivityUnread({
+    base,
+    store,
+    viewer: me.pubkey,
+    event: (id) => byId.get(id),
+    ...(opts.seq ? { eventSeq: (id) => opts.seq?.get(id) } : {}),
+    ...(opts.evidenceSeq ? { evidenceSeq: opts.evidenceSeq } : {}),
+    ...(opts.eventsRevision ? { eventsRevision: opts.eventsRevision } : {}),
+    ...(opts.projection ? { projection: opts.projection } : {}),
+    seen: opts.seenIds
+      ? {
+          has: (_channelId, messageId) => opts.seenIds?.has(messageId) ?? false,
+          marked: () => false,
+          revision: () => opts.seenIds?.size ?? 0,
+          subscribe: () => () => {},
+        }
+      : nothingSeen,
+    markChannelsReadThrough: noBatch,
+  });
+  await store.sync();
+  return { relay, store, storage, base, byId, unread };
+}
+
+test("unread_mentions drives top-level and muted-thread mentions in Activity, rowInbox, and channel activity", async () => {
+  const topMention = mentionMsg("hey @me", 2000);
+  const mutedThreadReply = mentionMsg("ping @me", 2010, { root: ROOT_A });
+  const seenIds = new Set<string>();
+  const items = [
+    mentionInbox(topMention),
+    mentionInbox(mutedThreadReply, { root: ROOT_A }),
+  ];
+  const { unread } = await mentionHarness({
+    rows: [
+      conversationRow(CHANNEL, { unread: true, preview: hex("9") }),
+      mutedThread(ROOT_A, mutedThreadReply.id),
+    ],
+    totals: { channel: 1, mention: 2 },
+    mentions: [topMention.id, mutedThreadReply.id],
+    mentionsAfter: 1000,
+    events: [topMention, mutedThreadReply],
+    seenIds,
+    writes: [applied(1), applied(1)],
+    inbox: items,
+    rowInbox: () => items,
+    activity: {},
+  });
+
+  // Both top-level mention and muted-thread mention turn unread (including item.mention).
+  const shown = unread.inbox().items;
+  expect(shown.map((item) => item.unreadCount)).toEqual([1, 1]);
+  expect(shown.map((item) => item.mention?.unreadCount)).toEqual([1, 1]);
+  expect(unread.rowInbox().items.map((item) => item.unreadCount)).toEqual([
+    1, 1,
+  ]);
+  expect(unread.activity(CHANNEL).mentions?.map((m) => m.messageId)).toEqual([
+    topMention.id,
+  ]);
+  expect(unread.activity(CHANNEL).items?.map((t) => t.rootId)).toEqual([
+    ROOT_A,
+  ]);
+
+  // Seeing the top-level mention quiets rowInbox without clearing Activity.
+  seenIds.add(topMention.id);
+  expect(unread.rowInbox().items[0]?.unreadCount).toBe(0);
+  expect(unread.inbox().items[0]?.unreadCount).toBe(1);
+
+  // Marking the muted thread read clears its mention optimistically before since returns.
+  await unread.markThrough(
+    { kind: "thread", channelId: CHANNEL, rootId: ROOT_A },
+    mutedThreadReply.id,
+  );
+  expect(unread.inbox().items[1]?.unreadCount).toBe(0);
+  expect(unread.inbox().items[1]?.mention?.unreadCount).toBe(0);
+
+  // Marking the top-level mention read clears it optimistically before since returns.
+  await unread.markMessageRead(CHANNEL, topMention.id);
+  expect(unread.inbox().items[0]?.unreadCount).toBe(0);
+  expect(unread.inbox().items[0]?.mention?.unreadCount).toBe(0);
+});
+
+test("unread_mentions clears mentions read on another device in muted or busy channels while sparing mentions outside after", async () => {
+  const readRecent = mentionMsg("recent @me", 2000);
+  const oldUnknown = mentionMsg("old @me", 1500);
+  const stillUnread = mentionMsg("active @me", 2100);
+  const all = [readRecent, oldUnknown, stillUnread];
+  const { unread } = await mentionHarness({
+    rows: [
+      conversationRow(CHANNEL, {
+        unread: false,
+        muted: true,
+        preview: hex("9"),
+      }),
+    ],
+    mentions: [stillUnread.id],
+    mentionsAfter: 1000,
+    events: all,
+    inbox: all.map((e) => mentionInbox(e, { unread: 1 })),
+    activity: { mentions: all.map((e) => hoverMention(e)) },
+  });
+
+  // `readRecent` (2000 > 1000 + 900) is absent from `mentions` -> cleared.
+  // `oldUnknown` (1500 <= 1000 + 900) is outside clock-skewed `after` -> kept.
+  // `stillUnread` is named in `mentions` -> kept.
+  expect(unread.inbox().items.map((item) => item.unreadCount)).toEqual([
+    0, 1, 1,
+  ]);
+  expect(unread.inbox().items.map((item) => item.mention?.unreadCount)).toEqual(
+    [0, 1, 1],
+  );
+  expect(unread.activity(CHANNEL).mentions?.map((m) => m.messageId)).toEqual([
+    oldUnknown.id,
+    stillUnread.id,
+  ]);
+});
+
+test("absence from unread_mentions spares kind 40008 mentions (including behind a newer read kind 9 in a muted thread) and clears muted mention-only threads in Activity and hover", async () => {
+  const diffMention = signed(peer, {
+    kind: 40008,
+    created_at: 2000,
+    content: "diff @me",
+    tags: [
+      ["h", CHANNEL],
+      ["p", me.pubkey],
+    ],
+  });
+  const mutedReply = mentionMsg("muted ping @me", 2010, { root: ROOT_A });
+  const threadDiff = signed(peer, {
+    kind: 40008,
+    created_at: 2000,
+    content: "thread diff @me",
+    tags: [
+      ["h", CHANNEL],
+      ["e", ROOT_B, "", "root"],
+      ["e", ROOT_B, "", "reply"],
+      ["p", me.pubkey],
+    ],
+  });
+  const newerRead = mentionMsg("read @me", 2010, { root: ROOT_B });
+  const { unread } = await mentionHarness({
+    rows: [
+      conversationRow(CHANNEL, {
+        unread: false,
+        muted: true,
+        preview: hex("9"),
+      }),
+      mutedThread(ROOT_A, mutedReply.id),
+      mutedThread(ROOT_B, newerRead.id),
+    ],
+    mentionsAfter: 1000,
+    events: [diffMention, mutedReply, threadDiff, newerRead],
+    inbox: [
+      mentionInbox(diffMention, { unread: 1 }),
+      mentionInbox(mutedReply, { root: ROOT_A, unread: 1 }),
+      mentionInbox(newerRead, {
+        root: ROOT_B,
+        messageId: threadDiff.id,
+        latest: newerRead.id,
+        messages: [{ event: threadDiff }, { event: newerRead }],
+        unread: 2,
+      }),
+    ],
+    activity: {
+      items: [
+        hoverThread(ROOT_A, mutedReply),
+        hoverThread(ROOT_B, newerRead, { unread: 2 }),
+      ],
+      mentions: [hoverMention(diffMention)],
+    },
+  });
+
+  // Kind 40008 top-level and mixed-thread mentions stay unread; muted kind-9-only thread clears.
+  expect(unread.inbox().items.map((item) => item.unreadCount)).toEqual([
+    1, 0, 2,
+  ]);
+  expect(unread.inbox().items.map((item) => item.mention?.unreadCount)).toEqual(
+    [1, 0, 2],
+  );
+  expect(unread.activity(CHANNEL).items?.map((item) => item.rootId)).toEqual([
+    ROOT_B,
+  ]);
+  expect(unread.activity(CHANNEL).mentions?.map((m) => m.messageId)).toEqual([
+    diffMention.id,
+  ]);
+});
+
+test("muted thread mention clearance preserves explicit thread marks and participating threads while clearing item.mention", async () => {
+  const markedReply = mentionMsg("marked ping @me", 2010, { root: ROOT_A });
+  const participatingReply = mentionMsg("own-thread ping @me", 2020, {
+    root: ROOT_B,
+  });
+  const { unread } = await mentionHarness({
+    rows: [
+      mutedThread(ROOT_A, markedReply.id),
+      mutedThread(ROOT_B, participatingReply.id),
+    ],
+    mentionsAfter: 1000,
+    events: [markedReply, participatingReply],
+    inbox: [
+      mentionInbox(markedReply, {
+        root: ROOT_A,
+        unread: 0,
+        manual: true,
+        mention: mentionInbox(markedReply, {
+          root: ROOT_A,
+          unread: 1,
+          manual: true,
+        }),
+      }),
+      mentionInbox(participatingReply, { root: ROOT_B, unread: 1 }),
+    ],
+    activity: {
+      items: [
+        hoverThread(ROOT_A, markedReply),
+        hoverThread(ROOT_B, participatingReply, { participating: true }),
+      ],
+    },
+    configureBase: (base) => {
+      vi.spyOn(base, "snapshot").mockImplementation((target) => ({
+        target,
+        observedCount: 0,
+        attentionCount: 0,
+        coverage: "observed",
+        freshness: "observed",
+        manual:
+          target.kind === "thread" && target.rootId === ROOT_A
+            ? "local-only"
+            : "none",
+      }));
+      (
+        base as unknown as {
+          following: (channelId: string, rootId: string) => boolean;
+        }
+      ).following = (_channelId, rootId) => rootId === ROOT_B;
+    },
+  });
+
+  const [markedItem, participatingItem] = unread.inbox().items;
+  expect(markedItem?.manual).toBe(true);
+  expect(participatingItem?.unreadCount).toBe(1);
+  // Mention projections still clear on both.
+  expect(markedItem?.mention?.unreadCount).toBe(0);
+  expect(markedItem?.mention?.manual).toBe(false);
+  expect(participatingItem?.mention?.unreadCount).toBe(0);
+  // Hover preserves both the thread-marked row and the participating row.
+  expect(unread.activity(CHANNEL).items?.map((item) => item.rootId)).toEqual([
+    ROOT_A,
+    ROOT_B,
+  ]);
+});
+
+test("sequence coverage clears same-second/fast-clock stamped mentions while readAt-900s protects slow-clock HTTP mentions", async () => {
+  const readAtSec = 5_000;
+  const coveredSameSecond = mentionMsg("same-sec @me", readAtSec);
+  const coveredFastClock = mentionMsg("fast-clock @me", readAtSec + 3);
+  const unstampedSlowClock = mentionMsg("http slow-clock @me", readAtSec - 5);
+  const unstampedOldHistory = mentionMsg(
+    "http old history @me",
+    readAtSec - 1_000,
+  );
+  const stampedUncoveredSlow = mentionMsg(
+    "stamped slow-clock @me",
+    readAtSec - 5,
+  );
+  const stampedUncoveredOld = mentionMsg(
+    "stamped old history @me",
+    readAtSec - 1_000,
+  );
+  const events = [
+    coveredSameSecond,
+    coveredFastClock,
+    unstampedSlowClock,
+    unstampedOldHistory,
+    stampedUncoveredSlow,
+    stampedUncoveredOld,
+  ];
+  const row = conversationRow(CHANNEL, { unread: false, muted: true });
+  const { unread } = await mentionHarness({
+    rows: [row],
+    read: {
+      rows: [row],
+      totals: totals({ mention: 0 }),
+      unread_mentions: { ids: [], after: 1_000 },
+      marker: "1.1",
+    },
+    now: () => readAtSec * 1_000,
+    evidenceSeq: () => 2,
+    events,
+    seq: new Map([
+      [coveredSameSecond.id, 1],
+      [coveredFastClock.id, 2],
+      [stampedUncoveredSlow.id, 3],
+      [stampedUncoveredOld.id, 4],
+    ]),
+    inbox: events.map((e) => mentionInbox(e, { unread: 1 })),
+  });
+
+  // Covered stamped mentions clear (+0s / +3s); uncovered slow-clock mentions
+  // (-5s, stamped or unstamped) stay unread; older history (-1000s) clears.
+  expect(unread.inbox().items.map((item) => item.unreadCount)).toEqual([
+    0, 0, 1, 0, 1, 0,
+  ]);
+});
+
+test("unread thread row from an untagged reply does not promote an already-read mention projection", async () => {
+  const readMention = mentionMsg("old ping @me", 2_000, { root: ROOT_A });
+  const untaggedReply = replyMsg(ROOT_A, "later reply", 2_010);
+  const { unread } = await mentionHarness({
+    rows: [
+      threadRow(ROOT_A, CHANNEL, { unread: true, preview: untaggedReply.id }),
+    ],
+    totals: { thread: 1, mention: 0 },
+    mentionsAfter: 1_000,
+    events: [readMention, untaggedReply],
+    inbox: [
+      mentionInbox(untaggedReply, {
+        root: ROOT_A,
+        messages: [
+          { event: readMention, mentioned: true },
+          { event: untaggedReply, mentioned: false },
+        ],
+        mention: mentionInbox(readMention, { root: ROOT_A }),
+      }),
+    ],
+  });
+
+  // Parent thread turns unread from its unread thread row, while its already-read
+  // mention projection stays read (not promoted by the enclosing thread row).
+  const [item] = unread.inbox().items;
+  expect(item?.unreadCount).toBe(1);
+  expect(item?.mention?.unreadCount).toBe(0);
+});
+
+test("marking an unmuted channel read keeps its read mention clear if another post relights the row before since settles", async () => {
+  const oldMention = mentionMsg("old ping @me", 2_000);
+  const followUp = message(peer, CHANNEL, "non-mention post", 2_010);
+  const { store, unread } = await mentionHarness({
+    rows: [
+      conversationRow(CHANNEL, {
+        unread: true,
+        preview: oldMention.id,
+        createdAt: 2_000,
+      }),
+    ],
+    totals: { channel: 1, mention: 1 },
+    mentions: [oldMention.id],
+    mentionsAfter: 1_000,
+    postWriteSyncDebounceMs: 10_000,
+    writes: [applied(1)],
+    events: [oldMention, followUp],
+    inbox: [mentionInbox(oldMention)],
+  });
+
+  // Mark the unmuted channel read through `oldMention`.
+  await unread.markThrough(
+    { kind: "channel", channelId: CHANNEL },
+    oldMention.id,
+  );
+  expect(unread.inbox().items[0]?.unreadCount).toBe(0);
+
+  // Before post-write `since` lands, a non-mention arrives and relights the row.
+  store.observe({
+    channelId: CHANNEL,
+    id: followUp.id,
+    pubkey: peer.pubkey,
+    createdAt: 2_010,
+    broadcast: false,
+    agents: false,
+    own: false,
+  });
+  // `oldMention` stays cleared via `clearedMentions` instead of bouncing back unread.
+  expect(unread.inbox().items[0]?.unreadCount).toBe(0);
+  expect(unread.inbox().items[0]?.mention?.unreadCount).toBe(0);
+});
+
+test("named unread_mentions win over a read channel row when a newer broadcast was read in its thread", async () => {
+  const olderMention = mentionMsg("older top-level @me", 2_000);
+  const { relay, unread } = await mentionHarness({
+    rows: [
+      // Channel row is read (e.g. newer broadcast reply read in its thread),
+      // while `unread_mentions` still names `olderMention`.
+      conversationRow(CHANNEL, { unread: false, preview: hex("9") }),
+    ],
+    mentions: [olderMention.id],
+    mentionsAfter: 1_000,
+    events: [olderMention],
+    inbox: [mentionInbox(olderMention, { unread: 1 })],
+    activity: { mentions: [hoverMention(olderMention)] },
+  });
+
+  // Named mention stays unread in Activity and hover even though the channel row is read.
+  expect(unread.inbox().items[0]?.unreadCount).toBe(1);
+  expect(unread.inbox().items[0]?.mention?.unreadCount).toBe(1);
+  expect(unread.activity(CHANNEL).mentions?.map((m) => m.messageId)).toEqual([
+    olderMention.id,
+  ]);
+
+  // Mark all as read sweeps the read channel row too because it holds a named mention.
+  relay.write(applied(1));
+  await unread.markAllChannelsRead();
+  await vi.waitFor(() => expect(relay.writes()).toHaveLength(1));
+  expect(relay.writes()[0]?.body).toEqual({
+    intents: [
+      {
+        type: "mark_through",
+        target: { channel_id: CHANNEL },
+        message_id: hex("9"),
+      },
+    ],
+  });
+  expect(unread.inbox().items[0]?.unreadCount).toBe(0);
+  expect(unread.inbox().items[0]?.mention?.unreadCount).toBe(0);
+});
+
+test("multi-anchor timeline read keeps all covered mentions clear while any anchor is pending, and channel broadcast anchor does not clear its thread mention", async () => {
+  const SOLO = "6c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f";
+  const m1 = mentionMsg("first @me", 2_000, { channel: SOLO });
+  const m2 = mentionMsg("second @me", 2_010, { channel: SOLO });
+  const broadcastMention = mentionMsg("broadcast @me", 2_020, {
+    root: ROOT_A,
+    tags: [["broadcast", "1"]],
+  });
+  const { relay, unread } = await mentionHarness({
+    rows: [
+      conversationRow(SOLO, {
+        kind: "solo",
+        unread: false,
+        muted: true,
+        preview: m2.id,
+      }),
+      conversationRow(CHANNEL, { unread: true, preview: broadcastMention.id }),
+      threadRow(ROOT_A, CHANNEL, {
+        unread: true,
+        preview: broadcastMention.id,
+      }),
+    ],
+    totals: { channel: 1, thread: 1, mention: 3 },
+    mentions: [m2.id, m1.id, broadcastMention.id],
+    mentionsAfter: 1_000,
+    postWriteSyncDebounceMs: 10_000,
+    writes: [{ outcomes: ["applied", "blocked"], rows: [] }, applied(1)],
+    events: [m1, m2, broadcastMention],
+    inbox: [
+      mentionInbox(m2, {
+        channel: SOLO,
+        id: `${SOLO}:timeline`,
+        messageId: m1.id,
+        latest: m2.id,
+        messages: [{ event: m1 }, { event: m2 }],
+        timeline: true,
+      }),
+      mentionInbox(broadcastMention, { root: ROOT_A }),
+    ],
+  });
+
+  // Multi-anchor timeline read sends [m2, m1]; even though m1's anchor is
+  // blocked, m2's applied anchor keeps both mentions clear until post-write since.
+  await unread.markTimelineRead(SOLO, [m1.id, m2.id]);
+  await vi.waitFor(() => expect(relay.writes()).toHaveLength(1));
+  expect(unread.inbox().items[0]?.unreadCount).toBe(0);
+  expect(unread.inbox().items[0]?.mention?.unreadCount).toBe(0);
+
+  // Reading CHANNEL's timeline through `broadcastMention` must NOT clear the
+  // thread-scoped mention in ROOT_A.
+  await unread.markThrough(
+    { kind: "channel", channelId: CHANNEL },
+    broadcastMention.id,
+  );
+  expect(unread.inbox().items[1]?.mention?.unreadCount).toBe(1);
+});
+
+test("promoting a mention projection retargets messageId, navigation scope, and preview to the unread mention instead of a newer read mention", async () => {
+  const olderMention = mentionMsg("older @me", 2_000, { root: ROOT_A });
+  const newerMention = mentionMsg("newer @me", 2_010, { root: ROOT_A });
+  const dmOlder = mentionMsg("dm older @me", 2_000, {
+    channel: DM,
+    root: ROOT_A,
+  });
+  const dmNewer = mentionMsg("dm newer @me", 2_010, {
+    channel: DM,
+    root: ROOT_B,
+  });
+  const dmCore = {
+    ...inboxItem(DM),
+    messageId: dmNewer.id,
+    latestMessageId: dmNewer.id,
+    messageIds: [dmOlder.id, dmNewer.id],
+    messages: [
+      { id: dmOlder.id, createdAt: 2_000, mentioned: true },
+      { id: dmNewer.id, createdAt: 2_010, mentioned: true },
+    ],
+    rootId: ROOT_B,
+    threadOnly: true as const,
+    mentioned: true,
+    createdAt: 2_010,
+    unreadCount: 0,
+    manual: false,
+  } as InboxItem;
+  const byEvent = new Map<string, { event: RelayEvent; rootId: string }>([
+    [olderMention.id, { event: olderMention, rootId: ROOT_A }],
+    [newerMention.id, { event: newerMention, rootId: ROOT_A }],
+    [dmOlder.id, { event: dmOlder, rootId: ROOT_A }],
+    [dmNewer.id, { event: dmNewer, rootId: ROOT_B }],
+  ]);
+  const { relay, store, unread } = await mentionHarness({
+    rows: [
+      mutedThread(ROOT_A, newerMention.id),
+      conversationRow(DM, {
+        kind: "dm",
+        unread: false,
+        muted: true,
+        preview: dmNewer.id,
+      }),
+    ],
+    mentions: [olderMention.id, dmOlder.id],
+    mentionsAfter: 1_000,
+    events: [olderMention, newerMention, dmOlder, dmNewer],
+    projection: (_channelId, id) => {
+      const entry = byEvent.get(id);
+      if (!entry) return;
+      return {
+        rootId: entry.rootId,
+        reply: true,
+        authorId: entry.event.pubkey,
+        workflowOwnerId: undefined,
+        preview: entry.event.content,
+        previewMessageId: entry.event.id,
+        previewMentions: { content: entry.event.content, mentions: [] },
+        createdAt: entry.event.created_at,
+      };
+    },
+    inbox: [
+      mentionInbox(newerMention, {
+        root: ROOT_A,
+        messages: [{ event: olderMention }, { event: newerMention }],
+      }),
+      { ...dmCore, mention: dmCore },
+    ],
+    activity: {},
+  });
+
+  const [item, dmItem] = unread.inbox().items;
+  expect(item?.unreadCount).toBe(1);
+  expect(item?.messageId).toBe(olderMention.id);
+  expect(item?.mention?.unreadCount).toBe(1);
+  expect(item?.mention?.messageId).toBe(olderMention.id);
+  // Promoted muted DM retargets messageId, rootId, threadOnly, and preview to dmOlder's thread.
+  expect(dmItem?.unreadCount).toBe(1);
+  expect(dmItem?.messageId).toBe(dmOlder.id);
+  expect(dmItem?.rootId).toBe(ROOT_A);
+  expect(dmItem?.threadOnly).toBe(true);
+  expect(dmItem?.preview).toBe("dm older @me");
+  expect(dmItem?.mention?.rootId).toBe(ROOT_A);
+  expect(dmItem?.mention?.threadOnly).toBe(true);
+  // Naming mentions from both DM threads strips stale threadOnly so clicking opens the DM.
+  relay.read({
+    rows: [],
+    totals: totals({ mention: 3 }),
+    unread_mentions: {
+      ids: [olderMention.id, dmOlder.id, dmNewer.id],
+      after: 1_000,
+    },
+    marker: "1.2",
+  });
+  await store.sync();
+  expect(unread.inbox().items[1]?.threadOnly).toBeUndefined();
+  expect(unread.inbox().items[1]?.rootId).toBe(ROOT_A);
+  // Promoted hover thread mention and outer row preview both retarget to olderMention.
+  const [hover] = unread.activity(CHANNEL).items ?? [];
+  expect(hover?.mention?.messageId).toBe(olderMention.id);
+  expect(hover?.mention?.preview).toBe("older @me");
+  expect(hover?.preview).toBe("older @me");
+  expect(hover?.latestMessageId).toBe(olderMention.id);
+});
+
+test("marking a channel read keeps an unheld named mention clear when loaded before the write settles and keeps a mention arriving during the save unread", async () => {
+  const unheldMentionA = mentionMsg("older unheld @me", 2_000);
+  const previewB = message(peer, CHANNEL, "latest post", 2_010);
+  const arrivedDuringSaveC = mentionMsg("late slow-clock @me", 1_990);
+  let seq = 1;
+  let rev = 1;
+  const seqById = new Map<string, number>([[previewB.id, 1]]);
+  let releaseSave: (() => void) | undefined;
+  let items: InboxItem[] = [];
+  const { store, byId, unread } = await mentionHarness({
+    rows: [
+      conversationRow(CHANNEL, {
+        unread: true,
+        preview: previewB.id,
+        createdAt: 2_010,
+      }),
+    ],
+    totals: { channel: 1, mention: 1 },
+    mentions: [unheldMentionA.id],
+    mentionsAfter: 1_000,
+    now: () => 2_010_000,
+    evidenceSeq: () => seq,
+    eventsRevision: () => rev,
+    postWriteSyncDebounceMs: 10_000,
+    events: [previewB],
+    seq: seqById,
+    request: (base) => async (path, body, signal) =>
+      body !== undefined
+        ? new Response(null, { status: 503 })
+        : base(path, body, signal),
+    configureBase: (base) => {
+      vi.spyOn(base, "markChannelRead").mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            releaseSave = () =>
+              resolve({
+                operationId: "op",
+                durability: "saved",
+                sync: "pending",
+              });
+          }),
+      );
+    },
+    inbox: () => items,
+  });
+
+  // Click Mark channel read while `unheldMentionA` is still unloaded.
+  const marking = unread.markChannelRead(CHANNEL);
+  await vi.waitFor(() => expect(releaseSave).toBeDefined());
+
+  // During the async local save, a slow-clock mention C arrives (`seq = 2 > 1`).
+  seq = 2;
+  byId.set(arrivedDuringSaveC.id, arrivedDuringSaveC);
+  seqById.set(arrivedDuringSaveC.id, seq);
+  rev++;
+
+  // Finish the local save (write gets 503, so `pendingThrough` stays active).
+  releaseSave?.();
+  await marking;
+
+  // Before the write settles, history loads `unheldMentionA` (`rev` increments),
+  // and a live post relights the channel row. `A` stays read (it was named at
+  // the click) while `C` stays unread (it arrived during the save).
+  seq = 3;
+  byId.set(unheldMentionA.id, unheldMentionA);
+  seqById.set(unheldMentionA.id, seq);
+  rev++;
+  items = [
+    mentionInbox(unheldMentionA, { unread: 0 }),
+    mentionInbox(arrivedDuringSaveC, { unread: 1 }),
+  ];
+  store.observe({
+    channelId: CHANNEL,
+    id: arrivedDuringSaveC.id,
+    pubkey: peer.pubkey,
+    createdAt: arrivedDuringSaveC.created_at,
+    broadcast: false,
+    agents: false,
+    own: false,
+    mentionsViewer: true,
+  });
+
+  const shown = unread.inbox().items;
+  expect(shown[0]?.unreadCount).toBe(0);
+  expect(shown[1]?.unreadCount).toBe(1);
+});
+
+test("automatic catchUp captures preview before save, partial markThrough uses newest-first mention order, and blocked newest Solo anchor leaves newer mention unread", async () => {
+  vi.useFakeTimers();
+  const SOLO = "6c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f";
+  const MUTED_CH = "7d4e5f6a-7b8c-4d9e-af01-2b3c4d5e6f70";
+  const mentionA = mentionMsg("older @me", 2_000);
+  const previewB = message(peer, CHANNEL, "latest post B", 2_010);
+  const arrivalC = mentionMsg("arrival C @me", 2_015);
+  const mutedOldest = mentionMsg("muted oldest @me", 2_000, {
+    channel: MUTED_CH,
+  });
+  const mutedMid = mentionMsg("muted mid @me", 2_005, { channel: MUTED_CH });
+  const mutedNewest = mentionMsg("muted newest @me", 2_010, {
+    channel: MUTED_CH,
+  });
+  const soloM1 = mentionMsg("solo older @me", 2_000, { channel: SOLO });
+  const soloM2 = mentionMsg("solo newer @me", 2_010, { channel: SOLO });
+  let soloWritten = false;
+  let seq = 2;
+  let releaseCatchUp: (() => void) | undefined;
+  const seqById = new Map<string, number>(
+    [
+      mentionA,
+      previewB,
+      mutedOldest,
+      mutedMid,
+      mutedNewest,
+      soloM1,
+      soloM2,
+    ].map((e) => [e.id, 1]),
+  );
+  let items: InboxItem[] = [
+    mentionInbox(mentionA),
+    mentionInbox(mutedOldest, { channel: MUTED_CH }),
+    mentionInbox(mutedMid, { channel: MUTED_CH }),
+    mentionInbox(mutedNewest, { channel: MUTED_CH }),
+    mentionInbox(soloM1, { channel: SOLO }),
+    mentionInbox(soloM2, { channel: SOLO }),
+  ];
+  const { store, unread } = await mentionHarness({
+    rows: [
+      conversationRow(CHANNEL, {
+        unread: true,
+        preview: previewB.id,
+        createdAt: 2_010,
+      }),
+      conversationRow(MUTED_CH, {
+        unread: false,
+        muted: true,
+        preview: mutedNewest.id,
+        createdAt: 2_010,
+      }),
+      conversationRow(SOLO, {
+        kind: "solo",
+        unread: false,
+        muted: true,
+        preview: soloM2.id,
+        createdAt: 2_010,
+      }),
+    ],
+    totals: { channel: 1, mention: 6 },
+    // Newest-first relay order: mutedNewest (0) -> mutedMid (1) -> mutedOldest (2); soloM2 -> soloM1.
+    mentions: [
+      mutedNewest.id,
+      mutedMid.id,
+      mutedOldest.id,
+      mentionA.id,
+      soloM2.id,
+      soloM1.id,
+    ],
+    mentionsAfter: 1_000,
+    now: () => 2_015_000,
+    evidenceSeq: () => seq,
+    postWriteSyncDebounceMs: 10_000,
+    events: [
+      mentionA,
+      previewB,
+      arrivalC,
+      mutedOldest,
+      mutedMid,
+      mutedNewest,
+      soloM1,
+      soloM2,
+    ],
+    seq: seqById,
+    // catchUp write retries on 503; partial markThrough applies; Solo write blocks m2 and applies m1.
+    request: (base) => async (path, body, signal) => {
+      if (body === undefined) return base(path, body, signal);
+      const list = (
+        body as {
+          intents: { target: { channel_id: string }; message_id?: string }[];
+        }
+      ).intents;
+      if (list.every((intent) => intent.target.channel_id === CHANNEL))
+        return new Response(null, { status: 503 });
+      if (list.some((intent) => intent.target.channel_id === SOLO))
+        soloWritten = true;
+      return Response.json({
+        outcomes: list.map((intent) =>
+          intent.message_id === soloM2.id ? "blocked" : "applied",
+        ),
+        rows: [],
+      });
+    },
+    configureBase: (base) => {
+      vi.spyOn(base, "reading").mockReturnValue({
+        view() {},
+        observe: async () => [],
+        catchUp: () =>
+          new Promise<boolean>((resolve) => {
+            releaseCatchUp = () => resolve(true);
+          }),
+        dispose() {},
+      });
+    },
+    inbox: () => items,
+  });
+
+  // 1. Automatic catchUp through previewB while arrivalC lands DURING the save.
+  const reader = unread.reading(CHANNEL);
+  reader.view([previewB.id], () => true);
+  const catchingUp = reader.catchUp(previewB.id);
+  await vi.waitFor(() => expect(releaseCatchUp).toBeDefined());
+
+  // arrivalC updates the row preview from previewB -> arrivalC during save.
+  seq = 3;
+  seqById.set(arrivalC.id, seq);
+  store.observe({
+    channelId: CHANNEL,
+    id: arrivalC.id,
+    pubkey: peer.pubkey,
+    createdAt: arrivalC.created_at,
+    broadcast: false,
+    agents: false,
+    own: false,
+    mentionsViewer: true,
+  });
+  items = [...items, mentionInbox(arrivalC, { unread: 1 })];
+  releaseCatchUp?.();
+  await catchingUp;
+  reader.dispose();
+
+  // mentionA stays cleared (previewB was captured before save), while arrivalC stays unread.
+  expect(unread.inbox().items[0]?.unreadCount).toBe(0);
+  expect(unread.inbox().items[6]?.unreadCount).toBe(1);
+
+  // 2. Partial markThrough through mutedMid (not the preview mutedNewest)
+  // uses newest-first order to cover mutedMid & mutedOldest while leaving mutedNewest unread.
+  await unread.markThrough(
+    { kind: "channel", channelId: MUTED_CH },
+    mutedMid.id,
+  );
+  expect(unread.inbox().items[1]?.unreadCount).toBe(0);
+  expect(unread.inbox().items[2]?.unreadCount).toBe(0);
+  expect(unread.inbox().items[3]?.unreadCount).toBe(1);
+
+  // 3. Solo timeline read sends [soloM2 (blocked), soloM1 (applied)]:
+  // soloM1 stays clear while soloM2 (whose anchor was blocked) comes back unread.
+  await unread.markTimelineRead(SOLO, [soloM1.id, soloM2.id]);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(soloWritten).toBe(true);
+  expect(unread.inbox().items[4]?.unreadCount).toBe(0);
+  expect(unread.inbox().items[5]?.unreadCount).toBe(1);
+});
+
+test("top-level thread root mentions stay out of hover threads, and non-preview untagged anchors cover older named mentions", async () => {
+  const rootMention = mentionMsg("root @me", 2_000);
+  const threadReply = replyMsg(rootMention.id, "reply", 2_010);
+  const olderThreadMention = mentionMsg("old thread @me", 2_000, {
+    root: ROOT_B,
+  });
+  const untaggedAnchor = replyMsg(ROOT_B, "untagged reply", 2_010);
+  const unseenPreview = replyMsg(ROOT_B, "newer unseen reply", 2_020);
+  const { unread } = await mentionHarness({
+    rows: [
+      conversationRow(CHANNEL, { unread: false, muted: true }),
+      threadRow(rootMention.id, CHANNEL, {
+        unread: false,
+        preview: threadReply.id,
+      }),
+      mutedThread(ROOT_B, unseenPreview.id),
+    ],
+    mentions: [rootMention.id, olderThreadMention.id],
+    mentionsAfter: 1_000,
+    now: () => 5_000_000,
+    postWriteSyncDebounceMs: 10_000,
+    writes: [applied(1)],
+    events: [
+      rootMention,
+      threadReply,
+      olderThreadMention,
+      untaggedAnchor,
+      unseenPreview,
+    ],
+    inbox: [
+      mentionInbox(threadReply, {
+        root: rootMention.id,
+        messages: [
+          { event: rootMention, mentioned: true },
+          { event: threadReply, mentioned: false },
+        ],
+        mention: mentionInbox(rootMention, { root: rootMention.id }),
+      }),
+      mentionInbox(untaggedAnchor, {
+        root: ROOT_B,
+        messages: [
+          { event: olderThreadMention, mentioned: true },
+          { event: untaggedAnchor, mentioned: false },
+        ],
+        mention: mentionInbox(olderThreadMention, { root: ROOT_B }),
+      }),
+    ],
+    activity: {},
+  });
+
+  // 1. Top-level `rootMention` does NOT promote `rootMention.id` as a thread in
+  // hover `activity.items`, instead appearing in top-level `activity.mentions`,
+  // whereas reply `olderThreadMention` promotes `ROOT_B`.
+  expect(unread.activity(CHANNEL).items?.map((t) => t.rootId)).toEqual([
+    ROOT_B,
+  ]);
+  expect(unread.activity(CHANNEL).mentions?.map((m) => m.messageId)).toEqual([
+    rootMention.id,
+  ]);
+
+  // 2. Marking ROOT_B read through untagged reply `untaggedAnchor` (neither row
+  // preview `unseenPreview` nor a named mention) covers `olderThreadMention`.
+  await unread.markThrough(
+    { kind: "thread", channelId: CHANNEL, rootId: ROOT_B },
+    untaggedAnchor.id,
+  );
+  expect(unread.inbox().items[1]?.mention?.unreadCount).toBe(0);
+});
+
+test("mark_unread from a message preserves older read mentions and restores newer ones, applied reads survive offline restart, and relay-only thread reads clear mentions", async () => {
+  const m1 = mentionMsg("older @me", 2_000);
+  const m2 = mentionMsg("newer @me", 2_010);
+  const relayReply = mentionMsg("relay-only @me", 2_020, { root: ROOT_A });
+  const { storage, base, unread } = await mentionHarness({
+    rows: [
+      conversationRow(CHANNEL, { unread: true, preview: m2.id }),
+      mutedThread(ROOT_A, relayReply.id),
+    ],
+    totals: { channel: 1, mention: 3 },
+    mentions: [relayReply.id, m2.id, m1.id],
+    mentionsAfter: 1_000,
+    postWriteSyncDebounceMs: 10_000,
+    request: (baseReq) => async (path, body, signal) => {
+      if (body !== undefined) {
+        const count = (body as { intents: unknown[] }).intents.length;
+        return Response.json(applied(count));
+      }
+      return baseReq(path, body, signal);
+    },
+    events: [m1, m2, relayReply],
+    inbox: [
+      mentionInbox(m1),
+      mentionInbox(m2),
+      mentionInbox(relayReply, { root: ROOT_A }),
+    ],
+    configureBase: (b) => {
+      vi.spyOn(b, "snapshot").mockImplementation((target) => ({
+        target,
+        observedCount: 0,
+        attentionCount: 0,
+        coverage:
+          target.kind === "thread" && target.rootId === ROOT_A
+            ? "unknown"
+            : "observed",
+        freshness: "observed",
+        manual: "none",
+      }));
+      (
+        b as unknown as {
+          prepareThreadRead: (channelId: string, rootId: string) => () => never;
+        }
+      ).prepareThreadRead = () => {
+        throw new Error("missing root");
+      };
+    },
+  });
+
+  // 1. Whole-channel read then mark newer m2 unread: m1 stays read, only m2 returns unread.
+  await unread.markChannelRead(CHANNEL);
+  expect(
+    unread
+      .inbox()
+      .items.slice(0, 2)
+      .map((i) => i.unreadCount),
+  ).toEqual([0, 0]);
+  await unread.markUnreadLocal({
+    kind: "message",
+    channelId: CHANNEL,
+    messageId: m2.id,
+  });
+  expect(
+    unread
+      .inbox()
+      .items.slice(0, 2)
+      .map((i) => i.unreadCount),
+  ).toEqual([0, 1]);
+
+  // 2. Read m2 individually then mark older m1 unread: both m1 and newer m2 return unread.
+  await unread.markMessageRead(CHANNEL, m2.id);
+  expect(
+    unread
+      .inbox()
+      .items.slice(0, 2)
+      .map((i) => i.unreadCount),
+  ).toEqual([0, 0]);
+  await unread.markUnreadLocal({
+    kind: "message",
+    channelId: CHANNEL,
+    messageId: m1.id,
+  });
+  expect(
+    unread
+      .inbox()
+      .items.slice(0, 2)
+      .map((i) => i.unreadCount),
+  ).toEqual([1, 1]);
+
+  // 3. Relay-only thread prepareThreadRead (when root isn't loaded locally) clears its mention immediately.
+  const finish = unread.prepareThreadRead?.(CHANNEL, ROOT_A);
+  expect(finish).toBeDefined();
+  await finish?.();
+  expect(unread.inbox().items[2]?.unreadCount).toBe(0);
+
+  // 4. Offline restart after applied read (before post-write `since`) keeps relayReply read on disk.
+  const offlineStore = createTestStore({
+    host: {
+      request: async () => new Response(null, { status: 503 }),
+    },
+    storage,
+    carried: true,
+    nipRsSettled: true,
+  });
+  await offlineStore.whenHydrated();
+  offlineStore.settleCarryover();
+  expect(offlineStore.snapshot().mentions).toEqual([m2.id, m1.id]);
+  expect(offlineStore.snapshot().totals?.mention).toBe(2);
+  const offlineUnread = createActivityUnread({
+    base,
+    store: offlineStore,
+    viewer: me.pubkey,
+    event: (id) =>
+      id === m1.id
+        ? m1
+        : id === m2.id
+          ? m2
+          : id === relayReply.id
+            ? relayReply
+            : undefined,
+    seen: nothingSeen,
+    markChannelsReadThrough: noBatch,
+  });
+  expect(offlineUnread.inbox().items[2]?.unreadCount).toBe(0);
 });

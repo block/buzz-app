@@ -461,13 +461,12 @@ export function createTabs({
     };
     // The env control to focus once rows re-render, after Add or Remove.
     const env = useRef<HTMLFieldSetElement>(null);
-    // After a sign-in works its button goes with the result; Check stays.
+    // After a sign-in works its button goes with the result; Check stays,
+    // and holds focus until it leaves, even while unsaved edits disable it.
     const checkButton = useRef<HTMLButtonElement>(null);
     const [focusCheck, setFocusCheck] = useState(false);
     useEffect(() => {
-      if (!focusCheck) return;
-      checkButton.current?.focus();
-      setFocusCheck(false);
+      if (focusCheck) checkButton.current?.focus();
     }, [focusCheck]);
     const [focusing, setFocusing] = useState<string>();
     useEffect(() => {
@@ -571,8 +570,10 @@ export function createTabs({
       setSigningWith(methodId);
       setSignInError("");
       setSignInStatus("Waiting for you to finish signing in…");
+      let succeeded = false;
       try {
         await signIn(saved, methodId, controller.signal);
+        succeeded = true;
         // Check again only for the launch and tab that signed in.
         if (!controller.signal.aborted) {
           const active = document.activeElement;
@@ -597,7 +598,7 @@ export function createTabs({
           // Only from Cancel: someone who moved on keeps their place.
           const active = document.activeElement;
           if (
-            controller.signal.aborted &&
+            !succeeded &&
             (!active ||
               active === document.body ||
               active.hasAttribute("data-sign-in-cancel"))
@@ -889,6 +890,8 @@ export function createTabs({
                   signingIn
                 }
                 ref={checkButton}
+                focusableWhenDisabled={focusCheck}
+                onBlur={() => setFocusCheck(false)}
                 onClick={runCheck}
               >
                 Check

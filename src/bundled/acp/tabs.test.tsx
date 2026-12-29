@@ -410,6 +410,62 @@ it("moves focus to Check when a sign-in succeeds while Cancel has focus", async 
   expect(button).toHaveFocus();
 });
 
+it("returns focus from Cancel to the method when a sign-in fails", async () => {
+  const check = vi.fn(async (_: Config) => ({
+    signIn: [{ id: "oauth", name: "Google" }],
+    reason: "",
+  }));
+  let fail!: (reason: Error) => void;
+  const signIn = vi.fn(
+    () =>
+      new Promise<void>((_resolve, reject) => {
+        fail = reject;
+      }),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  const google = await screen.findByRole("button", { name: "Sign in: Google" });
+  await userEvent.click(google);
+  screen.getByRole("button", { name: "Cancel" }).focus();
+  fail(new Error("Sign-in timed out. Try again."));
+  expect(await screen.findByText(/Sign-in failed/)).toBeVisible();
+  await waitFor(() => expect(google).toHaveFocus());
+});
+
+it("moves focus to Check after a sign-in even while edits disable it", async () => {
+  const check = vi
+    .fn<(_: Config) => Promise<string | SignInNeeded>>()
+    .mockResolvedValueOnce({
+      signIn: [{ id: "oauth", name: "Google" }],
+      reason: "",
+    })
+    .mockResolvedValue(READY);
+  let finish!: () => void;
+  const signIn = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  const google = await screen.findByRole("button", { name: "Sign in: Google" });
+  await userEvent.click(google);
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Arguments" }),
+    "{End}\n--force",
+  );
+  google.focus();
+  finish();
+  expect(await screen.findByText(READY)).toHaveAttribute("role", "status");
+  expect(button).toHaveFocus();
+  expect(button).toHaveAttribute("aria-disabled", "true");
+});
+
 it("returns focus from Cancel to a method an edit has disabled, which can't sign in again", async () => {
   const check = vi.fn(async (_: Config) => ({
     signIn: [{ id: "oauth", name: "Google" }],

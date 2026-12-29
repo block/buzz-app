@@ -2235,16 +2235,12 @@ export class AgentRunners {
         if (other.member.pubkey === pubkey) void this.drain(other);
     }
   }
-  /** Keeps every turn and waiting mention interrupted from now on, as the
-   * host stops, so they resume as after a crash. */
-  keepInterrupted() {
-    this.keepingInterrupted = true;
-  }
   /** As the host stops: its agents leaving `running` now were cut off by
-   * it, and with `keep` their turns resume at its next start. */
+   * it, and with `keep` every turn and waiting mention stays interrupted,
+   * to resume at its next start as after a crash. */
   stopping(keep: boolean) {
     this.hostStopping = true;
-    if (keep) this.keepInterrupted();
+    if (keep) this.keepingInterrupted = true;
   }
   /** Retires every runner, as when the host stops. */
   clear() {

@@ -233,6 +233,9 @@ type Receipt = Pick<Delivery, "step" | "acknowledged" | "superseded"> & {
   published?: () => void;
   /** Its destination got a final reply in a run spanning destinations. */
   answered?: boolean;
+  /** The conversation Pi placed it in, so a final reply there covers it even
+   * after a later request took its destination. */
+  placed?: number;
   /** Whether the stopping host cut its mention off (`Delivery.hostStop`). */
   hostStop?: Delivery["hostStop"];
   /** Its prompt, built when Pi is ready to submit it: with the instructions
@@ -1479,6 +1482,14 @@ export class PiRuntime {
         receipt.answered = true;
         receipt.published?.();
       }
+      // Earlier requests it replaced there were answered by it too.
+      if (final)
+        for (const receipt of entry?.receipts.values() ?? [])
+          if (
+            receipt.placed === call.conversation &&
+            (!where || receipt.scope === where)
+          )
+            receipt.answered = true;
       const ended = final && receipts.every(({ answered }) => answered);
       return {
         content: content(reply),
@@ -1505,6 +1516,7 @@ export class PiRuntime {
     if (event.type === "placed") {
       const receipt = entry.receipts.get(event.request);
       if (!receipt) return;
+      receipt.placed = event.conversation;
       active ??= new Map();
       entry.active.set(event.conversation, active);
       const before = active.get(receipt.scope);

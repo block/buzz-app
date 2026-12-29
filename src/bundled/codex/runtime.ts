@@ -4263,18 +4263,20 @@ export class CodexRuntime {
    * Posted as it retires them, while it can still publish. */
   private reportHostStop(entry: Entry) {
     const owed = new Map<string, Request>();
+    const dropped = [...entry.waiting];
     for (const { active, queued } of entry.lanes.values())
-      for (const request of [
+      dropped.push(
         ...(active && !active.finished && !active.stopped
-          ? active.requests.filter((taken) => taken.finalDelivery !== true)
+          ? active.requests
           : []),
         ...queued.map((next) => next.request),
-      ])
-        if (request.hostStop?.() === "warn")
-          owed.set(
-            `${request.conversation.channelId}/${request.replyRoot ?? ""}`,
-            request,
-          );
+      );
+    for (const request of dropped)
+      if (request.finalDelivery !== true && request.hostStop?.() === "warn")
+        owed.set(
+          `${request.conversation.channelId}/${request.replyRoot ?? ""}`,
+          request,
+        );
     for (const request of owed.values())
       void this.publish(request, HOST_STOPPED_REPORT).catch((failure) =>
         console.warn("Codex could not say the host stopped", failure),

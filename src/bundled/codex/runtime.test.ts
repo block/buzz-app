@@ -16393,3 +16393,43 @@ it("says once in a thread that the stopping host dropped mentions it won't resum
     }
   }
 });
+
+it("says the stopping host dropped a mention still waiting to steer its channel's turn", async () => {
+  const f = fixture();
+  const steering = deferred<void>();
+  f.held.set("turn/steer", steering.promise);
+  const other = "e".repeat(64);
+  try {
+    const run = (content: string, thread: string) => {
+      const d = f.delivery(content, thread);
+      return f.runtime.run({
+        ...d,
+        config: { ...(d.config as object), scope: "channel" },
+        hostStop: () => "warn",
+      } as Delivery);
+    };
+    await run("@Codex first", root);
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    void run("@Codex second", other);
+    await vi.waitFor(() =>
+      expect(
+        f.sent.filter((wire) => wire.method === "turn/steer"),
+      ).toHaveLength(1),
+    );
+    void f.runtime.retire(pubkey);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const posted = f.publish.mock.calls.map(
+      ([event]) => event as { content: string; tags: string[][] },
+    );
+    expect(posted.map(({ content }) => content)).toEqual([
+      HOST_STOPPED_REPORT,
+      HOST_STOPPED_REPORT,
+    ]);
+    expect(
+      posted.map(({ tags }) => tags.find(([name]) => name === "e")?.[1]).sort(),
+    ).toEqual([root, other].sort());
+  } finally {
+    steering.resolve();
+    f.runtime.dispose();
+  }
+});

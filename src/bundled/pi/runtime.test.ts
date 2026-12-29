@@ -6220,25 +6220,100 @@ it.each([undefined, "resume", "warn"] as const)(
   },
 );
 
-it("says nothing for a mention already answered as the host stops", async () => {
+it("says nothing as the host stops for mentions a final reply already answered", async () => {
   const closing = deferred<unknown>();
-  const answered = deferred<unknown>();
   const f = setup({
-    wait: () => answered.promise,
+    wait: () => new Promise(() => {}),
     abort: () => ({}),
     close: () => closing.promise,
   });
-  const turn = f.deliver(
-    { type: "mention", event: reply("2", "@Pi look") },
-    { hostStop: () => "warn" },
-  );
-  await turn.run;
-  answered.resolve({ status: "done", answer: 5, text: "Done." });
-  await f.settled(turn);
+  const hostStop = () => "warn" as const;
+  const [first, second] = [reply("2", "@Pi look"), reply("3", "@Pi also")];
+  for (const event of [first, second])
+    await f.deliver({ type: "mention", event }, { hostStop }).run;
+  await vi.waitFor(() => expect(f.host.requests("deliver")).toHaveLength(2));
+  for (const [request, entry] of [
+    [first.id, 1],
+    [second.id, 2],
+  ] as const)
+    f.runtime.event({
+      agent: self,
+      conversation: CONVERSATION,
+      type: "placed",
+      request,
+      entry,
+    });
+  const sent = await f.host.processes[0]?.tool({
+    agent: self,
+    conversation: CONVERSATION,
+    context: { channel, root: root.id },
+    name: "send",
+    arguments: {
+      audience: "everyone",
+      final: true,
+      text: "Done",
+      reply: root.id,
+    },
+  });
+  expect(sent?.result).toMatchObject({ final: true });
   const before = f.published.length;
   const retired = f.runtime.retire(self);
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(f.published.slice(before)).toEqual([]);
+  closing.resolve({});
+  await retired;
+});
+
+it("says a stopping host dropped a mention only where its run has no final reply yet", async () => {
+  const closing = deferred<unknown>();
+  const f = setup({
+    wait: () => new Promise(() => {}),
+    abort: () => ({}),
+    close: () => closing.promise,
+  });
+  const config = { ...DEFAULT_CONFIG, scope: "channel" as const };
+  const threaded = reply("2", "@Pi threaded");
+  const top = message("3", "@Pi top", {
+    tags: [
+      ["h", channel],
+      ["p", self],
+    ],
+  });
+  const hostStop = () => "warn" as const;
+  await f.deliver({ type: "mention", event: threaded }, { config, hostStop })
+    .run;
+  await f.deliver({ type: "mention", event: top }, { config, hostStop }).run;
+  await vi.waitFor(() => expect(f.host.requests("deliver")).toHaveLength(2));
+  for (const [request, entry] of [
+    [threaded.id, 1],
+    [top.id, 2],
+  ] as const)
+    f.runtime.event({
+      agent: self,
+      conversation: CONVERSATION,
+      type: "placed",
+      request,
+      entry,
+    });
+  const sent = await f.host.processes[0]?.tool({
+    agent: self,
+    conversation: CONVERSATION,
+    context: { channel, root: root.id },
+    name: "send",
+    arguments: {
+      audience: "everyone",
+      final: true,
+      text: "Thread reply",
+      reply: root.id,
+    },
+  });
+  expect(sent?.result).not.toMatchObject({ final: true });
+  const before = f.published.length;
+  const retired = f.runtime.retire(self);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const warned = f.published.slice(before);
+  expect(warned.map(({ content }) => content)).toEqual([HOST_STOPPED_REPORT]);
+  expect(warned[0]?.tags).not.toContainEqual(["e", root.id, "", "reply"]);
   closing.resolve({});
   await retired;
 });

@@ -7882,3 +7882,45 @@ it("says a stopping host cut a turn off once where it replies, nothing when it r
     else expect(posted[0]).toContain("I couldn't finish that: ");
   }
 });
+
+it.each([
+  [true, 1],
+  [false, 2],
+] as const)(
+  "warns only threads a shared turn has not given a final reply (final %s)",
+  async (final, warnings) => {
+    const [one, two] = [message("1", "First"), message("2", "Second")];
+    const reply = (id: string, root: { id: string }) =>
+      message(id, "@Claude look", {
+        tags: [
+          ["h", channel],
+          ["e", root.id, "", "reply"],
+          ["p", self],
+        ],
+      });
+    const [a, b] = [reply("3", one), reply("4", two)];
+    const f = setup([one, two, a, b], { hold: true });
+    f.agent.query.mockImplementation(async () => [one]);
+    const config = { ...DEFAULT_CONFIG, scope: "channel" as const };
+    for (const event of [a, b])
+      await f.deliver(
+        { type: "mention", event },
+        { config, hostStop: () => "warn" },
+      );
+    await flush(10);
+    const claude = f.claudes().find((process) => process.prompts.length);
+    const sent = (await mcp(claude, 1, "tools/call", {
+      name: "send",
+      arguments: { text: "Done", audience: "everyone", final, reply: one.id },
+    })) as { isError?: boolean } | undefined;
+    expect(sent?.isError).not.toBe(true);
+    const before = f.published.length;
+    for (const process of f.claudes())
+      if (process.prompts.length) process.exit(143);
+    await flush(20);
+    const warned = f.published.slice(before);
+    expect(warned.map(({ content }) => content)).toEqual(
+      Array(warnings).fill(HOST_STOPPED_REPORT),
+    );
+  },
+);

@@ -95,6 +95,7 @@ import type { Host, HostFileWrites } from "../../features/host/service";
 import type { EventData } from "../../features/relay/events";
 import type { ChannelLabel } from "../../features/channels/channel-icon";
 import { threadReference } from "../../features/relay/thread-reference";
+import { FinalReplies } from "../../features/agent-harness/final-replies";
 import { turnChannel, turnOf } from "../../features/agent-harness/plugin-wake";
 import type { ClaudeModel, Settled, Spawn, ToolServer } from "./claude";
 import { type ClaudeNative, until } from "./native";
@@ -402,6 +403,8 @@ export class ClaudeRuntime {
   private readonly confirmedRemote = new Set<AgentKey>();
   /** Where a stopping host's warning was posted, once for each place. */
   private readonly hostStopped = new Set<string>();
+  /** Which mentions a final reply answered, for a stopping host's warning. */
+  private readonly finalReplies = new FinalReplies();
   private readonly remote = new Map<
     string,
     {
@@ -1931,7 +1934,17 @@ export class ClaudeRuntime {
           activityScope: topLevel ? channel : replyRoot,
           ...(step ? { step } : {}),
           ...(action ? { action } : {}),
-          delivered: () => acceptProject?.(),
+          delivered: () => {
+            acceptProject?.();
+            if (hostStop && !mention)
+              mention = this.finalReplies.add(
+                key,
+                channel,
+                topLevel
+                  ? undefined
+                  : (threadReference(event)?.rootId ?? event.id),
+              );
+          },
           ...(acknowledged ? { acknowledged } : {}),
           accepted: () => {
             // A background continuation can use the tools after the prompt
@@ -2036,6 +2049,8 @@ export class ClaudeRuntime {
       ),
     );
     this.notify();
+    let mention: ReturnType<FinalReplies["add"]> | undefined;
+    void done.finally(() => mention?.settle());
     this.watch(done, async (error) => {
       if (!error) return;
       // A turn the stopping host cut off resumes, or says why it stopped once
@@ -2043,6 +2058,8 @@ export class ClaudeRuntime {
       const stopped = hostStop?.();
       if (stopped === "resume") return;
       if (stopped === "warn") {
+        // A final reply already answered it in a turn another still holds.
+        if (mention?.answered()) return;
         const where = `${agent.key}:${channel}:${topLevel ? "" : (route?.parent ?? threadReference(event)?.rootId ?? event.id)}`;
         if (this.hostStopped.has(where)) return;
         this.hostStopped.add(where);
@@ -2706,7 +2723,9 @@ export class ClaudeRuntime {
         const toolContext = conversation
           ? entry.contexts.get(conversation)
           : undefined;
-        const handle = toolContext?.handle ?? entry.handle;
+        const given = toolContext?.handle ?? entry.handle;
+        const noted = given && this.finalReplies.call(conversation, given);
+        const handle = noted?.handle;
         const client = () =>
           handle &&
           appClient(handle, {
@@ -2765,8 +2784,10 @@ export class ClaudeRuntime {
           result &&
           !result.isError &&
           isFinalMessage(call.params?.name, call.params?.arguments)
-        )
+        ) {
           published?.();
+          noted?.answer();
+        }
         return reply;
       };
     const saved = this.savedSessions(agent);

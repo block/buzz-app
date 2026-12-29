@@ -1031,6 +1031,7 @@ type Ending =
   | "finished in grace"
   | "cut off in grace"
   | "failed in grace"
+  | "stopped in grace"
   | "stopped, crashed";
 
 /** A host resuming without asking, on a state file, runs A while B waits,
@@ -1199,6 +1200,16 @@ async function restartedHost(
       finish({ ok: false, error: "The session was closed" });
       await settle();
     }
+    if (ending === "stopped in grace") {
+      // Its owner stops A as the host stops; its harness then reports it
+      // failed, asking whether the host cut it off.
+      const [work] = first.activity.reader.work();
+      if (work) await first.activity.reader.interrupt?.(work);
+      disconnect();
+      keptAnswers.stopping = current?.hostStop?.();
+      finish({ ok: false, error: "The session was closed" });
+      await settle();
+    }
     await first.ctx.fiber.dispose();
   }
   // The operator unset the variable before this start.
@@ -1280,6 +1291,12 @@ it("tells a harness whether its stopping host keeps a mention it cut off", async
   // Resumed once and stopped again, it isn't resumed a second time.
   await restartedHost("kept twice");
   expect(keptAnswers.again).toBe("warn");
+  // Not one its owner stopped.
+  expect(await restartedHost("stopped in grace")).not.toContain("a");
+  expect(keptAnswers).toMatchObject({
+    running: undefined,
+    stopping: undefined,
+  });
 });
 
 it("forgets a host's stopped mentions unless it keeps them", async () => {

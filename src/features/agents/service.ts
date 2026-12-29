@@ -882,8 +882,6 @@ export function agentRestartControls(service: AgentsService) {
   return {
     hasPendingWork: () => runners.hasPendingWork(),
     holdStarts: () => runners.holdStarts(),
-    /** As a host that resumes interrupted turns stops. */
-    keepInterrupted: () => runners.keepInterrupted(),
     /** As the host stops; with `keep`, its turns resume at its next start. */
     stopping: (keep: boolean) => runners.stopping(keep),
     holdForRestart: () => prepareAgentRestart(service),

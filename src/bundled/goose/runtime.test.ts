@@ -8261,3 +8261,85 @@ it("says a stopping host cut a turn off, nothing when it resumes, and the failur
     }
   }
 });
+
+it.each([
+  ["warns for a dropped mention whose steer will resume", "warn", "resume", 1],
+  ["warns once in each thread a channel session drops", "warn", "warn", 2],
+] as const)("%s", async (_name, first, second, threads) => {
+  const one = message("1", "First thread");
+  const two = threads === 1 ? one : message("2", "Second thread");
+  const reply = (id: string, root: EventData): RelayEvent =>
+    message(id, "@Gander", {
+      tags: [
+        ["h", channel],
+        ["e", root.id, "", "reply"],
+        ["p", self],
+      ],
+    });
+  const f = setup({ scope: "channel", hold: true });
+  try {
+    await f.deliver(reply("3", one), { hostStop: () => first });
+    await flush(100);
+    await f.deliver(reply("4", two), { hostStop: () => second });
+    await flush(100);
+    expect(f.goose()?.turns[0]?.steered).toHaveLength(1);
+    await f.runtime.retire(f.agent.key);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(f.published.map(({ content }) => content)).toEqual(
+      Array(threads).fill(HOST_STOPPED_REPORT),
+    );
+    expect(
+      f.published.map(({ tags }) => tags.find(([name]) => name === "e")?.[1]),
+    ).toEqual(threads === 1 ? [one.id] : [one.id, two.id]);
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
+it.each([
+  [true, 1],
+  [false, 2],
+] as const)(
+  "warns only threads a shared turn has not given a final reply (final %s)",
+  async (final, warnings) => {
+    const one = message("1", "First thread");
+    const two = message("2", "Second thread");
+    const reply = (id: string, root: EventData): RelayEvent =>
+      message(id, "@Gander", {
+        tags: [
+          ["h", channel],
+          ["e", root.id, "", "reply"],
+          ["p", self],
+        ],
+      });
+    const f = setup({ scope: "channel", hold: true });
+    f.agent.query.mockImplementation(async () => [one]);
+    try {
+      await f.deliver(reply("3", one), { hostStop: () => "warn" });
+      await flush(100);
+      await f.deliver(reply("4", two), { hostStop: () => "warn" });
+      await flush(100);
+      const process = f.goose();
+      expect(process?.turns[0]?.steered).toHaveLength(1);
+      const id = process?.turns[0]?.sessionId;
+      if (!process || !id) throw new Error("Missing turn");
+      const sent = await process.mcp(id, "tools/call", {
+        name: "send",
+        arguments: { text: "Done", audience: "everyone", final, reply: one.id },
+      });
+      expect(sent).not.toMatchObject({ result: { isError: true } });
+      const before = f.published.length;
+      await f.runtime.retire(f.agent.key);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const warned = f.published.slice(before);
+      expect(warned.map(({ content }) => content)).toEqual(
+        Array(warnings).fill(HOST_STOPPED_REPORT),
+      );
+      expect(
+        warned.map(({ tags }) => tags.find(([name]) => name === "e")?.[1]),
+      ).toEqual(final ? [two.id] : [one.id, two.id]);
+    } finally {
+      f.runtime.dispose();
+    }
+  },
+);

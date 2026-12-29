@@ -1,4 +1,4 @@
-import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
+import { RESUMED_PROMPTS } from "../../buzz-mcp/prompt";
 import { parsePatch } from "../../shared/diffs/parse";
 import { plainText, shortText } from "../markdown/plain-text";
 import {
@@ -1050,7 +1050,7 @@ type Asked = Readonly<{ ids: readonly string[]; again: boolean }>;
 /** Kept by turn, so a live refresh reads only the turns it changed. */
 const askedOf = new WeakMap<TranscriptTurn, readonly Asked[]>();
 /** The messages each of a turn's prompts gave, and whether Buzz gave them
- * again (`RESUMED_PROMPT`); its opening prompt, not a steer, comes first. */
+ * again (`RESUMED_PROMPTS`); its opening prompt, not a steer, comes first. */
 function asked(turn: TranscriptTurn) {
   const kept = askedOf.get(turn);
   if (kept) return kept;
@@ -1060,7 +1060,8 @@ function asked(turn: TranscriptTurn) {
           ids: promptEventIds(item.sections),
           // Text outside any section is Buzz's own: messages are quoted.
           again: item.sections.some(
-            ({ tag, body }) => tag === "text" && body.includes(RESUMED_PROMPT),
+            ({ tag, body }) => tag === "text" &&
+              RESUMED_PROMPTS.some((note) => body.includes(note)),
           ),
         }
       : [],

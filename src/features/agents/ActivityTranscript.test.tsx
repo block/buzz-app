@@ -19,7 +19,7 @@ import { readerInputs } from "../profiles/target";
 import type { ToolItem, TranscriptTurn } from "./activity-transcript";
 import { activityTranscript, promptSections } from "./activity-transcript";
 import { withSessionPrompts } from "./session-prompts";
-import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
+import { RESUMED_PROMPT, RESUMED_PROMPTS } from "../../buzz-mcp/prompt";
 import { eventBody } from "../agent-harness/turn-records";
 import { codexTurns } from "../../bundled/codex/transcript";
 import { restoreRecordedTools } from "../../bundled/codex/recorded-tools";
@@ -1906,7 +1906,7 @@ it("keeps automated turns expanded when they post, edit, fail, have a running to
 
 it("shows which turn a restart interrupted, which one carries it on, and what never finished", () => {
   const eventId = "a".repeat(64);
-  const request = (id: string, resumed = false) => {
+  const request = (id: string, resumed = false, note = RESUMED_PROMPT) => {
     const framed = `<buzz-event>\n${JSON.stringify({ id: eventId, kind: 9, content: "Fix it" })}\n</buzz-event>`;
     return {
       id,
@@ -1914,7 +1914,7 @@ it("shows which turn a restart interrupted, which one carries it on, and what ne
       type: "prompt" as const,
       text: "Fix it",
       sections: promptSections(
-        resumed ? `${framed}\n\n${RESUMED_PROMPT}` : framed,
+        resumed ? `${framed}\n\n${note}` : framed,
       ),
       steer: false,
     };
@@ -1963,6 +1963,15 @@ it("shows which turn a restart interrupted, which one carries it on, and what ne
   expect(turn("t-stopped").queryByText("Completed")).toBeNull();
   expect(turn("t-again").getByText("Resumed")).toBeVisible();
   expect(turn("t-again").getByText("Running")).toBeVisible();
+
+  // A transcript saved with an earlier build's note is still resumed.
+  const earlier = {
+    ...again,
+    items: [request("p2", true, RESUMED_PROMPTS[1]), ...again.items.slice(1)],
+  };
+  rerender(show([stopped, earlier], true));
+  expect(turn("t-again").getByText("Resumed")).toBeVisible();
+  rerender(show([stopped, resumed], true));
 
   // ACP replays date the latest turn's end while it still works.
   rerender(show([stopped, { ...resumed, endedAt: LIVE_AT + 9000 }], true));

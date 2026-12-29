@@ -800,7 +800,7 @@ test.describe("Inline", () => {
     await expect(scroller).not.toHaveAttribute("data-positioning");
     // Wait for the older page to finish loading and reveal the held root.
     await expect(panel.locator("[data-held-root]")).toHaveCount(0);
-    await settle(page);
+    await settle(page, scroller);
 
     const unreadReply = panel.getByText("Newest unread reply", { exact: true });
     await expect(line).toBeInViewport();

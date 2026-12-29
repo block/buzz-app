@@ -5675,31 +5675,38 @@ export function createChannelStore(
       else void restore().then(() => discover());
     });
   }
+  /** `attempt`, run again once if losing access to a channel cancelled it.
+   * Losing access to any channel cancels every read under way, and
+   * readDirectory restarts for it too. Further changes and network failures
+   * keep the caller's retry. */
+  async function restartOnce<T>(
+    attempt: () => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const generation = epoch;
+    try {
+      return await attempt();
+    } catch (error) {
+      if (
+        !disposed &&
+        !signal?.aborted &&
+        isAbort(error) &&
+        generation !== epoch &&
+        revokedEpoch === epoch
+      )
+        return attempt();
+      throw error;
+    }
+  }
   /** The community's groups, oldest first, up to `GROUP_LISTING_MAX` read a
    * page at a time through the relay's `(until, before_id)` cursor, or the
    * groups `ids` names. The relay leaves groups out of every read that does not ask
    * for them by type, so this is their only listing. Matches become readable
    * through `get`; they never enter `list()`. */
-  async function findGroups(
+  function findGroups(
     settings?: ChannelReadOptions & { ids?: readonly string[] },
   ): Promise<readonly ChannelSummary[]> {
-    const generation = epoch;
-    try {
-      return await readGroups(settings);
-    } catch (error) {
-      // Losing access to any channel cancels every read under way. One such
-      // change restarts this one, as readDirectory does; further changes and
-      // network failures keep the caller's retry.
-      if (
-        !disposed &&
-        !settings?.signal?.aborted &&
-        isAbort(error) &&
-        generation !== epoch &&
-        revokedEpoch === epoch
-      )
-        return readGroups(settings);
-      throw error;
-    }
+    return restartOnce(() => readGroups(settings), settings?.signal);
   }
   /** One attempt at `findGroups`; an access change meanwhile cancels it. */
   async function readGroups(
@@ -5927,10 +5934,11 @@ export function createChannelStore(
   ): Promise<readonly ChannelSummary[]> {
     if (disposed || !transport || !discovery || options.cachedOnly)
       throw new Error("Relay is unavailable");
-    const metadata = await readMentionableMetadata(transport, {
-      ...settings,
-      fresh: true,
-    });
+    const relay = transport;
+    const metadata = await restartOnce(
+      () => readMentionableMetadata(relay, { ...settings, fresh: true }),
+      settings?.signal,
+    );
     const ids = [
       ...new Set(
         metadata.flatMap((event) => {

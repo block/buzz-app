@@ -23654,6 +23654,55 @@ it("picks no group while editing a scheduled message, which keeps its original t
   ).toBeNull();
 });
 
+it("opens a scheduled message with a mentioned group's handle as text, never as a person who shares it", () => {
+  const g = groupChips(async () => [designGroup([first.pubkey])]);
+  g.h.setProfiles(
+    new Map([
+      [
+        first.pubkey,
+        {
+          name: "Mic",
+          verified: {
+            status: "checked" as const,
+            username: "design",
+            displayName: "Mic",
+            issuerLabel: "Directory",
+            verifiedAt: 1,
+            multipleIssuers: false,
+          },
+        },
+      ],
+    ]),
+  );
+  const at = Math.floor(Date.now() / 1000) + 3600;
+  act(() =>
+    requestScheduledEdit({
+      id: "a".repeat(32),
+      eventId: "e",
+      createdAt: at - 3600,
+      generation: 1,
+      state: "pending",
+      sendAt: at,
+      channelId: "channel",
+      message: {
+        id: "m",
+        pubkey: "p",
+        created_at: at,
+        kind: 9,
+        tags: [
+          ["h", "channel"],
+          ["p", first.pubkey],
+          ["g", g.id],
+        ],
+        content: "@design can you look",
+      },
+    }),
+  );
+  expect(screen.getByText(/Editing message scheduled for/)).toBeInTheDocument();
+  expect(g.h.input()).toHaveValue("@design can you look");
+  expect(within(g.h.input()).queryAllByRole("img")).toEqual([]);
+});
+
 /** A mention provider the test publishes for, over the real `@` syntax. */
 function mountPendingMention(
   options: Partial<MessageComposerProps> = {},

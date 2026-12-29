@@ -2385,6 +2385,71 @@ it("finds mentionable groups by their marker, keeping only groups with the flag"
   expect(found[0]?.members).toHaveLength(1);
 });
 
+it.each(["access loss", "second access loss", "failed read"])(
+  "restarts the mentionable groups search once after losing another channel: %s",
+  async (then) => {
+    const h = setup({}, { groups: true, mentionableGroups: true });
+    h.channels.ensureList();
+    (await h.next(39002)).respond([
+      roster(relay, "one", [viewer.pubkey], 10),
+      roster(relay, "two", [viewer.pubkey], 10),
+    ]);
+    (await h.next(39000)).respond([
+      metadata(relay, "one", "One"),
+      metadata(relay, "two", "Two"),
+    ]);
+    await h.settled();
+    const id = "50000000-0000-4000-8000-000000000001";
+    const group = metadata(relay, id, "Design", 1_700_000_000, [
+      ["public"],
+      ["t", "group"],
+      ["t", "mentionable"],
+      ["handle", "design"],
+      ["mentionable"],
+    ]);
+    const search = { "#t": ["mentionable"], limit: 100 };
+    const done = h.channels.findMentionableGroups?.();
+    assert.exists(done);
+    const outcome = done.then(
+      (groups) => groups.map(({ handle }) => handle),
+      (error: Error) => error.message,
+    );
+    const first = await h.next(39000);
+    expect(first.filters[0]).toMatchObject(search);
+    if (then === "failed read") {
+      // A read that fails by itself is the caller's to retry.
+      first.fail(new Error("Relay read failed"));
+      expect(await outcome).toBe("Relay read failed");
+      expect(h.pending).toHaveLength(0);
+      return;
+    }
+    h.emit([roster(relay, "one", [], 11)]);
+    const again = await h.next(39000);
+    expect(again.filters[0]).toMatchObject(search);
+    if (then === "second access loss") {
+      h.emit([roster(relay, "two", [], 11)]);
+      expect(await outcome).toBe("Relay read cancelled");
+      expect(h.pending).toHaveLength(0);
+      return;
+    }
+    again.respond([group]);
+    (await h.next(39000)).respond([group]);
+    (await h.next(39002)).respond([
+      signed(relay, {
+        kind: 39002,
+        content: "",
+        tags: [
+          ["d", id],
+          ["t", "group"],
+          ["p", keypair().pubkey, "", "owner"],
+        ],
+      }),
+    ]);
+    (await h.next(39000)).respond([group]);
+    expect(await outcome).toEqual(["design"]);
+  },
+);
+
 it("pages mentionable groups past the first 100, so the 101st can be picked", async () => {
   const h = setup({}, { groups: true, mentionableGroups: true });
   h.channels.ensureList();

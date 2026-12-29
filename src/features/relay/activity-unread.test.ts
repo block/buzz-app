@@ -177,6 +177,7 @@ async function setup(
     store,
     viewer: me.pubkey,
     event: (id) => byId.get(id),
+    eventsRevision: () => 0,
     seen: nothingSeen,
     markChannelsReadThrough: noBatch,
   });
@@ -855,6 +856,7 @@ test("display local keeps base UI reads while still sending dwell mark_read", as
     store: h.store,
     viewer: me.pubkey,
     event: (id) => h.event.get(id),
+    eventsRevision: () => 0,
     seen: nothingSeen,
     display: "local",
     markChannelsReadThrough: noBatch,
@@ -1517,7 +1519,7 @@ test("messages that tag you read together while the row lists unread are not res
 });
 
 test("empty relay conversations disallow Mark as unread until a message or read anchor exists", async () => {
-  const SOLO = "11111111-2222-3333-4444-555555555555";
+  const SOLO = "11111111-2222-3333-abcd-555555555555";
   const AGENTS_ONLY = "22222222-3333-4444-5555-666666666666";
   const agentMsgId = hex("9");
   const emptyChannel = {
@@ -1661,6 +1663,7 @@ test("empty relay conversations disallow Mark as unread until a message or read 
     store: h.store,
     viewer: me.pubkey,
     event: () => undefined,
+    eventsRevision: () => 0,
     seen: nothingSeen,
     display: "local",
     markChannelsReadThrough: async () => ({ stale: new Set() }),

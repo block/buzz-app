@@ -106,36 +106,29 @@ function relayContributions(
     known++;
   }
   const listed = { channel: 0, dm: 0, solo: 0, thread: 0 };
-  const missing = new Set(dms);
-  let partial = rows.size >= LIST_MAX_ROWS;
+  const missing =
+    !visibilityKnown && rows.size >= LIST_MAX_ROWS ? new Set(dms) : undefined;
+  let unplacedDms = 0;
   for (const row of rows.values()) {
-    if (row.kind === "dm") missing.delete(row.channelId);
+    if (row.kind === "dm") missing?.delete(row.channelId);
     if (!row.unread || hidden.has(row.channelId)) continue;
     if (!channels.has(row.channelId)) {
-      if (row.kind === "dm" || row.kind === "thread") partial = true;
+      if (row.kind === "dm" && !gated) unplacedDms++;
       continue;
     }
     bucket(row.channelId).rows.push(row);
     listed[row.kind]++;
   }
-  // An unplaced visible DM may own the total instead of a seen hidden
-  // one. Once visibility arrives, hidden rows have already been excluded.
-  const uncertain = !visibilityKnown && (partial || missing.size > 0);
+  // Only an unread DM outside the roster or a truncated list can hide
+  // another contributor. An empty DM need not have an Activity row.
+  unplacedDms += missing?.size ?? 0;
   const unseen = { channel: 0, dm: 0, solo: 0, thread: 0, mention: 0 };
   const previous = new Map<string, typeof unseen>();
   function update(channelId: string) {
     const group = buckets.get(channelId);
     if (!group) return;
     const next = { channel: 0, dm: 0, solo: 0, thread: 0, mention: 0 };
-    for (const row of group.rows) {
-      if (
-        (uncertain &&
-          (row.kind === "dm" ||
-            (row.kind === "thread" && dms.has(channelId)))) ||
-        !activity.rowSeen(row)
-      )
-        next[row.kind]++;
-    }
+    for (const row of group.rows) if (!activity.rowSeen(row)) next[row.kind]++;
     for (const { id, scope } of group.mentions)
       if (
         !activity.messageSeen(scope, id) &&
@@ -150,7 +143,13 @@ function relayContributions(
   for (const id of buckets.keys()) update(id);
   function left(kind: keyof typeof listed) {
     const outside = gated ? 0 : Math.max(0, totals[kind] - listed[kind]);
-    return Math.min(totals[kind], outside + unseen[kind]);
+    // Until visibility loads, a seen hidden DM may overlap the visible
+    // total. Reserve at most one place per possible missing DM.
+    const extra =
+      kind === "dm" && !visibilityKnown
+        ? Math.min(unplacedDms, listed.dm - unseen.dm)
+        : 0;
+    return Math.min(totals[kind], Math.max(outside, extra) + unseen[kind]);
   }
   const most =
     totals.mention < MENTION_TOTAL_MAX
@@ -458,6 +457,7 @@ export function observeCommunityUnread(
   };
   const stopVisibility = visibility?.subscribe(() => {
     const { hidden: ids, status } = visibility.snapshot();
+    if (status === "loading" || status === "error") return;
     const ready = status === "ready";
     if (
       ready === visibilityKnown &&

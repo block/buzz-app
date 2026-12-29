@@ -4673,50 +4673,55 @@ it("a reply that arrives while Buzz is in the background lights a seen row again
   expect(needsYou(h.session.unread.inbox(), CHANNEL).count).toBe(2);
 });
 
-it("a muted mention read and restored elsewhere returns to Unreads even without a rewind", async () => {
-  const page = {
-    rows: [] as object[],
-    totals: totals(),
-    unread_mentions: { ids: [] as string[], after: 0 },
-  };
-  const h = await signalled(undefined, page);
-  const mention = message(h.peer, CHANNEL, "look", 100, [
-    ["p", h.viewer.pubkey],
-  ]);
-  h.receive([mention]);
-  const badge = dock(h);
-  const refresh = async (ids: string[], after: number, rewind = false) => {
-    page.rows = [
-      {
-        ...conversationRow(CHANNEL, {
-          muted: true,
-          unread: false,
-          preview: mention.id,
-        }),
-        at: 200,
-        ...(rewind ? { unread_from: mention.id } : {}),
-      },
-    ];
-    page.totals = totals({ mention: ids.length });
-    page.unread_mentions = { ids, after };
-    h.signal("changed");
+it.each([true, false])(
+  "a muted mention restored elsewhere returns to Unreads (body loaded %s)",
+  async (loaded) => {
+    const page = {
+      rows: [] as object[],
+      totals: totals(),
+      unread_mentions: { ids: [] as string[], after: 0 },
+    };
+    const h = await signalled(undefined, page);
+    const mention = message(h.peer, CHANNEL, "look", 100, [
+      ["p", h.viewer.pubkey],
+    ]);
+    if (loaded) h.receive([mention]);
+    const badge = dock(h);
+    const refresh = async (ids: string[], after: number, rewind = false) => {
+      page.rows = [
+        {
+          ...conversationRow(CHANNEL, {
+            muted: true,
+            unread: false,
+            preview: mention.id,
+          }),
+          at: 200,
+          ...(rewind ? { unread_from: mention.id } : {}),
+        },
+      ];
+      page.totals = totals({ mention: ids.length });
+      page.unread_mentions = { ids, after };
+      h.signal("changed");
+      await vi.advanceTimersByTimeAsync(2000);
+    };
+    const waiting = () =>
+      needsYou(h.session.unread.rowInbox(), CHANNEL).waiting;
+    await refresh([mention.id], 0);
+    await h.session.unread.enterChannel(CHANNEL);
+    h.session.unread.leaveChannel(CHANNEL);
     await vi.advanceTimersByTimeAsync(2000);
-  };
-  const waiting = () => needsYou(h.session.unread.rowInbox(), CHANNEL).waiting;
-  await refresh([mention.id], 0);
-  await h.session.unread.enterChannel(CHANNEL);
-  h.session.unread.leaveChannel(CHANNEL);
-  await vi.advanceTimersByTimeAsync(2000);
-  expect(waiting()).toBe(false);
-  await refresh([], 200);
-  await refresh([mention.id], 0);
-  expect(waiting()).toBe(false);
-  await refresh([], 199);
-  await refresh([mention.id], 0);
-  expect.soft(waiting()).toBe(true);
-  expect.soft(badge()?.attention).toBe(1);
-  expect.soft(rowUnread(h.snapshot(), false, true)).toBe(true);
-  await refresh([mention.id], 0, true);
-  expect(rowUnread(h.snapshot(), false, true)).toBe(true);
-  expect(h.session.unread.inbox().items.some(hasUnread)).toBe(true);
-});
+    expect(waiting()).toBe(false);
+    await refresh([], 200);
+    await refresh([mention.id], 0);
+    expect(waiting()).toBe(false);
+    await refresh([], 199);
+    await refresh([mention.id], 0);
+    if (loaded) expect.soft(waiting()).toBe(true);
+    expect.soft(badge()?.attention).toBe(1);
+    expect.soft(rowUnread(h.snapshot(), false, true)).toBe(true);
+    await refresh([mention.id], 0, true);
+    expect(rowUnread(h.snapshot(), false, true)).toBe(true);
+    if (loaded)
+      expect(h.session.unread.inbox().items.some(hasUnread)).toBe(true);
+  },
+);

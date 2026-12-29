@@ -2752,17 +2752,19 @@ export function createUnread({
   }
   /** The channels a read-state key can change the Inbox rows of, or true when
    * it cannot say. Keys name a channel, or a message or thread by id. */
-  function channelOfReadKey(key: string): string | true | undefined {
+  function channelOfReadKey(key: string): string | true {
     const colon = key.indexOf(":");
     if (colon < 0) return key;
     const prefix = key.slice(0, colon);
     const rest = key.slice(colon + 1);
-    if (prefix === "activity" || prefix === "seen")
-      return rest.startsWith("msg:")
-        ? (byId.get(rest.slice(4))?.channelId ??
-            relayUnread?.previewChannel(rest.slice(4)))
-        : rest;
-    if (prefix === "msg") return byId.get(rest)?.channelId;
+    if (prefix === "activity" || prefix === "seen") {
+      if (!rest.startsWith("msg:")) return rest;
+      return channelOfReadKey(rest);
+    }
+    if (prefix === "msg")
+      return (
+        byId.get(rest)?.channelId ?? relayUnread?.previewChannel(rest) ?? true
+      );
     if (prefix === "thread" || prefix === "thread-activity")
       return byId.get(rest)?.channelId ?? true;
     return true;
@@ -2787,7 +2789,7 @@ export function createUnread({
     for (const key of keys) {
       const channelId = channelOfReadKey(key);
       if (channelId === true) return true;
-      if (channelId !== undefined) changed.add(channelId);
+      changed.add(channelId);
     }
     return changed;
   }
@@ -2820,7 +2822,7 @@ export function createUnread({
         channelId = reads.localCover(key)?.[2] ?? reads.home(root) ?? true;
       }
       if (channelId === true) return undefined;
-      if (channelId !== undefined) changed.add(channelId);
+      changed.add(channelId);
     }
     if (floor !== last.floor) {
       for (const [channelId, bounds] of shadowFloors) {

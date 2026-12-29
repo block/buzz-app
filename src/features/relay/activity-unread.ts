@@ -346,8 +346,12 @@ function channelSnapshot(
     manual: kept ? base.manual : "none",
     ...(canClearRow(row, base) ? {} : { canMarkUnread: false as const }),
     row: Object.freeze({
-      observedCount: Math.max(shown.observed, marks.count),
-      attentionCount: Math.max(shown.attention, marks.attention),
+      observedCount: Math.max(shown.observed, marks.count, reminder ? 1 : 0),
+      attentionCount: Math.max(
+        shown.attention,
+        marks.attention,
+        reminder ? 1 : 0,
+      ),
       threadCount: base.row?.threadCount ?? 0,
       markedCount: base.row?.markedCount ?? 0,
     }),
@@ -584,6 +588,7 @@ export type ActivityUnreadOptions = Readonly<{
   store: ActivityStore;
   viewer: string;
   event: EventLookup;
+  eventsRevision: () => number;
   /** Folded Inbox preview and verified root lookup from `createUnread`, so
    * device-marked previews reuse the exact same projection as `inbox()`. */
   projection?: MessageProjectionLookup;
@@ -1156,12 +1161,27 @@ function rowViews(
   rows: RelayRows,
   store: ActivityStore,
   event: EventLookup,
+  eventsRevision: () => number,
   seen: SeenRows,
   projection?: MessageProjectionLookup,
   quietAgents?: ActivityUnreadOptions["quietAgents"],
 ) {
   const isMarked = (channelId: string, messageId: string) =>
     !!base.attention(channelId, messageId).marked;
+  // The sidebar reads all muted rows on each notification. Resolve the
+  // community's mentions once, but check visits against live receipts.
+  const mentionsByChannel = memo((state: ActivityState, _revision: number) => {
+    const groups = new Map<string, { id: string; scope: ActivityTarget }[]>();
+    const previews = previewMentions(state);
+    for (const id of state.mentions ?? []) {
+      const scope = messageScope(event(id)) ?? previews.get(id);
+      if (!scope) continue;
+      const group = groups.get(scope.channelId) ?? [];
+      group.push({ id, scope });
+      groups.set(scope.channelId, group);
+    }
+    return groups;
+  });
   const channelView = memo(
     (
       snapshot: UnreadSnapshot,
@@ -1262,15 +1282,22 @@ function rowViews(
         const state = store.snapshot();
         const reminder =
           row.muted &&
-          !!snapshot.attentionCount &&
-          !!state.mentions?.some((id) => {
-            const scope =
-              messageScope(event(id)) ?? previewMentions(state).get(id);
-            return (
-              scope?.channelId === target.channelId &&
-              !seen.has(target.channelId, id, scope.rootId)
+          !!state.mentions?.length &&
+          !!(
+            snapshot.attentionCount ||
+            state.restoredMentions?.size ||
+            row.unreadFrom
+          ) &&
+          !!mentionsByChannel(store, state, eventsRevision())
+            .get(target.channelId)
+            ?.some(
+              ({ id, scope }) =>
+                !!(
+                  snapshot.attentionCount ||
+                  state.restoredMentions?.has(id) ||
+                  row.unreadFrom === id
+                ) && !seen.has(target.channelId, id, scope.rootId),
             );
-          });
         return channelView(target.channelId, snapshot, row, quieted, reminder);
       }
       if (target.kind === "thread") {
@@ -1826,6 +1853,7 @@ export function createActivityUnread({
   store,
   viewer,
   event,
+  eventsRevision,
   projection,
   seen,
   quietAgents,
@@ -1856,7 +1884,16 @@ export function createActivityUnread({
   return Object.freeze<UnreadCapability>({
     ...base,
     ...(display === "relay"
-      ? rowViews(base, rows, store, event, seen, projection, quietAgents)
+      ? rowViews(
+          base,
+          rows,
+          store,
+          event,
+          eventsRevision,
+          seen,
+          projection,
+          quietAgents,
+        )
       : {}),
     reading: relayReading(
       store,

@@ -2563,6 +2563,7 @@ export function createRelaySession(
         store: relayActivity,
         viewer: transport?.viewer ?? "",
         event: unread.event,
+        eventsRevision: unread.eventsRevision,
         projection: unread.messageProjection,
         seen: unread.seen,
         ...(quietAgents && {

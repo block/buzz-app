@@ -53,8 +53,12 @@ export function GitInstallDetails({
   const github = /^https:\/\/github\.com\/([a-z0-9-]+)\/([\w.-]+)\/?$/i.exec(
     repository,
   );
-  // A pull request's code can come from a fork, so the repository's owner may not have written it.
-  const pullRequest = /^(?:refs\/)?pull\/(\d+)\//.exec(reference)?.[1];
+  // GitHub serves forks' commits from the original repository by pull request ref
+  // or bare hash, so its owner may not have written them.
+  const ref = reference.trim();
+  const pullRequest = /^(?:refs\/)?pull\/(\d+)\//.exec(ref)?.[1];
+  const maybeFork =
+    !!pullRequest || /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(ref);
   const owner = github?.[1];
   const repo = github?.[2]?.replace(/\.git$/i, "");
   const codeUrl =
@@ -76,19 +80,22 @@ export function GitInstallDetails({
           />
         </dd>
       </div>
-      {reference && (
+      {ref && (
         <div>
           <dt className="text-caption text-metadata">
-            {pullRequest ? "Pull request" : "Branch or tag"}
+            {pullRequest
+              ? "Pull request"
+              : maybeFork
+                ? "No branch or tag"
+                : "Branch or tag"}
           </dt>
           <dd className="m-0">
-            {pullRequest
-              ? `#${pullRequest}. Its code may come from someone else’s fork.`
-              : reference}
+            {pullRequest && `#${pullRequest}. `}
+            {maybeFork ? "This code may come from someone else’s fork." : ref}
           </dd>
         </div>
       )}
-      {owner && !pullRequest && (
+      {owner && !maybeFork && (
         <div>
           <dt className="text-caption text-metadata">Repo owner</dt>
           <dd className="m-0">{owner}</dd>

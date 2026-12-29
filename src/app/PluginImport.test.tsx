@@ -4592,21 +4592,23 @@ it("installs a pinned link as a new plugin when only another plugin ID is instal
   );
 });
 
-it("says a linked pull request may be from a fork instead of naming the repository's owner", async () => {
-  const { element } = linkedHarness(
-    {
-      ...requestedPreview(pinned, ["."]),
-      source: "https://github.com/example/plugins",
-    },
-    { commit: pinned, reference: "refs/pull/42/head" },
-  );
-  render(element);
-  await reviewLink();
-  await screen.findByRole("dialog", { name: /^Review .+ access$/ });
-  expect(screen.getByText("Pull request")).toBeVisible();
-  expect(screen.getByText(/^#42\..*fork/)).toBeVisible();
-  expect(screen.queryByText("Repo owner")).toBeNull();
-});
+it.each(["refs/pull/42/head", "pull/42/head", " refs/pull/42/head", pinned])(
+  "says code linked by %j may be from a fork instead of naming the repository's owner",
+  async (reference) => {
+    const { element } = linkedHarness(
+      {
+        ...requestedPreview(pinned, ["."]),
+        source: "https://github.com/example/plugins",
+      },
+      { commit: pinned, reference },
+    );
+    render(element);
+    await reviewLink();
+    await screen.findByRole("dialog", { name: /^Review .+ access$/ });
+    expect(screen.getByText(/someone else’s fork/)).toBeVisible();
+    expect(screen.queryByText("Repo owner")).toBeNull();
+  },
+);
 
 it("does not offer a pinned link update when the fetched commit differs from the pin", async () => {
   const { installImport, element } = linkedHarness(

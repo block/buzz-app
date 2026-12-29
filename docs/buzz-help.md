@@ -526,7 +526,8 @@ if that desktop app is up and running.
   messages. Right-click one to mark it read or unread, or to follow or
   unfollow its thread.
   Opening a channel or DM clears its sidebar dot and its part of the Dock
-  badge; its unread threads and mentions stay unread here until you read them.
+  badge, and seeing its latest message marks it read. Thread replies still
+  unread after that stay unread here.
   **Mute** on a conversation silences everything but mentions.
 - **Mark as unread** on a message keeps it unread while you stay in the
   conversation. When read state comes from the relay, its channel or thread

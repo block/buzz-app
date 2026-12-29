@@ -9,9 +9,9 @@
  * the relay's "unread from here": the channel or thread it was marked in is
  * unread on every device until read again on one.
  *
- * Opening a channel is not reading it: entering a channel sends no intent, and
- * its threads and mentions stay unread. Only its sidebar row and its share of
- * the Dock go quiet, for what that visit has seen (`SeenRows`). A relay row is
+ * Entering a channel sends no intent; reading its latest message on screen
+ * does. For what is still unread after that, such as thread replies, only its
+ * sidebar row and its share of the Dock go quiet (`SeenRows`). A relay row is
  * seen by its preview, its newest message, so one whose messages were never
  * loaded here is quiet too, until a newer message or a mark as unread.
  */

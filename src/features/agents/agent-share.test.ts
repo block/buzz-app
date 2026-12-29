@@ -356,6 +356,16 @@ it("exports its attention in a JSON file and imports it armed at the time of imp
   );
 });
 
+it("keeps an empty attention apart from none, so a file can say an agent has none", async () => {
+  const json = JSON.parse(snapshotJson(shareable(agent(saved), echo)));
+  const read = (extra: object) =>
+    readSnapshot(new Blob([JSON.stringify({ ...json, ...extra })]));
+  expect(await read({ attention: { interests: {}, watches: {} } })).toEqual(
+    expect.objectContaining({ attention: {} }),
+  );
+  expect(await read({})).not.toHaveProperty("attention");
+});
+
 it("refuses a snapshot whose attention this app could not save, naming the object", async () => {
   const file = (attention: unknown) =>
     new Blob([

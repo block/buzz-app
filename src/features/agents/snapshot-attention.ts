@@ -66,7 +66,8 @@ function record(value: unknown, label: string) {
   return value as Record<string, unknown>;
 }
 
-/** The values in a snapshot's `attention`, ready to save for a new agent.
+/** The values in a snapshot's `attention`, ready to save, or undefined without
+ * the field. An empty set stays one: it says the agent has no attention.
  * Throws, naming the object, when any of them is not one this app could save,
  * so an import never leaves part of an agent's attention behind. */
 export function importedAttention(
@@ -86,10 +87,9 @@ export function importedAttention(
     ),
   ];
   checkLimits(ids.length, entries.length - ids.length);
-  const imported = Object.fromEntries(
+  return Object.fromEntries(
     entries.map(([slug, value]) => [slug, valid(slug, value, ids)]),
   );
-  return entries.length ? imported : undefined;
 }
 
 function checkLimits(interests: number, watches: number) {

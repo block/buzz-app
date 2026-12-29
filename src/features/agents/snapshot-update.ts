@@ -3,11 +3,7 @@
 // the file's attention, when it has the field, becomes the agent's attention.
 // The rest of its config, its harness and its model stay as they are.
 import type { AttentionValue } from "./attention";
-import {
-  shareable,
-  type SharedDefinition,
-  type SnapshotDefinition,
-} from "./agent-share";
+import type { SnapshotDefinition } from "./agent-share";
 import type { Agent, AgentChange, RegisteredAgentType } from "./service";
 
 /** What updating `agent` from a snapshot changes. */
@@ -22,7 +18,8 @@ export type SnapshotUpdate = Readonly<{
     changed: readonly string[];
     removed: readonly string[];
   }>;
-  /** The file names another runtime or model than the agent uses. */
+  /** The file names another runtime or model than the agent uses, as far as
+   * the agent's type can tell. */
   modelDiffers: boolean;
 }>;
 
@@ -37,13 +34,13 @@ export function snapshotUpdate(
   const { adopt } = type;
   if (!adopt)
     throw new Error(`${type.title} agents have no instructions to set`);
-  // The update replaces attention, so it must start from the current one.
-  const stale = agent.attentionProblem ?? agent.attentionPending;
-  if (shared.attention && stale)
-    throw new Error(
-      `${agent.name}'s attention hasn't loaded yet, so it can't be replaced. Try again in a moment.`,
-    );
-  const own = shareable(agent, type);
+  requireLoaded(agent, shared);
+  const own = {
+    name: agent.name,
+    picture: agent.picture,
+    instructions: type.carry?.(agent.config).instructions ?? "",
+  };
+  const runs = type.exportShared?.(agent.config);
   const fields = changedFields(own, { ...shared, instructions });
   const attention = shared.attention && attentionChanges(agent, shared);
   const change: AgentChange = {
@@ -62,12 +59,29 @@ export function snapshotUpdate(
     change,
     fields,
     ...(attention && { attention: attention.summary }),
-    modelDiffers: !sameModel(own, shared),
+    modelDiffers: !!runs && route(runs) !== route(shared),
   };
 }
 
+/** Throws unless what the update replaces has loaded, so it starts from the
+ * agent's current settings and attention. */
+function requireLoaded(agent: Agent, shared: SnapshotDefinition) {
+  // Its synced settings and instructions are left out of `config` then.
+  if (agent.configProblem) throw new Error(agent.configProblem);
+  if (shared.attention && (agent.attentionProblem ?? agent.attentionPending))
+    throw new Error(
+      `${agent.name}'s attention hasn't loaded yet, so it can't be replaced. Try again in a moment.`,
+    );
+}
+
+type Shown = Readonly<{
+  name: string;
+  picture?: string | undefined;
+  instructions: string;
+}>;
+
 /** The profile and instruction fields `wanted` would change. */
-function changedFields(own: SharedDefinition, wanted: SharedDefinition) {
+function changedFields(own: Shown, wanted: Shown) {
   return [
     own.name !== wanted.name && "name",
     // A file without a picture, as one written from Git, keeps the agent's.
@@ -76,20 +90,26 @@ function changedFields(own: SharedDefinition, wanted: SharedDefinition) {
   ].filter((field): field is string => !!field);
 }
 
-function sameModel(a: SharedDefinition, b: SharedDefinition) {
-  return (
-    a.runtime === b.runtime &&
-    a.model === b.model &&
-    (a.provider ?? "") === (b.provider ?? "")
-  );
-}
+/** The runtime, model and provider, to compare. */
+const route = ({
+  runtime,
+  model,
+  provider = "",
+}: Pick<SnapshotDefinition, "runtime" | "model" | "provider">) =>
+  JSON.stringify([runtime, model.trim(), provider.trim()]);
 
 /** The writes that make the agent's attention the file's: objects only the
  * agent has are removed, and the file's are written unless the agent already
- * has them, so an unchanged timer keeps its schedule. */
+ * has them, so an unchanged timer keeps its schedule. Removals come first:
+ * they save in order, and each addition must fit the limit. */
 function attentionChanges(agent: Agent, shared: SnapshotDefinition) {
   const wanted = shared.attention ?? {};
-  const values: Record<string, AttentionValue | null> = {};
+  const removed = Object.keys(agent.attention).filter(
+    (slug) => !Object.hasOwn(wanted, slug),
+  );
+  const values: Record<string, AttentionValue | null> = Object.fromEntries(
+    removed.map((slug) => [slug, null]),
+  );
   const added: string[] = [];
   const changed: string[] = [];
   for (const [slug, value] of Object.entries(wanted)) {
@@ -100,10 +120,6 @@ function attentionChanges(agent: Agent, shared: SnapshotDefinition) {
     values[slug] = value;
     (current ? changed : added).push(slug);
   }
-  const removed = Object.keys(agent.attention).filter(
-    (slug) => !Object.hasOwn(wanted, slug),
-  );
-  for (const slug of removed) values[slug] = null;
   return { values, summary: { added, changed, removed } };
 }
 

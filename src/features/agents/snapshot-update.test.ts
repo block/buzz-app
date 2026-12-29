@@ -76,13 +76,43 @@ it("makes the agent's attention the file's, removing what only the agent has", (
   });
   expect(plan.change).toEqual({
     attention: {
-      "interest/sweep": interest("Sweep the floor."),
-      "interest/new": interest("New."),
       "interest/old": null,
       "watch/old": null,
+      "interest/sweep": interest("Sweep the floor."),
+      "interest/new": interest("New."),
     },
     attentionExpected: agent.attention,
   });
+  // They save in order, so removals make room under the limit first.
+  expect(Object.keys(plan.change.attention ?? {}).slice(0, 2)).toEqual([
+    "interest/old",
+    "watch/old",
+  ]);
+});
+
+it("removes all of the agent's attention for a file whose attention is empty", () => {
+  const agent = mine({ "interest/sweep": interest("Sweep.") });
+  const plan = snapshotUpdate(
+    agent,
+    scout,
+    { ...file, instructions: "Scout ahead.", attention: {} },
+    "Scout ahead.",
+  );
+  expect(plan.change.attention).toEqual({ "interest/sweep": null });
+});
+
+it("updates an agent that can't be shared: one whose type has no export, or whose instructions look like they hold a credential", () => {
+  const { exportShared: _, ...local } = scout;
+  const secret = { instructions: "password: hunter2hunter2" };
+  const plan = snapshotUpdate(
+    { ...mine({}), config: secret },
+    local as RegisteredAgentType,
+    { ...file, instructions: "Scout on." },
+    "Scout on.",
+  );
+  expect(plan.change).toEqual({ config: { instructions: "Scout on." } });
+  // Without an export there is no model to compare.
+  expect(plan.modelDiffers).toBe(false);
 });
 
 it("leaves the agent's attention alone for a file without it, and refuses to replace attention that hasn't loaded", () => {

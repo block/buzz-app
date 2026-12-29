@@ -333,12 +333,21 @@ export async function readProject(
     projects.set(project, state);
   }
   const current = state;
+  let restored = false;
   if (usage) {
-    // Every read with this cache waits for its one restore.
+    // Every read with this cache waits for its one restore. After one that
+    // fails they read the files, and the next read restores again.
     const restoring =
       current.restored.get(usage) ?? restore(current, project, usage);
     current.restored.set(usage, restoring);
-    await restoring;
+    restored = await restoring.then(
+      () => true,
+      () => {
+        if (current.restored.get(usage) === restoring)
+          current.restored.delete(usage);
+        return false;
+      },
+    );
   }
   // A listing under way that searched from later is followed by one from
   // `since`.
@@ -356,7 +365,9 @@ export async function readProject(
       current.listing = listing;
     }
     joined = current.listing;
-    if (usage) joined.caches.add(usage);
+    // A search knows no digest: saved over an unrestored entry, it would drop
+    // that entry's.
+    if (usage && restored) joined.caches.add(usage);
     await joined.done;
   } while (joined.since > since);
   return current;

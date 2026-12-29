@@ -96,6 +96,7 @@ export type {
   PluginPreviewCardProps,
   PluginRadioGroupProps,
   PluginRelativeTimeProps,
+  PluginScriptFrameProps,
   PluginSearchFieldProps,
   PluginSelectOption,
   PluginSelectProps,

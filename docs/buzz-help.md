@@ -1054,8 +1054,11 @@ Restore saves a new revision.
 Conflicting edits preserve the draft until you reconcile the newer revision.
 
 Doc references open beside the conversation, with normal Back/Forward and tab
-close behavior. Choose **Open in Docs** from the tab’s context menu or Doc
-actions to see the same doc in the main Docs view. Tables display as grids in
+close behavior. A link with `route.edit=false` opens in Viewing mode by default
+(editors can switch back to **Editing** from the **Doc mode** menu, and agents
+can request a reading-mode link with `doc_set` `mode: "view"`). Choose **Open in
+Docs** from the tab’s context menu or Doc actions to see the same doc in the
+main Docs view in its current mode. Tables display as grids in
 Viewing and formatted Editing. HTTPS Markdown images display inline in Viewing.
 Markdown task lists show their checkbox state in both modes. Click a checkbox
 in formatted Editing to update the task.
@@ -1123,6 +1126,8 @@ cost. It is an estimate, not your bill. While Usage is on, today's total shows
 beside Send and climbs as an agent works, settling when its turn ends; select it
 to see each agent's share, and **Open Usage** for sessions, models and dates.
 Hosted agents and agents on other devices are not counted. Only you see it.
+The page opens with the results it last showed while it reads again; totals
+marked **so far** are still being read.
 
 ## Saved
 
@@ -1194,6 +1199,11 @@ the decision; agents can read recent decisions with `smart_routing_log`.
   signing secret or delete it. The **Webhooks** button in a channel's header
   chooses which integrations post there and filters them. Both need Buzz
   desktop, and creating a webhook needs the community to have a sign-in server.
+  Where **Buildkite** is available, add the webhook URL in Buildkite, enable
+  HMAC signatures and select only `build.finished`. Save the webhook token
+  as the signing secret in Buzz. To finish later, reopen the webhook and
+  choose **Reset secret**. Subscribe a channel and complete a build to see
+  its status, pipeline, build number and branch.
 
 ## Troubleshooting
 

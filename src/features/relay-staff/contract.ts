@@ -259,7 +259,8 @@ export type BackupDetailDto = BackupDto & {
 export type BackupVerifyDto = {
   id: string;
   requestId: string;
-  outcome: string;
+  /** A verify the relay accepts only ever starts a run. */
+  outcome: "started";
   replayed: boolean;
   backup?: BackupDto | null;
 };
@@ -488,8 +489,8 @@ const VALIDATION_RUNNING = "another validation of this backfill is running";
 /**
  * Also unresolved, so retried with the same request: a `pending` direct
  * action, a backfill validation answered `current_state` while it may
- * still be running, which the relay does not settle, and a backup verify
- * still running.
+ * still be running, which the relay does not settle, and a started backup
+ * verify, which a later read of that backup settles.
  */
 export function unresolved(outcome: StaffOutcome<unknown>) {
   if (!outcome.ok) return ambiguous(outcome.failure);
@@ -498,11 +499,10 @@ export function unresolved(outcome: StaffOutcome<unknown>) {
     action?: unknown;
     outcome?: unknown;
     detail?: unknown;
-    backup?: { verify?: { state?: unknown } } | null;
   } | null;
   return (
     value?.state === "pending" ||
-    value?.backup?.verify?.state === "running" ||
+    value?.outcome === "started" ||
     (value?.action === "validate" &&
       value.outcome === "current_state" &&
       value.detail === VALIDATION_RUNNING)

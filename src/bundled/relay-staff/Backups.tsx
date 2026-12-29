@@ -88,6 +88,7 @@ export function Backups() {
   const [generation, setGeneration] = useState(0);
   const refresh = () => setGeneration((n) => n + 1);
   const write = useWrite<Verify>("backups", refresh);
+  useSettle(write, generation);
   return (
     <div className="flex flex-col gap-4">
       <LastVerify write={write} />
@@ -109,6 +110,33 @@ export function Backups() {
       <Page key={`${context.origin}:${generation}`} write={write} />
     </div>
   );
+}
+
+/**
+ * Ends a held verify once a fresh read of its backup, on whatever page it is,
+ * shows the run is over: that run finished, even if the relay's reply to the
+ * start was lost, or a newer run replaced a start the relay acknowledged.
+ * Releasing drops the held answer, so a newer run's result is never shown as
+ * this one's.
+ */
+function useSettle(write: VerifyWrite, generation: number) {
+  const { context } = useSession();
+  const { frozen, busy, held, release } = write;
+  const watched = frozen && !busy ? frozen : null;
+  const [current] = useRead(
+    watched ? { route: "getBackup", id: watched.id } : null,
+    [context, watched?.requestId, generation],
+  );
+  const verify = current.state === "ok" ? current.value.verify : null;
+  const over =
+    watched !== null &&
+    verify !== null &&
+    (verify.requestId === watched.requestId
+      ? verify.state !== "running"
+      : held?.outcome?.ok === true);
+  useEffect(() => {
+    if (over && watched) release(watched.requestId);
+  }, [over, watched, release]);
 }
 
 /** One page of backups, then a button that opens the next one. */
@@ -192,17 +220,11 @@ function LastVerify({ write }: { write: VerifyWrite }) {
     </>
   );
   if (outcome.ok) {
-    const { backup, replayed } = outcome.value as BackupVerifyDto;
-    const state = backup?.verify.state;
+    const { replayed } = outcome.value as BackupVerifyDto;
     return (
       <div className="flex flex-wrap items-center gap-2">
         <p className="text-body-sm" role="status">
-          Verify {sent.id}:{" "}
-          {state === "running"
-            ? "running. Refresh to see the result"
-            : state
-              ? STATES[state]
-              : "accepted"}
+          Verify {sent.id}: started. Refresh to see the result
           {replayed ? ". This repeats an earlier answer." : "."}
         </p>
         {recovery}
@@ -230,19 +252,8 @@ function Backup({
   write: VerifyWrite;
 }) {
   const [open, setOpen] = useState(false);
-  const { frozen, busy, release, held } = write;
-  const mine = frozen?.id === b.id;
-  // A refresh that shows the accepted verify finished ends the held one.
-  const finished =
-    mine &&
-    !busy &&
-    held?.outcome?.ok === true &&
-    b.verify.requestId === frozen.requestId &&
-    b.verify.state !== "running";
-  useEffect(() => {
-    if (finished && frozen) release(frozen.requestId);
-  }, [finished, frozen, release]);
-  const verifying = busy && mine;
+  const { frozen, busy } = write;
+  const verifying = busy && frozen?.id === b.id;
   return (
     <li>
       <SettingsGroup>
@@ -325,7 +336,7 @@ function Details({ backup }: { backup: BackupDto }) {
   return (
     <div className="flex flex-col gap-4 py-3">
       <Loaded read={detail} onRetry={reload}>
-        {({ manifest, verify }) => (
+        {({ id, manifest, verify }) => (
           <div className="flex flex-col gap-3">
             <div className="flex flex-col gap-1">
               <p className="text-body-sm font-medium">Manifest</p>
@@ -370,20 +381,22 @@ function Details({ backup }: { backup: BackupDto }) {
                 )}
               </div>
             )}
+            {/* Only for an ID the relay's detail answer confirmed. */}
+            <div className="flex flex-col gap-1">
+              <p className="text-body-sm font-medium">Restore this backup</p>
+              <p className="text-body-sm text-secondary">
+                Restore runs offline. First verify this backup again, stop every
+                relay (the Helm upgrade below does this), and provide an empty
+                database and an empty bucket. The relay must run Buzz{" "}
+                {backup.buzzVersion}, the version that made the backup. On Helm,
+                run the second command once the restore Job succeeds: it brings
+                the relay back.
+              </p>
+            </div>
+            <Commands commands={restore(id)} />
           </div>
         )}
       </Loaded>
-      <div className="flex flex-col gap-1">
-        <p className="text-body-sm font-medium">Restore this backup</p>
-        <p className="text-body-sm text-secondary">
-          Restore runs offline. First verify this backup again, stop every relay
-          (the Helm upgrade below does this), and provide an empty database and
-          an empty bucket. The relay must run Buzz {backup.buzzVersion}, the
-          version that made the backup. On Helm, run the second command once the
-          restore Job succeeds: it brings the relay back.
-        </p>
-      </div>
-      <Commands commands={restore(backup.id)} />
     </div>
   );
 }

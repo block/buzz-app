@@ -741,6 +741,7 @@ fn routes_build_exact_urls_and_bodies() {
         json!({ "route": "getBackup", "id": "2026122xT224500Z" }),
         json!({ "route": "verifyBackup", "id": "20261229-224500Z", "requestId": ID }),
         json!({ "route": "verifyBackup", "id": BACKUP_ID, "requestId": "nope" }),
+        json!({ "route": "verifyBackup", "id": BACKUP_ID, "requestId": "00000000-0000-0000-0000-000000000000" }),
         json!({ "route": "listBackups", "cursor": "c".repeat(1025) }),
     ] {
         assert!(built(bad.clone()).is_err(), "{bad}");
@@ -1665,6 +1666,9 @@ fn each_dto_field_and_status_is_checked() {
             "listBackups" => vec![
                 ("/backups", json!(null)),
                 ("/backups/0/sizeBytes", json!("10")),
+                // An ID that would reach a copied shell command.
+                ("/backups/0/id", json!("20261229T224500Z; rm -rf /")),
+                ("/backups/0/id", json!("..")),
                 ("/backups/0/location", json!(null)),
                 ("/backups/0/verify/state", json!("unknown")),
                 ("/backups/0/verify/requestId", json!("q")),
@@ -1672,6 +1676,7 @@ fn each_dto_field_and_status_is_checked() {
             "getBackup" => vec![
                 ("/id", json!("20261229T224501Z")),
                 ("/manifest", json!(null)),
+                ("/id", json!("x")),
                 ("/manifest/objects", json!({"nested": 1})),
                 ("/manifest/keepSeparately", json!([1])),
                 ("/verify/findings", json!(null)),
@@ -1684,7 +1689,10 @@ fn each_dto_field_and_status_is_checked() {
                 ("/requestId", json!("2f5b8f2e-3c1a-4c7e-9a43-2b6f0d1e9a11")),
                 ("/replayed", json!("no")),
                 ("/outcome", json!(null)),
+                ("/outcome", json!("passed")),
                 ("/backup", json!({"id": BACKUP_ID})),
+                ("/backup/id", json!("20261229T224501Z")),
+                ("/outcome", json!("running")),
             ],
             _ => vec![],
         }
@@ -2177,4 +2185,33 @@ async fn a_backfill_refusal_names_the_relays_reason() {
         failure.message,
         "backfill pause: conflict: why. State at refusal: running"
     );
+}
+
+#[test]
+fn a_verify_settles_only_on_its_documented_refusals() {
+    let verify = request(json!({ "route": "verifyBackup", "id": BACKUP_ID, "requestId": ID }));
+    let envelope = |code: &str| {
+        format!(r#"{{"error":{{"code":"{code}","message":"m","requestId":"{ID}"}}}}"#).into_bytes()
+    };
+    for (status, code) in [
+        (404, "backup_not_found"),
+        (409, "backup_verify_running"),
+        (409, "request_id_reused"),
+        (409, "backups_not_configured"),
+    ] {
+        assert!(
+            shape::rejection(Some(&verify), status, false, &envelope(code)).is_some(),
+            "{code}"
+        );
+    }
+    for (status, code) in [
+        (404, "not_found"),
+        (409, "backup_not_found"),
+        (409, "conflict"),
+    ] {
+        assert!(
+            shape::rejection(Some(&verify), status, false, &envelope(code)).is_none(),
+            "{status} {code}"
+        );
+    }
 }

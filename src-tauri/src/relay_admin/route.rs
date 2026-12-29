@@ -570,6 +570,12 @@ impl StaffRequest {
                 None,
                 SUCCESS_CAP,
             ),
+            // The relay refuses a nil request ID.
+            Self::VerifyBackup { request_id, .. }
+                if uuid(request_id)? == uuid::Uuid::nil().to_string() =>
+            {
+                return Err("The request ID must not be nil".into())
+            }
             Self::VerifyBackup { id, request_id } => (
                 "POST",
                 format!("/backups/{}/verify", backup_id(id)?),

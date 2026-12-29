@@ -168,7 +168,11 @@ function liveObserver(
       for (const [name, id] of item.tags) {
         if (name !== "e" || !id) continue;
         const target = eventLookup?.(id);
-        if (target && !deletionApplies(item, target, signingAuthority))
+        if (
+          target &&
+          item.kind !== 9005 &&
+          !deletionApplies(item, target, signingAuthority)
+        )
           continue;
         targets ??= new Set();
         targets.add(id);

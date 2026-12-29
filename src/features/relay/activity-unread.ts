@@ -1205,7 +1205,7 @@ type ReadCapture = Readonly<{
   previews: ReadonlyMap<string, string | undefined>;
 }>;
 
-type PendingThrough = Readonly<{
+type PendingThrough = {
   intent: ReadIntent;
   named: ReadonlyMap<string, number>;
   /** Smallest newest-first index in `named` covered by this mark (0 for
@@ -1217,13 +1217,16 @@ type PendingThrough = Readonly<{
   /** Anchor author time for non-preview, non-named partial marks, applied only
    * to held mentions already present in `named` at click time. */
   anchorAt: number | undefined;
-}>;
+  /** Exclusive upper author-time bound set when a later `mark_unread` from an
+   * unlisted message narrows this mark to strictly older mentions. */
+  beforeAt?: number | undefined;
+};
 
 type Send = (
   intents: readonly ReadIntent[],
   captured?: ReadonlyMap<ReadIntent, CapturedRowPreview>,
   read?: ReadCapture,
-) => void;
+) => Promise<void>;
 
 type MessageMark = {
   readonly messageId: string;
@@ -1528,15 +1531,20 @@ function inboxThreadActivity(
     !item.unfollowed &&
     (!item.mentioned ||
       (item.messages ?? []).some((message) => !message.mentioned));
+  const mentionOnly = !!mention && !unreadOnRelay(row) && !item.manual;
   return Object.freeze({
     channelId: item.channelId,
     rootId,
-    latestMessageId: item.latestMessageId,
-    authorId: item.authorId,
-    workflowOwnerId: item.workflowOwnerId,
-    createdAt: item.createdAt,
-    preview: item.preview,
-    previewMentions: item.previewMentions,
+    latestMessageId: mentionOnly ? mention.messageId : item.latestMessageId,
+    authorId: mentionOnly ? mention.authorId : item.authorId,
+    workflowOwnerId: mentionOnly
+      ? mention.workflowOwnerId
+      : item.workflowOwnerId,
+    createdAt: mentionOnly ? mention.createdAt : item.createdAt,
+    preview: mentionOnly ? mention.preview : item.preview,
+    previewMentions: mentionOnly
+      ? mention.previewMentions
+      : item.previewMentions,
     unreadCount: Math.max(item.unreadCount, 1),
     relayOnly: true as const,
     ...(participating ? { participating: true as const } : {}),
@@ -2498,9 +2506,10 @@ function rowMarks(
         // the thread root has not been loaded into local evidence yet.
         base.prepareChannelRead?.(channelId);
         const captured = captureRowPreviews(rows, sent);
+        const readCapture = captureRead(true);
         return async () => {
           for (const intent of sent) touchScope(intent.target);
-          await store.send(sent, captured);
+          await send(sent, captured, readCapture);
           return {
             operationId: `relay-thread:${channelId}:${rootId}:${Date.now()}`,
             durability: "saved" as const,
@@ -2611,9 +2620,7 @@ function rowMarks(
         )
           throw error;
         base.prepareChannelRead?.(target.channelId);
-        await store.send([
-          { type: "mark_unread", target: activityTarget(target) },
-        ]);
+        await send([{ type: "mark_unread", target: activityTarget(target) }]);
         return {
           operationId: `relay-thread-unread:${target.channelId}:${target.rootId}:${Date.now()}`,
           durability: "saved" as const,
@@ -2704,8 +2711,9 @@ export function createActivityUnread({
     covering.add(intent);
     return covering.size > before;
   };
-  const isClearedMention = (id: string) => {
-    if (clearedMentions.has(id)) return true;
+  const isApplied = (intent: ReadIntent) =>
+    store.applied(intent) && !store.readSince(intent);
+  const coveredByPending = (id: string, appliedOnly: boolean) => {
     if (!pendingThrough.size) return false;
     const found = event(id);
     const scope = messageScope(found);
@@ -2714,6 +2722,12 @@ export function createActivityUnread({
     if (!entries) return false;
     const seq = eventSeq?.(id);
     for (const entry of entries) {
+      if (appliedOnly && !isApplied(entry.intent)) continue;
+      if (
+        entry.beforeAt !== undefined &&
+        (found === undefined || found.created_at >= entry.beforeAt)
+      )
+        continue;
       const index = entry.named.get(id);
       if (index !== undefined) {
         if (entry.fromIndex !== undefined && index >= entry.fromIndex)
@@ -2730,6 +2744,15 @@ export function createActivityUnread({
     }
     return false;
   };
+  const isClearedMention = (id: string) =>
+    clearedMentions.has(id) || coveredByPending(id, false);
+  const isAppliedClearedMention = (id: string) => {
+    const covering = clearedMentions.get(id);
+    if (covering) {
+      for (const intent of covering) if (isApplied(intent)) return true;
+    }
+    return coveredByPending(id, true);
+  };
   const trackClearedMentions = (
     sent: readonly ReadIntent[],
     read?: ReadCapture,
@@ -2744,19 +2767,28 @@ export function createActivityUnread({
         const key = scopeKeyOf(intent.target);
         // Only treat the anchor itself as covered in this scope when it belongs
         // to it (reading a broadcast on the channel timeline does not read its
-        // thread mention).
+        // thread mention), and skip held non-mentions so busy channels do not
+        // accumulate plain scroll-read previews in `clearedMentions`.
         const anchorEvent = event(intent.messageId);
         const anchorScope = messageScope(anchorEvent);
         const anchorMatchesScope =
           !anchorScope || scopeKeyOf(anchorScope) === key;
-        if (anchorMatchesScope && addClearedMention(intent.messageId, intent))
+        const snapshot = read ?? captureRead(false);
+        const anchorMayBeMention =
+          !anchorEvent ||
+          tagsViewer(anchorEvent, viewer) ||
+          snapshot.named.has(intent.messageId);
+        if (
+          anchorMatchesScope &&
+          anchorMayBeMention &&
+          addClearedMention(intent.messageId, intent)
+        )
           changed = true;
         const previewId = read?.previews.has(key)
           ? read.previews.get(key)
           : rows.row(readTarget(intent.target))?.preview?.id;
         const coversRow =
           read?.wholeRow === true || previewId === intent.messageId;
-        const snapshot = read ?? captureRead(false);
         const namedIndex = anchorMatchesScope
           ? snapshot.named.get(intent.messageId)
           : undefined;
@@ -2785,10 +2817,85 @@ export function createActivityUnread({
         }
       } else if (intent.type === "mark_unread") {
         const key = scopeKeyOf(intent.target);
-        if (pendingThrough.delete(key)) changed = true;
-        if (intent.messageId) {
-          if (clearedMentions.delete(intent.messageId)) changed = true;
-        } else unreadScopes.add(key);
+        if (!intent.messageId) {
+          if (pendingThrough.delete(key)) changed = true;
+          unreadScopes.add(key);
+          continue;
+        }
+        const markId = intent.messageId;
+        const markEvent = event(markId);
+        const markAt = markEvent?.created_at;
+        const currentNamed = mentionOrder(store.snapshot().mentions);
+        const currentMarkIdx = currentNamed.get(markId);
+        // Narrow pending prefix reads in this scope to strictly older mentions
+        // rather than resurrecting older already-read mentions.
+        const entries = pendingThrough.get(key);
+        if (entries) {
+          for (const entry of [...entries]) {
+            const markIdx = entry.named.get(markId);
+            if (entry.seq !== undefined) {
+              entry.seq = undefined;
+              changed = true;
+            }
+            if (markIdx !== undefined) {
+              const nextFrom = Math.max(entry.fromIndex ?? 0, markIdx + 1);
+              const bounded =
+                nextFrom < entry.named.size ? nextFrom : undefined;
+              if (entry.fromIndex !== bounded) {
+                entry.fromIndex = bounded;
+                changed = true;
+              }
+              if (entry.anchorAt !== undefined && markAt !== undefined) {
+                const nextAnchor = Math.min(entry.anchorAt, markAt - 1);
+                if (entry.anchorAt !== nextAnchor) {
+                  entry.anchorAt = nextAnchor;
+                  changed = true;
+                }
+              }
+            } else if (markAt !== undefined) {
+              const nextBefore =
+                entry.beforeAt === undefined
+                  ? markAt
+                  : Math.min(entry.beforeAt, markAt);
+              if (entry.beforeAt !== nextBefore) {
+                entry.beforeAt = nextBefore;
+                changed = true;
+              }
+            } else {
+              entries.delete(entry);
+              changed = true;
+              continue;
+            }
+            if (
+              entry.fromIndex === undefined &&
+              entry.seq === undefined &&
+              entry.anchorAt === undefined
+            ) {
+              entries.delete(entry);
+              changed = true;
+            }
+          }
+          if (!entries.size) {
+            pendingThrough.delete(key);
+            changed = true;
+          }
+        }
+        // Unclear `markId` and any newer individually cleared mentions in this
+        // scope, matching the relay's "unread from message onward" semantics.
+        if (clearedMentions.delete(markId)) changed = true;
+        for (const id of [...clearedMentions.keys()]) {
+          const found = event(id);
+          const scope = messageScope(found);
+          if (!scope || scopeKeyOf(scope) !== key) continue;
+          const idIdx = currentNamed.get(id);
+          const atOrNewer =
+            currentMarkIdx !== undefined && idIdx !== undefined
+              ? idIdx <= currentMarkIdx
+              : markAt !== undefined && found !== undefined
+                ? found.created_at >= markAt
+                : markAt === undefined && currentMarkIdx === undefined;
+          if (atOrNewer && clearedMentions.delete(id)) changed = true;
+        }
       }
     }
     if (unreadScopes.size) {
@@ -2837,7 +2944,7 @@ export function createActivityUnread({
           entries.delete(entry);
           continue;
         }
-        if (queued.has(entry.intent)) continue;
+        if (queued.has(entry.intent) || entry.beforeAt !== undefined) continue;
         if (entry.fromIndex === 0) {
           if (keptAppliedWhole && keptAppliedWhole.named === entry.named) {
             if ((keptAppliedWhole.seq ?? -1) <= (entry.seq ?? -1)) {
@@ -2881,10 +2988,14 @@ export function createActivityUnread({
     }
     if (changed) clearedRevision++;
   };
+  if (display === "relay")
+    store.setPersistedMentionFilter?.((mentions) =>
+      mentions.filter((id) => !isAppliedClearedMention(id)),
+    );
   const send: Send = (sent, captured, read) => {
-    if (!sent.length) return;
+    if (!sent.length) return Promise.resolve();
     trackClearedMentions(sent, read);
-    void store.send(sent, captured).catch(() => {});
+    return store.send(sent, captured).catch(() => {});
   };
   const marks = new MessageMarks(base, rows, store, intents, display);
   if (display === "relay")

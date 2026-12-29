@@ -2163,18 +2163,19 @@ async function mentionHarness(opts: MentionHarnessOptions) {
   for (const w of opts.writes ?? []) relay.write(w);
   if (opts.request) relay.host.request = opts.request(relay.host.request);
   const mentions = opts.mentions ?? [];
+  const storage = memoryStorage({
+    v: 2,
+    marker: "1.0",
+    rows: opts.rows,
+    totals: totals(opts.totals ?? { mention: mentions.length }),
+    mentions,
+    ...(opts.mentionsAfter === undefined
+      ? {}
+      : { mentionsAfter: opts.mentionsAfter }),
+  });
   const store = createTestStore({
     host: relay.host,
-    storage: memoryStorage({
-      v: 2,
-      marker: "1.0",
-      rows: opts.rows,
-      totals: totals(opts.totals ?? { mention: mentions.length }),
-      mentions,
-      ...(opts.mentionsAfter === undefined
-        ? {}
-        : { mentionsAfter: opts.mentionsAfter }),
-    }),
+    storage,
     ...(opts.now ? { now: opts.now } : {}),
     ...(opts.evidenceSeq ? { evidenceSeq: opts.evidenceSeq } : {}),
     ...(opts.postWriteSyncDebounceMs !== undefined
@@ -2239,7 +2240,7 @@ async function mentionHarness(opts: MentionHarnessOptions) {
     markChannelsReadThrough: noBatch,
   });
   await store.sync();
-  return { relay, store, base, byId, unread };
+  return { relay, store, storage, base, byId, unread };
 }
 
 test("unread_mentions drives top-level and muted-thread mentions in Activity, rowInbox, and channel activity", async () => {
@@ -2785,10 +2786,12 @@ test("promoting a mention projection retargets messageId, navigation scope, and 
   await store.sync();
   expect(unread.inbox().items[1]?.threadOnly).toBeUndefined();
   expect(unread.inbox().items[1]?.rootId).toBe(ROOT_A);
-  // Promoted hover thread mention also retargets messageId and preview to olderMention.
+  // Promoted hover thread mention and outer row preview both retarget to olderMention.
   const [hover] = unread.activity(CHANNEL).items ?? [];
   expect(hover?.mention?.messageId).toBe(olderMention.id);
   expect(hover?.mention?.preview).toBe("older @me");
+  expect(hover?.preview).toBe("older @me");
+  expect(hover?.latestMessageId).toBe(olderMention.id);
 });
 
 test("marking a channel read keeps an unheld named mention clear when loaded before the write settles and keeps a mention arriving during the save unread", async () => {
@@ -3109,4 +3112,129 @@ test("top-level thread root mentions stay out of hover threads, and non-preview 
     untaggedAnchor.id,
   );
   expect(unread.inbox().items[1]?.mention?.unreadCount).toBe(0);
+});
+
+test("mark_unread from a message preserves older read mentions and restores newer ones, applied reads survive offline restart, and relay-only thread reads clear mentions", async () => {
+  const m1 = mentionMsg("older @me", 2_000);
+  const m2 = mentionMsg("newer @me", 2_010);
+  const relayReply = mentionMsg("relay-only @me", 2_020, { root: ROOT_A });
+  const { storage, base, unread } = await mentionHarness({
+    rows: [
+      conversationRow(CHANNEL, { unread: true, preview: m2.id }),
+      mutedThread(ROOT_A, relayReply.id),
+    ],
+    totals: { channel: 1, mention: 3 },
+    mentions: [relayReply.id, m2.id, m1.id],
+    mentionsAfter: 1_000,
+    postWriteSyncDebounceMs: 10_000,
+    request: (baseReq) => async (path, body, signal) => {
+      if (body !== undefined) {
+        const count = (body as { intents: unknown[] }).intents.length;
+        return Response.json(applied(count));
+      }
+      return baseReq(path, body, signal);
+    },
+    events: [m1, m2, relayReply],
+    inbox: [
+      mentionInbox(m1),
+      mentionInbox(m2),
+      mentionInbox(relayReply, { root: ROOT_A }),
+    ],
+    configureBase: (b) => {
+      vi.spyOn(b, "snapshot").mockImplementation((target) => ({
+        target,
+        observedCount: 0,
+        attentionCount: 0,
+        coverage:
+          target.kind === "thread" && target.rootId === ROOT_A
+            ? "unknown"
+            : "observed",
+        freshness: "observed",
+        manual: "none",
+      }));
+      (
+        b as unknown as {
+          prepareThreadRead: (channelId: string, rootId: string) => () => never;
+        }
+      ).prepareThreadRead = () => {
+        throw new Error("missing root");
+      };
+    },
+  });
+
+  // 1. Whole-channel read then mark newer m2 unread: m1 stays read, only m2 returns unread.
+  await unread.markChannelRead(CHANNEL);
+  expect(
+    unread
+      .inbox()
+      .items.slice(0, 2)
+      .map((i) => i.unreadCount),
+  ).toEqual([0, 0]);
+  await unread.markUnreadLocal({
+    kind: "message",
+    channelId: CHANNEL,
+    messageId: m2.id,
+  });
+  expect(
+    unread
+      .inbox()
+      .items.slice(0, 2)
+      .map((i) => i.unreadCount),
+  ).toEqual([0, 1]);
+
+  // 2. Read m2 individually then mark older m1 unread: both m1 and newer m2 return unread.
+  await unread.markMessageRead(CHANNEL, m2.id);
+  expect(
+    unread
+      .inbox()
+      .items.slice(0, 2)
+      .map((i) => i.unreadCount),
+  ).toEqual([0, 0]);
+  await unread.markUnreadLocal({
+    kind: "message",
+    channelId: CHANNEL,
+    messageId: m1.id,
+  });
+  expect(
+    unread
+      .inbox()
+      .items.slice(0, 2)
+      .map((i) => i.unreadCount),
+  ).toEqual([1, 1]);
+
+  // 3. Relay-only thread prepareThreadRead (when root isn't loaded locally) clears its mention immediately.
+  const finish = unread.prepareThreadRead?.(CHANNEL, ROOT_A);
+  expect(finish).toBeDefined();
+  await finish?.();
+  expect(unread.inbox().items[2]?.unreadCount).toBe(0);
+
+  // 4. Offline restart after applied read (before post-write `since`) keeps relayReply read on disk.
+  const offlineStore = createTestStore({
+    host: {
+      request: async () => new Response(null, { status: 503 }),
+    },
+    storage,
+    carried: true,
+    nipRsSettled: true,
+  });
+  await offlineStore.whenHydrated();
+  offlineStore.settleCarryover();
+  expect(offlineStore.snapshot().mentions).toEqual([m2.id, m1.id]);
+  expect(offlineStore.snapshot().totals?.mention).toBe(2);
+  const offlineUnread = createActivityUnread({
+    base,
+    store: offlineStore,
+    viewer: me.pubkey,
+    event: (id) =>
+      id === m1.id
+        ? m1
+        : id === m2.id
+          ? m2
+          : id === relayReply.id
+            ? relayReply
+            : undefined,
+    seen: nothingSeen,
+    markChannelsReadThrough: noBatch,
+  });
+  expect(offlineUnread.inbox().items[2]?.unreadCount).toBe(0);
 });

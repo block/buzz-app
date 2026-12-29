@@ -702,6 +702,9 @@ export class ActivityStore {
   private readonly rowReadSeq = new Map<string, number>();
   // Only the reading handle retains the marks whose outcomes it needs.
   private readonly appliedMarks = new WeakMap<ReadIntent, number>();
+  private persistedMentionFilter?:
+    | ((mentions: readonly string[]) => readonly string[])
+    | undefined;
   /** The `readSeq` of the latest list read applied. */
   private landedRead = 0;
 
@@ -798,6 +801,16 @@ export class ActivityStore {
 
   get isRefreshed() {
     return this.refreshed;
+  }
+
+  /** Registers a filter omitting mentions already covered by applied reads
+   * when saving to storage, so an offline restart before the post-write `since`
+   * read does not resurrect read mentions while live `mentions` and `totals`
+   * remain paired in memory. */
+  setPersistedMentionFilter(
+    filter: ((mentions: readonly string[]) => readonly string[]) | undefined,
+  ) {
+    this.persistedMentionFilter = filter;
   }
 
   /** Whether the relay applied this `mark_through` or `mark_unread`. */
@@ -1224,13 +1237,28 @@ export class ActivityStore {
     if (this.closed) return;
     if (this.flagsOwed) this.persistFlags();
     if (!saveList || this.list.marker === null) return;
+    const savedMentions =
+      this.list.mentions && this.persistedMentionFilter
+        ? this.persistedMentionFilter(this.list.mentions)
+        : this.list.mentions;
+    const dropped =
+      this.list.mentions && savedMentions
+        ? this.list.mentions.length - savedMentions.length
+        : 0;
+    const savedTotals =
+      dropped > 0 && this.list.totals
+        ? {
+            ...this.list.totals,
+            mention: Math.max(0, this.list.totals.mention - dropped),
+          }
+        : this.list.totals;
     void Promise.resolve(
       this.storage.save({
         v: SAVED_LIST_VERSION,
         marker: this.list.marker,
         rows: this.list.wire(),
-        totals: this.list.totals,
-        mentions: this.list.mentions,
+        totals: savedTotals,
+        mentions: savedMentions,
         ...(this.list.mentionsAfter !== undefined
           ? { mentionsAfter: this.list.mentionsAfter }
           : {}),
@@ -1542,7 +1570,7 @@ export class ActivityStore {
       this.landedRead = readSeq;
       if (page) {
         if (settledAtStart && list.mentions !== undefined) {
-          this.mentionsCoveredSeq = evidenceAtStart ?? Number.POSITIVE_INFINITY;
+          this.mentionsCoveredSeq = evidenceAtStart ?? 0;
           this.mentionsReadAt = Math.floor(readStartedAt / 1000);
         }
       } else {
@@ -2017,6 +2045,7 @@ export class ActivityStore {
           if (this.closed || epoch !== this.epoch) return;
           const retry: HeldIntent[] = [];
           const applied: ReadIntent[] = [];
+          let appliedMentionRead = false;
           // Keep send order intact, but do not re-light `this.list` (or totals)
           // when an applied `mark_unread` already has a later same-scope
           // `mark_through` queued whose preview may have moved.
@@ -2051,6 +2080,13 @@ export class ActivityStore {
               entry.intent.type === "mark_read"
             )
               this.appliedMarks.set(entry.intent, this.readSeq);
+            if (
+              (entry.intent.type === "mark_read" ||
+                entry.intent.type === "mark_through" ||
+                entry.intent.type === "mark_unread") &&
+              (this.list.mentions?.length ?? 0) > 0
+            )
+              appliedMentionRead = true;
             const row = this.list.rowFor(entry.intent);
             const newerRead =
               row !== undefined &&
@@ -2084,7 +2120,8 @@ export class ActivityStore {
           }
           const appliedRows = this.applyEchoedRows(rows, readSeqAtDispatch);
           this.list.trim();
-          if (appliedRows.length || applied.length) this.persist();
+          if (appliedRows.length || applied.length || appliedMentionRead)
+            this.persist();
           this.healthSeq++;
           this.emit();
           if (retry.length) {
@@ -2413,7 +2450,8 @@ export class ActivityStore {
   observeDeletions(ids: ReadonlySet<string>, possibleMention = false) {
     if (this.closed || !ids.size) return;
     // The recount's `limit=1` page has no mention ids to replace these with.
-    this.list.mentions = this.list.mentions?.filter((id) => !ids.has(id));
+    if (possibleMention)
+      this.list.mentions = this.list.mentions?.filter((id) => !ids.has(id));
     if (this.liveDuringRead) {
       for (const update of this.liveDuringRead.values()) {
         if (update.preview && ids.has(update.preview.id)) {

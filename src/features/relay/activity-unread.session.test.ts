@@ -5442,17 +5442,53 @@ it("unauthorized live deletions do not hide mentions, and deleting one seen ment
   expect(unreadItems(h).map((i) => i.messageId)).toEqual([seenMention.id]);
   expect(recounts).toBe(0);
 
+  // A kind: 5 delete tagged k=7 (reaction) naming an unheld mention does not strip it or recount.
+  h.receive(
+    [
+      signed(bystander, {
+        kind: 5,
+        content: "",
+        tags: [
+          ["h", CHANNEL],
+          ["k", "7"],
+          ["e", unseenMention.id],
+        ],
+      }),
+    ],
+    { phase: "live", channelId: CHANNEL },
+  );
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.session.relayActivity?.snapshot().mentions).toContain(
+    unseenMention.id,
+  );
+  expect(recounts).toBe(0);
+
   // Open channel so `seenMention` is seen (and `unseenMention` stays unheld -> attention 1).
   const badge = switcher(h);
   await h.session.unread.enterChannel(CHANNEL);
   expect(badge()?.attention).toBe(1);
 
-  // Author deletes `seenMention`: tombstone drops it from Activity, keeping
-  // `readElsewhere` cleared and `unseenMention` counted on the badge.
-  h.receive([del(peer)], { phase: "live", channelId: CHANNEL });
-  expect(unreadItems(h)).toEqual([]);
+  // Admin kind: 9005 deletion of `seenMention` (signer !== author) passes
+  // activity-binding, strips `seenMention` on recount, drops it from Activity,
+  // and keeps `readElsewhere` cleared and `unseenMention` on the badge.
+  h.receive(
+    [
+      signed(bystander, {
+        kind: 9005,
+        content: "",
+        tags: [
+          ["h", CHANNEL],
+          ["e", seenMention.id],
+        ],
+      }),
+    ],
+    { phase: "live", channelId: CHANNEL },
+  );
   await vi.advanceTimersByTimeAsync(5_000);
   expect(recounts).toBeGreaterThanOrEqual(1);
+  expect(h.session.relayActivity?.snapshot().mentions).toEqual([
+    unseenMention.id,
+  ]);
   expect(badge()?.attention).toBe(1);
   expect(unreadItems(h)).toEqual([]);
 });

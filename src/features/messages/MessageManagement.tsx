@@ -344,10 +344,12 @@ export function MessageManagement({
       string,
       Pick<MessageAttention, "unread"> | null
     >();
-    const entryPosition =
+    const position =
       channelId && session.relayActivity?.mode === "on"
         ? session.unread.snapshot({ kind: "channel", channelId }).position
         : undefined;
+    // A read relay row can still have messages marked unread on this device.
+    const entryPosition = position?.unread ? position : undefined;
     if (channelId && !entryPosition)
       for (const row of rows) {
         const attention = session.unread.attention(channelId, row.id);

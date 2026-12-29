@@ -806,7 +806,10 @@ function Timeline({
       position: messageVisit?.entryPosition,
     };
   const baseline = boundaryBaseline.current;
-  baseline.position ??= unreadSnapshot?.position;
+  const unreadPosition = unreadSnapshot?.position?.unread
+    ? unreadSnapshot.position
+    : undefined;
+  baseline.position ??= unreadPosition;
   // A visit that began on an unloaded window, or on rows awaiting the head
   // read that verifies them, captured no entry rows. Its first verified page
   // is what the reader enters on, so those rows are its entry membership;
@@ -844,6 +847,10 @@ function Timeline({
   // An unread count without a loaded, classifiable row is not an exact boundary.
   const noUnreadEvidence =
     unreadSnapshot?.observedCount === 0 && unreadSnapshot?.attentionCount === 0;
+  // Carried sessions don't sample history. On a read relay row an explicit
+  // mark can still establish the boundary at the oldest known unread message.
+  const localMark = (attention: MessageAttention) =>
+    unreadSnapshot?.position?.unread === false && attention.marked;
   const boundaryCandidate = (() => {
     if (!boundaryPending || !ownsMessageVisit || messageVisit?.active !== true)
       return { ready: false };
@@ -903,11 +910,17 @@ function Timeline({
       // has passed, so the repair alone is awaited. A repair that ended
       // without sampling (failed, overflowed, abandoned) settles the visit
       // with no line, so reading never waits for a later retry.
-      if (!unreadSnapshot.sampled)
+      const oldest = unreadSnapshot.oldestUnreadId;
+      if (
+        !unreadSnapshot.sampled &&
+        (!oldest ||
+          !entryAttention.some(
+            ({ row, attention }) => row.id === oldest && localMark(attention),
+          ))
+      )
         return unreadSnapshot.sampling
           ? { ready: false, awaitingRepair: true }
           : { ready: true };
-      const oldest = unreadSnapshot.oldestUnreadId;
       if (!oldest || !baseline.messageIds?.has(oldest)) return { ready: true };
     }
     if (!chronologicalRows.length) return { ready: noUnreadEvidence };
@@ -1020,15 +1033,15 @@ function Timeline({
       window.freshness !== "verified" ||
       unreadSync.completeness !== "snapshot" ||
       !unreadSnapshot ||
-      (!unreadSnapshot.position &&
+      (!unreadPosition &&
         (unreadSnapshot.coverage !== "observed" ||
           unreadSnapshot.freshness !== "observed")) ||
       queries.unread.revision() !== away.revision
     )
       return { ready: true };
-    if (unreadSnapshot.position) {
+    if (unreadPosition) {
       const first = firstActivityUnread(
-        unreadSnapshot.position,
+        unreadPosition,
         chronologicalRows,
         classifiable,
         messageVisit.entryHistoryComplete,
@@ -1050,13 +1063,15 @@ function Timeline({
       if (attention.unread) {
         // Absence at blur is not enough: an older page or a backdated delivery
         // is history, not an arrival. The store must also know of nothing
-        // unread before it, which in incomplete history needs its sample.
+        // unread before it.
         const arrival =
           !away.messageIds.has(row.id) && row.createdAt > away.newest;
         return arrival &&
           afterRead &&
           unreadSnapshot.oldestUnreadId === row.id &&
-          (messageVisit.entryHistoryComplete || unreadSnapshot.sampled)
+          (messageVisit.entryHistoryComplete ||
+            unreadSnapshot.sampled ||
+            localMark(attention))
           ? { ready: true, messageId: row.id }
           : { ready: true };
       }

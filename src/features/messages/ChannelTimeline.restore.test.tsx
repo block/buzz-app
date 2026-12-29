@@ -15,6 +15,7 @@ import { createRelaySession } from "../relay/session";
 import type { ChannelMessage, ChannelWindow } from "../relay/contracts";
 import type { RelayEvent } from "../relay/events";
 import type { ActivityPosition } from "../relay/activity-position";
+import { memoryStorage, scriptedRelay } from "../relay/activity-relay-fixture";
 import type { ReadTarget } from "../relay/read-state-model";
 import { keypair, message, scriptedTransport } from "../relay/testing";
 import { readView, writeView } from "../../shared/view-state";
@@ -301,15 +302,20 @@ function mount(
 
 /** `reading`: this list's own dwell can mark rows read, as the real store would. */
 type HeadReadState = "pending" | "verified" | "deferred" | "error";
-function boundaryFixture({ reading = false } = {}) {
+function boundaryFixture({ reading = false, activity = false } = {}) {
   const viewer = keypair(),
     peer = keypair(),
     relay = keypair();
   const owner = createRelaySession(
-    scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+    {
+      ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+      ...(activity && { activityApi: scriptedRelay().host }),
+    },
+    activity ? { activityMode: "on", activityStorage: memoryStorage() } : {},
   );
   owners.push(owner);
   const unreadIds = new Set<string>(),
+    markedIds = new Set<string>(),
     unknownIds = new Set<string>(),
     pendingIds = new Set<string>(),
     ineligibleIds = new Set<string>(),
@@ -433,6 +439,7 @@ function boundaryFixture({ reading = false } = {}) {
             : ("eligible" as const),
         ...(pendingIds.has(id) ? { pending: true } : {}),
         unread: unreadIds.has(id),
+        ...(markedIds.has(id) && { marked: true as const }),
         viewing: false,
         ...(!unreadIds.has(id) && !receiptIds.has(id)
           ? { prefixRead: true as const }
@@ -566,6 +573,7 @@ function boundaryFixture({ reading = false } = {}) {
     tree,
     unread,
     unreadIds,
+    markedIds,
     unknownIds,
     pendingIds,
     ineligibleIds,
@@ -729,6 +737,24 @@ it("keeps the entry relay anchor through a read without a sample, skipping own m
   await h.completeEntry();
   expect(precedes(screen.getByText("My post"), divider())).toBe(true);
   expect(precedes(divider(), screen.getByText("Next reply"))).toBe(true);
+});
+
+it("places the divider at a device-local mark on a read relay row without a history sample", async () => {
+  const h = boundaryFixture({ activity: true });
+  h.setSampled(false);
+  h.setRepairing(false);
+  const read = h.row(message(h.peer, "c", "Already read", 1));
+  const marked = h.row(message(h.peer, "c", "Marked here", 2));
+  const last = h.row(message(h.peer, "c", "Latest read", 3));
+  h.unreadIds.add(marked.id);
+  h.markedIds.add(marked.id);
+  h.completeReadStateSnapshot();
+  h.setPosition({ unread: false, readThrough: last.id, readAt: 3 });
+  render(h.tree("c", [read, marked, last], true));
+  await h.completeEntry();
+
+  expect(precedes(screen.getByText("Already read"), divider())).toBe(true);
+  expect(precedes(divider(), screen.getByText("Marked here"))).toBe(true);
 });
 
 it.each([
@@ -3994,6 +4020,8 @@ it("places the line above the first arrival when attention returns to a visit th
       screen.queryByRole("separator", { name: "New messages" }),
     ).toBeNull();
 
+    // A muted channel can have local attention even when its relay row is read.
+    h.setPosition({ unread: false, readThrough: read.id, readAt: 10 });
     setDocumentActive(true);
     expect(precedes(divider(), screen.getByText("First while away"))).toBe(
       true,

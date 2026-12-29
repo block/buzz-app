@@ -529,10 +529,11 @@ if that desktop app is up and running.
   Opening a channel or DM clears its sidebar dot and its part of the Dock
   badge on this device, and seeing its latest message marks it read
   everywhere. Thread replies still unread after that stay unread here.
-  **Mute** on a channel silences ordinary posts and reactions while keeping
-  direct mentions and replies in threads you follow (**Unfollow thread**
-  silences a specific thread). Muting a DM quiets its sidebar cue, and silences
-  its alerts except for explicit mentions, while keeping its messages in
+  **Mute** on a channel silences ordinary posts, reactions, and non-mention
+  message alerts while keeping direct mentions and replies in threads you follow
+  visible in Activity, the sidebar, and the Dock badge (**Unfollow thread**
+  silences a specific thread). Muting a DM quiets its sidebar cue and silences
+  its alerts except for explicit mentions while keeping its messages in
   Activity.
 - **Mark as unread** on a message keeps it unread while you stay in the
   conversation. When read state comes from the relay, its channel or thread

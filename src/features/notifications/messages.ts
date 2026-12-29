@@ -19,20 +19,6 @@ const labels = {
   direct: "Direct messages",
   thread: "Thread replies",
 };
-
-function channelMuteState(
-  owned: RelaySession,
-  channelId: string,
-): "muted" | "unmuted" | "unknown" {
-  const relayMutes = owned.relayActivity?.muted();
-  if (relayMutes) return relayMutes.includes(channelId) ? "muted" : "unmuted";
-  const preferences = owned.sidebarPreferences.snapshot();
-  if (!preferences.cached && preferences.data?.muted.includes(channelId))
-    return "muted";
-  if (preferences.status !== "ready" && preferences.status !== "unsupported")
-    return "unknown";
-  return "unmuted";
-}
 /** A local Solo run owns its completion feedback; its reply is not a mention alert. */
 export function localSoloAgentReply(
   activity: LocalAgentSource | undefined,
@@ -188,22 +174,6 @@ export function bindMessageNotifications(
         // Nor does an agent where a plugin made agents quiet, apart from a
         // mention of the viewer it still counts.
         if (owned.quietAgentIncoming(message, !!attention.mentioned)) continue;
-        const pendingReply =
-          !attention.mentioned && !attention.category && !!attention.pending;
-        const speculative = pendingReply
-          ? () => {
-              const current = owned.unread.attention(
-                message.channelId,
-                message.messageId,
-              );
-              return (
-                !current.mentioned &&
-                !current.category &&
-                !!current.pending &&
-                channelMuteState(owned, message.channelId) === "muted"
-              );
-            }
-          : undefined;
         // A reply whose conversation lookup is pending may become thread
         // attention; admission waits until the lookup decides it.
         const category =
@@ -309,26 +279,10 @@ export function bindMessageNotifications(
                 ? false
                 : "wait";
             }
-            const unresolvedReply =
-              !attention.mentioned &&
-              !attention.category &&
-              !!attention.pending;
-            const whileViewing =
-              notifications.snapshot().preferences.notifyWhileViewing;
-            if (
-              (!attention.pending && attention.category !== category) ||
-              (!whileViewing && attention.viewing)
-            )
-              return false;
             // Other people's agents never alert; the viewer's own agents
-            // alert unless "Messages from your agents" is off. Defer uncached
-            // profile reads while a reply's parent lookup is still unresolved.
-            const from =
-              unresolvedReply &&
-              !message.workflowOwnerId &&
-              !owned.profiles.snapshot().has(author())
-                ? "wait"
-                : sender();
+            // alert unless "Messages from your agents" is off.
+            const from = sender();
+            if (from === "wait") return "wait";
             if (
               from === "other-agent" ||
               (from === "own-agent" &&
@@ -337,23 +291,34 @@ export function bindMessageNotifications(
                 ] === false)
             )
               return false;
-            if (from === "wait") return "wait";
             const sync = owned.unread.sync();
-            // Explicit mentions and followed-thread replies bypass channel mute
-            // — including p-tagged messages in DM channels, whose category is
-            // "direct". Unresolved pending replies wait for their parent lookup
-            // before deciding mute. Unknown preferences must not briefly release
-            // ordinary alerts at startup; a display-only saved copy cannot
-            // cancel them.
-            const bypassMute =
-              !!attention.mentioned ||
-              attention.category === "thread" ||
-              unresolvedReply;
-            if (!bypassMute) {
-              const muted = channelMuteState(owned, message.channelId);
-              if (muted === "muted") return false;
-              if (muted === "unknown") return "wait";
+            // Explicit mentions bypass channel mute, as in the legacy policy —
+            // including p-tagged messages in DM channels, whose category is
+            // "direct". Unknown preferences must not briefly release ordinary
+            // alerts at startup; a display-only saved copy cannot cancel them.
+            const relayMutes = owned.relayActivity?.muted();
+            if (!attention.mentioned && relayMutes) {
+              if (relayMutes.includes(message.channelId)) return false;
+            } else if (!attention.mentioned) {
+              const preferences = owned.sidebarPreferences.snapshot();
+              if (
+                !preferences.cached &&
+                preferences.data?.muted.includes(message.channelId)
+              )
+                return false;
+              if (
+                preferences.status !== "ready" &&
+                preferences.status !== "unsupported"
+              )
+                return "wait";
             }
+            const whileViewing =
+              notifications.snapshot().preferences.notifyWhileViewing;
+            if (
+              (!attention.pending && attention.category !== category) ||
+              (!whileViewing && attention.viewing)
+            )
+              return false;
             if (
               sync.status === "loading" ||
               sync.status === "error" ||
@@ -398,7 +363,6 @@ export function bindMessageNotifications(
               owned.agentLibrary.snapshot().identities,
             );
           },
-          speculative ? { speculative } : undefined,
         );
       }
     };

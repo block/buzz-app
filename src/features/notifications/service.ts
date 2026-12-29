@@ -95,20 +95,14 @@ declare module "@deepseek-ai/cordis" {
 type Candidate = {
   category: string;
   target: OpenTarget;
-  scope: string;
   viewer: string;
   expires: number;
   cancelled: boolean;
   submitting: boolean;
-  speculative?: (() => boolean) | undefined;
   valid(): boolean;
   eligible(): NotificationEligibility;
   text(): NotificationText;
 };
-const MAX_PENDING = 128;
-/** Separate per-community bound for unresolved replies in confirmed-muted
- * channels so muted bursts never displace regular alerts from `MAX_PENDING`. */
-const MAX_SPECULATIVE_PENDING = 32;
 const categories = Object.freeze([
   { key: "mention", label: "Mentions" },
   { key: "direct", label: "Direct messages" },
@@ -569,46 +563,13 @@ export class NotificationsService extends Service implements Notifications {
       );
     return this.dockBadges.register(this.ctx, badge);
   }
-  private isSpeculative(item: Candidate) {
-    return !!item.speculative?.();
-  }
-  private prunePending(includeSpeculative: boolean) {
+  revalidate() {
     for (const item of this.pending) {
-      if (!includeSpeculative && this.isSpeculative(item)) continue;
       if (!this.allowed(item) || item.eligible() === false) {
         item.cancelled = true;
         this.pending.delete(item);
       }
     }
-  }
-  private trimSpeculative(scope?: string, limit = MAX_SPECULATIVE_PENDING) {
-    const now = Date.now();
-    const byScope = new Map<string, Candidate[]>();
-    for (const entry of this.pending) {
-      if (scope !== undefined && entry.scope !== scope) continue;
-      if (!this.isSpeculative(entry)) continue;
-      if (entry.expires <= now) {
-        entry.cancelled = true;
-        this.pending.delete(entry);
-        continue;
-      }
-      const list = byScope.get(entry.scope);
-      if (list) list.push(entry);
-      else byScope.set(entry.scope, [entry]);
-    }
-    for (const list of byScope.values()) {
-      while (list.length > limit) {
-        const oldest = list.shift();
-        if (oldest) {
-          oldest.cancelled = true;
-          this.pending.delete(oldest);
-        }
-      }
-    }
-  }
-  revalidate() {
-    this.prunePending(true);
-    this.trimSpeculative();
     // Outstanding audio decisions stay under revalidation until the platform
     // resolves them. Any interval of revoked policy/access/eligibility — or
     // Sound turned off or category set to Silent — cancels audio for good.
@@ -694,7 +655,6 @@ export class NotificationsService extends Service implements Notifications {
       title: "Buzz",
       body: `New ${label.toLowerCase()}`,
     }),
-    options?: Readonly<{ speculative?: () => boolean }>,
   ) {
     const viewer = this.state.viewer;
     if (this.closed || !viewer || !valid()) return false;
@@ -715,14 +675,13 @@ export class NotificationsService extends Service implements Notifications {
     const source = builtIn(category) ? "message" : category;
     const key = JSON.stringify([scope, source, input.sourceKey]);
     const now = Date.now();
-    this.prunePending(false);
+    this.revalidate();
     for (const [id, expires] of this.seen)
       if (expires <= now) this.seen.delete(id);
     if (this.seen.has(key)) return false;
     const item: Candidate = {
       category,
       target,
-      scope,
       viewer,
       valid,
       eligible,
@@ -730,21 +689,12 @@ export class NotificationsService extends Service implements Notifications {
       expires: now + FRESH_MS,
       cancelled: false,
       submitting: false,
-      speculative: options?.speculative,
     };
     // Visibility is rechecked after the UI commits; do not race the reading hook.
     if (!this.allowed(item)) return false;
-    const speculative = this.isSpeculative(item);
-    if (speculative) {
-      this.trimSpeculative(scope, MAX_SPECULATIVE_PENDING - 1);
-    } else {
-      let regular = 0;
-      for (const entry of this.pending)
-        if (!this.isSpeculative(entry)) regular++;
-      if (regular >= MAX_PENDING) {
-        this.reportError(new Error("Too many pending notifications"));
-        return false;
-      }
+    if (this.pending.size >= 128) {
+      this.reportError(new Error("Too many pending notifications"));
+      return false;
     }
     this.seen.set(key, now + FRESH_MS);
     while (this.seen.size > 2048) {
@@ -752,7 +702,7 @@ export class NotificationsService extends Service implements Notifications {
       if (first) this.seen.delete(first);
     }
     this.pending.add(item);
-    if (!speculative) this.schedule();
+    this.schedule();
     return true;
   }
   private schedule() {
@@ -762,8 +712,7 @@ export class NotificationsService extends Service implements Notifications {
       .then(() => {
         this.scheduled = false;
         for (const item of this.pending)
-          if (!item.submitting && !this.isSpeculative(item))
-            void this.deliver(item);
+          if (!item.submitting) void this.deliver(item);
       })
       .catch(this.reportError);
   }

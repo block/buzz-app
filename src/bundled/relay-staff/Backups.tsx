@@ -393,12 +393,13 @@ function Details({ backup }: { backup: BackupDto }) {
             <div className="flex flex-col gap-1">
               <p className="text-body-sm font-medium">Restore this backup</p>
               <p className="text-body-sm text-secondary">
-                Restore runs offline. First verify this backup again, stop every
-                relay (the Helm upgrade below does this), and provide an empty
-                database and an empty bucket. The relay must run Buzz{" "}
-                {backup.buzzVersion}, the version that made the backup. On Helm,
-                run the second command once the restore Job succeeds: it brings
-                the relay back.
+                Restore runs offline, on the same Buzz version that made the
+                backup ({backup.buzzVersion}). On Compose, the command verifies
+                the backup, asks before deleting the bundled database, object
+                storage and Redis data, then restores and starts the relay. On
+                Helm, provide an empty database and bucket; the first upgrade
+                stops the relay and runs the restore, and the second, once the
+                restore Job succeeds, brings the relay back.
               </p>
             </div>
             <Commands commands={restore(id)} />

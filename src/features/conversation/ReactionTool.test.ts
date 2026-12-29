@@ -40,11 +40,11 @@ it("selects the first reaction provider by declared order, then contribution key
 });
 
 it("prefers an installed reaction provider over a bundled one at a lower order", () => {
-  const builtin = tool("buzz.emoji/emoji", -40);
+  const builtin = tool("bundled/picker", -40);
   bundledContribution(builtin);
   expect(
-    selectReactionTool([builtin, tool("plugin/quick-reactions", -10)])?.key,
-  ).toBe("plugin/quick-reactions");
+    selectReactionTool([builtin, tool("installed/picker", -10)])?.key,
+  ).toBe("installed/picker");
 });
 
 it.each([undefined, Number.NaN, Number.POSITIVE_INFINITY])(

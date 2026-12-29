@@ -573,9 +573,9 @@ export function createTabs({
       let succeeded = false;
       try {
         await signIn(saved, methodId, controller.signal);
-        succeeded = true;
         // Check again only for the launch and tab that signed in.
         if (!controller.signal.aborted) {
+          succeeded = true;
           const active = document.activeElement;
           if (
             !active ||
@@ -890,7 +890,7 @@ export function createTabs({
                   signingIn
                 }
                 ref={checkButton}
-                focusableWhenDisabled={focusCheck}
+                focusableWhenDisabled={focusCheck || undefined}
                 onBlur={() => setFocusCheck(false)}
                 onClick={runCheck}
               >

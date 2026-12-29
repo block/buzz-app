@@ -410,6 +410,52 @@ it("moves focus to Check when a sign-in succeeds while Cancel has focus", async 
   expect(button).toHaveFocus();
 });
 
+it("keeps Check focusable while it runs after a press", async () => {
+  let release!: (value: string) => void;
+  const check = vi
+    .fn<(_: Config) => Promise<string | SignInNeeded>>()
+    .mockResolvedValueOnce(READY)
+    .mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+  mount(check, await approve(start));
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  await screen.findByText(READY);
+  await userEvent.click(button);
+  expect(button).toHaveAttribute("aria-disabled", "true");
+  expect(button).not.toHaveAttribute("disabled");
+  release(READY);
+});
+
+it("returns focus to the method when Cancel beats a sign-in that succeeded", async () => {
+  const check = vi.fn(async (_: Config) => ({
+    signIn: [{ id: "oauth", name: "Google" }],
+    reason: "",
+  }));
+  let finish!: () => void;
+  const signIn = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  const google = await screen.findByRole("button", { name: "Sign in: Google" });
+  await userEvent.click(google);
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  finish();
+  await waitFor(() => expect(google).toHaveFocus());
+  expect(check).toHaveBeenCalledTimes(1);
+});
+
 it("returns focus from Cancel to the method when a sign-in fails", async () => {
   const check = vi.fn(async (_: Config) => ({
     signIn: [{ id: "oauth", name: "Google" }],

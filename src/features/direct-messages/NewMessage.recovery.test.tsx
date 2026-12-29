@@ -1383,6 +1383,62 @@ it("holds a failed forward whose added file can't be given back", async () => {
   expect(t.records().some((item) => item.recovery)).toBe(true);
 });
 
+it("keeps a waiting forward out of the next message written on the same page", async () => {
+  const t = setup();
+  const { failed } = await besideForward(t);
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  // The page stays mounted, as under Settings, and starts a new message.
+  await t.user.click(
+    screen.getByRole("combobox", { name: "Message recipients" }),
+  );
+  await t.user.click(await screen.findByRole("option", { name: "Avery" }));
+  await t.user.type(screen.getByRole("textbox"), "Another message");
+  await waitFor(() => expect(send()).toBeEnabled());
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledTimes(2));
+  expect(t.publish.mock.lastCall?.[0].content).toBe("Another message");
+  expect(
+    t
+      .records()
+      .filter((item) => item.recovery)
+      .map((item) => item.event.id),
+  ).toEqual([failed.id]);
+});
+
+it("leaves a failed forward to be restored again when its files can't be saved", async () => {
+  const t = setup();
+  await failedForward(t, "failed", true, [
+    [
+      "imeta",
+      `url ${photo.url}`,
+      `m ${photo.type}`,
+      `x ${photo.sha256}`,
+      `size ${photo.size}`,
+      `filename ${photo.name}`,
+    ],
+  ]);
+  const setItem = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+    this: Storage,
+    key,
+    value,
+  ) {
+    if (/direct-message:draft:[0-9a-f]+:files/.test(key))
+      throw new DOMException("Quota exceeded", "QuotaExceededError");
+    setItem.call(this, key, value);
+  });
+  attachable(t);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Your draft couldn’t be kept",
+  );
+  expect(send()).toBeDisabled();
+  // No draft is left to stand in for the forward when the page next opens.
+  expect(
+    readView(scope, `direct-message:draft:${other.pubkey}`, null),
+  ).toBeNull();
+});
+
 it("never sends a failed forward without the message it forwards", async () => {
   const t = setup();
   await failedForward(t, "failed", false);

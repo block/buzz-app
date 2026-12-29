@@ -340,6 +340,10 @@ export function NewMessage({
   );
   const initialLegacy = useRef(legacy);
   const [ready, setReady] = useState(false);
+  // A forward that waited behind another first send when the page opened.
+  // It is restored when the page next opens, never under a page that has
+  // moved on to a new message, which would replace it unseen.
+  const [behind, setBehind] = useState<string>();
   const [restoredDraft, setRestoredDraft] = useState<MentionDraft>();
   const [draftRevision, setDraftRevision] = useState(0);
   // A draft opened from a person starts in the message, so To keeps its list
@@ -381,7 +385,11 @@ export function NewMessage({
   );
   let pending: (Pending & { people: Recipient[] }) | undefined;
   try {
-    pending = recovered(operations, session.viewer) ?? legacy;
+    pending =
+      recovered(
+        operations.filter((item) => item.event.id !== behind),
+        session.viewer,
+      ) ?? legacy;
   } catch {
     /* Readiness presents invalid recovery. */
   }
@@ -466,6 +474,15 @@ export function NewMessage({
         const saved =
           recovered(outbox?.snapshot() ?? [], session.viewer) ??
           initialLegacy.current;
+        setBehind(
+          outbox
+            ?.snapshot()
+            .find(
+              (item) =>
+                item.recovery?.key === forwardRecoveryKey &&
+                item.event.id !== saved?.id,
+            )?.event.id,
+        );
         if (saved) {
           const stale = refused(
             outbox?.snapshot().find((item) => item.event.id === saved.id),
@@ -521,6 +538,17 @@ export function NewMessage({
               throw new Error(DRAFT_NOT_KEPT);
             for (const upload of uploads)
               keptFiles(keeping, own).addUploaded(upload);
+            // Files that aren't saved are gone after a restart, and the
+            // draft alone would stand in for the forward then.
+            if (
+              uploads.length &&
+              readView<unknown[]>(scope, `${own}:files`, []).length !==
+                uploads.length
+            ) {
+              clearAttachmentDraft(session, `${scope}:${own}`);
+              clearView(scope, own, `${own}:files`);
+              throw new Error(DRAFT_NOT_KEPT);
+            }
           }
           setRestoredDraft(
             failed

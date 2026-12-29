@@ -7,6 +7,11 @@ import {
 } from "./state";
 import { StaleWrite, storeMemo, WAKES_PREFIX } from "./store";
 import { memoryStorage } from "./test-fakes";
+import {
+  createToolRequests,
+  requestHash,
+  TOOL_REQUEST_PREFIX,
+} from "./tool-requests";
 import { SyncedTeams, teamSources } from "./team-config";
 import { TeamMoves } from "./team-migration";
 
@@ -237,6 +242,86 @@ it("keeps a partial team move a start without agent storage saved, so Delete sti
   });
   expect(local.length).toBe(0);
 });
+
+it.each([{ moved: true }, { moved: false }])(
+  "keeps tool requests a start without agent storage saved, under what agent storage has (moved: $moved)",
+  async ({ moved }) => {
+    const ask = async (requests: ReturnType<typeof createToolRequests>) =>
+      requests.ask(
+        {
+          agent: "aa",
+          pubkey: "aa",
+          name: "Worker",
+          owner: "o",
+          plugin: "example",
+          tool: "example_pay",
+          arguments: `{"id":"${crypto.randomUUID()}"}`,
+          question: "Pay?",
+          summary: "",
+          channel: "ch",
+        },
+        async () => {},
+      );
+    const local = memoryStorage();
+    const fallback = createToolRequests(local);
+    const waiting = await ask(fallback);
+    const refused = await ask(fallback);
+    await fallback.answer(refused.id, "denied");
+
+    // Older copies of requests that agent storage has the answers to: one
+    // that ran, one the app stopped in, and one with only its answer left.
+    const native = files(moved ? { [MOVED_KEY]: "1" } : {});
+    const ran = await ask(fallback);
+    const cut = await ask(fallback);
+    const removed = await ask(fallback);
+    for (const { id } of [ran, cut, removed])
+      for (const [key, value] of Object.entries(await local.scan("")))
+        if (key.endsWith(id)) native.saved.set(key, value);
+    const answering = createToolRequests(
+      fileStore(
+        new Map(native.saved),
+        native.set,
+        native.add,
+        async (key) => native.saved.get(key) ?? null,
+        native.scan,
+      ),
+    );
+    await answering.ready;
+    await answering.approve(ran.id, requestHash(ran), async () => "paid");
+    void answering.approve(
+      cut.id,
+      requestHash(cut),
+      () => new Promise(() => {}),
+    );
+    await vi.waitFor(() =>
+      expect(answering.get(cut.id)?.state).toBe("approved"),
+    );
+    await answering.answer(removed.id, "denied");
+    native.saved.delete(TOOL_REQUEST_PREFIX + removed.id);
+    const before = Object.fromEntries(native.saved);
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const next = createToolRequests(await loadAgentStorage(local, native));
+    warn.mockRestore();
+    await next.ready;
+    expect(Object.fromEntries(native.saved)).toMatchObject(before);
+    expect(local.length).toBe(0);
+    expect(next.get(waiting.id)).toEqual(waiting);
+    expect(next.get(refused.id)?.state).toBe("denied");
+    expect(next.get(ran.id)?.outcome).toEqual({
+      status: "done",
+      result: "paid",
+    });
+    const run = vi.fn(async () => "paid twice");
+    for (const request of [refused, ran, cut, removed])
+      await expect(
+        next.approve(request.id, requestHash(request), run),
+      ).rejects.toThrow();
+    expect(run).not.toHaveBeenCalled();
+    await next.approve(waiting.id, requestHash(waiting), run);
+    expect(run).toHaveBeenCalledOnce();
+  },
+);
 
 it("uses localStorage when agent storage cannot be read", async () => {
   const local = memoryStorage();

@@ -1,3 +1,4 @@
+import { issuedOwner } from "../../plugins/provenance";
 import { createLocalAgentActivity } from "./local-activity";
 import { Context } from "@deepseek-ai/cordis";
 import { expect, vi } from "vitest";
@@ -67,7 +68,7 @@ export async function setup({
   readFile = undefined as AgentType<Config>["readFile"],
   /** How `run` answers, from the first delivery on. */
   answer = undefined as AgentType<Config>["run"],
-  pluginActive = (): boolean => true,
+  pluginActive = (_plugin?: string): boolean => true,
   subscribePlugin = (_listener: () => void) => () => {},
   /** Whether the Attention plugin is on once startup is over. */
   attention = true,
@@ -157,11 +158,13 @@ export async function setup({
     binding,
     deviceSettings,
   );
-  const example = Object.freeze({
-    id: "example",
-    revision,
-    agentPromptSections: promptSections,
-  });
+  const example = issuedOwner(
+    Object.freeze({
+      id: "example",
+      revision,
+      agentPromptSections: promptSections,
+    }),
+  );
   owners.set(example.id, example);
   const plugin = ctx.extend({ pluginOwner: example });
   const run =

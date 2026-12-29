@@ -90,8 +90,10 @@ Pass the complete link to the tool; these are not published-note names or messag
   not enough. If it's unclear who should get what access, ask first.
   - `general`: `private`, `view-only` (everyone in the community can read) or
     `edit` (everyone can also edit, move to Trash and restore).
-  - `members`: a list of `{"pubkey":"<hex>","access":"read|edit|admin|remove"}`.
-    Name only the people your owner named. Owners can't be changed.
+  - `members`: a list of 1 to 20 `{"pubkey":"<hex>","access":"read|edit|admin|remove"}`
+    entries. Name only the people your owner named. Owners can't be changed,
+    and an agent can't grant or change its own access (ask the owner to add you
+    in **Share doc**).
   - Access covers all retained revisions. Report the sharing the tool returns.
   - The relay won't open a private doc to the community once anyone other than
     the owner and their agents has been added to it. Tell your owner; don't

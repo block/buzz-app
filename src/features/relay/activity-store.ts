@@ -1245,11 +1245,19 @@ export class ActivityStore {
       this.list.mentions && savedMentions
         ? this.list.mentions.length - savedMentions.length
         : 0;
+    // `totals.mention` caps at 99 and excludes archived/hidden scopes that
+    // `mentions` may still name, so only bound it by `savedMentions.length`
+    // when uncapped and complete (never blindly subtracting `dropped`).
     const savedTotals =
-      dropped > 0 && this.list.totals
+      dropped > 0 &&
+      this.list.totals &&
+      this.list.mentions &&
+      savedMentions &&
+      this.list.totals.mention < 99 &&
+      this.list.mentions.length >= this.list.totals.mention
         ? {
             ...this.list.totals,
-            mention: Math.max(0, this.list.totals.mention - dropped),
+            mention: Math.min(this.list.totals.mention, savedMentions.length),
           }
         : this.list.totals;
     void Promise.resolve(

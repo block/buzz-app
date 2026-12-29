@@ -4056,3 +4056,96 @@ test("keeps mentionsCoveredSeq across transient 503s and holds advancement durin
   expect(store.snapshot().mentionsReadAt).toBe(22);
   store.dispose();
 });
+
+test("persistedMentionFilter preserves capped 99 totals and excluded-scope totals without undercounting", async () => {
+  const cappedIds = Array.from({ length: 101 }, (_, i) =>
+    i.toString(16).padStart(64, "0"),
+  );
+  const storage1 = memoryStorage({
+    v: 2,
+    marker: "100.0",
+    rows: [],
+    totals: totals({ mention: 99 }),
+    mentions: cappedIds,
+  });
+  const host = {
+    request: vi.fn(async (_path: string, body: unknown) =>
+      body !== undefined
+        ? Response.json({ outcomes: ["applied"], rows: [] })
+        : Response.json({
+            rows: [],
+            totals: null,
+            next: null,
+            marker: "100.0",
+            reset: false,
+            unread_mentions: null,
+          }),
+    ),
+  };
+  const s1 = createTestStore({
+    host,
+    storage: storage1,
+    postWriteSyncDebounceMs: 10_000,
+    carried: true,
+    nipRsSettled: true,
+  });
+  s1.settleCarryover();
+  await s1.whenHydrated();
+  s1.setPersistedMentionFilter((ids) =>
+    ids.filter((id) => id !== cappedIds[0]),
+  );
+  await s1.send([
+    {
+      type: "mark_read",
+      target: { channelId: CHANNEL },
+      messageId: cappedIds[0] as string,
+    },
+  ]);
+  const r1 = createTestStore({ host, storage: storage1 });
+  await r1.whenHydrated();
+  expect(r1.snapshot().mentions).toHaveLength(100);
+  expect(r1.snapshot().totals?.mention).toBe(99);
+  r1.dispose();
+  s1.dispose();
+
+  // Excluded-scope mention (e.g. hidden DM): 2 IDs with totals.mention === 1.
+  const excluded = hex("a");
+  const visible = hex("b");
+  const storage2 = memoryStorage({
+    v: 2,
+    marker: "100.0",
+    rows: [],
+    totals: totals({ mention: 1 }),
+    mentions: [excluded, visible],
+  });
+  const s2 = createTestStore({
+    host,
+    storage: storage2,
+    postWriteSyncDebounceMs: 10_000,
+    carried: true,
+    nipRsSettled: true,
+  });
+  s2.settleCarryover();
+  await s2.whenHydrated();
+  const dropped = new Set([excluded]);
+  s2.setPersistedMentionFilter((ids) => ids.filter((id) => !dropped.has(id)));
+  await s2.send([
+    { type: "mark_read", target: { channelId: CHANNEL }, messageId: excluded },
+  ]);
+  const r2 = createTestStore({ host, storage: storage2 });
+  await r2.whenHydrated();
+  expect(r2.snapshot().mentions).toEqual([visible]);
+  expect(r2.snapshot().totals?.mention).toBe(1);
+  r2.dispose();
+
+  dropped.add(visible);
+  await s2.send([
+    { type: "mark_read", target: { channelId: CHANNEL }, messageId: visible },
+  ]);
+  const r3 = createTestStore({ host, storage: storage2 });
+  await r3.whenHydrated();
+  expect(r3.snapshot().mentions).toEqual([]);
+  expect(r3.snapshot().totals?.mention).toBe(0);
+  r3.dispose();
+  s2.dispose();
+});

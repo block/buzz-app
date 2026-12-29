@@ -250,3 +250,46 @@ export function useIntegrations(
   }, [found, agents, owners]);
   return { integrations, error };
 }
+
+// The public source profile carries a name, not a visibility or test flag.
+// This convention only groups rows. Never use it for authorization.
+export const TEST_PREFIX = "Test - ";
+export const isTestName = (name: string | undefined) =>
+  !!name?.startsWith(TEST_PREFIX);
+
+type Policy = "anyone" | "owner_only" | "nobody" | "unknown";
+
+/** A hint for the selected source only. The relay decides on the actual add. */
+export function useAddPolicy(session: Session, agent: string | undefined) {
+  const [read, setRead] = useState<{ agent: string; policy: Policy }>();
+  useEffect(() => {
+    if (!agent) return;
+    let live = true;
+    const finish = (policy: Policy) => {
+      if (live) setRead({ agent, policy });
+    };
+    session.readRemote([{ kinds: [10100], authors: [agent], limit: 1 }]).then(
+      (events) => {
+        const event = events.find(
+          (item) => item.pubkey === agent && item.kind === 10100,
+        );
+        if (!event) return finish("anyone");
+        try {
+          const policy = JSON.parse(event.content).channel_add_policy;
+          if (
+            policy === "anyone" ||
+            policy === "owner_only" ||
+            policy === "nobody"
+          )
+            return finish(policy);
+        } catch {}
+        finish("unknown");
+      },
+      () => finish("unknown"),
+    );
+    return () => {
+      live = false;
+    };
+  }, [session, agent]);
+  return read?.agent === agent ? read?.policy : undefined;
+}

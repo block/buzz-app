@@ -12,17 +12,31 @@ import type {
 import { useRelayConnection } from "../../features/relay/react";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
-import { WebhooksLogoIcon } from "../../shared/design-system/icons";
+import {
+  WebhooksLogoIcon,
+  CheckCircleIcon,
+  BellIcon,
+} from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Header } from "../../shared/design-system/ui/Header";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
-import { Select } from "../../shared/design-system/ui/Select";
-import { choices } from "./fields";
+import { Combobox } from "../../shared/design-system/ui/Combobox";
+import { Checkbox } from "../../shared/design-system/ui/Checkbox";
+import {
+  abbreviatedPublicKey,
+  canonicalPublicKey,
+} from "../../shared/identity/public-key";
 import { FilterEditor } from "./FilterEditor";
 import { type GatewayHost, useGateway } from "./gateway";
-import { IdentityName, OwnerName, RowAvatar } from "./IdentityName";
-import { ownerLabel, useIdentities, useIntegrations } from "./integrations";
-import { summarizePagerDutyFilter } from "./pagerduty-filter";
+import { OwnerName, RowAvatar } from "./IdentityName";
+import {
+  ownerLabel,
+  useIdentities,
+  useIntegrations,
+  useAddPolicy,
+  isTestName,
+} from "./integrations";
+import { summarizeFilter } from "./filters";
 import {
   addMember,
   ensureSubscription,
@@ -41,7 +55,7 @@ type SyncView = ReturnType<Session["artifacts"]["sync"]>;
 type Services = { relay: RelayData; host: GatewayHost };
 
 const subscribable = new Set(["stream", "forum"]);
-const DEFAULT_FILTER = "true";
+
 const ADD = "+";
 const NO_MEMBER_CHANGES =
   "This connection can't change channel members, so subscriptions can't be changed here.";
@@ -79,8 +93,10 @@ function useSubscriptions(session: Session, channelId: string) {
 function ChannelSubscriptions({
   session,
   channelId,
+  channelName,
 }: {
   session: Session;
+  channelName: string;
   channelId: string;
 }) {
   const {
@@ -94,7 +110,11 @@ function ChannelSubscriptions({
   );
   const [selected, setSelected] = useState<string>();
   const [agent, setAgent] = useState("");
-  const [filter, setFilter] = useState(DEFAULT_FILTER);
+  const [filter, setFilter] = useState("");
+  const [showTests, setShowTests] = useState(false);
+  const [action, setAction] = useState<"edit" | "remove">();
+  const [notice, setNotice] = useState("");
+  const [focusPicker, setFocusPicker] = useState(false);
   const [form, setForm] = useState(0);
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState("");
@@ -113,14 +133,21 @@ function ChannelSubscriptions({
     archiveState?.status === "error" && archiveState.readAt === undefined;
   const inventory = status === "live" || status === "stale";
   const mine = (owner?: string) => !!owner && owner === session.viewer;
-  const available = (
+  const candidates = (
     archivePending || archiveError || !inventory ? [] : (integrations ?? [])
   )
     .filter(
       (entry) =>
         !subscribed.has(entry.agent) && !archivedAgents.has(entry.agent),
     )
-    .sort((a, b) => Number(mine(b.owner)) - Number(mine(a.owner)));
+    .sort(
+      (a, b) =>
+        Number(isTestName(a.name)) - Number(isTestName(b.name)) ||
+        Number(mine(b.owner)) - Number(mine(a.owner)),
+    );
+  const available = candidates.filter(
+    (entry) => showTests || !isTestName(entry.name),
+  );
   const identity = useIdentities(session, [
     ...subscriptions.map((entry) => entry.agent),
     ...(integrations ?? []).map((entry) => entry.owner),
@@ -135,9 +162,9 @@ function ChannelSubscriptions({
     subscriptions.find((entry) => entry.agent === selected) ??
     (selected === ADD ? undefined : subscriptions[0]);
   const adding = !current;
-  const choice =
-    available.find((entry) => entry.agent === agent) ?? available[0];
+  const choice = available.find((entry) => entry.agent === agent);
   const chosen = current?.agent ?? choice?.agent ?? "";
+  const policy = useAddPolicy(session, adding ? choice?.agent : undefined);
   const dirty = current ? filter.trim() !== current.filter : true;
   const members = session.memberAdministration;
   const roles = useSyncExternalStore(members.subscribe, () =>
@@ -146,14 +173,16 @@ function ChannelSubscriptions({
   useEffect(() => {
     if (members.available) void members.refresh(channelId).catch(() => {});
   }, [members, channelId]);
-  const canManage = roles.status === "ready" && roles.authority.canManage;
-  // Profiles can arrive late. Once we show one of yours, keep that choice
-  // even if the owner drops out of the profile cache before you subscribe.
-  const ownedChoice =
-    adding && canManage && mine(choice?.owner) ? choice?.agent : undefined;
-  useEffect(() => {
-    if (ownedChoice) setAgent(ownedChoice);
-  }, [ownedChoice]);
+  const canManage =
+    members.available && roles.status === "ready" && roles.authority.canManage;
+  const alreadyMember =
+    roles.status === "ready" && !!roles.authority.roles[chosen];
+  const blocked = !alreadyMember && policy === "nobody";
+  const options = available.map((entry) => ({
+    key: entry.agent,
+    label: `${sourceOf(entry.agent).name} (${ownerLabel(session.viewer, entry.owner, identity)})`,
+  }));
+  const selectedOption = options.find((item) => item.key === chosen);
 
   const readOnly = !members.available
     ? NO_MEMBER_CHANGES
@@ -169,13 +198,25 @@ function ChannelSubscriptions({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a different subscription resets the form even when its filter is the same.
   useEffect(() => {
-    setFilter(current?.filter ?? DEFAULT_FILTER);
+    setFilter(current?.filter ?? "");
     setForm((count) => count + 1);
     setError("");
-  }, [current?.agent, current?.filter]);
+    setAction(undefined);
+  }, [current?.agent, current?.filter, choice?.agent]);
+
+  useEffect(() => {
+    if (!focusPicker || !adding || !available.length) return;
+    const picker =
+      formRef.current?.querySelector<HTMLElement>('[role="combobox"]');
+    if (picker) {
+      picker.focus();
+      setFocusPicker(false);
+    }
+  }, [focusPicker, adding, available.length]);
 
   async function run(key: string, work: () => Promise<void>) {
     setBusy(key);
+    setNotice("");
     setError("");
     try {
       await work();
@@ -233,6 +274,14 @@ function ChannelSubscriptions({
         throw reason;
       }
     });
+    if (saved) {
+      setAction(undefined);
+      setNotice(
+        adding
+          ? `Subscribed. Check ${channelName} after the next matching event.`
+          : "Filter saved.",
+      );
+    }
     if (saved && adding) {
       setAgent("");
       setSelected(target);
@@ -247,22 +296,25 @@ function ChannelSubscriptions({
       await removeMember(session.memberAdministration, channelId, target);
       await removeSubscription(session, channelId, target);
     });
-    if (removed && current?.agent === target) setSelected(undefined);
+    if (removed && current?.agent === target) {
+      setSelected(undefined);
+      setNotice(`Unsubscribed from ${sourceOf(target).name}.`);
+    }
   }
 
   function startAdding() {
-    if (adding) void archives?.refresh();
     setSelected(ADD);
-    const form = formRef.current;
-    form?.scrollIntoView?.({ block: "nearest" });
-    form
-      ?.querySelector<HTMLElement>('[role="combobox"], input, textarea')
-      ?.focus();
+    setFocusPicker(true);
+    setNotice("");
+    setAction(undefined);
   }
 
-  function revert() {
-    setFilter(current?.filter ?? DEFAULT_FILTER);
+  function cancel() {
+    setAction(undefined);
+    setFilter(current?.filter ?? "");
     setForm((count) => count + 1);
+    setNotice("");
+    setError("");
   }
 
   if (status === "unsupported")
@@ -278,8 +330,15 @@ function ChannelSubscriptions({
       </p>
     );
   return (
-    <div className={styles.split}>
-      <nav aria-label="Subscriptions" className={styles.list}>
+    <div className={styles.subscriptions}>
+      <nav
+        aria-label="Subscriptions"
+        className={
+          !subscriptions.length && inventory && !syncError
+            ? "sr-only"
+            : styles.list
+        }
+      >
         <h3 className={styles.listTitle}>
           {status === "loading"
             ? "Subscriptions"
@@ -303,7 +362,10 @@ function ChannelSubscriptions({
                     data-avatar=""
                     aria-current={active || undefined}
                     disabled={!!busy}
-                    onClick={() => setSelected(subscription.agent)}
+                    onClick={() => {
+                      setSelected(subscription.agent);
+                      setNotice("");
+                    }}
                   >
                     <RowAvatar identity={source} />
                     <span className={styles.rowName}>{source.name}</span>
@@ -313,15 +375,13 @@ function ChannelSubscriptions({
                         owner={integration?.owner}
                         identity={identity}
                       />{" "}
-                      ·{" "}
-                      {summarizePagerDutyFilter(subscription.filter) ??
-                        "custom expression"}
+                      · {summarizeFilter(subscription.filter)}
                     </span>
                   </button>
                 </li>
               );
             })}
-            {canManage && (
+            {canManage && !adding && (
               <li>
                 <button
                   type="button"
@@ -348,7 +408,14 @@ function ChannelSubscriptions({
         ref={formRef}
         aria-label={adding ? "Add subscription" : "Subscription detail"}
         className={styles.form}
+        data-first={subscriptions.length === 0 || undefined}
       >
+        {notice && (
+          <p className={styles.notice} role="status">
+            <CheckCircleIcon size={17} aria-hidden="true" />
+            {notice}
+          </p>
+        )}
         {adding && !canManage ? (
           <p role="status" className={styles.help}>
             {readOnly}
@@ -357,6 +424,11 @@ function ChannelSubscriptions({
           <>
             <header className={styles.paneHeader}>
               <h3 className={styles.paneTitle}>Add subscription</h3>
+              {!choice && (
+                <p className={styles.help}>
+                  Choose an existing integration. No URL or secret needed.
+                </p>
+              )}
             </header>
             {archiveError ? (
               <>
@@ -374,24 +446,93 @@ function ChannelSubscriptions({
               <p role="status" className={styles.help}>
                 {lookupError || "Loading integrations…"}
               </p>
-            ) : available.length ? (
-              <Select
-                label="Integration"
-                variant="field"
-                description="Adds its source agent to this channel. Its owner's add policy applies."
-                value={chosen}
-                disabled={!!busy}
-                groups={choices(
-                  available.map((entry) => [
-                    entry.agent,
-                    `${sourceOf(entry.agent).name} (${ownerLabel(session.viewer, entry.owner, identity)})`,
-                  ]),
+            ) : candidates.length ? (
+              <>
+                {available.length > 0 && (
+                  <Combobox.Root
+                    items={options}
+                    value={selectedOption ?? null}
+                    disabled={!!busy}
+                    itemToStringLabel={(item) => item.label}
+                    itemToStringValue={(item) => item.key}
+                    isItemEqualToValue={(a, b) => a.key === b.key}
+                    filter={(item, query) =>
+                      item.label
+                        .toLowerCase()
+                        .includes(query.trim().toLowerCase()) ||
+                      abbreviatedPublicKey(item.key)?.includes(query.trim()) ===
+                        true ||
+                      canonicalPublicKey(item.key)?.includes(query.trim()) ===
+                        true
+                    }
+                    autoHighlight
+                    onValueChange={(item) => {
+                      if (item) {
+                        setAgent(item.key);
+                        setNotice("");
+                      }
+                    }}
+                  >
+                    <Combobox.Trigger label="Integration" disabled={!!busy}>
+                      {selectedOption?.label ?? "Choose an integration"}
+                    </Combobox.Trigger>
+                    <Combobox.Popup
+                      search
+                      empty="No matching integrations."
+                      size="compact"
+                    >
+                      <Combobox.List>
+                        {(item: (typeof options)[number]) => (
+                          <Combobox.Item
+                            key={item.key}
+                            aria-label={item.label}
+                            value={item}
+                            description={abbreviatedPublicKey(item.key)}
+                          >
+                            {item.label}
+                          </Combobox.Item>
+                        )}
+                      </Combobox.List>
+                    </Combobox.Popup>
+                  </Combobox.Root>
                 )}
-                onValueChange={setAgent}
-              />
+                {candidates.some((entry) => isTestName(entry.name)) && (
+                  <Checkbox
+                    label="Show tests"
+                    size="sm"
+                    checked={showTests}
+                    disabled={!!busy}
+                    onCheckedChange={(checked) => {
+                      if (!checked && isTestName(choice?.name)) setAgent("");
+                      setShowTests(checked);
+                    }}
+                  />
+                )}
+                {!available.length && (
+                  <p className={styles.help}>
+                    Only live tests are available. Ask the service admin to
+                    connect a reusable integration.
+                  </p>
+                )}
+                {choice && (
+                  <p className={styles.hint}>
+                    {isTestName(choice.name) &&
+                      "This is a live test. Its owner may delete it. "}
+                    {alreadyMember
+                      ? "This agent is already a channel member."
+                      : blocked
+                        ? "This agent has disabled new invitations."
+                        : policy === "owner_only" && !mine(choice.owner)
+                          ? "Invitations are restricted. Check with the agent’s owner or a Buzz admin first."
+                          : "Subscribing adds this agent as a channel member. Choose a sender you trust."}
+                  </p>
+                )}
+              </>
             ) : (
               <p className={styles.help}>
-                No other integrations are available to subscribe to.
+                {subscriptions.length
+                  ? "No other integrations are available to subscribe to."
+                  : "No integrations yet. Ask the service admin to connect one on the Webhooks page."}
               </p>
             )}
           </>
@@ -404,58 +545,103 @@ function ChannelSubscriptions({
                 owner={describe(current.agent)?.owner}
                 identity={identity}
               />{" "}
-              · source agent <IdentityName identity={sourceOf(current.agent)} />
+              · {abbreviatedPublicKey(current.agent)}
             </p>
           </header>
         )}
-        {(current || (canManage && available.length > 0)) && (
+        {current && !canManage && (
+          <p role="status" className={styles.help}>
+            {readOnly}
+          </p>
+        )}
+        {current && action === "remove" && canManage ? (
           <>
-            <FilterEditor
-              key={`${current?.agent ?? ADD}:${form}`}
-              value={filter}
-              disabled={!!busy || !canManage}
-              onChange={(value) => {
-                if (adding) setAgent(chosen);
-                setFilter(value);
-              }}
-            />
-            {!canManage && (
-              <p role="status" className={styles.help}>
-                {readOnly}
-              </p>
-            )}
-            {canManage && (
-              <div className={styles.buttons}>
-                <Button
-                  variant="prominent"
-                  loading={busy === "save"}
-                  disabled={!!busy || !chosen || !dirty || !filter.trim()}
-                  onClick={() => void save()}
-                >
-                  {adding ? "Subscribe" : "Save filter"}
-                </Button>
-                {current && (
-                  <>
-                    <Button
-                      variant="subtle"
-                      disabled={!!busy || !dirty}
-                      onClick={revert}
-                    >
-                      Revert
-                    </Button>
-                    <Button
-                      variant="destructive"
-                      loading={busy === current.agent}
-                      disabled={!!busy}
-                      onClick={() => void remove(current.agent)}
-                    >
-                      Unsubscribe
-                    </Button>
-                  </>
-                )}
-              </div>
-            )}
+            <p>
+              Remove {sourceOf(current.agent).name} from {channelName} and stop
+              future posts? Existing messages will stay.
+            </p>
+            <div className={styles.buttons}>
+              <Button variant="subtle" disabled={!!busy} onClick={cancel}>
+                Cancel
+              </Button>
+              <Button
+                variant="destructive"
+                loading={busy === current.agent}
+                disabled={!!busy}
+                onClick={() => void remove(current.agent)}
+              >
+                Remove subscription
+              </Button>
+            </div>
           </>
+        ) : current && action !== "edit" && canManage ? (
+          <>
+            <p className={styles.help}>{summarizeFilter(current.filter)}</p>
+            <div className={styles.buttons}>
+              <Button
+                variant="subtle"
+                disabled={!!busy}
+                onClick={() => {
+                  setAction("edit");
+                  setNotice("");
+                }}
+              >
+                Edit filter
+              </Button>
+              <Button
+                variant="outline"
+                disabled={!!busy}
+                onClick={() => {
+                  setAction("remove");
+                  setNotice("");
+                }}
+              >
+                Unsubscribe
+              </Button>
+            </div>
+          </>
+        ) : (
+          (current || (canManage && choice && !blocked)) && (
+            <>
+              <FilterEditor
+                key={`${chosen}:${form}`}
+                value={filter}
+                disabled={!!busy || !canManage}
+                onChange={(value) => {
+                  setNotice("");
+                  setFilter(value);
+                }}
+              />
+              {filter.trim() && (
+                <div className={styles.callout}>
+                  <h4 className={styles.deliveryTitle}>
+                    <BellIcon size={16} aria-hidden="true" />
+                    {channelName}
+                  </h4>
+                  <p className={styles.help}>
+                    {summarizeFilter(filter.trim())}
+                  </p>
+                </div>
+              )}
+              {canManage && (
+                <div className={styles.buttons}>
+                  {current && (
+                    <Button variant="subtle" disabled={!!busy} onClick={cancel}>
+                      Cancel
+                    </Button>
+                  )}
+                  <Button
+                    variant="prominent"
+                    loading={busy === "save"}
+                    disabled={!!busy || !chosen || !dirty || !filter.trim()}
+                    onClick={() => void save()}
+                  >
+                    {adding ? "Subscribe" : "Save filter"}
+                  </Button>
+                </div>
+              )}
+            </>
+          )
         )}
         {error && (
           <p role="alert" className={styles.error}>
@@ -482,8 +668,11 @@ function Panel({ channelContext, relay, host }: PanelProps & Services) {
   return (
     <section className={styles.panel} aria-label="Webhook subscriptions">
       <Header
-        title="Webhooks"
-        subtitle={`Integrations that post into ${channelContext?.channelName ? `#${channelContext.channelName}` : "this channel"}.`}
+        title={
+          channelContext?.channelName
+            ? `Webhooks in #${channelContext.channelName}`
+            : "Webhooks"
+        }
       />
       {gateway === false ? (
         <p role="status" className={styles.help}>
@@ -495,6 +684,11 @@ function Panel({ channelContext, relay, host }: PanelProps & Services) {
             key={`${connection.scope}:${connection.generation}:${channelContext.channelId}`}
             session={connection.session}
             channelId={channelContext.channelId}
+            channelName={
+              channelContext.channelName
+                ? `#${channelContext.channelName}`
+                : "this channel"
+            }
           />
         ) : (
           <p role="status" className={styles.help}>

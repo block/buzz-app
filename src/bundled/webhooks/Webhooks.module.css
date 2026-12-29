@@ -349,18 +349,6 @@
 .cardPreview [aria-live] {
   min-inline-size: 0;
 }
-.preview {
-  display: block;
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-row);
-  background: var(--surface-inset);
-  color: var(--text-subtle);
-  font-family: var(--font-mono);
-  font-size: var(--text-mono);
-  line-height: var(--text-mono--line-height);
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
 .settings {
   container-type: inline-size;
   display: grid;
@@ -430,9 +418,6 @@ summary.sectionTitle {
   font-weight: var(--font-weight-semibold);
   line-height: var(--text-body--line-height);
 }
-.delivery[data-tone="success"] .deliveryTitle svg {
-  color: var(--text-success);
-}
 .url {
   display: flex;
   align-items: center;
@@ -452,4 +437,156 @@ summary.sectionTitle {
 .channels li {
   display: grid;
   gap: var(--space-half);
+}
+
+.pair {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  align-items: start;
+}
+
+.progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.progress li {
+  @apply text-caption;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-subtle);
+  flex: auto;
+}
+
+.progress li:not(:last-child)::after {
+  content: "";
+  flex: 1;
+  background: var(--border-standard);
+  block-size: 1px;
+}
+
+.progress li:last-child {
+  flex: initial;
+}
+
+.progress span {
+  display: grid;
+  place-items: center;
+  inline-size: var(--space-6);
+  block-size: var(--space-6);
+  border-radius: var(--radius-pill);
+  background: var(--surface-inset);
+}
+
+.progress [aria-current] {
+  color: var(--text-standard);
+  font-weight: var(--type-weight-medium);
+}
+
+.progress [aria-current] span {
+  background: var(--surface-categorical-blue);
+  color: var(--text-categorical-blue);
+}
+
+.progress [data-done] span {
+  background: var(--surface-categorical-green);
+  color: var(--text-categorical-green);
+}
+
+.callout {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface-inset);
+  border-radius: var(--radius-container);
+  overflow-wrap: anywhere;
+}
+
+.instructions {
+  @apply text-body-sm;
+  display: grid;
+  gap: var(--space-2);
+  list-style: decimal;
+  margin: 0;
+  padding-inline-start: var(--space-5);
+}
+
+.instructions strong,
+.callout strong {
+  font-weight: var(--type-weight-medium);
+}
+
+.subscriptions {
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.subscriptions p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.subscriptions .form:not([data-first]) {
+  padding-block-start: var(--space-4);
+  border-block-start: 1px solid var(--border-standard);
+}
+
+.notice {
+  @apply text-body-sm;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-success);
+}
+
+.notice svg {
+  flex: none;
+}
+
+.subscriptions .form {
+  gap: var(--space-3);
+}
+.subscriptions .pair {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+}
+.subscriptions .callout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+}
+.subscriptions .hint {
+  overflow-wrap: anywhere;
+}
+.settings .form {
+  max-inline-size: 48rem;
+}
+.settings .list ul {
+  max-block-size: min(65vh, 45rem);
+  overflow-y: auto;
+}
+@container (max-width: 40rem) {
+  .settings .list ul {
+    max-block-size: 10rem;
+  }
+}
+
+.management {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: var(--space-2);
+}
+.management:has(input, textarea) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
 }

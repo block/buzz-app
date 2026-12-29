@@ -40,11 +40,20 @@ Cards read the message's signed `message-data` tag. Text is shown as text, and l
 
 Where the community runs a webhook gateway, a channel's header has a Webhooks button. It lists the integrations that post into the channel and lets a channel manager subscribe one, filter what it posts, or remove it.
 
-A PagerDuty integration can be filtered by event, service, team and urgency. Any integration can be filtered with a custom expression.
+Choose an integration by name and owner, then choose a filter. Channels see the public sender profile. They don't get the owner's provider settings or URL. Choose the matching service. For Buildkite, paste the pipeline URL or slug, optionally enter an exact branch, and choose a result. The default is failures. A blocked build matches the blocked filter even if its state is passed. For GitHub, enter the owner/repository and choose an event. For PagerDuty, filter by event, service, team and urgency. **All events** is explicit. Existing custom expressions remain editable.
+
+Subscribing adds the sender as a channel member. The relay checks its invitation policy. Unsubscribing removes the sender from the channel and deletes the subscription.
 
 ## Creating a webhook
 
-In the same communities, the Webhooks page creates a webhook for a provider such as PagerDuty or GitHub. Buzz registers a source agent that you own, then registers it with the gateway and shows the URL to paste into the provider. The page also lists the community's integrations and lets you delete your own.
+On Buzz desktop, open **Webhooks → New webhook** or use **Create a webhook** in Settings → Shortcuts. Check for an existing integration before creating one. Connect the service once and give channel managers **Copy channel instructions**. Limit events at the service to what subscribing channels may see. A manager can choose all events.
+
+- **Reusable integration** creates a sender under your account through the community’s sign-in server. For a centrally managed sender, choose **Use an existing shared agent** and paste its public key. A community operator must provision the source agent and [authorize the registration on the gateway](https://github.com/block/buzz/tree/main/crates/buzz-webhook-gateway). The registering admin manages the webhook. Entering a public key grants no rights.
+- **Live test** creates a real webhook with a `Test - ` prefix on its sender. Channel managers can turn on **Show tests** to find it. The prefix is only a naming convention. Older tests without it remain in the regular list. Limit events at the provider, use a private channel, disable the provider webhook, unsubscribe and delete the test when done.
+
+An agent without a verified owner posts plain text. Check invitation restrictions before sharing the setup instructions. Deleting a registration only archives its source if you own the agent and archiving is available.
+
+For **GitHub**, choose a signing secret in Buzz and use the same value in GitHub. The preset posts the event type and the repository name when available.
 
 To offer Buildkite during creation, set `BUZZ_BUILDKITE_RELAYS` when building the app to a space- or comma-separated list of community origins (for example, `https://relay.example.org`). Add a community only after every gateway replica supports signed Buildkite deliveries. The default is an empty list. Existing integrations remain manageable. A future gateway capability response could replace this build-time list.
 
@@ -57,5 +66,3 @@ Under **Advanced formatting**, enter a **Message data expression** to preview th
 Open a webhook you own and choose **Edit expressions** to change its message, message data, group ID, or caller-selected channel expression. Clear the message expression to use the gateway's default, or clear the group ID to post each delivery as a new message. The gateway sets the provider, delivery mode and group action at creation.
 
 To replace a signing secret, set the new secret with the provider, then open your webhook and choose **Reset secret**. Saving replaces the old secret immediately.
-
-Creating a webhook is opened with its keyboard shortcut (Create a webhook in Settings → Shortcuts), which shows the Webhooks page with the form open. It needs Buzz desktop and a community with a sign-in server, because the source agent is created there, on the server of the community it posts in.

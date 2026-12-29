@@ -1227,19 +1227,40 @@ the decision; agents can read recent decisions with `smart_routing_log`.
   into channels as cards. Choose a title marked ↗ to open the event at its
   source. A card can carry action buttons, such as
   **Acknowledge** and **Resolve** on a PagerDuty incident, which run as you
-  through the community's sign-in server. Where a community runs a webhook
-  gateway, the **Webhooks** page lists them, and its **Create a webhook**
-  keyboard shortcut creates one and shows its URL. In **Advanced formatting**,
-  preview a **Message data expression** with a sample payload before creating
-  the webhook. Open a webhook you own to edit its expressions, reset its
-  signing secret or delete it. The **Webhooks** button in a channel's header
-  chooses which integrations post there and filters them. Both need Buzz
-  desktop, and creating a webhook needs the community to have a sign-in server.
-  Where **Buildkite** is available, add the webhook URL in Buildkite, enable
-  HMAC signatures and select only `build.finished`. Save the webhook token
-  as the signing secret in Buzz. To finish later, reopen the webhook and
-  choose **Reset secret**. Subscribe a channel and complete a build to see
-  its status, pipeline, build number and branch.
+  through the community’s sign-in server. Setup needs Buzz desktop and a
+  community with a webhook gateway.
+
+### Get updates in a channel
+
+In the channel header, open **Webhooks**. A channel manager can choose **Add
+subscription**, search by integration or owner, and choose which updates to
+receive. Check the sender before subscribing. Buzz adds its agent as a channel
+member. For Buildkite, paste a pipeline URL or slug, optionally enter a branch,
+and choose a result. **All events** can be noisy. Choose **Subscribe** and
+check the next matching event. To change or remove it, open the subscription
+and choose **Save filter** or **Unsubscribe**. Removing it also removes the
+agent from the channel.
+
+### Connect a service
+
+Check the **Webhooks** page for an existing integration first. **New webhook**
+or the **Create a webhook** shortcut starts setup. You need access to the
+service’s webhook settings. A new sender belongs to your account and needs a
+community sign-in server. To use a shared agent, ask your Buzz admin to
+provision it, authorize you on the gateway and give you its public key.
+
+**Reusable integration** lets multiple channels subscribe where the agent
+allows invitations. Limit sensitive events at the service. **Live test** adds
+a name prefix and puts the sender under **Show tests** in channels. It uses
+real events with the same access rules. Use a private channel and remove the
+webhook from both services after testing.
+
+For Buildkite, create one webhook per organization. Paste the URL into
+Buildkite, enable HMAC signatures and select only `build.finished`. Save its
+token as the signing secret in Buzz. Subscribe a channel and finish a matching
+build to verify delivery. **Copy channel instructions** leaves out the URL
+and secret. Reopen a webhook you manage to finish setup, reset the secret,
+edit expressions or delete it.
 
 ## Troubleshooting
 

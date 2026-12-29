@@ -67,7 +67,7 @@ const PAGERDUTY_CARD_LAYOUT = `{
 
 // Buildkite can report a paused build as passed with blocked set to true.
 // Share the CEL predicates so the card and its plain-text fallback agree.
-const buildBlocked =
+export const buildBlocked =
   '(has(payload.build.blocked) && payload.build.blocked || payload.build.state == "blocked")';
 const pipelineName =
   '(has(payload.pipeline.name) && type(payload.pipeline.name) == string && payload.pipeline.name != "" ? payload.pipeline.name : payload.pipeline.slug)';
@@ -158,6 +158,15 @@ const providers: readonly WebhookProvider[] = [
     id: "github",
     name: "GitHub",
     secret: "required",
+    preset: {
+      channel: "",
+      message: `event.type
+      + (has(payload.repository) && has(payload.repository.full_name) && type(payload.repository.full_name) == string
+        ? " · " + payload.repository.full_name : "")`,
+      messageData: "",
+      groupId: "",
+      behaviour: "new_message",
+    },
     sample: {
       action: "opened",
       repository: { full_name: "example-org/app" },

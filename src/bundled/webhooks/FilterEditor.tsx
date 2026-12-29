@@ -4,7 +4,6 @@ import { Input } from "../../shared/design-system/ui/Input";
 import { Select } from "../../shared/design-system/ui/Select";
 import {
   ANY_PAGERDUTY,
-  FILTER_MODES,
   names,
   PAGERDUTY_EVENTS,
   type PagerDutyFilter,
@@ -13,24 +12,56 @@ import {
   URGENCIES,
 } from "./pagerduty-filter";
 import { choices, CodeField } from "./fields";
+import {
+  type BuildFilter,
+  buildFilter,
+  FILTER_MODES,
+  GITHUB_EVENTS,
+  githubFilter,
+  parseBuildFilter,
+  parseGitHubFilter,
+  pipelineSlug,
+  RESULTS,
+} from "./filters";
 import styles from "./Webhooks.module.css";
-
-type Mode = "pagerduty" | "custom";
 
 export function FilterEditor({
   value,
-  disabled = false,
+  disabled,
   onChange,
 }: {
   value: string;
-  disabled?: boolean;
+  disabled: boolean;
   onChange: (value: string) => void;
 }) {
-  const parsed = parsePagerDutyFilter(value);
-  const [mode, setMode] = useState<Mode>(parsed ? "pagerduty" : "custom");
-  const [filter, setFilter] = useState(parsed ?? ANY_PAGERDUTY);
+  const [initial] = useState(value);
+  const pagerDuty = parsePagerDutyFilter(initial);
+  const buildkite = parseBuildFilter(initial);
+  const github = parseGitHubFilter(initial);
+  const [mode, setMode] = useState<string>(
+    !initial
+      ? ""
+      : initial === "true"
+        ? "all"
+        : pagerDuty
+          ? "pagerduty"
+          : buildkite
+            ? "buildkite"
+            : github
+              ? "github"
+              : "custom",
+  );
+  const [filter, setFilter] = useState(pagerDuty ?? ANY_PAGERDUTY);
   const [services, setServices] = useState(filter.services.join(", "));
   const [teams, setTeams] = useState(filter.teams.join(", "));
+  const [build, setBuild] = useState<BuildFilter>(
+    buildkite ?? { pipeline: "", branch: "", result: "failed" },
+  );
+  const [repo, setRepo] = useState(github?.repo ?? "");
+  const [event, setEvent] = useState<string>(
+    github?.event ?? "pull_request.opened",
+  );
+  const [custom, setCustom] = useState<string>();
 
   function update(change: Partial<PagerDutyFilter>) {
     const next = { ...filter, ...change };
@@ -38,25 +69,42 @@ export function FilterEditor({
     onChange(pagerDutyFilter(next));
   }
 
-  function switchMode(next: Mode) {
-    setMode(next);
-    if (next === "pagerduty") update({});
+  function updateBuild(change: Partial<BuildFilter>) {
+    const next = { ...build, ...change };
+    setBuild(next);
+    onChange(buildFilter(next));
   }
 
-  const modes = (
-    <Select
-      label="Filter by"
-      variant="field"
-      value={mode}
-      disabled={disabled}
-      groups={choices(FILTER_MODES)}
-      onValueChange={(next) => switchMode(next as Mode)}
-    />
-  );
-  if (mode === "custom")
-    return (
-      <>
-        {modes}
+  function switchMode(next: string) {
+    if (next === mode) return;
+    if (mode === "custom") setCustom(value);
+    setMode(next);
+    switch (next) {
+      case "all":
+        return onChange("true");
+      case "pagerduty":
+        return onChange(pagerDutyFilter(filter));
+      case "buildkite":
+        return onChange(buildFilter(build));
+      case "github":
+        return onChange(githubFilter(repo, event));
+      case "custom":
+        return onChange(custom ?? value);
+    }
+  }
+
+  return (
+    <>
+      <Select
+        label="Which updates?"
+        variant="field"
+        placeholder="Choose the matching service or all events"
+        value={mode}
+        disabled={disabled}
+        groups={choices(FILTER_MODES)}
+        onValueChange={switchMode}
+      />
+      {mode === "custom" && (
         <CodeField
           label="Filter"
           description='A CEL expression over event and payload, such as event.provider == "pagerduty".'
@@ -64,56 +112,133 @@ export function FilterEditor({
           disabled={disabled}
           onChange={onChange}
         />
-      </>
-    );
-  return (
-    <>
-      {modes}
-      <Select
-        label="Events"
-        variant="field"
-        value={filter.events}
-        disabled={disabled}
-        groups={choices(PAGERDUTY_EVENTS)}
-        onValueChange={(events) => update({ events })}
-      />
-      <Field
-        label="Services"
-        description="PagerDuty service names or IDs, comma separated. Leave empty for every service."
-      >
-        <Input
-          value={services}
-          disabled={disabled}
-          onValueChange={(text) => {
-            setServices(text);
-            update({ services: names(text) });
-          }}
-        />
-      </Field>
-      <Field
-        label="Teams"
-        description="PagerDuty team names or IDs, comma separated. Leave empty for every team."
-      >
-        <Input
-          value={teams}
-          disabled={disabled}
-          onValueChange={(text) => {
-            setTeams(text);
-            update({ teams: names(text) });
-          }}
-        />
-      </Field>
-      <Select
-        label="Urgency"
-        variant="field"
-        value={filter.urgency}
-        disabled={disabled}
-        groups={choices(URGENCIES)}
-        onValueChange={(urgency) =>
-          update({ urgency: urgency as PagerDutyFilter["urgency"] })
-        }
-      />
-      <code className={styles.preview}>{value}</code>
+      )}
+      {mode === "all" && (
+        <p className={styles.help}>
+          Every event from this integration will post here. A busy service can
+          send many messages.
+        </p>
+      )}
+      {mode === "buildkite" && (
+        <>
+          <Field
+            label="Pipeline"
+            description="Use a pipeline URL or slug from this integration’s organization."
+            error={
+              build.pipeline.trim() && !pipelineSlug(build.pipeline)
+                ? "Use a pipeline URL or a slug like checkout."
+                : undefined
+            }
+          >
+            <Input
+              value={build.pipeline}
+              placeholder="checkout"
+              disabled={disabled}
+              onValueChange={(pipeline) => updateBuild({ pipeline })}
+            />
+          </Field>
+          <div className={styles.pair}>
+            <Field label="Branch" description="Exact name or any branch.">
+              <Input
+                value={build.branch}
+                placeholder="Any branch"
+                disabled={disabled}
+                onValueChange={(branch) => updateBuild({ branch })}
+              />
+            </Field>
+            <Select
+              label="Result"
+              variant="field"
+              value={build.result}
+              disabled={disabled}
+              groups={choices(RESULTS)}
+              onValueChange={(result) => updateBuild({ result })}
+            />
+          </div>
+        </>
+      )}
+      {mode === "github" && (
+        <>
+          <Field
+            label="Repository"
+            description="Use the owner and repository name."
+            error={
+              repo.trim() && !githubFilter(repo, event)
+                ? "Enter a repository like example-org/app."
+                : undefined
+            }
+          >
+            <Input
+              placeholder="example-org/app"
+              disabled={disabled}
+              value={repo}
+              onValueChange={(name) => {
+                setRepo(name);
+                onChange(githubFilter(name, event));
+              }}
+            />
+          </Field>
+          <Select
+            label="Events"
+            variant="field"
+            value={event}
+            disabled={disabled}
+            groups={choices(GITHUB_EVENTS)}
+            onValueChange={(type) => {
+              setEvent(type);
+              onChange(githubFilter(repo, type));
+            }}
+          />
+        </>
+      )}
+      {mode === "pagerduty" && (
+        <>
+          <Select
+            label="Events"
+            variant="field"
+            value={filter.events}
+            disabled={disabled}
+            groups={choices(PAGERDUTY_EVENTS)}
+            onValueChange={(events) => update({ events })}
+          />
+          <Field
+            label="Services"
+            description="Names or IDs, separated by commas. Leave blank for all services."
+          >
+            <Input
+              value={services}
+              disabled={disabled}
+              onValueChange={(text) => {
+                setServices(text);
+                update({ services: names(text) });
+              }}
+            />
+          </Field>
+          <Field
+            label="Teams"
+            description="Names or IDs, separated by commas. Leave blank for all teams."
+          >
+            <Input
+              value={teams}
+              disabled={disabled}
+              onValueChange={(text) => {
+                setTeams(text);
+                update({ teams: names(text) });
+              }}
+            />
+          </Field>
+          <Select
+            label="Urgency"
+            variant="field"
+            value={filter.urgency}
+            disabled={disabled}
+            groups={choices(URGENCIES)}
+            onValueChange={(urgency) =>
+              update({ urgency: urgency as PagerDutyFilter["urgency"] })
+            }
+          />
+        </>
+      )}
     </>
   );
 }

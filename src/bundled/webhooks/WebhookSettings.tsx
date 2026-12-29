@@ -10,7 +10,23 @@ import type { Host } from "../../features/host/service";
 import { useRelayConnection } from "../../features/relay/react";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
-import { CheckIcon } from "../../shared/design-system/icons";
+import {
+  CheckIcon,
+  PlusIcon,
+  WebhooksLogoIcon,
+} from "../../shared/design-system/icons";
+import {
+  typedPublicKey,
+  abbreviatedPublicKey,
+} from "../../shared/identity/public-key";
+import { EmptyState } from "../../shared/design-system/ui/EmptyState";
+import { RadioGroup, Radio } from "../../shared/design-system/ui/RadioGroup";
+import {
+  SetupProgress,
+  ChannelGuide,
+  ProviderGuide,
+  channelAccess,
+} from "./SetupGuide";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Field } from "../../shared/design-system/ui/Field";
 import { Header } from "../../shared/design-system/ui/Header";
@@ -19,6 +35,7 @@ import { Select } from "../../shared/design-system/ui/Select";
 import { CopyLabel, useCopyFeedback } from "../../shared/CopyFeedback";
 import type { AgentKeys } from "./agent-keys";
 import type { CreateTrigger } from "./create-trigger";
+import { MessageDataPreview } from "./MessageDataPreview";
 import { ExpressionFields } from "./ExpressionFields";
 import { choices } from "./fields";
 import {
@@ -42,11 +59,14 @@ import {
 import {
   type Integration,
   latestIntegrationSources,
+  TEST_PREFIX,
+  isTestName,
+  useAddPolicy,
   useChannelNames,
   useIdentities,
 } from "./integrations";
 import { IdentityName, OwnerName, RowAvatar } from "./IdentityName";
-import { summarizePagerDutyFilter } from "./pagerduty-filter";
+import { summarizeFilter } from "./filters";
 import {
   DEFAULT_EXPRESSIONS,
   isVendor,
@@ -89,6 +109,8 @@ type Progress = {
 
 type Registered = Readonly<{
   integrationId: string;
+  agent: string;
+  name: string;
   url: string;
   revision: number;
 }>;
@@ -110,12 +132,10 @@ function secretDescription(
   saved: boolean,
 ) {
   if (provider.id === "buildkite") {
+    if (!reset)
+      return "Paste the webhook token from Buildkite. You can finish later with Reset secret.";
     if (saved) return;
-    const steps =
-      "In Buildkite, enable HMAC signatures and select only build.finished. Paste the webhook token here.";
-    return reset
-      ? `${steps} Saving replaces the current secret immediately.`
-      : `${steps} To finish later, reopen this webhook and choose Reset secret.`;
+    return "Enable HMAC signatures in Buildkite and select only build.finished. Paste the webhook token here. Saving replaces the current secret immediately.";
   }
   const vendor = isVendor(provider);
   if (reset)
@@ -487,8 +507,14 @@ function Form({
   community,
   onRegistered,
   onSecretSaved,
+  session,
+  sources,
+  openDetail,
 }: Shared & {
   community: string;
+  session: Session;
+  sources: readonly Integration[] | undefined;
+  openDetail: (id: string) => void;
   onRegistered: () => void;
   onSecretSaved: (id: string, settings: unknown) => void;
 }) {
@@ -497,8 +523,32 @@ function Form({
   const first = providers[0];
   const preset = first?.preset;
   const [name, setName] = useState(first?.name ?? "");
+  const [purpose, setPurpose] = useState<"reusable" | "test">("reusable");
+  const [existing, setExisting] = useState(false);
+  const [publicKey, setPublicKey] = useState("");
+  const [registered, setRegistered] = useState<Registered>();
+  const [verify, setVerify] = useState(false);
+  const [preview, setPreview] = useState(false);
+  const test = purpose === "test";
+  const shared = existing && !test;
+  const key = shared ? typedPublicKey(publicKey) : undefined;
+  const source = key && sources?.find((entry) => entry.agent === key);
+  const testSource = source && isTestName(source.name);
+  const agentName = source
+    ? (source.name ?? abbreviatedPublicKey(source.agent) ?? "")
+    : (test ? TEST_PREFIX : "") + name.trim();
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (registered || verify) heading.current?.focus();
+  }, [registered, verify]);
   const [providerId, setProviderId] = useState(first?.id ?? "");
   const [mode, setMode] = useState<DeliveryMode>("channel_subscriptions");
+  const policy = useAddPolicy(
+    session,
+    source && !registered && mode === "channel_subscriptions"
+      ? source.agent
+      : undefined,
+  );
   const [behaviour, setBehaviour] = useState<UpdateBehaviour>(
     preset?.behaviour ?? "new_message",
   );
@@ -509,11 +559,11 @@ function Form({
   const [step, setStep] = useState(-1);
   const [error, setError] = useState("");
   const [secret, setSecret] = useState("");
-  const [registered, setRegistered] = useState<Registered>();
+
   const progress = useRef<Progress>({});
-  const [finished, setFinished] = useState(false);
+
   const [sent, setSent] = useState(false);
-  const busy = step >= 0 && !finished && !error;
+  const busy = step >= 0 && !registered && !error;
   const authorize = host.prepareRemoteAgentAuthorization;
   const provider = providers.find((entry) => entry.id === providerId);
   const lifetime = useRef(new AbortController());
@@ -530,7 +580,10 @@ function Form({
         ? (next?.name ?? "")
         : current,
     );
-    if (next?.id !== providerId) setSecret("");
+    if (next?.id !== providerId) {
+      setSecret("");
+      setPreview(false);
+    }
     setProviderId(next?.id ?? "");
     setExpressions(defaults ?? DEFAULT_EXPRESSIONS);
     setBehaviour(defaults?.behaviour ?? "new_message");
@@ -545,96 +598,235 @@ function Form({
   const grouped = behaviour !== "new_message";
   const complete =
     !!provider &&
-    !!name.trim() &&
+    (shared
+      ? !!source && !testSource
+      : !!name.trim() &&
+        agentName.length <= 64 &&
+        (test || !isTestName(name.trim()))) &&
     !!expressions.message.trim() &&
     (mode !== "caller_selects_channel" || !!expressions.channel.trim()) &&
     (!grouped || !!expressions.groupId.trim()) &&
     (provider.secret !== "required" || !!secret.trim());
 
   async function add() {
-    if (!authorize || !provider) return;
+    if ((!shared && !authorize) || !provider || !complete || busy || registered)
+      return;
     setError("");
-    setFinished(false);
+
     const pending = progress.current;
     const { signal } = lifetime.current;
     const live = () => signal.throwIfAborted();
     try {
-      if (!registered) {
-        if (!pending.agent) {
-          setStep(0);
-          const agentName = name.trim();
-          if (pending.registration?.name !== agentName)
-            pending.registration = {
-              name: agentName,
-              key: crypto.randomUUID(),
-            };
-          const agent = await keys.register(
-            agentName,
-            community,
-            pending.registration.key,
-          );
-          live();
-          pending.agent = agent;
-        }
-        const agent = pending.agent;
-        if (!pending.attested) {
-          setStep(1);
-          const authorization = await authorize(agent, signal);
-          live();
-          await keys.attest(agent, authorization, community);
-          live();
-          pending.attested = true;
-        }
-        setStep(2);
-        pending.sent ??= configureBody({
-          agent,
-          provider: provider.id,
-          mode,
-          behaviour,
-          expressions,
-          revision: 1,
-          ...(provider.secret === "required" && { secret: secret.trim() }),
-          // The gateway needs a secret before it issues a URL. Buildkite
-          // issues its token only after the owner enters that URL there.
-          ...(provider.secret === "after" && {
-            secret: crypto.randomUUID() + crypto.randomUUID(),
-          }),
-        });
-        setSent(true);
-        const reply = await gateway.createIntegration(relay, pending.sent);
-        const integrationId = reply.id;
-        if (
-          typeof integrationId !== "string" ||
-          typeof reply.delivery_url !== "string"
-        )
-          throw new Error("The gateway returned no webhook URL.");
-        progress.current = {};
-        setSecret("");
-        setRegistered({ integrationId, url: reply.delivery_url, revision: 1 });
-        onRegistered();
+      if (shared && source) {
+        // The gateway verifies the existing profile and the caller's
+        // authority. Never create a personal agent as a fallback.
+        pending.agent = source.agent;
+        pending.attested = true;
       }
-      setFinished(true);
+      if (!pending.agent) {
+        setStep(0);
+        if (pending.registration?.name !== agentName)
+          pending.registration = {
+            name: agentName,
+            key: crypto.randomUUID(),
+          };
+        const agent = await keys.register(
+          agentName,
+          community,
+          pending.registration.key,
+        );
+        live();
+        pending.agent = agent;
+      }
+      const agent = pending.agent;
+      if (!pending.attested) {
+        setStep(1);
+        if (!authorize) return;
+        const authorization = await authorize(agent, signal);
+        live();
+        await keys.attest(agent, authorization, community);
+        live();
+        pending.attested = true;
+      }
+      setStep(2);
+      pending.sent ??= configureBody({
+        agent,
+        provider: provider.id,
+        mode,
+        behaviour,
+        expressions,
+        revision: 1,
+        ...(provider.secret === "required" && { secret: secret.trim() }),
+        // The gateway needs a secret before it issues a URL. Buildkite
+        // issues its token only after the owner enters that URL there.
+        ...(provider.secret === "after" && {
+          secret: crypto.randomUUID() + crypto.randomUUID(),
+        }),
+      });
+      setSent(true);
+      const reply = await gateway.createIntegration(relay, pending.sent);
+      const integrationId = reply.id;
+      if (
+        typeof integrationId !== "string" ||
+        typeof reply.delivery_url !== "string"
+      )
+        throw new Error("The gateway returned no webhook URL.");
+      progress.current = {};
+      setSecret("");
+      setRegistered({
+        integrationId,
+        agent,
+        name: agentName,
+        url: reply.delivery_url,
+        revision: 1,
+      });
+      onRegistered();
     } catch (reason) {
       if (signal.aborted) return;
       if (pending.sent && notApplied(reason)) {
         pending.sent = undefined;
         setSent(false);
+        if (shared) {
+          progress.current = {};
+          setStep(-1);
+        }
       }
-      setError(gatewayMessage(reason));
+      setError(
+        shared &&
+          reason instanceof Error &&
+          "code" in reason &&
+          reason.code === "not_integration_owner"
+          ? "Ask a Buzz admin to authorize you for this source agent, or choose a different sender."
+          : gatewayMessage(reason),
+      );
     }
   }
 
-  const locked = busy || sent || !!registered;
+  const locked = busy || sent;
   const bound = locked || step >= 1;
-  const disabled =
-    busy || finished || (!!registered && !error) || !authorize || !complete;
+  const disabled = busy || (!shared && !authorize) || !complete;
+
+  if (registered && provider) {
+    const needsSecret =
+      provider.secret === "optional" || provider.secret === "after";
+    return (
+      <>
+        <SetupProgress step={verify ? 2 : 1} />
+        <header className={styles.paneHeader}>
+          <h3 ref={heading} tabIndex={-1} className={styles.paneTitle}>
+            {verify
+              ? "Check the first delivery"
+              : `Connect ${provider.name === "Custom" ? "your sender" : provider.name}`}
+          </h3>
+          <p className={styles.deliveryTitle}>
+            <CheckIcon size={16} aria-hidden="true" />
+            <span role="status">Webhook created</span> · {registered.name}
+          </p>
+        </header>
+        {!verify ? (
+          <>
+            <section aria-label="Delivery" className={styles.delivery}>
+              <h4 className={styles.sectionTitle}>Webhook URL</h4>
+              <WebhookUrl
+                url={registered.url}
+                copyText={host.writeClipboardText}
+              />
+              <ProviderGuide provider={provider} test={test} />
+            </section>
+            {needsSecret ? (
+              <Secret
+                gateway={gateway}
+                relay={relay}
+                provider={provider}
+                integrationId={registered.integrationId}
+                initialRevision={registered.revision}
+                onSaved={(saved) => {
+                  onSecretSaved(registered.integrationId, saved);
+                  setVerify(true);
+                }}
+              />
+            ) : (
+              <div className={styles.buttons}>
+                <Button variant="prominent" onClick={() => setVerify(true)}>
+                  Continue to verification
+                </Button>
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            {needsSecret && (
+              <p className={styles.help}>
+                Secret saved. It can't be read back.
+              </p>
+            )}
+            {mode === "channel_subscriptions" ? (
+              <ChannelGuide
+                session={session}
+                agent={registered.agent}
+                name={registered.name}
+                provider={provider.id}
+                test={test}
+                copyText={host.writeClipboardText}
+                verify
+              />
+            ) : (
+              <p className={styles.help}>
+                Send one event with a valid destination. Check for a message in
+                that channel. Invite the agent first for private channels.
+                Channel filters won’t apply.
+              </p>
+            )}
+            {expressions.messageData.trim() &&
+              (!shared || session.profiles.owner?.(registered.agent)) && (
+                <MessageDataPreview
+                  provider={provider.id}
+                  expression={expressions.messageData}
+                  example
+                />
+              )}
+            <div className={styles.buttons}>
+              <Button
+                variant="subtle"
+                onClick={() => openDetail(registered.integrationId)}
+              >
+                View webhook
+              </Button>
+            </div>
+          </>
+        )}
+      </>
+    );
+  }
   return (
     <>
-      <fieldset className={styles.section}>
-        <legend className={styles.sectionTitle}>Source</legend>
-        <Field label="Name" description="The source agent's name in channels.">
-          <Input value={name} disabled={bound} onValueChange={setName} />
-        </Field>
+      <SetupProgress step={0} />
+      <header className={styles.paneHeader}>
+        <h3 className={styles.paneTitle}>Create webhook</h3>
+        <p className={styles.help}>
+          You’ll need permission to configure webhooks in the service you
+          connect.
+        </p>
+      </header>
+      <Field label="Purpose" nativeLabel={false} labelVisibility="hidden">
+        <RadioGroup value={purpose} onValueChange={setPurpose} disabled={bound}>
+          <div className={styles.pair}>
+            <Radio
+              variant="card"
+              value="reusable"
+              label="Reusable integration"
+              description="Set up once for multiple channels."
+            />
+            <Radio
+              variant="card"
+              value="test"
+              label="Live test"
+              description="Try one event, then clean up."
+            />
+          </div>
+        </RadioGroup>
+      </Field>
+      <div className={styles.pair}>
         <Select
           label="Provider"
           variant="field"
@@ -647,26 +839,85 @@ function Form({
             chooseProvider(providers.find((entry) => entry.id === id))
           }
         />
-      </fieldset>
-      <fieldset className={styles.section}>
-        <legend className={styles.sectionTitle}>Destination</legend>
-        <Select
-          label="Delivery"
-          variant="field"
-          description="Can't be changed after the webhook is created."
-          value={mode}
-          disabled={bound}
-          groups={choices(DELIVERY_MODES)}
-          onValueChange={(next) => {
-            setMode(next as DeliveryMode);
-            if (
-              next === "caller_selects_channel" &&
-              !expressions.channel.trim()
-            )
-              setAdvanced(true);
-          }}
-        />
-      </fieldset>
+        {shared ? (
+          <Field
+            label="Source public key"
+            description={
+              source
+                ? agentName
+                : "Paste the public npub your Buzz admin provided."
+            }
+            error={
+              testSource
+                ? "This source is labeled as a test. Choose a reusable source."
+                : publicKey.trim() && (!key || (sources && !source))
+                  ? "Enter the public key of an integration source in this community."
+                  : undefined
+            }
+          >
+            <Input
+              value={publicKey}
+              placeholder="npub1…"
+              disabled={bound}
+              onValueChange={setPublicKey}
+            />
+          </Field>
+        ) : (
+          <Field
+            label="Name"
+            description={
+              test
+                ? `Appears as “${agentName}”`
+                : providerId === "buildkite"
+                  ? "Include the organization, e.g. Buildkite - Acme."
+                  : "Use a name channels will recognize."
+            }
+            error={
+              agentName.length > 64
+                ? "Shorten the name to fit the test prefix."
+                : !test && isTestName(name.trim())
+                  ? "Choose Live test to use the test prefix."
+                  : undefined
+            }
+          >
+            <Input
+              value={name}
+              disabled={bound}
+              onValueChange={setName}
+              maxLength={test ? 64 - TEST_PREFIX.length : 64}
+            />
+          </Field>
+        )}
+      </div>
+      <div className={styles.callout}>
+        <h4 className={styles.deliveryTitle}>
+          {shared ? "Existing source agent" : "Managed by you"}
+        </h4>
+        <p className={styles.help}>
+          {shared
+            ? "A Buzz admin must provision this agent and authorize you on the gateway. You’ll manage the registration. Agents without a verified owner post plain text."
+            : "Buzz creates a sender owned by your account."}{" "}
+          {test
+            ? "The test label doesn’t make it private. Limit events at the source and use a private channel."
+            : mode === "channel_subscriptions"
+              ? channelAccess(policy)
+              : "The provider chooses the channel. Channel subscriptions and filters are ignored."}
+        </p>
+        {!test && (
+          <div className={styles.buttons}>
+            <Button
+              variant="link"
+              size="text"
+              disabled={bound}
+              onClick={() => setExisting(!existing)}
+            >
+              {shared
+                ? "Create a sender on my account"
+                : "Use an existing shared agent"}
+            </Button>
+          </div>
+        )}
+      </div>
       <details
         className={styles.section}
         open={advanced}
@@ -674,6 +925,15 @@ function Form({
       >
         <summary className={styles.sectionTitle}>Advanced formatting</summary>
         <div className={styles.sectionBody}>
+          <Select
+            label="Delivery"
+            variant="field"
+            description="Can’t be changed after creation."
+            value={mode}
+            disabled={bound}
+            groups={choices(DELIVERY_MODES)}
+            onValueChange={(next) => setMode(next as DeliveryMode)}
+          />
           <p className={styles.help}>
             {provider?.preset
               ? `Filled in from the ${provider.name} preset.`
@@ -690,13 +950,12 @@ function Form({
           />
         </div>
       </details>
-      {provider && provider.secret !== "none" && !registered && (
+      {provider && provider.secret !== "none" && (
         <fieldset className={styles.section}>
-          <legend className={styles.sectionTitle}>Security</legend>
           {provider.secret === "required" ? (
             <Field
               label="Signing secret"
-              description={`The secret you set in ${provider.name}'s webhook settings. It can't be read back.`}
+              description={`Choose a secret now and keep it for ${provider.name}. Buzz can’t show it again.`}
             >
               <Input
                 type="password"
@@ -709,13 +968,21 @@ function Form({
           ) : (
             <p className={styles.help}>
               {provider.secret === "after"
-                ? "Add the webhook URL to Buildkite after creation. Buzz can verify builds once you save the Buildkite webhook token here."
+                ? "Connect one organization at a time. You’ll get a URL here, then save the token from Buildkite."
                 : isVendor(provider)
                   ? `${provider.name} shows a signing secret after you add the webhook there. Save it here right after you create the webhook.`
-                  : "To have deliveries verified, save the secret your sender signs its requests with right after you create the webhook."}
+                  : "After creation, save the secret your sender signs its requests with."}
             </p>
           )}
         </fieldset>
+      )}
+      {preview && !advanced && (
+        <MessageDataPreview
+          key={providerId}
+          provider={providerId}
+          expression={expressions.messageData}
+          example
+        />
       )}
       <div className={styles.buttons}>
         <Button
@@ -726,12 +993,25 @@ function Form({
         >
           {error ? "Retry" : "Create webhook"}
         </Button>
+        {!advanced &&
+          expressions.messageData.trim() &&
+          (!shared || (source && session.profiles.owner?.(source.agent))) && (
+            <Button
+              variant="subtle"
+              disabled={busy}
+              aria-expanded={preview}
+              onClick={() => setPreview(!preview)}
+            >
+              {preview ? "Hide preview" : "Preview post"}
+            </Button>
+          )}
       </div>
       {step >= 0 && (
         <ol className={styles.steps} aria-label="Progress">
           {STEPS.map((label, index) => {
+            if (shared && index < 2) return null;
             const state =
-              index < step || finished
+              index < step
                 ? "done"
                 : index === step
                   ? error
@@ -754,37 +1034,6 @@ function Form({
         <p role="alert" className={styles.error}>
           {error}
         </p>
-      )}
-      {registered && provider && (
-        <div
-          className={styles.delivery}
-          data-tone={finished ? "success" : undefined}
-        >
-          <h4 className={styles.deliveryTitle}>
-            {finished && <CheckIcon size={16} aria-hidden="true" />}
-            <span role="status">
-              {finished ? "Webhook created" : "Webhook registered"}
-            </span>
-          </h4>
-          <p className={styles.help}>
-            {isVendor(provider)
-              ? `In ${provider.name}, add a webhook subscription with this URL:`
-              : "Send your webhook requests to this URL:"}
-          </p>
-          <WebhookUrl url={registered.url} copyText={host.writeClipboardText} />
-          {(provider.secret === "optional" || provider.secret === "after") && (
-            <Secret
-              gateway={gateway}
-              relay={relay}
-              provider={provider}
-              integrationId={registered.integrationId}
-              initialRevision={registered.revision}
-              onSaved={(saved) =>
-                onSecretSaved(registered.integrationId, saved)
-              }
-            />
-          )}
-        </div>
       )}
     </>
   );
@@ -855,6 +1104,9 @@ function IntegrationDetail({
 }) {
   const provider = providerFor(integration.provider);
   const owned = remove !== undefined;
+  const archive =
+    session.archives?.writable &&
+    session.profiles.owner?.(integration.agent) === session.viewer;
   const settings = integrationSettings(integration.settings);
   const { subscriptions, error } = useSubscribedChannels(
     session,
@@ -893,97 +1145,141 @@ function IntegrationDetail({
       <header className={styles.paneHeader}>
         <h3 className={styles.paneTitle}>{source.name}</h3>
         <p className={styles.hint}>
-          <OwnerName
-            viewer={session.viewer}
-            owner={integration.owner}
-            identity={identity}
-          />{" "}
+          {owned ? (
+            "Managed by you"
+          ) : (
+            <OwnerName
+              viewer={session.viewer}
+              owner={integration.owner}
+              identity={identity}
+            />
+          )}{" "}
           · source agent <IdentityName identity={source} />
         </p>
         {!owned && (
           <p className={styles.help}>
-            Its owner can view the webhook URL, edit settings and delete the
-            webhook.
+            The webhook admin can view the webhook URL, edit settings and delete
+            the webhook.
           </p>
         )}
       </header>
+      {settings?.mode === "caller_selects_channel" ? (
+        <p className={styles.help}>
+          The provider selects the destination. This webhook ignores channel
+          subscriptions.
+        </p>
+      ) : (
+        owned &&
+        settings && (
+          <ChannelGuide
+            session={session}
+            agent={integration.agent}
+            name={source.name}
+            provider={integration.provider ?? ""}
+            test={isTestName(integration.name)}
+            copyText={copyText}
+          />
+        )
+      )}
       {integration.url && (
         <section aria-label="Delivery" className={styles.section}>
           <h4 className={styles.sectionTitle}>Webhook URL</h4>
           <WebhookUrl url={integration.url} copyText={copyText} />
-        </section>
-      )}
-      {owned && (
-        <section aria-label="Expressions" className={styles.section}>
-          {settings ? (
-            <EditExpressions
-              gateway={gateway}
-              relay={relay}
-              id={integration.id}
-              provider={integration.provider ?? ""}
-              settings={settings}
-              onSaved={onSaved}
-              reload={reload}
-            />
-          ) : (
-            <p className={styles.help}>
-              This gateway didn’t return the saved expressions.
-            </p>
+          {provider && (
+            <details>
+              <summary className={styles.sectionTitle}>
+                Connect {isVendor(provider) ? provider.name : "your sender"}
+              </summary>
+              <div className={styles.sectionBody}>
+                <ProviderGuide
+                  provider={provider}
+                  test={isTestName(integration.name)}
+                />
+                {provider.secret !== "none" && (
+                  <p className={styles.help}>
+                    Use Reset secret to finish setup or replace your current
+                    secret.
+                  </p>
+                )}
+              </div>
+            </details>
           )}
         </section>
       )}
-      {owned && provider && provider.secret !== "none" && (
-        <section aria-label="Signing secret" className={styles.section}>
-          <Secret
-            gateway={gateway}
-            relay={relay}
-            provider={provider}
-            integrationId={integration.id}
-            initialRevision={settings?.revision}
-            onSaved={onSaved}
-            reset
-          />
+      <div className={styles.management}>
+        {owned && (
+          <section aria-label="Expressions" className={styles.section}>
+            {settings ? (
+              <EditExpressions
+                gateway={gateway}
+                relay={relay}
+                id={integration.id}
+                provider={integration.provider ?? ""}
+                settings={settings}
+                onSaved={onSaved}
+                reload={reload}
+              />
+            ) : (
+              <p className={styles.help}>
+                This gateway didn’t return the saved expressions.
+              </p>
+            )}
+          </section>
+        )}
+        {owned && provider && provider.secret !== "none" && (
+          <section aria-label="Signing secret" className={styles.section}>
+            <Secret
+              gateway={gateway}
+              relay={relay}
+              provider={provider}
+              integrationId={integration.id}
+              initialRevision={settings?.revision}
+              onSaved={onSaved}
+              reset
+            />
+          </section>
+        )}
+      </div>
+      {settings?.mode !== "caller_selects_channel" && (
+        <section aria-label="Channels" className={styles.section}>
+          <h4 className={styles.sectionTitle}>Channels</h4>
+          {error ? (
+            <p role="alert" className={styles.error}>
+              {error}
+            </p>
+          ) : !subscriptions ? (
+            <p role="status" className={styles.help}>
+              Loading channels…
+            </p>
+          ) : sorted.length ? (
+            <ul className={styles.channels}>
+              {sorted.map(({ channel, filter }) => (
+                <li key={channel}>
+                  <span className={styles.rowName}>
+                    #{channelName(channel)}
+                  </span>
+                  <span className={styles.hint}>{summarizeFilter(filter)}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className={styles.help}>
+              It isn't subscribed in any channel you can see.
+            </p>
+          )}
+          <p className={styles.help}>
+            Add or change a channel's subscriptions from the Webhooks button in
+            that channel.
+          </p>
         </section>
       )}
-      <section aria-label="Channels" className={styles.section}>
-        <h4 className={styles.sectionTitle}>Channels</h4>
-        {error ? (
-          <p role="alert" className={styles.error}>
-            {error}
-          </p>
-        ) : !subscriptions ? (
-          <p role="status" className={styles.help}>
-            Loading channels…
-          </p>
-        ) : sorted.length ? (
-          <ul className={styles.channels}>
-            {sorted.map(({ channel, filter }) => (
-              <li key={channel}>
-                <span className={styles.rowName}>#{channelName(channel)}</span>
-                <span className={styles.hint}>
-                  {summarizePagerDutyFilter(filter) ?? "custom expression"}
-                </span>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className={styles.help}>
-            It isn't subscribed in any channel you can see.
-          </p>
-        )}
-        <p className={styles.help}>
-          Add or change a channel's subscriptions from the Webhooks button in
-          that channel.
-        </p>
-      </section>
       {remove && (
         <section aria-label="Delete webhook" className={styles.section}>
           {confirming && (
             <p className={styles.help}>
               Delete {source.name}? Its URL will stop accepting deliveries.
-              {session.archives?.writable &&
-                " Its source agent will be archived."}{" "}
-              Existing messages will stay in Buzz.
+              {archive && " Its source agent will be archived."} Existing
+              messages will stay in Buzz.
             </p>
           )}
           <div className={styles.buttons}>
@@ -1121,8 +1417,9 @@ function Webhooks({
     sources?.map((source) => [source.agent, source.name]),
   );
   const [selected, setSelected] = useState<string>();
-  const [opened, setOpened] = useState(false);
+
   const [draft, setDraft] = useState(0);
+  const createPane = useRef<HTMLElement>(null);
   const created = useRef(false);
   const mine = (entries ?? []).map(
     ({ id, source_agent: agent, provider, delivery_url: url, settings }) => ({
@@ -1132,7 +1429,7 @@ function Webhooks({
       url,
       settings,
       name: namesByAgent.get(agent),
-      owner: session.viewer as string | undefined,
+      owner: ownerOf.get(agent),
     }),
   );
   const listed = new Set(mine.map((entry) => entry.agent));
@@ -1160,11 +1457,9 @@ function Webhooks({
   // without one stay apart by their source agent's key.
   const source = (entry: { agent: string; name: string | undefined }) =>
     identity(entry.agent, entry.name, true);
-  const yoursFirst = (entry: { owner?: string | undefined }) =>
-    entry.owner === session.viewer ? 0 : 1;
   const sorted = [...mine, ...others].sort(
     (a, b) =>
-      yoursFirst(a) - yoursFirst(b) ||
+      Number(listed.has(b.agent)) - Number(listed.has(a.agent)) ||
       source(a).name.localeCompare(source(b).name),
   );
   const creating = selected === CREATE;
@@ -1209,7 +1504,10 @@ function Webhooks({
   }
 
   async function remove(id: string, agent: string) {
-    if (archives?.writable) {
+    if (
+      archives?.writable &&
+      session.profiles.owner?.(agent) === session.viewer
+    ) {
       await archives.refresh();
       if (archives.state(agent) !== "archived")
         await archives.request("archive", agent);
@@ -1235,33 +1533,34 @@ function Webhooks({
     setRevision((count) => count + 1);
   }
 
-  // Creating a webhook is opened only by its keyboard shortcut.
+  // The page action and the keyboard shortcut share one draft.
   const openCreate = useCallback(() => {
     if (created.current) {
       created.current = false;
       setDraft((count) => count + 1);
     }
-    setOpened(true);
+
     setSelected(CREATE);
   }, []);
   useEffect(() => create.listen(openCreate), [create, openCreate]);
+  useEffect(() => {
+    if (creating) createPane.current?.focus();
+  }, [creating]);
 
   return (
     <div className={styles.split}>
       <nav aria-label="Integrations" className={styles.list}>
-        {opened && (
-          <div className={styles.newRow}>
-            <button
-              type="button"
-              className={styles.row}
-              data-add=""
-              aria-current={creating || undefined}
-              onClick={openCreate}
-            >
-              + New webhook
-            </button>
-          </div>
-        )}
+        <div className={styles.newRow}>
+          <Button
+            variant="prominent"
+            aria-label="New webhook"
+            aria-current={creating || undefined}
+            onClick={openCreate}
+          >
+            <PlusIcon size={16} aria-hidden="true" />
+            New webhook
+          </Button>
+        </div>
         <h3 className={styles.listTitle}>
           {loaded
             ? `${sorted.length} ${sorted.length === 1 ? "integration" : "integrations"}`
@@ -1282,11 +1581,15 @@ function Webhooks({
                   {source(integration).name}
                 </span>
                 <span className={styles.hint}>
-                  <OwnerName
-                    viewer={session.viewer}
-                    owner={integration.owner}
-                    identity={identity}
-                  />
+                  {listed.has(integration.agent) ? (
+                    "Managed by you"
+                  ) : (
+                    <OwnerName
+                      viewer={session.viewer}
+                      owner={integration.owner}
+                      identity={identity}
+                    />
+                  )}
                 </span>
               </button>
             </li>
@@ -1318,18 +1621,20 @@ function Webhooks({
       </nav>
 
       <section
+        ref={createPane}
+        tabIndex={-1}
         aria-label="Create webhook"
         className={styles.form}
         hidden={!creating}
       >
-        <header className={styles.paneHeader}>
-          <h3 className={styles.paneTitle}>Create webhook</h3>
-          <p className={styles.help}>
-            Post a provider's webhooks into Buzz as its own source agent.
-          </p>
-        </header>
         <Form
           key={draft}
+          session={session}
+          sources={sources?.filter(
+            (source) =>
+              !archived.has(source.agent) && !listed.has(source.agent),
+          )}
+          openDetail={setSelected}
           gateway={gateway}
           host={host}
           keys={keys}
@@ -1342,6 +1647,13 @@ function Webhooks({
           onSecretSaved={updateSettings}
         />
       </section>
+      {!current && !creating && loaded && (
+        <EmptyState
+          icon={<WebhooksLogoIcon size={28} />}
+          title="Bring updates into a channel"
+          description="To reuse an integration, open Webhooks in the channel header. To connect a new service, choose New webhook here."
+        />
+      )}
       {current && (
         <IntegrationDetail
           key={current.id}
@@ -1378,7 +1690,10 @@ function WebhookSettings({ relay, host, keys, create }: Services) {
   const gateway = useMemo(() => host.webhookGateway, [host]);
   return (
     <section aria-label="Webhooks" className={styles.settings}>
-      <Header title="Webhooks" />
+      <Header
+        title="Webhooks"
+        subtitle="Connect services here. Choose what each channel receives in its Webhooks panel."
+      />
       {!connected ? (
         <p role="status" className={styles.help}>
           Connect to a community to manage its webhooks.

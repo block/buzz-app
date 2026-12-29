@@ -24,14 +24,6 @@ export const URGENCIES: readonly (readonly [
   ["low", "Low"],
 ];
 
-export const FILTER_MODES: readonly (readonly [
-  "pagerduty" | "custom",
-  string,
-])[] = [
-  ["pagerduty", "PagerDuty fields"],
-  ["custom", "Custom expression"],
-];
-
 export const ANY_PAGERDUTY: PagerDutyFilter = {
   events: "",
   services: [],

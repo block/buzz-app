@@ -17,7 +17,10 @@ import {
   REGISTER_AGENT,
   type SignInServer,
 } from "./agent-keys";
-import { abbreviatedPublicKey } from "../../shared/identity/public-key";
+import {
+  canonicalPublicKey,
+  abbreviatedPublicKey,
+} from "../../shared/identity/public-key";
 import { createTrigger } from "./create-trigger";
 import type { GatewayIntegration } from "./gateway";
 import { decodeCard, INTEGRATION_SOURCE_TAG } from "./message-data";
@@ -119,6 +122,7 @@ async function setup({
   registrations = [] as GatewayIntegration[],
   subscriptions = [] as Artifact[],
   archivedAgents = [] as string[],
+  restrictedAgent,
   reads = {},
   origin = "wss://relay.example.org",
   creating = true,
@@ -131,6 +135,7 @@ async function setup({
   registrations?: GatewayIntegration[];
   subscriptions?: Artifact[];
   archivedAgents?: string[];
+  restrictedAgent?: string;
   reads?: Partial<Record<Read, Step[]>>;
   origin?: string;
   creating?: boolean;
@@ -286,6 +291,14 @@ async function setup({
     memberAdministration,
     readRemote: vi.fn(async ([filter]: Record<string, unknown>[]) => {
       const { kinds, artifact } = must(filter);
+      if ((kinds as number[])[0] === 10100 && restrictedAgent)
+        return [
+          {
+            kind: 10100,
+            pubkey: restrictedAgent,
+            content: JSON.stringify({ channel_add_policy: "owner_only" }),
+          },
+        ];
       if ((kinds as number[])[0] !== 0)
         return artifact === "current" ? subscriptions : [];
       if (!(await step("sources"))) throw new Error("Source read failed");
@@ -395,7 +408,7 @@ const listedRows = () =>
   within(integrations())
     .getAllByRole("button")
     .map(shown)
-    .filter((name) => name !== "+ New webhook");
+    .filter((name) => name !== "New webhook");
 const delivery = () =>
   screen.queryByText(/^Webhook (created|registered)$/)?.textContent ?? "";
 const ready = () => screen.findByRole("combobox", { name: "Provider" });
@@ -464,10 +477,10 @@ it("lists the supported providers and delivery modes and asks for a channel expr
   expect(channelExpr()).toBeNull();
 });
 
-it("puts the name first, keeps a typed name across provider changes and shows the group id read-only", async () => {
+it("keeps a typed name across provider changes and offers the preset group id", async () => {
   await setup();
   await ready();
-  const controls = [nameField(), combobox("Provider"), combobox("Delivery")];
+  const controls = [combobox("Provider"), nameField(), combobox("Delivery")];
   for (const [index, control] of controls.slice(1).entries())
     expect(
       must(controls[index]).compareDocumentPosition(control) &
@@ -523,7 +536,7 @@ it("needs a group id for grouped updates and sends the edited expression", async
   });
 });
 
-it("pre-fills PagerDuty's card layout, clears it for a provider without a preset and sends it", async () => {
+it("pre-fills PagerDuty's card layout, clears it for a text-only preset and sends it", async () => {
   const { webhookGateway } = await setup();
   await ready();
   const messageData = () =>
@@ -618,10 +631,7 @@ it("sends a required secret with the first registration", async () => {
   const { webhookGateway } = await setup();
   await ready();
   await choose("Provider", "GitHub");
-  fireEvent.change(
-    screen.getByRole("textbox", { name: "Message expression" }),
-    { target: { value: "payload.action" } },
-  );
+  expect(advanced().open).toBe(false);
   const button = screen.getByRole("button", {
     name: "Create webhook",
   }) as HTMLButtonElement;
@@ -636,6 +646,15 @@ it("sends a required secret with the first registration", async () => {
     provider: "github",
     secret: "chosen-secret",
   });
+  const expression = String(
+    webhookGateway.createIntegration.mock.calls[0]?.[1].message_expr,
+  );
+  const preview = (sample: string) =>
+    evaluatePreview({ provider: "github", expression, sample });
+  expect(
+    preview('{"repository":{"full_name":"org/app"},"action":"opened"}'),
+  ).toEqual({ messageData: '"pull_request.opened · org/app"' });
+  expect(preview("{}")).toEqual({ messageData: '"pull_request"' });
   expect(screen.queryByText("Signing secret")).toBeNull();
   expect(screen.queryByDisplayValue("chosen-secret")).toBeNull();
 });
@@ -655,8 +674,11 @@ it.each(["Provider", "Delivery"])(
     await setup();
     await ready();
     expect(advanced().open).toBe(false);
-    const delivery = () =>
-      choose("Delivery", "Provider selects the destination channel");
+    const delivery = () => {
+      if (!advanced().open)
+        fireEvent.click(within(advanced()).getByText("Advanced formatting"));
+      return choose("Delivery", "Provider selects the destination channel");
+    };
     if (first === "Delivery") await delivery();
     await choose("Provider", "Buildkite");
     if (first === "Provider") await delivery();
@@ -680,6 +702,7 @@ it("registers Buildkite with a card and text fallback before saving its webhook 
   fireEvent.change(secretField(), { target: { value: "github-secret" } });
   await choose("Provider", "Buildkite");
   expect(screen.queryByLabelText("Signing secret")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Preview post" }));
   const preview = within(
     await screen.findByRole("region", { name: "Buildkite build" }),
   );
@@ -689,7 +712,7 @@ it("registers Buildkite with a card and text fallback before saving its webhook 
   create();
 
   await screen.findByText("Webhook created");
-  expect(screen.getByText(/HMAC.*build\.finished.*Reset secret/)).toBeTruthy();
+  expect(screen.getByText("build.finished")).toBeTruthy();
   const body = must(webhookGateway.createIntegration.mock.calls[0]?.[1]);
   expect(body).toMatchObject({
     provider: "buildkite",
@@ -702,7 +725,7 @@ it("registers Buildkite with a card and text fallback before saving its webhook 
   fireEvent.change(secretField(), { target: { value: "buildkite-token" } });
   fireEvent.click(screen.getByRole("button", { name: "Save secret" }));
   await screen.findByText("Secret saved. It can't be read back.");
-  expect(screen.queryByText(/HMAC.*build\.finished.*Reset secret/)).toBeNull();
+  expect(screen.queryByLabelText("Signing secret")).toBeNull();
   expect(webhookGateway.putIntegrationSecret.mock.calls[0]?.[2]).toMatchObject({
     revision: 2,
     secret: "buildkite-token",
@@ -854,7 +877,7 @@ it("starts a fresh form for another webhook after one is created", async () => {
   fireEvent.change(name(), { target: { value: "PagerDuty prod" } });
   create();
   await waitFor(() => expect(delivery()).toContain("Webhook created"));
-  expect(name().disabled).toBe(true);
+  expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull();
   pressHotkey();
   expect(screen.queryByText("Webhook created")).toBeNull();
   expect(name().value).toBe("PagerDuty");
@@ -955,22 +978,22 @@ it("registers, attests, creates the webhook, then saves the secret", async () =>
   expect(second.operation_id).not.toBe(first.operation_id);
   expect(retried).toBe(second);
   expect(screen.queryByDisplayValue("from-pagerduty")).toBeNull();
+});
 
-  webhookGateway.putIntegrationSecret.mockRejectedValueOnce(
-    Object.assign(new Error("The webhook gateway rejected the request"), {
-      status: 409,
-      code: "stale_revision",
-      current: 5,
-    }),
-  );
-  fireEvent.change(secret, { target: { value: "rotated" } });
+it("refuses to overwrite a secret changed elsewhere after registration", async () => {
+  const { webhookGateway } = await setup();
+  create();
+  webhookGateway.putIntegrationSecret.mockRejectedValueOnce(stale(5));
+  fireEvent.change(await screen.findByLabelText("Signing secret"), {
+    target: { value: "rotated" },
+  });
   fireEvent.click(screen.getByRole("button", { name: "Save secret" }));
   expect((await screen.findByRole("alert")).textContent).toBe(
     "This webhook changed somewhere else after it was created. The secret wasn't saved, so that change isn't overwritten.",
   );
-  expect(webhookGateway.putIntegrationSecret).toHaveBeenCalledTimes(3);
-  expect(webhookGateway.putIntegrationSecret.mock.calls[2]?.[2]).toMatchObject({
-    revision: 3,
+  expect(webhookGateway.putIntegrationSecret).toHaveBeenCalledTimes(1);
+  expect(webhookGateway.putIntegrationSecret.mock.calls[0]?.[2]).toMatchObject({
+    revision: 2,
     secret: "rotated",
   });
 });
@@ -984,9 +1007,7 @@ it.each(["payload.data.channel", "payload.channel"])(
     const button = screen.getByRole("button", {
       name: "Create webhook",
     }) as HTMLButtonElement;
-    expect(advanced().open).toBe(false);
     expect(button.disabled).toBe(false);
-    fireEvent.click(within(advanced()).getByText("Advanced formatting"));
     const field = must(channelExpr());
     expect(advanced().contains(field)).toBe(true);
     expect(field.value).toBe("payload.data.channel");
@@ -1007,7 +1028,7 @@ it.each(["payload.data.channel", "payload.channel"])(
       delivery_mode: "caller_selects_channel",
       channel_expr: expression,
     });
-    expect(must(channelExpr()).disabled).toBe(true);
+    expect(channelExpr()).toBeNull();
     expect(memberAdministration.run).not.toHaveBeenCalled();
     expect(outbox.send).not.toHaveBeenCalled();
   },
@@ -1055,8 +1076,13 @@ it("lists gateway integrations and shows their webhook URLs and channels", async
   await within(integrations()).findByRole("heading", {
     name: "2 integrations",
   });
-  const rows = within(integrations()).getAllByRole("button");
-  expect(rows.map(shown)).toEqual(["DeploysYours", "PagerDuty prodYours"]);
+  const rows = within(integrations())
+    .getAllByRole("button")
+    .filter((row) => row.getAttribute("aria-label") !== "New webhook");
+  expect(rows.map(shown)).toEqual([
+    "DeploysManaged by you",
+    "PagerDuty prodManaged by you",
+  ]);
   expect(must(rows[0]).getAttribute("aria-current")).toBe("true");
   expect(
     within(
@@ -1080,7 +1106,7 @@ it("lists gateway integrations and shows their webhook URLs and channels", async
     within(detail).getByText(
       (_, element) =>
         element?.tagName === "P" &&
-        shown(element) === "Yours · source agent Deploys",
+        shown(element) === "Managed by you · source agent Deploys",
     ),
   ).toBeTruthy();
   const url = within(detail).getByRole<HTMLInputElement>("textbox", {
@@ -1099,7 +1125,7 @@ it("lists gateway integrations and shows their webhook URLs and channels", async
       within(channels)
         .getAllByRole("listitem")
         .map((item) => item.textContent),
-    ).toEqual(["#incidentscustom expression", "#opsall events"]),
+    ).toEqual(["#incidentsCustom expression", "#opsall events"]),
   );
   expect(session.readRemote).toHaveBeenCalledWith([
     {
@@ -1162,13 +1188,13 @@ it("tells apart same-provider integrations whose source profiles have no name", 
   const keys = [missing, alsoMissing, nameless, unshown]
     .map((agent) => must(abbreviatedPublicKey(agent)))
     .sort((a, b) => a.localeCompare(b));
-  expect(listedRows()).toEqual(keys.map((key) => `${key}Yours`));
+  expect(listedRows()).toEqual(keys.map((key) => `${key}Managed by you`));
   const detail = screen.getByRole("region", { name: "Integration detail" });
   expect(
     within(detail).getByText(
       (_, element) =>
         element?.tagName === "P" &&
-        shown(element) === `Yours · source agent ${keys[0]}`,
+        shown(element) === `Managed by you · source agent ${keys[0]}`,
     ),
   ).toBeTruthy();
 });
@@ -1257,9 +1283,11 @@ it("lists other people's integrations read-only after yours and hides deleted an
   await within(integrations()).findByRole("heading", {
     name: "3 integrations",
   });
-  const rows = within(integrations()).getAllByRole("button");
+  const rows = within(integrations())
+    .getAllByRole("button")
+    .filter((row) => row.getAttribute("aria-label") !== "New webhook");
   expect(rows.map(shown)).toEqual([
-    "PagerDuty prodYours",
+    "PagerDuty prodManaged by you",
     `AlertsOwner Rowan`,
     `DeploysOwner Rowan`,
   ]);
@@ -1276,7 +1304,7 @@ it("lists other people's integrations read-only after yours and hides deleted an
   ).toBeTruthy();
   expect(
     within(detail).getByText(
-      "Its owner can view the webhook URL, edit settings and delete the webhook.",
+      "The webhook admin can view the webhook URL, edit settings and delete the webhook.",
     ),
   ).toBeTruthy();
   expect(
@@ -1303,7 +1331,7 @@ const READ_ERRORS: Record<Read, string> = {
   archive: "Couldn't check which integrations are archived.",
   owners: "Couldn't check who owns these integrations.",
 };
-const COMPLETE = ["PagerDuty prodYours", `DeploysOwner Rowan`];
+const COMPLETE = ["PagerDuty prodManaged by you", `DeploysOwner Rowan`];
 
 async function setupReads(reads: Partial<Record<Read, Step[]>>) {
   return setup({
@@ -1422,7 +1450,7 @@ it.each(READS)(
   },
 );
 
-it("offers no way to create a webhook until its shortcut is pressed", async () => {
+it("opens creation directly from the Webhooks page", async () => {
   await setup({
     creating: false,
     profiles: [profile(OTHER, "Deploys", OTHER_OWNER)],
@@ -1430,9 +1458,7 @@ it("offers no way to create a webhook until its shortcut is pressed", async () =
   await within(integrations()).findByRole("heading", { name: "1 integration" });
   expect(screen.queryByRole("region", { name: "Create webhook" })).toBeNull();
   expect(screen.queryByRole("button", { name: /Create webhook/ })).toBeNull();
-  expect(screen.queryByRole("button", { name: "+ New webhook" })).toBeNull();
-  expect(hotkey.available()).toBe(true);
-  pressHotkey();
+  fireEvent.click(screen.getByRole("button", { name: "New webhook" }));
   expect(screen.getByRole("region", { name: "Create webhook" })).toBeTruthy();
 });
 
@@ -1448,7 +1474,7 @@ it("keeps a way back to the form after its shortcut opened it and a webhook is s
   );
   expect(screen.queryByRole("region", { name: "Create webhook" })).toBeNull();
   const back = within(integrations()).getByRole("button", {
-    name: "+ New webhook",
+    name: "New webhook",
   });
   expect(back.getAttribute("aria-current")).toBeNull();
   fireEvent.click(back);
@@ -1488,16 +1514,14 @@ it("offers no copy button without a host clipboard and selects the URL on focus"
   expect([url.selectionStart, url.selectionEnd]).toEqual([0, URL_.length]);
 });
 
-it("keeps the formatting preset collapsed and opens it for a provider without one", async () => {
+it("keeps formatting collapsed when switching between presets", async () => {
   await setup();
   await ready();
   expect(advanced().open).toBe(false);
   expect(screen.getByText("Filled in from the PagerDuty preset.")).toBeTruthy();
   await choose("Provider", "GitHub");
-  expect(advanced().open).toBe(true);
-  expect(
-    screen.getByText("GitHub has no preset. Write the message expression."),
-  ).toBeTruthy();
+  expect(advanced().open).toBe(false);
+  expect(screen.getByText("Filled in from the GitHub preset.")).toBeTruthy();
 });
 
 const stale = (current: number) =>
@@ -1762,7 +1786,7 @@ it("keeps editing the integration opened by default when a rename reorders the l
     target: { value: "payload.typed" },
   });
   await rename(AGENT, "Zulu");
-  expect(listedRows()).toEqual(["BetaYours", "ZuluYours"]);
+  expect(listedRows()).toEqual(["BetaManaged by you", "ZuluManaged by you"]);
   const after = await detailPane();
   expect(after.getByRole("heading", { name: "Zulu" })).toBeTruthy();
   expect(
@@ -1827,7 +1851,7 @@ it("describes a custom sender's setup without naming a product", async () => {
   expect(screen.queryByText(/Custom shows/)).toBeNull();
   screen.getByText(/save the secret your sender signs its requests with/);
   create();
-  await screen.findByText("Send your webhook requests to this URL:");
+  await screen.findByText(/Send signed JSON requests/);
   screen.getByText("Paste the secret your sender signs its requests with.");
   expect(screen.queryByText(/In Custom/)).toBeNull();
 });
@@ -1843,8 +1867,110 @@ it("starts a new webhook from the New webhook row after one was created", async 
     await within(integrations()).findByRole("button", { name: /^PagerDuty/ }),
   );
   fireEvent.click(
-    within(integrations()).getByRole("button", { name: "+ New webhook" }),
+    within(integrations()).getByRole("button", { name: "New webhook" }),
   );
   expect(screen.queryByText("Webhook created")).toBeNull();
   expect(disabled(nameField())).toBe(false);
+});
+
+it("labels live tests at registration and offers cleanup instead of sharing", async () => {
+  const { requests } = await setup({ clipboard: true });
+  fireEvent.click(screen.getByRole("radio", { name: "Live test" }));
+  create();
+  fireEvent.change(await screen.findByLabelText("Signing secret"), {
+    target: { value: "example" },
+  });
+  expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
+    agent_name: "Test - PagerDuty",
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save secret" }));
+  await screen.findByText(/After testing/);
+  expect(
+    screen.queryByRole("button", { name: "Copy channel instructions" }),
+  ).toBeNull();
+});
+
+it("uses an authorized existing source without generating a personal one or copying secrets", async () => {
+  const shared = profile(SHARED, "Service alerts", OTHER_OWNER);
+  shared.tags = shared.tags.filter(([name]) => name !== "auth");
+  const { requests, webhookGateway, host } = await setup({
+    profiles: [shared],
+    clipboard: true,
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Use an existing shared agent" }),
+  );
+  const field = screen.getByRole("textbox", { name: "Source public key" });
+  fireEvent.change(field, { target: { value: canonicalPublicKey(OTHER) } });
+  expect(disabled(screen.getByRole("button", { name: "Create webhook" }))).toBe(
+    true,
+  );
+  fireEvent.change(field, { target: { value: canonicalPublicKey(SHARED) } });
+  create();
+  fireEvent.change(await screen.findByLabelText("Signing secret"), {
+    target: { value: "secret-value" },
+  });
+  expect(requests).toHaveLength(0);
+  expect(webhookGateway.createIntegration.mock.calls[0]?.[1]).toMatchObject({
+    source_agent: SHARED,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save secret" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Copy channel instructions" }),
+  );
+  const copied = must(host.writeClipboardText?.mock.calls[0]?.[0]);
+  expect(copied).toContain("Service alerts");
+  expect(copied).not.toContain("secret-value");
+  expect(copied).not.toContain(URL_);
+});
+
+it("leaves a refused shared key editable without falling back to personal registration", async () => {
+  const { requests, webhookGateway } = await setup({
+    restrictedAgent: SHARED,
+    profiles: [
+      profile(SHARED, "Central service", OTHER_OWNER),
+      profile(OTHER, "Test - Alerts", OTHER_OWNER),
+    ],
+  });
+  await ready();
+  webhookGateway.createIntegration.mockRejectedValueOnce(
+    Object.assign(new Error("Refused"), {
+      status: 403,
+      code: "not_integration_owner",
+    }),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Use an existing shared agent" }),
+  );
+  const field = screen.getByRole("textbox", { name: "Source public key" });
+  fireEvent.change(field, { target: { value: canonicalPublicKey(OTHER) } });
+  expect(disabled(screen.getByRole("button", { name: "Create webhook" }))).toBe(
+    true,
+  );
+  fireEvent.change(field, { target: { value: canonicalPublicKey(SHARED) } });
+  await screen.findByText(/restricts invitations/);
+  create();
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "authorize you",
+  );
+  expect(disabled(field)).toBe(false);
+  expect(requests).toHaveLength(0);
+  expect(webhookGateway.createIntegration).toHaveBeenCalledTimes(1);
+});
+
+it("deletes the registration without archiving a shared source", async () => {
+  const shared = profile(SHARED, "Central service", OTHER_OWNER);
+  shared.tags = shared.tags.filter(([tag]) => tag !== "auth");
+  const { webhookGateway, session } = await setup({
+    creating: false,
+    profiles: [shared],
+    registrations: [registration(CREATED, SHARED)],
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+  expect(listedRows()).toEqual(["Central serviceManaged by you"]);
+  fireEvent.click(screen.getByRole("button", { name: "Delete webhook" }));
+  await waitFor(() =>
+    expect(webhookGateway.deleteIntegration).toHaveBeenCalledTimes(1),
+  );
+  expect(session.archives.request).not.toHaveBeenCalled();
 });

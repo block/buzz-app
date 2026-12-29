@@ -473,10 +473,13 @@ export function MentionCompletion({
     // known set is every candidate the chooser has, not only the shown rows:
     // members or roster, offered agents and the directory rows received so
     // far, the same set `spaceId` is decided over. Anything else is prose.
+    // With nothing listed, Enter and Tab have no row to wait on, so a name this
+    // chooser leaves out decides nothing.
+    const unlisted = !matching.length && !matchingTeams.length;
     const undecided =
       admitted &&
-      model.spaceId === undefined &&
-      (quiet || !teams.blocksSpace) &&
+      (unlisted ||
+        (model.spaceId === undefined && (quiet || !teams.blocksSpace))) &&
       (model.pending || model.outsidePending || model.directory.loading) &&
       pendingMentionQuery(query.query) &&
       !continuedMention(
@@ -485,7 +488,7 @@ export function MentionCompletion({
         // name, which no outside name blocks, so until every member is known
         // and named only members' names decline.
         matchingMentions(model.candidates, query.query).filter(
-          (c) => channelMember(c) || !model.missingNames,
+          (c) => !unlisted && (channelMember(c) || !model.missingNames),
         ),
         query.query,
       );

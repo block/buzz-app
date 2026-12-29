@@ -1815,6 +1815,30 @@ it("pages past a read frontier for a reply marked unread older than the loaded r
     ) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
 });
+it("opens an Activity thread at its exact rewind after the opener has read the row", () => {
+  const h = messagesHarness();
+  const { reply } = unreadReplies(h);
+  const read = reply("before", 5);
+  const first = reply("rewound", 5);
+  h.snapshot.replies = [read, first];
+  Object.assign(h.props as ThreadPanelProps, {
+    unreadRequest: {
+      readThrough: 4,
+      position: { unread: true, unreadFrom: first.id, readAt: 5 },
+    },
+  });
+  h.render();
+  const line = screen.getByRole("separator", { name: "New messages" });
+  expect(
+    line.compareDocumentPosition(screen.getByText("before")) &
+      Node.DOCUMENT_POSITION_PRECEDING,
+  ).toBeTruthy();
+  expect(
+    line.compareDocumentPosition(screen.getByText("rewound")) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(h.element.scrollTop).toBe(300);
+});
 it("places a requested read time's line above the first branch unread as of that time, after the opener's read, and again for each request", () => {
   // Page tabs open without navigation.
   const h = messagesHarness();

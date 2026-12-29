@@ -339,6 +339,8 @@ export function liveContinuous(
   );
 }
 export type LiveCallbacks = {
+  /** The activity API owns reads and follows after carryover. */
+  relayPrimary?(): boolean;
   /** Legacy/missing provenance reconciles quietly; it is never implicitly fresh. */
   receive(events: readonly VerifiedEvent[], provenance?: LiveProvenance): void;
   /** Host-only encrypted telemetry route; never ordinary history reconciliation. */
@@ -1596,27 +1598,17 @@ export function subscribeRelayTraffic(
                 since: route.since,
                 limit: 1,
               },
-              {
-                kinds: [30078],
-                authors: [viewer],
-                "#t": ["read-state"],
-                since: route.since,
-                limit: LIVE_REPLAY_LIMIT,
-              },
-              {
-                kinds: [30078],
-                authors: [viewer],
-                "#t": ["read-state-unread-v2"],
-                since: route.since,
-                limit: LIVE_REPLAY_LIMIT,
-              },
-              {
-                kinds: [30078],
-                authors: [viewer],
-                "#t": ["thread-follows"],
-                since: route.since,
-                limit: LIVE_REPLAY_LIMIT,
-              },
+              ...(callbacks.relayPrimary?.()
+                ? []
+                : ["read-state", "read-state-unread-v2", "thread-follows"].map(
+                    (tag) => ({
+                      kinds: [30078],
+                      authors: [viewer],
+                      "#t": [tag],
+                      since: route.since,
+                      limit: LIVE_REPLAY_LIMIT,
+                    }),
+                  )),
               {
                 kinds: [30078],
                 authors: [viewer],

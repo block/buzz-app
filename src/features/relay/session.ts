@@ -399,7 +399,7 @@ export function createRelaySession(
   const activityMode = options.activityMode ?? activityV1Mode();
   // Shadow timing reads clocks only when this session reports it.
   const sampleTiming =
-    !!transport && activityMode !== "off" && !!options.shadowReports;
+    !!transport && activityMode === "shadow" && !!options.shadowReports;
   const foldTiming = createTimingSamples(sampleTiming, (listener) =>
     notify(listener),
   );
@@ -2419,6 +2419,21 @@ export function createRelaySession(
     if (result === "needs-recovery") scheduleAddressRecovery();
     return result;
   }
+  // The relay's read state, when this build enables it (`activityV1Mode`) and
+  // the relay serves `/buzz/v1`. Marks stay held until the NIP-RS carryover
+  // settles. Otherwise unchanged.
+  const relayActivity =
+    transport?.activityApi && activityMode !== "off"
+      ? createActivityStore({
+          host: transport.activityApi,
+          storage: options.activityStorage ?? browserActivityStorage(readScope),
+          evidenceSeq: () => unread.evidenceSeq(),
+        })
+      : undefined;
+  // The carry flag is synchronous, even when the list is still opening
+  // IndexedDB. A cold cache must not start a second recovery protocol.
+  const relayPrimary = () =>
+    activityMode === "on" && !!relayActivity?.isCarried;
   const readStorage =
     options.readStateStorage ??
     browserReadStateStorage(readScope, transport?.viewer ?? "");
@@ -2428,6 +2443,7 @@ export function createRelaySession(
     viewer: transport?.viewer ?? "",
     reader: requests.reader,
     host: transport?.readState,
+    relayPrimary,
     storage: readStorage,
     lock: readLock,
     floor: options.readStateFloor,
@@ -2443,6 +2459,7 @@ export function createRelaySession(
     viewer: transport?.viewer ?? "",
     reader: requests.reader,
     host: transport?.readState,
+    relayPrimary,
     storage: readStorage,
     lock: readLock,
     legacy: options.threadFollows ?? browserThreadFollows(readScope),
@@ -2454,7 +2471,10 @@ export function createRelaySession(
     showRelay: activityMode === "on",
   });
   void reads.ready.then(() => threadFollows.refresh());
-  let relayUnread: RelayUnreadMessages | undefined;
+  const relayUnread: RelayUnreadMessages | undefined =
+    relayActivity && activityMode === "on"
+      ? relayUnreadMessages(relayActivity, (id) => unread.event(id))
+      : undefined;
   const unread = createUnread({
     profiles: profiles.queries,
     ...(quietAgents ? { quietAgents } : {}),
@@ -2475,17 +2495,7 @@ export function createRelaySession(
       transport?.activityApi && activityMode === "on",
     ),
     foldTiming,
-    ...(transport?.activityApi && activityMode === "on"
-      ? {
-          relayUnread: {
-            in: (channelId) => relayUnread?.in(channelId) ?? [],
-            has: (messageId) => relayUnread?.has(messageId) ?? true,
-            marked: (channelId, rootId) =>
-              relayUnread?.marked(channelId, rootId) ?? false,
-            rows: () => relayUnread?.rows(),
-          },
-        }
-      : {}),
+    relayUnread,
   });
   threadRoot = unread.threadRoot;
   retainedQuiet = unread.agentQuiet;
@@ -2515,25 +2525,18 @@ export function createRelaySession(
     );
   unreadRevision = unread.eventsRevision;
   unreadRemovals = unread.eventsRemovals;
-  // The relay's read state, when this build enables it (`activityV1Mode`) and
-  // the relay serves `/buzz/v1`. Marks stay held until the NIP-RS carryover
-  // settles. Otherwise unchanged.
-  const relayActivity =
-    transport?.activityApi && activityMode !== "off"
-      ? createActivityStore({
-          host: transport.activityApi,
-          storage: options.activityStorage ?? browserActivityStorage(readScope),
-          evidenceSeq: unread.evidenceSeq,
-        })
-      : undefined;
   if (relayActivity) {
-    relayUnread = relayUnreadMessages(relayActivity, unread.event);
-    const syncNipRsSettled = () => {
-      if (nipRsSettled(reads.snapshot())) relayActivity.setNipRsSettled(true);
-    };
-    syncNipRsSettled();
-    const stopNipRsSettled = reads.subscribe(syncNipRsSettled);
-    lifetime.signal.addEventListener("abort", stopNipRsSettled, { once: true });
+    if (relayPrimary()) relayActivity.setNipRsSettled(true);
+    else {
+      const syncNipRsSettled = () => {
+        if (nipRsSettled(reads.snapshot())) relayActivity.setNipRsSettled(true);
+      };
+      syncNipRsSettled();
+      const stopNipRsSettled = reads.subscribe(syncNipRsSettled);
+      lifetime.signal.addEventListener("abort", stopNipRsSettled, {
+        once: true,
+      });
+    }
   }
   /** One entry per view of this session's Activity. A community open only for
    * its agents or its badge has none. */
@@ -2636,14 +2639,9 @@ export function createRelaySession(
     lifetime.signal.addEventListener("abort", stopRelayThreads, {
       once: true,
     });
-    // Activity lists conversations from their messages, and a repair reads only
-    // the newest across many channels. Read what the relay's other unread DM,
-    // Solo and thread rows show; a thread also needs its root to open, and
-    // `unreadFrom` covers a reminder behind a self-authored preview. Once per
-    // list read or repair, so other traffic asks for nothing. While nothing
-    // shows Activity, keep reading unmuted thread rows so missed tags still
-    // follow their threads for background alerts; DM, Solo and muted rows wait
-    // until Activity is shown.
+    // Hydrate just the previews Activity uses and the roots it opens.
+    // While hidden, only unmuted threads need messages so a missed tag
+    // still follows its thread for background alerts.
     let listed = "";
     let listedShown = false;
     let listedThreads: { channelId: string; messageId: string }[] = [];
@@ -2669,12 +2667,12 @@ export function createRelaySession(
     retainListed = () => {
       if (!relayActivity.isCarried || !relayActivity.isRefreshed) return;
       const shown = inboxViews.size > 0;
-      const key = `${relayActivity.listReads}:${unread.repairs()}`;
+      const key = `${relayActivity.listReads}:${unread.repairs()}:${unread.capability.generation()}`;
       if (key === listed && (listedShown || !shown)) return;
       const upgrade = key === listed && !listedShown && shown;
       listed = key;
       listedShown = shown;
-      const { rows } = relayActivity.snapshot();
+      const { rows, mentions } = relayActivity.snapshot();
       for (const [rowKey, target] of deferredPreviews) {
         const row = rows.get(rowKey);
         if (
@@ -2687,9 +2685,15 @@ export function createRelaySession(
           deferredPreviews.delete(rowKey);
       }
       if (shown) {
+        // A muted scope stays read even when its preview is an unread
+        // mention. Hydrate named previews only while showing Activity.
+        const named = new Set(mentions);
         const targets = [
           ...[...rows.values()].flatMap((row) =>
-            row.unread && row.kind !== "channel" ? rowTargets(row) : [],
+            (row.unread && row.kind !== "channel") ||
+            (row.preview && named.has(row.preview.id))
+              ? rowTargets(row)
+              : [],
           ),
           ...(upgrade ? listedThreads : []),
           ...deferredPreviews.values(),
@@ -2717,8 +2721,19 @@ export function createRelaySession(
       listedThreads = targets;
       void unread.retain(targets);
     };
-    relayActivity.subscribe(retainListed);
-    unread.subscribeEvidence(retainListed);
+    // Joining channels during startup can queue another list read. Collect
+    // previews once from the settled list, including a failed batch only once.
+    let queued = false;
+    const retainAfterRead = () => {
+      if (queued) return;
+      queued = true;
+      void relayActivity.whenRead().then(() => {
+        queued = false;
+        retainListed();
+      });
+    };
+    relayActivity.subscribe(retainAfterRead);
+    unread.subscribeEvidence(retainAfterRead);
   }
   /** Set once sidebar preferences exist, below. */
   let relayBinding: ReturnType<typeof bindRelayActivity> | undefined;
@@ -6296,6 +6311,7 @@ export function createRelaySession(
   let relayReadyMs: number | undefined;
   let nipRsReadyMs: number | undefined;
   const latchReady = () => {
+    if (!sampleTiming) return false;
     const pending =
       nipRsReadyMs === undefined ||
       (relayActivity !== undefined && relayReadyMs === undefined);
@@ -6319,6 +6335,7 @@ export function createRelaySession(
   };
   /** Readiness tells at once; samples arrive later, coalesced. */
   const subscribeShadowTiming = (listener: () => void) => {
+    if (!sampleTiming) return () => {};
     const ready = () => {
       if (latchReady()) listener();
     };
@@ -6335,7 +6352,7 @@ export function createRelaySession(
     };
   };
   const shadowComparer =
-    relayActivity && activityMode !== "off"
+    relayActivity && activityMode === "shadow"
       ? createShadowComparer({
           base: {
             snapshot: unread.capability.snapshot,
@@ -6409,7 +6426,7 @@ export function createRelaySession(
   const stopShadowReport =
     transport && activityMode !== "off" && options.shadowReports
       ? options.shadowReports.register(
-          relayActivity && shadowComparer
+          relayActivity
             ? {
                 snapshot: () => ({
                   ...(transport.scope
@@ -6418,10 +6435,12 @@ export function createRelaySession(
                   mode: activityMode,
                   relay: relayActivity.relayStatus,
                   carryover: relayActivity.isCarried ? "done" : "held",
-                  summary: shadowComparer.snapshot(),
+                  summary: shadowComparer?.snapshot() ?? emptyShadowSummary(),
                   health: relayActivity.healthSnapshot(),
                   timing: shadowTiming(),
-                  recentMismatches: shadowComparer.recentMismatches(),
+                  ...(shadowComparer && {
+                    recentMismatches: shadowComparer.recentMismatches(),
+                  }),
                 }),
                 subscribe: (listener) => {
                   let lastStatus = relayActivity.relayStatus;
@@ -6442,11 +6461,11 @@ export function createRelaySession(
                     lastHealth = nextHealth;
                     listener();
                   });
-                  const stopComparer = shadowComparer.subscribe(listener);
+                  const stopComparer = shadowComparer?.subscribe(listener);
                   const stopTiming = subscribeShadowTiming(listener);
                   return () => {
                     stopStore();
-                    stopComparer();
+                    stopComparer?.();
                     stopTiming();
                   };
                 },
@@ -6578,7 +6597,7 @@ export function createRelaySession(
       if (!continuous) invalidateLegacyWorkspaces();
       sidebarPreferences.reconnect(continuous);
       scheduledSends?.reconnected();
-      repairUnread(continuous);
+      if (!relayPrimary()) repairUnread(continuous);
       // The relay's list reads `since` on every reconnect: a resumed
       // stream's replay never reaches its rows.
       relayBinding?.reconnect();
@@ -6688,6 +6707,7 @@ export function createRelaySession(
     }
   }
   traffic = transport?.subscribe?.({
+    relayPrimary,
     observer: (frame, generation, stale) =>
       activity.receive(frame, generation, stale),
     control(event) {
@@ -7047,8 +7067,9 @@ export function createRelaySession(
         refreshRoster();
       // A failed repair retries on the next tick, as the roster does.
       if (
-        unread.owed() ||
-        Date.now() - unreadRepairedAt >= UNREAD_BACKSTOP_INTERVAL
+        !relayPrimary() &&
+        (unread.owed() ||
+          Date.now() - unreadRepairedAt >= UNREAD_BACKSTOP_INTERVAL)
       )
         repairUnread();
     },

@@ -46,6 +46,10 @@ import type {
 import type { RelaySession } from "../relay/session";
 import type { MessageAttention } from "../relay/unread";
 import {
+  firstActivityUnread,
+  type ActivityPosition,
+} from "../relay/activity-position";
+import {
   startTransition,
   useCallback,
   useEffect,
@@ -177,6 +181,7 @@ type NewMessageBoundaryBaseline = {
   scope: string;
   channelId: string;
   revision?: number;
+  position?: ActivityPosition | undefined;
   messageIds: ReadonlySet<string> | undefined;
   attention: Map<string, Pick<MessageAttention, "unread"> | null>;
 };
@@ -798,8 +803,10 @@ function Timeline({
         : {}),
       messageIds: messageVisit ? messageVisit.entryMessageIds : new Set(),
       attention: new Map(messageVisit?.entryAttention),
+      position: messageVisit?.entryPosition,
     };
   const baseline = boundaryBaseline.current;
+  baseline.position ??= unreadSnapshot?.position;
   // A visit that began on an unloaded window, or on rows awaiting the head
   // read that verifies them, captured no entry rows. Its first verified page
   // is what the reader enters on, so those rows are its entry membership;
@@ -820,6 +827,7 @@ function Timeline({
     boundaryPending &&
     ownsMessageVisit &&
     messageVisit?.active === true &&
+    !baseline.position &&
     unreadSync.completeness === "snapshot"
       ? chronologicalRows
           .filter(
@@ -839,6 +847,17 @@ function Timeline({
   const boundaryCandidate = (() => {
     if (!boundaryPending || !ownsMessageVisit || messageVisit?.active !== true)
       return { ready: false };
+    // A relay row names the boundary directly. It needs neither a sampled
+    // channel nor a second read row above the line to prove the prefix.
+    if (baseline.position && pageVerified && !window.loadingOlder)
+      return {
+        ready: true,
+        messageId: firstActivityUnread(
+          baseline.position,
+          chronologicalRows.filter((row) => baseline.messageIds?.has(row.id)),
+          classifiable,
+        ),
+      };
     if (
       baseline.revision !== undefined &&
       queries.unread.revision() !== baseline.revision
@@ -999,11 +1018,26 @@ function Timeline({
       window.status !== "ready" ||
       window.freshness !== "verified" ||
       unreadSync.completeness !== "snapshot" ||
-      unreadSnapshot?.coverage !== "observed" ||
-      unreadSnapshot?.freshness !== "observed" ||
+      !unreadSnapshot ||
+      (!unreadSnapshot.position &&
+        (unreadSnapshot.coverage !== "observed" ||
+          unreadSnapshot.freshness !== "observed")) ||
       queries.unread.revision() !== away.revision
     )
       return { ready: true };
+    if (unreadSnapshot.position) {
+      const first = firstActivityUnread(
+        unreadSnapshot.position,
+        chronologicalRows,
+        classifiable,
+      );
+      const arrival = chronologicalRows.find((row) => row.id === first);
+      return arrival &&
+        !away.messageIds.has(arrival.id) &&
+        arrival.createdAt > away.newest
+        ? { ready: true, messageId: arrival.id }
+        : { ready: true };
+    }
     let afterRead = messageVisit.entryHistoryComplete;
     for (const row of chronologicalRows) {
       if (!classifiable(row)) continue;

@@ -221,6 +221,7 @@ export function createThreadFollowSync({
   capacity,
   broadcastName,
   showRelay = true,
+  relayPrimary = () => false,
 }: {
   viewer: string;
   reader: RelayReader;
@@ -248,6 +249,9 @@ export function createThreadFollowSync({
   /** Whether the relay's own choices show. In shadow mode they only date a
    * new choice, so its comparison sees NIP-RS alone. */
   showRelay?: boolean;
+  /** Save dated edits in the existing journal. The activity binding
+   * exchanges them with the relay without recovering NIP-RS slots. */
+  relayPrimary?: () => boolean;
 }) {
   const synced =
     !!host?.decodeFollows && !!host.signFollows && !!host.publishFollows;
@@ -517,7 +521,8 @@ export function createThreadFollowSync({
     clearTimeout(timer);
     timer = setTimeout(() => void flush(), delay);
   }
-  const snapshotted = () => !!host?.communityId && !!reader.readStateSnapshot;
+  const snapshotted = () =>
+    !relayPrimary() && !!host?.communityId && !!reader.readStateSnapshot;
   const budget = (snapshot = false) =>
     AbortSignal.any([
       lifetime.signal,
@@ -767,7 +772,7 @@ export function createThreadFollowSync({
       try {
         // Cached choices show now; taps stay closed until recovery.
         await load();
-        if (!synced) {
+        if (!synced || relayPrimary()) {
           health({ status: "local", complete: false });
           return;
         }
@@ -783,7 +788,7 @@ export function createThreadFollowSync({
   // Gap repair and reconnects: read state re-reads the complete snapshot,
   // and follow heads reconcile from that same read.
   const stopOwn = capacity?.subscribeOwn?.((events, full) => {
-    if (!full || closed || !synced) return;
+    if (!full || closed || relayPrimary() || !synced) return;
     void queue(async () => {
       try {
         await ingest(events, budget());
@@ -838,7 +843,7 @@ export function createThreadFollowSync({
     },
     /** Saves one explicit choice; resolves only after it is durable (§3). */
     set(key: string, follow: boolean): Promise<void> {
-      if (!synced) {
+      if (!synced && !relayPrimary()) {
         const next = new Map(legacy.read());
         next.delete(key);
         next.set(key, follow);
@@ -904,6 +909,7 @@ export function createThreadFollowSync({
       if (
         closed ||
         !synced ||
+        relayPrimary() ||
         !events.some(
           (event) => event.pubkey === viewer && followCoordinate(event),
         )

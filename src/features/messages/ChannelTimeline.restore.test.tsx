@@ -14,6 +14,7 @@ import { ChannelTimeline } from "./ChannelTimeline";
 import { createRelaySession } from "../relay/session";
 import type { ChannelMessage, ChannelWindow } from "../relay/contracts";
 import type { RelayEvent } from "../relay/events";
+import type { ActivityPosition } from "../relay/activity-position";
 import type { ReadTarget } from "../relay/read-state-model";
 import { keypair, message, scriptedTransport } from "../relay/testing";
 import { readView, writeView } from "../../shared/view-state";
@@ -356,6 +357,7 @@ function boundaryFixture({ reading = false } = {}) {
   const built: ChannelMessage[] = [];
   // The store's repair has finished, so that evidence reaches past the window.
   let sampled = true;
+  let position: ActivityPosition | undefined;
   // Unsampled: a repair that can still sample is running.
   let repairing = true;
   let freshness: "observed" | "stale" = "observed";
@@ -375,6 +377,7 @@ function boundaryFixture({ reading = false } = {}) {
     return {
       target: { kind: "channel" as const, channelId },
       ...(oldest ? { oldestUnreadId: oldest.id } : {}),
+      ...(position && { position }),
       ...(sampled
         ? { sampled: true as const }
         : repairing
@@ -597,6 +600,10 @@ function boundaryFixture({ reading = false } = {}) {
     advanceReadRevision() {
       readRevision++;
     },
+    setPosition(value: ActivityPosition) {
+      position = value;
+      publish();
+    },
     setSampled(value: boolean) {
       sampled = value;
     },
@@ -709,6 +716,20 @@ it("waits for entry and unread evidence before selecting a verified entry bounda
 const divider = () => screen.getByRole("separator", { name: "New messages" });
 const precedes = (earlier: Node, later: Node) =>
   !!(earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+it("keeps the entry relay anchor through a read without a sample, skipping own messages in the same second", async () => {
+  const h = boundaryFixture();
+  h.setSampled(false);
+  const read = h.row(message(h.peer, "c", "Read here", 5));
+  const own = h.row(message(h.viewer, "c", "My post", 5));
+  const incoming = h.row(message(h.peer, "c", "Next reply", 5));
+  h.setPosition({ unread: true, readThrough: read.id, readAt: 5 });
+  render(h.tree("c", [read, own, incoming], true));
+  h.setPosition({ unread: false, readThrough: incoming.id, readAt: 5 });
+  await h.completeEntry();
+  expect(precedes(screen.getByText("My post"), divider())).toBe(true);
+  expect(precedes(divider(), screen.getByText("Next reply"))).toBe(true);
+});
 
 it.each([{ presented: true }, { presented: false }])(
   "places the entry boundary inside incomplete history when the oldest unread message is loaded: %j",

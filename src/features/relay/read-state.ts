@@ -382,6 +382,7 @@ export function createReadState({
   viewer,
   reader,
   host,
+  relayPrimary = () => false,
   storage,
   lock,
   notify = (listener) => listener(),
@@ -394,6 +395,9 @@ export function createReadState({
   viewer: string;
   reader: RelayReader;
   host: ReadStateHost | undefined;
+  /** Keep the shared journal for local receipts, undo and older clients.
+   * Once carried, only the activity API exchanges marks with the relay. */
+  relayPrimary?: () => boolean;
   storage: ReadStateStorage;
   lock?: ReadPublisherLock | undefined;
   notify?: (listener: () => void) => void;
@@ -1007,7 +1011,14 @@ export function createReadState({
     }
   }
   function schedule() {
-    if (closed || capability !== "frontier-sync" || timer || publishing) return;
+    if (
+      closed ||
+      relayPrimary() ||
+      capability !== "frontier-sync" ||
+      timer ||
+      publishing
+    )
+      return;
     timer = setTimeout(() => {
       timer = undefined;
       void flush();
@@ -1234,7 +1245,7 @@ export function createReadState({
   }
   async function refresh(priority: Priority = "background") {
     requested = true;
-    if (closed || !host) return;
+    if (closed || relayPrimary() || !host) return;
     if (refreshing) return refreshing;
     const generation = epoch;
     const signal = budget(snapshotted());
@@ -1557,7 +1568,13 @@ export function createReadState({
     });
   }
   async function flush() {
-    if (closed || capability !== "frontier-sync" || !lock || !host?.sign)
+    if (
+      closed ||
+      relayPrimary() ||
+      capability !== "frontier-sync" ||
+      !lock ||
+      !host?.sign
+    )
       return;
     if (publishing) return publishing;
     if (timer) {
@@ -2677,6 +2694,7 @@ export function createReadState({
       if (
         closed ||
         !host ||
+        relayPrimary() ||
         !events.some(
           (event) => event.pubkey === viewer && readCoordinate(event),
         )
@@ -2727,7 +2745,7 @@ export function createReadState({
      * state the drop interrupted stands again. Without one, or after a
      * failure since, the snapshot is read again as on any reconnect. */
     resume(): Promise<void> {
-      if (closed || !host) return Promise.resolve();
+      if (closed || relayPrimary() || !host) return Promise.resolve();
       const generation = epoch;
       return queue(async () => {
         await ready;

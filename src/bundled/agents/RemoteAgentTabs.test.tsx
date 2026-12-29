@@ -204,3 +204,18 @@ it("labels the synced settings and their choices in plain words", () => {
   expect(screen.getAllByText("Session scope").length).toBeGreaterThan(0);
   expect(screen.queryByText("scope")).toBeNull();
 });
+
+it("locks the instructions while a save is out, so a later edit isn't lost", async () => {
+  let finish = () => {};
+  const service = {
+    ...agents([]),
+    save: vi.fn(() => new Promise<void>((resolve) => (finish = resolve))),
+  } as unknown as Agents;
+  render(<RemoteAgentTabs agents={service} agent={agent} type={undefined} />);
+  const field = screen.getByLabelText("Instructions") as HTMLTextAreaElement;
+  fireEvent.change(field, { target: { value: "new" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(field.disabled).toBe(true));
+  finish();
+  await vi.waitFor(() => expect(field.disabled).toBe(false));
+});

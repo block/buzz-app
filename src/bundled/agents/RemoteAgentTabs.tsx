@@ -137,7 +137,10 @@ function useDraft<T>(
     value: draft ? draft.value : synced,
     dirty: !!draft,
     // Nothing to revise until its config has arrived here.
-    locked: !!agent.configProblem || agent.configBase?.[side] === undefined,
+    // Locked while saving too: a confirmation clears the draft, so an edit
+    // typed meanwhile would be lost.
+    locked:
+      saving || !!agent.configProblem || agent.configBase?.[side] === undefined,
     waiting: !agent.configProblem && agent.configBase?.[side] === undefined,
     edit,
     save,

@@ -1364,6 +1364,34 @@ it.each(["deleted too", "deleted live meanwhile", "not visible here"])(
   },
 );
 
+it("makes a deleted root unavailable when its loaded replies go while its last page loads", async () => {
+  const rows = Array.from({ length: 11 }, (_, n) => reply(n));
+  const deletion = (id: string) =>
+    signed(author, {
+      kind: 5,
+      created_at: 500,
+      content: "",
+      tags: [["e", id]],
+    });
+  let deleted = false;
+  const h = await setup((filter) => {
+    if (!deleted) return serving(rows)(filter);
+    if (filter.ids) return [];
+    h.traffic.receive(rows.map((row) => deletion(row.id)));
+    return [deletion(root.id), bounds(filter)];
+  });
+  await h.view.refresh();
+  expect(h.view.snapshot().replies).toHaveLength(10);
+  deleted = true;
+  await h.view.loadMore();
+  expect(h.view.snapshot()).toMatchObject({
+    status: "error",
+    deletedRoot: undefined,
+    replies: [],
+    missing: true,
+  });
+});
+
 it("recovers an older page that found the root deleted but could not confirm it", async () => {
   const rows = Array.from({ length: 15 }, (_, n) => reply(n));
   const deletion = signed(author, {

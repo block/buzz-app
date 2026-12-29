@@ -1314,16 +1314,18 @@ export function createThreadView({
       const bound = served.find((event) => event.kind === 39007);
       if (!active() || !bound || !deletionTargets(served).has(id))
         return undefined;
-      // The newest page must show a reply, even if older ones exist. Only
-      // replies that would show count, folded as `publish` folds them:
-      // not hidden, nor deleted here or live.
+      // A refresh needs a reply on its newest page, even if older ones exist;
+      // an older page also counts those loaded before it. Only replies that
+      // would show count, folded as `publish` folds them: not hidden, nor
+      // deleted here or live.
       const remain = (events: readonly RelayEvent[]) => {
-        if (!replace) return true;
         const ids = new Set(events.map((event) => event.id));
         return foldMessages(channelId, relayAuthor, union(remote, events), {
           includeReplies: true,
           signingAuthority,
-        }).some((row) => row.threadRootId === id && ids.has(row.id));
+        }).some(
+          (row) => row.threadRootId === id && (!replace || ids.has(row.id)),
+        );
       };
       const candidates = served.filter((event) => event !== bound);
       // Admission shares the deletion with other views, so decide first.

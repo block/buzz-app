@@ -149,11 +149,13 @@ export function indexRows(rows: ReadonlyMap<string, ActivityRow>): RowIndex {
 
 /** Marked unread again after it was read: the row is not seen until read. A
  * muted row never says it is unread, only where it was marked from. A row the
- * NIP-RS carryover flagged was never read on the relay. */
+ * NIP-RS carryover flagged was never read on the relay: its position can be
+ * later than its preview, but names no message. */
 const markedOnRelay = (row: ActivityRow) =>
   !!row.unreadFrom ||
   (row.unread &&
     !!row.preview &&
+    !!row.readThrough &&
     (row.readThrough === row.preview.id || row.readPreview === row.preview.id));
 
 /** Whether `row`'s channel has seen its newest message, and none of its

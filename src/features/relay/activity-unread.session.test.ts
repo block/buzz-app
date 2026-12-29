@@ -4523,6 +4523,16 @@ it("a channel marked unread on another device stays unread in its row after it w
   await deleted.session.unread.enterChannel(CHANNEL);
   deleted.session.unread.leaveChannel(CHANNEL);
   expect(rowShown(deleted)).toBe(true);
+  // Carried over from NIP-RS, it was never read on the relay: seeing it counts.
+  const carried = setup(
+    memoryStorage(
+      list({ read_through: { id: null, at: 1796742806 } }),
+      CARRIED_FLAGS,
+    ),
+  );
+  await carried.session.unread.enterChannel(CHANNEL);
+  carried.session.unread.leaveChannel(CHANNEL);
+  expect(rowShown(carried)).toBe(false);
   // A mention marked there brings back its dot, not only the bold name.
   const viewer = keypair();
   const peer = keypair();

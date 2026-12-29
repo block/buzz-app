@@ -49,6 +49,7 @@ function session(
       sync: () => {
         throw new Error("no sync");
       },
+      follow: () => () => {},
     },
   } as never;
 }
@@ -231,4 +232,50 @@ it("test_a_type_without_a_settings_schema_binds_only_its_instructions", () => {
       },
     },
   ]);
+});
+
+it("test_a_first_settings_head_after_the_bind_binds_settings_at_once", async () => {
+  findLabeled.mockResolvedValue([
+    {
+      id: "0b8c2f6e-1d2a-4c3b-9e4f-5a6b7c8d9e0f",
+      channelType: "system",
+      visibility: "private",
+      creator: OWNER,
+      labels: ["agent-config", AGENT],
+      members: [],
+    },
+  ] as never);
+  const store = new AgentConfigStore({
+    get: () => undefined,
+    set: async () => {},
+  } as never);
+  const reader = readConfig({
+    session: session([]),
+    agent: AGENT,
+    owner: OWNER,
+    community: "wss://relay.test",
+    store,
+    syncsSettings: false,
+    teams: () => {},
+    changed: () => {},
+    named: () => {},
+    publishProfile: async () => undefined,
+  });
+  await reader.ready;
+  expect(Object.keys(reader.binding())).toEqual(["instructions"]);
+  const settings = {
+    owner: OWNER,
+    community: "wss://relay.test",
+    subject: AGENT,
+    channel: "0b8c2f6e-1d2a-4c3b-9e4f-5a6b7c8d9e0f",
+    type: "buzz.agent.settings",
+  } as const;
+  store.markHadVersion(settings);
+  store.applyRead(settings, store.capture(settings), { kind: "empty" });
+  expect(reader.binding().settings).toEqual({
+    mode: "synced",
+    subject: settings,
+  });
+  reader.stop();
+  findLabeled.mockResolvedValue([]);
 });

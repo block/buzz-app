@@ -189,10 +189,14 @@ export function readConfig(input: ConfigReaderInput) {
     ]);
     if (signal.aborted) return;
     own = channel.id;
-    for (const { subject } of sides(channel.id)) store.markBound(subject);
+    bindSides(own);
+  };
+  /** Marks and reports each side `channel` binds as synced. */
+  const bindSides = (channel: string) => {
+    for (const { subject } of sides(channel)) store.markBound(subject);
     setBinding(
       Object.fromEntries(
-        sides(channel.id).map(({ side, subject }) => [
+        sides(channel).map(({ side, subject }) => [
           side,
           { mode: "synced", subject },
         ]),
@@ -271,9 +275,9 @@ export function readConfig(input: ConfigReaderInput) {
       settle();
   });
   // A settings head confirmed after the bind, as from a retype, brings the
-  // settings side in.
+  // settings side in at once, on the channel already bound.
   const stopStore = store.subscribe(() => {
-    if (own && !binding.settings && sides(own).length > 1) settle();
+    if (own && !binding.settings && sides(own).length > 1) bindSides(own);
   });
   const stopReconnected = feed.connected(() => void discover());
   const timer = setInterval(() => void discover(), REDISCOVER_MS);

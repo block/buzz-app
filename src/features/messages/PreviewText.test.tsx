@@ -692,13 +692,17 @@ it("binds a preview only once it comes near the screen", () => {
     .mockReturnValue({ top: 5000, bottom: 5020 } as DOMRect);
   try {
     const view = preview("ugh @tomb", { mentions: [tomb] });
+    const linked = preview(viewerLink, { mentions: [] }, { text: "Old" });
     expect(chips(view)).toEqual([]);
     expect(view).toHaveTextContent("ugh @tomb");
+    expect(chips(linked)).toEqual([]);
+    expect(linked).toHaveTextContent("Old");
     expect(binder).not.toHaveBeenCalled();
     act(() =>
-      notify([{ isIntersecting: true, target: observed[0] as Element }]),
+      notify(observed.map((target) => ({ isIntersecting: true, target }))),
     );
     expect(chips(view)).toEqual(["tomb"]);
+    expect(chips(linked)).toEqual(["me"]);
   } finally {
     rect.mockRestore();
     vi.unstubAllGlobals();

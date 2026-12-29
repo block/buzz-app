@@ -631,9 +631,17 @@ it.each([false, true])(
   "keeps the note's custom emoji readable and tagged, ahead of the quote's (options=%s)",
   async (withOptions) => {
     const source = eventDto(
-      message(author, "private-source", "Quoted :shared:", 100, [
-        ["emoji", "shared", "https://example.org/quote-shared.png"],
-      ]),
+      message(
+        author,
+        "private-source",
+        "Quoted :shared: :not-one: :ship:",
+        100,
+        [
+          ["emoji", "shared", "https://example.org/quote-shared.png"],
+          ["emoji", "not-one", "https://example.org/quote-not-one.png"],
+          ["emoji", "ship", "https://example.org/quote-ship.png"],
+        ],
+      ),
     );
     const { messages, row, outbox, writer } = setup([source], true, new Map(), [
       { shortcode: "lets-go", url: "https://example.org/lets-go.png" },
@@ -655,9 +663,12 @@ it.each([false, true])(
       expect(event.content.split("\n")[0]).toBe(
         "hey :lets-go: :shared: and :not-one: snake_case",
       );
+    // The quote's :not-one: tag is left out: the note uses that shortcode as
+    // text, and would otherwise show the quote's image.
     expect(event.tags.filter(([name]) => name === "emoji")).toEqual([
       ["emoji", "lets-go", "https://example.org/lets-go.png"],
       ["emoji", "shared", "https://example.org/note-shared.png"],
+      ["emoji", "ship", "https://example.org/quote-ship.png"],
     ]);
     const received = foldMessages("destination", recipient.pubkey, [event])[0];
     assert.exists(received);
@@ -665,9 +676,12 @@ it.each([false, true])(
     expect(received.emoji).toEqual([
       { shortcode: "lets-go", url: "https://example.org/lets-go.png" },
       { shortcode: "shared", url: "https://example.org/note-shared.png" },
+      { shortcode: "ship", url: "https://example.org/quote-ship.png" },
     ]);
     expect(received.forward?.snapshot.emoji).toEqual([
       { shortcode: "shared", url: "https://example.org/quote-shared.png" },
+      { shortcode: "not-one", url: "https://example.org/quote-not-one.png" },
+      { shortcode: "ship", url: "https://example.org/quote-ship.png" },
     ]);
   },
 );

@@ -10,7 +10,11 @@ import { attestedOwner } from "../agents/owner-attestation";
 import { hasEventProof } from "./events";
 import type { ProfileQueries } from "./profile-directory";
 import { attachmentMessage, type UploadedAttachment } from "./attachments";
-import { validReactionContent, type CustomEmoji } from "./emoji";
+import {
+  referencedEmoji,
+  validReactionContent,
+  type CustomEmoji,
+} from "./emoji";
 import type { EventTemplate } from "nostr-tools";
 import {
   INVOCATION_INTENT_TAG,
@@ -482,9 +486,10 @@ export function createMessages(
         "This message contains an attachment that can’t be forwarded. Copy its link instead.",
       );
     // The note's own custom emoji come first: a reader keeps the first tag
-    // for a shortcode, and the quote reads its emoji from the snapshot.
+    // for a shortcode, and the quote reads its emoji from the snapshot. Every
+    // shortcode in the note counts, so one it can't resolve stays text.
     const noteEmoji = resolveEmoji ? emojiTags(note) : [];
-    const noteCodes = new Set(noteEmoji.map(([, code]) => code ?? ""));
+    const noteCodes = new Set(referencedEmoji(note));
     const event = {
       kind: 9,
       content: forwardBody(snapshot, note),

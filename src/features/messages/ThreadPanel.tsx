@@ -2814,12 +2814,13 @@ function ThreadMessages({
     wasHeld.current = replyHeld;
     if (!released || !controller.positioned || !controller.following) return;
     const since = intent.current;
+    const repin = controller.repinner();
     // Latest details that no longer fit show from their start and stop
     // following there; a later pass must not take that back.
     let left = false;
     const restore = () => {
       if (left || intent.current !== since) return;
-      controller.repinBottom();
+      repin();
       left = !controller.following;
     };
     // The composer remounts in the commit after this one, before paint; the

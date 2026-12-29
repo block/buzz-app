@@ -96,7 +96,8 @@ import {
 import { createTyping } from "./typing";
 import { validTypingTemplate } from "./typing-protocol";
 import { workflowOwner } from "./workflow-attribution";
-import { createUnread } from "./unread";
+import type { ActivityRow, ActivityTarget } from "./activity-api";
+import { createUnread, type RelayUnreadMessages } from "./unread";
 import { activityV1Mode, type ActivityV1Mode } from "./activity-flag";
 import { createActivityStore } from "./activity-store";
 import {
@@ -107,6 +108,8 @@ import {
   createActivityUnread,
   indexRows,
   messageScope,
+  relayUnreadMessages,
+  rowSeen,
 } from "./activity-unread";
 import { bindRelayActivity } from "./activity-binding";
 import { nipRsSettled } from "./activity-carryover";
@@ -2446,6 +2449,7 @@ export function createRelaySession(
     showRelay: activityMode === "on",
   });
   void reads.ready.then(() => threadFollows.refresh());
+  let relayUnread: RelayUnreadMessages | undefined;
   const unread = createUnread({
     profiles: profiles.queries,
     ...(quietAgents ? { quietAgents } : {}),
@@ -2466,6 +2470,17 @@ export function createRelaySession(
       transport?.activityApi && activityMode === "on",
     ),
     foldTiming,
+    ...(transport?.activityApi && activityMode === "on"
+      ? {
+          relayUnread: {
+            in: (channelId) => relayUnread?.in(channelId) ?? [],
+            has: (messageId) => relayUnread?.has(messageId) ?? true,
+            marked: (channelId, rootId) =>
+              relayUnread?.marked(channelId, rootId) ?? false,
+            rows: () => relayUnread?.rows(),
+          },
+        }
+      : {}),
   });
   threadRoot = unread.threadRoot;
   retainedQuiet = unread.agentQuiet;
@@ -2506,6 +2521,7 @@ export function createRelaySession(
         })
       : undefined;
   if (relayActivity) {
+    relayUnread = relayUnreadMessages(relayActivity, unread.event);
     const syncNipRsSettled = () => {
       if (nipRsSettled(reads.snapshot())) relayActivity.setNipRsSettled(true);
     };
@@ -2517,28 +2533,44 @@ export function createRelaySession(
    * its agents or its badge has none. */
   const inboxViews = new Set<object>();
   let retainListed = () => {};
+  /** Counts one view of Activity until `stop`, which it wraps. */
+  const inboxView = (stop: () => void) => {
+    const view = {};
+    inboxViews.add(view);
+    retainListed();
+    return () => {
+      inboxViews.delete(view);
+      stop();
+    };
+  };
   const unreadCapability = relayActivity
     ? createActivityUnread({
         base:
           activityMode === "on"
             ? {
                 ...unread.capability,
-                subscribeInbox(listener) {
-                  const stop = unread.capability.subscribeInbox(listener);
-                  const view = {};
-                  inboxViews.add(view);
-                  retainListed();
-                  return () => {
-                    inboxViews.delete(view);
-                    stop();
-                  };
-                },
+                subscribeInbox: (listener) =>
+                  inboxView(unread.capability.subscribeInbox(listener)),
+                subscribeRowInbox: (listener) =>
+                  inboxView(unread.capability.subscribeRowInbox(listener)),
               }
             : unread.capability,
         store: relayActivity,
         viewer: transport?.viewer ?? "",
         event: unread.event,
         projection: unread.messageProjection,
+        seen: unread.seen,
+        dmThreadReply: unread.dmThreadReply,
+        subscribeInboxProjection: unread.capability.subscribeInbox,
+        channelRevision: unread.channelRevision,
+        subscribeChannelChanges: unread.subscribeChannelChanges,
+        isDm: (channelId) =>
+          channels.queries
+            .list()
+            .channels.some(
+              (channel) =>
+                channel.id === channelId && channel.channelType === "dm",
+            ),
         ...(quietAgents && {
           quietAgents: {
             suppress({ kind, channelId, rootId, preview }) {
@@ -4689,6 +4721,13 @@ export function createRelaySession(
             messageScope: (id: string) => messageScope(unread.event(id)),
             /** Changes whenever `messageScope` may answer differently. */
             eventsRevision: unread.eventsRevision,
+            /** Whether the channel's sidebar row has seen all a relay row has
+             * unread, or one message. */
+            rowSeen: (row: ActivityRow) => rowSeen(row, unread.seen),
+            messageSeen: ({ channelId, rootId }: ActivityTarget, id: string) =>
+              unread.seen.has(channelId, id, rootId),
+            /** Changes whenever either may answer differently. */
+            seenRevision: unread.seen.revision,
             /** Muted conversations while the relay decides (`on` mode,
              * carried, read this session); undefined otherwise, when sidebar
              * preferences decide. */

@@ -384,8 +384,8 @@ function roomFollowOffset(element: HTMLElement, gap: number | undefined) {
 }
 
 /** Keeps a following reader at the end when layout below the list moves it.
- * Virtua reads a plain scroll as the reader's and unmounts the rows buffered
- * behind it until idle mounts them again; announced, it keeps them. */
+ * Virtua reads a plain scroll as the reader's and takes its direction, which
+ * decides which resized rows move the reading position; announced, it does not. */
 function followLayout(element: HTMLElement, top: number) {
   const before = element.scrollTop;
   element.scrollTop = top;
@@ -394,6 +394,25 @@ function followLayout(element: HTMLElement, top: number) {
   // announcement at idle.
   if (element.scrollTop !== before)
     element.dispatchEvent(new Event("virtua-scroll-adjust"));
+}
+
+// Built outside the timeline: it outlives renders, and would keep the one that
+// made it, along with that render's older callbacks.
+function verifiedRootReader(
+  queries: RelaySession,
+  channelId: string,
+  messageId: string | undefined,
+) {
+  return () => {
+    const current = queries.channels.window(channelId);
+    return current.status === "ready" &&
+      current.freshness === "verified" &&
+      current.rows.some(
+        (row) => row.id === messageId && !row.threadRootId && !row.delivery,
+      )
+      ? messageId
+      : undefined;
+  };
 }
 
 function renderedMessageId(noticeIds: ReadonlyMap<string, string>, id: string) {
@@ -1768,8 +1787,14 @@ function Timeline({
       ? [index]
       : [],
   );
+  // Stable, reading the latest rows: if it changed with them, it and
+  // fillViewport would each hold a render holding an older copy of the other,
+  // keeping every render this timeline ever had.
+  const shownRows = useRef({ rows, noticeIds });
+  shownRows.current = { rows, noticeIds };
   const recordPosition = useCallback(
     (element: HTMLElement, layoutOwned = false) => {
+      const { rows, noticeIds } = shownRows.current;
       // A delayed membership event can replace a group's rendered representative.
       // Keep the restored event anchored through that change until reader input.
       const anchor = restoredAnchor.current;
@@ -1876,7 +1901,7 @@ function Timeline({
         viewport: element.clientHeight,
       };
     },
-    [rows, noticeIds],
+    [],
   );
   const updateJumpToLatest = useCallback(
     (element: HTMLElement, followingLayout = false) => {
@@ -2136,16 +2161,10 @@ function Timeline({
     navigation?.target.kind === "conversation"
       ? navigation.target.messageId
       : undefined;
-  const verifiedRoot = useCallback(() => {
-    const current = queries.channels.window(channelId);
-    return current.status === "ready" &&
-      current.freshness === "verified" &&
-      current.rows.some(
-        (row) => row.id === linkMessage && !row.threadRootId && !row.delivery,
-      )
-      ? linkMessage
-      : undefined;
-  }, [queries, channelId, linkMessage]);
+  const verifiedRoot = useMemo(
+    () => verifiedRootReader(queries, channelId, linkMessage),
+    [queries, channelId, linkMessage],
+  );
   const offeringLink = useMessageLinkOffer(
     offerMessageLinks ? navigation : undefined,
     verifiedRoot,

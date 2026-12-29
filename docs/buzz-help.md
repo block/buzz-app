@@ -147,7 +147,8 @@ if that desktop app is up and running.
   pane and order on this device after a restart, once their conversations are
   available. The side pane keeps its selection and whether it was shown or
   hidden. The main pane starts on the conversation unless you open a thread
-  link. Closed tabs stay closed; inline sheets do not reopen. Calls and apps
+  link. Closing a tab returns to the last one you viewed in its pane.
+  Closed tabs stay closed; inline sheets do not reopen. Calls and apps
   always open as tabs on the right. The **X** at the top right of the side pane
   closes all of its tabs; tabs in the main pane stay open, and unsent drafts
   are kept.
@@ -202,6 +203,13 @@ if that desktop app is up and running.
     Settings and also available in **Personal space**.
   - **Community admin**: **Membership** for owners and admins: members,
     roles and, on relays that support it, **Make maintainer**.
+  - **Moderation** (desktop only, relay staff only): **Reports**, **Feedback**
+    and **Communities**, plus **Staff** and **Backfills** for operators. They
+    show only when the relay says you're staff and its admin host answers. If
+    they're missing, check that you can reach the admin host (it may need a
+    VPN), then reopen Settings. Where the relay's admin sign-in is turned off,
+    everyone who can reach the admin host sees **Reports**, **Feedback** and
+    **Communities**, read-only.
   - **Buzz**: **Identity**, **Security** (desktop only), **Appearance**,
     **Notifications**, **Shortcuts**, **Agent setup**, **Decisions API**,
     **Speech to text**, **External apps** and **Software updates**. In the
@@ -405,7 +413,8 @@ if that desktop app is up and running.
   menu adds it to the pin list, up to 250. Open **Channel actions → View
   pinned messages** to see the Pinned tab. The header pin appears when the
   channel has pins or the tab is open. The pin beside a message's timestamp
-  opens the same tab. Solo chats have no pins.
+  opens the same tab. Each pin shows its message with its photos, videos and
+  files; **Show full message** opens a long one. Solo chats have no pins.
   Anyone who can post can pin or unpin any message. Forum posts can't be
   pinned. A community that doesn't take pins refuses them, and Buzz says so.
   Agents pin with the `pin` tool.
@@ -528,6 +537,9 @@ if that desktop app is up and running.
   Each conversation shows its latest message and who sent its other unread
   messages. Right-click one to mark it read or unread, or to follow or
   unfollow its thread.
+  Opening a channel or DM clears its sidebar dot and its part of the Dock
+  badge on this device, and seeing its latest message marks it read
+  everywhere. Thread replies still unread after that stay unread here.
   **Mute** on a conversation silences everything but mentions.
 - **Mark as unread** on a message keeps it unread while you stay in the
   conversation. When read state comes from the relay, its channel or thread
@@ -562,6 +574,8 @@ if that desktop app is up and running.
   conversation; failed sends keep **Retry**. Sent previews let you reply in
   place. A thread preview’s **In #channel** link opens it beside its original
   message in that conversation.
+  **Sent** lists your latest 100 messages; **Load older** at the end shows
+  your latest 500.
 - **Charts.** With the Charts plugin on, a `buzz-chart` code block of JSON
   draws a chart, for example
   `{"version":1,"type":"bar","title":"…","x":"team","y":"issues","data":[…]}`.
@@ -1332,8 +1346,9 @@ Keyring.
 ### Notifications aren't appearing (macOS)
 
 For the selected community, the Dock badge counts unread conversations in
-Activity: mentions, direct messages and replies in threads you follow. It
-hides the number while Buzz is offline. Muted conversations count only explicit
+Activity: mentions, direct messages and replies in threads you follow. Opening
+a channel or DM takes its conversations out of the count on this device until
+something new arrives. It hides the number while Buzz is offline. Muted conversations count only explicit
 mentions of you. When the count is zero, unread messages in unmuted
 conversations show a dot; turn that off with
 **Settings → Notifications → Show a dot for other unread messages**. An enabled
@@ -1364,7 +1379,9 @@ and a member of the huddle.
 
 Each Claude agent runs a separate process for each active conversation, and
 each process starts its own copies of the MCP servers you switched on for
-the agent. A conversation's process stops after 15 minutes idle. To lower the
+the agent. A conversation's process stops after 15 minutes idle, or sooner when many
+are running: starting another then stops the longest-idle one, if it has been
+idle for 5 minutes. To lower the
 cost, remove MCP servers your agents don't need.
 
 ### An agent can't find a command

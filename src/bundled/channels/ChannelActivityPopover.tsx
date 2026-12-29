@@ -832,14 +832,17 @@ const ActivityPopupBody = memo(function ActivityPopupBody({
                 onOpenThread(item);
               }}
               read={() =>
-                session.unread.markThrough(
+                session.unread.markReadThrough([
                   {
-                    kind: "thread",
-                    channelId: item.channelId,
-                    rootId: item.rootId,
+                    target: {
+                      kind: "thread",
+                      channelId: item.channelId,
+                      rootId: item.rootId,
+                    },
+                    messageId: item.latestMessageId,
+                    wholeItem: true,
                   },
-                  item.latestMessageId,
-                )
+                ])
               }
             />
           ))}

@@ -98,7 +98,8 @@ export function activityCount(
  * Whether a conversation needs you, and how much: the one rule every unread
  * cue in the sidebar reads. Only Activity's unread counts: a DM, a mention of
  * you, or a reply in a thread you follow. Ordinary channel backlog never
- * does; it only makes a row bold.
+ * does; it only makes a row bold. Pass `rowInbox()`: opening a channel quiets
+ * its row, not Activity's items.
  */
 export type NeedsYou = Readonly<{ waiting: boolean; count: number }>;
 

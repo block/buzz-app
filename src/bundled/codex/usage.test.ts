@@ -1412,11 +1412,25 @@ it("reads at most four rollouts at once, across agents and their subagents", asy
   }));
   let open = 0;
   let most = 0;
+  let started = 0;
+  let releaseSubagents!: () => void;
+  const subagentsReleased = new Promise<void>((resolve) => {
+    releaseSubagents = resolve;
+  });
   const readFile = async (path: string) => {
     const thread = threads.find(({ id }) => path === `/${id}.jsonl`);
     open += 1;
     most = Math.max(most, open);
-    await new Promise((resolve) => setTimeout(resolve));
+    if (thread?.parentThreadId) {
+      started += 1;
+      if (started === 4) {
+        await new Promise((resolve) => setTimeout(resolve));
+        releaseSubagents();
+      }
+      await subagentsReleased;
+    } else {
+      await new Promise((resolve) => setTimeout(resolve));
+    }
     open -= 1;
     return new TextEncoder().encode(
       thread?.parentThreadId

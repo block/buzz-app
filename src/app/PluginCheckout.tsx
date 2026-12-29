@@ -1,3 +1,4 @@
+import { ArrowUpRightIcon } from "../shared/design-system/icons/index";
 import { useState } from "react";
 import { Button } from "../shared/design-system/ui/Button";
 import { Tooltip } from "../shared/design-system/ui/Tooltip";
@@ -47,9 +48,19 @@ export function GitInstallDetails({
   commit: string;
   pluginIds: readonly string[];
 }) {
-  const owner = /^https:\/\/github\.com\/([a-z0-9-]+)\/[\w.-]+\/?$/i.exec(
+  const github = /^https:\/\/github\.com\/([a-z0-9-]+)\/([\w.-]+)\/?$/i.exec(
     repository,
-  )?.[1];
+  );
+  const owner = github?.[1];
+  const repo = github?.[2]?.replace(/\.git$/i, "");
+  const codeUrl =
+    owner &&
+    repo &&
+    repo !== "." &&
+    repo !== ".." &&
+    /^[a-f0-9]{40}$/i.test(commit)
+      ? `https://github.com/${owner}/${repo}/tree/${commit}`
+      : undefined;
   return (
     <dl className="m-0 mb-4 grid grid-cols-1 gap-x-6 gap-y-3 rounded-[var(--radius-row)] bg-surface-inset p-4 text-body-sm wrap-anywhere sm:grid-cols-2">
       <div className="min-w-0">
@@ -81,6 +92,22 @@ export function GitInstallDetails({
           <CheckoutValue value={commit} label={commit.slice(0, 8)} />
         </dd>
       </div>
+      {codeUrl && (
+        <div className="col-span-full">
+          <dt className="sr-only">Source code</dt>
+          <dd className="m-0">
+            <a
+              href={codeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 underline underline-offset-2"
+            >
+              View code on GitHub{" "}
+              <ArrowUpRightIcon size={16} aria-hidden="true" />
+            </a>
+          </dd>
+        </div>
+      )}
     </dl>
   );
 }

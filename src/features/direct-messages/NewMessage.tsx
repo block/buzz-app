@@ -216,6 +216,7 @@ function recovered(operations: readonly OutgoingEvent[], viewer?: string) {
         : {}),
     recipients: keyFor(people),
     draft: mentionDraft(value.draft),
+    forward: item.recovery.key === forwardRecoveryKey,
     // A forward's event also carries its source's media, ahead of the
     // files this message added.
     attachments: item.event.tags
@@ -494,6 +495,21 @@ export function NewMessage({
               readView(scope, STALE_KEPT, "") === saved.id)
               ? ""
               : saved.draft;
+          // A forward that waited behind another first send to its people
+          // lost the files kept with their draft when that one went out. With
+          // no draft left for them, its own files return with its text.
+          const keeping = { session, scope, channel: draftChannel };
+          const own = draftKeyFor(owner);
+          if (
+            "forward" in saved &&
+            saved.forward &&
+            failed &&
+            !stale &&
+            keyFor(owner) === saved.recipients &&
+            !written(keeping, own)
+          )
+            for (const upload of imetaAttachments(saved.attachments))
+              keptFiles(keeping, own).addUploaded(upload);
           setRestoredDraft(
             failed
               ? mentionDraft(readView(scope, draftKeyFor(owner), unsaved))

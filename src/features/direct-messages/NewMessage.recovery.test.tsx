@@ -1109,10 +1109,12 @@ async function failedForward(
   t: ReturnType<typeof setup>,
   delivery: "failed" | "unknown" = "failed",
   served = true,
+  added: string[][] = [],
 ) {
   const source = forwardable(t, served);
   const event = message(viewer, channel, "Look at an older copy", Date.now(), [
     media,
+    ...added,
     [FORWARD_TAG, "1", JSON.stringify({ content: "An older copy" })],
   ]);
   await t.storage.save([
@@ -1135,7 +1137,7 @@ async function failedForward(
               id: source.id,
             },
           },
-          files: 0,
+          files: added.length,
         }),
       },
     },
@@ -1284,6 +1286,32 @@ it("keeps both failed sends when a forward added to one can't be queued", async 
       .map((item) => item.event.id)
       .sort(),
   ).toEqual([failed.id, plain.id].sort());
+});
+
+it("gives a failed forward its added file back when no draft is left for its people", async () => {
+  const t = setup();
+  // As once another first send to them went out, taking their draft's files.
+  await failedForward(t, "failed", true, [
+    [
+      "imeta",
+      `url ${photo.url}`,
+      `m ${photo.type}`,
+      `x ${photo.sha256}`,
+      `size ${photo.size}`,
+      `filename ${photo.name}`,
+    ],
+  ]);
+  // A page that can show files.
+  attachable(t);
+  expect(
+    await screen.findByRole("button", { name: "Remove photo.png" }),
+  ).toBeVisible();
+  await waitFor(() => expect(send()).toBeEnabled());
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  expect(t.publish.mock.lastCall?.[0].tags).toContainEqual(
+    expect.arrayContaining(["imeta", `x ${photo.sha256}`]),
+  );
 });
 
 it("never sends a failed forward without the message it forwards", async () => {

@@ -39,20 +39,20 @@ function reveal(row: Element, target: Element) {
   const inset = parseFloat(getComputedStyle(row).paddingInlineEnd) || 0;
   const bounds = row.getBoundingClientRect();
   const box = target.getBoundingClientRect();
-  const past = Math.min(
-    box.right + inset - bounds.right,
-    box.left - inset - bounds.left,
-  );
+  const left = box.left - inset - bounds.left;
+  const right = box.right + inset - bounds.right;
+  // An attachment lands before the link cards, so it can be past either edge.
+  const past = right > 0 ? Math.min(right, left) : Math.min(left, 0);
   const instant =
     window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ||
     document.documentElement.hasAttribute("data-keyboard-navigation");
-  if (past > 0)
+  if (past)
     row.scrollBy({ left: past, behavior: instant ? "instant" : "smooth" });
 }
 
 /** Keeps the newest attachment or link card in view as each one draws. It can
- * land past the row's end, where nothing shows it was added. What the row
- * mounts with, such as a returning draft's, stays put. */
+ * land out of view, where nothing shows it was added. What the row mounts
+ * with, such as a returning draft's, stays put. */
 function revealNewest(row: HTMLElement | null) {
   if (!row) return;
   const items = () =>

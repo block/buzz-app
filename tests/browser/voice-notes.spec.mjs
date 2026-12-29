@@ -623,4 +623,7 @@ test("a draft's newest attachment and link card each scroll into view", async ({
   await page.keyboard.type(" and https://pages.example/2");
   await expect(card).toHaveCount(2);
   await inView(card.last());
+  // Attachments go before the link cards, behind the row's scrolled-past start.
+  await attach("later.txt");
+  await inView(composer.getByRole("listitem").filter({ hasText: "later.txt" }));
 });

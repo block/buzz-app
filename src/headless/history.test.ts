@@ -1,43 +1,81 @@
 // @vitest-environment node
-import { mkdtemp, readdir, writeFile, mkdir } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
-import { forgetHistory } from "./history";
+import { afterEach, expect, it, vi } from "vitest";
+import type { AgentStore } from "./agent-store";
+import { removeAgent } from "./history";
 
 const pubkey = "b".repeat(64);
 const other = "c".repeat(64);
-const saved = process.env.XDG_DATA_HOME;
+const saved = { ...process.env };
 afterEach(() => {
-  process.env.XDG_DATA_HOME = saved;
+  process.env = { ...saved };
 });
 
-it("test_removing_a_pi_agent_deletes_only_its_own_databases", async () => {
+/** A store holding one agent of `tool`. */
+const storeOf = (tool: string) => {
+  const remove = vi.fn(async () => {});
+  const store = {
+    entries: async () => [
+      { pubkey, tool, name: "A", auth: [], removed: false },
+    ],
+    remove,
+  } as unknown as AgentStore;
+  return { store, remove };
+};
+
+const piFolder = async () => {
   const data = await mkdtemp(join(tmpdir(), "history-"));
   process.env.XDG_DATA_HOME = data;
   const dir = join(data, "buzz", "pi", "agents");
   await mkdir(dir, { recursive: true });
-  const names = [
+  return dir;
+};
+
+it("test_removing_a_pi_agent_deletes_only_its_own_databases", async () => {
+  const dir = await piFolder();
+  for (const name of [
     `${pubkey}.sqlite`,
     `${pubkey}.sqlite-wal`,
     `${pubkey}.sqlite-shm`,
     `${pubkey}@relay.test.sqlite`,
     `${other}.sqlite`,
     `${other}.sqlite-wal`,
-  ];
-  for (const name of names) await writeFile(join(dir, name), "");
-  expect(await forgetHistory("/data", pubkey, "buzz.pi/pi")).toBeUndefined();
+  ])
+    await writeFile(join(dir, name), "");
+  const { store, remove } = storeOf("buzz.pi/pi");
+  expect(await removeAgent(store, "/data", pubkey)).toBeUndefined();
+  expect(remove).toHaveBeenCalledWith(pubkey);
   expect((await readdir(dir)).sort()).toEqual([
     `${other}.sqlite`,
     `${other}.sqlite-wal`,
   ]);
 });
 
+it("test_a_pi_cleanup_that_fails_leaves_the_agent_listed_to_remove_again", async () => {
+  const dir = await piFolder();
+  await writeFile(join(dir, `${pubkey}.sqlite`), "");
+  await chmod(dir, 0o000);
+  const { store, remove } = storeOf("buzz.pi/pi");
+  try {
+    await expect(removeAgent(store, "/data", pubkey)).rejects.toThrow();
+  } finally {
+    await chmod(dir, 0o700);
+  }
+  expect(remove).not.toHaveBeenCalled();
+});
+
 it("test_removing_another_harness_agent_says_where_its_conversations_stay", async () => {
-  expect(await forgetHistory("/data", pubkey, "buzz.codex/codex")).toBe(
-    "/data/private/codex-home",
-  );
   expect(
-    await forgetHistory("/data", pubkey, "buzz.claude-code/claude-code"),
-  ).toMatch(/\.claude\/projects$/);
+    await removeAgent(storeOf("buzz.codex/codex").store, "/data", pubkey),
+  ).toBe("/data/private/codex-home");
+  process.env.CLAUDE_CONFIG_DIR = "/data/claude";
+  expect(
+    await removeAgent(
+      storeOf("buzz.claude-code/claude-code").store,
+      "/data",
+      pubkey,
+    ),
+  ).toBe("/data/claude/projects");
 });

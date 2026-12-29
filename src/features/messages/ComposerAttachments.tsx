@@ -34,22 +34,52 @@ import { useMediaElementSource } from "./use-media-element-source";
 /** Follows the relay's refusal of a file's type, which offers no Retry. */
 const UNSUPPORTED_GUIDANCE = " Remove it to send.";
 
-/** Scrolls the row just far enough to show the first of the draft's link
- * cards in full. */
-function revealLinks(item: HTMLElement | null, instant: boolean) {
-  const row = item?.parentElement;
-  const card = item?.querySelector("[data-rail-slot]:not([hidden])");
-  if (!row || !card) return;
+/** Scrolls the row just far enough to show `target` in full. */
+function reveal(row: Element, target: Element) {
   const inset = parseFloat(getComputedStyle(row).paddingInlineEnd) || 0;
   const bounds = row.getBoundingClientRect();
-  const box = card.getBoundingClientRect();
+  const box = target.getBoundingClientRect();
   const past = Math.min(
     box.right + inset - bounds.right,
     box.left - inset - bounds.left,
   );
+  const instant =
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ||
+    document.documentElement.hasAttribute("data-keyboard-navigation");
   if (past > 0)
     row.scrollBy({ left: past, behavior: instant ? "instant" : "smooth" });
 }
+
+/** Keeps the newest attachment or link card in view as each one draws. It can
+ * land past the row's end, where nothing shows it was added. What the row
+ * mounts with, such as a returning draft's, stays put. */
+function revealNewest(row: HTMLElement | null) {
+  if (!row) return;
+  const items = () =>
+    [...row.children].flatMap((item) =>
+      item.querySelector("[data-rail-item]")
+        ? [...item.querySelectorAll("[data-rail-item]")]
+        : [item],
+    );
+  const seen = new WeakSet(items());
+  const observer = new MutationObserver(() => {
+    const fresh = items().filter(
+      (item) =>
+        !seen.has(item) && !item.closest("[hidden], [aria-hidden='true']"),
+    );
+    for (const item of fresh) seen.add(item);
+    const newest = fresh.pop();
+    if (newest) reveal(row, newest);
+  });
+  observer.observe(row, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["hidden"],
+  });
+  return () => observer.disconnect();
+}
+
 /** A GIF staged with the draft. It sends as its Markdown, not as an upload. */
 export type ComposerGif = Readonly<{
   markdown: string;
@@ -94,16 +124,10 @@ export function ComposerAttachments({
   });
   const [selected, setSelected] = useState<string>();
   const restoreFocus = useRef<HTMLElement | null>(null);
-  const linksItem = useRef<HTMLLIElement>(null);
   const reducedMotion = useReducedMotion();
   const instant =
     reducedMotion ||
     document.documentElement.hasAttribute("data-keyboard-navigation");
-  // Link cards follow the attachments, so one can draw past the row's end,
-  // where nothing shows that the link has a card.
-  useLayoutEffect(() => {
-    if (linksDrawn) revealLinks(linksItem.current, instant);
-  }, [linksDrawn, instant]);
   // Items present when the composer mounts are a returning draft, not new picks.
   const held = items.length + gifs.length > 0;
   const shown = held || !!links;
@@ -147,6 +171,7 @@ export function ComposerAttachments({
             }}
           >
             <ScrollRow
+              ref={revealNewest}
               as="ul"
               className={`${railStyles.rail} ${styles.list}`}
               data-compact-media={mixed || !!links || undefined}
@@ -178,11 +203,7 @@ export function ComposerAttachments({
                 ))}
               </AnimatePresence>
               {links && (
-                <li
-                  ref={linksItem}
-                  className={styles.links}
-                  hidden={!linksDrawn}
-                >
+                <li className={styles.links} hidden={!linksDrawn}>
                   {links}
                 </li>
               )}

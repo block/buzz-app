@@ -15,6 +15,7 @@ import type {
   LinkPreviewProps,
   LinkPreviewRenderer,
 } from "../conversation/contracts";
+import { LinkDismissContext } from "../conversation/LinkLabelContext";
 import { TargetOpenerProvider } from "../conversation/opener";
 import { issuedContribution } from "../../plugins/provenance";
 import { LinkPreviews } from "./LinkPreviews";
@@ -199,21 +200,24 @@ it("counts the host's card for a large-only draft link as found, titled by its r
   const frame = sizedRenderer("frame", Empty, largeOnly);
   issuedContribution(frame);
   const { container } = render(
-    <LinkPreviews
-      links={[
-        { url: "https://frame.example/" },
-        { url: "buzz://plugin?id=frame&page=board" },
-        { url: "https://issue.example/" },
-      ]}
-      registry={reader([frame, sizedRenderer("issue", Empty)])}
-      onOpenLink={() => true}
-    />,
+    <LinkDismissContext.Provider value={async () => {}}>
+      <LinkPreviews
+        links={[
+          { url: "https://frame.example/" },
+          { url: "BUZZ://plugin?id=frame&page=board", at: 0 },
+          { url: "https://issue.example/" },
+        ]}
+        registry={reader([frame, sizedRenderer("issue", Empty)])}
+        onOpenLink={() => true}
+      />
+    </LinkDismissContext.Provider>,
   );
   expect(
     [...container.querySelectorAll("[data-rail-slot]:not([hidden])")].map(
       (slot) => slot.textContent,
     ),
   ).toEqual(["frame.exampleframe", "frame"]);
+  screen.getByRole("button", { name: "Remove preview of frame" });
 });
 
 it("tracks and quiets a large card's player with the row's attachments", () => {

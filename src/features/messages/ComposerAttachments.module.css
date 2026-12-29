@@ -98,8 +98,9 @@ html[data-keyboard-navigation] .preview:focus-visible {
 .links > [role="group"] {
   display: contents;
 }
-/* A link card leaves room for the attachment before it to peek in once the
-   row scrolls to it. */
+/* Beside each other, attachments and link cards each leave room for the
+   other to peek in past the row's edge. */
+.list:has(> .links:not([hidden])) > .item,
 .list:has(> li:not(.links, [hidden]))
   .links:not([hidden])
   > [role="group"]

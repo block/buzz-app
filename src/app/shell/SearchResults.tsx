@@ -845,7 +845,7 @@ export function SearchResults({
       moved: movedFor === searchKey,
     });
   useLayoutEffect(() => {
-    if (nextMerge) mergeRef.current = nextMerge;
+    mergeRef.current = nextMerge || undefined;
   });
   const messageHits = nextMerge
     ? mergedMessages(nextMerge, search.messages, (message) => {
@@ -3255,6 +3255,11 @@ export function SearchResults({
                   // nothing moves when it goes.
                   ...(messagesPlaced ? [] : [messageGroup]),
                 ];
+  // One conversation's results are messages alone: nothing to lead.
+  const lead =
+    messagesLead && messagesPlaced && !scopedChannelId && parsed.in === null
+      ? messageGroup.label
+      : undefined;
   // Filters that lead take Enter. The rest follow the top result, ranked
   // with it so inline settings never push the row Tab adds out of view.
   const topGroup = resultGroups.findIndex(
@@ -3384,17 +3389,11 @@ export function SearchResults({
         }
         groups={groups}
         sort={chosenSort}
-        // One conversation's results are messages alone: nothing to lead.
-        lead={
-          messagesLead &&
-          messagesPlaced &&
-          !scopedChannelId &&
-          parsed.in === null
-            ? messageGroup.label
-            : undefined
-        }
+        lead={lead}
         // Suggestions don't depend on messages, so they never wait.
-        leadPending={messagesLeadPending && resultsShown && !typedFilter?.lead}
+        leadPending={
+          !!lead && messagesLeadPending && resultsShown && !typedFilter?.lead
+        }
         onCancelPendingChoice={() => {
           heldPick.current = undefined;
         }}

@@ -104,7 +104,7 @@ export function useWaitingChannels(
     set: EMPTY_SET,
   });
   const getSnapshot = useCallback(() => {
-    const inbox = unread.inbox();
+    const inbox = unread.rowInbox();
     const prev = cache.current;
     if (prev.inbox === inbox && prev.muted === muted && prev.open === open) {
       return prev.set;
@@ -131,5 +131,9 @@ export function useWaitingChannels(
     cache.current = { inbox, muted, open, set: stable };
     return stable;
   }, [unread, muted, open]);
-  return useSyncExternalStore(unread.subscribeInbox, getSnapshot, getSnapshot);
+  return useSyncExternalStore(
+    unread.subscribeRowInbox,
+    getSnapshot,
+    getSnapshot,
+  );
 }

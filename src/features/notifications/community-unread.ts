@@ -8,7 +8,11 @@ import { rowAttention, rowUnread } from "../relay/unread";
 import type { ReadTarget } from "../relay/read-state-model";
 import type { OpenTarget } from "../navigation/targets";
 import type { ActivityState } from "../relay/activity-store";
-import type { ActivityTarget, ActivityTotals } from "../relay/activity-api";
+import type {
+  ActivityRow,
+  ActivityTarget,
+  ActivityTotals,
+} from "../relay/activity-api";
 
 /** Notification gates: only conversations they allow count as unread. */
 export type UnreadGates = Readonly<{
@@ -37,10 +41,13 @@ export function relayCommunityUnread(
   return { unread: attention + totals.channel > 0, attention };
 }
 
+type RowSeen = (row: ActivityRow) => boolean;
+
 /** Whether an unread DM, solo chat or thread row counts a mention. A read row
  * does not: its mention can be newer than what was read. */
 function rowCounts(
   rows: ActivityState["rows"],
+  seen: RowSeen,
   { channelId, rootId }: ActivityTarget,
 ) {
   // A solo chat made into a channel can leave its old row beside the new one.
@@ -48,16 +55,20 @@ function rowCounts(
   const row = rootId
     ? rows.get(`thread:${rootId}`)
     : (rows.get(`dm:${channelId}`) ?? rows.get(`solo:${channelId}`));
-  return !!row?.unread;
+  return !!row?.unread && !seen(row);
 }
 
 /** The mentions that count besides the rows. Without a gate that is the
  * relay's total less the ones a row counts, so one whose message is not held
  * still counts. With a gate only the ones known to be in `channelIds` do. Ones
- * in `unplaced` channels are treated as if their message were not held. */
+ * in `unplaced` channels are treated as if their message were not held.
+ * `seen` ones don't count: only a held message can be placed in a channel, so
+ * one the sidebar saw without this device ever holding it still does. */
 function mentionsBeside(
   rows: ActivityState["rows"],
+  rowSeen: RowSeen,
   scopes: readonly (ActivityTarget | undefined)[],
+  seen: (index: number) => boolean,
   channelIds: ReadonlyMap<string, unknown>,
   unplaced: ReadonlySet<string>,
   total: number,
@@ -65,16 +76,20 @@ function mentionsBeside(
 ): number {
   let inRows = 0;
   let beside = 0;
-  for (const scope of scopes) {
+  let quiet = 0;
+  for (const [index, scope] of scopes.entries()) {
     if (!scope || !channelIds.has(scope.channelId)) continue;
     if (unplaced.has(scope.channelId)) continue;
-    if (rowCounts(rows, scope)) inRows++;
+    if (seen(index)) quiet++;
+    else if (rowCounts(rows, rowSeen, scope)) inRows++;
     else beside++;
   }
   // Past where the total stops, only mentions known to count add to it.
   const most =
-    total < MENTION_TOTAL_MAX ? total : Math.max(total, inRows + beside);
-  return gated ? Math.min(beside, most) : Math.max(0, most - inRows);
+    total < MENTION_TOTAL_MAX
+      ? total
+      : Math.max(total, inRows + beside + quiet);
+  return gated ? Math.min(beside, most) : Math.max(0, most - inRows - quiet);
 }
 
 /** The relay's totals for `channelIds` alone, counted from its rows. Its
@@ -97,6 +112,27 @@ function totalsWithin(
     )
       totals[kind]++;
   return totals;
+}
+
+/** `totals` without the unread rows the sidebar has seen. */
+function totalsUnseen(
+  rows: ActivityState["rows"],
+  channelIds: ReadonlyMap<string, unknown>,
+  hidden: ReadonlySet<string>,
+  totals: ActivityTotals,
+  seen: RowSeen,
+): ActivityTotals {
+  const left = { ...totals };
+  for (const row of rows.values())
+    if (
+      row.unread &&
+      channelIds.has(row.channelId) &&
+      !hidden.has(row.channelId) &&
+      left[row.kind] > 0 &&
+      seen(row)
+    )
+      left[row.kind]--;
+  return left;
 }
 
 /** What the relay's totals publish while its list has loaded, or `undefined`
@@ -181,6 +217,7 @@ export function observeCommunityUnread(
         watches: Watch[];
         /** A mention's message can arrive without a new state. */
         revision: number | undefined;
+        seen: number | undefined;
         value: CommunityUnread | undefined;
       }
     | undefined;
@@ -191,14 +228,17 @@ export function observeCommunityUnread(
   let hidden = new Set(visibility?.snapshot().hidden);
   const countRelay = (state: ActivityState) => {
     const { totals, mentions } = state;
-    if (!totals) return;
+    const activity = session.relayActivity;
+    if (!totals || !activity) return;
+    const seen = activity.seenRevision();
     const revision = mentions?.length
       ? session.relayActivity?.eventsRevision()
       : undefined;
     if (
       relayCount?.state !== state ||
       relayCount.watches !== watches ||
-      relayCount.revision !== revision
+      relayCount.revision !== revision ||
+      relayCount.seen !== seen
     ) {
       const scopes = (mentions ?? []).map((id) =>
         session.relayActivity?.messageScope(id),
@@ -212,7 +252,13 @@ export function observeCommunityUnread(
         scopes.length - inHidden === totals.mention ? hidden : dms;
       const mention = mentionsBeside(
         state.rows,
+        activity.rowSeen,
         scopes,
+        (index) => {
+          const scope = scopes[index];
+          const id = mentions?.[index];
+          return !!scope && !!id && activity.messageSeen(scope, id);
+        },
         channels,
         unplaced,
         totals.mention,
@@ -221,13 +267,21 @@ export function observeCommunityUnread(
       const within = gated
         ? totalsWithin(state.rows, channels, hidden, totals)
         : totals;
+      const unseen = totalsUnseen(
+        state.rows,
+        channels,
+        hidden,
+        within,
+        activity.rowSeen,
+      );
       relayCount = {
         state,
         watches,
         revision,
+        seen,
         value: relayCommunityUnread({
           ...state,
-          totals: { ...within, mention },
+          totals: { ...unseen, mention },
         }),
       };
     }

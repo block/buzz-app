@@ -10,6 +10,7 @@ import {
   DM,
   hex,
   memoryStorage,
+  nothingSeen,
   scriptedRelay,
   threadRow,
   totals,
@@ -176,6 +177,7 @@ async function setup(
     store,
     viewer: me.pubkey,
     event: (id) => byId.get(id),
+    seen: nothingSeen,
     markChannelsReadThrough: noBatch,
   });
   return {
@@ -853,6 +855,7 @@ test("display local keeps base UI reads while still sending dwell mark_read", as
     store: h.store,
     viewer: me.pubkey,
     event: (id) => h.event.get(id),
+    seen: nothingSeen,
     display: "local",
     markChannelsReadThrough: noBatch,
   });
@@ -1658,6 +1661,7 @@ test("empty relay conversations disallow Mark as unread until a message or read 
     store: h.store,
     viewer: me.pubkey,
     event: () => undefined,
+    seen: nothingSeen,
     display: "local",
     markChannelsReadThrough: async () => ({ stale: new Set() }),
   });

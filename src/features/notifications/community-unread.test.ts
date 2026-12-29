@@ -196,6 +196,13 @@ function observe(
   return () => publish.mock.lastCall?.[0];
 }
 
+/** A visit has seen nothing. */
+const unseen = {
+  rowSeen: () => false,
+  messageSeen: () => false,
+  seenRevision: () => 0,
+};
+
 it("counts items that need you and reports ordinary unread as a dot", () => {
   const fake = fakeSession();
   const state = observe(fake);
@@ -826,6 +833,7 @@ it("a session on /buzz/v1 waits for carryover before publishing relay totals and
   Object.assign(fake.session, {
     relayActivity: {
       mode: "on",
+      ...unseen,
       get carried() {
         return carried;
       },
@@ -854,6 +862,7 @@ it("a session on /buzz/v1 publishes from its totals and follows their changes", 
   Object.assign(fake.session, {
     relayActivity: {
       mode: "on",
+      ...unseen,
       snapshot: () => state,
       subscribe: changes.subscribe,
     },
@@ -884,6 +893,7 @@ it("on /buzz/v1, a gate leaves out the conversations it blocks until it lifts", 
   Object.assign(fake.session, {
     relayActivity: {
       mode: "on",
+      ...unseen,
       snapshot: () => state,
       subscribe: changes.subscribe,
     },
@@ -939,6 +949,7 @@ it("a gate keeps hidden DMs and their threads out of relay badges", () => {
     },
     relayActivity: {
       mode: "on",
+      ...unseen,
       snapshot: () => state,
       subscribe: changes.subscribe,
     },
@@ -1095,6 +1106,7 @@ it.each<{
     Object.assign(fake.session, {
       relayActivity: {
         mode: "on",
+        ...unseen,
         snapshot: () => state,
         subscribe: signal().subscribe,
         messageScope: () => (held ? { channelId, rootId } : undefined),
@@ -1127,6 +1139,7 @@ it("on /buzz/v1, a tag is placed when its message arrives, DM tags only when hid
     },
     relayActivity: {
       mode: "on",
+      ...unseen,
       snapshot: () => state,
       subscribe: changes.subscribe,
       messageScope: (id: string) => scopes.get(id),

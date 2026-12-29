@@ -523,6 +523,14 @@ export function createTabs({
                 to fill in its command, then save and confirm it.
               </p>
             )}
+            {!saved.command &&
+              saved.preset !== CUSTOM &&
+              !preset(saved.preset) && (
+                <p role="status">
+                  This agent uses a harness this version of Buzz doesn't list.
+                  Update Buzz, or enter its command.
+                </p>
+              )}
             <SettingConflict
               form={form}
               group="command"

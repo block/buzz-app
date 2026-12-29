@@ -1458,6 +1458,45 @@ it("gives back once a file a failed forward added twice", async () => {
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
+it("keeps the files of a draft written since when another page confirms the forward", async () => {
+  const t = setup();
+  await failedForward(t, "unknown");
+  const key = `direct-message:draft:${other.pubkey}`;
+  writeView(scope, key, { text: "Written since", recipients: [] });
+  writeView(scope, `${key}:files`, [photo]);
+  const save = t.storage.save;
+  let release: () => void = () => {};
+  let held = false;
+  t.storage.save = async (records) => {
+    if (!held && !records.some((item) => item.recovery)) {
+      held = true;
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    }
+    await save(records);
+  };
+  const owner = t.create();
+  const page = t.mount(owner);
+  await t.user.click(await screen.findByRole("button", { name: "Retry send" }));
+  await waitFor(() => expect(held).toBe(true));
+  page.unmount();
+  // This page sees the forward confirmed, then released by the first.
+  t.mount(owner);
+  await screen.findByRole("button", { name: "Remove Avery" });
+  release();
+  await waitFor(() =>
+    expect(t.records().some((item) => item.recovery)).toBe(false),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Remove Avery" }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(readView(scope, key, null)).toMatchObject({ text: "Written since" });
+  expect(readView(scope, `${key}:files`, null)).toEqual([photo]);
+});
+
 it("never sends a failed forward without the message it forwards", async () => {
   const t = setup();
   await failedForward(t, "failed", false);

@@ -229,6 +229,19 @@ function recovered(operations: readonly OutgoingEvent[], viewer?: string) {
   };
 }
 
+/** Whether the draft kept for a held forward's people is not the forward's
+ * own. A release that never reads the forward lets one be written since. */
+function othersDraft(
+  scope: string,
+  held: Pending & { people?: Recipient[]; forward?: boolean },
+) {
+  if (!held.forward || !held.people) return false;
+  const kept = mentionDraft(readView(scope, draftKeyFor(held.people), ""));
+  return (
+    kept.text !== held.draft.text || kept.forward?.id !== held.draft.forward?.id
+  );
+}
+
 /** Whether every retry of `item` is refused because it is too old. */
 const refused = (item: OutgoingEvent | undefined) =>
   !!item &&
@@ -355,7 +368,9 @@ export function NewMessage({
   const focusComposer = useCallback(() => {
     setComposerFocus((request) => request + 1);
   }, []);
-  const retiring = useRef<string | undefined>(undefined);
+  const retiring = useRef<{ id: string; files: boolean } | undefined>(
+    undefined,
+  );
   const [busy, setBusy] = useState<"uploading" | "sending" | undefined>();
   const [error, setError] = useState("");
   const [uploadFailed, setUploadFailed] = useState(false);
@@ -442,15 +457,15 @@ export function NewMessage({
     if (pending) {
       retiring.current =
         confirmed === "accepted" || confirmed === "seen"
-          ? pending.id
+          ? { id: pending.id, files: !othersDraft(scope, pending) }
           : undefined;
     } else if (retiring.current) {
-      const id = retiring.current;
+      const { id, files } = retiring.current;
       // A different mount may have completed acknowledgement while this page
       // restored its recovery payload. Never leave that payload as a fresh draft.
-      retire(id);
+      retire(id, files);
     }
-  }, [pending, session.directMessages, retire]);
+  }, [pending, session.directMessages, retire, scope]);
 
   useEffect(() => {
     let active = true;
@@ -732,14 +747,7 @@ export function NewMessage({
     // A forward that only needs confirming was sent by a release that never
     // read it, and that let another draft be written for its people since.
     // That draft and its files are not this message's to clear.
-    const kept = mentionDraft(readView(scope, draftKeyFor(recipients), ""));
-    const theirs =
-      !!pending &&
-      !failed &&
-      "forward" in pending &&
-      !!pending.forward &&
-      (kept.text !== pending.draft.text ||
-        kept.forward?.id !== pending.draft.forward?.id);
+    const theirs = !!pending && !failed && othersDraft(scope, pending);
     let preparingFiles = !!files;
     try {
       // Confirmation-only retries must retain the exact durable event.

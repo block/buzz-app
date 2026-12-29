@@ -15,8 +15,25 @@ afterEach(() => {
 const OPEN = "33333333-3333-4333-8333-333333333333";
 const CLOSED = "44444444-4444-4444-8444-444444444444";
 
-function harness(membershipAuthority = false) {
+function harness(
+  membershipAuthority = false,
+  { groups = false }: { groups?: boolean } = {},
+) {
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  /** With groups, every pass also scans the viewer's system and group
+   * rosters by type: system scans answer at once, group scans are held. */
+  const heldGroupReads: (typeof wire.pending)[number][] = [];
+  const optIn = (entry: (typeof wire.pending)[number]) =>
+    entry.filters[0]?.["#t"]?.[0];
+  const serveOptIns = () => {
+    for (const entry of [...wire.pending]) {
+      const type = optIn(entry);
+      if (!type) continue;
+      wire.pending.splice(wire.pending.indexOf(entry), 1);
+      if (type === "group") heldGroupReads.push(entry);
+      else entry.respond([]);
+    }
+  };
   const update =
     vi.fn<(ids: readonly string[], joined?: readonly string[]) => void>();
   let live!: LiveCallbacks;
@@ -24,6 +41,7 @@ function harness(membershipAuthority = false) {
     ...wire.transport,
     ...(membershipAuthority ? { membershipAuthority: true as const } : {}),
     scope: "https://one.example",
+    ...(groups ? { channelIdentity: true, groups: true } : {}),
     subscribe(callbacks) {
       live = callbacks;
       return { update, retry() {}, dispose() {} };
@@ -34,7 +52,10 @@ function harness(membershipAuthority = false) {
   const discover = async () => {
     live.state({ status: "connected", routes: [] });
     live.established();
-    await vi.waitFor(() => expect(wire.pending).toHaveLength(1));
+    await vi.waitFor(() => {
+      serveOptIns();
+      expect(wire.pending).toHaveLength(1);
+    });
     wire.next().respond([]);
     await vi.waitFor(() =>
       expect(owner.session.channels.list().status).toBe("ready"),
@@ -49,9 +70,13 @@ function harness(membershipAuthority = false) {
       wire.pending.findIndex(
         (entry) =>
           !entry.signal?.aborted &&
+          !optIn(entry) &&
           !entry.filters.some((filter) => filter["#d"]),
       );
-    await vi.waitFor(() => expect(roster()).not.toBe(-1));
+    await vi.waitFor(() => {
+      serveOptIns();
+      expect(roster()).not.toBe(-1);
+    });
     wire.pending.splice(roster(), 1)[0]?.respond([]);
     await flush();
   };
@@ -63,6 +88,8 @@ function harness(membershipAuthority = false) {
   return {
     owner,
     wire,
+    heldGroupReads,
+    serveOptIns,
     update,
     discover,
     reconnect,
@@ -1347,6 +1374,7 @@ it("keeps a suspended preview the viewer looked up heard for the viewer when a r
   expect(h.owner.session.unattended(OPEN, false)).toBe(true);
   stop();
 });
+
 it("keeps explicit agent metadata admission out of viewer provenance", async () => {
   const h = harness();
   await h.discover();
@@ -2118,4 +2146,192 @@ it("makes the channel list ready when the viewer's own lookup finishes late afte
     (h) => h.owner.session.channels.resolve?.([OPEN]) ?? Promise.resolve(),
   );
   expect(status).toBe("ready");
+});
+
+it("revokes a preview a reconnect's read omits while that pass's group scan is still held", async () => {
+  const h = harness(false, { groups: true });
+  const summary = () => h.owner.session.channels.get?.(OPEN);
+  const lookup = () =>
+    h.wire.pending.findIndex(
+      (entry) => !entry.signal?.aborted && asks(entry.filters, OPEN),
+    );
+  await h.discover();
+  const stop = h.owner.session.attend([OPEN]);
+  await vi.waitFor(() => expect(lookup()).not.toBe(-1));
+  h.wire.pending
+    .splice(lookup(), 1)[0]
+    ?.respond(channel(OPEN, "public") as RelayEvent[]);
+  await vi.waitFor(() => expect(summary()?.visibility).toBe("public"));
+  // Private while offline. The reconnect's group scan stays held throughout.
+  await h.reconnect();
+  await vi.waitFor(() => {
+    h.serveOptIns();
+    expect(lookup()).not.toBe(-1);
+  });
+  h.wire.pending.splice(lookup(), 1)[0]?.respond([]);
+  await vi.waitFor(() => expect(summary()).toBeUndefined());
+  // Gone while the group scan is still out (asked again if the pass's own
+  // revocation retired the first read).
+  await vi.waitFor(() => {
+    h.serveOptIns();
+    expect(h.heldGroupReads.some((entry) => !entry.signal?.aborted)).toBe(true);
+  });
+  stop();
+});
+
+it("reads again a joined channel's metadata a drop left unconfirmed while a group scan is held", async () => {
+  const h = harness(false, { groups: true });
+  const metadata = signed(relay, {
+    kind: 39000,
+    content: "",
+    created_at: 10,
+    tags: [["d", OPEN], ["name", "open"], ["public"]],
+  });
+  const roster = signed(relay, {
+    kind: 39002,
+    content: "",
+    created_at: 10,
+    tags: [
+      ["d", OPEN],
+      ["p", viewer.pubkey],
+    ],
+  });
+  const summary = () => h.owner.session.channels.get?.(OPEN);
+  const live = (match: (entry: (typeof h.wire.pending)[number]) => boolean) =>
+    h.wire.pending.findIndex((entry) => !entry.signal?.aborted && match(entry));
+  h.connect();
+  await vi.waitFor(() => {
+    h.serveOptIns();
+    expect(
+      live((entry) => !entry.filters.some((filter) => filter["#d"])),
+    ).not.toBe(-1);
+  });
+  h.wire.pending
+    .splice(
+      live((entry) => !entry.filters.some((filter) => filter["#d"])),
+      1,
+    )[0]
+    ?.respond([metadata, roster] as RelayEvent[]);
+  await vi.waitFor(() => {
+    for (const entry of h.wire.pending.splice(0))
+      entry.respond(asks(entry.filters, OPEN) ? [metadata] : []);
+    expect(summary()?.visibility).toBe("public");
+  });
+  // The first pass's group scan is still held when the socket drops.
+  h.state({ status: "retrying", routes: [] });
+  expect(summary()?.metadataCached).toBe(true);
+  h.state({ status: "connected", routes: [] });
+  h.establish(undefined, { route: "membership", continuous: true });
+  const lookup = (entry: (typeof h.wire.pending)[number]) =>
+    asks(entry.filters, OPEN) &&
+    entry.filters.every((filter) => filter.kinds?.includes(39000));
+  await vi.waitFor(() => {
+    h.serveOptIns();
+    expect(live(lookup)).not.toBe(-1);
+  });
+  h.wire.pending
+    .splice(live(lookup), 1)[0]
+    ?.respond([metadata] as RelayEvent[]);
+  await vi.waitFor(() => expect(summary()?.metadataCached).toBeUndefined());
+});
+
+it("reads again an ordinary preview's confirmation a late group loss cancels", async () => {
+  const h = harness(false, { groups: true });
+  const GROUP = "99999999-9999-4999-8999-999999999999";
+  const groupRoster = signed(relay, {
+    kind: 39002,
+    content: "",
+    created_at: 10,
+    tags: [
+      ["d", GROUP],
+      ["t", "group"],
+      ["p", viewer.pubkey, "", "member"],
+    ],
+  });
+  const groupMetadata = signed(relay, {
+    kind: 39000,
+    content: "",
+    created_at: 10,
+    tags: [["d", GROUP], ["name", "group"], ["public"], ["t", "group"]],
+  });
+  const channels = h.owner.session.channels;
+  const summary = () => channels.get?.(OPEN);
+  const open = (entry: (typeof h.wire.pending)[number]) =>
+    !entry.signal?.aborted && asks(entry.filters, OPEN);
+  const answerGroup = () => {
+    for (const entry of [...h.wire.pending])
+      if (asks(entry.filters, GROUP)) {
+        h.wire.pending.splice(h.wire.pending.indexOf(entry), 1);
+        entry.respond(
+          entry.filters.flatMap((filter) =>
+            filter.kinds?.includes(39000) ? [groupMetadata] : [groupRoster],
+          ) as RelayEvent[],
+        );
+      }
+  };
+  await h.discover();
+  // The first pass's group scan finds the viewer's group.
+  h.heldGroupReads.splice(0).forEach((entry) => {
+    if (!entry.signal?.aborted) entry.respond([groupRoster] as RelayEvent[]);
+  });
+  await vi.waitFor(() => {
+    h.serveOptIns();
+    for (const entry of h.heldGroupReads.splice(0))
+      if (!entry.signal?.aborted) entry.respond([groupRoster] as RelayEvent[]);
+    answerGroup();
+    expect(channels.get?.(GROUP)?.viewerRole).toBe("member");
+  });
+  const stop = h.owner.session.attend([OPEN]);
+  await vi.waitFor(() => expect(h.wire.pending.findIndex(open)).not.toBe(-1));
+  h.wire.pending
+    .splice(h.wire.pending.findIndex(open), 1)[0]
+    ?.respond(channel(OPEN, "public") as RelayEvent[]);
+  await vi.waitFor(() => expect(summary()?.visibility).toBe("public"));
+  // A refresh whose group scan stays out; its pass finishes without it.
+  channels.refreshList?.();
+  await vi.waitFor(() => {
+    h.serveOptIns();
+    const roster = h.wire.pending.findIndex(
+      (entry) =>
+        !entry.signal?.aborted && !entry.filters.some((filter) => filter["#d"]),
+    );
+    expect(roster).not.toBe(-1);
+    h.wire.pending.splice(roster, 1)[0]?.respond([]);
+  });
+  await vi.waitFor(() => {
+    for (const entry of h.wire.pending.splice(0))
+      entry.respond(
+        asks(entry.filters, OPEN)
+          ? (channel(OPEN, "public") as RelayEvent[])
+          : asks(entry.filters, GROUP)
+            ? ([groupMetadata] as RelayEvent[])
+            : [],
+      );
+    expect(h.owner.session.live.snapshot().roster.state).toBe("verified");
+  });
+  // The preview goes private while the stream is down; the replay resumes
+  // without a gap, so only its metadata is confirmed.
+  h.state({ status: "retrying", routes: [] });
+  h.state({ status: "connected", routes: [] });
+  h.establish(undefined, { route: "membership", continuous: true });
+  await vi.waitFor(() => {
+    h.serveOptIns();
+    expect(h.wire.pending.findIndex(open)).not.toBe(-1);
+  });
+  const first = h.wire.pending[h.wire.pending.findIndex(open)];
+  // The refresh's group scan comes back empty: the group is lost, and that
+  // revocation cancels the preview's confirmation.
+  // (Asked again if the drop retired the first read.)
+  await vi.waitFor(() => {
+    h.serveOptIns();
+    for (const entry of h.heldGroupReads.splice(0))
+      if (!entry.signal?.aborted) entry.respond([]);
+    expect(channels.get?.(GROUP)?.viewerRole).toBeUndefined();
+  });
+  expect(first?.signal?.aborted).toBe(true);
+  // It is read again at once, and its omission revokes the preview.
+  await vi.waitFor(() => expect(h.wire.pending.findIndex(open)).not.toBe(-1));
+  h.wire.pending.splice(h.wire.pending.findIndex(open), 1)[0]?.respond([]);
+  await vi.waitFor(() => expect(summary()).toBeUndefined());
+  stop();
 });

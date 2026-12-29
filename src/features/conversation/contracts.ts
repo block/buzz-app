@@ -206,7 +206,9 @@ export type ComposerTool = Readonly<{
    * row. */
   placement?: "send" | undefined;
   component: ComponentType<ComposerToolProps>;
-  /** Optional emoji-only chooser for the message reaction row. */
+  /** Optional emoji-only chooser for the message reaction row. An installed
+   * plugin's reaction tool takes the slot over a bundled one, whatever its
+   * `order`. */
   reactionComponent?: ComponentType<ReactionToolProps>;
   /**
    * Bundled plugins only; registering it from another plugin throws.

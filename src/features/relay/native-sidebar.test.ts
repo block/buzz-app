@@ -5,7 +5,7 @@ import { connectNativeTransport as connectNative } from "./native";
 import { createSidebarPreferencesStore } from "./sidebar-preferences-store";
 import { projectSidebarPreferences } from "./sidebar-preferences";
 import { editSidebarRecord } from "./sidebar-registers";
-import { keypair, nativeSignatureChecks } from "./testing";
+import { keypair, nativeEventChecks, nativeSignatureChecks } from "./testing";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -110,6 +110,7 @@ beforeEach(() => {
       if (command === "identity_restore") return viewer.pubkey;
       if (command === "relay_verify_signatures")
         return nativeSignatureChecks(args);
+      if (command === "relay_verify_events") return nativeEventChecks(args);
       if (command === "relay_sign")
         return finalizeEvent(
           (args as { event: Parameters<typeof finalizeEvent>[0] }).event,

@@ -1472,7 +1472,9 @@ function conversationHostFixture(
       subscribe: () => () => {},
       activity: (channelId: string) => activityByChannel.get(channelId),
       inbox: () => inboxSnap,
+      rowInbox: () => inboxSnap,
       subscribeInbox: () => () => {},
+      subscribeRowInbox: () => () => {},
       subscribeActivity: () => () => {},
     },
   } as unknown as RelaySession;
@@ -2495,6 +2497,7 @@ it("scopes unread markers, hover activity, and Next unread to each thread while 
             ? snapshotForMessage
             : snapshotForChannel,
       inbox: () => inboxSnapshot,
+      rowInbox: () => inboxSnapshot,
       activity: () => activitySnapshot,
     },
   } as unknown as RelaySession;

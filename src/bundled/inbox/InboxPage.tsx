@@ -21,7 +21,7 @@ import {
 } from "virtua";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
-import type { InboxItem } from "../../features/relay/inbox";
+import { rowPreviewMentions, type InboxItem } from "../../features/relay/inbox";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type {
   PageTabsProps,
@@ -1072,7 +1072,9 @@ function InboxList({
           ),
       ],
       [
-        ...reactionItems.slice(0, 50).map((item) => item.message),
+        ...reactionItems
+          .slice(0, 50)
+          .map((item) => rowPreviewMentions(item.message)),
         ...visible.slice(0, 50).map((item) => item.previewMentions),
       ],
     ),
@@ -1674,8 +1676,7 @@ function InboxList({
                         channel,
                         unread &&
                           activity !== "mentions" &&
-                          (item.target.kind === "channel" ||
-                            !muted.has(item.channelId)) &&
+                          activityConversation(item, muted) === item &&
                           selectedId !== item.id,
                       )
                 )

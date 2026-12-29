@@ -22,6 +22,7 @@ import { OWN_SIGNALS_MAX, type ActivityStore } from "./activity-store";
 import { liveMessage } from "./activity-unread";
 import type { ChannelLifecycleCapability } from "./channel-lifecycle";
 import type { RelayEvent } from "./events";
+import { deletionApplies } from "./fold";
 import { relayedFromClaim } from "./relayed-from";
 import type { CarryoverChannel } from "./unread";
 import type { OwnFilter, OwnSink } from "./live";
@@ -59,6 +60,8 @@ export type RelayActivityBinding = Readonly<{
   author(id: string): string | undefined;
   /** Whether you are in a channel: the relay lists no threads of others. */
   canParticipate(channelId: string): boolean;
+  /** Whether a channel is known to be a DM, listed in Activity or not. */
+  isDm(channelId: string): boolean;
   /** Whether you chose to follow a thread. */
   followed(channelId: string, rootId: string): boolean;
   /** Confirmed mute preferences for the mute sync: continues reporting
@@ -72,6 +75,8 @@ export type RelayActivityBinding = Readonly<{
   visibility?: Pick<ChannelLifecycleCapability, "snapshot" | "subscribe">;
   /** The relay's own key, which signs the read-state signal. */
   relayAuthor?: string | undefined;
+  /** Signing authority for attributed-owner deletions (`deletionApplies`). */
+  signingAuthority?: string | undefined;
   /** A live-only REQ on the current connection; undefined without one. */
   follow?: (
     filters: readonly OwnFilter[],
@@ -119,8 +124,10 @@ function liveObserver(
   sentHere: (id: string) => boolean,
   author: RelayActivityBinding["author"],
   canParticipate: RelayActivityBinding["canParticipate"],
+  isDm: RelayActivityBinding["isDm"],
   followed: RelayActivityBinding["followed"],
   eventLookup?: (id: string) => RelayEvent | undefined,
+  signingAuthority?: string | undefined,
 ) {
   const seen = new Set<string>();
   return (
@@ -145,7 +152,8 @@ function liveObserver(
               ...message,
               listsThread:
                 canParticipate(message.channelId) &&
-                ((!!message.parentId && author(message.parentId) === viewer) ||
+                (isDm(message.channelId) ||
+                  (!!message.parentId && author(message.parentId) === viewer) ||
                   (!!message.rootId &&
                     store.supportsFollowSync &&
                     followed(message.channelId, message.rootId))),
@@ -159,10 +167,16 @@ function liveObserver(
       const mayTargetUnknown = deletionMayTargetUnknownMention(item);
       for (const [name, id] of item.tags) {
         if (name !== "e" || !id) continue;
+        const target = eventLookup?.(id);
+        if (
+          target &&
+          item.kind !== 9005 &&
+          !deletionApplies(item, target, signingAuthority)
+        )
+          continue;
         targets ??= new Set();
         targets.add(id);
         if (!possibleMention) {
-          const target = eventLookup?.(id);
           if (target ? isViewerMention(target, viewer) : mayTargetUnknown)
             possibleMention = true;
         }
@@ -323,12 +337,14 @@ export function bindRelayActivity({
   event,
   author,
   canParticipate,
+  isDm,
   followed,
   followerMuted,
   subscribeRoster,
   subscribeMuted,
   visibility,
   relayAuthor,
+  signingAuthority,
   follow,
   random = Math.random,
   target = typeof window === "undefined" ? undefined : window,
@@ -507,8 +523,10 @@ export function bindRelayActivity({
       sentHere,
       author,
       canParticipate,
+      isDm,
       followed,
       event,
+      signingAuthority,
     ),
     /** `set_state` for a mute the preferences already show, with its outcome. */
     mute: (channelId: string, muted: boolean) =>

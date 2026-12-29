@@ -96,6 +96,7 @@ export function DocDocument({
   onUnavailable = nothing,
   view,
   onViewChange,
+  dialogVisits = true,
   active = true,
   autoFocus = true,
   headerActionsTarget,
@@ -103,7 +104,7 @@ export function DocDocument({
 }: {
   address: DocAddress;
   workspace: DocsWorkspace;
-  onOpen(address: DocAddress): void;
+  onOpen(address: DocAddress & { edit?: false }): void;
   onOpenInDocs?: () => void;
   onOpenLink?: ((url: string) => boolean) | undefined;
   onChange?(doc: Doc): void;
@@ -111,6 +112,8 @@ export function DocDocument({
   onUnavailable?(address: DocAddress): void;
   view?: DocumentView | undefined;
   onViewChange?: ((view: DocumentView) => void) | undefined;
+  /** False when `view` is local panel state rather than a navigation visit. */
+  dialogVisits?: boolean;
   active?: boolean;
   /** A side panel leaves opening focus with its host's main conversation. */
   autoFocus?: boolean;
@@ -729,7 +732,7 @@ export function DocDocument({
           if (!overSizeLimit && (saveError || restoreFrom)) void save();
         }}
         linkOpen={dialog === "link"}
-        linkVisit={view?.dialog === "link"}
+        linkVisit={dialogVisits && view?.dialog === "link"}
         onLinkOpenChange={(open) => setDialog(open ? "link" : undefined)}
         headerActionsTarget={headerActionsTarget}
         heading={heading}
@@ -906,7 +909,7 @@ export function DocDocument({
           doc={doc}
           workspace={workspace}
           trigger={shareTrigger}
-          visit={view?.dialog === "share"}
+          visit={dialogVisits && view?.dialog === "share"}
           onClose={() => setDialog(undefined)}
         />
       )}
@@ -921,7 +924,7 @@ export function DocDocument({
           error={restoreError?.inHistory ? restoreError.message : ""}
           trigger={actionsTrigger}
           selection={view ?? historySelection ?? {}}
-          visit={view?.dialog === "history"}
+          visit={dialogVisits && view?.dialog === "history"}
           onClose={() => setDialog(undefined)}
           onRestore={(revision) => void save(revision)}
         />
@@ -929,7 +932,7 @@ export function DocDocument({
       {doc && !unavailable && dialog === "delete" && (
         <Dialog
           open
-          visit={view?.dialog === "delete"}
+          visit={dialogVisits && view?.dialog === "delete"}
           onOpenChange={(open) => {
             if (!open) setDialog(undefined);
           }}

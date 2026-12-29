@@ -310,7 +310,7 @@ export function createTabs({
         <Select
           label="Harness"
           variant="field"
-          value={value.preset}
+          value={preset(value.preset)?.id ?? CUSTOM}
           disabled={disabled}
           groups={PRESET_GROUPS}
           onValueChange={(id) => onChange(withPreset(value, id))}
@@ -523,6 +523,14 @@ export function createTabs({
                 to fill in its command, then save and confirm it.
               </p>
             )}
+            {!saved.command &&
+              saved.preset !== CUSTOM &&
+              !preset(saved.preset) && (
+                <p role="status">
+                  This agent uses a harness this version of Buzz doesn't list.
+                  Update Buzz, or enter its command.
+                </p>
+              )}
             <SettingConflict
               form={form}
               group="command"
@@ -531,7 +539,7 @@ export function createTabs({
             <Select
               label="Harness"
               variant="field"
-              value={draft.preset}
+              value={preset(draft.preset)?.id ?? CUSTOM}
               groups={PRESET_GROUPS}
               onValueChange={choosePreset}
             />

@@ -40,9 +40,12 @@ import { DotsThreeIcon } from "../../shared/design-system/icons";
 import styles from "./ChannelMembersDialog.module.css";
 import { isElement } from "../../shared/dom-realm";
 
-export function memberAccessLabel(role: MemberChange["expectedRole"]) {
+export function memberAccessLabel(
+  role: MemberChange["expectedRole"] | "co-owner",
+) {
   return {
     owner: "Owner",
+    "co-owner": "Owner",
     admin: "Admin",
     member: "Participating",
     bot: "Participating",

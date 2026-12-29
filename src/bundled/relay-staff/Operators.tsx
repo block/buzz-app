@@ -85,7 +85,7 @@ export function Operators() {
    * Every operator change shares one write, so all controls wait for it, and
    * for an unconfirmed one to be sent again or discarded.
    */
-  const busy = write.busy || write.frozen !== null;
+  const busy = write.busy || write.frozen !== null || commands.resolving;
   // An unconfirmed change's failure comes from the held write, not this
   // view, so its recovery survives leaving Staff and coming back.
   const { held } = write;
@@ -267,6 +267,7 @@ export function Operators() {
                   <Button onClick={() => setRemoving(null)}>Cancel</Button>
                   <Button
                     variant="destructive"
+                    disabled={commands.resolving}
                     onClick={() => {
                       const target = removing.pubkey;
                       setRemoving(null);

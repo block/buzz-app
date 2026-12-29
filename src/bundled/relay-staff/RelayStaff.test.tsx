@@ -4492,3 +4492,102 @@ it("hovering an approval person previews their profile and full npub", async () 
   expect(card).toHaveTextContent(npubEncode(member));
   expect(within(card).getByRole("button", { name: "Copy npub" })).toBeVisible();
 });
+
+/** A route answer the test releases by hand. */
+function held() {
+  let release!: (value: StaffOutcome<unknown>) => void;
+  const answer = new Promise<StaffOutcome<unknown>>((resolve) => {
+    release = resolve;
+  });
+  return {
+    route: () => answer,
+    release: (v: StaffOutcome<unknown>) => act(async () => release(v)),
+  };
+}
+
+it("Staff changes wait for the command list, then take the direct route it implies", async () => {
+  routes.probe = () => probe({ role: "operator", canStaff: true });
+  routes.listOperators = () =>
+    ok([{ pubkey: signer, effectiveRole: "operator", sources: ["db"] }]);
+  const list = held();
+  routes.listCommands = list.route;
+  routes.putOperator = () => ok(null);
+  mount();
+  fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
+  fireEvent.change(await screen.findByLabelText("Public key"), {
+    target: { value: member },
+  });
+  const add = screen.getByRole("button", { name: "Add" });
+  expect(add).toBeDisabled();
+  fireEvent.click(add);
+  await list.release(routeMissing);
+  await waitFor(() => expect(add).toBeEnabled());
+  fireEvent.click(add);
+  await waitFor(() => expect(sent("putOperator")).toHaveLength(1));
+  expect(sent("proposeCommand")).toHaveLength(0);
+});
+
+it("an owner-fallback operator's Staff changes wait for the roster read", async () => {
+  routes.probe = () =>
+    probe({ role: "operator", source: "owner_fallback", canStaff: true });
+  routes.listCommands = () =>
+    fail({ category: "forbidden", status: 403, message: "explicit only" });
+  const roster = held();
+  let reads = 0;
+  // The Staff view's own roster read answers at once; the write-path check's waits.
+  routes.listOperators = () =>
+    reads++ === 1
+      ? roster.route()
+      : ok([
+          {
+            pubkey: signer,
+            effectiveRole: "operator",
+            sources: ["owner_fallback"],
+          },
+        ]);
+  routes.putOperator = () => ok(null);
+  mount();
+  fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
+  fireEvent.change(await screen.findByLabelText("Public key"), {
+    target: { value: member },
+  });
+  await waitFor(() => expect(sent("listCommands").length).toBeGreaterThan(0));
+  const add = screen.getByRole("button", { name: "Add" });
+  expect(add).toBeDisabled();
+  await roster.release(
+    ok([
+      {
+        pubkey: signer,
+        effectiveRole: "operator",
+        sources: ["owner_fallback"],
+      },
+    ]),
+  );
+  await waitFor(() => expect(add).toBeEnabled());
+  fireEvent.click(add);
+  await waitFor(() => expect(sent("putOperator")).toHaveLength(1));
+  expect(sent("proposeCommand")).toHaveLength(0);
+});
+
+it("Backfill Start waits for the command list, then takes the direct route it implies", async () => {
+  routes.listBackfills = () =>
+    ok({
+      backfills: [backfillRow({ id: "a", state: "pending", startedAt: null })],
+    });
+  routes.controlBackfill = (request) => controlAnswer(request, "applied");
+  const list = held();
+  routes.listCommands = list.route;
+  await openBackfills();
+  const start = await screen.findByRole("button", { name: "Start a" });
+  expect(start).toBeDisabled();
+  await list.release(routeMissing);
+  await waitFor(() => expect(start).toBeEnabled());
+  fireEvent.click(start);
+  fireEvent.click(
+    within(await screen.findByRole("alertdialog")).getByRole("button", {
+      name: "Start",
+    }),
+  );
+  await waitFor(() => expect(sent("controlBackfill")).toHaveLength(1));
+  expect(sent("proposeCommand")).toHaveLength(0);
+});

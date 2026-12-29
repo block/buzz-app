@@ -42,7 +42,8 @@ export const AWAITING =
  * gateway can refuse the list too, so only the signer's own roster entry,
  * read on refusal, confirms owner fallback; anything else keeps the command
  * path. An owner-fallback operator who also holds a grant gets the list and
- * uses commands like any other operator.
+ * uses commands like any other operator. `resolving` is true until the path
+ * is known.
  */
 export function useCommands() {
   const { context, isOperator } = useSession();
@@ -65,7 +66,11 @@ export function useCommands() {
     );
   const viaCommands =
     !refused && !(list.state === "failed" && unsupported(list.failure));
-  return { list, reload, viaCommands, refused };
+  // Until the list (and, when refused, the roster) answers, the write path is
+  // unknown, so changes that choose it wait.
+  const resolving =
+    list.state === "loading" || (forbidden && roster.state === "loading");
+  return { list, reload, viaCommands, refused, resolving };
 }
 
 /** Pending operator commands, each with Approve and Cancel. */

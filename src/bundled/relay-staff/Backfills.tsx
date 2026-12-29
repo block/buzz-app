@@ -189,7 +189,11 @@ export function Backfills() {
                           title={missing ? NOT_IN_BUILD : undefined}
                           // The loading button keeps focus; a missing one
                           // stays focusable so its tooltip can open.
-                          disabled={(locked && !loading) || missing}
+                          disabled={
+                            (locked && !loading) ||
+                            missing ||
+                            (action === "start" && commands.resolving)
+                          }
                           focusableWhenDisabled={missing || undefined}
                           loading={loading}
                           onClick={() =>
@@ -216,6 +220,7 @@ export function Backfills() {
                     <Button onClick={() => setStarting(null)}>Cancel</Button>
                     <Button
                       variant="primary"
+                      disabled={commands.resolving}
                       onClick={() => {
                         const id = starting;
                         setStarting(null);

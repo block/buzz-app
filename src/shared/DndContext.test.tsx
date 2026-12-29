@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { useDraggable } from "@dnd-kit/core";
+import {
+  PointerSensor,
+  type PointerSensorProps,
+  useDraggable,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
 import {
   act,
   cleanup,
@@ -8,7 +14,8 @@ import {
   screen,
 } from "@testing-library/react";
 import type { ComponentProps } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { flushSync } from "react-dom";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { DndContext } from "./DndContext";
 
 beforeEach(() => {
@@ -29,6 +36,28 @@ function Card() {
   );
 }
 
+/** Starts a drag after a pull of 6 px, as the sidebar does. */
+function PulledDndContext(props: ComponentProps<typeof DndContext>) {
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+  );
+  return <DndContext {...props} sensors={sensors} />;
+}
+
+/** Renders the start before the move that caused it reaches the window. */
+class SyncPointerSensor extends PointerSensor {
+  constructor(props: PointerSensorProps) {
+    super({ ...props, onStart: (at) => flushSync(() => props.onStart(at)) });
+  }
+}
+
+function SyncDndContext(props: ComponentProps<typeof DndContext>) {
+  const sensors = useSensors(
+    useSensor(SyncPointerSensor, { activationConstraint: { distance: 6 } }),
+  );
+  return <DndContext {...props} sensors={sensors} />;
+}
+
 /** A 200 by 400 list at the window's corner, holding 2000 px of rows. */
 function list(
   options: Pick<
@@ -36,13 +65,14 @@ function list(
     "autoScroll" | "modifiers"
   > = {},
   width = 200,
+  Context = DndContext,
 ) {
   render(
-    <DndContext {...options}>
+    <Context {...options}>
       <div data-testid="list" style={{ overflow: "auto" }}>
         <Card />
       </div>
-    </DndContext>,
+    </Context>,
   );
   const element = screen.getByTestId("list");
   // jsdom lays nothing out.
@@ -159,6 +189,99 @@ it("tracks the live pointer even when a DndContext modifier clamps transform", (
   });
   press(100, 385);
   move(100, 390);
+  step();
+  expect(element.scrollTop).toBe(9);
+});
+
+it.each([
+  ["later", PulledDndContext],
+  ["at once", SyncDndContext],
+])(
+  "scrolls when the one move that starts a drag also reaches the edge, rendering it %s",
+  (_, Context) => {
+    const element = list({}, 200, Context);
+    press(100, 200);
+    // The pointer then rests there.
+    move(100, 390);
+    step();
+    expect(element.scrollTop).toBe(9);
+    step();
+    expect(element.scrollTop).toBe(18);
+  },
+);
+
+/** Counts the pointer listeners the window has now, from here on. */
+function listening() {
+  const held = new Set<string>();
+  const ids = new Map<unknown, number>();
+  const key = (listener: unknown, options: unknown) => {
+    if (!ids.has(listener)) ids.set(listener, ids.size);
+    return `${ids.get(listener)} ${JSON.stringify(options)}`;
+  };
+  const { addEventListener, removeEventListener } = window;
+  const watch = (
+    name: "addEventListener" | "removeEventListener",
+    real: typeof addEventListener | typeof removeEventListener,
+    change: (key: string) => void,
+  ) =>
+    vi
+      .spyOn(window, name)
+      .mockImplementation((...args: Parameters<typeof addEventListener>) => {
+        if (args[0] === "pointermove") change(key(args[1], args[2]));
+        real.apply(window, args);
+      });
+  watch("addEventListener", addEventListener, (id) => held.add(id));
+  watch("removeEventListener", removeEventListener, (id) => held.delete(id));
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+  });
+  return () => held.size;
+}
+
+it("stops following the pointer when the drag ends or its list unmounts", () => {
+  const listeners = listening();
+  list();
+  press(100, 200);
+  move(100, 210);
+  expect(listeners()).toBeGreaterThan(0);
+  fireEvent.pointerUp(document);
+  expect(listeners()).toBe(0);
+  press(100, 200);
+  move(100, 210);
+  cleanup();
+  expect(listeners()).toBe(0);
+});
+
+it.each([
+  ["release", () => fireEvent.pointerUp(document)],
+  ["pointercancel", () => fireEvent.pointerCancel(document)],
+  ["Escape", () => fireEvent.keyDown(document, { code: "Escape" })],
+])("follows nothing when %s beats the drag's first render", (_, end) => {
+  const listeners = listening();
+  const element = list({}, 200, PulledDndContext);
+  press(100, 200);
+  act(() => {
+    move(100, 390);
+    end();
+  });
+  expect(listeners()).toBe(0);
+  step();
+  expect(element.scrollTop).toBe(0);
+  // The next drag still scrolls.
+  press(100, 200);
+  move(100, 390);
+  step();
+  expect(element.scrollTop).toBe(9);
+});
+
+it("hears a move whose propagation something under the pointer stops", () => {
+  const element = list({}, 200, PulledDndContext);
+  press(100, 200);
+  move(100, 390);
+  step();
+  expect(element.scrollTop).toBe(9);
+  element.addEventListener("pointermove", (event) => event.stopPropagation());
+  fireEvent.pointerMove(element, { clientX: 100, clientY: 200 });
   step();
   expect(element.scrollTop).toBe(9);
 });

@@ -108,6 +108,8 @@ it("shows a preset only a newer build lists as a custom command", () => {
   expect(screen.getByRole("combobox", { name: "Harness" })).toHaveTextContent(
     "Custom command",
   );
+  // Its command is set here, so there's nothing to explain.
+  expect(screen.queryByText(/doesn't list/)).toBeNull();
 });
 
 it("confirms the exact launch without showing env values other than PATH", async () => {

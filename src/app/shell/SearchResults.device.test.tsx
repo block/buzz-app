@@ -299,6 +299,24 @@ it("adds the relay's hits once, reranked, or as they came when the rerank runs l
       expect.stringContaining("deploy rollback note"),
     ]);
 
+    // The first letters of a next word ask nothing new: the rows, their order
+    // and their highlights stay, and no rerank starts.
+    const reranked = rows();
+    const marks = () =>
+      [...document.querySelectorAll("mark")].map((mark) => mark.textContent);
+    const marked = marks();
+    for (const query of ["deploy ", "deploy r", "deploy ro"]) {
+      view.rerender(
+        <SearchResults {...props} decisions={decisions} query={query} />,
+      );
+      expect(rows()).toEqual(reranked);
+      await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
+      await act(async () => vi.advanceTimersByTimeAsync(500));
+      expect(rows()).toEqual(reranked);
+      expect(marks()).toEqual(marked);
+      expect(answers).toEqual([]);
+    }
+
     // Returning to the timed-out query after another query reranked must not
     // leave the first query held: new relay hits wait for and apply a rerank.
     view.rerender(

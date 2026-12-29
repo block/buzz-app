@@ -89,25 +89,24 @@ export function GitInstallDetails({
       <div>
         <dt className="text-caption text-metadata">Commit</dt>
         <dd className="m-0">
-          <CheckoutValue value={commit} label={commit.slice(0, 8)} />
+          {codeUrl ? (
+            <Tooltip content={commit}>
+              <a
+                href={codeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`View commit ${commit} on GitHub`}
+                className="inline-flex items-center gap-1 underline underline-offset-2"
+              >
+                {commit.slice(0, 8)}
+                <ArrowUpRightIcon size={16} aria-hidden="true" />
+              </a>
+            </Tooltip>
+          ) : (
+            <CheckoutValue value={commit} label={commit.slice(0, 8)} />
+          )}
         </dd>
       </div>
-      {codeUrl && (
-        <div className="col-span-full">
-          <dt className="sr-only">Source code</dt>
-          <dd className="m-0">
-            <a
-              href={codeUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 underline underline-offset-2"
-            >
-              View code on GitHub{" "}
-              <ArrowUpRightIcon size={16} aria-hidden="true" />
-            </a>
-          </dd>
-        </div>
-      )}
     </dl>
   );
 }

@@ -609,9 +609,7 @@ it.each([
       expect(screen.getByText("Repo owner")).toBeVisible();
       expect(screen.getByText("example")).toBeVisible();
       expect(screen.getByText("example.plugin")).toBeVisible();
-      expect(
-        screen.queryByRole("link", { name: "View code on GitHub" }),
-      ).toBeNull();
+      expect(screen.queryByRole("link", { name: /on GitHub$/ })).toBeNull();
       expect(screen.getByRole("button", { name: source })).toBeVisible();
       expect(screen.getByRole("button", { name: commit })).toBeVisible();
     } else {
@@ -816,16 +814,15 @@ it("selects multiple plugins with checkboxes and Select all, reviews access toge
   expect(
     screen.getByRole("dialog", { name: "Review access for 2 plugins" }),
   ).toHaveAccessibleDescription(/Only install code you trust/);
-  const code = screen.getByRole("link", { name: "View code on GitHub" });
+  const code = screen.getByRole("link", {
+    name: `View commit ${preview.commit} on GitHub`,
+  });
   expect(code).toHaveAttribute(
     "href",
     `https://github.com/example/buzz-plugins/tree/${preview.commit}`,
   );
   expect(code).toHaveAttribute("target", "_blank");
   expect(screen.getByRole("button", { name: preview.source })).toBeVisible();
-  expect(
-    screen.getByRole("button", { name: preview.commit ?? "" }),
-  ).toBeVisible();
   expect(screen.getByRole("region", { name: "Computer access" })).toBeVisible();
   expect(
     within(screen.getByRole("region", { name: "Plugin One" })).getByRole(
@@ -4542,9 +4539,7 @@ it("installs a pinned link as a new plugin when only another plugin ID is instal
   );
   expect(screen.getByText("example.com/plugins.git")).toBeVisible();
   expect(screen.queryByText("Repo owner")).toBeNull();
-  expect(
-    screen.queryByRole("link", { name: "View code on GitHub" }),
-  ).toBeNull();
+  expect(screen.queryByRole("link", { name: /on GitHub$/ })).toBeNull();
   const toggle = screen.getByRole("switch", { name: "Enable plugin" });
   expect(toggle).not.toBeChecked();
   fireEvent.click(toggle);

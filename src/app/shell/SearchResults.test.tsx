@@ -60,6 +60,7 @@ import type {
 import type { SearchGroup } from "./SearchChoices";
 import { setUnreadFirstPreference } from "../../features/search/unread-first-preference";
 import { messageSortPreference } from "../../features/search/message-sort-preference";
+import { SHIFT_GUARD_MS } from "../../features/search/use-search-highlight";
 import { SearchResults } from "./SearchResults";
 import { SUPPLEMENT_WAIT } from "./useSearchSupplements";
 import type { SearchSupplementResult } from "../../features/pages/service";
@@ -93,6 +94,12 @@ beforeEach(() => {
   });
 });
 
+/** Waits until Enter takes a row that just arrived. */
+const afterShift = () =>
+  act(async () => {
+    if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(SHIFT_GUARD_MS);
+    else await new Promise((done) => setTimeout(done, SHIFT_GUARD_MS));
+  });
 afterEach(() => {
   vi.unstubAllGlobals();
   cleanup();
@@ -1025,6 +1032,7 @@ it("ranks typed channel names and selects the best one for Enter", async () => {
       "aria-activedescendant",
       within(channels).getAllByRole("option")[0]?.id,
     );
+    await afterShift();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(open).toHaveBeenCalledExactlyOnceWith("lar");
   } finally {
@@ -1092,6 +1100,7 @@ it("matches channel names by substring, then word-start letter runs, then letter
     expect(marks("ops-bgp")).toEqual(["bgp"]);
     expect(marks("buzz-github-prs")).toEqual(["b", "g", "p"]);
     const input = screen.getByRole("combobox", { name: "Search Buzz" });
+    await afterShift();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(open).toHaveBeenCalledExactlyOnceWith("ops-bgp");
   } finally {
@@ -3312,7 +3321,7 @@ it("keeps the open-channel search notice silent when the directory answers withi
   }
 });
 
-it("opens the open channel that lands after an early Enter, without first saying nothing matched", async () => {
+it("drops an Enter pressed before any result, without first saying nothing matched", async () => {
   vi.useFakeTimers();
   const relay = keypair();
   const viewer = keypair();
@@ -3360,149 +3369,20 @@ it("opens the open channel that lands after an early Enter, without first saying
     });
     expect(openConversation).not.toHaveBeenCalled();
     await act(async () => resolved());
-    expect(openConversation).toHaveBeenCalledExactlyOnceWith("lobby");
-  } finally {
-    cleanup();
-    owner.dispose();
-  }
-});
-
-it("holds an early Enter for an open channel over a message that lands first, and for a message once channels settle empty", async () => {
-  vi.useFakeTimers();
-  const relay = keypair();
-  const viewer = keypair();
-  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
-  const discovery = [
-    metadata(relay, "general", "general"),
-    roster(relay, "general", [viewer.pubkey]),
-    metadata(relay, "lobby", "crew-lobby", 1700000000, [
-      ["public", ""],
-      ["t", "stream"],
-    ]),
-    roster(relay, "lobby", [keypair().pubkey]),
-  ];
-  let resolved!: () => void;
-  const held = new Promise<void>((release) => (resolved = release));
-  const owner = createRelaySession({
-    ...wire.transport,
-    async query(filters, signal) {
-      if (
-        filters.some(
-          (filter) => filter.search !== undefined && !filter.kinds?.includes(0),
-        )
-      )
-        return wire.transport.query(filters, signal);
-      if (filters.some((filter) => filter["#d"]?.includes("lobby"))) await held;
-      return discovery.filter((event) =>
-        filters.some((filter) => matchFilter(filter as Filter, event)),
-      );
-    },
-  });
-  const openConversation = vi.fn();
-  try {
-    const props = {
-      session: owner.session,
-      onQueryChange: () => {},
-      input: createRef<HTMLInputElement>(),
-      pages: [],
-      openNewMessage: () => {},
-      openConversation,
-    };
-    const mounted = render(<SearchResults {...props} query="crew" />);
-    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
-      key: "Enter",
-    });
-    await act(async () =>
-      wire
-        .next()
-        .respond([message(viewer, "general", "crew news", 1700000001)]),
-    );
-    expect(screen.getByRole("option", { name: /crew news/ })).toBeVisible();
+    expect(screen.getByRole("option", { name: /crew-lobby/ })).toBeVisible();
+    await afterShift();
     expect(openConversation).not.toHaveBeenCalled();
-    await act(async () => resolved());
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
     expect(openConversation).toHaveBeenCalledExactlyOnceWith("lobby");
-    // With no channel to wait for, Enter waits for message search instead.
-    mounted.rerender(<SearchResults {...props} query="news" />);
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
-      key: "Enter",
-    });
-    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
-    expect(openConversation).toHaveBeenCalledOnce();
-    // A reply opens with its thread, so the page can place the thread.
-    const root = message(viewer, "general", "root", 1700000000);
-    const news = message(viewer, "general", "news", 1700000002, [
-      ["e", root.id, "", "reply"],
-    ]);
-    await act(async () => wire.next().respond([news]));
-    expect(openConversation).toHaveBeenLastCalledWith(
-      "general",
-      news.id,
-      root.id,
-    );
   } finally {
     cleanup();
     owner.dispose();
   }
 });
 
-it("opens an open channel from the first directory page after an early Enter, while older pages load", async () => {
-  vi.useFakeTimers();
-  const relay = keypair();
-  const viewer = keypair();
-  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
-  const open = (id: string) =>
-    metadata(relay, id, id, 1700000000, [
-      ["public", ""],
-      ["t", "stream"],
-    ]);
-  // A full first page, so the directory read goes on to an older one.
-  const discovery = [
-    open("crew-lobby"),
-    ...Array.from({ length: 499 }, (_, i) => open(`extra-${i}`)),
-  ];
-  const owner = createRelaySession({
-    ...wire.transport,
-    async query(filters, signal) {
-      if (filters.some((filter) => filter.before_id !== undefined))
-        return new Promise(() => {});
-      if (
-        filters.some(
-          (filter) => filter.search !== undefined && !filter.kinds?.includes(0),
-        )
-      )
-        return wire.transport.query(filters, signal);
-      return discovery.filter((event) =>
-        filters.some((filter) => matchFilter(filter as Filter, event)),
-      );
-    },
-  });
-  const openConversation = vi.fn();
-  try {
-    render(
-      <SearchResults
-        session={owner.session}
-        query="crew"
-        onQueryChange={() => {}}
-        input={createRef()}
-        pages={[]}
-        openNewMessage={() => {}}
-        openConversation={openConversation}
-      />,
-    );
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
-      key: "Enter",
-    });
-    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
-    // Neither the older directory page nor message search has answered.
-    expect(openConversation).toHaveBeenCalledExactlyOnceWith("crew-lobby");
-  } finally {
-    cleanup();
-    owner.dispose();
-  }
-});
-
-it("holds an early Enter for an open channel over Show more messages", async () => {
+it("keeps Enter off Show more messages while an open channel may still land", async () => {
   vi.useFakeTimers();
   const relay = keypair();
   const viewer = keypair();
@@ -3566,71 +3446,13 @@ it("holds an early Enter for an open channel over Show more messages", async () 
     });
     expect(wire.pending).toHaveLength(0);
     await act(async () => resolved());
+    await afterShift();
+    expect(openConversation).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
     expect(openConversation).toHaveBeenCalledExactlyOnceWith("lobby");
     expect(wire.pending).toHaveLength(0);
-  } finally {
-    cleanup();
-    owner.dispose();
-  }
-});
-
-it("drops a held Enter when search narrows to this conversation", async () => {
-  vi.useFakeTimers();
-  const relay = keypair();
-  const viewer = keypair();
-  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
-  const discovery = [
-    metadata(relay, "general", "general"),
-    roster(relay, "general", [viewer.pubkey]),
-    metadata(relay, "lobby", "crew-lobby", 1700000000, [
-      ["public", ""],
-      ["t", "stream"],
-    ]),
-    roster(relay, "lobby", [keypair().pubkey]),
-  ];
-  let resolved!: () => void;
-  const held = new Promise<void>((release) => (resolved = release));
-  const owner = createRelaySession({
-    ...wire.transport,
-    async query(filters, signal) {
-      if (
-        filters.some(
-          (filter) => filter.search !== undefined && !filter.kinds?.includes(0),
-        )
-      )
-        return wire.transport.query(filters, signal);
-      if (filters.some((filter) => filter["#d"]?.includes("lobby"))) await held;
-      return discovery.filter((event) =>
-        filters.some((filter) => matchFilter(filter as Filter, event)),
-      );
-    },
-  });
-  const openConversation = vi.fn();
-  const props = {
-    session: owner.session,
-    query: "crew",
-    onQueryChange: () => {},
-    input: createRef<HTMLInputElement>(),
-    pages: [],
-    currentChannelId: "general",
-    onScopeChange: () => {},
-    openNewMessage: () => {},
-    openConversation,
-  };
-  try {
-    const { rerender } = render(<SearchResults {...props} />);
-    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
-    const field = screen.getByRole("combobox", { name: "Search Buzz" });
-    // Enter waits for the lobby lookup, then ⌘F narrows the same text.
-    fireEvent.keyDown(field, { key: "Enter" });
-    rerender(<SearchResults {...props} scopedChannelId="general" />);
-    await act(async () => resolved());
-    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
-    const hit = message(viewer, "general", "crew standup", 1700000001);
-    while (wire.pending.length)
-      await act(async () => wire.next().respond([hit]));
-    expect(screen.getByRole("option", { name: /crew standup/ })).toBeVisible();
-    expect(openConversation).not.toHaveBeenCalled();
   } finally {
     cleanup();
     owner.dispose();
@@ -3779,6 +3601,7 @@ it("puts the earlier choice for typed text first, unless another name is exact",
       ]),
     );
     const combobox = screen.getByRole("combobox", { name: "Search Buzz" });
+    await afterShift();
     fireEvent.keyDown(combobox, { key: "Enter" });
     expect(open).toHaveBeenLastCalledWith("team-work");
     // Typing a channel's whole name opens that channel.
@@ -6732,6 +6555,7 @@ it.each([
       for (const row of rows) fireEvent.click(row);
       expect(chosen()).toEqual(own);
       const input = screen.getByRole("combobox");
+      await afterShift();
       for (const row of rows) {
         expect(input).toHaveAttribute("aria-activedescendant", row.id);
         fireEvent.keyDown(input, { key: "Enter" });
@@ -7417,7 +7241,7 @@ it("offers People only first in the filter guide when the relay advertises buzz-
   }
 });
 
-it("keeps the filter guide to itself: a waiting Enter, Settings rows and a restored from:me", async () => {
+it("keeps the filter guide to itself: Settings rows and a restored from:me", async () => {
   vi.useFakeTimers();
   const relay = keypair(),
     viewer = keypair();
@@ -7450,17 +7274,6 @@ it("keeps the filter guide to itself: a waiting Enter, Settings rows and a resto
     );
   }
   try {
-    // Enter while the search is still out waits for its first row; opening
-    // the guide drops that wait rather than running the guide's first row.
-    render(<Harness initial="deploy" />);
-    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
-    const field = screen.getByRole("combobox", { name: "Search Buzz" });
-    fireEvent.keyDown(field, { key: "Enter" });
-    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-    await act(async () => vi.advanceTimersByTimeAsync(0));
-    expect(screen.getByRole("group", { name: "Filters" })).toBeVisible();
-    expect(change).not.toHaveBeenCalled();
-    cleanup();
     // Settings that match the text stay out of the guide.
     render(
       <Harness
@@ -8872,125 +8685,6 @@ it("shows a pending in: channel lookup beside Messages", async () => {
   }
 });
 
-it("holds an early Enter while an in: channel is still being found", async () => {
-  const relay = keypair(),
-    viewer = keypair();
-  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
-  const discovery = [
-    metadata(relay, "dev", "dev", 1700000000, [["public", ""]]),
-  ];
-  const found = message(viewer, "dev", "deploy found", 1700000001);
-  let listRead!: () => void;
-  const listStarted = new Promise<void>((resolve) => (listRead = resolve));
-  let releaseList!: () => void;
-  const listHeld = new Promise<void>((release) => (releaseList = release));
-  const owner = createRelaySession({
-    ...wire.transport,
-    async query(filters) {
-      if (filters.some((filter) => filter.search !== undefined)) return [found];
-      // The joined list must load before the in: channel can resolve.
-      if (filters.some((filter) => filter.kinds?.includes(39002))) {
-        listRead();
-        await listHeld;
-      }
-      return discovery.filter((event) =>
-        filters.some((filter) => matchFilter(filter as Filter, event)),
-      );
-    },
-  });
-  const openConversation = vi.fn();
-  try {
-    render(
-      <SearchResults
-        session={owner.session}
-        query="deploy in:#dev "
-        onQueryChange={() => {}}
-        input={createRef()}
-        pages={[]}
-        openNewMessage={() => {}}
-        openConversation={openConversation}
-      />,
-    );
-    await listStarted;
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
-      key: "Enter",
-    });
-    await act(async () => releaseList());
-    await waitFor(() =>
-      expect(openConversation).toHaveBeenCalledExactlyOnceWith("dev", found.id),
-    );
-  } finally {
-    cleanup();
-    owner.dispose();
-  }
-});
-
-it("holds an early Enter while the joined list is still loading", async () => {
-  const relay = keypair(),
-    viewer = keypair();
-  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
-  const discovery = [
-    metadata(relay, "engineering", "engineering"),
-    roster(relay, "engineering", [viewer.pubkey]),
-  ];
-  const reads: Promise<unknown>[] = [];
-  let listRead!: () => void;
-  const listStarted = new Promise<void>((resolve) => (listRead = resolve));
-  let releaseList!: () => void;
-  const listHeld = new Promise<void>((release) => (releaseList = release));
-  const owner = createRelaySession({
-    ...wire.transport,
-    async query(filters) {
-      if (filters.some((filter) => filter.kinds?.includes(39002))) {
-        listRead();
-        await listHeld;
-      }
-      const read = Promise.resolve(
-        discovery.filter((event) =>
-          filters.some((filter) => matchFilter(filter as Filter, event)),
-        ),
-      );
-      reads.push(read);
-      return read;
-    },
-  });
-  const openConversation = vi.fn();
-  try {
-    render(
-      <SearchResults
-        session={owner.session}
-        query="eng"
-        onQueryChange={() => {}}
-        input={createRef()}
-        pages={[]}
-        openNewMessage={() => {}}
-        openConversation={openConversation}
-      />,
-    );
-    await listStarted;
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
-      key: "Enter",
-    });
-    // Message search and the people lookup settle empty before the list.
-    expect(
-      await screen.findByText(
-        "No matching messages in accessible conversations.",
-      ),
-    ).toBeVisible();
-    await act(async () => {
-      await Promise.all(reads);
-    });
-    expect(screen.getByText("Loading joined conversations…")).toBeVisible();
-    await act(async () => releaseList());
-    await waitFor(() =>
-      expect(openConversation).toHaveBeenCalledExactlyOnceWith("engineering"),
-    );
-  } finally {
-    cleanup();
-    owner.dispose();
-  }
-});
-
 it("matches an in: operator against the rendered DM participant label", async () => {
   const relay = keypair(),
     viewer = keypair(),
@@ -9481,6 +9175,7 @@ it("finds a person by username and opens a draft to them", async () => {
     expect(row).toHaveTextContent("Alice Chen");
     expect(row).toHaveTextContent("@achen · Start a direct message");
     expect(row).toHaveAttribute("aria-selected", "true");
+    await afterShift();
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
       key: "Enter",
     });
@@ -11877,7 +11572,7 @@ it.each([
   },
 );
 
-it("holds an early Enter for a person still being found over a section holding the letters only in order", async () => {
+it("keeps Enter off a section holding the letters only in order while a person is still being found", async () => {
   const relay = keypair(),
     viewer = keypair(),
     person = keypair();
@@ -11919,7 +11614,7 @@ it("holds an early Enter for a person still being found over a section holding t
   const openConversation = vi.fn();
   const openNewMessage = vi.fn();
   // "wes" finds Software updates the same way, but in the shipped palette
-  // plugin rows still take its early Enter: plugin descriptions hold most
+  // plugin rows still take Enter: plugin descriptions hold most
   // names' letters in order. Of the bundled plugins, controls and a member's
   // sections, "champ" matched only Channel templates, so this Enter turns on
   // section matching alone.
@@ -11953,6 +11648,10 @@ it("holds an early Enter for a person still being found over a section holding t
     expect(openSection).not.toHaveBeenCalled();
     expect(openNewMessage).not.toHaveBeenCalled();
     await act(async () => answer());
+    await afterShift();
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
     await waitFor(() =>
       expect(openNewMessage).toHaveBeenCalledExactlyOnceWith(person.pubkey),
     );
@@ -13400,7 +13099,7 @@ it("shows a recent search's filters by name, and searches again with them as chi
   }
 });
 
-it("holds an early Enter while only Ask is offered, until message search answers", async () => {
+it("keeps Enter off Ask until message search answers", async () => {
   const relay = keypair(),
     viewer = keypair(),
     agent = keypair();
@@ -13455,7 +13154,12 @@ it("holds an early Enter while only Ask is offered, until message search answers
     });
     expect(openAsk).not.toHaveBeenCalled();
     await act(async () => answer());
-    await waitFor(() => expect(openAsk).toHaveBeenCalledOnce());
+    await afterShift();
+    expect(openAsk).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+    expect(openAsk).toHaveBeenCalledOnce();
   } finally {
     cleanup();
     owner.dispose();
@@ -13606,6 +13310,7 @@ it("ranks a plugin's search group by its best name, exact names first, and opens
       .getAllByRole("group")
       .map((group) => group.getAttribute("aria-label"));
     expect(groups.indexOf("Docs")).toBeLessThan(groups.indexOf("Pages"));
+    await afterShift();
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
       key: "Enter",
     });
@@ -13808,18 +13513,18 @@ it.each([
       await screen.findByRole("group", { name: "Chats" });
       await screen.findByRole("group", { name: "Channels" });
       expect(groupNames().slice(0, 2)).toEqual(["Chats", "Channels"]);
-      // Enter with the chat showing, before the plugin answers: it waits
-      // only where the plugin could still take Enter.
-      enter();
-      expect(openConversation).toHaveBeenCalledTimes(opens === "chat" ? 1 : 0);
-      expect(open).not.toHaveBeenCalled();
       await act(async () => answer({ items: [doc] }));
       await screen.findByRole("group", { name: "Docs" });
       // Only the plugin moves, and only past a lone exact chat; the host
       // groups keep their order.
       expect(groupNames().slice(0, 3)).toEqual(order);
       if (opens === "plugin") {
-        await waitFor(() => expect(open).toHaveBeenCalledOnce());
+        // The row that just took the chat's place doesn't take its Enter.
+        enter();
+        expect(open).not.toHaveBeenCalled();
+        await afterShift();
+        enter();
+        expect(open).toHaveBeenCalledOnce();
         expect(openConversation).not.toHaveBeenCalled();
         const moved = {
           ...doc,
@@ -13838,6 +13543,8 @@ it.each([
           expect(openConversation).not.toHaveBeenCalled();
         }
       } else {
+        await afterShift();
+        enter();
         expect(openConversation).toHaveBeenCalledOnce();
         expect(open).not.toHaveBeenCalled();
       }
@@ -13847,187 +13554,6 @@ it.each([
     }
   },
 );
-
-it("lets Enter on a lone exact chat go once a plugin that never answers runs out of time, despite change notices", async () => {
-  vi.useFakeTimers();
-  vi.spyOn(console, "warn").mockImplementation(() => {});
-  const relay = keypair();
-  const viewer = keypair();
-  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
-  const discovery = [
-    metadata(relay, "release-chat", "Release", 1700000002, [
-      ["t", "stream"],
-      ["private"],
-      ["t", "buzz.solo"],
-    ]),
-    roster(relay, "release-chat", [viewer.pubkey]),
-    metadata(relay, "release-channel", "release notes", 1700000001),
-    roster(relay, "release-channel", [viewer.pubkey]),
-  ];
-  const owner = createRelaySession({
-    ...wire.transport,
-    async query(filters) {
-      if (filters.some((filter) => filter.search !== undefined)) return [];
-      return discovery.filter((event) =>
-        filters.some((filter) => matchFilter(filter as Filter, event)),
-      );
-    },
-  });
-  const scope = {
-    viewer: viewer.pubkey,
-    communityOrigin: "wss://relay.test",
-  };
-  const asked: number[] = [];
-  let changed = () => {};
-  const entry = {
-    key: "example.docs/docs",
-    pluginId: "example.docs",
-    revision: "one",
-    id: "docs",
-    title: "Docs",
-    search: () => {
-      asked.push(Date.now());
-      return new Promise<SearchSupplementResult>(() => {});
-    },
-    subscribe: (notify: () => void) => {
-      changed = notify;
-      return () => {};
-    },
-  };
-  const openConversation = vi.fn();
-  try {
-    render(
-      <SearchResults
-        session={owner.session}
-        query="release"
-        onQueryChange={() => {}}
-        input={createRef()}
-        pages={[]}
-        supplements={{
-          entries: [entry],
-          scope,
-          pagePresentation: () => ({ icon: ChatCircleIcon }),
-          open: vi.fn(),
-        }}
-        openNewMessage={() => {}}
-        openConversation={openConversation}
-      />,
-    );
-    await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
-    screen.getByRole("group", { name: "Chats" });
-    screen.getByRole("group", { name: "Channels" });
-    expect(asked).toHaveLength(1);
-    const deadline = (asked[0] ?? 0) + SUPPLEMENT_WAIT;
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
-      key: "Enter",
-    });
-    // The plugin might still lead, so Enter waits for it, but not for good:
-    // a change notice asks again without restarting the wait.
-    for (const at of [deadline - 400, deadline - 100]) {
-      await act(async () => vi.advanceTimersByTimeAsync(at - Date.now()));
-      await act(async () => changed());
-      expect(openConversation).not.toHaveBeenCalled();
-    }
-    expect(asked).toHaveLength(3);
-    await act(async () =>
-      vi.advanceTimersByTimeAsync(deadline - 1 - Date.now()),
-    );
-    expect(openConversation).not.toHaveBeenCalled();
-    await act(async () => vi.advanceTimersByTimeAsync(1));
-    expect(openConversation).toHaveBeenCalledOnce();
-    expect(openConversation.mock.calls[0]?.[0]).toBe("release-chat");
-  } finally {
-    cleanup();
-    owner.dispose();
-  }
-});
-
-it("opens a row of a chosen group at once while a plugin still answers a same-name chat", async () => {
-  const relay = keypair();
-  const viewer = keypair();
-  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
-  const discovery = [
-    metadata(relay, "release-chat", "Release", 1700000002, [
-      ["t", "stream"],
-      ["private"],
-      ["t", "buzz.solo"],
-    ]),
-    roster(relay, "release-chat", [viewer.pubkey]),
-    metadata(relay, "release-channel", "release notes", 1700000001),
-    roster(relay, "release-channel", [viewer.pubkey]),
-  ];
-  const owner = createRelaySession({
-    ...wire.transport,
-    async query(filters) {
-      if (filters.some((filter) => filter.search !== undefined)) return [];
-      return discovery.filter((event) =>
-        filters.some((filter) => matchFilter(filter as Filter, event)),
-      );
-    },
-  });
-  const scope = {
-    viewer: viewer.pubkey,
-    communityOrigin: "wss://relay.test",
-  };
-  const entry = {
-    key: "example.docs/docs",
-    pluginId: "example.docs",
-    revision: "one",
-    id: "docs",
-    title: "Docs",
-    // The plugin never answers: no Enter here may wait for it.
-    search: () => new Promise<SearchSupplementResult>(() => {}),
-  };
-  const open = vi.fn();
-  const openConversation = vi.fn();
-  const results = (query: string) => (
-    <SearchResults
-      session={owner.session}
-      query={query}
-      onQueryChange={() => {}}
-      input={createRef()}
-      pages={[]}
-      supplements={{
-        entries: [entry],
-        scope,
-        pagePresentation: () => ({ icon: ChatCircleIcon }),
-        open,
-      }}
-      openNewMessage={() => {}}
-      openConversation={openConversation}
-    />
-  );
-  try {
-    const { rerender } = render(results("rele"));
-    await screen.findByRole("group", { name: "Channels" });
-    fireEvent.click(
-      within(screen.getByRole("group", { name: "Result groups" })).getByRole(
-        "button",
-        { name: /^Channels/ },
-      ),
-    );
-    expect(
-      within(screen.getByRole("group", { name: "Result groups" })).getByRole(
-        "button",
-        { name: /^Channels/ },
-      ),
-    ).toHaveAttribute("aria-pressed", "true");
-    // Typing on keeps Channels chosen. The exact chat would wait for the
-    // plugin in Top results, but no plugin row can lead this group.
-    rerender(results("release"));
-    await screen.findByRole("option", { name: /^release notes/ });
-    expect(screen.queryByRole("group", { name: "Chats" })).toBeNull();
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
-      key: "Enter",
-    });
-    expect(openConversation).toHaveBeenCalledOnce();
-    expect(openConversation.mock.calls[0]?.[0]).toBe("release-channel");
-    expect(open).not.toHaveBeenCalled();
-  } finally {
-    cleanup();
-    owner.dispose();
-  }
-});
 
 it("keeps each plugin's group apart and drops rows whose page is gone", async () => {
   const relay = keypair();
@@ -14288,6 +13814,7 @@ it("opens a plugin row chosen while its data refreshes only once the next answer
   try {
     const { rerender } = render(results(true));
     await screen.findByRole("group", { name: "Docs" });
+    await afterShift();
     act(() => {
       // The change notice retires the answer before React renders it busy.
       changed();
@@ -14540,6 +14067,7 @@ it("leads a plugin group with the row that ranks it, and gives a failed group no
       expect.stringMatching(/^Zebra notes/),
       expect.stringMatching(/^Ship zebra/),
     ]);
+    await afterShift();
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
       key: "Enter",
     });
@@ -14558,7 +14086,7 @@ it("leads a plugin group with the row that ranks it, and gives a failed group no
   }
 });
 
-it("holds Enter and offers no Ask while a plugin still answers, then opens its row", async () => {
+it("offers no Ask while a plugin still answers, and opens its row only once shown", async () => {
   const relay = keypair(),
     viewer = keypair(),
     agent = keypair();
@@ -14645,7 +14173,13 @@ it("holds Enter and offers no Ask while a plugin still answers, then opens its r
         ],
       }),
     );
-    await waitFor(() => expect(open).toHaveBeenCalledOnce());
+    await screen.findByRole("group", { name: "Docs" });
+    await afterShift();
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+      key: "Enter",
+    });
+    expect(open).toHaveBeenCalledOnce();
     expect(openAsk).not.toHaveBeenCalled();
   } finally {
     cleanup();

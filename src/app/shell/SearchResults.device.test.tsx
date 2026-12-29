@@ -28,6 +28,7 @@ import type {
 import { setMessageSortPreference } from "../../features/search/message-sort-preference";
 import { SEARCH_DEBOUNCE_MS } from "../../shared/search-debounce";
 import { RERANK_WAIT } from "./message-rerank";
+import { SHIFT_GUARD_MS } from "../../features/search/use-search-highlight";
 import { SearchResults } from "./SearchResults";
 
 beforeEach(() => {
@@ -317,7 +318,10 @@ it.each([
       expect(openConversation).not.toHaveBeenCalled();
       await answer([newest, known]);
       expect(groups()).toEqual(shown);
+      // One that just landed doesn't take an Enter meant for what it replaced.
+      press("Enter");
       expect(openConversation).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTimeAsync(SHIFT_GUARD_MS));
       press("Enter");
       expect(openConversation).toHaveBeenCalledExactlyOnceWith(
         "crew",

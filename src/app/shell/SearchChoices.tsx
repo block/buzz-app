@@ -278,7 +278,6 @@ export function SearchChoices({
   inlineSettings,
   open = true,
   pending = false,
-  holdFirst,
   isAction,
   views,
   highlightEmpty = false,
@@ -305,16 +304,11 @@ export function SearchChoices({
   /** Kept below the results, outside their scrollport, so it stays in view
    * however long the list: a limit on what is searched and its recovery. */
   footer?: ReactNode;
-  /** A row that should lead may still arrive, so Enter before any row
-   * waits until it has. */
+  /** Results may still arrive, so a row that only acts on the search isn't
+   * highlighted, nor taken by Enter, until they have or the person moves to
+   * it. */
   pending?: boolean;
-  /** The first row of Top results may still give way to another for this
-   * text, so Enter that no one moved waits like `pending`, even with rows
-   * showing. One group shown whole keeps its order, so its Enter never
-   * waits. */
-  holdFirst?: ((key: string) => boolean) | undefined;
-  /** Whether a row acts on the search rather than being a result, so Enter
-   * on it can wait for `pending` like Enter before any row. */
+  /** Whether a row acts on the search rather than being a result. */
   isAction?: (key: string) => boolean;
   views?: SearchViews | undefined;
   /** Highlight the first row before anything is typed, for a view whose
@@ -538,8 +532,7 @@ export function SearchChoices({
     ),
   );
   const highlight = useSearchHighlight({
-    // A view over the results has a highlight of its own, so an Enter
-    // waiting for results never runs one of its rows.
+    // A view over the results has a highlight of its own.
     query: onBack ? `\u0000${query}` : query,
     keys,
     onCancelPendingChoice,
@@ -549,10 +542,9 @@ export function SearchChoices({
       destinations.find((row) => row.key === key)?.run();
     },
     open,
-    pending: !leadPending && (pending || (!!landing && !!peek?.busy)),
-    holdFirst: scoped ? undefined : holdFirst,
-    isAction,
-    passOver: (key) => leadPending || passed.has(key),
+    guardShifts: true,
+    passOver: (key) =>
+      leadPending || passed.has(key) || (pending && !!isAction?.(key)),
     highlightEmpty,
     followFirst: !!peek?.ranked,
     within: JSON.stringify([scope?.id, sort]),

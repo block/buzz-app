@@ -1028,9 +1028,12 @@ it("opens a Settings section from overall search, never from a conversation's", 
       ),
     ).toHaveTextContent("Buzz");
     expect(retainVisibility).toHaveBeenCalled();
-    await user.keyboard("{Enter}");
-    expect(select).toHaveBeenCalledExactlyOnceWith("settings", {
-      section: "shortcuts",
+    // A row that just arrived takes Enter only after a moment.
+    await vi.waitFor(async () => {
+      await user.keyboard("{Enter}");
+      expect(select).toHaveBeenCalledExactlyOnceWith("settings", {
+        section: "shortcuts",
+      });
     });
     await vi.waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
     await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

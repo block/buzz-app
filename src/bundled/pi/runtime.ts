@@ -1612,8 +1612,12 @@ export class PiRuntime {
         continue;
       // buzz-agent-host decides what an interruption resumes, with its own
       // opt-in and checks, so none of Pi's runs continues by itself there.
+      // A dropped run that Pi had placed is only marked: the conversation is
+      // aborted too, or the next input there would steer it and never run.
+      // One with a live request keeps it.
       if (this.host.headless) {
         dropped.push({ submission, conversation });
+        if (!entry.active.has(conversation)) aborted.add(conversation);
         continue;
       }
       // Plugin and destinationless community wakes end with the app unless their

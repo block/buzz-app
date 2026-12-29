@@ -2509,35 +2509,47 @@ it("reports the failure of a run an earlier app left unfinished in its thread, o
   expect(runtime.working(self)).not.toContain(left.conversation);
 });
 
-it("drops every run a stopped host left unfinished on buzz-agent-host", async () => {
-  const left = { submission: 41, conversation: 5, request: "d".repeat(64) };
-  const { host, desktop, deliver } = setup({
-    unfinished: () => ({
-      submissions: [{ ...left, context: { channel, root: root.id } }],
-    }),
-  });
-  desktop.headless = true;
-  await deliver({
-    type: "mention",
-    event: message("5", "@Pi elsewhere", {
-      tags: [
-        ["h", channel],
-        ["p", self],
-      ],
-    }),
-  }).run;
-  expect(host.requests("drop").map((item) => item.params)).toEqual([
-    {
-      agent: self,
-      submissions: [{ submission: 41, conversation: 5 }],
-    },
-  ]);
-  const methods = host.processes[0]?.requests.map((item) => item.method) ?? [];
-  expect(methods.indexOf("drop")).toBeLessThan(methods.indexOf("deliver"));
-  expect(host.requests("wait").map((item) => item.params)).not.toContainEqual(
-    expect.objectContaining({ submission: 41 }),
-  );
-});
+it.each([
+  [
+    "another thread",
+    () =>
+      message("5", "@Pi elsewhere", {
+        tags: [
+          ["h", channel],
+          ["p", self],
+        ],
+      }),
+  ],
+  ["the same thread", () => reply("2", "@Pi again")],
+])(
+  "drops and aborts a run a stopped host left before a mention in %s on buzz-agent-host",
+  async (_, event) => {
+    const left = { submission: 41, conversation: 5, request: "d".repeat(64) };
+    const { host, desktop, deliver } = setup({
+      unfinished: () => ({
+        submissions: [{ ...left, context: { channel, root: root.id } }],
+      }),
+    });
+    desktop.headless = true;
+    await deliver({ type: "mention", event: event() }).run;
+    expect(host.requests("drop").map((item) => item.params)).toEqual([
+      {
+        agent: self,
+        submissions: [{ submission: 41, conversation: 5 }],
+      },
+    ]);
+    expect(host.requests("abort").map((item) => item.params)).toEqual([
+      { agent: self, conversation: 5 },
+    ]);
+    const methods =
+      host.processes[0]?.requests.map((item) => item.method) ?? [];
+    expect(methods.indexOf("drop")).toBeLessThan(methods.indexOf("abort"));
+    expect(methods.indexOf("abort")).toBeLessThan(methods.indexOf("deliver"));
+    expect(host.requests("wait").map((item) => item.params)).not.toContainEqual(
+      expect.objectContaining({ submission: 41 }),
+    );
+  },
+);
 
 it("reads a file a run an earlier app left names from its folder while Buzz reconnects", async () => {
   const left = { submission: 41, conversation: 5, request: "d".repeat(64) };

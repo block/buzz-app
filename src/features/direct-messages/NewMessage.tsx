@@ -246,8 +246,7 @@ function othersDraft(
   const urls = (files: readonly { url: string }[]) =>
     JSON.stringify(files.map((file) => file.url).sort());
   if (
-    !kept.text &&
-    !kept.forward &&
+    !hasDraftContent(kept) &&
     urls(
       keptFiles(keeping, key)
         .snapshot()
@@ -255,8 +254,12 @@ function othersDraft(
     ) === urls(imetaAttachments(held.attachments))
   )
     return false;
+  const attached = (draft: MentionDraft) =>
+    JSON.stringify([draft.chatCards ?? [], draft.gifs ?? []]);
   return (
-    kept.text !== held.draft.text || kept.forward?.id !== held.draft.forward?.id
+    kept.text !== held.draft.text ||
+    kept.forward?.id !== held.draft.forward?.id ||
+    attached(kept) !== attached(held.draft)
   );
 }
 

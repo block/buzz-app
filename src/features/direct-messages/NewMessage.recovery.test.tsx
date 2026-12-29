@@ -1339,19 +1339,27 @@ it("leaves a failed forward's draft empty once it was emptied", async () => {
   ).not.toBeInTheDocument();
 });
 
-it("keeps a draft written since for the people of a forward that only needs confirming", async () => {
-  const t = setup();
-  const sent = await failedForward(t, "unknown");
-  // A release that doesn't read this forward let a new draft be written.
-  const key = `direct-message:draft:${other.pubkey}`;
-  writeView(scope, key, { text: "Written since", recipients: [] });
-  t.mount(t.create());
-  await t.user.click(await screen.findByRole("button", { name: "Retry send" }));
-  await waitFor(() =>
-    expect(t.onStarted).toHaveBeenCalledWith(channel, sent.id),
-  );
-  expect(readView(scope, key, null)).toMatchObject({ text: "Written since" });
-});
+it.each([
+  ["text", { text: "Written since" }],
+  ["only a GIF", { text: "", gifs: ["![Wave](https://gif.example/wave.gif)"] }],
+])(
+  "keeps a draft of %s written since for the people of a forward that only needs confirming",
+  async (_, written) => {
+    const t = setup();
+    const sent = await failedForward(t, "unknown");
+    // A release that doesn't read this forward let a new draft be written.
+    const key = `direct-message:draft:${other.pubkey}`;
+    writeView(scope, key, { ...written, recipients: [] });
+    t.mount(t.create());
+    await t.user.click(
+      await screen.findByRole("button", { name: "Retry send" }),
+    );
+    await waitFor(() =>
+      expect(t.onStarted).toHaveBeenCalledWith(channel, sent.id),
+    );
+    expect(readView(scope, key, null)).toMatchObject(written);
+  },
+);
 
 it("holds a failed forward whose added file can't be given back", async () => {
   const t = setup();

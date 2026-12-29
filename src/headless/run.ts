@@ -115,6 +115,11 @@ export async function run(root: string) {
   process.once("SIGTERM", () => stop.abort());
   process.once("SIGINT", () => stop.abort());
   let grants = await paired(store, root, signal);
+  // Pi files a stop left owed, in the background: they never hold up a start,
+  // and an empty host still finishes them.
+  void forgetOwedPi(root).catch((error) =>
+    console.error(`Could not finish removing Pi files: ${String(error)}`),
+  );
   if (grants && !grants.length) {
     // A new container: `pair` runs beside this, so stay up until it does.
     console.log("No agents on this host yet: run `pair`, and they start here");
@@ -213,6 +218,7 @@ export async function run(root: string) {
     decisions,
     (agent) => bindings.get(agent.pubkey)?.() ?? {},
   );
+
   const config = service.headlessConfig();
   /** The teams each agent found; the owner's teams are all of them. */
   const found = new Map<string, readonly SyncedTeam[]>();
@@ -396,13 +402,6 @@ export async function run(root: string) {
     while (connecting < STARTING && queue.length > 0) void starter();
   };
   startQueued();
-  // Pi files a stop left owed, in the background: they never hold up a start.
-  void forgetOwedPi(
-    root,
-    agents.map((agent) => agent.pubkey),
-  ).catch((error) =>
-    console.error(`Could not finish removing Pi files: ${String(error)}`),
-  );
   /** Starts agents paired since the host started, beside the running ones. */
   const addPaired = async () => {
     // Unlocked, so `pair` never finds the host busy; a hit reads again

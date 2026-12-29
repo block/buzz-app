@@ -11,6 +11,7 @@ const hoisted = vi.hoisted(() => ({
   removed: new Map<string, () => Promise<void>>(),
   retire: vi.fn(async (_pubkey: string): Promise<boolean> => true),
   forget: vi.fn(async (_pubkey: string, _tool: string) => {}),
+  owed: vi.fn(async (_root: string) => {}),
   disposed: [] as string[],
   adopt: vi.fn((_pubkeys: readonly string[]) => {}),
   refused: false,
@@ -58,7 +59,7 @@ vi.mock("./archive-watch", () => ({
 }));
 vi.mock("./history", () => ({
   forgetClosedPi: hoisted.forget,
-  forgetOwedPi: async () => {},
+  forgetOwedPi: hoisted.owed,
 }));
 vi.mock("./attention-storage", () => ({
   attentionOnRelay: async () => {
@@ -178,12 +179,15 @@ it("test_sigterm_stops_a_host_waiting_for_its_first_pairing_at_once", async () =
   process.env.BUZZ_RELAY_URL = "wss://relay.test";
   hoisted.list.mockResolvedValue([]);
   connect.mockClear();
+  hoisted.owed.mockClear();
   const running = run("/nowhere");
   await vi.waitFor(() =>
     expect(log).toHaveBeenCalledWith(
       "No agents on this host yet: run `pair`, and they start here",
     ),
   );
+  // Owed Pi cleanup never waits for a first agent.
+  expect(hoisted.owed).toHaveBeenCalledWith("/nowhere");
   process.emit("SIGTERM");
   await running;
   expect(connect).not.toHaveBeenCalled();

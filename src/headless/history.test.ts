@@ -5,6 +5,7 @@ import {
   mkdtemp,
   readdir,
   rm,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -52,7 +53,9 @@ it("test_removing_a_pi_agent_deletes_only_its_own_databases", async () => {
   ])
     await writeFile(join(dir, name), "");
   const { store, remove } = storeOf("buzz.pi/pi");
-  expect(await removeAgent(store, "/data", pubkey)).toBeUndefined();
+  expect(
+    await removeAgent(store, join(dir, "../../.."), pubkey),
+  ).toBeUndefined();
   expect(remove).toHaveBeenCalledWith(pubkey);
   expect((await readdir(dir)).sort()).toEqual([
     `${other}.sqlite`,
@@ -66,7 +69,9 @@ it("test_a_pi_cleanup_that_fails_leaves_the_agent_listed_to_remove_again", async
   await chmod(dir, 0o000);
   const { store, remove } = storeOf("buzz.pi/pi");
   try {
-    await expect(removeAgent(store, "/data", pubkey)).rejects.toThrow();
+    await expect(
+      removeAgent(store, join(dir, "../../.."), pubkey),
+    ).rejects.toThrow();
   } finally {
     await chmod(dir, 0o700);
   }
@@ -132,26 +137,65 @@ it("test_a_pi_close_that_never_ends_leaves_the_files_and_lock", async () => {
 it("test_a_stop_during_pi_cleanup_is_finished_by_the_next_start_and_spares_others", async () => {
   const dir = await piFolder();
   const root = await mkdtemp(join(tmpdir(), "host-"));
-  for (const name of [`${pubkey}.sqlite`, `${other}.sqlite`])
-    await writeFile(join(dir, name), "");
+  await writeFile(join(dir, `${other}.sqlite`), "");
   await mkdir(join(dir, `${pubkey}.sqlite.lock`));
   const { store } = storeOf("buzz.pi/pi");
   await removeAgent(store, root, pubkey);
-  // The host stops while Pi still holds the lock.
+  // Pi writes again before it closes, and the host stops meanwhile.
+  await writeFile(join(dir, `${pubkey}.sqlite`), "");
   vi.spyOn(console, "error").mockImplementation(() => {});
   await forgetClosedPi(root, pubkey, "buzz.pi/pi", 200);
   await rm(join(dir, `${pubkey}.sqlite.lock`), { recursive: true });
-  await forgetOwedPi(root, [other]);
+  await forgetOwedPi(root);
   expect(await readdir(dir)).toEqual([`${other}.sqlite`]);
   expect(await readdir(join(root, ".pi-cleanup"))).toEqual([]);
 });
 
-it("test_a_start_never_cleans_up_an_agent_still_paired", async () => {
+const owing = async () => {
   const dir = await piFolder();
   const root = await mkdtemp(join(tmpdir(), "host-"));
   await writeFile(join(dir, `${pubkey}.sqlite`), "");
   await mkdir(join(root, ".pi-cleanup"));
   await writeFile(join(root, ".pi-cleanup", pubkey), "");
-  await forgetOwedPi(root, [pubkey]);
+  return { dir, root };
+};
+
+it("test_an_old_lock_is_waited_on_while_running_but_cleared_at_a_start", async () => {
+  const { dir, root } = await owing();
+  const lock = join(dir, `${pubkey}.sqlite.lock`);
+  await mkdir(lock);
+  const old = new Date(Date.now() - 60_000);
+  await utimes(lock, old, old);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await forgetClosedPi(root, pubkey, "buzz.pi/pi", 300);
+  expect((await readdir(dir)).sort()).toEqual(
+    [`${pubkey}.sqlite`, `${pubkey}.sqlite.lock`].sort(),
+  );
+  await forgetOwedPi(root);
+  expect(await readdir(dir)).toEqual([]);
+  expect(await readdir(join(root, ".pi-cleanup"))).toEqual([]);
+});
+
+it("test_a_start_never_cleans_up_an_agent_still_paired", async () => {
+  const { dir, root } = await owing();
+  await mkdir(join(root, "agents", pubkey), { recursive: true });
+  await writeFile(join(root, "agents", pubkey, "key"), "");
+  await forgetOwedPi(root);
   expect(await readdir(dir)).toEqual([`${pubkey}.sqlite`]);
+  expect(await readdir(join(root, ".pi-cleanup"))).toEqual([pubkey]);
+});
+
+it("test_a_start_keeps_a_marker_whose_key_cannot_be_read", async () => {
+  const { dir, root } = await owing();
+  await mkdir(join(root, "agents", pubkey), { recursive: true });
+  await chmod(join(root, "agents", pubkey), 0o000);
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await forgetOwedPi(root);
+  } finally {
+    await chmod(join(root, "agents", pubkey), 0o700);
+  }
+  expect(error).toHaveBeenCalled();
+  expect(await readdir(dir)).toEqual([`${pubkey}.sqlite`]);
+  expect(await readdir(join(root, ".pi-cleanup"))).toEqual([pubkey]);
 });

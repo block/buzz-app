@@ -210,3 +210,38 @@ it("reopens a protected runtime with the same security check and a live process"
   expect(rpc.exited).toBe(false);
   await rpc.close();
 });
+
+it("signs in with the process's API key after initialized, on each start", async () => {
+  const sent: Wire[] = [];
+  const rpc = new AppServer();
+  const spawn: Parameters<AppServer["open"]>[0] = async (_id, options) => {
+    let exit!: (code: number) => void;
+    return {
+      write: async (text: string) => {
+        const wire: Wire = JSON.parse(text);
+        sent.push(wire);
+        if (wire.id != null)
+          options?.onStdout?.(
+            `${JSON.stringify({ id: wire.id, result: {} })}\n`,
+          );
+      },
+      end: async () => exit(0),
+      kill: async () => exit(1),
+      exited: new Promise<number>((resolve) => {
+        exit = resolve;
+      }),
+      apiKey: "sk-test",
+    };
+  };
+  await rpc.open(spawn);
+  await rpc.reopen();
+  expect(sent.map((wire) => wire.method)).toEqual([
+    "initialize",
+    "initialized",
+    "account/login/start",
+    "initialize",
+    "initialized",
+    "account/login/start",
+  ]);
+  expect(sent[2]?.params).toEqual({ type: "apiKey", apiKey: "sk-test" });
+});

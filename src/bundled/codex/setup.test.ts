@@ -827,3 +827,12 @@ it("keeps the releases Codex servers still run from when it switches", async () 
     lock: ".lock",
   });
 });
+
+it("tells a server's operator to sign Codex in there, not in Settings", () => {
+  expect(
+    explainTurn(
+      "Codex could not start: 401 Unauthorized: Missing bearer or basic authentication in header.",
+      undefined,
+    ),
+  ).toContain("On the server, set `OPENAI_API_KEY` and restart it");
+});

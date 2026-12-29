@@ -368,6 +368,9 @@ export type HostProcess = Readonly<{
   ): Promise<string | undefined>;
   /** The exit code once it exits; null when a signal ended it. */
   exited: Promise<number | null>;
+  /** Codex's app-server only: the API key it signs in with once started,
+   * kept only in its memory. */
+  apiKey?: string;
 }>;
 /** UTF-16 units per process write: at most 3 UTF-8 bytes each, so a piece
  * stays under the host's 1 MiB write limit. */
@@ -472,6 +475,9 @@ export interface Host {
   /** Set by buzz-agent-host, which runs bundled harnesses without the
    * desktop app. */
   readonly headless?: true;
+  /** buzz-agent-host only: the OpenAI API key Codex signs in with when it has
+   * no saved login, held in memory, never written. */
+  codexApiKey?(): string | undefined;
   externalMcpPairing?(
     operation: "get" | "resume" | "revoke",
     request?: McpAuthorization,

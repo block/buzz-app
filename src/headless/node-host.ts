@@ -99,11 +99,9 @@ export function signedIn(id: string, from: NodeJS.ProcessEnv) {
         )
       );
     case "codex":
-      return (
-        set(/^(OPENAI_API_KEY|CODEX_API_KEY)$/) ||
-        existsSync(
-          join(from.CODEX_HOME ?? join(homedir(), ".codex"), "auth.json"),
-        )
+      // A saved login; `OPENAI_API_KEY` is reported apart, as unchecked.
+      return existsSync(
+        join(from.CODEX_HOME ?? join(homedir(), ".codex"), "auth.json"),
       );
     case "claude":
       return (
@@ -168,7 +166,7 @@ export async function toolStatus(
   id: string,
   from: NodeJS.ProcessEnv = process.env,
   statusTimeoutMs = CLAUDE_STATUS_TIMEOUT_MS,
-): Promise<"ready" | "missing" | "signed out"> {
+): Promise<"ready" | "missing" | "signed out" | "key set, not checked"> {
   const [command = ""] = PROGRAMS[id] ?? PROBES[id] ?? [];
   const run = (args: readonly string[], timeout = 0) =>
     new Promise<{ failed: boolean; stdout: string }>((done) =>
@@ -184,6 +182,8 @@ export async function toolStatus(
   if ((await run(probe)).failed) return "missing";
   if (id === "pi") return (await piReady(from)) ? "ready" : "signed out";
   if (signedIn(id, from)) return "ready";
+  // Codex signs in with it at each start, so only a turn checks it.
+  if (id === "codex" && from.OPENAI_API_KEY) return "key set, not checked";
   // Claude Code's own sign-in is in its folder or, on macOS, the Keychain,
   // so only Claude can say. Signed out, it exits 1; a probe that fails or
   // times out is no sign-in, whatever it printed first.
@@ -661,6 +661,7 @@ async function listFiles(
 /** The `Host` of a buzz-agent-host whose private folders are under `root`. */
 export const nodeHost = (root: string): Host => ({
   headless: true,
+  codexApiKey: () => process.env.OPENAI_API_KEY || undefined,
   runCommand: () => Promise.resolve(null),
   async request({ url, method, headers, body, timeoutMs = 30_000 }) {
     const response = await fetch(url, {

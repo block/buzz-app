@@ -496,3 +496,11 @@ it("test_claude_signed_in_by_itself_is_ready", async () => {
   );
   expect(await toolStatus("claude", answersThenHangs, 200)).toBe("signed out");
 });
+
+it("test_codex_is_ready_only_with_a_saved_login_and_an_api_key_is_unchecked", async () => {
+  const root = await mkdtemp(join(tmpdir(), "codex-"));
+  const from = { HOME: root, CODEX_HOME: root };
+  expect(signedIn("codex", { ...from, OPENAI_API_KEY: "k" })).toBe(false);
+  await writeFile(join(root, "auth.json"), "{}");
+  expect(signedIn("codex", from)).toBe(true);
+});

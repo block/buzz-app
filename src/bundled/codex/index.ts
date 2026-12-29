@@ -133,7 +133,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
   runtime.explain = (notice) =>
     explainTurn(
       notice,
-      `buzz://settings?section=agents&provider=${encodeURIComponent(typeKey)}`,
+      ctx.host.headless
+        ? undefined
+        : `buzz://settings?section=agents&provider=${encodeURIComponent(typeKey)}`,
     );
   ctx.agentProtection.registerModels({
     label: "Codex",

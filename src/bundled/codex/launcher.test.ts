@@ -230,6 +230,32 @@ describe("on macOS and Linux", () => {
     });
   });
 
+  it("signs an app-server in with the host's API key in memory only, unless Codex has a saved login", async () => {
+    const fake = fakeHost();
+    const launcher = new CodexLauncher({
+      ...fake.host,
+      apiKey: () => "sk-test",
+    });
+    const started = await launcher.spawn("app-server");
+    expect(started.apiKey).toBe("sk-test");
+    expect(fake.spawned.at(-1)?.options.args).toEqual([
+      "-c",
+      `sqlite_home=${HOME}`,
+      "-c",
+      'cli_auth_credentials_store="ephemeral"',
+      "app-server",
+    ]);
+    expect(JSON.stringify(fake.spawned)).not.toContain("sk-test");
+    fake.put(`${SHARED}/auth.json`, "{}");
+    const saved = await launcher.spawn("app-server");
+    expect(saved.apiKey).toBeUndefined();
+    expect(fake.spawned.at(-1)?.options.args).toEqual([
+      "-c",
+      `sqlite_home=${HOME}`,
+      "app-server",
+    ]);
+  });
+
   it("starts the release it is given, and the one now in use when its own was pruned", async () => {
     const fake = fakeHost();
     const launcher = new CodexLauncher(fake.host);

@@ -135,6 +135,15 @@ export class AppServer {
       throw new Error("This Codex build lacks mandatory security hooks");
     }
     await this.send({ method: "initialized" });
+    // Before any model listing or turn, on every start, since the login
+    // lasts only as long as this process.
+    if (this.process.apiKey)
+      await this.request("account/login/start", {
+        type: "apiKey",
+        apiKey: this.process.apiKey,
+      }).catch(() => {
+        throw new Error("Codex didn't accept OPENAI_API_KEY");
+      });
     return this;
   }
   /** Closes this connection and opens a fresh app-server as before. */

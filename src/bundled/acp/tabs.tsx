@@ -824,10 +824,13 @@ export function createTabs({
                     <Button
                       key={method.id}
                       data-sign-in={method.id}
-                      // The pressed one stays focusable while it waits, and
+                      // The pressed one stays focusable while it waits; the
+                      // others leave Tab's way to Cancel until it ends. Then
                       // each takes focus back from Cancel even when disabled.
                       loading={signingWith === method.id}
-                      focusableWhenDisabled
+                      focusableWhenDisabled={
+                        !signingIn || signingWith === method.id
+                      }
                       disabled={
                         form.unavailable ||
                         configChanged ||

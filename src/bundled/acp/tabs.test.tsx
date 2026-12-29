@@ -361,6 +361,27 @@ it("signs in with a method Check offers, cancels it, and checks again after one 
   expect(button).toHaveFocus();
 });
 
+it("tabs from the pressed sign-in method straight to Cancel", async () => {
+  const check = vi.fn(async (_: Config) => ({
+    signIn: [
+      { id: "oauth", name: "Google" },
+      { id: "key", name: "API key" },
+      { id: "vertex", name: "Vertex" },
+    ],
+    reason: "",
+  }));
+  const signIn = vi.fn(() => new Promise<void>(() => undefined));
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  const google = await screen.findByRole("button", { name: "Sign in: Google" });
+  await userEvent.click(google);
+  expect(google).toHaveFocus();
+  await userEvent.tab();
+  expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+});
+
 it("moves focus to Check when a sign-in succeeds while Cancel has focus", async () => {
   const check = vi
     .fn<(_: Config) => Promise<string | SignInNeeded>>()

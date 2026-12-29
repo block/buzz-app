@@ -53,6 +53,8 @@ export function appClient(
     verifiedProfileAuthority?: BuzzClient["verifiedProfileAuthority"];
     /** As `BuzzClient.signingAuthority`; undefined when unknown. */
     signingAuthority?: string | null | undefined;
+    /** As `BuzzClient.archives`; undefined when not connected. */
+    archives?: BuzzClient["archives"] | undefined;
     /** Whether the relay advertises `buzz-search-from`; undefined when unknown. */
     searchFrom?: boolean | undefined;
     memories(slug?: string, strong?: boolean): Promise<Memories>;
@@ -63,6 +65,8 @@ export function appClient(
     signal?: AbortSignal;
     /** Exact request cancellation exposed to added tools. */
     callSignal?: AbortSignal;
+    /** The call signal's explicitly supported normal-completion reason. */
+    normalCompletionReason?: string;
     protectionContext?(): Promise<unknown>;
     /** Retain a file-backed native snapshot until the exact tool check settles. */
     captureProtectionContext?(): Promise<{ value: unknown; release(): void }>;
@@ -113,7 +117,7 @@ export function appClient(
   };
   const handoff = agent.handoff;
   const threadsApart = agent.threadsApart;
-  const routedSubthread = agent.isRoutedSubthread ?? agent.isTaskThread;
+  const isRoutedSubthread = agent.isRoutedSubthread;
   const quietOwnerMentions = agent.quietOwnerMentions;
   const plugins = agent.plugins;
   const { settings, workspaces: workspaceTools } = agent;
@@ -124,8 +128,12 @@ export function appClient(
       : undefined;
   const signal = options.callSignal ?? options.signal;
   const readArtifactSummaries = agent.artifactSummaries;
+  const archives = options.archives;
   const client: BuzzClient = {
     ...(signal ? { signal } : {}),
+    ...(options.callSignal && options.normalCompletionReason
+      ? { normalCompletionReason: options.normalCompletionReason }
+      : {}),
     ...(options.contextTokens ? { contextTokens: options.contextTokens } : {}),
     ...(agent.settle
       ? {
@@ -282,6 +290,19 @@ export function appClient(
     ...(options.signingAuthority !== undefined
       ? { signingAuthority: options.signingAuthority }
       : {}),
+    ...(archives
+      ? {
+          archives: {
+            supported: archives.supported,
+            read: async (readOptions) => {
+              check();
+              const snapshot = await archives.read(readOptions);
+              check();
+              return snapshot;
+            },
+          },
+        }
+      : {}),
     ...(options.searchFrom !== undefined
       ? { searchFrom: options.searchFrom }
       : {}),
@@ -317,6 +338,12 @@ export function appClient(
       cancelWake: (id, interest) => {
         check();
         return agent.attention.cancelWake(id, interest);
+      },
+      cancelWakeSaved: async (id, interest) => {
+        check();
+        return agent.attention.cancelWakeSaved
+          ? await agent.attention.cancelWakeSaved(id, interest)
+          : agent.attention.cancelWake(id, interest);
       },
       show: async (slug, interest) => {
         check();
@@ -533,14 +560,13 @@ export function appClient(
           },
         }
       : {}),
-    ...(routedSubthread
-      ? (() => {
-          const isRoutedSubthread = (channel: string, root: string) => {
+    ...(isRoutedSubthread
+      ? {
+          isRoutedSubthread: (channel: string, root: string) => {
             check();
-            return routedSubthread(channel, root);
-          };
-          return { isRoutedSubthread, isTaskThread: isRoutedSubthread };
-        })()
+            return isRoutedSubthread(channel, root);
+          },
+        }
       : {}),
     ...(quietOwnerMentions
       ? {

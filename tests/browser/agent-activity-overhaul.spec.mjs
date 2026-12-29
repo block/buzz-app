@@ -78,6 +78,31 @@ test("message activity opens a grouped preview and the agent's profile without l
       },
     }),
   );
+  await page.addInitScript(() => {
+    const originalFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const response = await originalFetch(input, init);
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      if (
+        url.includes("/stream") &&
+        response.headers.has("x-buzz-live-verified")
+      ) {
+        const headers = new Headers(response.headers);
+        headers.delete("x-buzz-live-verified");
+        return new Response(response.body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        });
+      }
+      return response;
+    };
+  });
   await open(page, app);
   await expect.poll(() => app.relay.hasRoute("primary", "observer")).toBe(true);
   const root = app.histories

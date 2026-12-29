@@ -148,8 +148,11 @@ pub fn allowed(operation: Operation, service: &str, account: &str) -> bool {
         "xyz.block.buzz.desktop.claude-api-key.debug" => account == "anthropic",
         // The device-wide environment variables for every local agent.
         "xyz.block.buzz.desktop.agent-env.debug" => account == "default",
-        // Each local agent's own environment variables, by its pubkey.
-        "xyz.block.buzz.desktop.agent-env.agent.debug" => hex64(account),
+        // Each local agent's own environment variables, by its pubkey, and its
+        // owning plugin tag, by `owner:<pubkey>`.
+        "xyz.block.buzz.desktop.agent-env.agent.debug" => {
+            hex64(account) || account.strip_prefix("owner:").is_some_and(hex64)
+        }
         // Each local agent's MCP slot index, by its pubkey, and each slot's
         // values, by `<pubkey>:<slot>`.
         "xyz.block.buzz.desktop.agent-env.mcp.debug" => match account.split_once(':') {
@@ -216,6 +219,7 @@ mod tests {
     fn serves_only_the_listed_items() {
         use Operation::*;
         let hex = "0123456789abcdef".repeat(4);
+        let owner = format!("owner:{hex}");
         let mcp_slot = format!("{hex}:0123456789ABCDEF");
         for (operation, service, account) in [
             (Read, "xyz.block.buzz.desktop.identity", "human"),
@@ -304,6 +308,21 @@ mod tests {
                 Delete,
                 "xyz.block.buzz.desktop.agent-env.agent.debug",
                 hex.as_str(),
+            ),
+            (
+                Replace,
+                "xyz.block.buzz.desktop.agent-env.agent.debug",
+                owner.as_str(),
+            ),
+            (
+                Read,
+                "xyz.block.buzz.desktop.agent-env.agent.debug",
+                owner.as_str(),
+            ),
+            (
+                Delete,
+                "xyz.block.buzz.desktop.agent-env.agent.debug",
+                owner.as_str(),
             ),
             (
                 Replace,
@@ -416,6 +435,11 @@ mod tests {
                 Read,
                 "xyz.block.buzz.desktop.agent-env.agent.debug",
                 upper.as_str(),
+            ),
+            (
+                Read,
+                "xyz.block.buzz.desktop.agent-env.agent.debug",
+                &format!("owner:{upper}"),
             ),
             (
                 Read,

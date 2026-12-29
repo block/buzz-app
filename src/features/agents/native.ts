@@ -17,6 +17,7 @@ import {
 } from "../relay/events";
 import type { ControlAnswer, ControlRequest } from "./remote-stop";
 import { effectiveEditDto, effectiveEditFilter } from "../relay/effective-edit";
+import { RelayReadTooLarge } from "../relay/errors";
 import { verifyNativeSignatures } from "../relay/native";
 import { parseEvents } from "../relay/transport";
 import { importedEmojiPicture } from "./import-picture";
@@ -126,12 +127,14 @@ export type AgentUpload = Readonly<{
   duration?: number;
 }>;
 /** A community media blob saved to a local file for the agent; `data`
- * (base64) is the image itself when the agent can be shown it. */
+ * (base64) is the image itself when the agent can be shown it, and `preview`
+ * a resized copy when it is too large. */
 export type AgentMedia = Readonly<{
   path: string;
   type: string;
   size: number;
   data?: string;
+  preview?: string;
 }>;
 /** A repository's URL and the `Authorization` header Git sends there. */
 export type GitAuth = Readonly<{ url: string; header: string }>;
@@ -386,7 +389,13 @@ export const nativeAgents = (): AgentsNative | undefined =>
           invoke("app_agent_control_answer", { pubkey, relay, answer }),
         query: async ({ pubkey, relay }, filters) =>
           parseEvents(
-            await invoke("app_agent_query", { pubkey, relay, filters }),
+            await invoke("app_agent_query", { pubkey, relay, filters }).catch(
+              (error) => {
+                throw error === "Agent response is too large"
+                  ? new RelayReadTooLarge()
+                  : error;
+              },
+            ),
             verifyAgentRead,
           ),
         artifactSummaries: async ({ pubkey, relay }, filter) =>

@@ -53,6 +53,7 @@ import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
   DotsThreeIcon,
   SidebarRightIcon,
+  XIcon,
 } from "../../shared/design-system/icons";
 import {
   MenuRoot,
@@ -91,6 +92,7 @@ import {
 } from "../../features/messages/reply-hold";
 import { ConversationActionProviders } from "../../features/conversation/Conversation";
 import { InlineThreadSheet } from "./InlineThreadSheet";
+import { ThreadTitlePresentationMenuItems } from "./ThreadTitlePresentationMenuItems";
 import { composesIn, placeOpening } from "./placement";
 
 export type { PageTabOptions, PageTabsProps, PageTabTarget };
@@ -655,6 +657,8 @@ export function PageTabs({
   const primaryChannel =
     primaryTarget &&
     channels.find((channel) => channel.id === primaryTarget.channelId);
+  const canOpenPrimary =
+    !!primaryChannel && secondary.canOpenConversation(primaryChannel.id);
   const { readingOnly } = useComposerWrites(
     session,
     primaryChannel?.id,
@@ -944,22 +948,6 @@ export function PageTabs({
     key: JSON.stringify([scope, id]),
     closeAll,
   };
-  const paneToggle = (
-    onClick: () => void,
-    ref?: typeof secondary.splitTrigger,
-  ) => (
-    <IconButton
-      hint="familiar"
-      ref={ref}
-      data-tab-pane-toggle=""
-      size="toolbar"
-      aria-label="Toggle tab pane"
-      title={showingPanel ? "Close tab pane" : "Open tab pane"}
-      aria-expanded={showingPanel}
-      onClick={onClick}
-      icon={<SidebarRightIcon size="1rem" aria-hidden="true" />}
-    />
-  );
   return (
     <ConversationActionProviders
       session={session}
@@ -1017,10 +1005,22 @@ export function PageTabs({
                       hasTabs &&
                       !showingPanel && (
                         <span className={panelStyles.paneToggle}>
-                          {paneToggle(
-                            () => tabState.setPaneOpen(true),
-                            secondary.splitTrigger,
-                          )}
+                          <IconButton
+                            hint="familiar"
+                            ref={secondary.splitTrigger}
+                            data-tab-pane-toggle=""
+                            size="toolbar"
+                            aria-label="Toggle tab pane"
+                            title="Open tab pane"
+                            aria-expanded={false}
+                            onClick={() => tabState.setPaneOpen(true)}
+                            icon={
+                              <SidebarRightIcon
+                                size="1rem"
+                                aria-hidden="true"
+                              />
+                            }
+                          />
                         </span>
                       )
                     }
@@ -1028,12 +1028,15 @@ export function PageTabs({
                       {
                         id: "conversation",
                         label,
+                        labelContent: workspace?.labelContent,
                         icon,
                         toolbar: (workspace?.headerActions ||
-                          !!workspace?.actions?.length) && (
+                          !!workspace?.actions?.length ||
+                          (!!workspace && canOpenPrimary)) && (
                           <>
                             {workspace?.headerActions}
-                            {!!workspace?.actions?.length && (
+                            {(!!workspace?.actions?.length ||
+                              (!!workspace && canOpenPrimary)) && (
                               <MenuRoot>
                                 <MenuTrigger
                                   render={
@@ -1052,7 +1055,7 @@ export function PageTabs({
                                   }
                                 />
                                 <MenuPopup align="end">
-                                  {workspace.actions.map((action) => (
+                                  {workspace?.actions?.map((action) => (
                                     <MenuItem
                                       key={action.label}
                                       onClick={() => action.run()}
@@ -1060,6 +1063,13 @@ export function PageTabs({
                                       {action.label}
                                     </MenuItem>
                                   ))}
+                                  {canOpenPrimary && primaryChannel && (
+                                    <ThreadTitlePresentationMenuItems
+                                      scope={scope}
+                                      channel={primaryChannel}
+                                      separator={!!workspace?.actions?.length}
+                                    />
+                                  )}
                                 </MenuPopup>
                               </MenuRoot>
                             )}
@@ -1222,7 +1232,16 @@ export function PageTabs({
                   <Panel as="div" flat joined clip>
                     <PanelWorkspace
                       drag={secondary.drag.side}
-                      actions={paneToggle(secondary.closePane)}
+                      actions={
+                        <IconButton
+                          hint="familiar"
+                          size="toolbar"
+                          aria-label="Close all tabs in side pane"
+                          title="Close all tabs in side pane"
+                          onClick={secondary.closeSidePane}
+                          icon={<XIcon size="1rem" aria-hidden="true" />}
+                        />
+                      }
                       tabMenu={tabMenu}
                       value={secondary.selectedTab}
                       select={secondary.selectPanelTab}

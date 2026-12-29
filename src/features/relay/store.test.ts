@@ -1,10 +1,11 @@
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { cachedRoster } from "./testing";
+import { cachedRoster, writableRoster } from "./testing";
 import { assert, afterEach, describe, expect, it, vi } from "vitest";
 import { huddleDescription } from "../huddle/lifecycle";
 import { ReadError } from "./errors";
-import { listByteSize } from "./budget";
+import { listByteSize, PROFILE_CACHE_BASE } from "./budget";
+import { profileTarget } from "../profiles/target";
 import { isStableArray } from "../../shared/freeze-array";
 import { createRelaySession } from "./session";
 import type { LiveCallbacks } from "./live";
@@ -618,6 +619,72 @@ describe("channel store", () => {
       expect(queries.window("c").rows.map((row) => row.id)).not.toContain(
         late.id,
       );
+    });
+    it("requests profiles for links added by aux edits, older live edits, and caps link-heavy windows", async () => {
+      const auxLinked = id(0x2001);
+      const liveLinked = id(0x2002);
+      const { take, page, scripted, live } = await opened();
+      const requestedProfiles = () =>
+        scripted.pending
+          .flatMap((read) => read.filters)
+          .filter((filter) => filter.kinds?.includes(0))
+          .flatMap((filter) => filter.authors ?? []);
+      // 1. Older page edit arriving in fillAux requests its linked profile.
+      const target = row(10);
+      await page(newer, target);
+      const auxEdit = on(
+        40003,
+        target,
+        `Edited [@Aux](${profileTarget(auxLinked)})`,
+      );
+      take(true).respond([target, auxEdit, below(newer)]);
+      await flush();
+      expect(requestedProfiles()).toContain(auxLinked);
+      // 2. Live edit more than 12 rows from the end requests its linked profile.
+      const filler = Array.from({ length: 14 }, (_, i) =>
+        message(alice, "c", `fill ${i}`, 30 + i),
+      );
+      live.receive(filler);
+      await flush();
+      const liveEdit = signed(alice, {
+        kind: 40003,
+        content: `Edited [@Live](${profileTarget(liveLinked)})`,
+        created_at: 50,
+        tags: [
+          ["e", target.id],
+          ["h", "c"],
+        ],
+      });
+      live.receive([liveEdit]);
+      await flush();
+      expect(requestedProfiles()).toContain(liveLinked);
+      // 3. Link-heavy window (>1024 links across rows) stays within budget and still requests profiles.
+      const heavyRows = Array.from({ length: 35 }, (_, r) => {
+        const body = Array.from(
+          { length: 32 },
+          (_, i) => `[@L](${profileTarget(id(0x3000 + r * 32 + i))})`,
+        ).join(" ");
+        return message(alice, "c", body, 100 + r);
+      });
+      const latestLink = id(0x3000 + 34 * 32 + 31);
+      const heavy = setup();
+      heavy.store.session.channels.ensure("c");
+      heavy
+        .next()
+        .respond([
+          ...heavyRows,
+          bounds(relay, "c", "head", { has_more: false, next_cursor: null }),
+        ]);
+      await flush();
+      const heavyRequested = heavy.pending
+        .flatMap((read) => read.filters)
+        .filter((filter) => filter.kinds?.includes(0))
+        .flatMap((filter) => filter.authors ?? []);
+      expect(heavyRequested.length).toBeGreaterThan(0);
+      expect(heavyRequested.length).toBeLessThanOrEqual(PROFILE_CACHE_BASE);
+      expect(heavyRequested).toContain(alice.pubkey);
+      expect(heavyRequested).toContain(latestLink);
+      heavy.store.dispose();
     });
     it("keeps a live row from the head read when aux merges", async () => {
       const late = message(alice, "c", "late", 25);
@@ -1889,6 +1956,28 @@ it("projects the signed metadata lifetime and replaces lifetime-only changes", a
       expect(channel?.ttlSeconds).toBe(expected);
       expect(channel === old).toBe(!replaced);
     }
+    // A deadline-only change, as when a channel is unarchived, replaces it too.
+    for (const [index, deadline] of [
+      "2026-12-20T10:00:00+00:00",
+      "2026-12-21T10:00:00.5+00:00",
+    ].entries()) {
+      const old = queries.list().channels[0];
+      queries.refreshList?.();
+      next().respond([
+        roster(relay, "work", [viewer.pubkey]),
+        metadata(relay, "work", "Work", 1_700_000_010 + index, [
+          ["ttl", "86400"],
+          ["ttl_deadline", deadline],
+          ["t", "stream"],
+        ]),
+      ]);
+      await flush();
+      const channel = queries.list().channels[0];
+      expect(channel?.ttlDeadline).toBe(
+        Math.floor(Date.parse(deadline) / 1000),
+      );
+      expect(channel).not.toBe(old);
+    }
   } finally {
     store.dispose();
   }
@@ -2264,6 +2353,88 @@ it("saves complete omissions immediately and retries them after a failed write",
     await refresh;
     await vi.advanceTimersByTimeAsync(500);
     expect(savedRosters).toEqual([["a", "b"], ["a"], ["a"]]);
+  } finally {
+    owner.dispose();
+    vi.useRealTimers();
+  }
+});
+it("retries a removal whose write failed, so a revoked grant is not restored after a restart", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const saved = writableRoster(relay.pubkey);
+  const attempts: string[][] = [];
+  let failNext = false;
+  const failingRoster = {
+    ...saved,
+    async write(...args: Parameters<typeof saved.write>) {
+      attempts.push([...(args[2]?.keys() ?? [])]);
+      if (failNext) {
+        failNext = false;
+        throw new Error("Quota exceeded");
+      }
+      return saved.write(...args);
+    },
+  };
+  let live!: LiveCallbacks;
+  const owner = createRelaySession(
+    {
+      ...wire.transport,
+      subscribe(callbacks) {
+        live = callbacks;
+        return { update() {}, retry() {}, dispose() {} };
+      },
+    },
+    {
+      prepared: true,
+      persistence: {
+        read: async () => [],
+        write: async () => {},
+        remove: async () => {},
+        retain: async () => {},
+        clear: async () => {},
+        close: () => {},
+        roster: failingRoster,
+      },
+    },
+  );
+  try {
+    live.receive([
+      roster(relay, "a", [viewer.pubkey]),
+      metadata(relay, "a", "Alpha"),
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await saved.read(relay.pubkey, Date.now())).toBeDefined();
+    // The relay removes the viewer, but the write that records it fails.
+    failNext = true;
+    live.receive([roster(relay, "a", [alice.pubkey], 1_700_000_100)]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts.at(-1)).toEqual(["a"]);
+    expect(owner.session.channels.get?.("a")).toBeUndefined();
+    // The next save carries the removal again.
+    live.receive([roster(relay, "b", [viewer.pubkey])]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(attempts.at(-1)).toEqual(["a"]);
+    // A restart restores no grant for the channel.
+    const reopened = createRelaySession(wire.transport, {
+      prepared: true,
+      persistence: {
+        read: async () => [],
+        write: async () => {},
+        remove: async () => {},
+        retain: async () => {},
+        clear: async () => {},
+        close: () => {},
+        roster: saved,
+      },
+    });
+    try {
+      await reopened.restore();
+      expect(
+        reopened.session.channels.list().channels.map(({ id }) => id),
+      ).toEqual(["b"]);
+    } finally {
+      reopened.dispose();
+    }
   } finally {
     owner.dispose();
     vi.useRealTimers();
@@ -3028,7 +3199,10 @@ it("re-reads an unchanged head as it was and a changed one with its change", asy
 
 it("reuses a head's event copies and takes the latest signed bounds", async () => {
   setFlagsFromString("--expose-gc");
-  const collect = runInNewContext("gc") as () => void;
+  const collect = runInNewContext("gc") as (options?: {
+    type?: "major" | "minor";
+    execution?: "sync" | "async";
+  }) => Promise<void>;
   let clock = 1_000_000;
   const scripted = scriptedTransport(viewer.pubkey, relay.pubkey);
   // The channel store alone: a session also keeps copies, as unread
@@ -3106,7 +3280,9 @@ it("reuses a head's event copies and takes the latest signed bounds", async () =
       expect(await readHead(read === 19)).toBe("message 49");
 
     await new Promise<void>((resolve) => setImmediate(resolve));
-    collect();
+    // Run major GC asynchronously with an empty stack so V8's conservative
+    // stack scanning cannot pin the final read's page array.
+    await collect({ type: "major", execution: "async" });
     const reachable = [...copies.values()].map((refs) =>
       refs.flatMap((ref, read) => (ref.deref() ? [read] : [])),
     );
@@ -3118,5 +3294,192 @@ it("reuses a head's event copies and takes the latest signed bounds", async () =
     store.dispose();
     profiles.dispose();
     dispose();
+  }
+});
+
+it("computes background channel previews accurately across edits, edit deletions, message deletions, and thread replies", async () => {
+  const scripted = scriptedTransport(viewer.pubkey, relay.pubkey);
+  let live!: LiveCallbacks;
+  const owner = createRelaySession({
+    ...scripted.transport,
+    subscribe(callbacks) {
+      live = callbacks;
+      return { update() {}, retry() {}, dispose() {} };
+    },
+  });
+  try {
+    live.state({ status: "connected", routes: [] });
+    live.receive([
+      roster(relay, "bg", [viewer.pubkey, alice.pubkey]),
+      metadata(relay, "bg", "Background"),
+    ]);
+
+    const preview = () =>
+      owner.session.channels
+        .list()
+        .channels.find((channel) => channel.id === "bg")?.preview;
+
+    const first = message(alice, "bg", "First message", 1_700_000_010);
+    live.receive([first], { phase: "live", channelId: "bg" });
+    expect(preview()).toBe("First message");
+
+    const second = message(alice, "bg", "Second message", 1_700_000_020);
+    live.receive([second], { phase: "live", channelId: "bg" });
+    expect(preview()).toBe("Second message");
+
+    const nonBroadcastReply = signed(alice, {
+      kind: 9,
+      content: "Quiet reply",
+      created_at: 1_700_000_025,
+      tags: [
+        ["h", "bg"],
+        ["e", second.id, "", "root"],
+        ["e", second.id, "", "reply"],
+      ],
+    });
+    live.receive([nonBroadcastReply], { phase: "live", channelId: "bg" });
+    expect(preview()).toBe("Second message");
+
+    const editOfFirst = signed(alice, {
+      kind: 40003,
+      content: "Edited first",
+      created_at: 1_700_000_026,
+      tags: [
+        ["h", "bg"],
+        ["e", first.id],
+      ],
+    });
+    live.receive([editOfFirst], { phase: "live", channelId: "bg" });
+    expect(preview()).toBe("Second message");
+
+    const editOfSecond = signed(alice, {
+      kind: 40003,
+      content: "Edited second",
+      created_at: 1_700_000_030,
+      tags: [
+        ["h", "bg"],
+        ["e", second.id],
+      ],
+    });
+    live.receive([editOfSecond], { phase: "live", channelId: "bg" });
+    expect(preview()).toBe("Edited second");
+
+    const deleteEdit = signed(alice, {
+      kind: 5,
+      content: "",
+      created_at: 1_700_000_035,
+      tags: [
+        ["h", "bg"],
+        ["e", editOfSecond.id],
+      ],
+    });
+    live.receive([deleteEdit], { phase: "live", channelId: "bg" });
+    expect(preview()).toBe("Second message");
+
+    const broadcastReply = signed(alice, {
+      kind: 9,
+      content: "Broadcast reply",
+      created_at: 1_700_000_040,
+      tags: [
+        ["h", "bg"],
+        ["e", second.id, "", "root"],
+        ["e", second.id, "", "reply"],
+        ["broadcast", "1"],
+      ],
+    });
+    live.receive([broadcastReply], { phase: "live", channelId: "bg" });
+    expect(preview()).toBe("Broadcast reply");
+
+    const deleteBroadcast = signed(alice, {
+      kind: 5,
+      content: "",
+      created_at: 1_700_000_045,
+      tags: [
+        ["h", "bg"],
+        ["e", broadcastReply.id],
+      ],
+    });
+    live.receive([deleteBroadcast], { phase: "live", channelId: "bg" });
+    expect(preview()).toBe("Second message");
+
+    const deleteSecond = signed(alice, {
+      kind: 5,
+      content: "",
+      created_at: 1_700_000_050,
+      tags: [
+        ["h", "bg"],
+        ["e", second.id],
+      ],
+    });
+    live.receive([deleteSecond], { phase: "live", channelId: "bg" });
+    expect(preview()).toBe("Edited first");
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("keeps preview undefined for reply-only channels across duplicate and unrelated updates until a previewable message arrives", async () => {
+  const scripted = scriptedTransport(viewer.pubkey, relay.pubkey);
+  let live!: LiveCallbacks;
+  const owner = createRelaySession({
+    ...scripted.transport,
+    subscribe(callbacks) {
+      live = callbacks;
+      return { update() {}, retry() {}, dispose() {} };
+    },
+  });
+  try {
+    const channel = (id: string) =>
+      owner.session.channels.list().channels.find((item) => item.id === id);
+
+    live.state({ status: "connected", routes: [] });
+    live.receive([
+      roster(relay, "bg", [viewer.pubkey, alice.pubkey]),
+      metadata(relay, "bg", "Background"),
+    ]);
+    expect(channel("bg")).toBeDefined();
+
+    const reply = signed(alice, {
+      kind: 9,
+      content: "Quiet reply",
+      created_at: 1_700_000_010,
+      tags: [
+        ["h", "bg"],
+        ["e", "a".repeat(64), "", "root"],
+        ["e", "a".repeat(64), "", "reply"],
+      ],
+    });
+    live.receive([reply], { phase: "live", channelId: "bg" });
+    expect(channel("bg")?.preview).toBeUndefined();
+
+    live.receive([reply], { phase: "live", channelId: "bg" });
+    live.receive([
+      roster(relay, "other", [viewer.pubkey, alice.pubkey]),
+      metadata(relay, "other", "Other"),
+    ]);
+    expect(channel("bg")?.preview).toBeUndefined();
+
+    const visibleMessage = message(
+      alice,
+      "bg",
+      "Visible preview",
+      1_700_000_020,
+    );
+    live.receive([visibleMessage], { phase: "live", channelId: "bg" });
+    expect(channel("bg")?.preview).toBe("Visible preview");
+
+    const removal = signed(alice, {
+      kind: 5,
+      content: "",
+      created_at: 1_700_000_030,
+      tags: [
+        ["h", "bg"],
+        ["e", visibleMessage.id],
+      ],
+    });
+    live.receive([removal], { phase: "live", channelId: "bg" });
+    expect(channel("bg")?.preview).toBeUndefined();
+  } finally {
+    owner.dispose();
   }
 });

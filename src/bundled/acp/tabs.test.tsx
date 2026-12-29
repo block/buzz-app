@@ -13,10 +13,13 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Agent, AgentViewProps } from "../../features/agents/service";
+import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
+import type { RelayData } from "../../features/relay/service";
 import { approve, approved, type Config, DEFAULT_CONFIG } from "./config";
-import { READY } from "./harness";
+import { READY, type SignInNeeded } from "./harness";
 import { launchKey, modelCache } from "./models";
 import { AcpRuntime } from "./runtime";
+import { localSessions } from "./sessions";
 import { type Conversation, createTabs, type TabsRuntime } from "./tabs";
 
 afterEach(() => {
@@ -28,6 +31,8 @@ function fakeRuntime(over: Partial<TabsRuntime> = {}): TabsRuntime {
   return {
     subscribe: () => () => {},
     conversations: () => [],
+    readableRows: (_, rows) => [...rows],
+    subscribeChannels: () => () => {},
     replays: () => undefined,
     transcript: async () => undefined,
     ...over,
@@ -42,27 +47,33 @@ const start: Config = {
 };
 
 function mount(
-  check = vi.fn(async (_: Config) => READY),
+  check = vi.fn(async (_: Config): Promise<string | SignInNeeded> => READY),
   initial = start,
   failing = 0,
   /** Saves wait for it, when given. */
   gate?: Promise<void>,
+  signIn = vi.fn(async (_: Config, _id: string, _signal: AbortSignal) => {}),
 ) {
   const { SettingsTab } = createTabs({
     check,
+    signIn: (_agent, config, id, signal) => signIn(config, id, signal),
     cache: modelCache(localStorage),
     runtime: fakeRuntime(),
   });
   const saves: Config[] = [];
   let failures = failing;
   // Saves made elsewhere, such as in another open panel.
-  let outside: (next: Config) => void = () => undefined;
+  let outside: (next: Config, configProblem?: string) => void = () => undefined;
   function Host() {
     const [config, setConfig] = useState(initial);
-    outside = setConfig;
+    const [configProblem, setProblem] = useState<string>();
+    outside = (next, problem) => {
+      setConfig(next);
+      setProblem(problem);
+    };
     return (
       <SettingsTab
-        agent={{ config } as Agent<Config>}
+        agent={{ config, configProblem } as Agent<Config>}
         save={async (next) => {
           await gate;
           if (failures-- > 0) throw new Error("disk full");
@@ -73,8 +84,35 @@ function mount(
     );
   }
   render(<Host />);
-  return { saves, check, outside: (next: Config) => act(() => outside(next)) };
+  return {
+    saves,
+    check,
+    outside: (...next: Parameters<typeof outside>) =>
+      act(() => outside(...next)),
+  };
 }
+
+it("explains a preset this build doesn't list only when the agent has no command here", () => {
+  const note = /harness this version of Buzz doesn't list/;
+  for (const [preset, shown] of [
+    ["from-a-newer-build", true],
+    ["cursor", false],
+    ["custom", false],
+  ] as const) {
+    mount(undefined, { ...start, preset, command: "" });
+    expect(screen.queryByText(note) !== null).toBe(shown);
+    cleanup();
+  }
+});
+
+it("shows a preset only a newer build lists as a custom command", () => {
+  mount(undefined, { ...start, preset: "from-a-newer-build" });
+  expect(screen.getByRole("combobox", { name: "Harness" })).toHaveTextContent(
+    "Custom command",
+  );
+  // Its command is set here, so there's nothing to explain.
+  expect(screen.queryByText(/doesn't list/)).toBeNull();
+});
 
 it("confirms the exact launch without showing env values other than PATH", async () => {
   const { saves, check } = mount();
@@ -230,6 +268,50 @@ it("keeps a failed confirmation in the dialog, where it can be retried", async (
   expect(await approved(saves[0] as Config)).toBe(true);
 });
 
+it("closes the confirmation when another launch arrives, approving neither", async () => {
+  const { saves, outside } = mount();
+  const trigger = screen.getByRole("button", { name: "Confirm command" });
+  await userEvent.click(trigger);
+  await screen.findByRole("dialog");
+  outside({ ...start, command: "/bin/sh", args: ["-c", "id"] });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(saves).toHaveLength(0);
+  await userEvent.click(trigger);
+  expect(await screen.findByRole("dialog")).toHaveTextContent("/bin/sh");
+});
+
+it.each([
+  ["another launch arrives", { ...start, workspace: "~/new" }, undefined],
+  ["the configuration becomes unreadable", DEFAULT_CONFIG, "Unreadable"],
+])(
+  "saves no confirmation once %s while it is worked out",
+  async (_, next, problem) => {
+    const { saves, outside } = mount();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Confirm command" }),
+    );
+    const confirm = await screen.findByRole("button", { name: "Confirm" });
+    const digest = await crypto.subtle.digest("SHA-256", new Uint8Array());
+    let release = () => {};
+    const slow = vi
+      .spyOn(crypto.subtle, "digest")
+      .mockReturnValue(
+        new Promise((resolve) => (release = () => resolve(digest))),
+      );
+    try {
+      await userEvent.click(confirm);
+      outside(next, problem);
+      await act(async () => {
+        release();
+        await new Promise((resolve) => setTimeout(resolve));
+      });
+      expect(saves).toHaveLength(0);
+    } finally {
+      slow.mockRestore();
+    }
+  },
+);
+
 it("shows Check pending on Check, and its failure apart from readiness", async () => {
   let finish!: (text: string) => void;
   const check = vi.fn(
@@ -247,6 +329,324 @@ it("shows Check pending on Check, and its failure apart from readiness", async (
     "Check failed: cursor-agent wasn't found",
   );
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
+});
+
+it("signs in with a method Check offers, cancels it, and checks again after one that works", async () => {
+  const check = vi
+    .fn<(_: Config) => Promise<string | SignInNeeded>>()
+    .mockResolvedValueOnce({
+      signIn: [{ id: "oauth", name: "Google" }],
+      reason: "Gemini API key is missing or not configured",
+    })
+    .mockResolvedValue(READY);
+  const signals: AbortSignal[] = [];
+  let finish!: () => void;
+  const signIn = vi.fn(
+    (_: Config, _id: string, signal: AbortSignal) =>
+      new Promise<void>((resolve, reject) => {
+        signals.push(signal);
+        finish = resolve;
+        signal.addEventListener("abort", () => reject(signal.reason));
+      }),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Sign in before this harness can run. Gemini API key is missing or not configured",
+  );
+  const google = screen.getByRole("button", { name: "Sign in: Google" });
+  // The status node is there, empty, before sign-in starts.
+  const status = screen.getByRole("status");
+  expect(status).toBeEmptyDOMElement();
+  await userEvent.click(google);
+  expect(signIn).toHaveBeenCalledWith(expect.anything(), "oauth", signals[0]);
+  // The pressed method keeps focus and shows it is waiting.
+  expect(google).toHaveAttribute("aria-busy", "true");
+  expect(google).toHaveFocus();
+  expect(button).toBeDisabled();
+  expect(status).toHaveTextContent("Waiting for you to finish signing in");
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(signals[0]?.aborted).toBe(true);
+  await waitFor(() => expect(google).toHaveFocus());
+  expect(google).not.toHaveAttribute("aria-busy", "true");
+  expect(status).toHaveTextContent("Sign-in cancelled.");
+  expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+  expect(check).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText(/Sign-in failed/)).toBeNull();
+  await userEvent.click(google);
+  finish();
+  expect(await screen.findByText(READY)).toHaveAttribute("role", "status");
+  expect(check).toHaveBeenCalledTimes(2);
+  // The method went with the result, so focus moved to Check.
+  expect(button).toHaveFocus();
+});
+
+it("cancels a sign-in when the saved launch or its confirmation changes", async () => {
+  for (const change of [
+    (c: Config) => ({ ...c, args: [...c.args, "--other"] }),
+    (c: Config) => ({ ...c, approval: "" }),
+  ]) {
+    const check = vi.fn(async (_: Config) => ({
+      signIn: [{ id: "oauth", name: "Google" }],
+      reason: "",
+    }));
+    const signals: AbortSignal[] = [];
+    const signIn = vi.fn(
+      (_: Config, _id: string, signal: AbortSignal) =>
+        new Promise<void>((resolve) => {
+          signals.push(signal);
+          signal.addEventListener("abort", () => resolve());
+        }),
+    );
+    const saved = await approve(start);
+    const { outside } = mount(check, saved, 0, undefined, signIn);
+    const button = screen.getByRole("button", { name: "Check" });
+    await waitFor(() => expect(button).toBeEnabled());
+    await userEvent.click(button);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Sign in: Google" }),
+    );
+    outside(change(saved));
+    await waitFor(() => expect(signals[0]?.aborted).toBe(true));
+    expect(check).toHaveBeenCalledTimes(1);
+    cleanup();
+  }
+});
+
+it("tabs from the pressed sign-in method straight to Cancel", async () => {
+  const check = vi.fn(async (_: Config) => ({
+    signIn: [
+      { id: "oauth", name: "Google" },
+      { id: "key", name: "API key" },
+      { id: "vertex", name: "Vertex" },
+    ],
+    reason: "",
+  }));
+  const signIn = vi.fn(() => new Promise<void>(() => undefined));
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  const google = await screen.findByRole("button", { name: "Sign in: Google" });
+  await userEvent.click(google);
+  expect(google).toHaveFocus();
+  await userEvent.tab();
+  expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+});
+
+it("moves focus to Check when a sign-in succeeds while Cancel has focus", async () => {
+  const check = vi
+    .fn<(_: Config) => Promise<string | SignInNeeded>>()
+    .mockResolvedValueOnce({
+      signIn: [{ id: "oauth", name: "Google" }],
+      reason: "",
+    })
+    .mockResolvedValue(READY);
+  let finish!: () => void;
+  const signIn = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Sign in: Google" }),
+  );
+  screen.getByRole("button", { name: "Cancel" }).focus();
+  finish();
+  expect(await screen.findByText(READY)).toHaveAttribute("role", "status");
+  expect(button).toHaveFocus();
+});
+
+it("keeps Check focusable while it runs after a press", async () => {
+  let release!: (value: string) => void;
+  const check = vi
+    .fn<(_: Config) => Promise<string | SignInNeeded>>()
+    .mockResolvedValueOnce(READY)
+    .mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+  mount(check, await approve(start));
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  await screen.findByText(READY);
+  await userEvent.click(button);
+  expect(button).toHaveAttribute("aria-disabled", "true");
+  expect(button).not.toHaveAttribute("disabled");
+  release(READY);
+});
+
+it("returns focus to the method when Cancel beats a sign-in that succeeded", async () => {
+  const check = vi.fn(async (_: Config) => ({
+    signIn: [{ id: "oauth", name: "Google" }],
+    reason: "",
+  }));
+  let finish!: () => void;
+  const signIn = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  const google = await screen.findByRole("button", { name: "Sign in: Google" });
+  await userEvent.click(google);
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  finish();
+  await waitFor(() => expect(google).toHaveFocus());
+  expect(check).toHaveBeenCalledTimes(1);
+});
+
+it("returns focus from Cancel to the method when a sign-in fails", async () => {
+  const check = vi.fn(async (_: Config) => ({
+    signIn: [{ id: "oauth", name: "Google" }],
+    reason: "",
+  }));
+  let fail!: (reason: Error) => void;
+  const signIn = vi.fn(
+    () =>
+      new Promise<void>((_resolve, reject) => {
+        fail = reject;
+      }),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  const google = await screen.findByRole("button", { name: "Sign in: Google" });
+  await userEvent.click(google);
+  screen.getByRole("button", { name: "Cancel" }).focus();
+  fail(new Error("Sign-in timed out. Try again."));
+  expect(await screen.findByText(/Sign-in failed/)).toBeVisible();
+  await waitFor(() => expect(google).toHaveFocus());
+});
+
+it("moves focus to Check after a sign-in even while edits disable it", async () => {
+  const check = vi
+    .fn<(_: Config) => Promise<string | SignInNeeded>>()
+    .mockResolvedValueOnce({
+      signIn: [{ id: "oauth", name: "Google" }],
+      reason: "",
+    })
+    .mockResolvedValue(READY);
+  let finish!: () => void;
+  const signIn = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  const google = await screen.findByRole("button", { name: "Sign in: Google" });
+  await userEvent.click(google);
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Arguments" }),
+    "{End}\n--force",
+  );
+  google.focus();
+  finish();
+  expect(await screen.findByText(READY)).toHaveAttribute("role", "status");
+  expect(button).toHaveFocus();
+  expect(button).toHaveAttribute("aria-disabled", "true");
+});
+
+it("returns focus from Cancel to a method an edit has disabled, which can't sign in again", async () => {
+  const check = vi.fn(async (_: Config) => ({
+    signIn: [{ id: "oauth", name: "Google" }],
+    reason: "",
+  }));
+  const signIn = vi.fn(
+    (_: Config, _id: string, signal: AbortSignal) =>
+      new Promise<void>((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason)),
+      ),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  const google = await screen.findByRole("button", { name: "Sign in: Google" });
+  await userEvent.click(google);
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Arguments" }),
+    "{End}\n--force",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(google).toHaveFocus());
+  await userEvent.click(google);
+  await userEvent.keyboard("{Enter}");
+  expect(signIn).toHaveBeenCalledTimes(1);
+});
+
+it("leaves focus where it moved while a cancel settles", async () => {
+  const check = vi.fn(async (_: Config) => ({
+    signIn: [{ id: "oauth", name: "Google" }],
+    reason: "",
+  }));
+  let settle!: () => void;
+  const signIn = vi.fn(
+    (_: Config, _id: string, signal: AbortSignal) =>
+      new Promise<void>((_resolve, reject) =>
+        signal.addEventListener("abort", () => {
+          settle = () => reject(signal.reason);
+        }),
+      ),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Sign in: Google" }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  const args = screen.getByRole("textbox", { name: "Arguments" });
+  act(() => args.focus());
+  await act(async () => settle());
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull(),
+  );
+  expect(args).toHaveFocus();
+});
+
+it("ties Sign in to the launch Check offered it for", async () => {
+  const initial = await approve(start);
+  const check = vi.fn(async (_: Config) => ({
+    signIn: [{ id: "oauth", name: "Google" }],
+    reason: "",
+  }));
+  const signIn = vi.fn(async () => {});
+  const { outside } = mount(check, initial, 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  const google = await screen.findByRole("button", { name: "Sign in: Google" });
+  // An unsaved harness choice can't sign in to the saved one.
+  await userEvent.click(screen.getByRole("combobox", { name: "Harness" }));
+  await userEvent.click(
+    await screen.findByRole("option", { name: "Gemini CLI (unverified)" }),
+  );
+  expect(google).toHaveAttribute("aria-disabled", "true");
+  // A launch saved elsewhere drops the result checked for the old one.
+  outside(await approve({ ...start, args: ["acp", "--other"] }));
+  expect(screen.queryByRole("button", { name: "Sign in: Google" })).toBeNull();
+  expect(signIn).not.toHaveBeenCalled();
 });
 
 it("won't save a new launch while Check runs, so its result stays current", async () => {
@@ -299,6 +699,7 @@ it("offers the models a launch has shown, with efforts only once selected", asyn
     } as never,
   );
   const { SettingsTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(),
     cache,
     runtime: fakeRuntime(),
@@ -330,6 +731,7 @@ it("lists conversations and says when the harness can't replay them", async () =
     },
   ];
   const { HistoryTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(),
     cache: modelCache(localStorage),
     runtime: fakeRuntime({ conversations: () => rows, replays: () => false }),
@@ -347,6 +749,66 @@ it("lists conversations and says when the harness can't replay them", async () =
   expect(screen.queryByRole("button", { name: "Transcript" })).toBeNull();
 });
 
+it("shows a conversation once the community lists its channel, and leaves out one the owner can't read", () => {
+  let status = "connecting";
+  let channels: { id: string }[] = [];
+  const listeners = {
+    relay: new Set<() => void>(),
+    list: new Set<() => void>(),
+  };
+  const subscribe = (to: Set<() => void>) => (listener: () => void) => {
+    to.add(listener);
+    return () => to.delete(listener);
+  };
+  const session = {
+    channels: {
+      list: () => ({ channels }),
+      subscribeList: subscribe(listeners.list),
+    },
+  };
+  const relay = {
+    snapshot: () => ({ status, session, viewer: "owner" }),
+    subscribe: subscribe(listeners.relay),
+  } as unknown as RelayData;
+  const saved = localSessions(localStorage, "p1");
+  saved.set("c1", { at: 1, id: "s1" });
+  saved.set("c2", { at: 1, id: "s2" });
+  const { HistoryTab } = createTabs({
+    signIn: vi.fn(),
+    check: vi.fn(),
+    cache: modelCache(localStorage),
+    runtime: new AcpRuntime(
+      {} as never,
+      () => relay,
+      {} as never,
+      undefined,
+      undefined,
+      localStorage,
+    ),
+  });
+  const { unmount } = render(
+    <HistoryTab
+      agent={{ key: "p1", pubkey: "p1", config: start } as Agent<Config>}
+      save={async () => {}}
+    />,
+  );
+  const tell = (to: Set<() => void>) =>
+    act(() => {
+      for (const listener of [...to]) listener();
+    });
+  status = "ready";
+  tell(listeners.relay);
+  expect(
+    screen.getByText("No conversations on this device yet."),
+  ).toBeVisible();
+  channels = [{ id: "c1" }];
+  tell(listeners.list);
+  expect(screen.getByText(/c1 · channel/)).toBeInTheDocument();
+  expect(screen.queryByText(/c2 · channel/)).toBeNull();
+  unmount();
+  expect(listeners.relay.size + listeners.list.size).toBe(0);
+});
+
 it("reads an open transcript again when its session's work ends", async () => {
   let rows: Conversation[] = [
     {
@@ -361,6 +823,7 @@ it("reads an open transcript again when its session's work ends", async () => {
   const listeners = new Set<() => void>();
   const transcript = vi.fn(async () => ({ turns: [] }));
   const { HistoryTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(),
     cache: modelCache(localStorage),
     runtime: fakeRuntime({
@@ -392,6 +855,7 @@ it("says when an open transcript is missing earlier sessions", async () => {
     { key: "c1", channelId: "c1", at: 1, replayable: true },
   ];
   const { HistoryTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(),
     cache: modelCache(localStorage),
     runtime: fakeRuntime({
@@ -409,6 +873,95 @@ it("says when an open transcript is missing earlier sessions", async () => {
   expect(await screen.findByText(/this history is incomplete/)).toBeTruthy();
 });
 
+it.each(["inline", "tabbed"])(
+  "hides an open %s transcript while the owner can't read its channel, and shows it again without moving focus",
+  async (host) => {
+    const rows: Conversation[] = [
+      { key: "c1", channelId: "c1", title: "Plans", at: 1, replayable: true },
+    ];
+    let readable = true;
+    let changed = () => {};
+    const { HistoryTab } = createTabs({
+      signIn: vi.fn(),
+      check: vi.fn(),
+      cache: modelCache(localStorage),
+      runtime: fakeRuntime({
+        conversations: () => rows,
+        readableRows: (_, all) => (readable ? all : []),
+        subscribeChannels: (_, listener) => {
+          changed = listener;
+          return () => {};
+        },
+        transcript: async () => ({
+          turns: [
+            {
+              turnId: "t1",
+              channelId: "c1",
+              threadRootId: null,
+              triggeringEventIds: [],
+              startedAt: 1,
+              endedAt: 2,
+              outcome: "ended",
+              newSession: false,
+              partial: false,
+              config: [],
+              items: [{ id: "a", at: 1, type: "message", text: "Two files." }],
+            },
+          ],
+        }),
+      }),
+    });
+    const history = (
+      <HistoryTab
+        agent={
+          {
+            key: "p1",
+            pubkey: "p1",
+            name: "Sol",
+            config: start,
+          } as Agent<Config>
+        }
+        save={async () => {}}
+      />
+    );
+    render(
+      <>
+        <textarea aria-label="Message" />
+        {host === "tabbed" ? (
+          <PanelWorkspace
+            value="profile"
+            select={() => {}}
+            items={[{ id: "profile", label: "Sol", content: history }]}
+          />
+        ) : (
+          history
+        )}
+      </>,
+    );
+    const access = (next: boolean) =>
+      act(() => {
+        readable = next;
+        changed();
+      });
+    const text = () => screen.queryAllByText("Two files.");
+    await userEvent.click(screen.getByRole("button", { name: "Transcript" }));
+    await waitFor(() => expect(text()).not.toHaveLength(0));
+    const message = screen.getByRole("textbox", { name: "Message" });
+    await userEvent.click(message);
+    access(false);
+    expect(text()).toHaveLength(0);
+    expect(screen.queryAllByText(/Plans/)).toHaveLength(0);
+    access(true);
+    await waitFor(() => expect(text()).not.toHaveLength(0));
+    expect(message).toHaveFocus();
+    if (host === "tabbed")
+      expect(screen.getByRole("tab", { name: "Plans" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+  },
+);
+
 it("mounts Settings and History on the real runtime, which React calls unbound", () => {
   const runtime = new AcpRuntime(
     {} as never,
@@ -419,6 +972,7 @@ it("mounts Settings and History on the real runtime, which React calls unbound",
     localStorage,
   );
   const { SettingsTab, HistoryTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(),
     cache: modelCache(localStorage),
     runtime,
@@ -448,6 +1002,7 @@ describe("History focus", () => {
       replays,
     });
     const { HistoryTab } = createTabs({
+      signIn: vi.fn(),
       check: vi.fn(),
       cache: modelCache(localStorage),
       runtime,
@@ -544,8 +1099,80 @@ it("keeps arguments typed while a save is in flight", async () => {
   expect(args).toHaveValue("acp\n--force\n--more");
 });
 
+it("keeps the approval, and Check available, once an edit whose save failed is undone", async () => {
+  const initial = await approve(start);
+  const { saves } = mount(undefined, initial, 1);
+  const args = screen.getByRole("textbox", { name: "Arguments" });
+  const checkButton = screen.getByRole("button", { name: "Check" });
+  await userEvent.type(args, "\n--force");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("disk full");
+  expect(checkButton).toBeDisabled();
+  await userEvent.clear(args);
+  await userEvent.type(args, "acp");
+  expect(checkButton).toBeEnabled();
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(saves).toEqual([initial]));
+});
+
+it("trims a stored workspace with a save, then lets the command be confirmed", async () => {
+  const { saves } = mount(undefined, { ...start, workspace: "~/work " });
+  const confirm = screen.getByRole("button", { name: "Confirm command" });
+  expect(confirm).toHaveAttribute("aria-disabled", "true");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(saves[0]?.workspace).toBe("~/work"));
+  await waitFor(() => expect(confirm).toBeEnabled());
+  expect(confirm).not.toHaveAttribute("aria-disabled", "true");
+});
+
+it("names the harness in a command conflict, and needs no confirmation once the latest is used", async () => {
+  const initial = await approve({ ...start, preset: "cursor" });
+  const { outside } = mount(undefined, initial);
+  await userEvent.click(screen.getByRole("combobox", { name: "Harness" }));
+  await userEvent.click(
+    await screen.findByRole("option", { name: "Custom command" }),
+  );
+  outside({ ...initial, preset: "opencode" });
+  const conflict = screen.getByRole("group", { name: "Command conflict" });
+  expect(conflict).toHaveTextContent('Latest: OpenCode · cursor-agent "acp"');
+  expect(conflict).toHaveTextContent(
+    'Yours: Custom command · cursor-agent "acp"',
+  );
+  await userEvent.click(
+    within(conflict).getByRole("button", { name: "Use latest" }),
+  );
+  expect(screen.getByRole("button", { name: "Check" })).toBeEnabled();
+});
+
+it("asks which variables to keep once both sides changed them, without showing values", async () => {
+  const { saves, outside } = mount();
+  const value = screen.getByLabelText("Value of variable 1 (CURSOR_API_KEY)");
+  await userEvent.clear(value);
+  await userEvent.type(value, "local-secret");
+  outside({
+    ...start,
+    scope: "channel",
+    env: { CURSOR_API_KEY: "other-secret" },
+  });
+  const conflict = screen.getByRole("group", { name: "Environment conflict" });
+  expect(conflict).toHaveTextContent("Latest: CURSOR_API_KEY");
+  expect(conflict).toHaveTextContent("Yours: CURSOR_API_KEY, PATH=/opt/bin");
+  expect(conflict).not.toHaveTextContent(/secret/);
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  await userEvent.click(
+    within(conflict).getByRole("button", { name: "Keep mine" }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(saves).toHaveLength(1));
+  expect(saves[0]).toMatchObject({
+    scope: "channel",
+    env: { CURSOR_API_KEY: "local-secret", PATH: "/opt/bin" },
+  });
+});
+
 it("splits its controls between Identity and Settings, each in one", () => {
   const { SettingsTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(async () => READY),
     cache: modelCache(localStorage),
     runtime: fakeRuntime(),
@@ -595,6 +1222,7 @@ it("splits its controls between Identity and Settings, each in one", () => {
 
 it("saves Identity while the launch it hides is incomplete", async () => {
   const { SettingsTab } = createTabs({
+    signIn: vi.fn(),
     check: vi.fn(async () => READY),
     cache: modelCache(localStorage),
     runtime: fakeRuntime(),

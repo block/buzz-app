@@ -284,15 +284,94 @@
 .rowName {
   font-weight: var(--font-weight-semibold);
 }
-/* A leading avatar spans the name and hint lines. */
-.row[data-avatar] {
-  grid-template-columns: auto minmax(0, 1fr);
-  column-gap: var(--space-2);
-  align-items: center;
-}
-.rowAvatar {
+.integration {
   display: flex;
-  grid-row: span 2;
+  min-inline-size: 0;
+  gap: var(--space-3);
+  align-items: center;
+  text-align: start;
+}
+.brand {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: var(--space-8);
+  block-size: var(--space-8);
+  border-radius: var(--radius-chip);
+  overflow: hidden;
+  color: var(--text-standard);
+  background: var(--surface-inset);
+}
+.brand[data-brand="github"] {
+  background: var(--surface-inverse);
+  color: var(--text-inverse);
+}
+.brand[data-brand="buildkite"] {
+  background: var(--surface-categorical-green);
+  padding: var(--space-1);
+}
+.brand[data-brand="datadog"] {
+  background: var(--surface-categorical-purple);
+  padding: var(--space-1);
+}
+.brand[data-compact] {
+  inline-size: var(--space-5);
+  block-size: var(--space-5);
+  border-radius: var(--radius-chip);
+  padding: 0;
+}
+.brand img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+}
+.integrationText {
+  display: grid;
+  flex: 1;
+  min-inline-size: 0;
+  gap: var(--space-half);
+}
+.integrationName {
+  @apply text-body;
+  font-weight: var(--type-weight-medium);
+  overflow-wrap: anywhere;
+}
+.integrationMeta {
+  @apply text-caption;
+  display: flex;
+  align-items: center;
+  min-inline-size: 0;
+  gap: var(--space-1);
+  color: var(--text-metadata);
+}
+.byline,
+.summary,
+.integration[data-compact] .integrationName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.byline {
+  flex: 0 1 auto;
+}
+.summary {
+  flex: 1;
+}
+.sourceKey {
+  margin-inline-start: auto;
+  white-space: nowrap;
+}
+.integration[data-compact] {
+  gap: var(--space-2);
+}
+.integration[data-compact] .integrationText {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.integration[data-compact] .integrationMeta {
+  max-inline-size: 40%;
+  flex-shrink: 0;
 }
 .identity {
   display: inline-flex;
@@ -404,6 +483,8 @@ summary.sectionTitle {
 }
 .delivery {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
   gap: var(--space-3);
   padding: var(--space-4);
   border: 1px solid var(--border-standard);
@@ -589,4 +670,15 @@ summary.sectionTitle {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-4);
+}
+
+.testPost {
+  @apply text-body-sm;
+  background: var(--surface-inset);
+  border-radius: var(--radius-row);
+  padding: var(--space-3);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-block-size: 12rem;
+  overflow-y: auto;
 }

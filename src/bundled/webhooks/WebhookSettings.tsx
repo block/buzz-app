@@ -35,6 +35,7 @@ import { Select } from "../../shared/design-system/ui/Select";
 import { CopyLabel, useCopyFeedback } from "../../shared/CopyFeedback";
 import type { AgentKeys } from "./agent-keys";
 import type { CreateTrigger } from "./create-trigger";
+import { TestChannel, canTestInPlace } from "./TestChannel";
 import { MessageDataPreview } from "./MessageDataPreview";
 import { ExpressionFields } from "./ExpressionFields";
 import { choices } from "./fields";
@@ -65,7 +66,7 @@ import {
   useChannelNames,
   useIdentities,
 } from "./integrations";
-import { IdentityName, OwnerName, RowAvatar } from "./IdentityName";
+import { IntegrationRow, ProviderMark } from "./IntegrationRow";
 import { summarizeFilter } from "./filters";
 import {
   DEFAULT_EXPRESSIONS,
@@ -501,6 +502,7 @@ function WebhookUrl({
 }
 
 function Form({
+  active,
   gateway,
   host,
   keys,
@@ -511,6 +513,7 @@ function Form({
   sources,
   openDetail,
 }: Shared & {
+  active: boolean;
   community: string;
   session: Session;
   sources: readonly Integration[] | undefined;
@@ -707,6 +710,8 @@ function Form({
   const disabled = busy || (!shared && !authorize) || !complete;
 
   if (registered && provider) {
+    const inlineTest =
+      test && mode === "channel_subscriptions" && canTestInPlace(session);
     const needsSecret =
       provider.secret === "optional" || provider.secret === "after";
     return (
@@ -760,7 +765,14 @@ function Form({
                 Secret saved. It can't be read back.
               </p>
             )}
-            {mode === "channel_subscriptions" ? (
+            {inlineTest ? (
+              <TestChannel
+                active={active}
+                session={session}
+                agent={registered.agent}
+                provider={provider.id}
+              />
+            ) : mode === "channel_subscriptions" ? (
               <ChannelGuide
                 session={session}
                 agent={registered.agent}
@@ -777,7 +789,8 @@ function Form({
                 Channel filters won’t apply.
               </p>
             )}
-            {expressions.messageData.trim() &&
+            {!inlineTest &&
+              expressions.messageData.trim() &&
               (!shared || session.profiles.owner?.(registered.agent)) && (
                 <MessageDataPreview
                   provider={provider.id}
@@ -832,9 +845,17 @@ function Form({
           variant="field"
           value={providerId}
           disabled={bound}
-          groups={choices(
-            providers.map((entry) => [entry.id, entry.name] as const),
-          )}
+          leading={<ProviderMark provider={providerId} compact />}
+          groups={[
+            {
+              label: "",
+              options: providers.map((entry) => ({
+                value: entry.id,
+                label: entry.name,
+                leading: <ProviderMark provider={entry.id} compact />,
+              })),
+            },
+          ]}
           onValueChange={(id) =>
             chooseProvider(providers.find((entry) => entry.id === id))
           }
@@ -898,7 +919,9 @@ function Form({
             ? "A Buzz admin must provision this agent and authorize you on the gateway. You’ll manage the registration. Agents without a verified owner post plain text."
             : "Buzz creates a sender owned by your account."}{" "}
           {test
-            ? "The test label doesn’t make it private. Limit events at the source and use a private channel."
+            ? mode === "channel_subscriptions" && canTestInPlace(session)
+              ? "Limit events at the source. You can create a temporary private channel in Verify. Other eligible channels can still subscribe."
+              : "The test label doesn’t make it private. Limit events at the source and use a private channel."
             : mode === "channel_subscriptions"
               ? channelAccess(policy)
               : "The provider chooses the channel. Channel subscriptions and filters are ignored."}
@@ -1077,6 +1100,7 @@ function useSubscribedChannels(session: Session, agent: string) {
 
 function IntegrationDetail({
   session,
+  identity,
   gateway,
   relay,
   integration,
@@ -1086,6 +1110,7 @@ function IntegrationDetail({
   reload,
 }: {
   session: Session;
+  identity: ReturnType<typeof useIdentities>;
   gateway: Gateway;
   relay: string;
   integration: Readonly<{
@@ -1112,10 +1137,6 @@ function IntegrationDetail({
     session,
     integration.agent,
   );
-  const identity = useIdentities(session, [
-    integration.owner,
-    integration.agent,
-  ]);
   const source = identity(integration.agent, integration.name, true);
   const channelName = useChannelNames(
     session.channels,
@@ -1143,19 +1164,16 @@ function IntegrationDetail({
   return (
     <section aria-label="Integration detail" className={styles.form}>
       <header className={styles.paneHeader}>
-        <h3 className={styles.paneTitle}>{source.name}</h3>
-        <p className={styles.hint}>
-          {owned ? (
-            "Managed by you"
-          ) : (
-            <OwnerName
-              viewer={session.viewer}
-              owner={integration.owner}
-              identity={identity}
-            />
-          )}{" "}
-          · source agent <IdentityName identity={source} />
-        </p>
+        <IntegrationRow
+          heading
+          source={source}
+          name={integration.name}
+          provider={integration.provider}
+          viewer={session.viewer}
+          owner={integration.owner}
+          identity={identity}
+          managed={owned}
+        />
         {!owned && (
           <p className={styles.help}>
             The webhook admin can view the webhook URL, edit settings and delete
@@ -1449,10 +1467,10 @@ function Webhooks({
         !archived.has(source.agent) &&
         source.owner !== session.viewer,
     );
-  const identity = useIdentities(
-    session,
-    [...mine, ...others].flatMap((entry) => [entry.owner, entry.agent]),
-  );
+  const identity = useIdentities(session, [
+    mine.length ? session.viewer : undefined,
+    ...[...mine, ...others].flatMap((entry) => [entry.owner, entry.agent]),
+  ]);
   // Only a source profile's name labels an integration, so registrations
   // without one stay apart by their source agent's key.
   const source = (entry: { agent: string; name: string | undefined }) =>
@@ -1572,25 +1590,18 @@ function Webhooks({
               <button
                 type="button"
                 className={styles.row}
-                data-avatar=""
                 aria-current={current === integration || undefined}
                 onClick={() => setSelected(integration.id)}
               >
-                <RowAvatar identity={source(integration)} />
-                <span className={styles.rowName}>
-                  {source(integration).name}
-                </span>
-                <span className={styles.hint}>
-                  {listed.has(integration.agent) ? (
-                    "Managed by you"
-                  ) : (
-                    <OwnerName
-                      viewer={session.viewer}
-                      owner={integration.owner}
-                      identity={identity}
-                    />
-                  )}
-                </span>
+                <IntegrationRow
+                  source={source(integration)}
+                  name={integration.name}
+                  provider={integration.provider}
+                  viewer={session.viewer}
+                  owner={integration.owner}
+                  identity={identity}
+                  managed={listed.has(integration.agent)}
+                />
               </button>
             </li>
           ))}
@@ -1629,6 +1640,7 @@ function Webhooks({
       >
         <Form
           key={draft}
+          active={creating}
           session={session}
           sources={sources?.filter(
             (source) =>
@@ -1658,6 +1670,7 @@ function Webhooks({
         <IntegrationDetail
           key={current.id}
           session={session}
+          identity={identity}
           gateway={gateway}
           relay={relay}
           integration={current}

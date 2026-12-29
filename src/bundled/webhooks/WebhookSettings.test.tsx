@@ -1102,13 +1102,8 @@ it("lists gateway integrations and shows their webhook URLs and channels", async
   expect(within(detail).getByRole("heading", { level: 3 }).textContent).toBe(
     "Deploys",
   );
-  expect(
-    within(detail).getByText(
-      (_, element) =>
-        element?.tagName === "P" &&
-        shown(element) === "Managed by you · source agent Deploys",
-    ),
-  ).toBeTruthy();
+  within(detail).getByText("Managed by you");
+  within(detail).getByText(must(abbreviatedPublicKey(OTHER)));
   const url = within(detail).getByRole<HTMLInputElement>("textbox", {
     name: "Webhook URL",
   });
@@ -1190,13 +1185,7 @@ it("tells apart same-provider integrations whose source profiles have no name", 
     .sort((a, b) => a.localeCompare(b));
   expect(listedRows()).toEqual(keys.map((key) => `${key}Managed by you`));
   const detail = screen.getByRole("region", { name: "Integration detail" });
-  expect(
-    within(detail).getByText(
-      (_, element) =>
-        element?.tagName === "P" &&
-        shown(element) === `Managed by you · source agent ${keys[0]}`,
-    ),
-  ).toBeTruthy();
+  within(detail).getByRole("heading", { name: must(keys[0]) });
 });
 
 it("adds a newly created webhook to the list", async () => {
@@ -1295,13 +1284,8 @@ it("lists other people's integrations read-only after yours and hides deleted an
 
   fireEvent.click(must(rows[2]));
   const detail = screen.getByRole("region", { name: "Integration detail" });
-  expect(
-    within(detail).getByText(
-      (_, element) =>
-        element?.tagName === "P" &&
-        shown(element) === "Owner Rowan · source agent Deploys",
-    ),
-  ).toBeTruthy();
+  within(detail).getByRole("heading", { name: "Deploys" });
+  within(detail).getByText("Rowan");
   expect(
     within(detail).getByText(
       "The webhook admin can view the webhook URL, edit settings and delete the webhook.",
@@ -1886,8 +1870,120 @@ it("labels live tests at registration and offers cleanup instead of sharing", as
   fireEvent.click(screen.getByRole("button", { name: "Save secret" }));
   await screen.findByText(/After testing/);
   expect(
+    screen.queryByRole("button", { name: "Create test channel" }),
+  ).toBeNull();
+  expect(
     screen.queryByRole("button", { name: "Copy channel instructions" }),
   ).toBeNull();
+});
+
+it("creates one private temporary channel, verifies its own sender inline and ends the test", async () => {
+  const { session, outbox, memberAdministration, webhookGateway } =
+    await setup();
+  const id = "99e68ce3-06e0-418c-942a-7e7f238f16c0";
+  const room = {
+    id,
+    visibility: "public",
+    ttlSeconds: 86400,
+    name: "test",
+    channelType: "stream",
+    members: [VIEWER],
+  };
+  const createChannel = vi.fn(async () => id);
+  const archive = vi
+    .fn(async () => {})
+    .mockRejectedValueOnce(new Error("Archive unconfirmed"));
+  const listeners = new Set<() => void>();
+  const post = { channelId: id, authorId: AGENT, content: "Build completed" };
+  let view: { status: string; rows: object[] } = {
+    status: "ready",
+    rows: [
+      { ...post, signerId: OTHER },
+      { ...post, channelId: "other" },
+      { ...post, delivery: "sending" },
+    ],
+  };
+  Object.assign(session, {
+    channelCreation: { available: true, create: createChannel },
+    channelLifecycle: { available: true, run: archive },
+  });
+  Object.assign(session.channels, {
+    list: () => ({ status: "ready", channels: [room] }),
+    window: () => view,
+    ensure: () => {},
+    subscribeWindow: (_id: string, notify: () => void) => {
+      listeners.add(notify);
+      return () => listeners.delete(notify);
+    },
+  });
+  const revisions: Artifact[] = [];
+  Object.assign(session, {
+    readRemote: async ([filter]: { artifact?: string }[]) =>
+      filter?.artifact === "history" ? revisions : [],
+  });
+  Object.assign(outbox, {
+    send: (event: Artifact) => {
+      revisions.push({ ...event, id: String(revisions.length + 1) });
+      return String(revisions.length);
+    },
+  });
+  let operation: object | undefined;
+  const roles: Record<string, string> = {};
+  Object.assign(memberAdministration, {
+    snapshot: () => ({ status: "ready", authority: { roles }, operation }),
+    run: vi.fn(
+      async (_id: string, change: { pubkey: string; role: string }) => {
+        operation = { change, status: "confirmed" };
+        roles[change.pubkey] = change.role;
+      },
+    ),
+  });
+  fireEvent.click(screen.getByRole("radio", { name: "Live test" }));
+  create();
+  fireEvent.change(await screen.findByLabelText("Signing secret"), {
+    target: { value: "example" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save secret" }));
+  const click = async (name: string) =>
+    fireEvent.click(await screen.findByRole("button", { name }));
+  await click("Create test channel");
+  await screen.findByRole("alert");
+  expect(createChannel).toHaveBeenCalledWith(
+    expect.objectContaining({ visibility: "private", ttlSeconds: 86400 }),
+  );
+  expect(memberAdministration.run).not.toHaveBeenCalled();
+  expect(revisions).toHaveLength(0);
+  room.visibility = "private";
+  await click("Retry setup");
+  await screen.findByText(/Waiting for the first post/);
+  expect(createChannel).toHaveBeenCalledTimes(1);
+  expect(roles[AGENT]).toBe("member");
+  expect(revisions[0]?.tags).toEqual(
+    expect.arrayContaining([
+      ["p", AGENT],
+      ["h", id],
+      ["op", "create"],
+    ]),
+  );
+  expect(JSON.parse(must(revisions[0]).content)).toMatchObject({
+    filter: "true",
+  });
+  expect(screen.queryByText(post.content)).toBeNull();
+  act(() => {
+    view = { ...view, rows: [post] };
+    for (const notify of listeners) notify();
+  });
+  await screen.findByText(post.content);
+  await click("End test");
+  await click("Unsubscribe and archive");
+  await screen.findByText("Archive unconfirmed");
+  await click("Retry cleanup");
+  await screen.findByText(/Test channel archived/);
+  expect(roles[AGENT]).toBe("remove");
+  expect(revisions).toHaveLength(2);
+  expect(revisions[1]?.tags).toContainEqual(["op", "delete"]);
+  expect(archive).toHaveBeenCalledWith("archive", id, expect.any(AbortSignal));
+  expect(webhookGateway.deleteIntegration).not.toHaveBeenCalled();
 });
 
 it("uses an authorized existing source without generating a personal one or copying secrets", async () => {

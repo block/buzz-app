@@ -1234,7 +1234,8 @@ the decision; agents can read recent decisions with `smart_routing_log`.
 
 In the channel header, open **Webhooks**. A channel manager can choose **Add
 subscription**, search by integration or owner, and choose which updates to
-receive. Check the sender before subscribing. Buzz adds its agent as a channel
+receive. Check the name and owner before subscribing. A logo can come from
+the sender’s name. Buzz adds its agent as a channel
 member. For Buildkite, paste a pipeline URL or slug, optionally enter a branch,
 and choose a result. **All events** can be noisy. Choose **Subscribe** and
 check the next matching event. To change or remove it, open the subscription
@@ -1252,8 +1253,19 @@ provision it, authorize you on the gateway and give you its public key.
 **Reusable integration** lets multiple channels subscribe where the agent
 allows invitations. Limit sensitive events at the service. **Live test** adds
 a name prefix and puts the sender under **Show tests** in channels. It uses
-real events with the same access rules. Use a private channel and remove the
-webhook from both services after testing.
+real events with the same access rules.
+
+For a live test, choose **Create test channel** in **Verify**. Buzz creates
+a private channel and subscribes it to all events from this sender. Trigger
+an event at the service and watch for the first post in setup. If the
+button is unavailable, use **Show tests** to subscribe a private channel
+yourself. For webhooks that choose their own destination, send the event
+to a private channel the sender has joined.
+
+Disable the webhook at the service, then choose **End test** to unsubscribe
+and archive the temporary channel. It also archives after one day without
+activity. Archiving keeps existing messages. To remove the registration
+from Buzz, choose **View webhook** and **Delete**.
 
 For Buildkite, create one webhook per organization. Paste the URL into
 Buildkite, enable HMAC signatures and select only `build.finished`. Save its

@@ -9,7 +9,7 @@ export function IdentityAvatar({
   size,
 }: {
   identity: Identity;
-  size: "tiny" | "small";
+  size: "tiny" | "compact" | "small";
 }) {
   return (
     <Avatar
@@ -19,15 +19,6 @@ export function IdentityAvatar({
       size={size}
       shape={identity.agent ? "squircle" : "circle"}
     />
-  );
-}
-
-/** An integration row's leading source-agent avatar, beside its name and hint. */
-export function RowAvatar({ identity }: { identity: Identity }) {
-  return (
-    <span className={styles.rowAvatar}>
-      <IdentityAvatar identity={identity} size="small" />
-    </span>
   );
 }
 

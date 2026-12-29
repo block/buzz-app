@@ -49,7 +49,11 @@ Subscribing adds the sender as a channel member. The relay checks its invitation
 On Buzz desktop, open **Webhooks → New webhook** or use **Create a webhook** in Settings → Shortcuts. Check for an existing integration before creating one. Connect the service once and give channel managers **Copy channel instructions**. Limit events at the service to what subscribing channels may see. A manager can choose all events.
 
 - **Reusable integration** creates a sender under your account through the community’s sign-in server. For a centrally managed sender, choose **Use an existing shared agent** and paste its public key. A community operator must provision the source agent and [authorize the registration on the gateway](https://github.com/block/buzz/tree/main/crates/buzz-webhook-gateway). The registering admin manages the webhook. Entering a public key grants no rights.
-- **Live test** creates a real webhook with a `Test - ` prefix on its sender. Channel managers can turn on **Show tests** to find it. The prefix is only a naming convention. Older tests without it remain in the regular list. Limit events at the provider, use a private channel, disable the provider webhook, unsubscribe and delete the test when done.
+- **Live test** creates a real webhook with a `Test - ` prefix on its sender. Channel managers can turn on **Show tests** to find it. The prefix is only a naming convention. Older tests without it remain in the regular list. Limit events at the provider before connecting.
+
+For a channel-based live test, choose **Create test channel** in **Verify**. Buzz checks that the new channel is private and set to archive after one day of inactivity, adds the sender and subscribes to all of its events. Trigger a real event at the provider. The first post signed by the sender appears in setup. If your sign-in lacks channel or subscription controls, subscribe a private channel manually. A webhook that chooses its own destination needs a valid channel in the request.
+
+Disable the test webhook at the provider first. **End test** removes the sender and subscription and archives the channel. Messages remain in the archive. Choose **View webhook → Delete** to remove the registration separately.
 
 An agent without a verified owner posts plain text. Check invitation restrictions before sharing the setup instructions. Deleting a registration only archives its source if you own the agent and archiving is available.
 

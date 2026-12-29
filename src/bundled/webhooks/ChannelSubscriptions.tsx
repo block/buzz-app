@@ -28,7 +28,8 @@ import {
 } from "../../shared/identity/public-key";
 import { FilterEditor } from "./FilterEditor";
 import { type GatewayHost, useGateway } from "./gateway";
-import { OwnerName, RowAvatar } from "./IdentityName";
+import { OwnerName } from "./IdentityName";
+import { IntegrationRow } from "./IntegrationRow";
 import {
   ownerLabel,
   useIdentities,
@@ -178,11 +179,35 @@ function ChannelSubscriptions({
   const alreadyMember =
     roles.status === "ready" && !!roles.authority.roles[chosen];
   const blocked = !alreadyMember && policy === "nobody";
-  const options = available.map((entry) => ({
-    key: entry.agent,
-    label: `${sourceOf(entry.agent).name} (${ownerLabel(session.viewer, entry.owner, identity)})`,
-  }));
+  const nameCounts = new Map<string, number>();
+  const options = available.map((entry) => {
+    const source = identity(entry.agent, entry.name, true);
+    nameCounts.set(source.name, (nameCounts.get(source.name) ?? 0) + 1);
+    return {
+      key: entry.agent,
+      source,
+      entry,
+      label: `${source.name} (${ownerLabel(session.viewer, entry.owner, identity)})`,
+    };
+  });
   const selectedOption = options.find((item) => item.key === chosen);
+
+  function optionRow(item: (typeof options)[number], compact = false) {
+    return (
+      <IntegrationRow
+        source={item.source}
+        name={item.entry.name}
+        owner={item.entry.owner}
+        viewer={session.viewer}
+        identity={identity}
+        compact={compact}
+        showKey={
+          !compact &&
+          (!item.entry.owner || nameCounts.get(item.source.name) !== 1)
+        }
+      />
+    );
+  }
 
   const readOnly = !members.available
     ? NO_MEMBER_CHANGES
@@ -359,7 +384,6 @@ function ChannelSubscriptions({
                   <button
                     type="button"
                     className={styles.row}
-                    data-avatar=""
                     aria-current={active || undefined}
                     disabled={!!busy}
                     onClick={() => {
@@ -367,16 +391,14 @@ function ChannelSubscriptions({
                       setNotice("");
                     }}
                   >
-                    <RowAvatar identity={source} />
-                    <span className={styles.rowName}>{source.name}</span>
-                    <span className={styles.hint}>
-                      <OwnerName
-                        viewer={session.viewer}
-                        owner={integration?.owner}
-                        identity={identity}
-                      />{" "}
-                      · {summarizeFilter(subscription.filter)}
-                    </span>
+                    <IntegrationRow
+                      source={source}
+                      name={integration?.name}
+                      viewer={session.viewer}
+                      owner={integration?.owner}
+                      identity={identity}
+                      summary={summarizeFilter(subscription.filter)}
+                    />
                   </button>
                 </li>
               );
@@ -474,7 +496,9 @@ function ChannelSubscriptions({
                     }}
                   >
                     <Combobox.Trigger label="Integration" disabled={!!busy}>
-                      {selectedOption?.label ?? "Choose an integration"}
+                      {selectedOption
+                        ? optionRow(selectedOption, true)
+                        : "Choose an integration"}
                     </Combobox.Trigger>
                     <Combobox.Popup
                       search
@@ -487,9 +511,8 @@ function ChannelSubscriptions({
                             key={item.key}
                             aria-label={item.label}
                             value={item}
-                            description={abbreviatedPublicKey(item.key)}
                           >
-                            {item.label}
+                            {optionRow(item)}
                           </Combobox.Item>
                         )}
                       </Combobox.List>

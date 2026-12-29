@@ -1358,6 +1358,8 @@ function MentionsDialog({
   const [notice, setNotice] = useState("");
   const [loadError, setLoadError] = useState("");
   useEffect(() => {
+    // Nothing here can change until the rename is checked, so don't read it.
+    if (elsewhere) return;
     const controller = new AbortController();
     details.load(id, controller.signal).then(
       (loaded) => {
@@ -1373,7 +1375,7 @@ function MentionsDialog({
       },
     );
     return () => controller.abort();
-  }, [details, id]);
+  }, [details, id, elsewhere]);
   // People paste `@Handle`; the relay stores it bare and lowercase.
   const next = handle.trim().replace(/^@+/, "").toLowerCase();
   const handleError =
@@ -1388,13 +1390,20 @@ function MentionsDialog({
     // Whatever Check settles, the form then shows the group as it is now,
     // never the values of a change it has let go of.
     const reseed = (current: ChannelDetails) => {
+      setLoadError("");
       setBase(current);
       setHandle(current.handle ?? "");
       setMentionable(!!current.mentionable);
     };
     try {
       const confirmed = await details.check(id);
-      if (confirmed?.handle && confirmed.handle !== sent) {
+      // Before the settings load, the earlier handle is unknown. Only turning
+      // mentions on can have changed it.
+      if (
+        confirmed?.handle &&
+        confirmed.handle !== sent &&
+        (sent !== undefined || attempt?.draft.mentionable)
+      ) {
         reseed(confirmed);
         setNotice(`Saved. This group's handle is now @${confirmed.handle}.`);
         setPending(false);
@@ -1501,69 +1510,70 @@ function MentionsDialog({
         </>
       }
     >
-      {loadError ? (
-        <p role="alert" className="text-body-sm">
-          {loadError}
-        </p>
-      ) : !base ? (
-        <LoadingRegion
-          statusVisibility="screen-reader"
-          pending
-          label="Loading settings…"
-        >
-          {null}
-        </LoadingRegion>
-      ) : (
-        <form
-          className={styles.stack}
-          onSubmit={(event) => {
-            event.preventDefault();
-            void save();
-          }}
-        >
-          {unconfirmed && (
-            <p role="status" className="text-body-sm text-subtle">
-              {elsewhere
-                ? "A rename of this group may have been saved. Check it there before changing mention settings."
-                : "The change may have been saved. Check it before trying again. Checking never sends it again."}
-            </p>
-          )}
-          {error && (
-            <p role="alert" className="text-body-sm">
-              {error}
-            </p>
-          )}
-          {notice && (
-            <p role="status" className="text-body-sm">
-              {notice}
-            </p>
-          )}
-          <SettingsGroup layout="form">
-            <SwitchPreferenceRow
-              label="Anyone can mention this group"
-              checked={mentionable}
-              disabled={pending || unconfirmed}
-              onCheckedChange={setMentionable}
-            />
-            <Field
-              label="Handle"
-              description={
-                next && !handleError
-                  ? `People mention it as @${next}.`
-                  : "Lowercase letters, numbers and hyphens."
-              }
-              error={handleError || undefined}
-            >
-              <Input
-                value={handle}
-                maxLength={65}
+      <div className={styles.stack}>
+        {unconfirmed && (
+          <p role="status" className="text-body-sm text-subtle">
+            {elsewhere
+              ? "A rename of this group may have been saved. Check it there before changing mention settings."
+              : "The change may have been saved. Check it before trying again. Checking never sends it again."}
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="text-body-sm">
+            {error}
+          </p>
+        )}
+        {notice && (
+          <p role="status" className="text-body-sm">
+            {notice}
+          </p>
+        )}
+        {elsewhere ? null : loadError ? (
+          <p role="alert" className="text-body-sm">
+            {loadError}
+          </p>
+        ) : !base ? (
+          <LoadingRegion
+            statusVisibility="screen-reader"
+            pending
+            label="Loading settings…"
+          >
+            {null}
+          </LoadingRegion>
+        ) : (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void save();
+            }}
+          >
+            <SettingsGroup layout="form">
+              <SwitchPreferenceRow
+                label="Anyone can mention this group"
+                checked={mentionable}
                 disabled={pending || unconfirmed}
-                onChange={(event) => setHandle(event.target.value)}
+                onCheckedChange={setMentionable}
               />
-            </Field>
-          </SettingsGroup>
-        </form>
-      )}
+              <Field
+                label="Handle"
+                description={
+                  next && !handleError
+                    ? `People mention it as @${next}.`
+                    : "Lowercase letters, numbers and hyphens."
+                }
+                error={handleError || undefined}
+              >
+                <Input
+                  value={handle}
+                  maxLength={65}
+                  disabled={pending || unconfirmed}
+                  onChange={(event) => setHandle(event.target.value)}
+                />
+              </Field>
+            </SettingsGroup>
+          </form>
+        )}
+      </div>
     </Dialog>
   );
 }

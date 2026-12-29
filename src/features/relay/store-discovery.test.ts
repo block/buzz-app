@@ -2148,7 +2148,7 @@ it("finds the community's groups oldest first without listing them", async () =>
   ).toBe(false);
 });
 
-it.each(["access loss", "second access loss", "failed read"])(
+it.each(["access loss", "second access loss", "failed read", "one group"])(
   "restarts a group listing once after losing another channel: %s",
   async (then) => {
     const h = setup({}, { groups: true });
@@ -2167,8 +2167,12 @@ it.each(["access loss", "second access loss", "failed read"])(
       ["public"],
       ["t", "group"],
     ]);
-    const listing = { "#t": ["group"], limit: 100 };
-    const done = h.channels.findGroups?.();
+    // A restart asks for the same groups as the first attempt.
+    const only = then === "one group" ? { ids: [id] } : undefined;
+    const listing = only
+      ? { "#t": ["group"], "#d": [id], limit: 1 }
+      : { "#t": ["group"], limit: 100 };
+    const done = h.channels.findGroups?.(only);
     assert.exists(done);
     const outcome = done.then(
       (groups) => groups.map((found) => found.id),

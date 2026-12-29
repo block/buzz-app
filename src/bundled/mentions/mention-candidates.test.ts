@@ -354,6 +354,14 @@ it("says an agent outside a DM that adds agents is not in it, and a person is no
   expect(outsideMentionDetail(dm)).toBe("Not in DM · Will not be notified");
 });
 
+it("names a New message's channel, once its members are known", () => {
+  const dm = { channelType: "dm" } as const;
+  const detail = (membersKnown: boolean) =>
+    outsideMentionDetail(dm, undefined, false, { membersKnown });
+  expect(detail(true)).toBe("Not in channel · Will not be notified");
+  expect(detail(false)).toBeUndefined();
+});
+
 it("matches kind:0's own handle only when no verified profile overrides it", () => {
   const session = fresh();
   const handles = new Map<string, unknown>([

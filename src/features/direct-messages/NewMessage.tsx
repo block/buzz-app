@@ -76,6 +76,12 @@ import type { PageNavigation } from "../navigation/service";
 import styles from "./NewMessage.module.css";
 
 const recoveryKey = "direct-message:new";
+/** A send to a channel is held under its own key: a build that only knows
+ * people in To reads the one above, and refuses to open on a send without
+ * them, so after a return to it New message would stay locked. */
+const channelRecoveryKey = "direct-message:new-channel";
+const isRecovery = (key: string | undefined) =>
+  key === recoveryKey || key === channelRecoveryKey;
 /** The send too old to retry whose message is already in its draft. */
 const STALE_KEPT = "direct-message:stale-kept";
 const DRAFT_NOT_KEPT =
@@ -223,7 +229,7 @@ function recovered(
   operations: readonly OutgoingEvent[],
   viewer?: string,
 ): (Pending & { people: Recipient[] }) | undefined {
-  const item = operations.find((item) => item.recovery?.key === recoveryKey);
+  const item = operations.find((item) => isRecovery(item.recovery?.key));
   if (!item?.recovery) return undefined;
   const value = JSON.parse(item.recovery.value);
   const people = validRecipients(value.people, viewer);
@@ -406,13 +412,26 @@ export function NewMessage({
     () => ({
       recipients: channel
         ? (channelMembers ?? []).flatMap((pubkey) => {
-            const name =
-              pubkey === session.viewer
-                ? undefined
-                : profiles.get(pubkey)?.name;
-            return name ? [{ pubkey, name }] : [];
+            // Membership comes from the channel, never from a loaded profile:
+            // a member without one is still notified.
+            return pubkey === session.viewer
+              ? []
+              : [
+                  {
+                    pubkey,
+                    name: profiles.get(pubkey)?.name || pubkey.slice(0, 12),
+                  },
+                ];
           })
         : recipients,
+      // A list without the viewer isn't loaded yet.
+      ...(channel
+        ? {
+            channel: {
+              membersKnown: !!channelMembers?.includes(session.viewer ?? ""),
+            },
+          }
+        : {}),
       ...(partner ? { partner } : {}),
     }),
     [channel, channelMembers, recipients, partner, profiles, session.viewer],
@@ -698,8 +717,10 @@ export function NewMessage({
   // Each draft is kept under its recipients, or its channel, and listed in
   // Drafts & sent, and the page shows the one to whom To holds. A draft
   // written before anyone is chosen is kept under no recipient, and goes to
-  // whoever is chosen first, unless they have their own. Choosing someone to
-  // message, or to start a new message, shows their draft, or an empty one.
+  // whoever is chosen first in To, unless they have their own. Opening the page
+  // to someone, or to start a new message, shows their draft, or an empty one,
+  // and leaves every other draft where it is: text written to nobody must not
+  // reach a person whose profile was opened later.
   // Editing To shows the new recipients' draft too, or when they have none,
   // takes the shown draft to them, so a wrong recipient can be replaced.
   // While To is emptied to do that, the draft stays where it is. A new
@@ -718,10 +739,7 @@ export function NewMessage({
       try {
         const kept = staleDraft();
         if (kept?.fits) kept.keep();
-        if (
-          !written(keeping, key) &&
-          (!chosen || (!draftFor.length && !draftForChannel))
-        )
+        if (!chosen && !written(keeping, key))
           moveDraft(keeping, draftKey, key);
       } catch {
         setError(DRAFT_NOT_KEPT);
@@ -898,7 +916,7 @@ export function NewMessage({
         }
         await outbox?.dismiss(
           current.id,
-          record?.recovery?.key === recoveryKey ? record.recovery : undefined,
+          isRecovery(record?.recovery?.key) ? record?.recovery : undefined,
         );
         controller.signal.throwIfAborted();
         current = undefined;
@@ -995,7 +1013,7 @@ export function NewMessage({
                   mentions,
                   uploaded,
                   {
-                    key: recoveryKey,
+                    key: channel ? channelRecoveryKey : recoveryKey,
                     value: JSON.stringify({
                       people: recipients.map(recipientView),
                       draft,

@@ -11,6 +11,10 @@ export type MentionRoster = {
   /** The other member of the one-to-one DM the draft starts. Every message
    * there notifies them, so they can't be named without notifying them. */
   partner?: string | undefined;
+  /** Set when the draft goes to a channel, whose members the recipients are,
+   * so wording names a channel rather than a DM. Until its members are known,
+   * nobody is called outside it. */
+  channel?: { membersKnown: boolean } | undefined;
 };
 
 export const DraftMentionRoster = createContext<MentionRoster | undefined>(

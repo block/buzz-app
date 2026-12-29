@@ -2,16 +2,16 @@ import { BellSlashIcon } from "../../shared/design-system/icons";
 import styles from "./OutsideMentions.module.css";
 
 /**
- * Where nobody a draft names can be added (a DM, a Solo chat): says who is
- * outside it and won't be notified. Nothing to decide, so no control and no
- * question (mentions spec §7).
+ * Where nobody a draft names can be added (a DM, a Solo chat, a New message to
+ * a channel): says who is outside it and won't be notified. Nothing to decide,
+ * so no control and no question (mentions spec §7).
  */
 export function OutsideReferenceNotice({
   people,
   place,
 }: {
   people: readonly { pubkey: string; name: string }[];
-  place: "DM" | "chat";
+  place: "DM" | "chat" | "channel";
 }) {
   const named = people.filter(
     (person, index) =>

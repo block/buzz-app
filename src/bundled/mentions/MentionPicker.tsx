@@ -1,3 +1,4 @@
+import { DraftMentionRoster } from "../../features/messages/draft-mention-roster";
 import { selectProfiles } from "../../features/relay/profile-selection";
 import type { Profile } from "../../features/relay/contracts";
 
@@ -119,6 +120,7 @@ export function MentionPicker({
     roster: draftRoster,
     choices: candidates,
   } = model;
+  const rosterChannel = useContext(DraftMentionRoster)?.channel;
   const teams = useTeamMentions(
     session,
     channelId,
@@ -614,6 +616,7 @@ export function MentionPicker({
                                       channel,
                                       elsewhere,
                                       agent && addsAgents,
+                                      rosterChannel,
                                     ),
                             ]
                               .filter(Boolean)

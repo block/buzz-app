@@ -3024,6 +3024,27 @@ describe("writing before choosing who it goes to", () => {
     );
     expect(mentionDraft(readView(scope, unaddressed, null)).text).toBe("Mine");
   });
+
+  it("stays to nobody when the page is then opened to someone", async () => {
+    const t = setup();
+    const [first] = people;
+    if (!first) throw new Error("No people");
+    t.profiles.set(first.pubkey, { name: first.name });
+    const view = t.mount();
+    await ready();
+    await t.user.type(screen.getByRole("textbox"), "Not for them");
+    // As from Message on their profile, rather than a pick in To.
+    view.readdress(first.pubkey, Date.now() + 1);
+    await screen.findByRole("button", { name: "Remove Person 1" });
+    expect(screen.getByRole("textbox")).toHaveTextContent(/^$/);
+    expect(send()).toBeDisabled();
+    expect(mentionDraft(readView(scope, unaddressed, null)).text).toBe(
+      "Not for them",
+    );
+    expect(
+      readView(scope, `direct-message:draft:${first.pubkey}`, null),
+    ).toBeNull();
+  });
 });
 
 describe("channels in To", () => {
@@ -3165,6 +3186,139 @@ describe("channels in To", () => {
     },
   );
 
+  it("lists people before channels, so Enter picks the person", async () => {
+    const t = withChannels();
+    t.channels.channels.push({
+      id: "person-project",
+      name: "person-project",
+      channelType: "stream",
+    });
+    t.mount();
+    await ready();
+    await t.user.type(recipient(), "person");
+    await channelOption("person-project");
+    await screen.findByRole("option", { name: "Person 1" });
+    const names = screen
+      .getAllByRole("option")
+      .map((row) => row.getAttribute("aria-label") ?? row.textContent);
+    expect(names.at(-1)).toBe("person-project, channel");
+    await t.user.keyboard("{Enter}");
+    expect(
+      await screen.findByRole("button", { name: /^Remove Person \d$/ }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Remove person-project" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("highlights no channel, and holds Enter, while people still load", async () => {
+    const t = withChannels();
+    let finish = () => {};
+    t.directMessages.people.mockImplementation(async (query) => {
+      if (query)
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      // Only the search finds Wren.
+      return query
+        ? { people: [{ pubkey: "a".repeat(64), name: "Wren" }], hasMore: false }
+        : { people, hasMore: true };
+    });
+    t.channels.channels.push({
+      id: "zebra",
+      name: "zebra-wren",
+      channelType: "stream",
+    });
+    t.mount();
+    await ready();
+    await t.user.type(recipient(), "wren");
+    expect(await channelOption("zebra-wren")).toHaveAttribute(
+      "aria-selected",
+      "false",
+    );
+    await t.user.keyboard("{Enter}");
+    expect(
+      screen.queryByRole("button", { name: "Remove zebra-wren" }),
+    ).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(t.directMessages.people.mock.calls.at(-1)?.[0]).toBe("wren"),
+    );
+    await act(async () => finish());
+    expect(
+      await screen.findByRole("button", { name: "Remove Wren" }),
+    ).toBeVisible();
+  });
+
+  it("picks the channel with Enter when no person matches", async () => {
+    const t = withChannels();
+    t.directMessages.people.mockImplementation(async (query) => ({
+      people: query ? [] : people,
+      hasMore: false,
+    }));
+    t.mount();
+    await ready();
+    await t.user.type(recipient(), "general");
+    await waitFor(async () =>
+      expect(await channelOption("general")).toHaveAttribute(
+        "aria-selected",
+        "true",
+      ),
+    );
+    await t.user.keyboard("{Enter}");
+    expect(
+      await screen.findByRole("button", { name: "Remove general" }),
+    ).toBeVisible();
+  });
+
+  it("goes by the channel's members, not loaded profiles, for who won't be notified", async () => {
+    const t = withChannels();
+    const [first, , third] = people;
+    if (!first || !third) throw new Error("No people");
+    const viewer = "f".repeat(64);
+    // Person 1 is a member whose profile never loads; Person 3 is outside.
+    t.channels.channels = t.channels.channels.map((item) =>
+      item.id === "general"
+        ? { ...item, members: [viewer, first.pubkey] }
+        : item,
+    );
+    writeView(scope, "direct-message:channel-draft:general", {
+      text: "@Person 1 meet @Person 3",
+      recipients: [
+        { pubkey: first.pubkey, name: first.name, start: 0, end: 9 },
+        { pubkey: third.pubkey, name: third.name, start: 15, end: 24 },
+      ],
+    });
+    t.mount(undefined, undefined, Date.now(), undefined, "general");
+    const notice = await screen.findByRole("status", {
+      name: "People outside this channel",
+    });
+    expect(notice).toHaveTextContent(
+      "Person 3 isn't in this channel and won't be notified.",
+    );
+    expect(notice).not.toHaveTextContent("Person 1");
+  });
+
+  it("calls nobody outside a channel whose members aren't known yet", async () => {
+    const t = withChannels();
+    const [first] = people;
+    if (!first) throw new Error("No people");
+    writeView(scope, "direct-message:channel-draft:general", {
+      text: "@Person 1 hello",
+      recipients: [
+        { pubkey: first.pubkey, name: first.name, start: 0, end: 9 },
+      ],
+    });
+    t.mount(undefined, undefined, Date.now(), undefined, "general");
+    await waitFor(() =>
+      expect(screen.getByRole("textbox")).toHaveTextContent("@Person 1 hello"),
+    );
+    await waitFor(() => expect(send()).toBeEnabled());
+    expect(
+      screen.queryByRole("status", { name: /^People outside/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTitle(/won't be notified/)).not.toBeInTheDocument();
+  });
+
   it("makes the channel the single target, and posts there without creating a DM", async () => {
     const t = withChannels();
     t.mount();
@@ -3196,7 +3350,9 @@ describe("channels in To", () => {
       "Hello channel",
       [],
       [],
-      expect.objectContaining({ key: "direct-message:new" }),
+      // Not the key of a send to people: a build that only knows those could
+      // not reopen New message on this one.
+      expect.objectContaining({ key: "direct-message:new-channel" }),
       [],
     );
     expect(

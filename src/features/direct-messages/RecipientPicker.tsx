@@ -114,8 +114,8 @@ export function RecipientPicker({
   /** A panel's header row, or a filled control inside a dialog form. */
   appearance?: "header" | "field";
   channelOptions?: readonly RecipientChannel[];
-  /** List channels only once something is typed, so the people list opens as
-   * it does without them. */
+  /** List channels only once something is typed, and after people, so To
+   * finds people as it does without them; `#` asks for channels alone. */
   channelsOnSearch?: boolean;
   selectedChannel?: RecipientChannel | undefined;
   onChannelChange?(channel: RecipientChannel | undefined): void;
@@ -391,10 +391,13 @@ export function RecipientPicker({
             !query.trim().replace(/^#/, "") ||
             matchPerson(channel.name, query.replace(/^#/, "")) !== undefined,
         );
-  const keys = [
-    ...matchingChannels.map((channel) => `channel:${channel.id}`),
-    ...(candidates.length ? peopleKeys : []),
-  ];
+  const channelKeys = matchingChannels.map(
+    (channel) => `channel:${channel.id}`,
+  );
+  const shownPeople = candidates.length ? peopleKeys : [];
+  const keys = channelsOnSearch
+    ? [...shownPeople, ...channelKeys]
+    : [...channelKeys, ...shownPeople];
   const chooseKey = (key: string) => {
     const channel = matchingChannels.find(
       (item) => `channel:${item.id}` === key,
@@ -413,11 +416,20 @@ export function RecipientPicker({
   const visible = open && !disabled && (!searchOnly || !!needle);
   const listed = visible && !atLimit;
   const channelsOnly = channelOptions.length > 0 && needle.startsWith("#");
+  // Someone who should lead the list may still arrive, so meanwhile no channel
+  // is highlighted and Enter waits, unless the user moves to one.
+  const awaitingPeople =
+    channelsOnSearch &&
+    !channelsOnly &&
+    directory.loading &&
+    channelKeys.length > 0;
   const highlight = useSearchHighlight({
     query,
     keys,
     onChoose: chooseKey,
     open: listed,
+    pending: awaitingPeople,
+    passOver: awaitingPeople ? (key) => channelKeys.includes(key) : undefined,
     onOpen: () => setOpen(true),
   });
   // Space completes like an @ mention: only for one exact name, and only when

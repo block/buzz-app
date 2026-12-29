@@ -453,7 +453,9 @@ export function createDocsWorkspace(session: RelaySession) {
       general || members.length ? await owned() : before;
     const role = docTag(metadata, "join_role");
     return {
-      general: metadata.tags.some(([key]) => key === "private")
+      general: metadata.tags.some(
+        (tag) => tag.length === 1 && tag[0] === "private",
+      )
         ? "private"
         : role === "guest"
           ? "view-only"

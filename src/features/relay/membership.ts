@@ -85,6 +85,7 @@ function rowLinkedProfileIds(row: ChannelMessage): readonly string[] {
   if (
     row.membership ||
     row.diff ||
+    !row.content ||
     row.content.length > MAX_MARKDOWN_LENGTH ||
     !row.content.includes("nostr:npub1")
   ) {

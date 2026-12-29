@@ -2523,7 +2523,16 @@ test("agent record deletions sign and publish only the viewer's own kind 30177 c
     const event = await response.json();
     expect(verifyEvent(event)).toBe(true);
     expect((await h.post("publish", event)).status).toBe(200);
+    // The `k` form, as current clients send it.
+    const tagged = await h.post("sign", {
+      ...template,
+      tags: [template.tags[0], ["k", "30177"], template.tags[1]],
+    });
+    expect(tagged.status).toBe(200);
     for (const tags of [
+      [template.tags[0], ["k", "30178"], template.tags[1]],
+      [template.tags[0], ["k", "30177", "x"]],
+      [template.tags[0], ["k", "30177"], ["k", "30177"]],
       [["a", `30177:${"c".repeat(64)}:${agent}`]],
       [["a", `30178:${h.event.pubkey}:${agent}`]],
       [["a", `30177:${h.event.pubkey}:${agent}:extra`]],

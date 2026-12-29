@@ -101,6 +101,7 @@ it("archives, deletes the owner record, then removes channel memberships", async
   // The outbox adds its client-id; the native signer admits exactly this shape.
   expect(deletion?.tags).toEqual([
     ["a", coordinate()],
+    ["k", "30177"],
     ["client-id", expect.any(String)],
   ]);
   expect(fixture.deleted).toEqual(new Set([coordinate()]));

@@ -871,9 +871,14 @@ function validAgentRecord(event, viewer) {
 /** The owner's NIP-09 deletion of one of their own kind 30177 agent records. */
 export function validAgentRecordDeletion(event, owner) {
   const hex = /^[0-9a-f]{64}$/;
-  const [coordinate, clientId, ...extra] = Array.isArray(event?.tags)
-    ? event.tags
-    : [];
+  const [coordinate, ...others] = Array.isArray(event?.tags) ? event.tags : [];
+  // An optional `k` of 30177 follows `a`; deletions from before it lack one.
+  const tagged =
+    Array.isArray(others[0]) &&
+    others[0].length === 2 &&
+    others[0][0] === "k" &&
+    others[0][1] === "30177";
+  const [clientId, ...extra] = tagged ? others.slice(1) : others;
   const [kind, author, agent, ...rest] =
     Array.isArray(coordinate) &&
     coordinate.length === 2 &&

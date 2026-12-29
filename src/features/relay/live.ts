@@ -1657,6 +1657,15 @@ export function subscribeRelayTraffic(
           : []),
         ...(route.id === "profiles"
           ? [
+              // The viewer's agent-record deletions from another device. As
+              // with reminder deletions, `#k` applies after the limit.
+              {
+                kinds: [5],
+                authors: [viewer],
+                "#k": ["30177"],
+                since: route.since,
+                limit: LIVE_REPLAY_LIMIT,
+              },
               {
                 kinds: [30315],
                 "#d": ["general"],

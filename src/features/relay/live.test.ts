@@ -4504,6 +4504,14 @@ it("requests statuses and community emoji on the profile route and delivers veri
   const req = h.first.sent.find((entry) => entry[0] === "REQ");
   expect(req?.slice(2)).toEqual([
     { kinds: [0, 10100, 30177], since: expect.any(Number), limit: 500 },
+    // The viewer's agent-record deletions from another device.
+    {
+      kinds: [5],
+      authors: [h.key.pubkey],
+      "#k": ["30177"],
+      since: expect.any(Number),
+      limit: 500,
+    },
     {
       kinds: [30315],
       "#d": ["general"],

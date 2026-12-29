@@ -22887,6 +22887,60 @@ it("adds and updates hosted agents from live kind 30177 records, ignoring older 
   expect(service.find(hostedKey)?.name).toBe("Sky Renamed");
 });
 
+it("drops a hosted agent whose record the viewer deleted elsewhere, until a newer record lists it again", async () => {
+  const { service, plugin, emit, deleteRecord } = await setup();
+  plugin.agents.register(cloud().type);
+  emit({ events: [hosted("live-1", 200, "Sky")] });
+  expect(service.find(hostedKey)?.name).toBe("Sky");
+  // A deletion older than the listed record does nothing.
+  deleteRecord(hostedKey, 199);
+  expect(service.find(hostedKey)?.name).toBe("Sky");
+  deleteRecord(hostedKey, 200);
+  expect(service.find(hostedKey)).toBeUndefined();
+  // A replay of the record it deleted does not bring it back; a newer one does.
+  emit({ events: [hosted("live-1", 200, "Sky")], replay: true });
+  expect(service.find(hostedKey)).toBeUndefined();
+  emit({ events: [hosted("live-2", 201, "Sky Again")] });
+  expect(service.find(hostedKey)?.name).toBe("Sky Again");
+});
+
+it("keeps a record deleted while the agent list is read out of what that read and its buffered edits list", async () => {
+  const { service, plugin, session, emit, recover, deleteRecord } = await setup(
+    { listed: [hosted("init-1", 100, "Sky")] },
+  );
+  plugin.agents.register(cloud().type);
+  await vi.waitFor(() => expect(service.find(hostedKey)?.name).toBe("Sky"));
+  const reads = holdListingReads(session);
+  recover(false);
+  await vi.waitFor(() => expect(reads).toHaveLength(1));
+  // A live row buffered while the read is under way, then deleted.
+  emit({ events: [hosted("live-2", 200, "Sky Renamed")] });
+  deleteRecord(hostedKey, 200);
+  expect(service.find(hostedKey)).toBeUndefined();
+  // The read answers from before the deletion.
+  reads[0]?.([hosted("live-2", 200, "Sky Renamed")]);
+  await settle();
+  expect(service.find(hostedKey)).toBeUndefined();
+});
+
+it("keeps running an agent here whose record was deleted elsewhere, and lists it again after the deletion", async () => {
+  const { service, session, deleteRecord } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  await vi.waitFor(() => expect(records.publish).toHaveBeenCalledTimes(1));
+  const deletedAt = Math.floor(Date.now() / 1000) + 100;
+  deleteRecord(bot, deletedAt);
+  await vi.waitFor(() =>
+    expect(records.publish).toHaveBeenLastCalledWith(
+      session,
+      expect.objectContaining({ pubkey: bot, supersedes: deletedAt }),
+      expect.any(AbortSignal),
+    ),
+  );
+  await settle();
+  expect(service.find(bot)).toMatchObject({ name: "Echo", place: "here" });
+  expect(records.publish).toHaveBeenCalledTimes(2);
+});
+
 it("skips rereading the agent list on a continuous reconnect, and rereads without clearing hosted agents after a cut replay", async () => {
   const initial = hosted("init-1", 100, "Sky");
   const addedElsewhere = hosted("added-2", 200, "Far", sibling);
@@ -40298,7 +40352,7 @@ it("waits out a relay pause between two listing writes in a group", async () => 
     const { service, session } = await setup();
     attentionChannelsOn(session);
     records.publish
-      .mockImplementationOnce(async () => {})
+      .mockImplementationOnce(async () => written())
       .mockRejectedValueOnce(new Error("Relay requests paused; retry in 2s"));
     await service.addRemoteAgents(
       pubkeys.map((pubkey, at) => ({

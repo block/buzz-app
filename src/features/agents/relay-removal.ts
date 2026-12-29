@@ -194,7 +194,15 @@ export async function deleteAgentRecord(
   const id =
     previous?.event.id ??
     outbox.send(
-      { kind: 5, content: "", tags: [["a", coordinate]] },
+      {
+        kind: 5,
+        content: "",
+        // `k` lets the owner's other devices hear it on `profiles`.
+        tags: [
+          ["a", coordinate],
+          ["k", "30177"],
+        ],
+      },
       undefined,
       active,
     );

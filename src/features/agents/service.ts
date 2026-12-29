@@ -272,7 +272,7 @@ import {
 } from "./model-routes";
 import { channelTabs } from "../../bundled/channels/useChannelTabState";
 import type { RelayData } from "../relay/service";
-import type { RelaySession } from "../relay/session";
+import type { AgentRecordDeletion, RelaySession } from "../relay/session";
 import { replyInvocationIntents } from "../relay/messages";
 import {
   addressesFallbackAgent,
@@ -692,6 +692,8 @@ type Binding = {
   /** Its config support while no config channels are up: being checked, the
    * check failed (and when), or the relay has none. */
   support?: "checking" | "unsupported" | Readonly<{ failed: number }>;
+  /** When the viewer last deleted their record of each agent, as heard. */
+  deleted?: Map<string, number>;
 };
 /** An agent's own connection on a host that connects each agent as itself,
  * with what it keeps live for that agent's watches and Stop. */
@@ -846,6 +848,10 @@ function listingsOf(events: readonly EventData[], viewer: string) {
   }
   return freezeArray(listings);
 }
+/** Whether the viewer's deletion of the agent's record, as `binding` heard
+ * it, covers `row`: NIP-09 deletes records dated at or before it. */
+const deletedListing = (binding: Binding, row: Listing) =>
+  (binding.deleted?.get(row.pubkey) ?? -1) >= row.head.created_at;
 /** Whether `incoming` is a newer record than `existing`. */
 const supersedesListing = (existing: Listing | undefined, incoming: Listing) =>
   newer(existing?.head, incoming.head) === incoming.head;
@@ -8675,13 +8681,15 @@ export class AgentsService extends Service implements Agents {
       const edits = this.edits.get(origin);
       const merged = new Map<string, Listing>();
       for (const row of listingsOf(events, viewer)) {
+        if (deletedListing(binding, row)) continue;
         // The read can be older than what is already listed.
         const listed = this.rowOf(origin, row.pubkey);
         const older = listed && !supersedesListing(listed, row);
         merged.set(row.pubkey, older ? listed : row);
       }
       for (const [pubkey, edit] of edits ?? []) {
-        if (edit === null) merged.delete(pubkey);
+        if (edit === null || deletedListing(binding, edit))
+          merged.delete(pubkey);
         else if (supersedesListing(merged.get(pubkey), edit))
           merged.set(pubkey, edit);
       }
@@ -8725,6 +8733,7 @@ export class AgentsService extends Service implements Agents {
       // Don't revive an agent this device locally unlisted while a read is
       // still in flight (e.g. from a stale replay).
       if (edits?.get(row.pubkey) === null) continue;
+      if (deletedListing(binding, row)) continue;
       if (!supersedesListing(this.rowOf(origin, row.pubkey), row)) continue;
       this.setRow(origin, row.pubkey, row);
       changed = true;
@@ -8732,6 +8741,38 @@ export class AgentsService extends Service implements Agents {
     if (!changed) return;
     this.update();
     void this.moveTeams(origin);
+  }
+  /** Drops the agent's listing when the viewer deleted that record elsewhere,
+   * and remembers when, so no older read, replay or write brings it back.
+   * Only the listing goes: an agent on this device keeps running, and is
+   * listed again as it would be for any missing record. */
+  private observeDeletion(
+    origin: string,
+    binding: Binding,
+    { agent, deletedAt }: AgentRecordDeletion,
+  ) {
+    if (!this.native || this.bound.get(origin)?.binding !== binding) return;
+    binding.deleted ??= new Map();
+    const deleted = binding.deleted;
+    if ((deleted.get(agent) ?? -1) >= deletedAt) return;
+    deleted.set(agent, deletedAt);
+    // Not `unlist`: a pending removal would also hide a newer record that a
+    // read in flight returns.
+    const edits = this.edits.get(origin);
+    const pending = edits?.get(agent);
+    let changed = !!pending && deletedListing(binding, pending);
+    if (changed) edits?.delete(agent);
+    const listings = this.listings.get(origin);
+    const rest = listings?.filter(
+      (row) => row.pubkey !== agent || !deletedListing(binding, row),
+    );
+    if (listings && rest && rest.length !== listings.length) {
+      this.listings.set(origin, freezeArray(rest));
+      changed = true;
+    }
+    if (!changed) return;
+    this.update();
+    this.list(origin, binding);
   }
   /** The community's listings: as read, or until the first read finishes,
    * those written since. */
@@ -8797,17 +8838,22 @@ export class AgentsService extends Service implements Agents {
     entry: Omit<Listing, "head"> & { runtime: string },
   ) {
     if (this.isDeleting(origin, entry.pubkey)) return;
-    const head = this.rowOf(origin, entry.pubkey)?.head;
+    // Dated after the newest record or deletion heard, so neither hides it.
+    const supersedes = Math.max(
+      this.rowOf(origin, entry.pubkey)?.head.created_at ?? -1,
+      binding.deleted?.get(entry.pubkey) ?? -1,
+    );
     const written = await publishAgentRecord(
       binding.session,
-      { ...entry, ...(head && { supersedes: head.created_at }) },
+      { ...entry, ...(supersedes >= 0 && { supersedes }) },
       binding.controller.signal,
     );
     if (this.bound.get(origin)?.binding !== binding) return;
-    // A newer record from elsewhere may have arrived while this was sent.
+    // A newer record or deletion from elsewhere may have arrived while this
+    // was sent.
     const row = Object.freeze({ ...entry, ...written });
     const listed = this.rowOf(origin, entry.pubkey);
-    if (!supersedesListing(listed, row)) return;
+    if (deletedListing(binding, row) || !supersedesListing(listed, row)) return;
     this.setRow(origin, entry.pubkey, row);
     this.update();
   }
@@ -10947,6 +10993,12 @@ export class AgentsService extends Service implements Agents {
     let listingsOwed = false;
     let listingsEpoch = 0;
     let listingsRead = Promise.resolve();
+    const stopDeletions =
+      session.subscribeAgentRecordDeletions?.((deletion) => {
+        const binding = this.bound.get(origin)?.binding;
+        if (binding?.session === session)
+          this.observeDeletion(origin, binding, deletion);
+      }) ?? (() => {});
     const stopProfilesResumed =
       session.subscribeProfilesResumed?.((continuous) => {
         const binding = this.bound.get(origin)?.binding;
@@ -11004,6 +11056,7 @@ export class AgentsService extends Service implements Agents {
     return () => {
       stopEvents();
       stopProfilesResumed();
+      stopDeletions();
       stopStatus();
       stopRosters();
     };

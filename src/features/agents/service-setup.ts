@@ -280,6 +280,7 @@ export async function setup({
     reload: fake.reload,
     recover: fake.recover,
     resettleProfiles: fake.resettleProfiles,
+    deleteRecord: fake.deleteRecord,
     live: fake.live,
     unrouted: fake.unrouted,
     learned: fake.learned,

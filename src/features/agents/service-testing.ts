@@ -6,7 +6,7 @@ import { vi } from "vitest";
 import type { ReadFilter, RelayEvent } from "../relay/events";
 import type { LiveBatch, LiveListener } from "../relay/incoming";
 import type { RelayData, RelaySnapshot } from "../relay/service";
-import type { RelaySession } from "../relay/session";
+import type { AgentRecordDeletion, RelaySession } from "../relay/session";
 import type {
   AgentEventTemplate,
   AgentIdentity,
@@ -45,6 +45,7 @@ export function fakeRelay(origin = "https://relay.example.test") {
   /** Listeners that asked for replayed history too. */
   const replays = new Set<LiveListener>();
   const profilesResumed = new Set<(continuous: boolean) => void>();
+  const deletions = new Set<(deletion: AgentRecordDeletion) => void>();
   /** Whether the `profiles` route has settled on this session. */
   let profilesSettled = false;
   const settleProfiles = (continuous: boolean) => {
@@ -276,6 +277,12 @@ export function fakeRelay(origin = "https://relay.example.test") {
       profilesResumed.add(listener);
       return () => profilesResumed.delete(listener);
     },
+    subscribeAgentRecordDeletions(
+      listener: (deletion: AgentRecordDeletion) => void,
+    ) {
+      deletions.add(listener);
+      return () => deletions.delete(listener);
+    },
     publishAgentPresence: vi.fn(
       async (
         _: "online" | "offline",
@@ -376,6 +383,10 @@ export function fakeRelay(origin = "https://relay.example.test") {
     /** Settles the `profiles` route again on the connection already up, as a
      * route the relay closed and live.ts retried does. */
     resettleProfiles: settleProfiles,
+    /** Hears the viewer's deletion of their record of `agent`. */
+    deleteRecord(agent: string, deletedAt: number) {
+      for (const listener of [...deletions]) listener({ agent, deletedAt });
+    },
     /** Drops or restores the socket inside the same session. */
     socket(next: "retrying" | "connected") {
       status = next;

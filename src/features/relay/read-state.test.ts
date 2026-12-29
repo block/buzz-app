@@ -788,6 +788,45 @@ describe("durable read-state owner", () => {
     );
     expect(owner.state().frontiers.room).toBe(12);
   });
+  it("a visit with only device receipts leaves the relay idle and preserves pending reads", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture();
+      const owner = f.make({ debounceMs: 10 });
+      await owner.ready;
+      const save = (id: string) =>
+        owner.readMessages(
+          [
+            {
+              key: `seen:msg:${id.repeat(64)}`,
+              timestamp: 12,
+              channelId: "room",
+            },
+          ],
+          undefined,
+          () => true,
+          true,
+        );
+      await save("a");
+      await vi.advanceTimersByTimeAsync(100);
+      expect.soft(f.reader.read).not.toHaveBeenCalled();
+      expect(f.journal()?.acceptedRevision).toBe(owner.revision());
+      await owner.read("room", 20, () => true);
+      f.host.publish.mockRejectedValueOnce(new Error("response lost"));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(owner.snapshot().status).toBe("error");
+      await save("b");
+      expect(owner.snapshot()).toMatchObject({
+        status: "error",
+        error: "response lost",
+      });
+      expect(f.journal()?.acceptedRevision).toBeLessThan(owner.revision());
+      await owner.flush();
+      expect(f.published().room).toBe(20);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("a quiet save in one window leaves another window's intent revision", async () => {
     const f = fixture();
     const options = { broadcastName: `read-quiet:${crypto.randomUUID()}` };

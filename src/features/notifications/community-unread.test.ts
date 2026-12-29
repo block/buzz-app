@@ -18,7 +18,7 @@ import type {
   ActivityTarget,
   ActivityTotals,
 } from "../relay/activity-api";
-import type { ActivityState } from "../relay/activity-store";
+import { LIST_MAX_ROWS, type ActivityState } from "../relay/activity-store";
 
 const viewer = "a".repeat(64);
 const one = "https://one.example";
@@ -201,6 +201,7 @@ const unseen = {
   rowSeen: () => false,
   messageSeen: () => false,
   seenRevision: () => 0,
+  seenChannel: () => undefined,
 };
 
 it("counts items that need you and reports ordinary unread as a dot", () => {
@@ -972,25 +973,64 @@ it("a gate keeps hidden DMs and their threads out of relay badges", () => {
 it("a seen DM that may be hidden elsewhere does not take an unseen one out of the badge", () => {
   const fake = fakeSession();
   for (const id of ["away", "here"]) fake.channelType(id, "dm");
-  const row = (id: string) =>
-    [`dm:${id}`, { kind: "dm", id, channelId: id, unread: true }] as const;
-  const state = {
-    ...relayState(relayTotals({ dm: 1 })),
-    rows: new Map([row("away"), row("here")] as [string, ActivityRow][]),
-  };
+  const row = (id: string): [string, ActivityRow] => [
+    `dm:${id}`,
+    { kind: "dm", id, channelId: id, unread: true } as ActivityRow,
+  ];
+  const rows = new Map([row("away")]);
+  rows.set("thread:archived", {
+    kind: "thread",
+    channelId: "archived",
+    unread: true,
+  } as ActivityRow);
+  let state = { ...relayState(relayTotals({ dm: 1 })), rows };
+  const visibility = signal();
+  let status = "idle";
   const seen = new Set(["away"]);
   let revision = 0;
   Object.assign(fake.session, {
+    channelLifecycle: {
+      snapshot: () => ({ status, hidden: [] }),
+      subscribe: visibility.subscribe,
+    },
     relayActivity: {
       mode: "on",
       ...unseen,
       rowSeen: ({ channelId }: ActivityRow) => seen.has(channelId),
       seenRevision: () => revision,
+      seenChannel: () => "here",
       snapshot: () => state,
       subscribe: signal().subscribe,
     },
   });
   const published = observe(fake, () => true);
+  // An empty DM and an unrelated archived thread do not undo a visit.
+  expect(published()).toEqual({ unread: false, attention: 0 });
+  // An unread DM with no roster entry can own the total.
+  state = { ...state, rows: new Map([...rows, row("pending")]) };
+  fake.set("away", {});
+  expect(published()).toEqual({ unread: true, attention: 1 });
+  const full = new Map(rows);
+  while (full.size < LIST_MAX_ROWS) {
+    const id = String(full.size);
+    full.set(`channel:${id}`, {
+      kind: "channel",
+      channelId: id,
+      unread: false,
+    } as ActivityRow);
+  }
+  state = { ...state, rows: full };
+  fake.set("away", {});
+  expect(published()).toEqual({ unread: true, attention: 1 });
+  for (status of ["ready", "loading", "error"]) {
+    visibility.emit();
+    expect(published()).toEqual({ unread: false, attention: 0 });
+  }
+  state = {
+    ...state,
+    rows: new Map([row("away"), row("here")]),
+  };
+  fake.set("here", {});
   expect(published()).toEqual({ unread: true, attention: 1 });
   seen.add("here");
   revision++;

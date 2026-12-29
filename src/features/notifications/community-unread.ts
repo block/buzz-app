@@ -7,7 +7,7 @@ import { viewerMember } from "../relay/membership";
 import { rowAttention, rowUnread } from "../relay/unread";
 import type { ReadTarget } from "../relay/read-state-model";
 import type { OpenTarget } from "../navigation/targets";
-import type { ActivityState } from "../relay/activity-store";
+import { LIST_MAX_ROWS, type ActivityState } from "../relay/activity-store";
 import { previewMentions } from "../relay/activity-unread";
 import type {
   ActivityRow,
@@ -59,94 +59,111 @@ function rowCounts(
   return !!row?.unread && !seen(row);
 }
 
-/** The mentions that count besides the rows. Without a gate that is the
- * relay's total less the ones a row counts, so one whose message is not held
- * still counts. With a gate only the ones known to be in `channelIds` do. Ones
- * in `unplaced` channels are treated as if their message were not held.
- * `seen` ones don't count: only a held message can be placed in a channel, so
- * one the sidebar saw without this device ever holding it still does. */
-function mentionsBeside(
-  rows: ActivityState["rows"],
-  rowSeen: RowSeen,
-  scopes: readonly (ActivityTarget | undefined)[],
-  seen: (index: number) => boolean,
-  channelIds: ReadonlyMap<string, unknown>,
-  unplaced: ReadonlySet<string>,
-  total: number,
-  gated: boolean,
-): number {
-  let inRows = 0;
-  let beside = 0;
-  let quiet = 0;
-  for (const [index, scope] of scopes.entries()) {
-    if (!scope || !channelIds.has(scope.channelId)) continue;
-    if (unplaced.has(scope.channelId)) continue;
-    if (seen(index)) quiet++;
-    else if (rowCounts(rows, rowSeen, scope)) inRows++;
-    else beside++;
-  }
-  // Past where the total stops, only mentions known to count add to it.
-  const most =
-    total < MENTION_TOTAL_MAX
-      ? total
-      : Math.max(total, inRows + beside + quiet);
-  return gated ? Math.min(beside, most) : Math.max(0, most - inRows - quiet);
-}
-
-/** The relay's totals for `channelIds` alone, counted from its rows. Its
- * mention total names no conversation, so it is left out. */
-function totalsWithin(
-  rows: ActivityState["rows"],
-  channelIds: ReadonlyMap<string, unknown>,
-  hidden: ReadonlySet<string>,
-  limit: ActivityTotals,
-): ActivityTotals {
-  const totals = { channel: 0, dm: 0, solo: 0, thread: 0, mention: 0 };
-  // Hidden DMs retain unread rows. Before visibility arrives, the relay's
-  // whole-list totals still bound how many rows of each kind can count.
-  for (const { unread, channelId, kind } of rows.values())
-    if (
-      unread &&
-      channelIds.has(channelId) &&
-      !hidden.has(channelId) &&
-      totals[kind] < limit[kind]
-    )
-      totals[kind]++;
-  return totals;
-}
-
-/** `totals` without the unread rows the sidebar has seen. More rows than a
- * total counts means some are DMs hidden elsewhere, not known here yet: a seen
- * one may be one of those, so every unseen row still counts, up to the total. */
-function totalsUnseen(
-  rows: ActivityState["rows"],
-  channelIds: ReadonlyMap<string, unknown>,
-  hidden: ReadonlySet<string>,
+/** Group a stable relay snapshot once. A visit can then replace a single
+ * channel's contribution without walking other rows or placing mentions. */
+function relayContributions(
+  state: ActivityState,
   totals: ActivityTotals,
-  seen: RowSeen,
-): ActivityTotals {
-  const listed = { channel: 0, dm: 0, solo: 0, thread: 0 };
-  const unseen = { ...listed };
-  for (const row of rows.values())
-    if (
-      row.unread &&
-      channelIds.has(row.channelId) &&
-      !hidden.has(row.channelId)
-    ) {
-      listed[row.kind]++;
-      if (!seen(row)) unseen[row.kind]++;
+  activity: NonNullable<RelaySession["relayActivity"]>,
+  channels: ReadonlyMap<string, unknown>,
+  dms: ReadonlySet<string>,
+  hidden: ReadonlySet<string>,
+  visibilityKnown: boolean,
+  gated: boolean,
+) {
+  type Bucket = {
+    rows: ActivityRow[];
+    mentions: { id: string; scope: ActivityTarget }[];
+  };
+  const buckets = new Map<string, Bucket>();
+  function bucket(id: string) {
+    let value = buckets.get(id);
+    if (!value) {
+      value = { rows: [], mentions: [] };
+      buckets.set(id, value);
     }
-  const left = (kind: keyof typeof listed) =>
-    Math.min(
-      totals[kind],
-      unseen[kind] + Math.max(0, totals[kind] - listed[kind]),
-    );
+    return value;
+  }
+  const { rows, mentions } = state;
+  const placed = previewMentions(state);
+  const scopes = (mentions ?? []).map((id) => ({
+    id,
+    scope: activity.messageScope(id) ?? placed.get(id),
+  }));
+  const inHidden = scopes.filter(
+    ({ scope }) => scope && hidden.has(scope.channelId),
+  ).length;
+  const unplaced = scopes.length - inHidden === totals.mention ? hidden : dms;
+  let known = 0;
+  for (const { id, scope } of scopes) {
+    if (
+      !scope ||
+      !channels.has(scope.channelId) ||
+      unplaced.has(scope.channelId)
+    )
+      continue;
+    bucket(scope.channelId).mentions.push({ id, scope });
+    known++;
+  }
+  const listed = { channel: 0, dm: 0, solo: 0, thread: 0 };
+  const missing =
+    !visibilityKnown && rows.size >= LIST_MAX_ROWS ? new Set(dms) : undefined;
+  let unplacedDms = 0;
+  for (const row of rows.values()) {
+    if (row.kind === "dm") missing?.delete(row.channelId);
+    if (!row.unread || hidden.has(row.channelId)) continue;
+    if (!channels.has(row.channelId)) {
+      if (row.kind === "dm" && !gated) unplacedDms++;
+      continue;
+    }
+    bucket(row.channelId).rows.push(row);
+    listed[row.kind]++;
+  }
+  // Only an unread DM outside the roster or a truncated list can hide
+  // another contributor. An empty DM need not have an Activity row.
+  unplacedDms += missing?.size ?? 0;
+  const unseen = { channel: 0, dm: 0, solo: 0, thread: 0, mention: 0 };
+  const previous = new Map<string, typeof unseen>();
+  function update(channelId: string) {
+    const group = buckets.get(channelId);
+    if (!group) return;
+    const next = { channel: 0, dm: 0, solo: 0, thread: 0, mention: 0 };
+    for (const row of group.rows) if (!activity.rowSeen(row)) next[row.kind]++;
+    for (const { id, scope } of group.mentions)
+      if (
+        !activity.messageSeen(scope, id) &&
+        !rowCounts(rows, activity.rowSeen, scope)
+      )
+        next.mention++;
+    const old = previous.get(channelId);
+    for (const kind of ["channel", "dm", "solo", "thread", "mention"] as const)
+      unseen[kind] += next[kind] - (old?.[kind] ?? 0);
+    previous.set(channelId, next);
+  }
+  for (const id of buckets.keys()) update(id);
+  function left(kind: keyof typeof listed) {
+    const outside = gated ? 0 : Math.max(0, totals[kind] - listed[kind]);
+    // Until visibility loads, a seen hidden DM may overlap the visible
+    // total. Reserve at most one place per possible missing DM.
+    const extra =
+      kind === "dm" && !visibilityKnown
+        ? Math.min(unplacedDms, listed.dm - unseen.dm)
+        : 0;
+    return Math.min(totals[kind], Math.max(outside, extra) + unseen[kind]);
+  }
+  const most =
+    totals.mention < MENTION_TOTAL_MAX
+      ? totals.mention
+      : Math.max(totals.mention, known);
   return {
-    ...totals,
-    channel: left("channel"),
-    dm: left("dm"),
-    solo: left("solo"),
-    thread: left("thread"),
+    update,
+    count() {
+      const mention = gated
+        ? Math.min(unseen.mention, most)
+        : Math.max(0, most - known + unseen.mention);
+      const attention = left("dm") + left("thread") + left("solo") + mention;
+      return { attention, unread: attention + left("channel") > 0 };
+    },
   };
 }
 
@@ -232,15 +249,14 @@ export function observeCommunityUnread(
         watches: Watch[];
         /** A mention's message can arrive without a new state. */
         revision: number | undefined;
-        seen: number | undefined;
-        value: CommunityUnread | undefined;
+        seen: number;
+        contributions: ReturnType<typeof relayContributions>;
       }
     | undefined;
   const visibility =
-    gates && session.relayActivity?.mode === "on"
-      ? session.channelLifecycle
-      : undefined;
+    session.relayActivity?.mode === "on" ? session.channelLifecycle : undefined;
   let hidden = new Set(visibility?.snapshot().hidden);
+  let visibilityKnown = visibility?.snapshot().status === "ready";
   const countRelay = (state: ActivityState) => {
     const { totals, mentions } = state;
     const activity = session.relayActivity;
@@ -249,59 +265,35 @@ export function observeCommunityUnread(
     const revision = mentions?.length
       ? session.relayActivity?.eventsRevision()
       : undefined;
+    if (!LOADED.has(state.status)) return;
+    const channelId = activity.seenChannel();
     if (
       relayCount?.state !== state ||
       relayCount.watches !== watches ||
       relayCount.revision !== revision ||
-      relayCount.seen !== seen
+      (relayCount.seen !== seen && (!channelId || seen !== relayCount.seen + 1))
     ) {
-      const placed = previewMentions(state);
-      const scopes = (mentions ?? []).map(
-        (id) => activity.messageScope(id) ?? placed.get(id),
-      );
-      const inHidden = scopes.filter(
-        (scope) => scope && hidden.has(scope.channelId),
-      ).length;
-      // The relay names mentions in hidden DMs but leaves them out of its total.
-      // A difference the known hidden DMs don't explain could be any DM.
-      const unplaced =
-        scopes.length - inHidden === totals.mention ? hidden : dms;
-      const mention = mentionsBeside(
-        state.rows,
-        activity.rowSeen,
-        scopes,
-        (index) => {
-          const scope = scopes[index];
-          const id = mentions?.[index];
-          return !!scope && !!id && activity.messageSeen(scope, id);
-        },
-        channels,
-        unplaced,
-        totals.mention,
-        gated,
-      );
-      const within = gated
-        ? totalsWithin(state.rows, channels, hidden, totals)
-        : totals;
-      const unseen = totalsUnseen(
-        state.rows,
-        channels,
-        hidden,
-        within,
-        activity.rowSeen,
-      );
       relayCount = {
         state,
         watches,
         revision,
         seen,
-        value: relayCommunityUnread({
-          ...state,
-          totals: { ...unseen, mention },
-        }),
+        contributions: relayContributions(
+          state,
+          totals,
+          activity,
+          channels,
+          dms,
+          hidden,
+          visibilityKnown,
+          gated,
+        ),
       };
+    } else if (relayCount.seen !== seen && channelId) {
+      relayCount.contributions.update(channelId);
+      relayCount.seen = seen;
     }
-    return relayCount.value;
+    return relayCount.contributions.count();
   };
   const recount = (watch: Watch) => {
     const snapshot = session.unread.snapshot(watch.target);
@@ -464,8 +456,16 @@ export function observeCommunityUnread(
     if (membership || typesChanged || gated !== wasGated || !current) changed();
   };
   const stopVisibility = visibility?.subscribe(() => {
-    const ids = visibility.snapshot().hidden;
-    if (ids.length === hidden.size && ids.every((id) => hidden.has(id))) return;
+    const { hidden: ids, status } = visibility.snapshot();
+    if (status === "loading" || status === "error") return;
+    const ready = status === "ready";
+    if (
+      ready === visibilityKnown &&
+      ids.length === hidden.size &&
+      ids.every((id) => hidden.has(id))
+    )
+      return;
+    visibilityKnown = ready;
     hidden = new Set(ids);
     relayCount = undefined;
     if (!current) changed();

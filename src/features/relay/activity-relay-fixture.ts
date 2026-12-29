@@ -22,6 +22,7 @@ export const nothingSeen: SeenRows = {
   has: () => false,
   marked: () => false,
   revision: () => 0,
+  changedChannel: () => undefined,
   subscribe: () => () => {},
 };
 

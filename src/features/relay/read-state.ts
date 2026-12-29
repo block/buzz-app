@@ -2586,7 +2586,13 @@ export function createReadState({
                     capacityKeys,
                   )
                 : undefined;
-            synced = Object.keys(frontiers).length > 0 || !!groups;
+            // Visit receipts stay on this device. A save containing only
+            // those must not start a fresh coordinate read or hold up a tap.
+            synced =
+              !!groups ||
+              Object.keys(frontiers).some(
+                (key) => !key.startsWith("seen:msg:"),
+              );
             return {
               ...current,
               revision,
@@ -2623,13 +2629,15 @@ export function createReadState({
           }
           const publishable =
             capability === "frontier-sync" && synced && !captureUndo;
-          health({
-            status:
-              saved.pending || saved.revision > saved.acceptedRevision
-                ? "pending"
-                : "local",
-            error: undefined,
-          });
+          // A receipt-only save cannot retry a failed publish. Leave Retry available.
+          if (synced || snapshot.status !== "error")
+            health({
+              status:
+                saved.pending || saved.revision > saved.acceptedRevision
+                  ? "pending"
+                  : "local",
+              error: undefined,
+            });
           if (publishable) schedule();
           const clearedKeys = [...clearedLocalUnread];
           // Captured inverses recheck selected intent versions, not the save's

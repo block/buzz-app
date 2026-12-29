@@ -177,6 +177,7 @@ async function setup(
     store,
     viewer: me.pubkey,
     event: (id) => byId.get(id),
+    eventsRevision: () => 0,
     seen: nothingSeen,
     markChannelsReadThrough: noBatch,
   });
@@ -434,6 +435,7 @@ test("channel activity promotes locally-read threads the relay lists unread", as
     store: h.store,
     viewer: me.pubkey,
     event: (id) => h.event.get(id),
+    eventsRevision: () => 0,
     seen: nothingSeen,
     projection: (channelId, messageId) =>
       channelId === DM && messageId === DM_REPLY
@@ -605,6 +607,7 @@ test("channel activity promotes muted locally-marked threads and rejects malform
     store: h.store,
     viewer: me.pubkey,
     event: (id) => h.event.get(id),
+    eventsRevision: () => 0,
     seen: nothingSeen,
     isDm: (channelId) => channelId === DM,
     projection: (channelId, messageId) =>
@@ -1121,6 +1124,7 @@ test("display local keeps base UI reads while still sending dwell mark_read", as
     store: h.store,
     viewer: me.pubkey,
     event: (id) => h.event.get(id),
+    eventsRevision: () => 0,
     seen: nothingSeen,
     display: "local",
     markChannelsReadThrough: noBatch,
@@ -1927,6 +1931,7 @@ test("empty relay conversations disallow Mark as unread until a message or read 
     store: h.store,
     viewer: me.pubkey,
     event: () => undefined,
+    eventsRevision: () => 0,
     seen: nothingSeen,
     display: "local",
     markChannelsReadThrough: async () => ({ stale: new Set() }),

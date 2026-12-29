@@ -1120,6 +1120,7 @@ it("while the relay's mutes decide, the row menu follows the relay and Mute reac
     rowSeen: () => false,
     messageSeen: () => false,
     seenRevision: () => 0,
+    seenChannel: () => undefined,
     muted: () => relayMutes,
     subscribeMuted: () => () => {},
     mute,

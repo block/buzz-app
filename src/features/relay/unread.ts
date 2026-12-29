@@ -164,6 +164,8 @@ export type SeenRows = Readonly<{
   marked(channelId: string, rootId?: string): boolean;
   /** Changes whenever `has` or `marked` may answer differently. */
   revision(): number;
+  /** Only valid for the last revision, undefined for broad changes. */
+  changedChannel(): string | undefined;
   /** With `channelId`, only that channel's changes. */
   subscribe(listener: () => void, channelId?: string): () => void;
 }>;
@@ -175,7 +177,8 @@ export type RelayUnreadMessages = Readonly<{
    * has loaded. */
   has(messageId: string): boolean;
   /** Whether the relay has the channel, or its thread, marked unread. */
-  marked(channelId: string, rootId: string): boolean;
+  marked(channelId: string, rootId: string, messageId: string): boolean;
+  previewChannel(id: string): string | undefined;
   /** A new value whenever `marked` may answer differently. */
   rows(): unknown;
 }>;
@@ -794,6 +797,7 @@ export function createUnread({
     listener: () => void;
   }>();
   let seenRevision = 0;
+  let changedChannel: string | undefined;
   let rowInboxCache:
     | {
         inbox: InboxSnapshot;
@@ -1715,11 +1719,10 @@ export function createUnread({
       const saved = state.frontiers[seenKey(channelId)] ?? -1;
       const marks: Record<string, number> = {};
       const ids = new Set<string>();
-      const listed = new Set(
-        inbox().items.flatMap((item) =>
-          item.channelId === channelId ? item.messageIds : [],
-        ),
-      );
+      // In addition to priority messages, the Inbox lists a Solo
+      // conversation's ordinary top-level messages. Use its channel evidence
+      // directly, leaving any pending Inbox refresh coalesced.
+      const solo = channelById(channelId)?.channelType === "solo";
       let through = -1,
         ordinary = false;
       for (const entry of rows) {
@@ -1730,7 +1733,12 @@ export function createUnread({
         const attention = priority(entry, dm);
         if (!attention) ordinary ||= created_at > saved;
         if (
-          (attention || listed.has(id)) &&
+          (attention ||
+            (solo &&
+              !entry.parentId &&
+              !entry.quiet &&
+              !entry.agentQuiet &&
+              !selfAuthored(entry))) &&
           state.frontiers[receiptKey(id)] === undefined
         )
           marks[receiptKey(id)] = created_at;
@@ -1772,11 +1780,18 @@ export function createUnread({
         notify(listener);
   }
   /** A row's seen state changed; Activity's items did not. */
+  let notifyingVisit = false;
   function publishSeen(channelId: string) {
     const channelIds = new Set([channelId]);
     seenRevision++;
+    changedChannel = channelId;
     publish(channelIds, true, false, false);
-    notifySeen(channelIds);
+    notifyingVisit = true;
+    try {
+      notifySeen(channelIds);
+    } finally {
+      notifyingVisit = false;
+    }
   }
   function hasSeen(channelId: string, messageId: string, rootId?: string) {
     indexEvidence();
@@ -1785,7 +1800,7 @@ export function createUnread({
     const root = rootId ?? entry?.rootId ?? messageId;
     const state = reads.state();
     if (
-      relayUnread?.marked(channelId, root) ||
+      relayUnread?.marked(channelId, root, messageId) ||
       reads.localUnread(`msg:${messageId}`) ||
       reads.localUnread(`thread:${root}`) ||
       reads.localUnread(channelId) ||
@@ -1838,7 +1853,10 @@ export function createUnread({
     });
   }
   function rowInbox(): InboxSnapshot {
-    const current = inbox();
+    // A visit changes receipt filtering immediately. Leave unrelated live
+    // evidence to the existing coalesced Inbox notification.
+    const current =
+      inboxTimer && inboxSnapshot && notifyingVisit ? inboxSnapshot : inbox();
     const relayRows = relayUnread?.rows();
     if (
       rowInboxCache?.inbox !== current ||
@@ -2739,31 +2757,35 @@ export function createUnread({
     return value;
   }
   /** The channels a read-state key can change the Inbox rows of, or true when
-   * it cannot say. Keys name a channel, or a message or thread by id. */
+   * it cannot say. An unplaced message has no local contribution. */
   function channelOfReadKey(key: string): string | true | undefined {
     const colon = key.indexOf(":");
     if (colon < 0) return key;
     const prefix = key.slice(0, colon);
     const rest = key.slice(colon + 1);
-    if (prefix === "activity" || prefix === "seen")
-      return rest.startsWith("msg:")
-        ? byId.get(rest.slice(4))?.channelId
-        : rest;
-    if (prefix === "msg") return byId.get(rest)?.channelId;
+    if (prefix === "activity" || prefix === "seen") {
+      if (!rest.startsWith("msg:")) return rest;
+      return channelOfReadKey(rest);
+    }
+    if (prefix === "msg")
+      return byId.get(rest)?.channelId ?? relayUnread?.previewChannel(rest);
     if (prefix === "thread" || prefix === "thread-activity")
       return byId.get(rest)?.channelId ?? true;
     return true;
   }
   /** Channels whose read inputs differ from the last projection's. Every
    * save replaces the state object, so an unchanged one means no change. */
-  function readChanges(state: ReadState): ReadonlySet<string> | true {
+  function readChanges(state: ReadState): {
+    channels: ReadonlySet<string> | true;
+    unplaced?: boolean;
+  } {
     const last = inboxReads;
-    if (last?.state === state) return new Set();
+    if (last?.state === state) return { channels: new Set() };
     const local = new Map(
       reads.localUnreadKeys().map((key) => [key, reads.localUnread(key) ?? 0]),
     );
     inboxReads = { state, local };
-    if (!last) return true;
+    if (!last) return { channels: true };
     const keys = new Set<string>();
     changedKeys(last.state.frontiers, state.frontiers, Object.is, keys);
     changedKeys(last.state.overrides, state.overrides, sameOverride, keys);
@@ -2771,12 +2793,14 @@ export function createUnread({
       if (last.local.get(key) !== revision) keys.add(key);
     for (const key of last.local.keys()) if (!local.has(key)) keys.add(key);
     const changed = new Set<string>();
+    let unplaced = false;
     for (const key of keys) {
       const channelId = channelOfReadKey(key);
-      if (channelId === true) return true;
-      if (channelId !== undefined) changed.add(channelId);
+      if (channelId === true) return { channels: true };
+      if (channelId === undefined) unplaced = true;
+      else changed.add(channelId);
     }
-    return changed;
+    return { channels: changed, unplaced };
   }
   /** Diffs `reads` against the last shadow dirty notification so dwell reads in
    * one active channel only dirty that channel instead of every member, while
@@ -2826,7 +2850,7 @@ export function createUnread({
     const state = reads.state();
     const stale = inboxStale;
     inboxStale = new Set();
-    const readStale = readChanges(state);
+    const readStale = readChanges(state).channels;
     const rebuildAll =
       !incrementalInbox || stale === true || readStale === true;
     const floor = reads.floor();
@@ -3208,7 +3232,22 @@ export function createUnread({
     inboxChanged = true,
   ) {
     if (closed) return;
-    if (!deferInbox) seenRevision++;
+    if (!deferInbox) {
+      seenRevision++;
+      // An unplaced message can invalidate the badge's single-channel
+      // hint without invalidating any retained Inbox rows.
+      const diff = readsOnly ? readChanges(reads.state()) : undefined;
+      const affected = diff?.channels ?? channelIds;
+      if (readsOnly && affected) {
+        if (affected === true) inboxStale = true;
+        else if (inboxStale !== true)
+          for (const id of affected) inboxStale.add(id);
+      }
+      changedChannel =
+        !diff?.unplaced && affected !== true && affected?.size === 1
+          ? affected.values().next().value
+          : undefined;
+    }
     if (inboxChanged) {
       inboxDirty = true;
       // A read-state change names the Inbox channels it touches itself.
@@ -4656,6 +4695,7 @@ export function createUnread({
     has: hasSeen,
     marked: hasMarked,
     revision: () => seenRevision,
+    changedChannel: () => changedChannel,
     subscribe(listener, channelId) {
       // Its own entry, so one callback can subscribe more than once.
       const entry = { channelId, listener };

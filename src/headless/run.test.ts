@@ -6,6 +6,7 @@ const hoisted = vi.hoisted(() => ({
   refresh: vi.fn(async () => {}),
   locks: 0,
   busy: false,
+  silentRelay: false,
   ready: Promise.resolve() as Promise<unknown>,
   list: vi.fn(async () => [
     {
@@ -67,7 +68,12 @@ vi.mock("../features/agents/service", () => ({
 }));
 const connect = vi.hoisted(() => vi.fn());
 vi.mock("./agent-connection", () => ({
-  relayInfo: async () => ({}),
+  relayInfo: (_relay: string, signal: AbortSignal) =>
+    hoisted.silentRelay
+      ? new Promise((_, fail) =>
+          signal.addEventListener("abort", () => fail(signal.reason)),
+        )
+      : Promise.resolve({}),
   connectAgent: async () => {
     connect();
     return {
@@ -181,4 +187,18 @@ it("test_sigterm_stops_a_host_whose_agents_are_still_connecting", async () => {
   process.emit("SIGTERM");
   await running;
   hoisted.ready = Promise.resolve();
+});
+
+it("test_sigterm_stops_a_host_whose_relay_never_answers_discovery", async () => {
+  const { run } = await import("./run");
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  process.env.BUZZ_RELAY_URL = "wss://relay.test";
+  hoisted.silentRelay = true;
+  connect.mockClear();
+  const running = run("/nowhere");
+  await new Promise((done) => setTimeout(done, 50));
+  process.emit("SIGTERM");
+  await running;
+  hoisted.silentRelay = false;
+  expect(connect).not.toHaveBeenCalled();
 });

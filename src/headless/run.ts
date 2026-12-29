@@ -44,22 +44,25 @@ const PAIR_POLL_MS = 1000;
 const LOCK_POLL_MS = 1000;
 
 /** Waits `ms`, or less if the host is told to stop; resolves whether it was. */
-async function waitOrStop(ms: number, stopping: Promise<void>) {
-  let waited: ReturnType<typeof setTimeout> | undefined;
-  const stopped = await Promise.race([
-    stopping.then(() => true),
-    new Promise<false>((done) => (waited = setTimeout(done, ms, false))),
-  ]);
-  clearTimeout(waited);
-  return stopped;
+function waitOrStop(ms: number, signal: AbortSignal) {
+  return new Promise<boolean>((done) => {
+    if (signal.aborted) return done(true);
+    const stop = () => {
+      clearTimeout(waited);
+      done(true);
+    };
+    const waited = setTimeout(() => {
+      signal.removeEventListener("abort", stop);
+      done(false);
+    }, ms);
+    signal.addEventListener("abort", stop, { once: true });
+  });
 }
 
 /** The agents to start, read under the host lock once any pair or remove
  * finishes, so it never reads a batch half moved in. */
-async function paired(store: AgentStore, stopping: Promise<void>) {
+async function paired(store: AgentStore, signal: AbortSignal) {
   let release: (() => Promise<void>) | undefined;
-  let stopped = false;
-  void stopping.then(() => (stopped = true));
   while (!release) {
     release = await store.lock().catch((error: unknown) => {
       if (error instanceof StoreLocked) return undefined;
@@ -67,9 +70,9 @@ async function paired(store: AgentStore, stopping: Promise<void>) {
     });
     if (release) break;
     // A pair can hold the lock at its prompt for as long as it likes.
-    if (await waitOrStop(LOCK_POLL_MS, stopping)) return undefined;
+    if (await waitOrStop(LOCK_POLL_MS, signal)) return undefined;
   }
-  if (stopped) {
+  if (signal.aborted) {
     await release();
     return undefined;
   }
@@ -92,19 +95,22 @@ export async function run(root: string) {
   const relay = process.env.BUZZ_RELAY_URL;
   if (!relay) throw new Error("Set BUZZ_RELAY_URL to the community's relay");
   const store = new AgentStore(root);
-  const stopping = new Promise<void>((resolve) => {
-    process.once("SIGTERM", resolve);
-    process.once("SIGINT", resolve);
-  });
-  let grants = await paired(store, stopping);
+  const stop = new AbortController();
+  const { signal } = stop;
+  const stopping = new Promise<void>((resolve) =>
+    signal.addEventListener("abort", () => resolve(), { once: true }),
+  );
+  process.once("SIGTERM", () => stop.abort());
+  process.once("SIGINT", () => stop.abort());
+  let grants = await paired(store, signal);
   if (grants && !grants.length) {
     // A new container: `pair` runs beside this, so stay up until it does.
     console.log("No agents on this host yet: run `pair`, and they start here");
     while (grants && !grants.length) {
-      if (await waitOrStop(PAIR_POLL_MS, stopping)) return;
+      if (await waitOrStop(PAIR_POLL_MS, signal)) return;
       // Unlocked, so `pair` never finds the host busy; a hit reads again
       // under the lock.
-      if ((await store.list()).length) grants = await paired(store, stopping);
+      if ((await store.list()).length) grants = await paired(store, signal);
     }
   }
   if (!grants) return;
@@ -154,10 +160,16 @@ export async function run(root: string) {
       : "Decisions: off; message watch classifiers let matching messages through",
   );
   const state = fileStore(join(root, "state.json"));
+  // A relay that never answers mustn't hold a stop past the grace period.
+  const info = await relayInfo(relay, signal).catch((error: unknown) => {
+    if (signal.aborted) return undefined;
+    throw error;
+  });
+  if (!info) return;
   const { supported: onRelay, kept } = await attentionOnRelay(
     state,
     agents.map((agent) => agent.pubkey),
-    await relayInfo(relay),
+    info,
   );
   for (const pubkey of kept)
     console.log(

@@ -1,5 +1,5 @@
 import { usePluginReview } from "../features/marketplace/PluginProductDialog";
-import { checkoutDescription } from "./PluginCheckout";
+import { checkoutDescription, GitInstallDetails } from "./PluginCheckout";
 import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
 import { Field } from "../shared/design-system/ui/Field";
 import { Input } from "../shared/design-system/ui/Input";
@@ -539,29 +539,29 @@ export function PluginImport({
   }, [imports]);
 
   const updating = !!existing;
-  const checkoutSummary = (() => {
-    if (!reviewing || error || showUnchanged || !preview) return;
-    if (
-      preview.commit &&
-      !updating &&
-      installTargets.length > 0 &&
-      !productDialog
-    )
-      return {
-        repository: preview.source,
-        commit: preview.commit,
-        pluginIds: installTargets.map(({ manifest }) => manifest.id),
-      };
-    if (productDialog && singleReviewTarget)
-      return {
-        id: singleReviewTarget.manifest.id,
-        source: preview.source,
-        release: preview.commit
-          ? { label: "Commit", value: preview.commit }
-          : undefined,
-      };
-  })();
-  const gitReview = checkoutSummary && "repository" in checkoutSummary;
+  const reviewPreview =
+    reviewing && !error && !showUnchanged ? preview : undefined;
+  const gitReview =
+    reviewPreview?.commit &&
+    !updating &&
+    installTargets.length > 0 &&
+    !productDialog
+      ? {
+          repository: reviewPreview.source,
+          commit: reviewPreview.commit,
+          pluginIds: installTargets.map(({ manifest }) => manifest.id),
+        }
+      : undefined;
+  const checkoutSummary =
+    productDialog && reviewPreview && singleReviewTarget
+      ? {
+          id: singleReviewTarget.manifest.id,
+          source: reviewPreview.source,
+          release: reviewPreview.commit
+            ? { label: "Commit", value: reviewPreview.commit }
+            : undefined,
+        }
+      : undefined;
   const installedSource = existing?.updateSource;
   const conflict =
     requested &&
@@ -1560,6 +1560,7 @@ export function PluginImport({
           returnFocus?.() ?? trigger.current ?? checkAgain.current
         }
       >
+        {gitReview && <GitInstallDetails {...gitReview} />}
         {error && (
           <p role="alert" className="error break-words">
             <span>{error.message}</span>

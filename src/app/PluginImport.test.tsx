@@ -606,9 +606,8 @@ it.each([
     fireEvent.click(choice);
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     if (commit) {
-      expect(screen.getByText("Repo owner")).toHaveTextContent(
-        "Repo owner example",
-      );
+      expect(screen.getByText("Repo owner")).toBeVisible();
+      expect(screen.getByText("example")).toBeVisible();
       expect(screen.getByText("example.plugin")).toBeVisible();
       expect(screen.getByRole("button", { name: source })).toBeVisible();
       expect(screen.getByRole("button", { name: commit })).toBeVisible();

@@ -1,7 +1,3 @@
-import {
-  GitBranchIcon,
-  GitCommitIcon,
-} from "../shared/design-system/icons/index";
 import { useState } from "react";
 import { Button } from "../shared/design-system/ui/Button";
 import { Tooltip } from "../shared/design-system/ui/Tooltip";
@@ -42,13 +38,55 @@ function CheckoutValue({ value, label }: { value: string; label: string }) {
   );
 }
 
+export function GitInstallDetails({
+  repository,
+  commit,
+  pluginIds,
+}: {
+  repository: string;
+  commit: string;
+  pluginIds: readonly string[];
+}) {
+  const owner = /^https:\/\/github\.com\/([a-z0-9-]+)\/[\w.-]+\/?$/i.exec(
+    repository,
+  )?.[1];
+  return (
+    <dl className="m-0 mb-4 grid grid-cols-1 gap-x-6 gap-y-3 rounded-[var(--radius-row)] bg-surface-inset p-4 text-body-sm wrap-anywhere sm:grid-cols-2">
+      <div className="min-w-0">
+        <dt className="text-caption text-metadata">Repository</dt>
+        <dd className="m-0">
+          <CheckoutValue
+            value={repository}
+            label={repository.replace(/^https:\/\//, "")}
+          />
+        </dd>
+      </div>
+      {owner && (
+        <div>
+          <dt className="text-caption text-metadata">Repo owner</dt>
+          <dd className="m-0">{owner}</dd>
+        </div>
+      )}
+      <div>
+        <dt className="text-caption text-metadata">
+          {pluginIds.length === 1 ? "Plugin ID" : "Plugin IDs"}
+        </dt>
+        <dd className="m-0">
+          <code>{pluginIds.join(", ")}</code>
+        </dd>
+      </div>
+      <div>
+        <dt className="text-caption text-metadata">Commit</dt>
+        <dd className="m-0">
+          <CheckoutValue value={commit} label={commit.slice(0, 8)} />
+        </dd>
+      </div>
+    </dl>
+  );
+}
+
 export function checkoutDescription(
   summary:
-    | {
-        repository: string;
-        commit: string;
-        pluginIds: readonly string[];
-      }
     | {
         id: string;
         source: string;
@@ -58,43 +96,6 @@ export function checkoutDescription(
   description?: string,
 ) {
   if (!summary) return description;
-  if ("repository" in summary) {
-    const { repository, commit, pluginIds } = summary;
-    const owner = /^https:\/\/github\.com\/([a-z0-9-]+)\/[\w.-]+\/?$/i.exec(
-      repository,
-    )?.[1];
-    return (
-      <span className="grid min-w-0 gap-3">
-        {description}
-        <span className="grid min-w-0 gap-2 rounded-[var(--radius-row)] bg-surface-inset px-3 py-3 text-body-sm">
-          <span className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-caption text-metadata wrap-anywhere">
-            {owner && (
-              <span>
-                Repo owner <strong className="text-primary">{owner}</strong>
-              </span>
-            )}
-            <span>
-              {pluginIds.length === 1 ? "Plugin ID" : "Plugin IDs"}{" "}
-              <code className="text-secondary">{pluginIds.join(", ")}</code>
-            </span>
-          </span>
-          <span className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <span className="flex min-w-0 flex-1 items-center gap-2 text-secondary">
-              <GitBranchIcon size={18} aria-hidden="true" />
-              <CheckoutValue
-                value={repository}
-                label={repository.replace(/^https:\/\//, "")}
-              />
-            </span>
-            <span className="flex items-center gap-1 text-metadata">
-              <GitCommitIcon size={16} aria-hidden="true" />
-              <CheckoutValue value={commit} label={commit.slice(0, 8)} />
-            </span>
-          </span>
-        </span>
-      </span>
-    );
-  }
   const { id, source, release } = summary;
   return (
     <span className="grid min-w-0 gap-2">

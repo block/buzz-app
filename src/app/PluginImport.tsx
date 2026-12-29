@@ -547,7 +547,11 @@ export function PluginImport({
       installTargets.length > 0 &&
       !productDialog
     )
-      return { repository: preview.source, commit: preview.commit };
+      return {
+        repository: preview.source,
+        commit: preview.commit,
+        plugins: installTargets.map(({ manifest }) => manifest),
+      };
     if (productDialog && singleReviewTarget)
       return {
         id: singleReviewTarget.manifest.id,

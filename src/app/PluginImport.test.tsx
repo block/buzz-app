@@ -605,12 +605,15 @@ it.each([
     expect(choice).toHaveAccessibleDescription(`${location} · example.plugin`);
     fireEvent.click(choice);
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    expect(screen.queryByText("Example", { exact: true })).toBeNull();
     if (commit) {
+      expect(screen.getByText("Example")).toBeVisible();
+      expect(screen.getByText("example.plugin")).toBeVisible();
       expect(screen.getByRole("button", { name: source })).toBeVisible();
       expect(screen.getByRole("button", { name: commit })).toBeVisible();
-    } else
+    } else {
+      expect(screen.queryByText("Example", { exact: true })).toBeNull();
       expect(screen.queryByText("example.plugin", { exact: true })).toBeNull();
+    }
     expect(screen.queryByText(/^Source:/)).toBeNull();
     expect(screen.queryByText(/^Commit:/)).toBeNull();
     expect(

@@ -32,6 +32,7 @@ import { forgetClosedPi, forgetOwedPi } from "./history";
 import { type HostedAgent, headlessNative } from "./native";
 import { nodeFileWrites, nodeHost } from "./node-host";
 import { postEvent } from "./profiles";
+import { hostModels } from "./host-models";
 
 /** How long an agent waits for its first config discovery before it starts. */
 const FIRST_CONFIG_MS = 30_000;
@@ -218,6 +219,7 @@ export async function run(root: string) {
     decisions,
     (agent) => bindings.get(agent.pubkey)?.() ?? {},
   );
+  const models = hostModels(() => service.types());
 
   const config = service.headlessConfig();
   /** The teams each agent found; the owner's teams are all of them. */
@@ -290,6 +292,7 @@ export async function run(root: string) {
     /** Its name as its profile now gives it. */
     let name = agent.name;
     const reader = readConfig({
+      models: () => models(agent.tool),
       session: live.session,
       agent: agent.pubkey,
       owner,

@@ -33,7 +33,9 @@ Don't override `HOME` unless that folder is on a persistent volume.
 Put each tool's credentials in a Secret and name it in `envFromSecret`, for
 example `OPENAI_API_KEY` for Codex (it signs in with the key each time it
 starts and never saves it; a `codex login` on the server takes precedence, and
-`status` shows `key set, not checked`), `ANTHROPIC_API_KEY` for Claude Code and
+`status` shows `key set, not checked`; if a provider's error repeats the full
+key, Codex may save it in its own logs under `/data/private/codex-home`),
+`ANTHROPIC_API_KEY` for Claude Code and
 goose's `GOOSE_PROVIDER`, `GOOSE_MODEL` and provider key. Pi takes its
 model from `defaultProvider` and `defaultModel` in `settings.json` in
 `PI_CODING_AGENT_DIR` (`~/.pi/agent` by default), for example

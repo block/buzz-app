@@ -1,3 +1,4 @@
+import type { AgentModel } from "./agent-models";
 import type { ArtifactSummaryReader } from "../relay/artifact-summaries";
 import type { VerifiedProfileAuthority } from "../relay/verified-profile";
 import type {
@@ -1296,6 +1297,9 @@ export type AgentType<Config = unknown> = {
    * mentioning the agent. Discovery may be async but must not start a turn.
    * The picks reach that run as `Delivery.model` and `Delivery.effort`. */
   models?(agent: Agent<Config>): Models | Promise<Models>;
+  /** The models this host can run for the type, published to each agent's
+   * config channel so the owner's app can suggest them. */
+  hostModels?(): Promise<readonly AgentModel[]>;
   /** Offers immediate controls for the agent's session scope: under `channel`
    * a channel's top-level message joins the channel's one session, and under
    * `thread` it starts a thread of its own, with no session to act on. A DM or

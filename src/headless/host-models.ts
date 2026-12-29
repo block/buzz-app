@@ -1,0 +1,85 @@
+// The models this host can run for each agent type, looked up once per start
+// and encoded as `buzz.agent.models` content for the owner's app.
+import {
+  AGENT_MODELS_TITLE,
+  AGENT_MODELS_TYPE,
+  agentModelsContent,
+} from "../features/agents/agent-models";
+import {
+  artifactD,
+  artifactOp,
+  artifactTemplate,
+  deliver,
+  readHead,
+} from "../features/agents/agent-config-artifacts";
+import type { RelaySession } from "../features/relay/session";
+import type { AgentType } from "../features/agents/types";
+
+type Listed = Pick<AgentType, "hostModels"> & { key: string };
+
+/** Returns each type's content, looked up on first use. Undefined when the
+ * type lists none, the lookup fails, or the list is too large to publish. */
+export function hostModels(types: () => readonly Listed[]) {
+  const found = new Map<string, Promise<string | undefined>>();
+  return (key: string) => {
+    let content = found.get(key);
+    if (!content) {
+      content = list(
+        types().find((type) => type.key === key),
+        key,
+      );
+      found.set(key, content);
+    }
+    return content;
+  };
+}
+
+async function list(type: Listed | undefined, key: string) {
+  if (!type?.hostModels) return undefined;
+  try {
+    const models = (await type.hostModels()).filter(
+      (model) => !model.id.startsWith("route:"),
+    );
+    const content = agentModelsContent(key, models);
+    if (content === undefined)
+      console.warn(`The ${key} model list is too large or invalid to publish`);
+    return content;
+  } catch (error) {
+    console.warn(`Could not list the ${key} models`, error);
+    return undefined;
+  }
+}
+
+/** Writes the host's model list to `channel` when it changed and the owner
+ * has not deleted it. Never awaited by a start; a failure is only logged. */
+export async function publishModels(
+  read: NonNullable<RelaySession["snapshotRead"]>,
+  writer: RelaySession["configArtifactWriter"],
+  channel: string,
+  models: (() => Promise<string | undefined>) | undefined,
+  signal: AbortSignal,
+) {
+  const content = await models?.();
+  if (!writer || content === undefined || signal.aborted) return;
+  const d = await artifactD(AGENT_MODELS_TYPE, channel);
+  const head = await readHead(read, channel, d, signal);
+  if (head && (artifactOp(head) === "delete" || head.content === content))
+    return;
+  const event = await writer.sign(
+    artifactTemplate({
+      channel,
+      type: AGENT_MODELS_TYPE,
+      d,
+      op: head ? "update" : "create",
+      title: AGENT_MODELS_TITLE,
+      content,
+      ...(head ? { prev: head.id } : {}),
+    }),
+    signal,
+  );
+  const delivery = await deliver(writer, event, signal);
+  if (delivery.status !== "accepted")
+    console.warn(
+      `The agent's models were ${delivery.status}: ${delivery.message}`,
+    );
+}

@@ -408,6 +408,14 @@ export const apply: PluginModule["apply"] = (ctx) => {
       model: followRecommended(saved, config(saved), recommended.current())
         .model,
     }),
+    hostModels: async () =>
+      (await setup.catalog()).map((model) => ({
+        id: model.value,
+        label: model.displayName ?? model.value,
+        ...(model.supportsEffort && model.supportedEffortLevels
+          ? { efforts: model.supportedEffortLevels }
+          : {}),
+      })),
     recommends: (candidate) => setup.offers(candidate),
     // Protected agents never get the device list, so a new one that starts
     // protected waits for the person's own setup or a saved key.

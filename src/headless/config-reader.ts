@@ -1,7 +1,8 @@
 // What one agent on buzz-agent-host reads of its owner's config (NIP-AR over
 // NIP-AP channels): its own `agent-config` channel and the team channels it
 // is in, followed live, and its name and picture from the owner's listing.
-// The host only reads; the owner's app is the one writer.
+// The host only reads, beside the one list it writes: the models it can run,
+// for the owner's app to suggest; the owner's app writes everything else.
 import type { AgentConfigStore } from "../features/agents/agent-config";
 import type { AgentBinding } from "../features/agents/community-config";
 import { sessionFeed } from "../features/agents/community-config";
@@ -12,6 +13,7 @@ import {
 import { createConfigSync } from "../features/agents/config-sync";
 import { discoverTeams, type SyncedTeam } from "../features/agents/team-config";
 import type { RelaySession } from "../features/relay/session";
+import { publishModels } from "./host-models";
 
 /** How often discovery runs again, beside each reconnect. */
 export const REDISCOVER_MS = 5 * 60_000;
@@ -37,6 +39,9 @@ export type ConfigReaderInput = Readonly<{
   changed(): void;
   /** The name the owner's listing gives the agent, on each read. */
   named(name: string): void;
+  /** The `buzz.agent.models` content this host lists for the agent's type,
+   * undefined when there is none to write. */
+  models?(): Promise<string | undefined>;
   /** Publishes the agent's `kind:0`, signed with its `auth` tag. */
   publishProfile(
     content: Record<string, unknown>,
@@ -190,7 +195,22 @@ export function readConfig(input: ConfigReaderInput) {
     if (signal.aborted) return;
     own = channel.id;
     bindSides(own);
+    if (!modelsSent.has(own)) {
+      modelsSent.add(own);
+      void publishModels(
+        read,
+        session.configArtifactWriter,
+        own,
+        input.models,
+        signal,
+      ).catch((error) => {
+        if (!signal.aborted)
+          console.warn("The agent's models were not written", error);
+      });
+    }
   };
+  /** Channels this start has written the model list to, or tried. */
+  const modelsSent = new Set<string>();
   /** Marks and reports each side `channel` binds as synced. */
   const bindSides = (channel: string) => {
     for (const { subject } of sides(channel)) store.markBound(subject);

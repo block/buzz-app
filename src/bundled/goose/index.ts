@@ -316,6 +316,21 @@ export const apply: PluginModule["apply"] = (ctx) => {
           onRecommended(agent.config) ? await recommended.find() : undefined,
         ),
       ),
+    hostModels: async () => {
+      const { providers } = await setup.providers();
+      const listed = await Promise.all(
+        providers
+          .filter((provider) => provider.configured)
+          .map(async (provider) =>
+            (await setup.models(provider.id)).map((model) => ({
+              provider: provider.id,
+              id: model.id,
+              label: model.label,
+            })),
+          ),
+      );
+      return listed.flat();
+    },
     recommends: offered,
     ...gooseRun(runtime),
     mcpServers: {

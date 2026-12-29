@@ -418,6 +418,21 @@ export const apply: PluginModule["apply"] = (ctx) => {
         (model || "Codex")
       );
     },
+    hostModels: async () => {
+      const rpc = new AppServer();
+      try {
+        await rpc.open(start);
+        return (await listModels(rpc)).map((model) => ({
+          id: model.model,
+          label: model.displayName,
+          efforts: model.supportedReasoningEfforts.map(
+            (effort) => effort.reasoningEffort,
+          ),
+        }));
+      } finally {
+        await rpc.close();
+      }
+    },
     recommends: (candidate) => providerController.recommends(candidate),
     ...(spawn &&
       readFile && {

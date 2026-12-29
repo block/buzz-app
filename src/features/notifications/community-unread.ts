@@ -1,3 +1,7 @@
+import {
+  savedHiddenDmIds,
+  subscribeHiddenDms,
+} from "../direct-messages/hidden-dms";
 import type { Communities } from "../communities/service";
 import { communityDestination } from "../communities/destination";
 import type { RelayData } from "../relay/service";
@@ -249,6 +253,7 @@ export function observeCommunityUnread(
       ? session.channelLifecycle
       : undefined;
   let hidden = new Set(visibility?.snapshot().hidden);
+  let locallyHidden = sidebarRows ? savedHiddenDmIds(session.scope) : undefined;
   const countRelay = (state: ActivityState) => {
     const { totals, mentions } = state;
     const activity = session.relayActivity;
@@ -311,11 +316,11 @@ export function observeCommunityUnread(
     }
     return relayCount.value;
   };
-  /** Whether the sidebar leaves the row out. Known hidden DMs are not saved,
+  /** Whether the sidebar leaves the row out. Relay hides are not saved,
    * so until they load, a DM is one when the totals count none of what the
    * list has unread in it. */
   const rowHidden = (id: string) => {
-    if (hidden.has(id)) return true;
+    if (hidden.has(id) || (dms.has(id) && locallyHidden?.has(id))) return true;
     const list = decidingList(session);
     const totals = list?.totals;
     if (!dms.has(id) || !totals) return false;
@@ -494,6 +499,13 @@ export function observeCommunityUnread(
     if (typesChanged || gated !== wasGated) relayCount = undefined;
     if (membership || typesChanged || gated !== wasGated || !current) changed();
   };
+  const stopLocal =
+    sidebarRows && typeof window !== "undefined"
+      ? subscribeHiddenDms(session.scope, () => {
+          locallyHidden = savedHiddenDmIds(session.scope);
+          changed();
+        })
+      : undefined;
   const stopVisibility = visibility?.subscribe(() => {
     const ids = visibility.snapshot().hidden;
     if (ids.length === hidden.size && ids.every((id) => hidden.has(id))) return;
@@ -514,6 +526,7 @@ export function observeCommunityUnread(
   return () => {
     if (closed) return;
     closed = true;
+    stopLocal?.();
     stopVisibility?.();
     stopPreferences();
     stopRoster();

@@ -1463,6 +1463,7 @@ function rowViews(
         const unseen = (thread: ActivityRow) =>
           rowUnread(thread) && !quiet(thread);
         const quieted =
+          row.unread &&
           rowSeen(row, seen) &&
           !rows.index().threads.get(target.channelId)?.some(unseen);
         return channelView(target.channelId, snapshot, row, quieted);

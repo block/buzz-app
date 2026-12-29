@@ -1,3 +1,4 @@
+import { writeView } from "../../shared/view-state";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { ActivityApiHost } from "./activity-api";
 import { RelayReadTooLarge } from "./errors";
@@ -4968,4 +4969,34 @@ it("a reply that arrives while Buzz is in the background lights a seen row again
   h.receive([reply("Second", 102)]);
   expect(needsYou(h.session.unread.rowInbox(), CHANNEL).count).toBe(1);
   expect(needsYou(h.session.unread.inbox(), CHANNEL).count).toBe(2);
+});
+
+it("follows saved local Close and reopen for an unread DM missing from the relay list", () => {
+  const h = setup(memoryStorage(saved(false), CARRIED_FLAGS));
+  h.receive([
+    roster(h.relayKey, DM_UUID, [h.viewer.pubkey, h.peer.pubkey], 10),
+    metadata(h.relayKey, DM_UUID, "dm", 10, [["t", "dm"]]),
+  ]);
+  h.receive([message(h.peer, DM_UUID, "hello", 12)]);
+  const values = new Map<string, string>();
+  vi.stubGlobal("window", new EventTarget());
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+  });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const dot = dock(h);
+  const badge = switcher(h);
+  expect(dot()).toBe(true);
+  const close = [{ id: DM_UUID }];
+  writeView("another-viewer", "hidden-dms", close);
+  expect(dot()).toBe(true);
+  writeView(h.session.scope, "hidden-dms", close);
+  expect(dot()).toBe(false);
+  expect(dock(h)()).toBe(false);
+  expect(badge()?.unread).toBe(false);
+  writeView(h.session.scope, "hidden-dms", []);
+  expect(dot()).toBe(true);
 });

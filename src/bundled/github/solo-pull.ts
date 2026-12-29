@@ -185,20 +185,21 @@ async function writeOnce(
   if (!read || !writer)
     throw new Error("This community connection can't save pull request links.");
   const d = await linkId(channel);
-  const head = shownHead(
-    await read(
-      [
-        {
-          kinds: [ARTIFACT_KIND],
-          "#h": [channel],
-          "#d": [d],
-          artifact: "current",
-          limit: HEADS_PER_WRITE,
-        },
-      ],
-      { signal },
-    ),
+  const heads = await read(
+    [
+      {
+        kinds: [ARTIFACT_KIND],
+        "#h": [channel],
+        "#d": [d],
+        artifact: "current",
+        limit: HEADS_PER_WRITE,
+      },
+    ],
+    { signal },
   );
+  // A revision this app can't read is still current, so the relay refuses a
+  // create beside it: write on top of it instead.
+  const head = shownHead(heads) ?? heads[0];
   const current = (head && linksOf(head)) ?? [];
   const urls = distinctPulls(change(current));
   if (

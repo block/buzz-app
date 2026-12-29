@@ -309,6 +309,16 @@ it("writes on top of the forked head the chat shows", async () => {
   ]);
 });
 
+it("writes on top of a current revision it can't read", async () => {
+  const relay = session([
+    revision(chat, [], { id: "f".repeat(64), content: "not json" }),
+  ]);
+  expect(await writeLinks(relay.session, chat, linkPull(pull))).toEqual([pull]);
+  const written = relay.sign.mock.calls[0]?.[0] as EventData | undefined;
+  expect(written?.tags).toContainEqual(["op", "update"]);
+  expect(written?.tags).toContainEqual(["prev", "f".repeat(64)]);
+});
+
 it("prefers a forked head that links pull requests over an empty one", async () => {
   const relay = session([revision(chat, []), revision(chat, [second])]);
   const pulls = pullsOver(relay.session);

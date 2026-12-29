@@ -550,6 +550,9 @@ function ScopedPage({
   const visibleSent = sentRows.filter((row) =>
     matches(text(row), row.place.title, search),
   );
+  /** Load older was pressed and its messages aren't here yet. */
+  const wantsOlder = sent.limit < sentLimit;
+  const olderFailed = wantsOlder && sent.status === "error";
   const sentLoading =
     (sent.status === "loading" || sent.status === "idle") &&
     !sent.events.length;
@@ -909,7 +912,7 @@ function ScopedPage({
           <div className={styles.draftList}>
             {view === "sent" && searchField}
             <div className={styles.section}>
-              {sent.status === "error" && (
+              {sent.status === "error" && !olderFailed && (
                 <div
                   role="alert"
                   className={`${styles.notice} ${styles.sectionCopy}`}
@@ -969,22 +972,25 @@ function ScopedPage({
               </LoadingRegion>
               {sent.full && (
                 <div className={`${styles.notice} ${styles.sectionCopy}`}>
-                  <p className="text-caption text-subtle">
-                    Showing your latest {sent.limit} messages.
+                  <p
+                    role={olderFailed ? "alert" : undefined}
+                    className="text-caption text-subtle"
+                  >
+                    {olderFailed
+                      ? "Older messages could not be loaded."
+                      : `Showing your latest ${sent.limit} messages.`}
                   </p>
                   {sent.limit < SENT_MAX && (
                     <Button
                       size="sm"
-                      loading={
-                        sent.limit < sentLimit && sent.status !== "error"
-                      }
+                      loading={wantsOlder && sent.status === "loading"}
                       onClick={() =>
-                        sent.limit < sentLimit
+                        wantsOlder
                           ? refreshSent.current()
                           : setSentLimit(SENT_MAX)
                       }
                     >
-                      Load older
+                      {olderFailed ? "Retry" : "Load older"}
                     </Button>
                   )}
                 </div>

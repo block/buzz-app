@@ -32,6 +32,7 @@ const noop = () => {};
  * `limit` reads further back; `sent.limit` follows once that read lands, and until then the
  * messages already listed stay. `sent.full` says that read reached its limit, so there may
  * be older messages. It outlasts rows leaving the view, which doesn't read more to replace them.
+ * The view leaves out messages in channels you can't open, so a short one asks the relay's count.
  */
 export function useSent(session: RelaySession, viewer: string, limit: number) {
   const [sent, setSent] = useState<
@@ -46,10 +47,13 @@ export function useSent(session: RelaySession, viewer: string, limit: number) {
   const refresh = useRef<() => void>(noop);
   useEffect(() => {
     let view: View;
+    const messages = { kinds: [9], authors: [viewer], limit };
+    const counting = new AbortController();
+    let counted = false;
     try {
       // Own edits and deletions ride along, so each message reads as it does in Buzz now.
       view = session.observe([
-        { kinds: [9], authors: [viewer], limit },
+        messages,
         { kinds: UPDATE_KINDS, authors: [viewer], limit: UPDATE_LIMIT },
       ]);
     } catch {
@@ -63,15 +67,26 @@ export function useSent(session: RelaySession, viewer: string, limit: number) {
       const events = carried.current.length
         ? [...carried.current, ...next.events]
         : next.events;
+      const reached =
+        events.filter((event) => event.kind === 9).length >= limit;
       setSent((last) => ({
         ...next,
         events,
         limit: ready ? limit : last.limit,
         full: ready
-          ? (last.full && last.limit === limit) ||
-            events.filter((event) => event.kind === 9).length >= limit
+          ? (last.full && last.limit === limit) || reached
           : last.full,
       }));
+      if (ready && !counted && !reached)
+        session.readPage([messages], { signal: counting.signal }).then(
+          ({ relayCount }) => {
+            if (relayCount >= limit && !counting.signal.aborted)
+              setSent((last) => ({ ...last, full: true }));
+          },
+          // Unknown: the listed messages decide, as above.
+          noop,
+        );
+      counted = ready;
     };
     const stop = view.subscribe(update);
     update();
@@ -79,6 +94,7 @@ export function useSent(session: RelaySession, viewer: string, limit: number) {
     void view.refresh();
     return () => {
       refresh.current = noop;
+      counting.abort();
       stop();
       carried.current = [...carried.current, ...view.snapshot().events];
       view.dispose();

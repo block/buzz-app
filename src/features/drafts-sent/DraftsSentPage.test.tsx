@@ -19,7 +19,14 @@ import type { Navigation } from "../navigation/controller";
 import { setClockPreference } from "../../shared/clock-preference";
 import { formatDayGroupLabel } from "../../shared/datetime";
 import { createRelaySession } from "../relay/session";
-import { scriptedTransport } from "../relay/testing";
+import { matchesEvent } from "../relay/projection";
+import {
+  keypair,
+  message,
+  metadata,
+  roster,
+  scriptedTransport,
+} from "../relay/testing";
 import { SENT_MAX, type ReadEvent } from "./model";
 import { useSent } from "./views";
 
@@ -181,6 +188,7 @@ function harness({ dmParticipants = [friend] } = {}) {
       resolve: (_key: string, fallback: string) => fallback,
     },
     media: (url: string) => url,
+    readPage: vi.fn(async () => ({ events: [], relayCount: 0 })),
     observe: vi.fn((filters: Filter[]) =>
       (filters[0]?.authors as string[] | undefined)?.includes(viewer)
         ? view
@@ -617,11 +625,18 @@ it("loads older sent messages, keeping the listed ones until they arrive", () =>
   expect(readsPast()).toBeGreaterThan(100);
   act(() => h.emit([], "loading"));
   expect(rows()).toHaveLength(99);
+  // An access change stops the read: Load older starts it again.
+  act(() => h.emit([], "idle"));
+  let refreshes = h.view.refresh.mock.calls.length;
+  fireEvent.click(screen.getByRole("button", { name: "Load older" }));
+  expect(h.view.refresh).toHaveBeenCalledTimes(++refreshes);
   act(() => h.emit([], "error"));
   expect(rows()).toHaveLength(99);
-  const refreshes = h.view.refresh.mock.calls.length;
-  fireEvent.click(screen.getByRole("button", { name: "Load older" }));
-  expect(h.view.refresh).toHaveBeenCalledTimes(refreshes + 1);
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Older messages could not be loaded.",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(h.view.refresh).toHaveBeenCalledTimes(++refreshes);
 
   act(() => h.emit(sent(250)));
   expect(rows()).toHaveLength(249);
@@ -638,6 +653,47 @@ it("asks the session for no more than one read allows at the widest", async () =
   });
   const { result } = renderHook(() => useSent(owner.session, viewer, SENT_MAX));
   await waitFor(() => expect(result.current.sent.status).toBe("ready"));
+  owner.dispose();
+});
+
+it("offers older messages when a full read includes a channel you can't open", async () => {
+  const me = keypair();
+  const host = keypair();
+  const joined = "11111111-1111-4111-8111-111111111111";
+  const left = "22222222-2222-4222-8222-222222222222";
+  const events = [
+    metadata(host, joined, "launch-room"),
+    roster(host, joined, [me.pubkey]),
+    ...[joined, left, joined, joined].map((channel, i) =>
+      message(me, channel, `Update ${i}`, 1_700_000_100 - i),
+    ),
+  ];
+  const wire = scriptedTransport(me.pubkey, host.pubkey);
+  const owner = createRelaySession({
+    ...wire.transport,
+    query: async (filters) =>
+      filters.flatMap((filter) =>
+        events.filter((e) => matchesEvent(e, filter)).slice(0, filter.limit),
+      ),
+  });
+  owner.session.channels.ensureList();
+  await waitFor(() =>
+    expect(owner.session.channels.list().status).toBe("ready"),
+  );
+  const listed = async (limit: number) => {
+    const { result, unmount } = renderHook(() =>
+      useSent(owner.session, me.pubkey, limit),
+    );
+    await waitFor(() => expect(result.current.sent.status).toBe("ready"));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    const { sent } = result.current;
+    unmount();
+    return [sent.events.length, sent.full];
+  };
+  expect(await listed(3)).toEqual([2, true]);
+  expect(await listed(5)).toEqual([3, false]);
   owner.dispose();
 });
 

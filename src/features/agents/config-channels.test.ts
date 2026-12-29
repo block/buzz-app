@@ -431,19 +431,22 @@ describe("config channel membership and lifecycle", () => {
       expect(published).toHaveLength(1);
     });
 
-    it("keeps the refusal when the recheck's read fails over an old roster showing the agent", async () => {
-      const { publish } = counting();
+    it("keeps the failure when the recheck's read fails over an old roster showing the agent", async () => {
+      const { published, publish } = counting();
       const channels = members(publish, {
-        theirs: null,
-        onRead: (read, land) => {
-          if (read === 2) land();
-          if (read === 3) throw new Error("read failed");
+        onRead: (read) => {
+          if (read > 1) throw new Error("read failed");
         },
       });
-      expect(await settle(channels.addMember(id, bot))).toMatchObject({
-        status: "failed",
-        error: expect.stringMatching(/Membership or permissions changed/),
+      // The first add finds the agent already there, leaving that roster.
+      expect(await channels.addMember(id, bot)).toEqual({
+        status: "confirmed",
       });
+      expect(await settle(channels.addMember(id, bot))).toEqual({
+        status: "failed",
+        error: "read failed",
+      });
+      expect(published).toHaveLength(0);
     });
 
     it("stops the recheck when setup is cancelled during a read", async () => {

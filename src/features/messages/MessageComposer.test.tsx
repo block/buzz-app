@@ -22184,7 +22184,7 @@ function elsewhereAgent(agent: MentionRecipient) {
 
 it.each([
   ["at once when every member is named", true],
-  ["once the pending name resolves", false],
+  ["while another member's name read never settles", false],
 ])(
   "tags a member who shares its name with the owner's agent from another community, %s",
   async (_, named) => {
@@ -22194,6 +22194,10 @@ it.each([
       agents: elsewhereAgent({ pubkey: "e".repeat(64), name: "Mira" }),
       channel: { channelType: "stream" },
     });
+    if (!named)
+      vi.mocked(h.session.profiles.ensure).mockImplementation(
+        () => new Promise<void>(() => {}),
+      );
     h.setProfiles(
       new Map([
         [first.pubkey, { name: "Mira" }],

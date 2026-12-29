@@ -3453,6 +3453,26 @@ it("offers New team again when the team being edited disappears", async () => {
   expect(screen.getByRole("button", { name: "New team" })).toBeInTheDocument();
 });
 
+it("closes a self-hosted agent's panel when its row goes with no Remove pending", async () => {
+  const user = userEvent.setup();
+  const scout = {
+    ...agent("Scout", 3),
+    place: "elsewhere",
+    selfHosted: true,
+  } as Agent;
+  const { show } = setup([scout]);
+  await user.click(
+    within(screen.getByRole("grid", { name: "Agents" })).getByText("Scout"),
+  );
+  expect(
+    screen.getByRole("button", { name: "Remove from Buzz" }),
+  ).toBeInTheDocument();
+  act(() => show([]));
+  expect(
+    screen.queryByRole("button", { name: "Remove from Buzz" }),
+  ).not.toBeInTheDocument();
+});
+
 it("keeps a self-hosted agent's Remove error and Retry while Remove unlists it", async () => {
   const user = userEvent.setup();
   const scout = {

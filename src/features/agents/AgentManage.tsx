@@ -44,11 +44,14 @@ export function AgentDelete({
   agents,
   agent,
   onRemoved,
+  remove: removeAgent = (key) => agents.remove(key),
   trigger,
 }: {
   agents: Agents;
   agent: Agent;
   onRemoved(): void;
+  /** Runs Remove in place of `agents.remove`. */
+  remove?: Agents["remove"];
   trigger?: (open: () => void) => ReactNode;
 }) {
   const notify = useToastNotification();
@@ -102,7 +105,7 @@ export function AgentDelete({
     setError("");
     setForgot(false);
     try {
-      const removal = await agents.remove(agent.key);
+      const removal = await removeAgent(agent.key);
       setConfirming(false);
       onRemoved();
       // Gone from every channel it could check. The few the owner can no

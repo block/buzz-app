@@ -373,14 +373,20 @@ export function AgentsPage({
   const find = (pubkey: string | undefined) =>
     snapshot.agents.find((agent) => agent.pubkey === pubkey);
   // Remove unlists a self-hosted agent before it finishes, so its panel and
-  // that Remove's error stay until Remove succeeds or the panel closes.
-  const heldSelfHosted = useRef<Agent>(undefined);
-  const listed = find(selectedKey);
-  if (listed?.selfHosted) heldSelfHosted.current = listed;
+  // that Remove's error stay while this page's Remove runs.
+  const [removingSelfHosted, setRemovingSelfHosted] = useState<Agent>();
+  const removeSelfHosted = async (agent: Agent) => {
+    setRemovingSelfHosted(agent);
+    try {
+      return await agents.remove(agent.key);
+    } finally {
+      setRemovingSelfHosted(undefined);
+    }
+  };
   const selected =
-    listed ??
-    (heldSelfHosted.current?.pubkey === selectedKey
-      ? heldSelfHosted.current
+    find(selectedKey) ??
+    (removingSelfHosted?.pubkey === selectedKey
+      ? removingSelfHosted
       : undefined);
   // The open panel's unsaved edits, asked about before it is replaced or closed.
   const [unsaved, reportUnsaved] = useAgentSaveReports();
@@ -850,6 +856,7 @@ export function AgentsPage({
         channels={channels}
         onClose={closePanel}
         onRemoved={() => removed(selected.pubkey)}
+        removeSelfHosted={() => removeSelfHosted(selected)}
         openSettings={openSettings}
         notice={notice(selected.pubkey)}
       />
@@ -1811,6 +1818,7 @@ function AgentPeek({
   channels,
   onClose,
   onRemoved,
+  removeSelfHosted,
   openSettings,
   notice,
 }: {
@@ -1820,6 +1828,7 @@ function AgentPeek({
   channels: readonly ChannelChoice[];
   onClose(): void;
   onRemoved(): void;
+  removeSelfHosted(): ReturnType<Agents["remove"]>;
   openSettings: ((section: string) => void) | undefined;
   /** Status text under the identity, such as an archive notice. */
   notice?: ReactNode;
@@ -1853,7 +1862,12 @@ function AgentPeek({
           </p>
           <SelfHostedIdentity agents={agents} agent={agent} />
           <RemoteAgentTabs agents={agents} agent={agent} type={type} />
-          <AgentDelete agents={agents} agent={agent} onRemoved={onRemoved} />
+          <AgentDelete
+            agents={agents}
+            agent={agent}
+            onRemoved={onRemoved}
+            remove={removeSelfHosted}
+          />
         </>
       ) : agent.place === "elsewhere" ? (
         <p className="m-0 text-body-sm text-secondary">

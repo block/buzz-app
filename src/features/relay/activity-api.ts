@@ -114,6 +114,9 @@ export type ActivityPage = Readonly<{
   /** Every mention unread now, by id. Null when nothing changed; undefined
    * when the relay sent none this client can read. */
   unreadMentions?: readonly string[] | null | undefined;
+  /** Relay arrival cutoff (Unix seconds) for `unreadMentions`, when supplied:
+   * mentions arriving after this second and absent from `unreadMentions` are read. */
+  unreadMentionsAfter?: number | undefined;
 }>;
 
 const HEX = /^[0-9a-f]{64}$/;
@@ -334,6 +337,12 @@ function parseUnreadMentions(raw: unknown): ActivityPage["unreadMentions"] {
     : undefined;
 }
 
+/** `unread_mentions.after`: whole Unix seconds within `MAX_AT`, when valid. */
+function parseUnreadMentionsAfter(raw: unknown): number | undefined {
+  if (!record(raw) || !whole(raw.after) || raw.after > MAX_AT) return;
+  return raw.after;
+}
+
 /** A relay page, or a saved list read back as one with `maxRows` its cap. */
 export function parseActivityPage(
   raw: unknown,
@@ -341,6 +350,10 @@ export function parseActivityPage(
 ): ActivityPage {
   if (!record(raw) || !Array.isArray(raw.rows)) throw malformed();
   if (raw.rows.length > maxRows) throw malformed();
+  const unreadMentions = parseUnreadMentions(raw.unread_mentions);
+  const unreadMentionsAfter = unreadMentions
+    ? parseUnreadMentionsAfter(raw.unread_mentions)
+    : undefined;
   return Object.freeze({
     rows: parseRows(raw.rows, "fail"),
     totals: parseTotals(raw.totals),
@@ -348,7 +361,8 @@ export function parseActivityPage(
     next: token(raw.next, CURSOR),
     marker: token(raw.marker, MARKER),
     reset: flag(raw.reset),
-    unreadMentions: parseUnreadMentions(raw.unread_mentions),
+    unreadMentions,
+    ...(unreadMentionsAfter !== undefined ? { unreadMentionsAfter } : {}),
   });
 }
 

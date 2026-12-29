@@ -1205,12 +1205,30 @@ export function createUnread({
   // `ownThreads` so relay mutes override it and Mark as unread still saves an
   // explicit follow.
   const taggedThreads = new Set<string>();
+  // `channel:root` where a quiet-agent reply tagged the viewer without counting
+  // as an agent mention, so a relay row alone cannot bypass quiet-agent exclusion.
+  const quietTaggedThreads = new Set<string>();
   /** Threads the relay lists as muted, by `channel:root`; undefined until the
    * relay's list is read. Suppresses tag-only automatic follows, all of them
    * while undefined, keeping direct mentions and own participation. */
   let mutedThreads: ReadonlySet<string> | undefined;
+  /** Unmuted threads the relay lists in `/buzz/v1`, by `channel:root`;
+   * undefined until the relay's list is read. Keeps threads the viewer joined
+   * before the local sample window in Activity and `following()`. */
+  let relayThreads: ReadonlySet<string> | undefined;
+  const isQuietRelayThread = (key: string) => {
+    if (quietTaggedThreads.has(key)) return true;
+    if (!quietAgents) return false;
+    const sep = key.lastIndexOf(":");
+    if (sep < 0) return false;
+    return (
+      quietAgents.match(key.slice(0, sep), key.slice(sep + 1))?.mentions ===
+      "quiet"
+    );
+  };
   const autoFollows = (key: string) =>
     ownThreads.has(key) ||
+    (relayThreads?.has(key) === true && !isQuietRelayThread(key)) ||
     (taggedThreads.has(key) && mutedThreads?.has(key) === false);
   // Relay lookups for parents the sampled window cannot decide. They are kept
   // apart from counted evidence: fetched events never count, never fill the
@@ -1391,10 +1409,11 @@ export function createUnread({
       followTaggedThreads &&
       threadRootId !== undefined &&
       entry.mentioned &&
-      !entry.quiet &&
-      (!entry.agentQuiet || agentMention(entry))
+      !entry.quiet
     ) {
-      taggedThreads.add(conversationKey(channel, threadRootId));
+      const key = conversationKey(channel, threadRootId);
+      if (!entry.agentQuiet || agentMention(entry)) taggedThreads.add(key);
+      else quietTaggedThreads.add(key);
     }
     const rows = byChannel.get(channel) ?? [];
     rows.push(entry);
@@ -1434,6 +1453,7 @@ export function createUnread({
     joined.clear();
     ownThreads.clear();
     taggedThreads.clear();
+    quietTaggedThreads.clear();
     for (const event of events.values()) {
       markReferenced(event);
       indexFoldInput(event);
@@ -3383,6 +3403,9 @@ export function createUnread({
         }
       }
     }
+    if (listChanged && relayThreads?.size)
+      for (const key of relayThreads)
+        changed.add(key.slice(0, key.lastIndexOf(":")));
     if (followTaggedThreads && participationChanged) indexed = false;
     if (changed.size) publish(changed);
   }
@@ -3461,6 +3484,7 @@ export function createUnread({
       const channels = owners(event);
       if (!channels || [...channels].some((channel) => !allowed(channel))) {
         events.delete(id);
+        incomingSeq.delete(id);
         unedited.delete(id);
       }
     }
@@ -4184,6 +4208,7 @@ export function createUnread({
   /** Drops a held row; an edit or deletion takes the messages it names. */
   function drop(event: RelayEvent, affected: Set<string>) {
     if (!events.delete(event.id)) return;
+    incomingSeq.delete(event.id);
     unedited.delete(event.id);
     bytes -= eventBytes(event);
     const channel = channelOf(event);
@@ -4331,6 +4356,10 @@ export function createUnread({
         if (visible(deletion)) incoming.set(deletion.id, deletion);
     return [...incoming.values()];
   }
+  let deliverySeq = 0;
+  /** Monotonic sequence for admitted content events, so `/buzz/v1` absence
+   * never marks a message that arrived after the last `since` read started. */
+  const incomingSeq = new Map<string, number>();
   /** `added` collects the messages this adds. */
   function accept(received: readonly RelayEvent[], added?: Set<string>) {
     return admit(withDeletions(received), added);
@@ -4368,6 +4397,7 @@ export function createUnread({
       const size = eventBytes(event);
       if (size > EVIDENCE_BYTES) {
         events.clear();
+        incomingSeq.clear();
         unedited.clear();
         verifiedRoots.clear();
         rootChannels.clear();
@@ -4406,6 +4436,7 @@ export function createUnread({
         evicted = true;
       }
       events.set(event.id, event);
+      if (contentKind(event)) incomingSeq.set(event.id, ++deliverySeq);
       if (event.kind === 40003) {
         if (!admittedEdits) admittedEdits = [];
         admittedEdits.push(event);
@@ -5865,25 +5896,38 @@ export function createUnread({
       void readEdits();
     }
   }
-  /** Replaces the threads the relay lists as muted; undefined when its list
-   * isn't read yet. */
-  function setMutedThreads(
-    threads: readonly Readonly<{ channelId: string; id: string }>[] | undefined,
+  /** Replaces the threads the relay lists (muted and unmuted); undefined when
+   * its list isn't read yet. */
+  function setRelayThreads(
+    threads:
+      | readonly Readonly<{ channelId: string; id: string; muted: boolean }>[]
+      | undefined,
   ) {
     if (closed) return;
     indexEvidence();
-    const before = new Set([...taggedThreads].filter(autoFollows));
-    mutedThreads =
-      threads &&
-      new Set(
-        threads.map(({ channelId, id }) =>
-          conversationKey(channelId, id.toLowerCase()),
-        ),
-      );
+    const keys = new Set<string>([...taggedThreads, ...(relayThreads ?? [])]);
+    const before = new Set([...keys].filter(autoFollows));
+    if (!threads) {
+      mutedThreads = undefined;
+      relayThreads = undefined;
+    } else {
+      const muted = new Set<string>();
+      const listed = new Set<string>();
+      for (const { channelId, id, muted: isMuted } of threads) {
+        const key = conversationKey(channelId, id.toLowerCase());
+        if (isMuted) muted.add(key);
+        else {
+          listed.add(key);
+          keys.add(key);
+        }
+      }
+      mutedThreads = muted;
+      relayThreads = listed;
+    }
     const changed = new Set<string>();
-    for (const key of taggedThreads)
+    for (const key of keys)
       if (before.has(key) !== autoFollows(key))
-        changed.add(key.slice(0, key.indexOf(":")));
+        changed.add(key.slice(0, key.lastIndexOf(":")));
     if (changed.size) followsChanged(changed);
   }
   async function resolvePreviewsForCarryover(
@@ -6847,10 +6891,12 @@ export function createUnread({
       });
     },
     accept,
+    evidenceSeq: () => deliverySeq,
+    eventSeq: (id: string) => incomingSeq.get(id),
     retain,
     repairs: () => repairs,
     rememberDeletions,
-    setMutedThreads,
+    setRelayThreads,
     purge,
     /** `covered`: the membership route's replay was continuous, so read state
      * resumes from it instead of reading its snapshot again. */
@@ -6881,6 +6927,7 @@ export function createUnread({
       indexed = false;
       invalidateAllFolds();
       events.clear();
+      incomingSeq.clear();
       verifiedRoots.clear();
       rootChannels.clear();
       inboxChannels.clear();
@@ -6935,6 +6982,7 @@ export function createUnread({
       hasMissingMsgMark.reset();
       receiptChannels.reset();
       events.clear();
+      incomingSeq.clear();
       invalidateAllFolds();
       verifiedRoots.clear();
       rootChannels.clear();

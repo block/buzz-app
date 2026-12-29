@@ -1119,7 +1119,9 @@ Plugins → Docs** to switch off **Load external images automatically**. Buzz-ho
 images load automatically.
 Use Markdown source to edit image URLs, alt text, and table cells.
 Agents can call `doc_help`, create and verify a Doc,
-post its returned reference, then update the same document on follow-ups. The execution
+post its returned reference, then update the same document on follow-ups. Ask your
+agent to change who can access a doc you own and it uses `doc_share`, which acts
+as you. The execution
 host must have Docs enabled. Saving requires relay support for NIP-AR doc
 records. Docs does not migrate Canvas or the separate Shared notes format.
 

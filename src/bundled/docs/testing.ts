@@ -30,7 +30,13 @@ import {
 } from "./model";
 
 export async function docsFixture(
-  options: { live?: boolean; artifactReadMode?: "compact" | "legacy" } = {},
+  options: {
+    live?: boolean;
+    artifactReadMode?: "compact" | "legacy";
+    onQuery?: (filters: readonly ReadFilter[]) => void | Promise<void>;
+    onSign?: (event: RelayEvent) => void;
+    onPublish?: (event: RelayEvent) => void | Promise<void>;
+  } = {},
 ) {
   let live: LiveCallbacks | undefined;
   let liveChannels: readonly string[] = [];
@@ -367,8 +373,15 @@ export async function docsFixture(
   };
   const signer = (key: Key): RelayWriter => ({
     kinds: [9, 9007, 9000, 9001, 9002, 45010],
-    sign: async (template) => eventDto(signed(key, template)),
-    publish: (event) => publishAs(key.pubkey, event),
+    sign: async (template) => {
+      const event = eventDto(signed(key, template));
+      if (key === viewer) options.onSign?.(event);
+      return event;
+    },
+    publish: async (event) => {
+      if (key === viewer) await options.onPublish?.(event);
+      return publishAs(key.pubkey, event);
+    },
   });
   const writer = signer(viewer);
   const summaryReader = (who: string) =>
@@ -435,6 +448,7 @@ export async function docsFixture(
       channelIdentity: true,
       media: () => undefined,
       async query(filters, signal) {
+        await options.onQuery?.(filters);
         const events = await queryAs(viewer.pubkey, filters);
         signal?.throwIfAborted();
         if (options.artifactReadMode) {

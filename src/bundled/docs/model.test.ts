@@ -21,7 +21,13 @@ import {
   saveDoc,
 } from "./model";
 import { createDocsWorkspace, readDocsPage } from "./workspace";
-import { docTools } from "./tools";
+import { docShareTool, docTools } from "./tools";
+import {
+  createToolOperation,
+  nativeToolClient,
+} from "../../features/agents/tool-operation";
+import { callSessionTool } from "../../buzz-mcp/session-tools";
+import type { BuzzClient } from "../../buzz-mcp/client";
 import { docsFixture } from "./testing";
 import {
   buzzLinkTarget,
@@ -1196,6 +1202,437 @@ it("keeps a nonmember read-only on a community doc only admins can add people to
   expect(canEditDoc(undefined, metadata())).toBe(true);
   expect(canEditDoc(undefined, metadata(["restricted"]))).toBe(false);
   expect(canEditDoc("member", metadata(["restricted"]))).toBe(true);
+});
+
+describe("doc_share", () => {
+  async function sharing(
+    options?: Parameters<typeof docsFixture>[0] & {
+      authority?: Partial<{ viewer: string; community: string }> | undefined;
+    },
+  ) {
+    const f = await fixture(options);
+    const provider = createToolOperation("example.docs/share", (client) => ({
+      viewer: options?.authority?.viewer ?? client.owner ?? "",
+      community: options?.authority?.community ?? f.origin,
+      check: () => {},
+      release: () => {},
+    }));
+    const tool = docShareTool(() => f.workspace, provider);
+    return {
+      ...f,
+      share(
+        args: Record<string, unknown>,
+        client: BuzzClient = f.client(),
+        check = () => {},
+      ) {
+        nativeToolClient(client, {
+          signal: new AbortController().signal,
+          check,
+        });
+        return callSessionTool(
+          client,
+          { channel: crypto.randomUUID() },
+          "doc_share",
+          args,
+          [tool],
+        ).then((reply) => JSON.parse(reply as string));
+      },
+    };
+  }
+  it("shares an owner's doc its agent can't read, signed by the owner, without revealing the doc", async () => {
+    const f = await sharing();
+    const doc = f.seed("Secret plan", "Secret body", false);
+    const { id, channel } = doc;
+    const before = await f.share({ url: docUrl(doc, f.origin) });
+    expect(before).toMatchObject({
+      general: "private",
+      members: [{ pubkey: f.viewer.pubkey, access: "owner" }],
+    });
+    expect(JSON.stringify(before)).not.toContain("Secret");
+    expect(f.accepted).toEqual([]);
+    const after = await f.share({
+      id,
+      channel,
+      general: "edit",
+      members: [
+        { pubkey: f.sam.pubkey, access: "read" },
+        { pubkey: f.ned.pubkey, access: "edit" },
+      ],
+    });
+    expect(after.general).toBe("edit");
+    expect(after.members).toEqual(
+      expect.arrayContaining([
+        { pubkey: f.sam.pubkey, access: "read" },
+        { pubkey: f.ned.pubkey, access: "edit" },
+      ]),
+    );
+    expect(new Set(f.accepted.map((event) => event.pubkey))).toEqual(
+      new Set([f.viewer.pubkey]),
+    );
+    // Private doc opens view-only first, restricts Sam to guest, then opens
+    // community edits so Sam can never briefly edit.
+    expect(
+      f.accepted.map((event) =>
+        event.kind === 9002
+          ? [9002, docTag(event, "visibility"), docTag(event, "join_role")]
+          : [event.kind, docTag(event, "p"), docTag(event, "role")],
+      ),
+    ).toEqual([
+      [9002, "open", "guest"],
+      [9000, f.sam.pubkey, "guest"],
+      [9002, undefined, "member"],
+      [9000, f.ned.pubkey, "member"],
+    ]);
+    expect(f.channels.get(channel)?.visibility).toBe("public");
+    const narrowed = await f.share({
+      id,
+      channel,
+      general: "private",
+      members: [{ pubkey: f.sam.pubkey, access: "remove" }],
+    });
+    expect(narrowed.general).toBe("private");
+    expect(f.channels.get(channel)?.roles).not.toHaveProperty(f.sam.pubkey);
+  });
+  it("reads and narrows a doc whose storage holds another doc, but won't widen it", async () => {
+    const f = await sharing();
+    const { id, channel } = f.seed("Plan", "Work", false);
+    const other = f.seed("Other", "Added by Sam", false);
+    f.heads.set(
+      other.id,
+      signed(f.sam, {
+        ...other.event,
+        tags: other.event.tags.map((tag) =>
+          tag[0] === "h" ? ["h", channel] : [...tag],
+        ),
+      }),
+    );
+    const storage = f.channels.get(channel);
+    if (!storage) throw new Error("Missing doc storage");
+    storage.visibility = "public";
+    storage.joinRole = "guest";
+    storage.roles[f.sam.pubkey] = "member";
+    expect((await f.share({ id, channel })).general).toBe("view-only");
+    // Refused as a whole: the removal isn't saved either.
+    await expect(
+      f.share({
+        id,
+        channel,
+        general: "edit",
+        members: [{ pubkey: f.sam.pubkey, access: "remove" }],
+      }),
+    ).rejects.toThrow(/other docs/);
+    expect(f.accepted).toEqual([]);
+    const narrowed = await f.share({
+      id,
+      channel,
+      general: "private",
+      members: [{ pubkey: f.sam.pubkey, access: "remove" }],
+    });
+    expect(narrowed).toMatchObject({
+      general: "private",
+      members: [{ pubkey: f.viewer.pubkey, access: "owner" }],
+    });
+  });
+  it("restricts read members before raising an already-open doc to community edit", async () => {
+    const f = await sharing();
+    const { id, channel } = f.seed("Open plan", "Body", false);
+    const storage = f.channels.get(channel);
+    if (!storage) throw new Error("Missing doc storage");
+    storage.visibility = "public";
+    storage.joinRole = "guest";
+    await f.share({
+      id,
+      channel,
+      general: "edit",
+      members: [{ pubkey: f.sam.pubkey, access: "read" }],
+    });
+    expect(
+      f.accepted.map((event) =>
+        event.kind === 9002
+          ? [9002, docTag(event, "join_role")]
+          : [event.kind, docTag(event, "p"), docTag(event, "role")],
+      ),
+    ).toEqual([
+      [9000, f.sam.pubkey, "guest"],
+      [9002, "member"],
+    ]);
+  });
+  it.each([
+    ["an agent the owner doesn't own", "caller", /unavailable/],
+    ["a doc the owner only administers", "admin", /only docs their owner owns/],
+    ["a call that ended while access was read", "ended", /ended/],
+    ["another owner's access", "owner", /can’t change/],
+    ["the calling agent granting itself admin", "self-admin", /can’t grant/],
+    ["the calling agent granting itself edit", "self-edit", /can’t grant/],
+    ["duplicate members", "duplicate", /once/],
+    ["an empty member list", "empty", /1 to 20/],
+    ["more than 20 members", "too-many", /1 to 20/],
+    ["a mismatched authority viewer", "viewer", /no longer connected/],
+    ["a mismatched authority community", "community", /no longer connected/],
+  ] as const)("changes nothing for %s", async (_name, refusal, message) => {
+    const f = await sharing({
+      authority:
+        refusal === "viewer"
+          ? { viewer: "f".repeat(64) }
+          : refusal === "community"
+            ? { community: "https://other.example.test" }
+            : undefined,
+    });
+    const { id, channel } = f.seed("Plan", "Work", false);
+    const storage = f.channels.get(channel);
+    if (!storage) throw new Error("Missing doc storage");
+    if (refusal === "admin")
+      storage.roles = {
+        [f.sam.pubkey]: "owner",
+        [f.viewer.pubkey]: "admin",
+      };
+    if (refusal === "owner") storage.roles[f.sam.pubkey] = "owner";
+    const client = f.client(refusal === "caller" ? f.sam : f.carl);
+    const members =
+      refusal === "self-admin"
+        ? [{ pubkey: f.carl.pubkey, access: "admin" }]
+        : refusal === "self-edit"
+          ? [{ pubkey: f.carl.pubkey, access: "edit" }]
+          : refusal === "duplicate"
+            ? [
+                { pubkey: f.sam.pubkey, access: "read" },
+                { pubkey: f.sam.pubkey, access: "edit" },
+              ]
+            : refusal === "empty"
+              ? []
+              : refusal === "too-many"
+                ? Array.from({ length: 21 }, (_, index) => ({
+                    pubkey: index.toString(16).padStart(64, "0"),
+                    access: "read",
+                  }))
+                : [{ pubkey: f.sam.pubkey, access: "read" }];
+    const stop = vi.fn();
+    const call = f.share(
+      {
+        id,
+        channel,
+        ...(refusal === "empty" || refusal === "too-many"
+          ? {}
+          : { general: "edit" }),
+        members,
+      },
+      client,
+      () => {
+        // The owner's reads have started, so the call was admitted.
+        if (refusal === "ended" && f.queries.length) {
+          stop();
+          throw new Error("The agent's call has ended");
+        }
+      },
+    );
+    await expect(call).rejects.toThrow(message);
+    if (refusal === "ended") expect(stop).toHaveBeenCalled();
+    expect(f.accepted).toEqual([]);
+  });
+  it.each(["add", "role"] as const)(
+    "publishes nothing when the agent's call ends after signing a member %s",
+    async (kind) => {
+      let ended = false;
+      const f = await sharing({
+        onSign(event) {
+          if (event.kind === 9000) ended = true;
+        },
+      });
+      const { id, channel } = f.seed("Plan", "Work", false);
+      const storage = f.channels.get(channel);
+      if (!storage) throw new Error("Missing doc storage");
+      if (kind === "role") storage.roles[f.sam.pubkey] = "guest";
+      await expect(
+        f.share(
+          {
+            id,
+            channel,
+            members: [
+              {
+                pubkey: f.sam.pubkey,
+                access: kind === "add" ? "read" : "edit",
+              },
+            ],
+          },
+          f.client(),
+          () => {
+            if (ended) throw new Error("The agent's call has ended");
+          },
+        ),
+      ).rejects.toThrow(/ended/);
+      expect(f.accepted).toEqual([]);
+      expect(storage.roles[f.sam.pubkey]).toBe(
+        kind === "role" ? "guest" : undefined,
+      );
+    },
+  );
+  it("reports a possibly saved write when confirmation fails and recovers on the next member removal", async () => {
+    let dropNextRead = false;
+    const f = await sharing({
+      onPublish(event) {
+        if (event.kind === 9000) dropNextRead = true;
+      },
+      onQuery() {
+        if (dropNextRead) {
+          dropNextRead = false;
+          throw new Error("Relay read dropped");
+        }
+      },
+    });
+    const { id, channel } = f.seed("Plan", "Work", false);
+    const storage = f.channels.get(channel);
+    if (!storage) throw new Error("Missing doc storage");
+    storage.roles[f.sam.pubkey] = "guest";
+    await expect(
+      f.share({
+        id,
+        channel,
+        members: [{ pubkey: f.sam.pubkey, access: "edit" }],
+      }),
+    ).rejects.toThrow(
+      new RegExp(`may have been saved: ${f.sam.pubkey} to edit`),
+    );
+    expect(storage.roles[f.sam.pubkey]).toBe("member");
+    expect(
+      f.session.memberAdministration.snapshot(channel).operation?.status,
+    ).toBe("uncertain");
+    const removed = await f.share({
+      id,
+      channel,
+      members: [{ pubkey: f.sam.pubkey, access: "remove" }],
+    });
+    expect(
+      removed.members.some(
+        (member: { pubkey: string }) => member.pubkey === f.sam.pubkey,
+      ),
+    ).toBe(false);
+    expect(storage.roles).not.toHaveProperty(f.sam.pubkey);
+  });
+  it("reports saved changes when the final readback or post-add read fails", async () => {
+    let failOnSharingRead = 0;
+    let sharingReadsAfterAccept = 0;
+    const f = await sharing({
+      onQuery(filters) {
+        if (
+          failOnSharingRead > 0 &&
+          f.accepted.length > 0 &&
+          filters.some((filter) => filter.kinds?.includes(39000))
+        ) {
+          sharingReadsAfterAccept++;
+          if (sharingReadsAfterAccept >= failOnSharingRead)
+            throw new Error("Relay read failed");
+        }
+      },
+    });
+    const { id, channel } = f.seed("Plan", "Work", false);
+    // Fail the confirmation read right after the first member add is accepted.
+    failOnSharingRead = 1;
+    await expect(
+      f.share({
+        id,
+        channel,
+        members: [{ pubkey: f.sam.pubkey, access: "read" }],
+      }),
+    ).rejects.toThrow(
+      new RegExp(`may have been saved: ${f.sam.pubkey} to read`),
+    );
+    expect(f.channels.get(channel)?.roles[f.sam.pubkey]).toBe("guest");
+
+    // Reset and let setMember's confirmation read succeed, then fail the final
+    // owned() readback.
+    f.accepted.length = 0;
+    sharingReadsAfterAccept = 0;
+    failOnSharingRead = 2;
+    await expect(
+      f.share({
+        id,
+        channel,
+        members: [{ pubkey: f.ned.pubkey, access: "edit" }],
+      }),
+    ).rejects.toThrow(
+      new RegExp(
+        `Only part of this change was saved: ${f.ned.pubkey} is set to edit`,
+      ),
+    );
+  });
+  it("checks an unconfirmed general-access change before applying a follow-up", async () => {
+    let armDrop = true;
+    let dropNextRead = false;
+    const f = await sharing({
+      onPublish(event) {
+        if (armDrop && event.kind === 9002) {
+          armDrop = false;
+          dropNextRead = true;
+        }
+      },
+      onQuery() {
+        if (dropNextRead) {
+          dropNextRead = false;
+          throw new Error("Relay read dropped");
+        }
+      },
+    });
+    const { id, channel } = f.seed("Plan", "Work", false);
+    await expect(
+      f.share({ id, channel, general: "view-only" }),
+    ).rejects.toThrow(/may have been saved: general access to view-only/);
+    expect(f.session.channelDetails.snapshot(channel)?.status).toBe(
+      "unconfirmed",
+    );
+    const updated = await f.share({ id, channel, general: "edit" });
+    expect(updated.general).toBe("edit");
+  });
+  it("refuses to overwrite a concurrent member role change or write after losing ownership", async () => {
+    let mutateAfterSingleDoc: (() => void) | undefined;
+    const f = await sharing({
+      onQuery(filters) {
+        // singleDoc() runs right after before = owned() and right before
+        // setMember()'s fresh sharing() read.
+        if (
+          mutateAfterSingleDoc &&
+          filters.some(
+            (filter) => filter.kinds?.includes(DOC_KIND) && filter.limit === 2,
+          )
+        ) {
+          const run = mutateAfterSingleDoc;
+          mutateAfterSingleDoc = undefined;
+          run();
+        }
+      },
+    });
+    const doc1 = f.seed("Plan 1", "Work", false);
+    const storage1 = f.channels.get(doc1.channel);
+    if (!storage1) throw new Error("Missing doc storage");
+    storage1.roles[f.sam.pubkey] = "guest";
+    mutateAfterSingleDoc = () => {
+      storage1.roles[f.sam.pubkey] = "admin";
+    };
+    await expect(
+      f.share({
+        id: doc1.id,
+        channel: doc1.channel,
+        members: [{ pubkey: f.sam.pubkey, access: "edit" }],
+      }),
+    ).rejects.toThrow(/access changed/);
+    expect(storage1.roles[f.sam.pubkey]).toBe("admin");
+    expect(f.accepted).toEqual([]);
+
+    const doc2 = f.seed("Plan 2", "Work", false);
+    const storage2 = f.channels.get(doc2.channel);
+    if (!storage2) throw new Error("Missing doc storage");
+    mutateAfterSingleDoc = () => {
+      storage2.roles[f.viewer.pubkey] = "admin";
+      storage2.roles[f.ned.pubkey] = "owner";
+    };
+    await expect(
+      f.share({
+        id: doc2.id,
+        channel: doc2.channel,
+        members: [{ pubkey: f.sam.pubkey, access: "read" }],
+      }),
+    ).rejects.toThrow(/only docs their owner owns/);
+    expect(f.accepted).toEqual([]);
+  });
 });
 
 it("imports a document from a UTF-8 path and returns a safe message reference", async () => {

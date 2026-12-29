@@ -12,6 +12,7 @@ import { createRoot } from "react-dom/client";
 import { registerNavigationShortcuts } from "../../src/app/shortcuts";
 import * as docs from "../../src/bundled/docs";
 import * as links from "../../src/bundled/links";
+import { createToolOperation } from "../../src/features/agents/tool-operation";
 import { ConversationService } from "../../src/features/conversation/service";
 import { provideNavigation } from "../../src/features/navigation/service";
 import { PagesService } from "../../src/features/pages/service";
@@ -172,6 +173,10 @@ ctx.provide("agents", {
   relay: () => relay,
   addInstructions() {},
   addTool: (tool: AddedTool) => tools.set(tool.name, tool),
+  createToolOperation: (id: string) =>
+    createToolOperation(`buzz.docs/${id}`, () => {
+      throw new Error("This fixture has no live agent calls.");
+    }),
   snapshot: () => ({
     status: "unavailable",
     agents: [],

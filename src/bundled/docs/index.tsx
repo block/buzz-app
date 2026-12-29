@@ -1,6 +1,7 @@
 import type { PluginModule } from "../../plugins/api";
+import type { BuzzClient } from "../../buzz-mcp/client";
 import { createDocsWorkspace, type DocsWorkspace } from "./workspace";
-import { docTools } from "./tools";
+import { docShareTool, docTools } from "./tools";
 import { parseDocUrl } from "./model";
 import type { RelaySession } from "../../features/relay/session";
 import { WorkingDocPanel, WorkingDocsPage } from "./WorkingDocsPage";
@@ -77,14 +78,17 @@ export const apply: PluginModule["apply"] = (ctx) => {
       <DocsSettings preference={imagePreference} active={active} />
     ),
   });
-  for (const tool of docTools((client) => {
+  const current = (client: BuzzClient) => {
     const connection =
       ctx.agents.relay(client.key)?.snapshot() ?? relay.snapshot();
     return connection.status === "ready"
       ? getWorkspace(connection.session)
       : undefined;
-  }))
-    ctx.agents.addTool(tool);
+  };
+  for (const tool of docTools(current)) ctx.agents.addTool(tool);
+  ctx.agents.addTool(
+    docShareTool(current, ctx.agents.createToolOperation("share")),
+  );
   ctx.conversation.registerLink({
     id: "doc",
     title: "Doc links",

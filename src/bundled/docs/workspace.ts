@@ -14,7 +14,10 @@ import type { RelaySession } from "../../features/relay/session";
 import { hasEventProof, type RelayEvent } from "../../features/relay/events";
 import { channelIdentity } from "../../features/relay/channel-labels";
 import { channelJoinRole } from "../../features/relay/channel-details-protocol";
-import { generalAccessValue } from "../../features/channels/general-access";
+import {
+  generalAccessPolicy,
+  generalAccessValue,
+} from "../../features/channels/general-access";
 import { PublishRejected } from "../../features/relay/outbox";
 import { createDocLinkTitles } from "./doc-link-titles";
 import {
@@ -59,6 +62,16 @@ type CreatingAgent = {
   read: DocRead;
   publish: DocPublish;
 };
+/** How agents name general access and each member's access. */
+export const GENERAL_ACCESS = ["private", "view-only", "edit"] as const;
+export const MEMBER_ACCESS = ["read", "edit", "admin", "remove"] as const;
+export const MAX_SHARE_MEMBERS = 20;
+export type DocSharingChange = {
+  general?: (typeof GENERAL_ACCESS)[number] | undefined;
+  members?:
+    | readonly { pubkey: string; access: (typeof MEMBER_ACCESS)[number] }[]
+    | undefined;
+};
 export class DocCreationUnconfirmed extends Error {}
 
 const documentLabel = (id: string) => `${DOC_LABEL}.${id}`;
@@ -74,6 +87,16 @@ const memberReach = (role: string | undefined) =>
       : role === "admin" || role === "owner"
         ? 3
         : 0;
+const communityAccess = (access: (typeof GENERAL_ACCESS)[number]) =>
+  access === "edit" ? "public" : access;
+const memberRole = (access: (typeof MEMBER_ACCESS)[number]) =>
+  access === "read" ? "guest" : access === "admin" ? "admin" : "member";
+const widensMember = (
+  access: (typeof MEMBER_ACCESS)[number],
+  previous: string | undefined,
+) =>
+  access !== "remove" &&
+  memberReach(memberRole(access)) > memberReach(previous);
 
 /** Feature-owned orchestration; the session and host retain all signing/access authority. */
 export function createDocsWorkspace(session: RelaySession) {
@@ -224,7 +247,15 @@ export function createDocsWorkspace(session: RelaySession) {
         "This storage contains other docs. Create a separate working copy before sharing this doc.",
       );
   }
-  function generalAccess(address: DocAddress): ChannelDetailsCapability {
+  const currentReach = (state: Awaited<ReturnType<typeof sharing>>) =>
+    communityReach({
+      visibility: state.private ? "private" : "public",
+      joinRole: channelJoinRole(state.metadata),
+    });
+  function generalAccess(
+    address: DocAddress,
+    options: { requireOwner?: boolean } = {},
+  ): ChannelDetailsCapability {
     const details = session.channelDetails;
     async function guard(channel: string, caller?: AbortSignal) {
       if (channel !== address.channel) throw new Error("Invalid doc channel.");
@@ -232,6 +263,11 @@ export function createDocsWorkspace(session: RelaySession) {
       const state = await sharing(channel, caller);
       if (!independent(address, state))
         throw new Error("This doc does not have independent sharing settings.");
+      if (
+        options.requireOwner &&
+        state.authority.roles[session.viewer ?? ""] !== "owner"
+      )
+        throw new Error("Agents can share only docs their owner owns.");
       return state;
     }
     return {
@@ -247,11 +283,7 @@ export function createDocsWorkspace(session: RelaySession) {
         if (draft.visibility !== "private" && !draft.joinRole)
           throw new Error("Choose view-only or edit access for the community.");
         const state = await guard(base.channelId, caller);
-        const current = {
-          visibility: state.private ? "private" : "public",
-          joinRole: channelJoinRole(state.metadata),
-        } as const;
-        if (communityReach(draft) > communityReach(current))
+        if (communityReach(draft) > currentReach(state))
           await singleDoc(address, caller);
         return details.save(base, draft, caller, active);
       },
@@ -261,8 +293,10 @@ export function createDocsWorkspace(session: RelaySession) {
       },
     };
   }
-  async function verifyCreatingAgent(key: string, caller?: AbortSignal) {
-    if (!PUBKEY.test(key)) throw new Error("Choose a valid creating agent.");
+  /** The caller is one of the owner's current agents, by its own signed
+   * attestation. */
+  async function verifyOwnedAgent(key: string, caller?: AbortSignal) {
+    if (!PUBKEY.test(key)) throw new Error("Choose a valid agent.");
     session.agentChoices.ensure(true, true);
     if (
       !session.agentChoices.snapshot().complete ||
@@ -273,10 +307,10 @@ export function createDocsWorkspace(session: RelaySession) {
     const choices = session.agentChoices.snapshot();
     if (!choices.complete || choices.pending)
       throw new Error(
-        "Your agent list is incomplete. Refresh it before creating an agent doc.",
+        "The owner's agent list is incomplete. Refresh it, then try again.",
       );
     if (!choices.selectable.some((agent) => agent.pubkey === key))
-      throw new Error("This creating agent is unavailable.");
+      throw new Error("This agent is unavailable.");
     const [profile] = await snapshot(
       [{ kinds: [0], authors: [key], limit: 1, consistency: "strong" }],
       caller,
@@ -295,6 +329,11 @@ export function createDocsWorkspace(session: RelaySession) {
     caller?: AbortSignal,
     options: {
       expectedRole?: MemberChange["expectedRole"];
+      /** Checked right before publishing; false or a throw publishes nothing. */
+      active?: () => boolean;
+      requireOwner?: boolean;
+      onPublish?: () => void;
+      onNotPublished?: () => void;
     } = {},
   ) {
     if (!PUBKEY.test(key)) throw new Error("Choose a valid public key.");
@@ -303,6 +342,8 @@ export function createDocsWorkspace(session: RelaySession) {
     if (!independent(address, state))
       throw new Error("This doc does not use independent doc sharing.");
     const roles = state.authority;
+    if (options.requireOwner && roles.roles[session.viewer ?? ""] !== "owner")
+      throw new Error("Agents can share only docs their owner owns.");
     if (
       !roles.canManage ||
       key === session.viewer ||
@@ -319,31 +360,86 @@ export function createDocsWorkspace(session: RelaySession) {
       throw new Error(
         "This person’s access changed. Refresh access before retrying.",
       );
-    const role =
-      access === "read" ? "guest" : access === "admin" ? "admin" : "member";
-    if (access !== "remove" && memberReach(role) > memberReach(previous))
-      await singleDoc(address, caller);
+    const role = memberRole(access);
+    if (widensMember(access, previous)) await singleDoc(address, caller);
     if (previous) {
-      if (access === "remove" || previous !== role)
-        await session.memberAdministration.run(address.channel, {
-          pubkey: key,
-          expectedRole: previous,
-          role: access === "remove" ? "remove" : role,
-        });
+      if (access === "remove" || previous !== role) {
+        if (
+          session.memberAdministration.snapshot(address.channel).operation
+            ?.status === "uncertain"
+        ) {
+          await session.memberAdministration.refresh(address.channel);
+          signal(caller).throwIfAborted();
+        }
+        options.onPublish?.();
+        try {
+          await session.memberAdministration.run(
+            address.channel,
+            {
+              pubkey: key,
+              expectedRole: previous,
+              role: access === "remove" ? "remove" : role,
+            },
+            caller,
+            options.active,
+          );
+        } catch (error) {
+          if (
+            session.memberAdministration.snapshot(address.channel).operation
+              ?.status !== "uncertain"
+          )
+            options.onNotPublished?.();
+          throw error;
+        }
+        const result = session.memberAdministration.snapshot(address.channel);
+        if (result.operation?.status === "failed") {
+          options.onNotPublished?.();
+          throw new Error(
+            result.error ??
+              "The sharing change could not be completed. Refresh access before retrying.",
+          );
+        }
+        if (
+          result.operation?.status === "uncertain" ||
+          result.operation?.status === "requested"
+        )
+          throw new Error(
+            result.error ??
+              "The sharing change could not be confirmed. Refresh access before retrying.",
+          );
+        signal(caller).throwIfAborted();
+      }
     } else if (access !== "remove") {
       if (!session.outbox?.supports(9000))
         throw new Error("Sharing is unavailable on this connection.");
+      if (options.active?.() === false)
+        throw new DOMException("Sharing change cancelled", "AbortError");
       // A reader is admitted directly as guest, never briefly as an editor.
-      const id = session.outbox.send({
-        kind: 9000,
-        content: "",
-        tags: [
-          ["h", address.channel],
-          ["p", key],
-          ["role", role],
-        ],
-      });
-      await session.channelWrites.delivered(id);
+      const id = session.outbox.send(
+        {
+          kind: 9000,
+          content: "",
+          tags: [
+            ["h", address.channel],
+            ["p", key],
+            ["role", role],
+          ],
+        },
+        undefined,
+        options.active,
+      );
+      options.onPublish?.();
+      try {
+        await session.channelWrites.delivered(id, options.active);
+      } catch (error) {
+        if (
+          session.outbox
+            .snapshot()
+            .some((item) => item.event.id === id && item.delivery === "failed")
+        )
+          options.onNotPublished?.();
+        throw error;
+      }
       await session.channels.refreshRoster?.(address.channel, {
         signal: signal(caller),
         consistency: "strong",
@@ -362,6 +458,164 @@ export function createDocsWorkspace(session: RelaySession) {
       );
     return confirmed;
   }
+  /** Reads or changes a doc's sharing as its owner, for one of the owner's
+   * agents. The agent needs no access to the doc, so the answer carries none
+   * of its content. `check` throws once the agent's call has ended. */
+  async function share(
+    address: DocAddress,
+    change: DocSharingChange,
+    agent: { key: string; check(): void },
+    caller?: AbortSignal,
+  ) {
+    await verifyOwnedAgent(agent.key, caller);
+    const owned = async () => {
+      await resolve(address, caller);
+      const state = await sharing(address.channel, caller);
+      if (!independent(address, state))
+        throw new Error("This doc does not use independent doc sharing.");
+      if (state.authority.roles[session.viewer ?? ""] !== "owner")
+        throw new Error("Agents can share only docs their owner owns.");
+      return state;
+    };
+    const before = await owned();
+    const { general, members = [] } = change;
+    if (members.length > MAX_SHARE_MEMBERS)
+      throw new Error(`Name at most ${MAX_SHARE_MEMBERS} members.`);
+    for (const { pubkey, access } of members) {
+      if (!PUBKEY.test(pubkey) || before.authority.roles[pubkey] === "owner")
+        throw new Error(
+          "Each member needs a valid public key, and an owner’s access can’t change.",
+        );
+      if (pubkey === agent.key && access !== "remove")
+        throw new Error(
+          "An agent can’t grant or change its own doc access. Ask the owner to change it in Share doc.",
+        );
+    }
+    if (new Set(members.map(({ pubkey }) => pubkey)).size !== members.length)
+      throw new Error("Name each member once.");
+    // Refuse before saving anything, not partway through.
+    if (
+      (general &&
+        communityReach(
+          generalAccessPolicy(communityAccess(general), undefined),
+        ) > currentReach(before)) ||
+      members.some(({ pubkey, access }) =>
+        widensMember(access, before.authority.roles[pubkey]),
+      )
+    )
+      await singleDoc(address, caller);
+    const active = () => {
+      agent.check();
+      return true;
+    };
+    const applied: string[] = [];
+    let pending: string | undefined;
+    const setGeneral = async (target: (typeof GENERAL_ACCESS)[number]) => {
+      const access = generalAccess(address, { requireOwner: true });
+      if (access.snapshot(address.channel)?.status === "unconfirmed")
+        await access.check(address.channel, caller);
+      const base = await access.load(address.channel, caller);
+      const next = communityAccess(target);
+      if (generalAccessValue(base) !== next) {
+        pending = `general access to ${target}`;
+        try {
+          await access.save(
+            base,
+            { ...base, ...generalAccessPolicy(next, base.joinRole) },
+            caller,
+            active,
+          );
+        } catch (error) {
+          if (access.snapshot(address.channel)?.status !== "unconfirmed")
+            pending = undefined;
+          throw error;
+        }
+        pending = undefined;
+        applied.push(`general access is ${target}`);
+      }
+    };
+    const applyMembers = async (
+      entries: readonly NonNullable<DocSharingChange["members"]>[number][],
+    ) => {
+      for (const { pubkey, access } of entries) {
+        const step = `${pubkey} to ${access}`;
+        await setMember(address, pubkey, access, caller, {
+          expectedRole: before.authority.roles[pubkey] ?? "absent",
+          active,
+          requireOwner: true,
+          onPublish: () => {
+            pending = step;
+          },
+          onNotPublished: () => {
+            pending = undefined;
+          },
+        });
+        pending = undefined;
+        applied.push(`${pubkey} is set to ${access}`);
+      }
+    };
+    let finalState = before;
+    try {
+      const restricting = members.filter(
+        ({ access }) => access === "read" || access === "remove",
+      );
+      const remaining = members.filter(
+        ({ access }) => access !== "read" && access !== "remove",
+      );
+      if (general === "edit" && restricting.length) {
+        // Restrict members before opening community edits so nobody being
+        // limited to read can briefly edit. A private doc must open as
+        // view-only first because the relay won't open it after adding others.
+        if (before.private) await setGeneral("view-only");
+        await applyMembers(restricting);
+        await setGeneral("edit");
+        await applyMembers(remaining);
+      } else {
+        // First: the relay won't open a private channel once it has held
+        // anyone but its owner and the owner's agents.
+        if (general) await setGeneral(general);
+        await applyMembers(members);
+      }
+      if (general || members.length) finalState = await owned();
+    } catch (error) {
+      if (!applied.length && !pending) throw error;
+      const detail = error instanceof Error ? error.message : "";
+      const summary = [
+        ...(applied.length
+          ? [`Only part of this change was saved: ${applied.join("; ")}`]
+          : []),
+        ...(pending
+          ? [
+              applied.length
+                ? `${pending} may have been saved`
+                : `This change may have been saved: ${pending}`,
+            ]
+          : []),
+      ].join("; ");
+      throw new Error(
+        `${summary}. ${detail} Read the current sharing before retrying.`,
+        { cause: error },
+      );
+    }
+    const { authority, metadata } = finalState;
+    const role = docTag(metadata, "join_role");
+    return {
+      general: finalState.private
+        ? "private"
+        : role === "guest"
+          ? "view-only"
+          : "edit",
+      members: Object.entries(authority.roles).map(([pubkey, role]) => ({
+        pubkey,
+        access:
+          role === "guest"
+            ? "read"
+            : role === "member" || role === "bot"
+              ? "edit"
+              : role,
+      })),
+    };
+  }
   async function create(
     input: NewDoc,
     caller?: AbortSignal,
@@ -375,7 +629,7 @@ export function createDocsWorkspace(session: RelaySession) {
     if (!UUID.test(input.id))
       throw new Error("Use a new doc UUID and reuse it when retrying.");
     // Agent creation admits only its verified caller, never the owner’s inventory.
-    if (agent) await verifyCreatingAgent(agent.key, caller);
+    if (agent) await verifyOwnedAgent(agent.key, caller);
     if (!session.viewer || !session.relayAuthor)
       throw new Error("Connect to create a doc.");
     const label = documentLabel(input.id);
@@ -568,11 +822,11 @@ export function createDocsWorkspace(session: RelaySession) {
     linkTitles: createDocLinkTitles(session, reconcile, lifetime.signal),
     create,
     resolve,
-    authority,
     sharing,
     generalAccess,
     drafts,
     setMember,
+    share,
     open: async (address: DocAddress, caller?: AbortSignal) => {
       await resolve(address, caller);
       return readDoc(read, address, caller);

@@ -49,8 +49,9 @@ function wordForms(word: string): string[] {
   if (word.length > 3 && /[^su]s$/.test(word)) forms.push(word.slice(0, -1));
   if (/..ies$/.test(word)) forms.push(`${word.slice(0, -3)}y`);
   if (/(?:[sxz]|ch|sh)es$/.test(word)) forms.push(word.slice(0, -2));
-  const base = /^(.*[aeiouy].*)(?:ed|ing)$/.exec(word)?.[1];
-  if (base && base.length > 1) {
+  // Cut the ending first: one pattern for both costs the square of the length.
+  const base = word.replace(/(?:ed|ing)$/, "");
+  if (base !== word && base.length > 1 && /[aeiouy]/.test(base)) {
     forms.push(base, `${base}e`);
     if (/([^aeiou])\1$/.test(base)) forms.push(base.slice(0, -1));
     if (base.endsWith("i")) forms.push(`${base.slice(0, -1)}y`);
@@ -73,7 +74,12 @@ function termRanges(text: string, terms: readonly string[]) {
     if (!ranges.some(([start, end]) => from < end && to > start))
       ranges.push([from, to]);
   };
-  for (const term of terms.map((term) => fold(term.normalize("NFC")))) {
+  // Each term as typed and composed: `fold` keeps a mark typed after its
+  // letter, and composing splits some letters ("য়") that `text` may hold whole.
+  const wanted = new Set(
+    terms.flatMap((term) => [fold(term), fold(term.normalize("NFC"))]),
+  );
+  for (const term of wanted) {
     let found = false;
     for (
       let at = folded.indexOf(term);

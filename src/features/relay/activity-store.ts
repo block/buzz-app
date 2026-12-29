@@ -39,6 +39,8 @@ export type ActivityState = Readonly<{
   /** The unread mentions `totals.mention` counts, by id, plus any in archived
    * channels and hidden DMs. Undefined until the relay names them. */
   mentions?: readonly string[] | undefined;
+  /** Mentions read and subsequently marked unread in this session. */
+  restoredMentions?: ReadonlySet<string> | undefined;
 }>;
 
 /** The most rows the list holds in memory and in `localStorage` (~2 MB max).
@@ -333,12 +335,20 @@ class ActivityList {
   totals: ActivityTotals | null;
   marker: string | null;
   mentions: readonly string[] | undefined;
+  private readonly readMentions = new Set<string>();
+  restoredMentions: ReadonlySet<string> = new Set();
+  private mentionsAfter?: number | undefined;
+  // Live previews can carry the device clock. Only a relay page establishes
+  // coverage for a particular mention, even after its preview is displaced.
+  private readonly arrivals = new Map<string, number>();
 
   constructor(page?: ActivityPage) {
     this.rows = new Map(page?.rows.map((row) => [activityRowKey(row), row]));
     this.totals = page?.totals ?? null;
     this.marker = page?.marker ?? null;
     this.mentions = page?.unreadMentions ?? undefined;
+    this.mentionsAfter = page?.mentionsAfter;
+    if (page?.mentionsAfter !== undefined) this.rememberArrivals(page);
   }
 
   put(next: ActivityRow, estimate: boolean) {
@@ -391,14 +401,65 @@ class ActivityList {
     for (const [key] of order.slice(0, over)) this.rows.delete(key);
   }
 
+  private rememberArrivals(page: ActivityPage) {
+    if (!this.mentions?.length) {
+      this.arrivals.clear();
+      return;
+    }
+    const ids = new Set(this.mentions);
+    for (const id of this.arrivals.keys())
+      if (!ids.has(id)) this.arrivals.delete(id);
+    for (const row of page.rows)
+      if (row.preview && ids.has(row.preview.id))
+        this.arrivals.set(row.preview.id, row.at);
+  }
+
+  /** A remote mark can undo a mention read without moving the scope's
+   * position. Only infer a read within the relay's coverage. A preview
+   * supplies the arrival time, never use the author's clock for this. */
+  private updateMentions(page: ActivityPage) {
+    if (page.unreadMentions === null) return;
+    const next = new Set(page.unreadMentions);
+    if (
+      page.unreadMentions &&
+      page.mentionsAfter !== undefined &&
+      this.mentions?.length
+    ) {
+      const missing = new Set(this.mentions.filter((id) => !next.has(id)));
+      if (missing.size) {
+        const after = page.mentionsAfter;
+        const remember = (id: string) => {
+          this.readMentions.add(id);
+          if (this.readMentions.size > ACTIVITY_PAGE_LIMIT) {
+            const oldest = this.readMentions.values().next().value;
+            if (oldest) this.readMentions.delete(oldest);
+          }
+        };
+        if (
+          after === 0 ||
+          (this.mentionsAfter !== undefined && after < this.mentionsAfter)
+        ) {
+          for (const id of missing) remember(id);
+        } else {
+          for (const id of missing)
+            if ((this.arrivals.get(id) ?? -1) > after) remember(id);
+        }
+      }
+    }
+    this.restoredMentions = new Set(
+      [...next].filter((id) => this.readMentions.has(id)),
+    );
+    this.mentions = page.unreadMentions;
+    this.mentionsAfter = page.mentionsAfter;
+  }
+
   apply(page: ActivityPage, trim = true) {
+    if (page.totals) this.updateMentions(page);
+    this.rememberArrivals(page);
     for (const row of page.rows) this.put(row, false);
     this.drop(page.removed);
     if (trim) this.trim();
-    if (page.totals) {
-      this.totals = page.totals;
-      if (page.unreadMentions !== null) this.mentions = page.unreadMentions;
-    }
+    if (page.totals) this.totals = page.totals;
     if (page.marker) this.marker = page.marker;
   }
 
@@ -1094,6 +1155,7 @@ export class ActivityStore {
         rows: overlaid ? overlaid.rows : new Map(this.list.rows),
         totals: (overlaid ?? this.list).totals,
         mentions: this.list.mentions,
+        restoredMentions: this.list.restoredMentions,
       });
     }
     return this.state;

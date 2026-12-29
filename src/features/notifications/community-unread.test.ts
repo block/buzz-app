@@ -201,6 +201,7 @@ const unseen = {
   rowSeen: () => false,
   messageSeen: () => false,
   seenRevision: () => 0,
+  seenChannel: () => undefined,
 };
 
 it("counts items that need you and reports ordinary unread as a dot", () => {
@@ -974,9 +975,9 @@ it("a seen DM that may be hidden elsewhere does not take an unseen one out of th
   for (const id of ["away", "here"]) fake.channelType(id, "dm");
   const row = (id: string) =>
     [`dm:${id}`, { kind: "dm", id, channelId: id, unread: true }] as const;
-  const state = {
+  let state = {
     ...relayState(relayTotals({ dm: 1 })),
-    rows: new Map([row("away"), row("here")] as [string, ActivityRow][]),
+    rows: new Map([row("away")] as [string, ActivityRow][]),
   };
   const seen = new Set(["away"]);
   let revision = 0;
@@ -986,11 +987,18 @@ it("a seen DM that may be hidden elsewhere does not take an unseen one out of th
       ...unseen,
       rowSeen: ({ channelId }: ActivityRow) => seen.has(channelId),
       seenRevision: () => revision,
+      seenChannel: () => "here",
       snapshot: () => state,
       subscribe: signal().subscribe,
     },
   });
   const published = observe(fake, () => true);
+  expect(published()).toEqual({ unread: true, attention: 1 });
+  state = {
+    ...state,
+    rows: new Map([row("away"), row("here")] as [string, ActivityRow][]),
+  };
+  fake.set("here", {});
   expect(published()).toEqual({ unread: true, attention: 1 });
   seen.add("here");
   revision++;

@@ -2475,8 +2475,9 @@ export function createRelaySession(
           relayUnread: {
             in: (channelId) => relayUnread?.in(channelId) ?? [],
             has: (messageId) => relayUnread?.has(messageId) ?? true,
-            marked: (channelId, rootId) =>
-              relayUnread?.marked(channelId, rootId) ?? false,
+            marked: (channelId, rootId, id) =>
+              relayUnread?.marked(channelId, rootId, id) ?? false,
+            previewChannel: (id) => relayUnread?.previewChannel(id),
             rows: () => relayUnread?.rows(),
           },
         }
@@ -2521,7 +2522,11 @@ export function createRelaySession(
         })
       : undefined;
   if (relayActivity) {
-    relayUnread = relayUnreadMessages(relayActivity, unread.event);
+    relayUnread = relayUnreadMessages(
+      relayActivity,
+      unread.event,
+      unread.eventsRevision,
+    );
     const syncNipRsSettled = () => {
       if (nipRsSettled(reads.snapshot())) relayActivity.setNipRsSettled(true);
     };
@@ -4717,6 +4722,7 @@ export function createRelaySession(
               unread.seen.has(channelId, id, rootId),
             /** Changes whenever either may answer differently. */
             seenRevision: unread.seen.revision,
+            seenChannel: unread.seen.changedChannel,
             /** Muted conversations while the relay decides (`on` mode,
              * carried, read this session); undefined otherwise, when sidebar
              * preferences decide. */

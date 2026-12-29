@@ -2586,7 +2586,13 @@ export function createReadState({
                     capacityKeys,
                   )
                 : undefined;
-            synced = Object.keys(frontiers).length > 0 || !!groups;
+            // Visit receipts stay on this device. A save containing only
+            // those must not start a fresh coordinate read or hold up a tap.
+            synced =
+              !!groups ||
+              Object.keys(frontiers).some(
+                (key) => !key.startsWith("seen:msg:"),
+              );
             return {
               ...current,
               revision,

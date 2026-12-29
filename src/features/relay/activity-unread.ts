@@ -119,6 +119,7 @@ type RowIndex = Readonly<{
   conversation: ReadonlyMap<string, ActivityRow>;
   threads: ReadonlyMap<string, readonly ActivityRow[]>;
   thread: ReadonlyMap<string, ActivityRow>;
+  previewChannels: ReadonlyMap<string, string>;
   /** Conversations whose row is muted. */
   muted: readonly string[];
 }>;
@@ -131,7 +132,9 @@ export function indexRows(rows: ReadonlyMap<string, ActivityRow>): RowIndex {
   const threads = new Map<string, ActivityRow[]>();
   const thread = new Map<string, ActivityRow>();
   const muted: string[] = [];
+  const previewChannels = new Map<string, string>();
   for (const row of rows.values()) {
+    if (row.preview) previewChannels.set(row.preview.id, row.channelId);
     if (row.kind !== "thread") {
       conversation.set(row.channelId, row);
       if (row.muted) muted.push(row.channelId);
@@ -142,7 +145,7 @@ export function indexRows(rows: ReadonlyMap<string, ActivityRow>): RowIndex {
     list.push(row);
     threads.set(row.channelId, list);
   }
-  const index = { conversation, threads, thread, muted };
+  const index = { conversation, threads, thread, muted, previewChannels };
   rowIndexes.set(rows, index);
   return index;
 }
@@ -173,10 +176,16 @@ export const rowSeen = (row: ActivityRow, seen: SeenRows) => {
  * in the row each is the newest message of. A muted row never says it is
  * unread. One that is also sent to the channel belongs to its thread; one that
  * rows of two channels name is in neither. */
-export function previewMentions({
-  rows,
-  mentions,
-}: ActivityState): ReadonlyMap<string, ActivityTarget> {
+const placements = new WeakMap<
+  ActivityState,
+  ReadonlyMap<string, ActivityTarget>
+>();
+export function previewMentions(
+  state: ActivityState,
+): ReadonlyMap<string, ActivityTarget> {
+  const cached = placements.get(state);
+  if (cached) return cached;
+  const { rows, mentions } = state;
   const unread = new Set(mentions);
   const places = new Map<string, ActivityTarget>();
   const unclear = new Set<string>();
@@ -191,6 +200,7 @@ export function previewMentions({
       else if (!place) places.set(id, { channelId: row.channelId });
     }
   for (const id of unclear) places.delete(id);
+  placements.set(state, places);
   return places;
 }
 
@@ -199,7 +209,34 @@ export function previewMentions({
 export function relayUnreadMessages(
   store: ActivityStore,
   event: EventLookup,
+  eventsRevision: () => number,
 ): RelayUnreadMessages {
+  type Held = { id: string; createdAt: number };
+  let held:
+    | {
+        ids: ActivityState["mentions"];
+        revision: number;
+        byChannel: Map<string, Held[]>;
+      }
+    | undefined;
+  function heldMentions(ids: ActivityState["mentions"], channelId: string) {
+    if (!ids?.length) return [];
+    const revision = eventsRevision();
+    if (held?.ids !== ids || held.revision !== revision) {
+      const byChannel = new Map<string, Held[]>();
+      for (const id of ids) {
+        const found = event(id);
+        if (!found) continue;
+        const channel = channelOf(found);
+        if (!channel) continue;
+        const list = byChannel.get(channel) ?? [];
+        list.push({ id, createdAt: found.created_at });
+        byChannel.set(channel, list);
+      }
+      held = { ids, revision, byChannel };
+    }
+    return held.byChannel.get(channelId) ?? [];
+  }
   let cached: { state: ActivityState; ids: ReadonlySet<string> } | undefined;
   const loaded = ({ status }: ActivityState) =>
     status === "ready" || status === "stale";
@@ -224,12 +261,7 @@ export function relayUnreadMessages(
               ? [row.preview]
               : [],
         ),
-        ...(mentions ?? []).flatMap((id) => {
-          const found = event(id);
-          return found && channelOf(found) === channelId
-            ? [{ id, createdAt: found.created_at }]
-            : [];
-        }),
+        ...heldMentions(mentions, channelId),
       ];
     },
     has(messageId) {
@@ -243,12 +275,16 @@ export function relayUnreadMessages(
       }
       return cached.ids.has(messageId);
     },
-    marked(channelId, rootId) {
-      const { conversation, thread } = indexRows(store.snapshot().rows);
+    marked(channelId, rootId, id) {
+      const state = store.snapshot();
+      if (state.restoredMentions?.has(id)) return true;
+      const { conversation, thread } = indexRows(state.rows);
       return [conversation.get(channelId), thread.get(rootId)].some(
         (row) => !!row && markedOnRelay(row),
       );
     },
+    previewChannel: (id) =>
+      indexRows(store.snapshot().rows).previewChannels.get(id),
     rows: () => store.snapshot().rows,
   };
 }
@@ -284,6 +320,7 @@ function channelSnapshot(
   base: UnreadSnapshot,
   row: ActivityRow,
   seen: boolean,
+  reminder: boolean,
 ): UnreadSnapshot {
   const counted = relayCounts(base, row);
   // A message marked unread on this device stays unread here, whatever the
@@ -296,7 +333,7 @@ function channelSnapshot(
   const kept = row.muted;
   // Marked unread here, the row shows the whole channel, seen or not.
   const shown =
-    base.manual === "none"
+    base.manual === "none" && !reminder
       ? relayCounts(base.row ?? base, {
           unread: row.unread && !seen,
           muted: row.muted,
@@ -1126,8 +1163,12 @@ function rowViews(
   const isMarked = (channelId: string, messageId: string) =>
     !!base.attention(channelId, messageId).marked;
   const channelView = memo(
-    (snapshot: UnreadSnapshot, row: ActivityRow, seen: boolean) =>
-      channelSnapshot(snapshot, row, seen),
+    (
+      snapshot: UnreadSnapshot,
+      row: ActivityRow,
+      seen: boolean,
+      reminder: boolean,
+    ) => channelSnapshot(snapshot, row, seen, reminder),
   );
   const threadView = memo((snapshot: UnreadSnapshot, row: ActivityRow) =>
     threadSnapshot(snapshot, row),
@@ -1216,7 +1257,21 @@ function rowViews(
         const quieted =
           rowSeen(row, seen) &&
           !rows.index().threads.get(target.channelId)?.some(unseen);
-        return channelView(target.channelId, snapshot, row, quieted);
+        // A muted row never carries the relay unread bit. Only restore
+        // attention for mentions in the marked scope, never ordinary posts.
+        const state = store.snapshot();
+        const reminder =
+          row.muted &&
+          !!snapshot.attentionCount &&
+          !!state.mentions?.some((id) => {
+            const scope =
+              messageScope(event(id)) ?? previewMentions(state).get(id);
+            return (
+              scope?.channelId === target.channelId &&
+              !seen.has(target.channelId, id, scope.rootId)
+            );
+          });
+        return channelView(target.channelId, snapshot, row, quieted, reminder);
       }
       if (target.kind === "thread") {
         const row = rows.row(target);

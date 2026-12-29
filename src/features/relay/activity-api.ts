@@ -114,6 +114,7 @@ export type ActivityPage = Readonly<{
   /** Every mention unread now, by id. Null when nothing changed; undefined
    * when the relay sent none this client can read. */
   unreadMentions?: readonly string[] | null | undefined;
+  mentionsAfter?: number | undefined;
 }>;
 
 const HEX = /^[0-9a-f]{64}$/;
@@ -349,6 +350,9 @@ export function parseActivityPage(
     marker: token(raw.marker, MARKER),
     reset: flag(raw.reset),
     unreadMentions: parseUnreadMentions(raw.unread_mentions),
+    ...(record(raw.unread_mentions) && whole(raw.unread_mentions.after)
+      ? { mentionsAfter: raw.unread_mentions.after }
+      : {}),
   });
 }
 

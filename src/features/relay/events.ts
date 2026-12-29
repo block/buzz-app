@@ -107,7 +107,8 @@ export type FullEventVerifier = (
 ) => Promise<readonly boolean[]>;
 
 export const SIGNATURE_CHECK_TIMEOUT_MS = 15_000;
-const HIT_HASH_SLICE = 64;
+/** How long synchronous event parsing/hashing works before giving the page a turn. */
+export const VERIFY_SLICE_MS = 8;
 
 /** One owner's bounded proof memo (an HTTP connection, or a live subscription
  * across its reconnects), not an event/result cache. Only a matching content
@@ -143,17 +144,23 @@ export function createEventVerifier(
     signal?.throwIfAborted();
     const pending: PreparedEvent[] = [];
     const invalidHits = new Set<PreparedEvent>();
-    let hashedInSlice = 0;
+    let sliceStarted: number | undefined;
+    const yieldIfDue = async () => {
+      if (sliceStarted === undefined) {
+        sliceStarted = performance.now();
+        return;
+      }
+      if (performance.now() - sliceStarted >= VERIFY_SLICE_MS) {
+        await yieldToHost();
+        signal?.throwIfAborted();
+        sliceStarted = performance.now();
+      }
+    };
     for (const event of events) {
       if (proven(event)) {
         if (offloadsHash) {
-          if (hashedInSlice >= HIT_HASH_SLICE) {
-            await yieldToHost();
-            signal?.throwIfAborted();
-            hashedInSlice = 0;
-          }
+          await yieldIfDue();
           if (getEventHash(event) !== event.id) invalidHits.add(event);
-          hashedInSlice++;
         }
       } else {
         pending.push(event);
@@ -168,17 +175,12 @@ export function createEventVerifier(
           if (hasWellFormedStrings(event) && fitsOffloadBudget(event)) {
             offloadable.push(event);
           } else {
-            if (hashedInSlice >= HIT_HASH_SLICE) {
-              await yieldToHost();
-              signal?.throwIfAborted();
-              hashedInSlice = 0;
-            }
+            await yieldIfDue();
             if (getEventHash(event) === event.id) {
               fallbackSigned.push(event);
             } else {
               rejected.add(event);
             }
-            hashedInSlice++;
           }
         }
         if (offloadable.length) {
@@ -229,7 +231,7 @@ export function createEventVerifier(
       event[verifiedSymbol] = true;
       return admit(event as VerifiedEvent);
     });
-  return { offloadsHash, prepare, settle, admitVerified };
+  return { prepare, settle, admitVerified };
 }
 
 declare const prepared: unique symbol;
@@ -238,7 +240,6 @@ declare const prepared: unique symbol;
 export type PreparedEvent = Event & { readonly [prepared]: true };
 
 export type EventVerifier = Readonly<{
-  readonly offloadsHash: boolean;
   prepare(value: unknown): PreparedEvent;
   /** One result per input; invalid signatures have no proof. Host failures reject. */
   settle(
@@ -254,7 +255,47 @@ const invalidEvent = () =>
   new Error("Relay supplied a malformed or invalidly signed event");
 
 const MAX_OFFLOAD_EVENT_BYTES = 2 * 1024 * 1024;
-const utf8Encoder = new TextEncoder();
+
+function utf8ByteLength(value: string): number {
+  let bytes = 0;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < value.length &&
+      value.charCodeAt(i + 1) >= 0xdc00 &&
+      value.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      bytes += 4;
+      i++;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+/** Exact UTF-8 byte count matching Rust `event_claims_bytes` without allocations. */
+export function eventPayloadBytes(event: {
+  readonly id: string;
+  readonly pubkey: string;
+  readonly sig: string;
+  readonly content: string;
+  readonly tags: readonly (readonly string[])[];
+}): number {
+  let bytes =
+    event.id.length +
+    event.pubkey.length +
+    event.sig.length +
+    utf8ByteLength(event.content);
+  for (const tag of event.tags) {
+    for (const item of tag) bytes += utf8ByteLength(item);
+  }
+  return bytes;
+}
 
 function fitsOffloadBudget(event: Event): boolean {
   let maxBytes =
@@ -266,16 +307,7 @@ function fitsOffloadBudget(event: Event): boolean {
     for (const item of tag) maxBytes += item.length * 3;
   }
   if (maxBytes <= MAX_OFFLOAD_EVENT_BYTES) return true;
-  let exact =
-    event.id.length +
-    event.pubkey.length +
-    event.sig.length +
-    utf8Encoder.encode(event.content).byteLength;
-  for (const tag of event.tags) {
-    for (const item of tag) exact += utf8Encoder.encode(item).byteLength;
-    if (exact > MAX_OFFLOAD_EVENT_BYTES) return false;
-  }
-  return exact <= MAX_OFFLOAD_EVENT_BYTES;
+  return eventPayloadBytes(event) <= MAX_OFFLOAD_EVENT_BYTES;
 }
 
 function isWellFormedString(value: string): boolean {

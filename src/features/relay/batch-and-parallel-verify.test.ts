@@ -3,11 +3,18 @@ import { type Channel, invoke } from "@tauri-apps/api/core";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { getEventHash } from "nostr-tools";
 import { subscribeBrokerTraffic } from "./broker-live";
-import { createEventVerifier, type FullEventVerifier } from "./events";
+import {
+  createEventVerifier,
+  eventPayloadBytes,
+  type FullEventVerifier,
+} from "./events";
 import { subscribeRelayTraffic } from "./live";
 import { NativeSocket } from "./native-socket";
-import { yieldToHost } from "./yield";
+import { createRelayReader, RELAY_READ_TIMEOUT_MS } from "./reader";
+import { connectSignedTransport } from "./transport";
+import * as yielding from "./yield";
 import {
+  hostSigner,
   keypair,
   message,
   signed,
@@ -280,7 +287,7 @@ describe("EventVerifier full-event offload and broker attestation", () => {
     expect(offloadedRechecked).toBeUndefined();
   });
 
-  it("yields and honors abort signals while rehashing proof-cache hits with an offloaded verifier", async () => {
+  it("paces proof-cache hit rehashing by elapsed time and honors abort signals", async () => {
     const author = keypair();
     const batch = Array.from({ length: 200 }, (_, index) =>
       message(author, "general", `cached-${index}`, 1_700_000_000 + index),
@@ -298,33 +305,129 @@ describe("EventVerifier full-event offload and broker attestation", () => {
     );
     expect(seeded.every((item) => item !== undefined)).toBe(true);
 
-    const order: string[] = [];
-    const preparedWithTampered = batch.map((item, index) =>
-      verifier.prepare(
-        index === 150 ? { ...item, content: "tampered-hit" } : item,
-      ),
-    );
-    const settledPromise = verifier.settle(preparedWithTampered).then((res) => {
-      order.push("settled");
-      return res;
+    let clock = 0;
+    const now = vi.spyOn(performance, "now").mockImplementation(() => {
+      clock += 0.25;
+      return clock;
     });
-    const interleavedPromise = yieldToHost().then(() => {
-      order.push("interleaved");
-    });
-    const [settled] = await Promise.all([settledPromise, interleavedPromise]);
-    expect(order).toEqual(["interleaved", "settled"]);
-    expect(settled[0]?.id).toBe(batch[0]?.id);
-    expect(settled[150]).toBeUndefined();
-    expect(settled[199]?.id).toBe(batch[199]?.id);
+    try {
+      const order: string[] = [];
+      const preparedWithTampered = batch.map((item, index) =>
+        verifier.prepare(
+          index === 150 ? { ...item, content: "tampered-hit" } : item,
+        ),
+      );
+      const settledPromise = verifier
+        .settle(preparedWithTampered)
+        .then((res) => {
+          order.push("settled");
+          return res;
+        });
+      const interleavedPromise = yielding.yieldToHost().then(() => {
+        order.push("interleaved");
+      });
+      const [settled] = await Promise.all([settledPromise, interleavedPromise]);
+      expect(order).toEqual(["interleaved", "settled"]);
+      expect(settled[0]?.id).toBe(batch[0]?.id);
+      expect(settled[150]).toBeUndefined();
+      expect(settled[199]?.id).toBe(batch[199]?.id);
 
-    const controller = new AbortController();
-    const abortable = verifier.settle(
-      batch.map((item) => verifier.prepare(item)),
-      controller.signal,
+      const controller = new AbortController();
+      const abortable = verifier.settle(
+        batch.map((item) => verifier.prepare(item)),
+        controller.signal,
+      );
+      const abortTask = yielding.yieldToHost().then(() => controller.abort());
+      await expect(abortable).rejects.toThrow(/abort/i);
+      await abortTask;
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("finishes a warm 4,096-event offloaded re-read within the read deadline on a busy page", async () => {
+    const author = keypair();
+    const events = Array.from({ length: 4096 }, (_, index) =>
+      unsigned(author, { kind: 7, content: `${index}`, tags: [] }),
     );
-    const abortTask = yieldToHost().then(() => controller.abort());
-    await expect(abortable).rejects.toThrow(/abort/i);
-    await abortTask;
+    const transport = await connectSignedTransport(
+      {
+        ...hostSigner(
+          author,
+          async () => Response.json(events),
+          async (claims) => claims.map(() => true),
+        ),
+        verifyEvents: async (items) => items.map(() => true),
+      },
+      "https://warm-busy-page.test",
+      "relay",
+    );
+    const { reader, dispose } = createRelayReader(transport);
+    try {
+      expect(await reader.read([{ kinds: [7], limit: 500 }])).toHaveLength(
+        4096,
+      );
+
+      vi.useFakeTimers();
+      let clock = 0;
+      const now = vi.spyOn(performance, "now").mockImplementation(() => {
+        // ~28 ms total across 4,096 events, matching real desktop warm hashing.
+        clock += 0.007;
+        return clock;
+      });
+      const turn = vi
+        .spyOn(yielding, "yieldToHost")
+        .mockImplementation(
+          () => new Promise<void>((resolve) => setTimeout(resolve, 160)),
+        );
+      try {
+        const [found] = await Promise.all([
+          reader.read([{ kinds: [7], limit: 500 }]),
+          vi.advanceTimersByTimeAsync(RELAY_READ_TIMEOUT_MS),
+        ]);
+        expect(found).toHaveLength(4096);
+        expect(turn.mock.calls.length).toBeGreaterThanOrEqual(1);
+        expect(turn.mock.calls.length).toBeLessThanOrEqual(10);
+      } finally {
+        turn.mockRestore();
+        now.mockRestore();
+        vi.useRealTimers();
+      }
+    } finally {
+      dispose();
+    }
+  });
+
+  it("counts UTF-8 event payload bytes identically to TextEncoder across ASCII, emoji, and lone surrogates", () => {
+    const encoder = new TextEncoder();
+    const samples = [
+      "plain ascii",
+      "café naïve",
+      "日本語と한국어",
+      "emoji 🚀🎉👩🏽‍💻",
+      "lone-\ud800-and-\udc00-and-\ud800",
+    ];
+    for (const content of samples) {
+      const item = {
+        id: "a".repeat(64),
+        pubkey: "b".repeat(64),
+        sig: "c".repeat(128),
+        content,
+        tags: [
+          ["h", "general"],
+          ["t", content],
+        ],
+      };
+      const expected =
+        item.id.length +
+        item.pubkey.length +
+        item.sig.length +
+        encoder.encode(item.content).byteLength +
+        item.tags
+          .flat()
+          .reduce((sum, entry) => sum + encoder.encode(entry).byteLength, 0);
+      expect(eventPayloadBytes(item)).toBe(expected);
+    }
   });
 });
 

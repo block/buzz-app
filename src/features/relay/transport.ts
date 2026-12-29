@@ -108,6 +108,7 @@ import {
   createEventVerifier,
   eventDto,
   SIGNATURE_CHECK_TIMEOUT_MS,
+  VERIFY_SLICE_MS,
   type EventVerifier,
   type FullEventVerifier,
   type ReadFilter,
@@ -428,9 +429,6 @@ function parseJsonResponse(text: string): unknown {
   }
 }
 
-/** How long `parseEvents` works before it gives the page a turn. */
-const PARSE_SLICE_MS = 8;
-
 export async function parseEvents(
   raw: unknown,
   verify: EventVerifier,
@@ -456,7 +454,7 @@ export async function parseEvents(
     prepared.push(...batch);
     if (
       index + 12 < raw.length &&
-      performance.now() - sliceStarted >= PARSE_SLICE_MS
+      performance.now() - sliceStarted >= VERIFY_SLICE_MS
     ) {
       await yieldToHost();
       sliceStarted = performance.now();

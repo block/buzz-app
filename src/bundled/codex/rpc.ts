@@ -93,7 +93,7 @@ export class AppServer {
       ...(cwd ? { cwd } : {}),
       onStdout: (data) => this.read(data),
       onStderr: (data) => {
-        this.stderr = (this.stderr + data).slice(-4000);
+        this.stderr = this.redact(this.stderr + data).slice(-4000);
       },
     });
     void this.process.exited.then((code) => {
@@ -191,6 +191,12 @@ export class AppServer {
       this.listeners.delete(listener);
     };
   }
+  /** `text` without the API key, which a provider's error may echo. */
+  private redact(text: string) {
+    const key = this.process?.apiKey;
+    return key ? text.replaceAll(key, "[OPENAI_API_KEY]") : text;
+  }
+
   private read(data: string) {
     if (this.failure) return;
     // Always return to Tauri's channel handler, including malformed output or
@@ -198,7 +204,7 @@ export class AppServer {
     try {
       for (const line of this.stdout.lines(data)) {
         if (!line.trim()) continue;
-        const message: Wire = JSON.parse(line);
+        const message: Wire = JSON.parse(this.redact(line));
         const waiter =
           typeof message.id === "number" && !message.method
             ? this.pending.get(message.id)

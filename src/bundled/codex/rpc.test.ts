@@ -245,3 +245,48 @@ it("signs in with the process's API key after initialized, on each start", async
   ]);
   expect(sent[2]?.params).toEqual({ type: "apiKey", apiKey: "sk-test" });
 });
+
+it("redacts the API key from errors, notifications and stderr, even split across chunks", async () => {
+  const key = "sk-echo-1234567890";
+  let options: HostProcessOptions | undefined;
+  let exit!: (code: number) => void;
+  const rpc = new AppServer();
+  const spawn: Parameters<AppServer["open"]>[0] = async (_id, value) => {
+    options = value;
+    return {
+      write: async (text: string) => {
+        const wire: Wire = JSON.parse(text);
+        if (wire.method === "thread/start") {
+          const line = `${JSON.stringify({ id: wire.id, error: { code: 1, message: `Incorrect API key provided: ${key}` } })}\n`;
+          options?.onStdout?.(line.slice(0, 60));
+          options?.onStdout?.(line.slice(60));
+        } else if (wire.id != null)
+          options?.onStdout?.(
+            `${JSON.stringify({ id: wire.id, result: {} })}\n`,
+          );
+      },
+      end: async () => exit(0),
+      kill: async () => exit(1),
+      exited: new Promise<number>((resolve) => {
+        exit = resolve;
+      }),
+      apiKey: key,
+    };
+  };
+  await rpc.open(spawn);
+  const heard: unknown[] = [];
+  rpc.onMessage((message) => heard.push(message));
+  options?.onStdout?.(
+    `${JSON.stringify({ method: "turn/completed", params: { error: { message: `bad key ${key}` } } })}\n`,
+  );
+  const refused = await rpc.request("thread/start").catch((error) => error);
+  options?.onStderr?.(`401: ${key.slice(0, 8)}`);
+  options?.onStderr?.(`${key.slice(8)} rejected\n`);
+  exit(1);
+  await new Promise((done) => setTimeout(done));
+  const exited = await rpc.request("thread/list").catch((error) => error);
+  const said = JSON.stringify([heard, String(refused), String(exited)]);
+  expect(said).not.toContain(key.slice(3));
+  expect(said).toContain("[OPENAI_API_KEY]");
+  expect(String(exited)).toContain("401: [OPENAI_API_KEY] rejected");
+});

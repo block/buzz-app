@@ -1237,7 +1237,11 @@ it("keeps cached sender checks active while a reply's parent lookup is pending",
   const h = await setup();
   const agent = keypair();
   h.emit([agentProfile(agent, h.viewer, "Mine")]);
-  await flush();
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(agent.pubkey)).toBe(
+      h.viewer.pubkey,
+    ),
+  );
   const followedRoot = message(
     h.viewer,
     "room",
@@ -1280,6 +1284,127 @@ it("keeps cached sender checks active while a reply's parent lookup is pending",
   h.emit([h.make("fresh mention")], "live");
   await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
   expect(h.show.mock.calls[0]?.[0].body).toBe("fresh mention");
+});
+
+it("moves pending startup replies into the muted reserve once mute confirms, freeing regular slots for mentions", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
+  let releaseMutes!: () => void;
+  const mutesReady = new Promise<void>((resolve) => {
+    releaseMutes = resolve;
+  });
+  const h = await setup(Promise.resolve(), undefined, undefined, {
+    decode: async () => {
+      await mutesReady;
+      return {
+        sections: [],
+        assignments: {},
+        starred: [],
+        muted: ["room"],
+      };
+    },
+  });
+  h.emit([profile(h.peer, { name: "Peer" })]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.snapshot().has(h.peer.pubkey)).toBe(true),
+  );
+  const missingParent = "b".repeat(64);
+  h.query.mockImplementation((filters) =>
+    filters.some((filter) => !!filter.ids?.length)
+      ? new Promise<RelayEvent[]>(() => {})
+      : Promise.resolve([]),
+  );
+  const burst: RelayEvent[] = [];
+  for (let i = 0; i < 128; i++) {
+    burst.push(
+      message(h.peer, "room", `startup reply ${i}`, 1_780_000_000, [
+        ["e", missingParent, "", "reply"],
+      ]),
+    );
+  }
+  h.emit(burst, "live");
+  releaseMutes();
+  await vi.waitFor(() =>
+    expect(h.owner.session.sidebarPreferences.snapshot().status).toBe("ready"),
+  );
+  // All 128 regular slots are free now that the unresolved replies moved to the reserve.
+  h.emit([h.make("direct mention after mute")], "live");
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+  expect(h.show.mock.calls[0]?.[0].body).toBe("direct mention after mute");
+  expect(h.notifications.snapshot().error).toBeNull();
+});
+
+it("protects a confirmed followed reply waiting on permission from eviction by later unresolved muted replies", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
+  const h = await setup(Promise.resolve(), undefined, undefined, {
+    decode: async () => ({
+      sections: [],
+      assignments: {},
+      starred: [],
+      muted: ["room"],
+    }),
+    write: async ({ muted }) => (muted ? ["room"] : []),
+  });
+  await h.owner.session.sidebarPreferences.ensure();
+  h.emit([profile(h.peer, { name: "Peer" })]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.snapshot().has(h.peer.pubkey)).toBe(true),
+  );
+
+  const followedRoot = message(
+    h.viewer,
+    "room",
+    "old viewer root",
+    1_779_990_000,
+  );
+  const missingParent = "c".repeat(64);
+  const followedLookups: ((events: RelayEvent[]) => void)[] = [];
+  h.query.mockImplementation((filters) => {
+    if (filters.some((filter) => filter.ids?.includes(followedRoot.id))) {
+      return new Promise<RelayEvent[]>((resolve) => {
+        followedLookups.push(resolve);
+      });
+    }
+    if (filters.some((filter) => !!filter.ids?.length)) {
+      return new Promise<RelayEvent[]>(() => {});
+    }
+    return Promise.resolve([]);
+  });
+
+  // Admit a pending reply in a muted channel, confirm its parent while waiting on permission.
+  let releasePermission!: (state: "granted") => void;
+  h.permission.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        releasePermission = resolve;
+      }),
+  );
+  h.emit(
+    [
+      message(h.peer, "room", "confirmed waiting reply", 1_780_000_000, [
+        ["e", followedRoot.id, "", "reply"],
+      ]),
+    ],
+    "live",
+  );
+  await vi.waitFor(() => expect(followedLookups.length).toBeGreaterThan(0));
+  for (const resolve of followedLookups.splice(0)) resolve([followedRoot]);
+  await vi.waitFor(() => expect(releasePermission).toBeTypeOf("function"));
+
+  // Flood >32 more unresolved muted replies while permission is pending.
+  const noise: RelayEvent[] = [];
+  for (let i = 0; i < 40; i++) {
+    noise.push(
+      message(h.peer, "room", `reserve ${i}`, 1_780_000_000, [
+        ["e", missingParent, "", "reply"],
+      ]),
+    );
+  }
+  h.emit(noise, "live");
+
+  // Releasing permission still delivers the confirmed reply (never evicted as speculative).
+  releasePermission("granted");
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+  expect(h.show.mock.calls[0]?.[0].body).toBe("confirmed waiting reply");
 });
 
 it("a confirmed mute cancels an alert waiting on permission, even after unmute", async () => {

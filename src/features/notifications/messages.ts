@@ -188,11 +188,22 @@ export function bindMessageNotifications(
         // Nor does an agent where a plugin made agents quiet, apart from a
         // mention of the viewer it still counts.
         if (owned.quietAgentIncoming(message, !!attention.mentioned)) continue;
-        const speculative =
-          !attention.mentioned &&
-          !attention.category &&
-          !!attention.pending &&
-          channelMuteState(owned, message.channelId) === "muted";
+        const pendingReply =
+          !attention.mentioned && !attention.category && !!attention.pending;
+        const speculative = pendingReply
+          ? () => {
+              const current = owned.unread.attention(
+                message.channelId,
+                message.messageId,
+              );
+              return (
+                !current.mentioned &&
+                !current.category &&
+                !!current.pending &&
+                channelMuteState(owned, message.channelId) === "muted"
+              );
+            }
+          : undefined;
         // A reply whose conversation lookup is pending may become thread
         // attention; admission waits until the lookup decides it.
         const category =
@@ -387,7 +398,7 @@ export function bindMessageNotifications(
               owned.agentLibrary.snapshot().identities,
             );
           },
-          speculative ? { speculative: true } : undefined,
+          speculative ? { speculative } : undefined,
         );
       }
     };

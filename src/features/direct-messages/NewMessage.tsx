@@ -192,11 +192,12 @@ function savedLegacy(scope: string, viewer?: string) {
 }
 
 function recovered(operations: readonly OutgoingEvent[], viewer?: string) {
-  const item = operations.find(
-    (item) =>
-      item.recovery?.key === recoveryKey ||
-      item.recovery?.key === forwardRecoveryKey,
-  );
+  // A release that can't send a forward never reads a failed one, so it can
+  // leave a first send of its own beside it. One at a time: the forward waits
+  // in the outbox, untouched, until the other is sent or removed.
+  const item =
+    operations.find((item) => item.recovery?.key === recoveryKey) ??
+    operations.find((item) => item.recovery?.key === forwardRecoveryKey);
   if (!item?.recovery) return undefined;
   const value = JSON.parse(item.recovery.value);
   const people = validRecipients(value.people, viewer);
@@ -716,6 +717,23 @@ export function NewMessage({
       if ((!current || replacing) && draft.forward && !forward)
         throw new Error(
           "Couldn't load the forwarded message. Remove it or try pasting again.",
+        );
+      // Nor is a held send given up for a forward that can't be queued while
+      // an earlier forward still waits.
+      if (
+        current &&
+        replacing &&
+        forward &&
+        outbox
+          ?.snapshot()
+          .some(
+            (item) =>
+              item.event.id !== current?.id &&
+              item.recovery?.key === forwardRecoveryKey,
+          )
+      )
+        throw new Error(
+          "An earlier forwarded message is still waiting to be sent. Send this message without the forward first.",
         );
       if (current && replacing) {
         if (!editable(current.id))

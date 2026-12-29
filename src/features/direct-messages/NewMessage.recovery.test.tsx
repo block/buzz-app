@@ -1145,20 +1145,9 @@ async function failedForward(
 const forwardOf = (event: { tags: string[][] } | undefined) =>
   event?.tags.find(([name]) => name === FORWARD_TAG)?.[2];
 
-it("starts a DM with a pasted forward and a note as its first message", async () => {
-  const t = setup();
-  const source = forwardable(t);
-  t.publish.mockRejectedValueOnce(new PublishRejected("Not sent"));
-  t.mount(t.create());
-  await t.user.click(await screen.findByRole("option", { name: "Avery" }));
-  await t.user.type(screen.getByRole("textbox"), "See this");
+function pasteForward(id: string) {
   const payload = forwardClipboard(
-    {
-      version: 1,
-      origin: "https://relay.example",
-      channelId: group,
-      id: source.id,
-    },
+    { version: 1, origin: "https://relay.example", channelId: group, id },
     "Look at this",
   );
   fireEvent.paste(screen.getByRole("textbox"), {
@@ -1168,6 +1157,15 @@ it("starts a DM with a pasted forward and a note as its first message", async ()
       items: [],
     },
   });
+}
+it("starts a DM with a pasted forward and a note as its first message", async () => {
+  const t = setup();
+  const source = forwardable(t);
+  t.publish.mockRejectedValueOnce(new PublishRejected("Not sent"));
+  t.mount(t.create());
+  await t.user.click(await screen.findByRole("option", { name: "Avery" }));
+  await t.user.type(screen.getByRole("textbox"), "See this");
+  pasteForward(source.id);
   // The DM doesn't exist yet, so the notice names its people, not a channel.
   expect(
     (await screen.findAllByText(/^The recipients will be able to read/))[0],
@@ -1217,6 +1215,75 @@ it("sends the copy shown, not the failed one, when a forward's source changed si
   );
   expect(t.publish).toHaveBeenCalledTimes(2);
   expect(t.publish.mock.calls[1]?.[0]).toEqual(replacement);
+});
+
+/** A failed forward and, beside it, a failed first send left by a release
+ * that can't send a forward and so never reads the failed one. */
+async function besideForward(t: ReturnType<typeof setup>) {
+  const failed = await failedForward(t);
+  const plain = message(viewer, channel, "From the other release", Date.now());
+  await t.storage.save([
+    ...t.records(),
+    {
+      event: plain,
+      signed: plain,
+      delivery: "failed",
+      error: "Not sent",
+      recovery: {
+        key: "direct-message:new",
+        value: JSON.stringify({
+          people: [{ pubkey: other.pubkey, name: "Avery" }],
+          draft: { text: "From the other release", recipients: [] },
+        }),
+      },
+    },
+  ]);
+  t.mount(t.create());
+  await waitFor(() => expect(send()).toBeEnabled());
+  return { failed, plain };
+}
+it("keeps a failed forward while a first send another release left beside it goes out", async () => {
+  const t = setup();
+  const { failed, plain } = await besideForward(t);
+  expect(screen.getByRole("textbox")).toHaveTextContent(
+    "From the other release",
+  );
+  await t.user.click(send());
+  await waitFor(() =>
+    expect(t.onStarted).toHaveBeenCalledWith(channel, plain.id),
+  );
+  expect(t.publish).toHaveBeenCalledOnce();
+  expect(t.publish.mock.calls[0]?.[0]).toEqual(plain);
+  // Only the forward still waits to be recovered.
+  expect(
+    t
+      .records()
+      .filter((item) => item.recovery)
+      .map((item) => item.event.id),
+  ).toEqual([failed.id]);
+});
+
+it("keeps both failed sends when a forward added to one can't be queued", async () => {
+  const t = setup();
+  const { failed, plain } = await besideForward(t);
+  const saved = t.records().find((item) => item.event.id === failed.id);
+  pasteForward(
+    JSON.parse(saved?.recovery?.value ?? "{}").draft.firstForward.id,
+  );
+  await screen.findByRole("button", { name: "Remove forwarded message" });
+  await waitFor(() => expect(send()).toBeEnabled());
+  await t.user.click(send());
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "An earlier forwarded message is still waiting to be sent",
+  );
+  expect(t.publish).not.toHaveBeenCalled();
+  expect(
+    t
+      .records()
+      .filter((item) => item.recovery)
+      .map((item) => item.event.id)
+      .sort(),
+  ).toEqual([failed.id, plain.id].sort());
 });
 
 it("never sends a failed forward without the message it forwards", async () => {

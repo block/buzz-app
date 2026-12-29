@@ -50,8 +50,9 @@ export async function connectExternalAgent(
   // wakes say they came from the app, not from the agent's conversations.
   const run = deps.runnerHandle(key);
   if (!run) throw new Error("This agent is not running in this copy of Buzz.");
-  // Workspace filing is for local turns, not an external app's run authority.
-  const { workspaces: _, ...external } = run;
+  // Only agents running here can file conversations in the owner's workspaces
+  // or mark messages read for the owner.
+  const { workspaces: _, markRead: __, ...external } = run;
   const { handoff } = external;
   const handle: AgentHandle = {
     ...external,

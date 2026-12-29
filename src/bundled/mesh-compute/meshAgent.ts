@@ -2,6 +2,7 @@
 // bundled goose-acp on the leased Mesh route (`meshGoose.ts`); Chat uses one
 // leased completion. No alternate inference provider. Final prose is posted
 // unless a Buzz tool already answered in the conversation.
+import trust from "../../features/agent-harness/sections/trust.md?raw";
 import type { Delivery } from "../../features/agents/service";
 import { abortable } from "../../shared/abortable";
 import type { Context } from "../../buzz-mcp/client";
@@ -195,7 +196,13 @@ export function instructions(
 ): string {
   const prompt = config.prompt.trim() || DEFAULT_PROMPT;
   if (config.mode !== "agent") return prompt;
-  return `Your final prose response is automatically delivered to the person in the current conversation. Return the answer itself, not a report that you replied. You do not need to use Buzz send to answer. If you do use Buzz send in the current conversation, that message is your answer and your final prose is not posted. When sending in the current conversation, omit channel and reply to use the host's destination.
+  return `## Trust
+
+${trust.trim()}
+
+## Delivery
+
+Your final prose response is automatically delivered to the person in the current conversation. Return the answer itself, not a report that you replied. You do not need to use Buzz send to answer. If you do use Buzz send in the current conversation, that message is your answer and your final prose is not posted. When sending in the current conversation, omit channel and reply to use the host's destination.
 
 ${coreMemorySection(memory)}
 

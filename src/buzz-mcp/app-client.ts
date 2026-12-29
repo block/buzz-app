@@ -120,7 +120,7 @@ export function appClient(
   const isRoutedSubthread = agent.isRoutedSubthread;
   const quietOwnerMentions = agent.quietOwnerMentions;
   const plugins = agent.plugins;
-  const { settings, workspaces: workspaceTools } = agent;
+  const { settings, markRead, workspaces: workspaceTools } = agent;
   const workspaceContext = options.workspaceContext;
   const workspaces =
     workspaceTools && workspaceContext
@@ -610,6 +610,12 @@ export function appClient(
         read: () => bestie().read(),
         set: (pubkey: string) => bestie().set(pubkey, check),
         clear: () => bestie().clear(),
+      },
+    }),
+    ...(markRead && {
+      markRead: async (target) => {
+        check();
+        return markRead(target, check, signal);
       },
     }),
   };

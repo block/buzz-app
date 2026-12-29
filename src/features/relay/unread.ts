@@ -2751,8 +2751,8 @@ export function createUnread({
     return value;
   }
   /** The channels a read-state key can change the Inbox rows of, or true when
-   * it cannot say. Keys name a channel, or a message or thread by id. */
-  function channelOfReadKey(key: string): string | true {
+   * it cannot say. An unplaced message has no local contribution. */
+  function channelOfReadKey(key: string): string | true | undefined {
     const colon = key.indexOf(":");
     if (colon < 0) return key;
     const prefix = key.slice(0, colon);
@@ -2762,23 +2762,24 @@ export function createUnread({
       return channelOfReadKey(rest);
     }
     if (prefix === "msg")
-      return (
-        byId.get(rest)?.channelId ?? relayUnread?.previewChannel(rest) ?? true
-      );
+      return byId.get(rest)?.channelId ?? relayUnread?.previewChannel(rest);
     if (prefix === "thread" || prefix === "thread-activity")
       return byId.get(rest)?.channelId ?? true;
     return true;
   }
   /** Channels whose read inputs differ from the last projection's. Every
    * save replaces the state object, so an unchanged one means no change. */
-  function readChanges(state: ReadState): ReadonlySet<string> | true {
+  function readChanges(state: ReadState): {
+    channels: ReadonlySet<string> | true;
+    unplaced?: boolean;
+  } {
     const last = inboxReads;
-    if (last?.state === state) return new Set();
+    if (last?.state === state) return { channels: new Set() };
     const local = new Map(
       reads.localUnreadKeys().map((key) => [key, reads.localUnread(key) ?? 0]),
     );
     inboxReads = { state, local };
-    if (!last) return true;
+    if (!last) return { channels: true };
     const keys = new Set<string>();
     changedKeys(last.state.frontiers, state.frontiers, Object.is, keys);
     changedKeys(last.state.overrides, state.overrides, sameOverride, keys);
@@ -2786,12 +2787,14 @@ export function createUnread({
       if (last.local.get(key) !== revision) keys.add(key);
     for (const key of last.local.keys()) if (!local.has(key)) keys.add(key);
     const changed = new Set<string>();
+    let unplaced = false;
     for (const key of keys) {
       const channelId = channelOfReadKey(key);
-      if (channelId === true) return true;
-      changed.add(channelId);
+      if (channelId === true) return { channels: true };
+      if (channelId === undefined) unplaced = true;
+      else changed.add(channelId);
     }
-    return changed;
+    return { channels: changed, unplaced };
   }
   /** Diffs `reads` against the last shadow dirty notification so dwell reads in
    * one active channel only dirty that channel instead of every member, while
@@ -2822,7 +2825,7 @@ export function createUnread({
         channelId = reads.localCover(key)?.[2] ?? reads.home(root) ?? true;
       }
       if (channelId === true) return undefined;
-      changed.add(channelId);
+      if (channelId !== undefined) changed.add(channelId);
     }
     if (floor !== last.floor) {
       for (const [channelId, bounds] of shadowFloors) {
@@ -2841,7 +2844,7 @@ export function createUnread({
     const state = reads.state();
     const stale = inboxStale;
     inboxStale = new Set();
-    const readStale = readChanges(state);
+    const readStale = readChanges(state).channels;
     const rebuildAll =
       !incrementalInbox || stale === true || readStale === true;
     const floor = reads.floor();
@@ -3225,15 +3228,17 @@ export function createUnread({
     if (closed) return;
     if (!deferInbox) {
       seenRevision++;
-      // Preserve the read diff for the Inbox as well as badge observers.
-      const affected = readsOnly ? readChanges(reads.state()) : channelIds;
+      // An unplaced message can invalidate the badge's single-channel
+      // hint without invalidating any retained Inbox rows.
+      const diff = readsOnly ? readChanges(reads.state()) : undefined;
+      const affected = diff?.channels ?? channelIds;
       if (readsOnly && affected) {
         if (affected === true) inboxStale = true;
         else if (inboxStale !== true)
           for (const id of affected) inboxStale.add(id);
       }
       changedChannel =
-        affected !== true && affected?.size === 1
+        !diff?.unplaced && affected !== true && affected?.size === 1
           ? affected.values().next().value
           : undefined;
     }

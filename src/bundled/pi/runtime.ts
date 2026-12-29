@@ -890,7 +890,10 @@ export class PiRuntime {
             ),
           )
         : prior && (same ? prior.handed : prior.settled);
-    const resumed = trigger.type === "mention" && !!trigger.resumed;
+    // Only buzz-agent-host resumes; the app's Pi continues the run it left,
+    // as when the owner resumes it after a failed harness switch.
+    const resumed =
+      !!this.host.headless && trigger.type === "mention" && !!trigger.resumed;
     // A resumed mention is a new Pi submission: Pi answers a request ID it
     // already has, even a dropped one, with that submission.
     const request =

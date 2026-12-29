@@ -2627,6 +2627,21 @@ it("resumes an interrupted mention on buzz-agent-host as a new Pi submission tha
   }
 });
 
+it("continues a mention given again on the desktop under its own request, without a second input", async () => {
+  const mention = reply("2", "@Pi look");
+  const left = { submission: 41, conversation: 5, request: mention.id };
+  const { host, deliver } = setup({
+    unfinished: () => ({
+      submissions: [{ ...left, context: { channel, root: root.id } }],
+    }),
+  });
+  await deliver(resumedMention(mention)).run;
+  expect(host.requests("drop")).toEqual([]);
+  const sent = host.requests("deliver").map((item) => item.params);
+  expect(sent.map((one) => one.request)).toEqual([mention.id]);
+  expect(sent[0]?.text).not.toContain(RESUMED_PROMPT);
+});
+
 it("reads a resumed mention's whole thread on buzz-agent-host, with the agent's own earlier reply", async () => {
   const mention = reply("2", "@Pi look");
   const own = message("4", "Started on it", {

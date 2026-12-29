@@ -888,7 +888,7 @@ it("includes bounded explicit profile links in rowProfileIds and keeps authors a
     message(viewer, "a", links, 10),
   ]);
   const [newer] = foldMessages("a", relay.pubkey, [
-    message(brain, "a", `[@Latest](${profileTarget(keys[39])})`, 11),
+    message(brain, "a", `[@Latest](${profileTarget(keys[39] ?? "")})`, 11),
   ]);
   assert.exists(older);
   assert.exists(newer);

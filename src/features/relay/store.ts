@@ -1697,7 +1697,7 @@ export function createChannelStore(
         setWindowEvents(state, merged);
         if (slide) dropStrayTraffic(state);
         setWindow(state, { rows });
-        void fetchProfiles(rows);
+        void fetchProfiles(state.snapshot.rows);
       }
       if (failure !== undefined) throw failure;
     } catch (error) {
@@ -6759,20 +6759,12 @@ export function createChannelStore(
       );
       if (disposed || generation !== epoch) return;
       // Live events reach everyone at once. Spread the resulting profile reads.
-      const editedIds = new Set(
-        incoming
-          .filter((event) => event.kind === 40003)
-          .map((event) =>
-            event.tags.find(([key]) => key === "e")?.[1]?.toLowerCase(),
-          )
-          .filter((id): id is string => !!id),
+      const edited = new Set(
+        incoming.filter((event) => event.kind === 40003).flatMap(targetIds),
       );
-      const liveRows = state.snapshot.rows.slice(-12);
-      if (editedIds.size) {
-        const seen = new Set(liveRows.map((row) => row.id));
-        for (const row of state.snapshot.rows)
-          if (editedIds.has(row.id) && !seen.has(row.id)) liveRows.push(row);
-      }
+      const liveRows = state.snapshot.rows.filter(
+        (row, index, rows) => index >= rows.length - 12 || edited.has(row.id),
+      );
       void fetchProfiles(liveRows, undefined, liveDelivered);
     }
     for (const channelId of changedChannels) {

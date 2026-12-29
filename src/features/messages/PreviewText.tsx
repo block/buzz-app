@@ -42,9 +42,11 @@ import {
   channelForLink,
   channelLinkLabel,
   ProfileMention,
+  profileLinkChipReady,
   type ReferenceChannel,
   TeamMentionChip,
   useReferenceDirectory,
+  useUnnamedProfiles,
 } from "./ReferenceText";
 import { copiedTeam, type TeamPart } from "./team-chips";
 
@@ -424,10 +426,13 @@ export function PreviewText({
     undefined,
     hasBuzzLink ? undefined : emptyReferenceScope,
   );
+  const mayHaveProfileLink =
+    hasProfileLink || (mayBind && /nostr|npub1/i.test(content));
   const resolveName = useChannelIdentityNames(
-    hasMentions || hasProfileLink ? session : undefined,
+    hasMentions || mayHaveProfileLink ? session : undefined,
     channelId,
   );
+  const unnamed = useUnnamedProfiles(session, mayHaveProfileLink);
   // Previews without mentions, links or custom emoji never parse Markdown,
   // so skip scroll-pane geometry reads, IntersectionObserver, and the sync 2nd
   // render.
@@ -519,8 +524,9 @@ export function PreviewText({
     const positions = matches
       ?.filter((at) => at >= start && at < start + length)
       .map((at) => at - start);
+    const targetKey = part.target ? profileKey(part.target) : undefined;
     const channel =
-      part.target && !profileKey(part.target)
+      part.target && !targetKey
         ? channelForLink(part.target, directory.channels, communityOrigin)
         : undefined;
     if (part.emoji && session)
@@ -557,7 +563,19 @@ export function PreviewText({
         chip
       );
     }
-    if (!part.target || (!profileKey(part.target) && !channel))
+    if (
+      !part.target ||
+      (!targetKey && !channel) ||
+      (targetKey &&
+        !part.signed &&
+        !profileLinkChipReady(
+          targetKey,
+          directory.profiles,
+          directory.agents,
+          resolveName,
+          unnamed,
+        ))
+    )
       return (
         <MatchedLabel key={start} label={part.text} positions={positions} />
       );
@@ -581,10 +599,7 @@ export function PreviewText({
         viewer={session?.viewer}
         resolveName={resolveName}
         signed={!!part.signed}
-        reference={
-          !part.quoted &&
-          namedWithoutNotifying(mentions, profileKey(part.target))
-        }
+        reference={!part.quoted && namedWithoutNotifying(mentions, targetKey)}
         media={session?.media}
       />
     );

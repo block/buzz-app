@@ -24,6 +24,51 @@ import { profileKey } from "../profiles/target";
 import styles from "../../shared/InlineReference.module.css";
 
 const emptyProfiles: ReadonlyMap<string, Profile> = new Map();
+const emptyUnnamed: ReadonlySet<string> = new Set();
+const unnamedSnapshot = () => emptyUnnamed;
+
+/** A real loaded display name for `key` from profiles or agents, ignoring
+ * key-prefix fallbacks (`nameIsFallback`). */
+function loadedProfileName(
+  key: string,
+  profiles: ReadonlyMap<string, Profile>,
+  agents: AgentLibrary["identities"],
+): string | undefined {
+  const profile = profiles.get(key);
+  if (profile && !profile.nameIsFallback && profile.name.trim())
+    return profile.name;
+  return agents.find((entry) => entry.pubkey === key)?.name.trim() || undefined;
+}
+
+/** Identities whose completed profile lookup found no name. Subscribes only
+ * when `enabled` so messages without profile links pay no listener cost. */
+export function useUnnamedProfiles(
+  session: RelaySession | ComposerSession | undefined,
+  enabled: boolean,
+): ReadonlySet<string> {
+  const profiles = enabled ? session?.profiles : undefined;
+  return useSyncExternalStore(
+    profiles?.unnamed ? profiles.subscribe : noop,
+    profiles?.unnamed ?? unnamedSnapshot,
+    unnamedSnapshot,
+  );
+}
+
+/** Whether an explicit profile link can render as a chip without using the
+ * sender's label: either a real name resolves for `key`, or a completed lookup
+ * confirmed `key` has no name (so the chip shows its key prefix). */
+export function profileLinkChipReady(
+  key: string,
+  profiles: ReadonlyMap<string, Profile>,
+  agents: AgentLibrary["identities"],
+  resolveName: (pubkey: string, fallback: string) => string,
+  unnamed: ReadonlySet<string>,
+): boolean {
+  const profile = profiles.get(key);
+  if (unnamed.has(key) || profile?.nameIsFallback) return true;
+  const loaded = loadedProfileName(key, profiles, agents);
+  return !!resolveName(key, loaded ?? "");
+}
 /** Each directory snapshot's verified usernames, with how many people hold
  * each, built once per snapshot rather than once per chip. */
 const handleHolders = new WeakMap<
@@ -142,17 +187,20 @@ export function ProfileMention({
   // A username only cached here may be stale, so it isn't the fallback name.
   const unchecked =
     !!key && !verified && profiles.get(key)?.verified?.username === handle;
+  const loaded = key ? loadedProfileName(key, profiles, agents) : undefined;
   const label = !key
     ? shown
     : asWritten
       ? shown
       : resolveName(
           key,
-          claimed
-            ? key.slice(0, 10)
-            : unchecked
-              ? (profiles.get(key)?.name ?? shown)
-              : shown,
+          !signed
+            ? (loaded ?? key.slice(0, 10))
+            : claimed
+              ? key.slice(0, 10)
+              : unchecked
+                ? (profiles.get(key)?.name ?? shown)
+                : shown,
         );
   const avatar = key
     ? avatarMedia(profiles.get(key)?.picture, media)

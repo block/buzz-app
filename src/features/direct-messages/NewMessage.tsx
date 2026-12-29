@@ -506,7 +506,9 @@ export function NewMessage({
             failed &&
             !stale &&
             keyFor(owner) === saved.recipients &&
-            !written(keeping, own) &&
+            // Only where no draft is kept: one emptied since is an edit.
+            readView<unknown>(scope, own, null) === null &&
+            !keptFiles(keeping, own).snapshot().length &&
             // Its draft first: files alone are kept as an empty draft, which
             // would stand in for this one.
             writeView(scope, own, newConversationDraft(saved.draft))

@@ -1321,6 +1321,24 @@ it("gives a failed forward its added file back when no draft is left for its peo
   expect(forwardOf(sent)).toContain("Look at this");
 });
 
+it("leaves a failed forward's draft empty once it was emptied", async () => {
+  const t = setup();
+  await failedForward(t);
+  const avery = [{ pubkey: other.pubkey, name: "Avery" }];
+  writeView(scope, "direct-message:recipients", avery);
+  writeView(scope, "direct-message:draft-for", avery);
+  writeView(scope, `direct-message:draft:${other.pubkey}`, {
+    text: "",
+    recipients: [],
+  });
+  t.mount(t.create());
+  await screen.findByRole("button", { name: "Remove Avery" });
+  await waitFor(() => expect(screen.getByRole("textbox")).toBeEnabled());
+  expect(
+    screen.queryByRole("button", { name: "Remove forwarded message" }),
+  ).not.toBeInTheDocument();
+});
+
 it("never sends a failed forward without the message it forwards", async () => {
   const t = setup();
   await failedForward(t, "failed", false);

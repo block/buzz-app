@@ -935,6 +935,8 @@ test.describe("reply hold", () => {
 
     // A denied target shows no composer; another item never sees the text.
     await hold(page, true);
+    // The saved draft and its held replacement share the same textbox name.
+    await expect(alpha).toHaveJSProperty("value", "");
     await alpha.fill("Unconfirmed");
     await select(page, { channelId: "revoked" });
     await expect(

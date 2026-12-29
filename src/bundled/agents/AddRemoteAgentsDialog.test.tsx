@@ -6,6 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import type {
   PairingNative,
@@ -92,6 +93,26 @@ it("lists the agents only once the server confirms them", async () => {
     [{ name: "Scout", tool: "buzz.goose/goose" }],
   );
   expect(await screen.findByText(/Added Scout\./)).toBeTruthy();
+});
+
+it("pairs a Pi agent with the Pi tool", async () => {
+  const user = userEvent.setup();
+  const api = native({ phase: "idle" });
+  open(api);
+  fireEvent.change(screen.getByLabelText("Agent 1 name"), {
+    target: { value: "Scout" },
+  });
+  await user.click(screen.getByRole("combobox", { name: "Agent 1 harness" }));
+  await user.click(await screen.findByRole("option", { name: "Pi" }));
+  await user.click(screen.getByRole("button", { name: "Pair server" }));
+  await waitFor(() =>
+    expect(api.startAgents).toHaveBeenCalledWith(
+      expect.any(String),
+      viewer,
+      "https://relay.test",
+      [{ name: "Scout", tool: "buzz.pi/pi" }],
+    ),
+  );
 });
 
 it("offers pairing again with the same rows once the code expires", async () => {

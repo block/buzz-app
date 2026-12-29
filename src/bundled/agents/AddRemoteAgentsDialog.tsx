@@ -24,6 +24,7 @@ const TOOLS = [
   { value: "buzz.goose/goose", label: "goose" },
   { value: "buzz.codex/codex", label: "Codex" },
   { value: "buzz.claude-code/claude-code", label: "Claude Code" },
+  { value: "buzz.pi/pi", label: "Pi" },
 ] as const;
 const newRow = (): AgentRow => ({ name: "", tool: TOOLS[0].value });
 

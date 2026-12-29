@@ -59,10 +59,11 @@ pub struct AddedAgent {
     pub name: String,
     pub tool: String,
 }
-pub(super) const AGENT_TOOLS: [&str; 3] = [
+pub(super) const AGENT_TOOLS: [&str; 4] = [
     "buzz.goose/goose",
     "buzz.codex/codex",
     "buzz.claude-code/claude-code",
+    "buzz.pi/pi",
 ];
 /// NIP-AB's remote-agent cap on the whole decrypted `payload` message.
 const MAX_AGENT_MESSAGE: usize = 8192;
@@ -89,7 +90,7 @@ pub(super) fn check_rows(rows: &[AgentRow]) -> Result<(), String> {
             return Err("Give each agent a name of up to 64 bytes.".into());
         }
         if !AGENT_TOOLS.contains(&row.tool.as_str()) {
-            return Err("Choose goose, Codex or Claude Code for each agent.".into());
+            return Err("Choose goose, Codex, Claude Code or Pi for each agent.".into());
         }
     }
     Ok(())
@@ -163,7 +164,7 @@ fn agent_payload(signed: Vec<(Keys, Vec<String>, AgentRow)>) -> Result<Prepared,
     let inner = Zeroizing::new(
         serde_json::to_string(&Inner {
             app: "xyz.block.buzz.remote-agents",
-            version: 1,
+            version: 2,
             agents,
         })
         .map_err(|_| "Couldn’t prepare the agents.")?,
@@ -215,13 +216,13 @@ mod tests {
         let rows: Vec<AgentRow> = (0..10)
             .map(|i| AgentRow {
                 name: format!("{}{i}", "n".repeat(62)),
-                tool: AGENT_TOOLS[i % 3].into(),
+                tool: AGENT_TOOLS[i % AGENT_TOOLS.len()].into(),
             })
             .collect();
         let (payload, added, _) = agents(&host, owner.clone(), rows).await.unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&payload).unwrap();
         assert_eq!(parsed["app"], "xyz.block.buzz.remote-agents");
-        assert_eq!(parsed["version"], 1);
+        assert_eq!(parsed["version"], 2);
         let entries = parsed["agents"].as_array().unwrap();
         assert_eq!(entries.len(), 10);
         for (entry, added) in entries.iter().zip(&added) {

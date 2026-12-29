@@ -1,4 +1,4 @@
-import { readdir, rm } from "node:fs/promises";
+import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AgentStore } from "./agent-store";
@@ -15,32 +15,67 @@ export async function removeAgent(
     (entry) => entry.pubkey === pubkey,
   );
   if (!agent) throw new Error("No such agent on this host");
+  // A running host may still have it open: the next start finishes it.
+  if (agent.tool.split("/")[1] === "pi") {
+    await mkdir(join(root, OWED), { recursive: true });
+    await writeFile(join(root, OWED, pubkey), "");
+  }
   const kept = await forgetHistory(root, pubkey, agent.tool);
   await store.remove(pubkey);
   return kept;
 }
 
 /** How long a removed agent's Pi storage gets to close before its files are
- * left in place. */
+ * left in place, for the next start to try again. */
 export const PI_CLOSE_MS = 60_000;
+/** Pi refreshes a held lock well within this; an older one is a dead host's. */
+const PI_STALE_MS = 30_000;
+/** Where `remove` notes the Pi agents whose leftovers are still owed. */
+const OWED = ".pi-cleanup";
 
 /** Deletes what a Pi agent `remove` deleted while it ran left behind, once
- * Pi has closed it and released its lock; never a lock Pi still holds. */
+ * Pi has closed it; never a lock a live Pi holds. Clears the note `remove`
+ * left, so a stop meanwhile only defers it to the next start. */
 export async function forgetClosedPi(
+  root: string,
   pubkey: string,
   tool: string,
   timeoutMs = PI_CLOSE_MS,
 ) {
   if (tool.split("/")[1] !== "pi") return;
   const deadline = Date.now() + timeoutMs;
-  while ((await piFiles(pubkey, /\.sqlite\.lock$/)).length) {
+  while (await piLocked(pubkey)) {
     if (Date.now() >= deadline) {
-      console.error(`Pi didn't close ${pubkey}; its files stay`);
+      console.error(
+        `Pi didn't close ${pubkey}; its files stay until the next start`,
+      );
       return;
     }
     await new Promise((done) => setTimeout(done, 200));
   }
-  await removePiFiles(pubkey, /\.sqlite(-wal|-shm)?$/);
+  await removePiFiles(pubkey, /\.sqlite(-wal|-shm|\.lock)?$/);
+  await rm(join(root, OWED, pubkey), { force: true });
+}
+
+/** Finishes the Pi cleanups a stopped host still owed; never one of an
+ * agent still `paired`, which a failed `remove` left. */
+export async function forgetOwedPi(root: string, paired: readonly string[]) {
+  const owed = await readdir(join(root, OWED)).catch(() => []);
+  for (const pubkey of owed)
+    if (!paired.includes(pubkey))
+      await forgetClosedPi(root, pubkey, "buzz.pi/pi");
+}
+
+/** Whether a live Pi still holds one of the agent's locks. */
+async function piLocked(pubkey: string) {
+  for (const name of await piFiles(pubkey, /\.sqlite\.lock$/)) {
+    const held = await stat(join(piDir(), name)).then(
+      (lock) => Date.now() - lock.mtimeMs < PI_STALE_MS,
+      () => false,
+    );
+    if (held) return true;
+  }
+  return false;
 }
 
 function piDir() {

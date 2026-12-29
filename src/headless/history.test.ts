@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentStore } from "./agent-store";
-import { forgetClosedPi, removeAgent } from "./history";
+import { forgetClosedPi, forgetOwedPi, removeAgent } from "./history";
 
 const pubkey = "b".repeat(64);
 const other = "c".repeat(64);
@@ -96,7 +96,7 @@ it("test_a_removed_pi_agents_leftovers_wait_for_pi_to_release_its_lock", async (
   ])
     await writeFile(join(dir, name), "");
   await mkdir(join(dir, `${pubkey}.sqlite.lock`));
-  const forgetting = forgetClosedPi(pubkey, "buzz.pi/pi");
+  const forgetting = forgetClosedPi(dir, pubkey, "buzz.pi/pi");
   await new Promise((done) => setTimeout(done, 500));
   // Pi still holds it: nothing is deleted, the lock least of all.
   expect((await readdir(dir)).sort()).toEqual(
@@ -116,10 +116,42 @@ it("test_a_pi_close_that_never_ends_leaves_the_files_and_lock", async () => {
   const dir = await piFolder();
   await writeFile(join(dir, `${pubkey}.sqlite`), "");
   await mkdir(join(dir, `${pubkey}.sqlite.lock`));
+  const root = await mkdtemp(join(tmpdir(), "host-"));
+  await mkdir(join(root, ".pi-cleanup"));
+  await writeFile(join(root, ".pi-cleanup", pubkey), "");
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
-  await forgetClosedPi(pubkey, "buzz.pi/pi", 300);
+  await forgetClosedPi(root, pubkey, "buzz.pi/pi", 300);
+  // Still owed: the next start tries again.
+  expect(await readdir(join(root, ".pi-cleanup"))).toEqual([pubkey]);
   expect(error).toHaveBeenCalled();
   expect((await readdir(dir)).sort()).toEqual(
     [`${pubkey}.sqlite`, `${pubkey}.sqlite.lock`].sort(),
   );
+});
+
+it("test_a_stop_during_pi_cleanup_is_finished_by_the_next_start_and_spares_others", async () => {
+  const dir = await piFolder();
+  const root = await mkdtemp(join(tmpdir(), "host-"));
+  for (const name of [`${pubkey}.sqlite`, `${other}.sqlite`])
+    await writeFile(join(dir, name), "");
+  await mkdir(join(dir, `${pubkey}.sqlite.lock`));
+  const { store } = storeOf("buzz.pi/pi");
+  await removeAgent(store, root, pubkey);
+  // The host stops while Pi still holds the lock.
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await forgetClosedPi(root, pubkey, "buzz.pi/pi", 200);
+  await rm(join(dir, `${pubkey}.sqlite.lock`), { recursive: true });
+  await forgetOwedPi(root, [other]);
+  expect(await readdir(dir)).toEqual([`${other}.sqlite`]);
+  expect(await readdir(join(root, ".pi-cleanup"))).toEqual([]);
+});
+
+it("test_a_start_never_cleans_up_an_agent_still_paired", async () => {
+  const dir = await piFolder();
+  const root = await mkdtemp(join(tmpdir(), "host-"));
+  await writeFile(join(dir, `${pubkey}.sqlite`), "");
+  await mkdir(join(root, ".pi-cleanup"));
+  await writeFile(join(root, ".pi-cleanup", pubkey), "");
+  await forgetOwedPi(root, [pubkey]);
+  expect(await readdir(dir)).toEqual([`${pubkey}.sqlite`]);
 });

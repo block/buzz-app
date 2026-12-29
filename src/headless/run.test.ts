@@ -278,7 +278,11 @@ async function removeOneOfTwo(retire: () => Promise<boolean>) {
 
 it("test_an_agent_remove_already_deleted_stops_and_the_host_stays_up", async () => {
   const { running } = await removeOneOfTwo(async () => false);
-  expect(hoisted.forget).toHaveBeenCalledWith(lime.pubkey, "buzz.pi/pi");
+  expect(hoisted.forget).toHaveBeenCalledWith(
+    "/nowhere",
+    lime.pubkey,
+    "buzz.pi/pi",
+  );
   process.emit("SIGTERM");
   await running;
   expect(hoisted.disposed).toHaveLength(2);

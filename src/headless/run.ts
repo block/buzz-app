@@ -28,7 +28,7 @@ import { attentionOnRelay } from "./attention-storage";
 import { hostDecisions } from "./decisions";
 import { fileStorage } from "./file-storage";
 import { fileStore } from "./file-store";
-import { forgetClosedPi } from "./history";
+import { forgetClosedPi, forgetOwedPi } from "./history";
 import { type HostedAgent, headlessNative } from "./native";
 import { nodeFileWrites, nodeHost } from "./node-host";
 import { postEvent } from "./profiles";
@@ -370,7 +370,7 @@ export async function run(root: string) {
         await closing;
         await service.refresh();
         // `remove` deleted it while Pi still ran, which can leave files behind.
-        if (!retired) await forgetClosedPi(agent.pubkey, agent.tool);
+        if (!retired) await forgetClosedPi(root, agent.pubkey, agent.tool);
       },
     );
     return shutdown;
@@ -396,6 +396,13 @@ export async function run(root: string) {
     while (connecting < STARTING && queue.length > 0) void starter();
   };
   startQueued();
+  // Pi files a stop left owed, in the background: they never hold up a start.
+  void forgetOwedPi(
+    root,
+    agents.map((agent) => agent.pubkey),
+  ).catch((error) =>
+    console.error(`Could not finish removing Pi files: ${String(error)}`),
+  );
   /** Starts agents paired since the host started, beside the running ones. */
   const addPaired = async () => {
     // Unlocked, so `pair` never finds the host busy; a hit reads again

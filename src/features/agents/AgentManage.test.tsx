@@ -521,3 +521,34 @@ it("applies a new answer as it is, closing an open confirmation on no without as
   expect(h.ask).toHaveBeenCalledOnce();
   expect(remove).not.toHaveBeenCalled();
 });
+
+it("drops a failed Delete's error when another account closes its confirmation", async () => {
+  const user = userEvent.setup();
+  const h = asking();
+  const remove = vi
+    .fn<Agents["remove"]>()
+    .mockRejectedValue(new Error("Provider refused"));
+  render(
+    <AgentDelete
+      agents={{ ...h.agents, remove } as unknown as Agents}
+      agent={hosted}
+      onRemoved={() => {}}
+    />,
+  );
+  h.answer(true);
+  const trigger = screen.getByRole("button", { name: "Delete agent" });
+  await waitFor(() => expect(trigger).toBeEnabled());
+  await user.click(trigger);
+  await user.click(await screen.findByRole("button", { name: "Delete" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Provider refused",
+  );
+  act(() => h.changeAccount());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(h.ask).toHaveBeenCalledTimes(2));
+  h.answer(true);
+  await waitFor(() => expect(trigger).toBeEnabled());
+  await user.click(trigger);
+  expect(await screen.findByRole("button", { name: "Delete" })).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+});

@@ -220,7 +220,9 @@ export function AgentDelete({
   // An account change or a refusal ends a confirmation already open, unless
   // its Delete has started.
   useEffect(() => {
-    if (deletion !== "allowed" && !busy) setConfirming(false);
+    if (deletion === "allowed" || busy) return;
+    setConfirming(false);
+    setError("");
   }, [deletion, busy]);
   if (!trigger && deletion === "denied") return null;
   return (

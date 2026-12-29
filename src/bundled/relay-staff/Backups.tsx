@@ -397,14 +397,24 @@ function Details({ backup }: { backup: BackupDto }) {
                 restores; those repositories come back as broken as they were.
                 Restore runs offline. The relay's database schema must match the
                 backup's, so the safest choice is the Buzz version that made it
-                ({backup.buzzVersion}). On Compose, the command verifies the
-                backup, asks before deleting the bundled database, object
-                storage and Redis data, then restores and starts the relay. On
-                Helm, provide an empty database and bucket; the first upgrade
-                stops the relay and returns once the restore Job finishes. Run
-                the second only if the Job succeeded: it brings the relay back.
-                If the Job failed, leave the relay stopped, empty the database
-                and bucket, delete the Job and run the first command again.
+                ({backup.buzzVersion}).
+              </p>
+              <p className="text-body-sm text-secondary">
+                On Compose, the command verifies the backup, asks before
+                deleting the bundled database, object storage and Redis data,
+                then restores and starts the relay.
+              </p>
+              <p className="text-body-sm text-secondary">
+                On Helm, first set search to Postgres, including any live flag
+                that overrides it, and provide an empty database and bucket. The
+                first upgrade stops the relay and returns once the restore Job
+                finishes. Run the second only if the Job succeeded: it brings
+                the relay back. If the Job failed, read its log first. If it
+                refused because the database or bucket isn't empty, don't clear
+                them: point the restore at new, empty ones. Only if the log
+                shows the restore had started writing, keep the relay stopped
+                and empty them. Then delete the Job and run the first command
+                again.
               </p>
             </div>
             <Commands commands={restore(id)} />

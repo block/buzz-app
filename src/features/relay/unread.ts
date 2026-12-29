@@ -340,8 +340,8 @@ export type ReadingHandle = Readonly<{
    * timeline's mentions and broadcasts by message, never other replies.
    * Resolves to false when the lease declined it and nothing was read: the
    * lease is no longer valid (a newer Mark as unread), the message is not
-   * the live bottom, or it is a broadcast reply. Undefined from older
-   * hosts. */
+   * the live bottom, it is a broadcast reply, or its thread's root is not
+   * held. Undefined from older hosts. */
   catchUp(messageId: string, rootId?: string): Promise<boolean | undefined>;
   dispose(): void;
 }>;
@@ -4344,6 +4344,10 @@ export function createUnread({
       }
     }
   }
+  /** The remembered deletions of these events, not checked for visibility. */
+  function deletionsOf(targets: readonly RelayEvent[]) {
+    return targets.flatMap(({ id }) => [...(deletionsByTarget.get(id) ?? [])]);
+  }
   /** `received` and the remembered deletions of its events. */
   function withDeletions(received: readonly RelayEvent[]) {
     const incoming = new Map(received.map((event) => [event.id, event]));
@@ -4351,9 +4355,8 @@ export function createUnread({
       allowed,
       (id) => incoming.get(id) ?? events.get(id),
     );
-    for (const { id } of received)
-      for (const deletion of deletionsByTarget.get(id) ?? [])
-        if (visible(deletion)) incoming.set(deletion.id, deletion);
+    for (const deletion of deletionsOf(received))
+      if (visible(deletion)) incoming.set(deletion.id, deletion);
     return [...incoming.values()];
   }
   let deliverySeq = 0;
@@ -4954,6 +4957,10 @@ export function createUnread({
             // The lease's first cutoff: a newer message waits for the next.
             return dmCovered(channelId, [id], dmReadCut).length > 0;
           }
+          // A deleted root this session never held leaves its replies' thread
+          // unverified: they are read by message instead.
+          const reply = events.get(id);
+          if (rootId && reply && !root(reply)) return false;
           const event = requireMessage(target, id);
           // A broadcast reply is shown in the channel but never its cutoff.
           if (!rootId && threadReference(event)) return false;
@@ -6896,6 +6903,7 @@ export function createUnread({
     retain,
     repairs: () => repairs,
     rememberDeletions,
+    deletionsOf,
     setRelayThreads,
     purge,
     /** `covered`: the membership route's replay was continuous, so read state

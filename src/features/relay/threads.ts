@@ -254,9 +254,11 @@ export function createThreadView({
    * Called when `recovery()` may have changed. */
   recover?: (() => void) | undefined;
   /** Set for a view that shows the replies left under a deleted root. Returns
-   * the events the session holds, among them deletions that arrived before
-   * this view knew the replies they name. */
-  deletedRootEvidence?: (() => readonly RelayEvent[]) | undefined;
+   * the deletions the session received for these rows, whether or not it knew
+   * the rows then. */
+  deletedRootEvidence?:
+    | ((rows: readonly RelayEvent[]) => readonly RelayEvent[])
+    | undefined;
   maxEvents?: number | undefined;
 }) {
   // Only a view with `recover` is a session recovery source. The existing
@@ -1298,15 +1300,14 @@ export function createThreadView({
         fresh,
         ...yielding,
       });
-    /** Live deletions of these rows that this view could not place while it
-     * waited for them. */
-    const missedDeletions = (rows: readonly RelayEvent[]) => {
+    /** The rows with the deletions already received for them. One that arrived
+     * while the relay was answering is missing from its answer. */
+    const withDeletions = (rows: readonly RelayEvent[]) => {
       const ids = new Set(rows.map((event) => event.id));
-      return (deletedRootEvidence?.() ?? []).filter(
-        (event) =>
-          !ids.has(event.id) &&
-          [...deletionTargets([event])].some((target) => ids.has(target)),
-      );
+      return visible([
+        ...rows,
+        ...(deletedRootEvidence?.(rows) ?? []).filter(({ id }) => !ids.has(id)),
+      ]);
     };
     /** The window of a root the ID lookup lacked, if that root was deleted and
      * replies to it remain. The relay signs bounds only for a root this channel
@@ -1331,15 +1332,19 @@ export function createThreadView({
       const bound = served.find((event) => event.kind === 39007);
       if (!active() || !bound || !deletionTargets(served).has(id))
         return undefined;
-      const page = visible(served.filter((event) => event !== bound));
-      const missed = missedDeletions(page);
+      const page = withDeletions(served.filter((event) => event !== bound));
       // A refresh needs a reply left on its newest page, even if older ones
       // exist; an older page also counts those loaded before it.
       const remains = (events: readonly RelayEvent[]) => {
         const deletions = new Map<string, RelayEvent[]>();
-        for (const event of [...remote, ...events])
-          for (const target of deletionTargets([event]))
-            deletions.set(target, [...(deletions.get(target) ?? []), event]);
+        for (const event of [...remote, ...events]) {
+          if (event.kind !== 5 && event.kind !== 9005) continue;
+          for (const target of deletionTargets([event])) {
+            const held = deletions.get(target);
+            if (held) held.push(event);
+            else deletions.set(target, [event]);
+          }
+        }
         return (replace ? events : [...remote, ...events]).some(
           (event) =>
             isThreadContent(event) &&
@@ -1351,8 +1356,8 @@ export function createThreadView({
         );
       };
       // Admission shares the deletion with other views, so decide first.
-      if (!remains([...page, ...missed])) return undefined;
-      const accepted = [...acceptTarget(page), ...missed];
+      if (!remains(page)) return undefined;
+      const accepted = acceptTarget(page);
       return active() && remains(accepted) ? [...accepted, bound] : undefined;
     };
     // An exact view's first read reads the root its opening names while the
@@ -1578,10 +1583,7 @@ export function createThreadView({
         const events =
           served === deletedWindow
             ? rows
-            : [
-                ...admit([...root, ...rows]),
-                ...(rootDeleted ? missedDeletions(rows) : []),
-              ];
+            : admit([...root, ...(rootDeleted ? withDeletions(rows) : rows)]);
         if (!active()) return;
         requireRoot(events);
         // Count traversal rows before presentation filtering.

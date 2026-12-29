@@ -1362,9 +1362,14 @@ it.each(["its root", "its root, before the deletion", "a reply"])(
   },
 );
 
-it.each([1, 0])(
-  "drops a reply deleted while a deleted root's first window loads, leaving %d",
-  async (left) => {
+it.each([
+  [1, "a known"],
+  [0, "a known"],
+  [1, "an unknown"],
+  [0, "an unknown"],
+])(
+  "drops a reply deleted while a deleted root's first window loads, leaving %d: %s reply",
+  async (left, reply) => {
     const gone = message(author, channel, "deleted", 2);
     const rows = Array.from({ length: left + 1 }, (_, n) =>
       message(author, channel, `reply ${n}`, 10 + n, [
@@ -1384,7 +1389,7 @@ it.each([1, 0])(
       h.traffic.receive([deletion(rows[0]?.id)]);
       return [...rows, deletion(gone.id), bounds(filter)];
     });
-    h.traffic.receive(rows);
+    if (reply === "a known") h.traffic.receive(rows);
     const view = h.session.thread(channel, gone.id, { deletedRoot: true });
     await view.refresh();
     expect(view.snapshot().replies.map((row) => row.id)).toEqual(

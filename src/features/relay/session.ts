@@ -5348,7 +5348,7 @@ export function createRelaySession(
             ? () => threadRecovery()
             : undefined,
         deletedRootEvidence: options?.deletedRoot
-          ? () => recent.entries().map(([, item]) => item.event)
+          ? unread.deletionsOf
           : undefined,
       });
       if (recheck) thread.invalidateDiscovery();

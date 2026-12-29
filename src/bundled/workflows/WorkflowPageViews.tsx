@@ -16,7 +16,15 @@ import {
   contributionKey,
 } from "../../features/conversation/ContributionBoundary";
 import { readView, writeView } from "../../shared/view-state";
-import { Tabs } from "../../shared/design-system/ui/Tabs";
+import { SquaresFourIcon } from "../../shared/design-system/icons";
+import { IconButton } from "../../shared/design-system/ui/IconButton";
+import {
+  MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuRoot,
+  MenuTrigger,
+} from "../../shared/design-system/ui/Menu";
 
 const none: readonly RegisteredWorkflowPageView[] = [];
 const noViews = () => none;
@@ -42,19 +50,23 @@ function useRegisteredViews(registry: WorkflowPageViews | undefined) {
 const CHOICE = "workflows:page-view";
 const BUZZ_LIST = "";
 
-/** The view to show in place of Buzz's rows, if any. The choice stays saved
- * while its plugin is off or failing, so the view returns with it. */
+/** The view to show in place of Buzz's rows, if any: the saved choice, or the
+ * first preferred view until the person makes one. The choice stays saved while
+ * its plugin is off or failing, so the view returns with it. */
 export function useWorkflowPageViews(
   registry: WorkflowPageViews | undefined,
   scope: string,
 ) {
   const views = useRegisteredViews(registry);
   const [choice, setChoice] = useState(() =>
-    readView<unknown>(scope, CHOICE, BUZZ_LIST),
+    // Undefined means never chosen; choosing Buzz's list saves "".
+    readView<unknown>(scope, CHOICE, undefined),
   );
   // Held by registration: a restarted or updated plugin gets another try.
   const [failed, setFailed] = useState<RegisteredWorkflowPageView>();
-  const chosen = views.find((view) => view.key === choice);
+  const chosen = views.find((view) =>
+    choice === undefined ? view.preferred : view.key === choice,
+  );
   return {
     views,
     shown: chosen === failed ? undefined : chosen,
@@ -68,7 +80,7 @@ export function useWorkflowPageViews(
   };
 }
 
-export function WorkflowViewSwitcher({
+export function WorkflowViewMenu({
   views,
   shown,
   onChoose,
@@ -77,22 +89,40 @@ export function WorkflowViewSwitcher({
   shown: RegisteredWorkflowPageView | undefined;
   onChoose: (key: string) => void;
 }) {
+  const items = [
+    { value: BUZZ_LIST, label: "Workflows" },
+    ...views.map((view) => ({ value: view.key, label: view.title })),
+  ];
+  const current =
+    items.find((item) => item.value === shown?.key)?.label ?? "Workflows";
   return (
-    <div className="workflow-view-switcher">
-      <Tabs
-        variant="panel"
-        size="sm"
-        label="Workflow views"
-        value={shown?.key ?? BUZZ_LIST}
-        items={[
-          { value: BUZZ_LIST, label: "Workflows" },
-          ...views.map((view) => ({ value: view.key, label: view.title })),
-        ]}
-        onValueChange={onChoose}
-        // Buzz's list can stand in for a failed choice; choosing it keeps it.
-        onReselect={onChoose}
+    <MenuRoot>
+      <MenuTrigger
+        render={
+          <IconButton
+            size="sm"
+            variant="ghost"
+            aria-label="Change view"
+            aria-description={`Showing ${current}`}
+            title={`Change view: ${current}`}
+            icon={<SquaresFourIcon size="1rem" aria-hidden="true" />}
+          />
+        }
       />
-    </div>
+      <MenuPopup align="end">
+        <MenuRadioGroup
+          aria-label="Workflow views"
+          value={shown?.key ?? BUZZ_LIST}
+          onValueChange={onChoose}
+        >
+          {items.map((item) => (
+            <MenuRadioItem key={item.value} value={item.value} closeOnClick>
+              {item.label}
+            </MenuRadioItem>
+          ))}
+        </MenuRadioGroup>
+      </MenuPopup>
+    </MenuRoot>
   );
 }
 

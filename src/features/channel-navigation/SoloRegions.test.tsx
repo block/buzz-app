@@ -2642,7 +2642,15 @@ it.each([false, true])(
     const mutedInbox = {
       status: "ready" as const,
       freshness: "observed" as const,
-      items: [{ channelId: "owned", unreadCount: 1 } as InboxItem],
+      items: [
+        {
+          channelId: "owned",
+          target: { kind: "message", channelId: "owned", messageId: "s1" },
+          thread: false,
+          timeline: true,
+          unreadCount: 1,
+        } as InboxItem,
+      ],
     };
     const preferences = h.session.sidebarPreferences.snapshot();
     Object.assign(h.session, {
@@ -2656,7 +2664,7 @@ it.each([false, true])(
       unread: {
         ...h.session.unread,
         snapshot: () => unread,
-        // Activity holds a mention, but the muted row never needs you.
+        // Activity holds an ordinary Solo timeline post, so the muted row does not need you.
         inbox: () => mutedInbox,
         rowInbox: () => mutedInbox,
       },
@@ -2685,7 +2693,15 @@ it("keeps unread evidence but no needs-you cue on a muted Solo recovery destinat
   const inbox = {
     status: "ready" as const,
     freshness: "observed" as const,
-    items: [{ channelId: "owned", unreadCount: 1 } as InboxItem],
+    items: [
+      {
+        channelId: "owned",
+        target: { kind: "message", channelId: "owned", messageId: "s1" },
+        thread: false,
+        timeline: true,
+        unreadCount: 1,
+      } as InboxItem,
+    ],
   };
   const preferences = h.session.sidebarPreferences.snapshot();
   Object.assign(h.session, {

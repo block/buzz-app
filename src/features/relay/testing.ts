@@ -136,6 +136,28 @@ export const nativeSignatureChecks = (args: unknown) =>
   ).claims.map(({ id, pubkey, sig }) =>
     schnorr.verify(hexToBytes(sig), hexToBytes(id), hexToBytes(pubkey)),
   );
+export const nativeEventChecks = (args: unknown) =>
+  (
+    args as {
+      events: {
+        id: string;
+        pubkey: string;
+        created_at: number;
+        kind: number;
+        tags: string[][];
+        content: string;
+        sig: string;
+      }[];
+    }
+  ).events.map(
+    (event) =>
+      getEventHash(event) === event.id &&
+      schnorr.verify(
+        hexToBytes(event.sig),
+        hexToBytes(event.id),
+        hexToBytes(event.pubkey),
+      ),
+  );
 /** Real BIP-340 `SignatureVerifier` for unit tests and mocked hosts. */
 export const verifyTestSignatures: SignatureVerifier = async (claims) =>
   nativeSignatureChecks({ claims });
@@ -458,11 +480,14 @@ export function archiveRelay(
   const script: { hold?: Promise<void>; fail?: Error; apply: boolean } = {
     apply: true,
   };
-  /** `failKind` limits `fail` to one writer kind, such as 5 or 9001. */
+  /** `failKind` limits `fail` to one writer kind, such as 5 or 9001.
+   * `promotes` is a relay with block/buzz#10561: removing a channel's only
+   * owner makes a member or admin who removes it the owner. */
   const removal: {
     hold?: Promise<void>;
     fail?: Error;
     failKind?: number;
+    promotes?: boolean;
     apply: boolean;
   } = {
     apply: true,
@@ -567,6 +592,15 @@ export function archiveRelay(
           published.pop();
           throw new PublishRejected("invalid: channel is archived");
         }
+        if (
+          removal.promotes &&
+          removalRefusal(tag("h"), tag("p"), tag("p")) &&
+          ["member", "admin"].includes(roleIn(tag("h"), event.pubkey) ?? "")
+        )
+          channelRoles[tag("h")] = {
+            ...channelRoles[tag("h")],
+            [event.pubkey]: "owner",
+          };
         const refusal = removalRefusal(tag("h"), event.pubkey, tag("p"));
         if (refusal) {
           published.pop();

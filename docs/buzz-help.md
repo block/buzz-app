@@ -363,9 +363,9 @@ if that desktop app is up and running.
   removes one link's preview for everyone on your own message or your agent's;
   Buzz puts that link's address in `<…>`, keeping any label, and the message
   isn't marked edited.
-  Previews that support drafts appear above the message box once you pause
-  typing, in one row with the draft's attachments, links first; their × sends
-  the link as `<…>`.
+  Previews that support drafts appear small below the text once you pause
+  typing, in one row after the draft's attachments; their × sends the link as
+  `<…>`.
 - **Reading long threads.** By default, ↑ in an empty reply box selects the
   newest message. If it's collapsed or too far away to be shown, ↑ selects
   the last visible message that isn't covered by a card.
@@ -551,7 +551,12 @@ if that desktop app is up and running.
   Opening a channel or DM clears its sidebar dot and its part of the Dock
   badge on this device, and seeing its latest message marks it read
   everywhere. Thread replies still unread after that stay unread here.
-  **Mute** on a conversation silences everything but mentions.
+  **Mute** on a channel silences ordinary posts, reactions, and non-mention
+  message alerts while keeping direct mentions and replies in threads you follow
+  visible in Activity, the sidebar, and the Dock badge (**Unfollow thread**
+  silences a specific thread). Muting a DM quiets its sidebar cue and silences
+  its alerts except for explicit mentions while keeping its messages in
+  Activity.
 - **Mark as unread** on a message keeps it unread while you stay in the
   conversation. When read state comes from the relay, its channel or thread
   also shows unread on your other devices, until you read it again on any of
@@ -723,7 +728,9 @@ if that desktop app is up and running.
   Where it's a channel's only owner and you're a member or admin there, you
   become the owner first. If someone else owns the channel too, it just leaves.
   If you're a guest or not in a channel only it owns, or the change is refused,
-  Delete names the channel and keeps the agent, stopped, so you can try again.
+  Delete names the channel and keeps the agent, stopped, so you can try again,
+  or choose Remove from this device anyway to delete its key here and leave it
+  in those channels.
   Removing it from one community works the same way there.
 - **Delete** on a hosted agent archives it, then asks its provider to remove
   it. If the provider can't (for example, it's signed in elsewhere) or an
@@ -837,7 +844,9 @@ if that desktop app is up and running.
   gave its own folder works there, and a change to a conversation's
   instructions starts a new session on its next turn. The agent's **History**
   tab replays a session only when the harness supports it. A custom ACP agent
-  starts with only its own environment list, never the device list.
+  starts with only its own environment list, never the device list. If **Check** says the harness needs you to sign in, its **Sign in** buttons
+  start the harness's own sign-in, usually in your browser; **Cancel** stops it. A harness Buzz can't sign
+  in needs its own sign-in command, run in a terminal.
 - **Auto models.** Some builds add choices such as **Auto Balanced** to the
   Model menu of Claude Code, Codex and Goose agents. Before each new turn, the build
   picks a model and thinking level for that message, and the turn's activity
@@ -909,8 +918,9 @@ Each spoken line posts to the transcript after a second of quiet.
 Workflows are a plugin, off by default. A workflow belongs to a channel and
 runs on a message, reaction, schedule or webhook. It starts disabled, and only
 its author can edit, enable or run it. Your agents follow only workflows that
-you or your agents own. Plugins can add other views of the Workflows page, and
-Buzz remembers which one you pick.
+you or your agents own. Plugins can add other views of the Workflows page. Pick
+one with **Change view** in the page header; Buzz remembers your pick on this
+device. Until you pick, a plugin's view may show first.
 
 ### Webhook workflows
 
@@ -954,6 +964,10 @@ the overview over your current view. To share a listing, select the **Copy link*
 icon beside the close button. For Core plugins, the link opens the details
 sheet even when the plugin is off. Opening a link never enables a plugin.
 Choose **Install** to review permissions. Nothing installs until you confirm.
+A Git install link's review shows the repository and commit, and leaves
+**Enable plugin** off, so the plugin doesn't run until you turn it on.
+For `https://github.com` repositories, select the commit to view its files on
+GitHub.
 The confirmation shows setup steps when available. Choose **Close** or
 **View plugin details**. To revisit setup, choose **Review setup steps**
 from the plugin’s actions menu.
@@ -975,6 +989,8 @@ confirm the update to save the new source; no reinstall is needed. An agent's
 review says whether it pins the plugin to the commit or follows the branch. A
 request that follows the branch installs only while the branch is still at the
 reviewed commit, and it can unpin a pinned plugin, also with unchanged code.
+A Git install link contacts its repository only after you choose
+**Review plugin**.
 
 On desktop, the **Installed** tab shows the update count. Plugins with updates
 come first under **Added by you**. **Core** lists
@@ -1359,8 +1375,9 @@ Keyring.
 For the selected community, the Dock badge counts unread conversations in
 Activity: mentions, direct messages and replies in threads you follow. Opening
 a channel or DM takes its conversations out of the count on this device until
-something new arrives. It hides the number while Buzz is offline. Muted conversations count only explicit
-mentions of you. When the count is zero, unread messages in unmuted
+something new arrives. It hides the number while Buzz is offline. Muted channels
+still count explicit mentions and replies in threads you follow; muted DMs count
+only explicit mentions of you. When the count is zero, unread messages in unmuted
 conversations show a dot; turn that off with
 **Settings → Notifications → Show a dot for other unread messages**. An enabled
 plugin can replace the badge with its own number, and its description explains

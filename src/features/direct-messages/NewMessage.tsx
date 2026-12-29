@@ -232,11 +232,29 @@ function recovered(operations: readonly OutgoingEvent[], viewer?: string) {
 /** Whether the draft kept for a held forward's people is not the forward's
  * own. A release that never reads the forward lets one be written since. */
 function othersDraft(
-  scope: string,
+  keeping: Keeping,
   held: Pending & { people?: Recipient[]; forward?: boolean },
 ) {
   if (!held.forward || !held.people) return false;
-  const kept = mentionDraft(readView(scope, draftKeyFor(held.people), ""));
+  const key = draftKeyFor(held.people);
+  const saved = readView<unknown>(keeping.scope, key, null);
+  // No draft is nobody's: the forward's own was cleared once it was sent.
+  if (saved === null) return false;
+  const kept = mentionDraft(saved);
+  // Nor is an empty one that holds just the files the forward added: those
+  // outlive its cleared draft until the forward is released.
+  const urls = (files: readonly { url: string }[]) =>
+    JSON.stringify(files.map((file) => file.url).sort());
+  if (
+    !kept.text &&
+    !kept.forward &&
+    urls(
+      keptFiles(keeping, key)
+        .snapshot()
+        .flatMap((file) => (file.uploaded ? [file.uploaded] : [])),
+    ) === urls(imetaAttachments(held.attachments))
+  )
+    return false;
   return (
     kept.text !== held.draft.text || kept.forward?.id !== held.draft.forward?.id
   );
@@ -457,7 +475,13 @@ export function NewMessage({
     if (pending) {
       retiring.current =
         confirmed === "accepted" || confirmed === "seen"
-          ? { id: pending.id, files: !othersDraft(scope, pending) }
+          ? {
+              id: pending.id,
+              files: !othersDraft(
+                { session, scope, channel: draftChannel },
+                pending,
+              ),
+            }
           : undefined;
     } else if (retiring.current) {
       const { id, files } = retiring.current;
@@ -465,7 +489,7 @@ export function NewMessage({
       // restored its recovery payload. Never leave that payload as a fresh draft.
       retire(id, files);
     }
-  }, [pending, session.directMessages, retire, scope]);
+  }, [pending, session, retire, scope, draftChannel]);
 
   useEffect(() => {
     let active = true;
@@ -747,7 +771,7 @@ export function NewMessage({
     // A forward that only needs confirming was sent by a release that never
     // read it, and that let another draft be written for its people since.
     // That draft and its files are not this message's to clear.
-    const theirs = !!pending && !failed && othersDraft(scope, pending);
+    const theirs = !!pending && !failed && othersDraft(keeping, pending);
     let preparingFiles = !!files;
     try {
       // Confirmation-only retries must retain the exact durable event.

@@ -1497,6 +1497,70 @@ it("keeps the files of a draft written since when another page confirms the forw
   expect(readView(scope, `${key}:files`, null)).toEqual([photo]);
 });
 
+it("clears a confirmed forward's own files when another page releases it", async () => {
+  const t = setup();
+  const sent = await failedForward(t, "unknown", true, [
+    [
+      "imeta",
+      `url ${photo.url}`,
+      `m ${photo.type}`,
+      `x ${photo.sha256}`,
+      `size ${photo.size}`,
+      `filename ${photo.name}`,
+    ],
+  ]);
+  const saved = t.records().find((item) => item.event.id === sent.id);
+  const key = `direct-message:draft:${other.pubkey}`;
+  // The forward's own draft, as kept while it was sent.
+  writeView(scope, key, JSON.parse(saved?.recovery?.value ?? "{}").draft);
+  const save = t.storage.save;
+  let release: () => void = () => {};
+  let held = false;
+  t.storage.save = async (records) => {
+    if (!held && !records.some((item) => item.recovery)) {
+      held = true;
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    }
+    await save(records);
+  };
+  const f = attachable(t);
+  await screen.findByRole("button", { name: "Retry send" });
+  // The file it added, still held for its people.
+  attachmentDraft(
+    f.owner.session,
+    `${scope}:${key}`,
+    channel,
+    true,
+  ).addUploaded(photo);
+  await t.user.click(screen.getByRole("button", { name: "Retry send" }));
+  await waitFor(() => expect(held).toBe(true));
+  f.view.unmount();
+  // Its draft is already cleared; its files are still held in this session.
+  expect(readView(scope, key, null)).toBeNull();
+  t.mount(f.owner);
+  await screen.findByRole("button", { name: "Remove Avery" });
+  release();
+  await waitFor(() =>
+    expect(t.records().some((item) => item.recovery)).toBe(false),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Remove Avery" }),
+    ).not.toBeInTheDocument(),
+  );
+  // Chosen again, they get no file back.
+  await t.user.click(
+    screen.getByRole("combobox", { name: "Message recipients" }),
+  );
+  await t.user.click(await screen.findByRole("option", { name: "Avery" }));
+  await screen.findByRole("button", { name: "Remove Avery" });
+  expect(
+    screen.queryByRole("button", { name: "Remove photo.png" }),
+  ).not.toBeInTheDocument();
+});
+
 it("never sends a failed forward without the message it forwards", async () => {
   const t = setup();
   await failedForward(t, "failed", false);

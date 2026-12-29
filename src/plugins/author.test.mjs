@@ -107,11 +107,13 @@ export function apply(ctx: Context) {
     const names: ChannelCreationNames = { section: "Review", template: first?.id };
     void relaySession.channelCreation.create({ name: "review", visibility: "open", ...names }).catch((error: { code?: ChannelCreationErrorCode }) => error.code === "section_not_found");
   }
-  const sharingPolicy: GeneralAccessPolicy = { subject: "record", allowPublic: false, visibilityDescription: () => "Record access changes." };
+  const sharingPolicy: GeneralAccessPolicy = { subject: "record", allowPublic: ctx.conversation.ui.generalAccessParticipation === true, visibilityDescription: () => "Record access changes.",
+    participation: { label: "Can edit", description: "Anyone can edit.", summary: "New people can edit.", consequence: "Everyone can edit this record." } };
   const general: ChannelGeneralAccessProps = { capability: ctx.relay.snapshot().session.channelDetails, channelId: "record", policy: sharingPolicy };
   const picker: ChannelMembersDialogProps = { session: ctx.relay.snapshot().session, channelId: "record", trigger: { current: null }, close() {},
     nonMemberLabel: "Not in this record",
-    memberActions: { canAdd: true, pending: false, async change(change: MemberChange, signal: AbortSignal) { void [change.expectedRole, signal.aborted]; } },
+    memberActions: { canAdd: true, pending: false, async change(change: MemberChange, signal: AbortSignal) { void [change.expectedRole, signal.aborted]; },
+      changeNote: (change: MemberChange) => change.role === "remove" ? "They can still read this record." : undefined },
     accessSettings: createElement(ctx.conversation.ui.GeneralAccess, general), shareLink: "buzz://plugin?id=example.plugin" };
   createElement(ctx.conversation.ui.MembersDialog, picker);
   const KindBadge = ({ className }: { className?: string }) => createElement("svg", { className, viewBox: "0 0 24 24", "aria-hidden": true });

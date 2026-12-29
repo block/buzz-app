@@ -645,6 +645,9 @@ export type ChannelMembersDialogProps = {
     canAdd: boolean;
     pending: boolean;
     change(change: MemberChange, signal: AbortSignal): Promise<void>;
+    /** A sentence to add to the confirmation of `change`, such as what someone
+     * can still do once removed. It changes no access. */
+    changeNote?(change: MemberChange): string | undefined;
   };
   /** Replaces host General access; null hides it. */
   accessSettings?: React.ReactNode;
@@ -2360,6 +2363,7 @@ export function ChannelMembersDialog({
     selection &&
     (known.has(selection.pubkey) || profiles.get(selection.pubkey)?.isAgent);
   const removalTarget = selectedAgent ? "agent" : "member";
+  const changeNote = selection && memberActions?.changeNote?.(selection);
   const selectedPicture = selection && profiles.get(selection.pubkey)?.picture;
   const selectedName =
     selection &&
@@ -2552,7 +2556,9 @@ export function ChannelMembersDialog({
       height={selection ? "content" : accessControl ? "stable-tall" : "stable"}
       bodyLayout={selection ? "flow" : "flex"}
       footerGap={
-        selection && selection.role !== "remove" ? "default" : "compact"
+        selection && (selection.role !== "remove" || changeNote)
+          ? "default"
+          : "compact"
       }
       description={
         selection ? (
@@ -2624,14 +2630,17 @@ export function ChannelMembersDialog({
       finalFocus={() => (openingDestination.current ? false : trigger.current)}
     >
       {selection ? (
-        selection.role !== "remove" && (
-          <p className="text-body-sm">
-            {selection.role === "owner"
-              ? `${selectedName} becomes the owner of this ${place} and you'll become an admin. They can change your role, remove you or delete the ${place}. Only an owner can make you an owner again.`
-              : (selectedAddition?.description ??
-                `Change access from ${memberAccessLabel(selection.expectedRole)} to ${memberAccessLabel(selection.role)}. ${selection.role === "admin" ? `Admins can manage this ${place} and its members.` : selection.role === "writer" ? `They can post in this ${place} but can't read it.` : `This changes what they can do in this ${place}.`}`)}
-          </p>
-        )
+        <>
+          {selection.role !== "remove" && (
+            <p className="text-body-sm">
+              {selection.role === "owner"
+                ? `${selectedName} becomes the owner of this ${place} and you'll become an admin. They can change your role, remove you or delete the ${place}. Only an owner can make you an owner again.`
+                : (selectedAddition?.description ??
+                  `Change access from ${memberAccessLabel(selection.expectedRole)} to ${memberAccessLabel(selection.role)}. ${selection.role === "admin" ? `Admins can manage this ${place} and its members.` : selection.role === "writer" ? `They can post in this ${place} but can't read it.` : `This changes what they can do in this ${place}.`}`)}
+            </p>
+          )}
+          {changeNote && <p className="text-body-sm">{changeNote}</p>}
+        </>
       ) : (
         <div className={styles.layout}>
           <div className={styles.searchControls}>{searchField}</div>

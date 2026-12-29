@@ -144,17 +144,32 @@ const remember = (state: State) => {
 
 /** The main pane's own tab, which no selection names. */
 export const CONVERSATION_TAB = "conversation";
+/** Every tab `state` has open, in either pane. */
+const openTabIds = (state: State) => [
+  CONVERSATION_TAB,
+  ...(state.settings ? ["settings"] : []),
+  ...state.tabs.map((tab) => tab.id),
+  ...state.entries.map(panelTabId),
+];
+/** The side tab on screen. A cleared selection shows the first tab, but one
+ * naming a tab that just closed must not count that first tab as viewed. */
+const viewedSideTab = (state: State) =>
+  state.selected === "" || state.selected === "thread"
+    ? sideSelection(state)
+    : state.selected;
 /** `next`, remembering each tab whose selection it gives up. */
 const withRecent = (previous: State, next: State): State => {
   const left = [
-    ...(next.selected !== previous.selected ? [previous.selected] : []),
+    ...(next.selected !== previous.selected ? [viewedSideTab(previous)] : []),
     ...(next.mainSelected !== previous.mainSelected
       ? [previous.mainSelected ?? CONVERSATION_TAB]
       : []),
   ];
   if (!left.length) return next;
-  const earlier = (previous.recent ?? []).filter((id) => !left.includes(id));
-  return { ...next, recent: [...left, ...earlier].slice(0, 50) };
+  // A closed tab's id returns when its thread reopens, so forget it here.
+  const open = new Set(openTabIds(next));
+  const recent = new Set([...left, ...(previous.recent ?? [])]);
+  return { ...next, recent: [...recent].filter((id) => open.has(id)) };
 };
 
 const empty: State = {

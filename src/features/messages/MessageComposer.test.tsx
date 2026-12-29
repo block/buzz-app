@@ -14235,7 +14235,8 @@ it("says why pasted @.names for the agents a Solo chat sends to stay text, in on
 it("doesn't offer or settle a one-to-one DM's other member after @., since every message there notifies them, but holds someone outside the DM on Space", async () => {
   const honey = keypair(),
     zoe = keypair();
-  // The directory finds Zoe, who isn't in the DM, once the test lets it answer.
+  // The directory answers once the test lets it, and finds only Zoe, who
+  // isn't in the DM.
   const search = deferred<void>();
   const zoeProfile = signed(zoe, {
     kind: 0,
@@ -14247,9 +14248,8 @@ it("doesn't offer or settle a one-to-one DM's other member after @., since every
     {
       sourcePrivacy: "dm",
       search: async (text) => {
-        if (!/^zo/i.test(text)) return [];
         await search.promise;
-        return [zoeProfile];
+        return /^zo/i.test(text) ? [zoeProfile] : [];
       },
     },
   );
@@ -14261,6 +14261,10 @@ it("doesn't offer or settle a one-to-one DM's other member after @., since every
   await waitFor(() =>
     expect(screen.queryByRole("option", { name: /Honey/ })).toBeNull(),
   );
+  // Enter waits for the search, which may still list someone else.
+  await user.keyboard("ney{Enter}");
+  expect(h.publish).not.toHaveBeenCalled();
+  expect(h.input()).toHaveValue("@.Honey");
   // A pasted `@.Honey` stays text too, rather than a chip the send refuses.
   await user.clear(h.input());
   pasteText(h.input(), "@.Honey");

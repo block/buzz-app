@@ -6392,6 +6392,7 @@ export class AgentRunners {
         signal,
         ...(job.guardedWake ? { accepted: job.guardedWake.accepted } : {}),
         workingUntil: working.hold,
+        keptToResume: working.keptToResume,
         ...(job.work
           ? {
               ignored: (refusal?: MentionRefusal) => job.work?.remove(refusal),
@@ -7158,6 +7159,17 @@ export class AgentRunners {
         return resumable ? this.unmark(runner.key, [resumable]) : undefined;
       },
       undelivered: () => undelivered,
+      /** The stopping host keeps it to resume at its next start: retired
+       * while kept, still saved, and not yet resumed once. */
+      keptToResume: () =>
+        this.keepingInterrupted &&
+        runner.controller.signal.aborted &&
+        !!resumable &&
+        !resumed &&
+        !ownerStopped &&
+        trigger.type === "mention" &&
+        this.turns[runner.key]?.[resumable] !== undefined &&
+        this.autoResumable(agent, trigger.event),
       /** Settles once the run and all it handed off have, or it is retired. */
       settled,
       hold(pending: PromiseLike<unknown>) {

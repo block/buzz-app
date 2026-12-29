@@ -7852,3 +7852,30 @@ it("runs a workflow turn on a session signed in as the agent itself", async () =
   await flush(10);
   expect(f.claudes().some((process) => process.prompts.length)).toBe(true);
 });
+
+it("posts no failure for a turn the stopping host keeps to resume, and posts it otherwise", async () => {
+  for (const kept of [true, false]) {
+    const mention = message("2", "@Claude look", {
+      tags: [
+        ["h", channel],
+        ["p", self],
+      ],
+    });
+    const f = setup([mention], { hold: true });
+    await f.deliver(
+      { type: "mention", event: mention },
+      { keptToResume: () => kept },
+    );
+    await flush(10);
+    f.claudes()
+      .find((process) => process.prompts.length)
+      ?.exit(143);
+    await Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
+    await flush(10);
+    expect(
+      f.published
+        .filter(({ kind }) => kind === 9)
+        .map(({ content }) => content),
+    ).toEqual(kept ? [] : [expect.stringContaining("I couldn't finish that")]);
+  }
+});

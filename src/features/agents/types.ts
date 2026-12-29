@@ -990,6 +990,10 @@ export type Delivery<Config = unknown> = Readonly<{
    * harness lost its own connection); `{ ok: true, stopped: true }` says the
    * owner's Stop ended its turn. */
   workingUntil(done: PromiseLike<unknown>): void;
+  /** Whether the stopping host keeps this mention to resume at its next
+   * start, asked when the harness would report its turn failed: one that is
+   * kept resumes, so its failure isn't posted. */
+  keptToResume?(): boolean;
   /** Optional presentation evidence supplied by the harness, not inferred by the UI. */
   /** `origin` is "buzz" only for a call the harness knows is a Buzz tool. */
   step?(tool: string, target?: string, origin?: StepOrigin): void;

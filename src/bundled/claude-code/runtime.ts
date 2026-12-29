@@ -1544,6 +1544,7 @@ export class ClaudeRuntime {
       route: chooseModel,
       synced,
       team,
+      keptToResume,
       workingUntil,
       current,
       wakeText,
@@ -2031,7 +2032,8 @@ export class ClaudeRuntime {
     );
     this.notify();
     this.watch(done, async (error) => {
-      if (error)
+      // A turn the stopping host keeps resumes, so it hasn't failed.
+      if (error && !keptToResume?.())
         await this.report(agent, channel, event, error, topLevel, route);
     });
     if (solo && named && settings.scope !== "community")

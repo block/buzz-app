@@ -8234,3 +8234,24 @@ it.each(["thread"] as const)(
     }
   },
 );
+
+it("posts no failure for a turn the stopping host keeps to resume, and posts it otherwise", async () => {
+  for (const kept of [true, false]) {
+    const f = setup({ hold: true, scope: "channel" });
+    f.agent.query.mockResolvedValue([message("1", "threaded work")]);
+    try {
+      await f.deliver(message("1", "threaded work"), {
+        keptToResume: () => kept,
+      });
+      await vi.waitFor(() => expect(f.goose()?.turns).toHaveLength(1));
+      await f.runtime.retire(f.agent.key);
+      await vi.waitFor(() =>
+        expect(f.published.map((post) => post.content)).toEqual(
+          kept ? [] : ["⚠️ I couldn't finish that: The session was closed"],
+        ),
+      );
+    } finally {
+      f.runtime.dispose();
+    }
+  }
+});

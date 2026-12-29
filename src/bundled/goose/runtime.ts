@@ -953,6 +953,7 @@ export class GooseRuntime {
       effort,
       route: chooseModel,
       synced,
+      keptToResume,
       workingUntil,
       current,
       wakeText,
@@ -1373,7 +1374,8 @@ export class GooseRuntime {
         if (result.undelivered) agent.restoreNotes?.(channel, notes, noteRoot);
         // Of the messages one turn answered, only one has its error. An
         // answer goose wrote without `send` stays in local activity.
-        if (result.error !== undefined)
+        // A turn the stopping host keeps resumes, so it hasn't failed.
+        if (result.error !== undefined && !keptToResume?.())
           return this.report(agent, channel, event, result.error, topLevel);
       })
       .catch((error) => console.warn("goose turn failed", error))

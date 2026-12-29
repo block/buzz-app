@@ -63,6 +63,8 @@ export function useActionSubscription(
         follow();
         changed();
       });
+      // A marker may have changed between rendering and subscribing.
+      if (markersOnly) changed();
       return () => {
         stopRegistry();
         stopActions();
@@ -81,7 +83,9 @@ function markerKey(
 ) {
   if (!actionMatches(action, row, session)) return null;
   try {
-    return action.markerKey ? action.markerKey(row, session) : action.id;
+    return action.markerKey
+      ? (action.markerKey(row, session) ?? null)
+      : action.id;
   } catch {
     return null;
   }

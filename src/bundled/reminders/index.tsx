@@ -425,10 +425,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
     subscribe: subscribeSaved,
     component: SaveAction,
     marker: Marker,
+    // Each saved message needs its own visible bookmark or alarm.
     markerKey: (message, session) =>
-      session.reminders
-        ? savedMark(session.reminders.snapshot(), message.id)
-        : null,
+      isSaved(message, session) ? message.id : null,
   });
 
   ctx.conversation.registerMessageAction({

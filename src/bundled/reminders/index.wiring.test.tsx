@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, render, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import type { ComponentType } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DecisionResult } from "../../features/decisions/service";
@@ -129,6 +135,7 @@ function mount({
   const close = vi.fn();
   return {
     save,
+    set,
     session,
     reminders,
     decide,
@@ -208,4 +215,16 @@ it("shows Save pressed and splits both sides of the saved row when the save land
   await waitFor(() => expect(h.close).toHaveBeenCalled());
   expect(h.save.pressed?.(message, h.session)).toBe(true);
   expect(result.current).toEqual([false, false, true]);
+  const [saved] = h.reminders.snapshot().reminders;
+  if (!saved?.target) throw new Error("Expected a saved message");
+  const adjacent = {
+    ...saved,
+    id: "r2",
+    eventId: "rev2",
+    target: { ...saved.target, eventId: after.id },
+  };
+  act(() => h.set([saved, adjacent]));
+  expect(result.current).toEqual([false, false, false]);
+  act(() => h.set([saved, { ...adjacent, notBefore: 100 }]));
+  expect(result.current).toEqual([false, false, false]);
 });

@@ -753,7 +753,8 @@ Buzz starts a new byline when the marks beside the timestamp change. A
 message action with a `marker` shows one mark wherever `matches` passes by
 default. If the action stays available when its mark is hidden, provide
 `markerKey(message, session)`. Return `null` for no mark or a stable string
-for each visible variant, such as `"bookmark"` or `"alarm"`. Use `subscribe`
+for each visible variant. Return the message ID when every marked message
+needs its own byline, as with saved messages. Use `subscribe`
 to notify Buzz when that answer changes. The marker component still owns
 rendering. Older hosts without `conversation.messageMarkerKeys` ignore the key.
 

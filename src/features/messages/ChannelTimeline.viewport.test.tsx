@@ -237,6 +237,60 @@ function activityFixture() {
   return { owner, updates, content };
 }
 
+it("splits and rejoins timeline rows as their byline marks change", () => {
+  const { owner, updates, content } = activityFixture();
+  try {
+    const rows = updates(3).map(({ audience: _audience, ...row }) => row);
+    const listeners = new Set<() => void>();
+    const marks = new Map<string, string>();
+    const actions = ["first", "second"].map((pluginId) => ({
+      id: "mark",
+      key: `${pluginId}/mark`,
+      pluginId,
+      revision: "one",
+      title: "Mark",
+      component: () => null,
+      marker: () => <span>Marked</span>,
+      matches: (row: ChannelMessage) => marks.get(row.id) === pluginId,
+      markerKey: () => "same-key",
+      subscribe(listener: () => void) {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
+      },
+    }));
+    const none = { snapshot: () => [], subscribe: () => () => {} };
+    render(
+      cloneElement(content(rows), {
+        extensions: {
+          tools: none,
+          inline: none,
+          actions: { ...none, snapshot: () => actions },
+        },
+      }),
+    );
+    const stacked = () =>
+      rows.map((row) =>
+        screen.getByText(row.content).getAttribute("data-stacked"),
+      );
+    const refresh = () =>
+      act(() => {
+        for (const notify of listeners) notify();
+      });
+    expect(stacked()).toEqual(["false", "true", "true"]);
+    marks.set("activity-1", "first");
+    refresh();
+    expect(stacked()).toEqual(["false", "false", "false"]);
+    marks.set("activity-0", "second");
+    refresh();
+    expect(stacked()).toEqual(["false", "false", "false"]);
+    marks.clear();
+    refresh();
+    expect(stacked()).toEqual(["false", "true", "true"]);
+  } finally {
+    owner.dispose();
+  }
+});
+
 it.each([
   ["added to the conversation", "member_joined"],
   ["removed from the conversation", "member_removed"],

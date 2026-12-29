@@ -19,6 +19,23 @@ const labels = {
   direct: "Direct messages",
   thread: "Thread replies",
 };
+/** Bound speculative muted-channel thread replies held outside the shared
+ * notification queue while their parent lookup is in flight. */
+const MAX_PENDING_MUTED = 32;
+
+function channelMuteState(
+  owned: RelaySession,
+  channelId: string,
+): "muted" | "unmuted" | "unknown" {
+  const relayMutes = owned.relayActivity?.muted();
+  if (relayMutes) return relayMutes.includes(channelId) ? "muted" : "unmuted";
+  const preferences = owned.sidebarPreferences.snapshot();
+  if (!preferences.cached && preferences.data?.muted.includes(channelId))
+    return "muted";
+  if (preferences.status !== "ready" && preferences.status !== "unsupported")
+    return "unknown";
+  return "unmuted";
+}
 /** A local Solo run owns its completion feedback; its reply is not a mention alert. */
 export function localSoloAgentReply(
   activity: LocalAgentSource | undefined,
@@ -161,226 +178,270 @@ export function bindMessageNotifications(
       !closed &&
       bound.get(id) === entry &&
       communities.retained(scope)?.session === owned;
-    const receive: IncomingListener = (messages) => {
-      for (const message of messages) {
-        if (!valid()) return;
-        const age = Date.now() - message.createdAt * 1000;
-        // Coordination between agents never alerts people.
-        if (age < -30000 || age > 120000 || message.audience) continue;
+    const pendingMuted = new Map<
+      string,
+      Parameters<IncomingListener>[0][number]
+    >();
+    const admitMessage = (message: Parameters<IncomingListener>[0][number]) => {
+      if (!valid()) return;
+      const age = Date.now() - message.createdAt * 1000;
+      // Coordination between agents never alerts people.
+      if (age < -30000 || age > 120000 || message.audience) return;
+      const attention = owned.unread.attention(
+        message.channelId,
+        message.messageId,
+      );
+      // Nor does an agent where a plugin made agents quiet, apart from a
+      // mention of the viewer it still counts.
+      if (owned.quietAgentIncoming(message, !!attention.mentioned)) return;
+      // A reply whose conversation lookup is pending may become thread
+      // attention; admission waits until the lookup decides it. In a confirmed
+      // muted channel, keep it out of the global notification queue until
+      // `resolveConversations()` confirms it belongs to a followed thread.
+      if (
+        !attention.mentioned &&
+        !attention.category &&
+        attention.pending &&
+        channelMuteState(owned, message.channelId) === "muted"
+      ) {
+        if (!pendingMuted.has(message.messageId)) {
+          while (pendingMuted.size >= MAX_PENDING_MUTED) {
+            const oldest = pendingMuted.keys().next().value;
+            if (oldest) pendingMuted.delete(oldest);
+          }
+          pendingMuted.set(message.messageId, message);
+        }
+        return;
+      }
+      const category =
+        attention.category ?? (attention.pending ? "thread" : undefined);
+      const soloReply =
+        category === "mention"
+          ? localSoloAgentReply(
+              localActivity,
+              message,
+              relayPartition(origin, viewer),
+            )
+          : undefined;
+      if (
+        !category ||
+        (attention.status !== "eligible" && !attention.pending) ||
+        soloReply === "reply"
+      )
+        return;
+      // Where a plugin made agents quiet, a relayed message is the verified
+      // agent's: the viewer's own relay reaches here only as that agent's
+      // counted mention. Elsewhere it stays the signer's, as before. An
+      // attestation can verify while the alert waits, so each check asks
+      // again.
+      const author = () => owned.quietRelayedAgent(message) ?? message.authorId;
+      const senders = new Map<string, () => MessageSender | "wait">();
+      const check = (id: string) => {
+        let read = senders.get(id);
+        if (!read) {
+          read = messageSender(owned.profiles, id, viewer, () =>
+            notifications.revalidate(),
+          );
+          senders.set(id, read);
+        }
+        return read();
+      };
+      // Workflow output is the community's, not an agent's.
+      const sender = message.workflowOwnerId
+        ? () => "person" as const
+        : () => check(author());
+      void notifications.admit(
+        category,
+        labels[category],
+        {
+          sourceKey: message.messageId,
+          target: {
+            version: 1,
+            kind: "conversation",
+            scope,
+            channelId: message.channelId,
+            messageId: message.messageId,
+            // A reply opens its thread, which a page may claim as it may a
+            // link to it; one whose root is still unknown is placed when it
+            // opens. A top-level message opens in the timeline, even before
+            // the conversation's rows are fresh.
+            ...(attention.rootId
+              ? {
+                  threadRootId: attention.rootId,
+                  messageLink: "thread" as const,
+                }
+              : attention.reply
+                ? {}
+                : { context: "channel" as const }),
+          },
+        },
+        valid,
+        () => {
+          if (!valid() || Date.now() - message.createdAt * 1000 > 120000)
+            return false;
+          // Before any wait: a plugin quieting the conversation, or its
+          // mentions, meanwhile cancels the alert for good, as does
+          // anything else that leaves the message ineligible.
+          const attention = owned.unread.attention(
+            message.channelId,
+            message.messageId,
+          );
+          if (
+            attention.status === "ineligible" ||
+            owned.quietAgentIncoming(message, !!attention.mentioned)
+          )
+            return false;
+          if (category === "mention") {
+            const current = localSoloAgentReply(
+              localActivity,
+              message,
+              relayPartition(origin, viewer),
+            );
+            if (current === "reply") return false;
+            if (current === "pending") return "wait";
+          }
+          // The viewer's relay kept as its agent's mention is never the
+          // viewer's own: it waits on the agent's ownership and is dropped
+          // once that no longer verifies.
+          const relay = owned.quietRelayUnverified(message);
+          if (relay === "lost") return false;
+          if (relay === "wait") {
+            // An agent profile the cache dropped is read again once; still
+            // absent after that read, nothing can verify the relay.
+            const agent = message.relayedFrom;
+            return agent &&
+              !owned.profiles.snapshot().get(agent) &&
+              check(agent) === "person"
+              ? false
+              : "wait";
+          }
+          // Other people's agents never alert; the viewer's own agents
+          // alert unless "Messages from your agents" is off.
+          const from = sender();
+          if (from === "wait") return "wait";
+          if (
+            from === "other-agent" ||
+            (from === "own-agent" &&
+              notifications.snapshot().preferences.categories[
+                OWN_AGENT_MESSAGES
+              ] === false)
+          )
+            return false;
+          const sync = owned.unread.sync();
+          // Explicit mentions and confirmed followed-thread replies bypass
+          // channel mute — including p-tagged messages in DM channels, whose
+          // category is "direct". Unconfirmed pending replies and unfollowed
+          // threads do not bypass mute here, keeping muted-channel bursts
+          // out of the shared pending queue. Unknown preferences must not
+          // briefly release ordinary alerts at startup; a display-only saved
+          // copy cannot cancel them.
+          const bypassMute =
+            !!attention.mentioned || attention.category === "thread";
+          if (!bypassMute) {
+            const muted = channelMuteState(owned, message.channelId);
+            if (muted === "muted") return false;
+            if (muted === "unknown") return "wait";
+          }
+          const whileViewing =
+            notifications.snapshot().preferences.notifyWhileViewing;
+          if (
+            (!attention.pending && attention.category !== category) ||
+            (!whileViewing && attention.viewing)
+          )
+            return false;
+          if (
+            sync.status === "loading" ||
+            sync.status === "error" ||
+            (sync.capability !== "unsupported" &&
+              sync.completeness === "unknown") ||
+            attention.status === "unknown"
+          )
+            return "wait";
+          // The open view's reading dwell can mark the row read before
+          // presentation settles. With Notify while viewing, that read must
+          // not cancel the alert; a read row no longer in view stays quiet.
+          return attention.unread || (whileViewing && attention.viewing);
+        },
+        () => {
+          const { teams: _teams, ...sent } = message;
+          const text = pluginText({
+            scope: relayPartition(origin, viewer),
+            messageId: message.messageId,
+            channelId: message.channelId,
+            authorId: author(),
+            content: message.previewContent,
+          });
+          return messageNotificationText(
+            // The message's tagged teams don't belong to a plugin's text.
+            text === undefined ? message : { ...sent, previewContent: text },
+            category,
+            owned.channels
+              .list()
+              .channels.find((item) => item.id === message.channelId),
+            owned.profiles.snapshot().get(message.workflowOwnerId ?? author()),
+            owned.names.resolve(
+              message.workflowOwnerId ?? author(),
+              undefined,
+              owned.channels
+                .list()
+                .channels.find((item) => item.id === message.channelId)
+                ?.members ?? [],
+            ),
+            owned.profiles.snapshot(),
+            owned.agentLibrary.snapshot().identities,
+          );
+        },
+      );
+    };
+    const drainPendingMuted = () => {
+      if (!pendingMuted.size) return;
+      if (!valid()) {
+        pendingMuted.clear();
+        return;
+      }
+      const now = Date.now();
+      for (const [key, message] of [...pendingMuted]) {
+        if (now - message.createdAt * 1000 > 120000) {
+          pendingMuted.delete(key);
+          continue;
+        }
         const attention = owned.unread.attention(
           message.channelId,
           message.messageId,
         );
-        // Nor does an agent where a plugin made agents quiet, apart from a
-        // mention of the viewer it still counts.
-        if (owned.quietAgentIncoming(message, !!attention.mentioned)) continue;
-        // A reply whose conversation lookup is pending may become thread
-        // attention; admission waits until the lookup decides it.
-        const category =
-          attention.category ?? (attention.pending ? "thread" : undefined);
-        const soloReply =
-          category === "mention"
-            ? localSoloAgentReply(
-                localActivity,
-                message,
-                relayPartition(origin, viewer),
-              )
-            : undefined;
         if (
-          !category ||
-          (attention.status !== "eligible" && !attention.pending) ||
-          soloReply === "reply"
+          attention.pending &&
+          !attention.category &&
+          channelMuteState(owned, message.channelId) === "muted"
         )
           continue;
-        // Where a plugin made agents quiet, a relayed message is the verified
-        // agent's: the viewer's own relay reaches here only as that agent's
-        // counted mention. Elsewhere it stays the signer's, as before. An
-        // attestation can verify while the alert waits, so each check asks
-        // again.
-        const author = () =>
-          owned.quietRelayedAgent(message) ?? message.authorId;
-        const senders = new Map<string, () => MessageSender | "wait">();
-        const check = (id: string) => {
-          let read = senders.get(id);
-          if (!read) {
-            read = messageSender(owned.profiles, id, viewer, () =>
-              notifications.revalidate(),
-            );
-            senders.set(id, read);
-          }
-          return read();
-        };
-        // Workflow output is the community's, not an agent's.
-        const sender = message.workflowOwnerId
-          ? () => "person" as const
-          : () => check(author());
-        void notifications.admit(
-          category,
-          labels[category],
-          {
-            sourceKey: message.messageId,
-            target: {
-              version: 1,
-              kind: "conversation",
-              scope,
-              channelId: message.channelId,
-              messageId: message.messageId,
-              // A reply opens its thread, which a page may claim as it may a
-              // link to it; one whose root is still unknown is placed when it
-              // opens. A top-level message opens in the timeline, even before
-              // the conversation's rows are fresh.
-              ...(attention.rootId
-                ? {
-                    threadRootId: attention.rootId,
-                    messageLink: "thread" as const,
-                  }
-                : attention.reply
-                  ? {}
-                  : { context: "channel" as const }),
-            },
-          },
-          valid,
-          () => {
-            if (!valid() || Date.now() - message.createdAt * 1000 > 120000)
-              return false;
-            // Before any wait: a plugin quieting the conversation, or its
-            // mentions, meanwhile cancels the alert for good, as does
-            // anything else that leaves the message ineligible.
-            const attention = owned.unread.attention(
-              message.channelId,
-              message.messageId,
-            );
-            if (
-              attention.status === "ineligible" ||
-              owned.quietAgentIncoming(message, !!attention.mentioned)
-            )
-              return false;
-            if (category === "mention") {
-              const current = localSoloAgentReply(
-                localActivity,
-                message,
-                relayPartition(origin, viewer),
-              );
-              if (current === "reply") return false;
-              if (current === "pending") return "wait";
-            }
-            // The viewer's relay kept as its agent's mention is never the
-            // viewer's own: it waits on the agent's ownership and is dropped
-            // once that no longer verifies.
-            const relay = owned.quietRelayUnverified(message);
-            if (relay === "lost") return false;
-            if (relay === "wait") {
-              // An agent profile the cache dropped is read again once; still
-              // absent after that read, nothing can verify the relay.
-              const agent = message.relayedFrom;
-              return agent &&
-                !owned.profiles.snapshot().get(agent) &&
-                check(agent) === "person"
-                ? false
-                : "wait";
-            }
-            // Other people's agents never alert; the viewer's own agents
-            // alert unless "Messages from your agents" is off.
-            const from = sender();
-            if (from === "wait") return "wait";
-            if (
-              from === "other-agent" ||
-              (from === "own-agent" &&
-                notifications.snapshot().preferences.categories[
-                  OWN_AGENT_MESSAGES
-                ] === false)
-            )
-              return false;
-            const sync = owned.unread.sync();
-            // Explicit mentions and followed-thread replies bypass channel mute
-            // — including p-tagged messages in DM channels, whose category is
-            // "direct". Unfollowed thread replies are ineligible before this
-            // check. Unknown preferences must not briefly release ordinary
-            // alerts at startup; a display-only saved copy cannot cancel them.
-            const bypassMute = !!attention.mentioned || category === "thread";
-            const relayMutes = owned.relayActivity?.muted();
-            if (!bypassMute && relayMutes) {
-              if (relayMutes.includes(message.channelId)) return false;
-            } else if (!bypassMute) {
-              const preferences = owned.sidebarPreferences.snapshot();
-              if (
-                !preferences.cached &&
-                preferences.data?.muted.includes(message.channelId)
-              )
-                return false;
-              if (
-                preferences.status !== "ready" &&
-                preferences.status !== "unsupported"
-              )
-                return "wait";
-            }
-            const whileViewing =
-              notifications.snapshot().preferences.notifyWhileViewing;
-            if (
-              (!attention.pending && attention.category !== category) ||
-              (!whileViewing && attention.viewing)
-            )
-              return false;
-            if (
-              sync.status === "loading" ||
-              sync.status === "error" ||
-              (sync.capability !== "unsupported" &&
-                sync.completeness === "unknown") ||
-              attention.status === "unknown"
-            )
-              return "wait";
-            // The open view's reading dwell can mark the row read before
-            // presentation settles. With Notify while viewing, that read must
-            // not cancel the alert; a read row no longer in view stays quiet.
-            return attention.unread || (whileViewing && attention.viewing);
-          },
-          () => {
-            const { teams: _teams, ...sent } = message;
-            const text = pluginText({
-              scope: relayPartition(origin, viewer),
-              messageId: message.messageId,
-              channelId: message.channelId,
-              authorId: author(),
-              content: message.previewContent,
-            });
-            return messageNotificationText(
-              // The message's tagged teams don't belong to a plugin's text.
-              text === undefined ? message : { ...sent, previewContent: text },
-              category,
-              owned.channels
-                .list()
-                .channels.find((item) => item.id === message.channelId),
-              owned.profiles
-                .snapshot()
-                .get(message.workflowOwnerId ?? author()),
-              owned.names.resolve(
-                message.workflowOwnerId ?? author(),
-                undefined,
-                owned.channels
-                  .list()
-                  .channels.find((item) => item.id === message.channelId)
-                  ?.members ?? [],
-              ),
-              owned.profiles.snapshot(),
-              owned.agentLibrary.snapshot().identities,
-            );
-          },
-        );
+        pendingMuted.delete(key);
+        admitMessage(message);
+      }
+    };
+    const receive: IncomingListener = (messages) => {
+      for (const message of messages) {
+        if (!valid()) return;
+        admitMessage(message);
       }
     };
     const stopIncoming = owned.subscribeIncoming(receive);
     // Only reconsider retained live candidates; readiness is not an event source.
-    const stopSync = owned.unread.subscribeSync(() =>
-      notifications.revalidate(),
-    );
+    const stopSync = owned.unread.subscribeSync(() => {
+      drainPendingMuted();
+      notifications.revalidate();
+    });
     const preferencesChanged = () => {
+      drainPendingMuted();
       notifications.revalidate();
       askAhead(owned);
     };
     const stopSidebar = owned.sidebarPreferences.subscribe(preferencesChanged);
     const stopRelayMutes =
-      owned.relayActivity?.subscribeMuted(() => notifications.revalidate()) ??
-      (() => {});
+      owned.relayActivity?.subscribeMuted(() => {
+        drainPendingMuted();
+        notifications.revalidate();
+      }) ?? (() => {});
     // A sender's profile or verified owner arriving releases or drops the
     // alerts waiting on it.
     const stopProfiles = owned.profiles.subscribe(() =>
@@ -408,6 +469,7 @@ export function bindMessageNotifications(
     };
     const stopAccess = owned.channels.subscribeList(accessChanged);
     entry.stop = () => {
+      pendingMuted.clear();
       stopIncoming();
       stopSync();
       stopSidebar();

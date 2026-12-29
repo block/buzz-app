@@ -2,10 +2,7 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { RelaySession } from "../../features/relay/session";
 import { useRelayMutes } from "../../features/relay/useNeedsYou";
 
-export {
-  activityConversation,
-  mutedConversation,
-} from "../../features/relay/inbox";
+export { activityConversation } from "../../features/relay/inbox";
 
 /** Apply confirmed mutes to Activity without changing shared unread evidence. */
 export function useActivityMutes(session: RelaySession) {

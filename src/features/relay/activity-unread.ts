@@ -455,21 +455,29 @@ function itemUnreadOnRelay(
   );
 }
 
-/** An item shown unread once the relay lists its row as unread, as when
- * another device flagged it: local evidence alone has it read. */
-const relayUnread = (
+/** An item, and its muted projection, shown unread once the relay lists its
+ * row as unread, as when another device flagged it: local evidence alone has
+ * it read. */
+function relayUnread(
   item: InboxItem,
   index: RowIndex,
   quiet: (row: ActivityRow) => boolean,
   unread: (row: ActivityRow) => boolean = unreadOnRelay,
-): InboxItem =>
-  !locallyUnread(item) && itemUnreadOnRelay(item, index, quiet, unread)
-    ? Object.freeze({ ...item, unreadCount: 1 })
-    : item;
+): InboxItem {
+  const muted = item.muted && relayUnread(item.muted, index, quiet, unread);
+  if (!locallyUnread(item) && itemUnreadOnRelay(item, index, quiet, unread))
+    return Object.freeze({
+      ...item,
+      unreadCount: 1,
+      ...(muted !== undefined ? { muted } : {}),
+    });
+  return muted === item.muted ? item : Object.freeze({ ...item, muted });
+}
 
-/** An item, and its mention projection, shown read once the relay lists its
- * row as read. It stays in the Inbox, as the NIP-RS path keeps recent read
- * conversations: Activity's own filter decides whether a read one shows. */
+/** An item, and its muted and mention projections, shown read once the relay
+ * lists its row as read. It stays in the Inbox, as the NIP-RS path keeps
+ * recent read conversations: Activity's own filter decides whether a read one
+ * shows. */
 function relayRead(
   item: InboxItem,
   index: RowIndex,
@@ -478,10 +486,16 @@ function relayRead(
 ): InboxItem {
   const mention =
     item.mention && relayRead(item.mention, index, isMarked, projection);
+  const muted =
+    item.muted && relayRead(item.muted, index, isMarked, projection);
   if (!itemReadOnRelay(item, index) || !locallyUnread(item))
-    return mention === item.mention
+    return mention === item.mention && muted === item.muted
       ? item
-      : Object.freeze({ ...item, mention });
+      : Object.freeze({
+          ...item,
+          mention,
+          ...(muted !== undefined ? { muted } : {}),
+        });
   const { moreUnread: _, ...rest } = item;
   // Messages marked unread on this device stay unread: the mark is device-only.
   const marked = item.messages.filter(({ id }) => isMarked(item.channelId, id));
@@ -496,6 +510,7 @@ function relayRead(
         unreadCount: marked.length,
         manual: true,
         mention,
+        ...(muted !== undefined ? { muted } : {}),
       });
     const {
       rootId: _rootId,
@@ -538,9 +553,16 @@ function relayRead(
       unreadCount: marked.length,
       manual: true,
       mention,
+      ...(muted !== undefined ? { muted } : {}),
     });
   }
-  return Object.freeze({ ...rest, unreadCount: 0, manual: false, mention });
+  return Object.freeze({
+    ...rest,
+    unreadCount: 0,
+    manual: false,
+    mention,
+    ...(muted !== undefined ? { muted } : {}),
+  });
 }
 
 /** Memoises `derive(input)` by the identity of every input, so a consumer

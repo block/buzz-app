@@ -6360,7 +6360,7 @@ it("keeps a followed thread's Mark as unread in Activity after its channel is mu
   expect(screen.getByRole("img", { name: "1 unread" })).toBeVisible();
 });
 
-it("opens a muted mention at the mention rather than an ordinary reply", async () => {
+it("opens a muted mention at the mention and a muted followed thread at its first unread reply", async () => {
   const h = fixture({ withMutes: true });
   const preferences = h.session.sidebarPreferences;
   await preferences.ensure();
@@ -6380,6 +6380,75 @@ it("opens a muted mention at the mention rather than an ordinary reply", async (
       detail.querySelector(`[data-message-id="${h.mention.id}"]`),
     ).toHaveFocus(),
   );
+
+  // Clicking an unread followed thread in a muted channel resumes at the first unread reply.
+  const threadRow = rows().find((row) =>
+    row.textContent?.includes("A thread update"),
+  );
+  if (!threadRow) throw new Error("Missing muted thread row");
+  fireEvent.click(within(threadRow).getByRole("button", { name: /^Open / }));
+  const threadDetail = await findReader();
+  await waitFor(() =>
+    expect(
+      within(threadDetail).getByRole("separator", { name: "New messages" }),
+    ).toBeInTheDocument(),
+  );
+  const line = within(threadDetail).getByRole("separator", {
+    name: "New messages",
+  });
+  expect(
+    line.compareDocumentPosition(
+      threadDetail.querySelector(`[data-message-id="${h.reply.id}"]`) as Node,
+    ) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
+it("strips an ordinary Solo thread root under channel mute so reading the thread clears it", async () => {
+  const h = fixture({ withSolo: true, withMutes: true });
+  const preferences = h.session.sidebarPreferences;
+  await preferences.ensure();
+  const soloRoot = message(h.alice, "solo-room", "Ordinary Solo root", 30);
+  const myJoin = message(h.viewer, "solo-room", "Following up", 31, [
+    ["e", soloRoot.id, "", "reply"],
+  ]);
+  const aliceReply = message(h.alice, "solo-room", "Solo thread reply", 32, [
+    ["e", soloRoot.id, "", "reply"],
+  ]);
+  h.addEvent(soloRoot);
+  h.addEvent(myJoin);
+  h.addEvent(aliceReply);
+  render(
+    <>
+      {h.view}
+      <InboxBadge relay={h.relay} />
+    </>,
+  );
+  await screen.findByText("A Solo update");
+  act(() => h.emit([soloRoot, myJoin, aliceReply]));
+  await screen.findByText("Solo thread reply");
+  await act(async () => {
+    await preferences.setMute("solo-room", true);
+  });
+  // Ordinary Solo timeline ("A Solo update") stays hidden; the joined Solo thread stays visible.
+  expect(screen.queryByText("A Solo update")).not.toBeInTheDocument();
+  expect(screen.getByText("Solo thread reply")).toBeVisible();
+  const soloItem = h.session.unread
+    .inbox()
+    .items.find((entry) => entry.id === `solo-room:${soloRoot.id}`);
+  expect(soloItem?.unreadCount).toBe(2);
+  expect(soloItem?.muted?.unreadCount).toBe(1);
+  expect(soloItem?.muted?.messageId).toBe(aliceReply.id);
+  expect(soloItem?.muted?.rootId).toBe(soloRoot.id);
+
+  // Marking the thread read clears the muted Solo thread even while its ordinary root stays unread.
+  await act(async () => {
+    await h.session.unread.markThrough(
+      { kind: "thread", channelId: "solo-room", rootId: soloRoot.id },
+      aliceReply.id,
+    );
+  });
+  // Only the two unmuted "room" conversations remain unread; the ordinary Solo root stays quiet.
+  expect(screen.getByRole("img", { name: "2 unread" })).toBeVisible();
 });
 
 it("mixes hover reactions by time, preserves unread filtering, and opens the exact target", async () => {

@@ -1118,6 +1118,36 @@ it.each([
   },
 );
 
+it("keeps thread-scoped UnreadBadge needs-you cues through non-DM channel mute while quieting muted DM thread rows", () => {
+  const threadRootId = "e".repeat(64);
+  const state = owner();
+  act(() => {
+    state.unread(2, 1);
+    state.mute(true);
+  });
+  const streamView = render(
+    <UnreadBadge
+      session={state.session}
+      channelId="alpha"
+      threadRootId={threadRootId}
+    />,
+  );
+  expect(
+    streamView.container.querySelector("[data-channel-needs-you]"),
+  ).not.toBeNull();
+  streamView.unmount();
+
+  const dmView = render(
+    <UnreadBadge
+      session={state.session}
+      channelId="alpha"
+      threadRootId={threadRootId}
+      dm
+    />,
+  );
+  expect(dmView.container.querySelector("[data-channel-needs-you]")).toBeNull();
+});
+
 it("keeps cached mute from quieting unread but retains confirmed mute through read failures", async () => {
   const data: SidebarPreferences = {
     sections: [],

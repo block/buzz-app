@@ -48,6 +48,9 @@ export type InboxItem = Readonly<{
     createdAt: number;
     mentioned: boolean;
   }>[];
+  /** The same conversation projected from attention-earning entries only
+   * (omitting an ordinary Solo thread root when muted). */
+  muted?: InboxItem | undefined;
   /** The same conversation projected from explicit mention evidence only. */
   mention?: InboxItem | undefined;
   thread: boolean;
@@ -76,8 +79,8 @@ export const hasUnread = (item: InboxItem) =>
  * (`target.kind === "channel"`) and Solo timelines (`thread: false`) stay quiet
  * here; Activity still lists muted DMs via `activityConversation`. */
 export function mutedConversation(item: InboxItem): InboxItem | undefined {
-  return item.target?.kind !== "channel" && item.thread && !item.unfollowed
-    ? item
+  return item.target.kind !== "channel" && item.thread && !item.unfollowed
+    ? (item.muted ?? item)
     : item.mention;
 }
 
@@ -88,7 +91,7 @@ export function activityConversation(
   item: InboxItem,
   muted: ReadonlySet<string>,
 ): InboxItem | undefined {
-  return item.target?.kind === "channel" || !muted.has(item.channelId)
+  return item.target.kind === "channel" || !muted.has(item.channelId)
     ? item
     : mutedConversation(item);
 }
@@ -197,22 +200,6 @@ export function needsYouChannels(inbox: InboxSnapshot) {
   if (!channels) {
     channels = new Set(projectNeedsYou(inbox, needsYouCache, allItems).keys());
     needsYouChannelCache.set(inbox, channels);
-  }
-  return channels;
-}
-
-const mutedNeedsYouChannelCache = new WeakMap<
-  InboxSnapshot,
-  ReadonlySet<string>
->();
-/** Muted conversations that still need you (followed threads and mentions). */
-export function mutedNeedsYouChannels(inbox: InboxSnapshot) {
-  let channels = mutedNeedsYouChannelCache.get(inbox);
-  if (!channels) {
-    channels = new Set(
-      projectNeedsYou(inbox, mutedNeedsYouCache, mutedConversation).keys(),
-    );
-    mutedNeedsYouChannelCache.set(inbox, channels);
   }
   return channels;
 }

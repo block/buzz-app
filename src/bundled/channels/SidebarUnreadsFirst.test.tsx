@@ -27,7 +27,12 @@ function unreadStore() {
         items: waiting.map(
           (entry) =>
             (typeof entry === "string"
-              ? { channelId: entry, unreadCount: 1 }
+              ? {
+                  channelId: entry,
+                  target: { kind: "channel", channelId: entry },
+                  thread: false,
+                  unreadCount: 1,
+                }
               : { unreadCount: 1, ...entry }) as InboxItem,
         ),
       };

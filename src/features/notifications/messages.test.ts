@@ -1,5 +1,6 @@
 import { huddleDescription } from "../huddle/lifecycle";
 import { afterEach, expect, it, vi } from "vitest";
+import type { RelayEvent } from "../relay/events";
 import type {
   SidebarDecoder,
   SidebarMuteMutator,
@@ -1007,6 +1008,71 @@ it("followed thread replies alert through channel mute until the thread is unfol
   h.emit([h.make("mention")], "live");
   await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(2));
   expect(h.show.mock.calls[1]?.[0].body).toBe("mention");
+});
+
+it("keeps muted-channel pending reply bursts out of the global alert queue and alerts once a followed parent resolves", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
+  const h = await setup(Promise.resolve(), undefined, undefined, {
+    decode: async () => ({
+      sections: [],
+      assignments: {},
+      starred: [],
+      muted: ["room"],
+    }),
+    write: async ({ muted }) => (muted ? ["room"] : []),
+  });
+  await h.owner.session.sidebarPreferences.ensure();
+  const followedRoot = message(
+    h.viewer,
+    "room",
+    "old viewer root",
+    1_779_990_000,
+  );
+  const lookups: ((events: RelayEvent[]) => void)[] = [];
+  h.query.mockImplementation((filters) => {
+    if (filters.some((filter) => !!filter.ids?.length)) {
+      return new Promise<RelayEvent[]>((resolve) => {
+        lookups.push(resolve);
+      });
+    }
+    return Promise.resolve([]);
+  });
+  // Flood >128 unmentioned replies targeting unknown parents in muted "room"
+  // plus one reply whose unknown parent is actually authored by the viewer.
+  const burst: RelayEvent[] = [];
+  for (let i = 0; i < 130; i++) {
+    const unknownParent = i.toString(16).padStart(64, "a");
+    burst.push(
+      message(h.peer, "room", `noise ${i}`, 1_780_000_000, [
+        ["e", unknownParent, "", "reply"],
+      ]),
+    );
+  }
+  const followedReply = message(
+    h.peer,
+    "room",
+    "resolved followed reply",
+    1_780_000_000,
+    [["e", followedRoot.id, "", "reply"]],
+  );
+  h.emit([...burst, followedReply], "live");
+  // An eligible alert must not be dropped by the 128-slot shared pending cap.
+  h.emit([h.make("urgent mention")], "live");
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+  expect(h.show.mock.calls[0]?.[0].body).toBe("urgent mention");
+
+  // Resolving the parent lookup delivers only the confirmed followed reply.
+  await vi.waitFor(() => expect(lookups.length).toBeGreaterThan(0));
+  h.query.mockImplementation((filters) =>
+    Promise.resolve(
+      filters.some((filter) => filter.ids?.includes(followedRoot.id))
+        ? [followedRoot]
+        : [],
+    ),
+  );
+  for (const resolve of lookups.splice(0)) resolve([followedRoot]);
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(2));
+  expect(h.show.mock.calls[1]?.[0].body).toBe("resolved followed reply");
 });
 
 it("a confirmed mute cancels an alert waiting on permission, even after unmute", async () => {

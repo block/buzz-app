@@ -1,8 +1,5 @@
 import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
-import {
-  mutedNeedsYouChannels,
-  needsYouChannels,
-} from "../../features/relay/inbox";
+import { mutedNeedsYou, needsYouChannels } from "../../features/relay/inbox";
 import type { RelaySession } from "../../features/relay/session";
 import {
   readView,
@@ -129,9 +126,9 @@ export function useWaitingChannels(
       waiting = EMPTY_SET;
     } else {
       const quiet = muted?.length ? new Set(muted) : undefined;
-      const loud = quiet ? mutedNeedsYouChannels(inbox) : undefined;
       const next = new Set<string>();
-      for (const id of raw) if (!quiet?.has(id) || loud?.has(id)) next.add(id);
+      for (const id of raw)
+        if (!quiet?.has(id) || mutedNeedsYou(inbox, id).waiting) next.add(id);
       const openMuted = !!open && !!quiet?.has(open);
       if (held.current.open !== open)
         held.current = {

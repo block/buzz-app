@@ -1,7 +1,7 @@
 import type { Communities } from "../communities/service";
 import type { RelaySession } from "../relay/session";
 import { communityDestination } from "../communities/destination";
-import { hasUnread, mutedConversation } from "../relay/inbox";
+import { activityConversation, hasUnread } from "../relay/inbox";
 import { observeCommunityUnread, type UnreadGates } from "./community-unread";
 
 /** Notification gates: only conversations they allow light the indicator. */
@@ -35,20 +35,17 @@ function observeCommunityActivity(
       session.unread.rowInbox().items.filter((item) => {
         // DMs use the direct category even for signed mentions, so their
         // mention projection is absent. Check the existing message evidence.
-        const channelMuted = muted.has(item.channelId);
-        const visible = !channelMuted
-          ? item
-          : item.target.kind === "channel"
-            ? undefined
-            : mutedConversation(item);
-        const unread =
-          channelMuted && item.target.kind === "channel"
-            ? item.messages.some(
-                (message) =>
-                  message.mentioned &&
-                  session.unread.attention(item.channelId, message.id).unread,
-              )
-            : !!visible && hasUnread(visible);
+        let unread: boolean;
+        if (item.target.kind === "channel" && muted.has(item.channelId)) {
+          unread = item.messages.some(
+            (message) =>
+              message.mentioned &&
+              session.unread.attention(item.channelId, message.id).unread,
+          );
+        } else {
+          const visible = activityConversation(item, muted);
+          unread = !!visible && hasUnread(visible);
+        }
         return (
           unread &&
           (!gates ||

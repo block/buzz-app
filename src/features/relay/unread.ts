@@ -3105,16 +3105,26 @@ export function createUnread({
             });
           };
           const item = project(entries, "all");
-          if (item)
+          if (item) {
+            const attentionEntries =
+              session &&
+              !item.timeline &&
+              entries.some((entry) => !category(entry, dm))
+                ? entries.filter((entry) => !!category(entry, dm))
+                : undefined;
             contribution.push(
               Object.freeze({
                 ...item,
+                ...(attentionEntries
+                  ? { muted: project(attentionEntries, "all") }
+                  : {}),
                 mention: project(
                   entries.filter((entry) => category(entry, dm) === "mention"),
                   "mentions",
                 ),
               }),
             );
+          }
         }
         settle();
       }

@@ -2551,6 +2551,31 @@ it.each([
   },
 );
 
+it("keeps a run a live request shares when a Pi child that stopped mid-run is back on buzz-agent-host", async () => {
+  const again = reply("2", "@Pi again");
+  // A's run, which used its retry, and B's input, which steers it.
+  const stale = { submission: 41, conversation: 5, request: "d".repeat(64) };
+  const live = { submission: 42, conversation: 5, request: again.id };
+  // A run elsewhere that no live request needs still ends.
+  const other = { submission: 43, conversation: 6, request: "e".repeat(64) };
+  const { host, desktop, deliver } = setup({
+    unfinished: () => ({
+      submissions: [stale, live, other].map((one) => ({
+        ...one,
+        context: { channel, root: root.id },
+      })),
+    }),
+  });
+  desktop.headless = true;
+  await deliver({ type: "mention", event: again }).run;
+  expect(host.requests("drop").map((item) => item.params)).toEqual([
+    { agent: self, submissions: [{ submission: 43, conversation: 6 }] },
+  ]);
+  expect(host.requests("abort").map((item) => item.params)).toEqual([
+    { agent: self, conversation: 6 },
+  ]);
+});
+
 it("reads a file a run an earlier app left names from its folder while Buzz reconnects", async () => {
   const left = { submission: 41, conversation: 5, request: "d".repeat(64) };
   const f = setup({

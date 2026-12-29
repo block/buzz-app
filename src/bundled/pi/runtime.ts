@@ -1594,6 +1594,16 @@ export class PiRuntime {
           : [],
       ),
     );
+    // The conversations a request this app still runs has unfinished work in.
+    const live = new Set(
+      unfinished.flatMap(({ conversation, request }) =>
+        request === current ||
+        entry.receipts.has(request) ||
+        entry.standalone.has(request)
+          ? [conversation]
+          : [],
+      ),
+    );
     for (const {
       submission,
       conversation,
@@ -1614,10 +1624,13 @@ export class PiRuntime {
       // opt-in and checks, so none of Pi's runs continues by itself there.
       // A dropped run that Pi had placed is only marked: the conversation is
       // aborted too, or the next input there would steer it and never run.
-      // One with a live request keeps it.
+      // A conversation with a live request keeps its shared run, as a child
+      // that stopped mid-run left it.
       if (this.host.headless) {
-        dropped.push({ submission, conversation });
-        if (!entry.active.has(conversation)) aborted.add(conversation);
+        if (!live.has(conversation)) {
+          dropped.push({ submission, conversation });
+          aborted.add(conversation);
+        }
         continue;
       }
       // Plugin and destinationless community wakes end with the app unless their

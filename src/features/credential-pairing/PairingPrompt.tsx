@@ -94,7 +94,7 @@ export function PairingPrompt({
           <strong>{request.relay}</strong>
         </>
       }
-      description="It can read as you. It can’t change your profile, contacts or memberships."
+      description="It can read as you, sign you in for actions such as git pushes and invites, and send your agents control messages, such as stopping a turn. It can’t change your profile, contacts or memberships."
       initialFocus={deny}
       onClose={() => answer(false)}
       actions={
@@ -118,7 +118,7 @@ export function PairingPrompt({
           checked={posting}
           onCheckedChange={setPosting}
           label="Can post as you"
-          description="Lets it send messages, reactions and other posts that appear as written by you."
+          description="Lets it send messages, reactions and other posts that appear as written by you, set your status, archive conversations and start workflows and jobs."
         />
         <p className="text-muted" role="timer" aria-live="off">
           Expires in {left} s

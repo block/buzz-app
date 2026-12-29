@@ -1222,10 +1222,13 @@ the decision; agents can read recent decisions with `smart_routing_log`.
 ## Connecting other tools
 
 - **The `buzz` CLI** comes with the desktop app. `buzz auth desktop pair` asks
-  you to **Allow** it, and then it can read as you. It can post as you only if
-  you check **Can post as you** in that approval, which starts unchecked; to
-  post otherwise, use an agent identity. **Settings → Security** shows which
-  tools can post. Tools paired before this option existed can still post.
+  you to **Allow** it, and then it can read as you, sign you in for actions such
+  as git pushes and invites, and send your agents control messages, such as
+  stopping a turn. It can post as you, set your status, archive conversations or
+  start workflows and jobs only if you check **Can post as you** in that
+  approval, which starts unchecked; to post otherwise, use an agent identity.
+  **Settings → Security** shows which tools can post. Tools paired before this
+  option existed can still post.
 - **External apps** connect from the app's side: you approve them in Buzz, for
   one community and agent, and they get that agent's full access. Approve only
   setups you started.

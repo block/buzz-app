@@ -38,19 +38,15 @@ const ORDINARY: &[u16] = &[
     43004, 43005, 43006, 45001, 45002, 45003, 45010, 46020,
 ];
 
-/// The part of [`ORDINARY`] that publishes content others read as the human's
-/// own words, acts on others' view of a conversation, or starts work under
-/// their name: messages and their edits (9, 40002–40008, 40010, 40011),
-/// reactions (7), forum posts, votes and comments (45001–45003), shared notes
-/// (30023), user status (30315), emoji sets (30030), git patches, pull
-/// requests, issues and statuses (1617–1633), archive requests (9035, 9036),
-/// DM open (41010), workflow triggers (46020), jobs (43001–43006), canvases
-/// (40100) and artifacts (45010). An owner's pairing signs none of it without
-/// the grant, so a stray tool can't speak as the human by default.
-const POSTING: &[u16] = &[
-    7, 9, 1617, 1618, 1619, 1621, 1630, 1631, 1632, 1633, 9035, 9036, 30023, 30030, 30315, 40002,
-    40003, 40004, 40005, 40006, 40007, 40008, 40010, 40011, 40100, 41010, 43001, 43002, 43003,
-    43004, 43005, 43006, 45001, 45002, 45003, 45010, 46020,
+/// The part of [`ORDINARY`] an owner's pairing signs without the posting
+/// grant: the identity's own lists (10000, 10001, 10003, 10030, 30000, 30003),
+/// presence and typing (20001–20003), observer frames (24200), read state
+/// (30078), agent memory (30174) and DM hide (41012). Every other ordinary
+/// kind publishes something others read as the human's, changes what others
+/// see, or starts work under their name, so it needs the grant; a kind added
+/// to [`ORDINARY`] needs the grant until it is listed here.
+const QUIET: &[u16] = &[
+    10000, 10001, 10003, 10030, 20001, 20002, 20003, 24200, 30000, 30003, 30078, 30174, 41012,
 ];
 
 /// Changes to who the identity is, what it controls or what others see about
@@ -91,7 +87,7 @@ pub(super) fn classify(
         };
     }
     if ORDINARY.contains(&kind) {
-        if role == (Role::Owner { posting: false }) && POSTING.contains(&kind) {
+        if role == (Role::Owner { posting: false }) && !QUIET.contains(&kind) {
             return Verdict::Deny(format!(
                 "Kind {kind} isn't signed for tools paired as you; post as an agent identity, or re-pair with \"Can post as you\""
             ));
@@ -205,18 +201,21 @@ mod tests {
     const RELAY: &str = "wss://relay.example";
 
     #[test]
-    fn posting_is_a_subset_of_ordinary() {
-        for kind in POSTING {
+    fn quiet_is_a_subset_of_ordinary() {
+        for kind in QUIET {
             assert!(ORDINARY.contains(kind), "{kind}");
         }
-        assert!(POSTING.len() < ORDINARY.len());
     }
 
     #[test]
     fn an_owner_posts_only_with_the_grant_and_an_agent_always_does() {
         let verdict = |kind, role| classify(kind, &[], NOW, NOW, RELAY, role);
+        let quiet = [
+            10000, 10001, 10003, 10030, 20001, 20002, 20003, 24200, 30000, 30003, 30078, 30174,
+            41012,
+        ];
         for kind in ORDINARY {
-            let posts = POSTING.contains(kind);
+            let posts = !quiet.contains(kind);
             assert_eq!(verdict(*kind, Role::Agent), Verdict::Sign, "{kind}");
             assert_eq!(
                 verdict(*kind, Role::Owner { posting: true }),

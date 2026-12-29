@@ -322,7 +322,13 @@ function channelSnapshot(
   seen: boolean,
   reminder: boolean,
 ): UnreadSnapshot {
+  // The relay may be the only evidence of a restored mention. Give
+  // the menu and Escape the same unread minimum as the sidebar.
   const counted = relayCounts(base, row);
+  if (reminder) {
+    counted.observed = Math.max(1, counted.observed);
+    counted.attention = Math.max(1, counted.attention);
+  }
   // A message marked unread on this device stays unread here, whatever the
   // relay row says: the mark is device-only and sent nowhere.
   const marks = base.marked ?? { count: 0, attention: 0 };
@@ -346,12 +352,8 @@ function channelSnapshot(
     manual: kept ? base.manual : "none",
     ...(canClearRow(row, base) ? {} : { canMarkUnread: false as const }),
     row: Object.freeze({
-      observedCount: Math.max(shown.observed, marks.count, reminder ? 1 : 0),
-      attentionCount: Math.max(
-        shown.attention,
-        marks.attention,
-        reminder ? 1 : 0,
-      ),
+      observedCount: Math.max(shown.observed, marks.count),
+      attentionCount: Math.max(shown.attention, marks.attention),
       threadCount: base.row?.threadCount ?? 0,
       markedCount: base.row?.markedCount ?? 0,
     }),
@@ -1277,26 +1279,22 @@ function rowViews(
         const quieted =
           rowSeen(row, seen) &&
           !rows.index().threads.get(target.channelId)?.some(unseen);
-        // A muted row never carries the relay unread bit. Only restore
-        // attention for mentions in the marked scope, never ordinary posts.
+        // A later, seen preview must not hide a restored mention.
+        // Muted rows also need local attention and explicit rewinds.
         const state = store.snapshot();
+        const mutedAttention = row.muted && !!snapshot.attentionCount;
+        const rewind = row.muted ? row.unreadFrom : undefined;
         const reminder =
-          row.muted &&
           !!state.mentions?.length &&
-          !!(
-            snapshot.attentionCount ||
-            state.restoredMentions?.size ||
-            row.unreadFrom
-          ) &&
+          !!(mutedAttention || rewind || state.restoredMentions?.size) &&
           !!mentionsByChannel(store, state, eventsRevision())
             .get(target.channelId)
             ?.some(
               ({ id, scope }) =>
-                !!(
-                  snapshot.attentionCount ||
-                  state.restoredMentions?.has(id) ||
-                  row.unreadFrom === id
-                ) && !seen.has(target.channelId, id, scope.rootId),
+                (mutedAttention ||
+                  rewind === id ||
+                  state.restoredMentions?.has(id)) &&
+                !seen.has(target.channelId, id, scope.rootId),
             );
         return channelView(target.channelId, snapshot, row, quieted, reminder);
       }

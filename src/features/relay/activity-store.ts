@@ -441,6 +441,10 @@ class ActivityList {
         ) {
           for (const id of missing) remember(id);
         } else {
+          // The confirming page may supply the first relay time since restart.
+          for (const row of page.rows)
+            if (row.preview && missing.has(row.preview.id))
+              this.arrivals.set(row.preview.id, row.at);
           for (const id of missing)
             if ((this.arrivals.get(id) ?? -1) > after) remember(id);
         }

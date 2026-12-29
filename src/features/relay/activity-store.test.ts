@@ -3869,3 +3869,32 @@ test("a live message arriving during an in-flight read merges onto a newly liste
   expect(nullRows.get(`dm:${DM3}`)?.unread).toBe(false);
   expect(nullStore.snapshot().totals).toEqual(totals({ channel: 1, dm: 1 }));
 });
+
+test("a saved mention can be confirmed read by the page that supplies its arrival time", async () => {
+  const id = hex("b");
+  const row = { ...conversationRow(CHANNEL, { preview: id }), at: 200 };
+  const relay = scriptedRelay();
+  const storage = memoryStorage({
+    v: 2,
+    marker: "100.5",
+    rows: [row],
+    totals: totals({ mention: 1 }),
+    mentions: [id],
+  });
+  const store = createTestStore({ host: relay.host, storage });
+  relay.read({
+    rows: [row],
+    totals: totals(),
+    unread_mentions: { ids: [], after: 199 },
+    marker: "100.6",
+  });
+  await store.sync();
+  relay.read({
+    rows: [row],
+    totals: totals({ mention: 1 }),
+    unread_mentions: { ids: [id], after: 199 },
+    marker: "100.7",
+  });
+  await store.sync();
+  expect(store.snapshot().restoredMentions?.has(id)).toBe(true);
+});

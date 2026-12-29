@@ -4673,9 +4673,13 @@ it("a reply that arrives while Buzz is in the background lights a seen row again
   expect(needsYou(h.session.unread.inbox(), CHANNEL).count).toBe(2);
 });
 
-it.each([true, false])(
-  "a muted mention restored elsewhere returns to Unreads (body loaded %s)",
-  async (loaded) => {
+it.each([
+  { muted: true, loaded: true },
+  { muted: true, loaded: false },
+  { muted: false, loaded: true },
+])(
+  "a restored mention returns to Unreads and can be marked read (muted $muted, loaded $loaded)",
+  async ({ muted, loaded }) => {
     const page = {
       rows: [] as object[],
       totals: totals(),
@@ -4685,21 +4689,22 @@ it.each([true, false])(
     const mention = message(h.peer, CHANNEL, "look", 100, [
       ["p", h.viewer.pubkey],
     ]);
-    if (loaded) h.receive([mention]);
+    const latest = muted ? mention : message(h.peer, CHANNEL, "later", 101);
+    if (loaded) h.receive(muted ? [mention] : [mention, latest]);
     const badge = dock(h);
     const refresh = async (ids: string[], after: number, rewind = false) => {
       page.rows = [
         {
           ...conversationRow(CHANNEL, {
-            muted: true,
-            unread: false,
-            preview: mention.id,
+            muted,
+            unread: !muted,
+            preview: latest.id,
           }),
           at: 200,
           ...(rewind ? { unread_from: mention.id } : {}),
         },
       ];
-      page.totals = totals({ mention: ids.length });
+      page.totals = totals({ mention: ids.length, channel: muted ? 0 : 1 });
       page.unread_mentions = { ids, after };
       h.signal("changed");
       await vi.advanceTimersByTimeAsync(2000);
@@ -4714,13 +4719,14 @@ it.each([true, false])(
     await refresh([], 200);
     await refresh([mention.id], 0);
     expect(waiting()).toBe(false);
-    await refresh([], 199);
+    await refresh([], muted ? 199 : 0);
     await refresh([mention.id], 0);
     if (loaded) expect.soft(waiting()).toBe(true);
     expect.soft(badge()?.attention).toBe(1);
-    expect.soft(rowUnread(h.snapshot(), false, true)).toBe(true);
+    expect.soft(rowUnread(h.snapshot(), false, muted)).toBe(true);
+    expect.soft(h.snapshot().observedCount).toBeGreaterThan(0);
     await refresh([mention.id], 0, true);
-    expect(rowUnread(h.snapshot(), false, true)).toBe(true);
+    expect(rowUnread(h.snapshot(), false, muted)).toBe(true);
     if (loaded)
       expect(h.session.unread.inbox().items.some(hasUnread)).toBe(true);
   },

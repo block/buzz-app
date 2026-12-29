@@ -7159,11 +7159,12 @@ export class AgentRunners {
         return resumable ? this.unmark(runner.key, [resumable]) : undefined;
       },
       undelivered: () => undelivered,
-      /** The stopping host keeps it to resume at its next start: retired
-       * while kept, still saved, and not yet resumed once. */
+      /** The stopping host keeps it to resume at its next start: no longer
+       * running while kept, still saved, and not yet resumed once. Its
+       * runner outlives the shutdown grace, in which harnesses report. */
       keptToResume: () =>
         this.keepingInterrupted &&
-        runner.controller.signal.aborted &&
+        !this.host.agent(runner.key) &&
         !!resumable &&
         !resumed &&
         !ownerStopped &&

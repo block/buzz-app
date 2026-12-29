@@ -230,6 +230,13 @@ describe("on macOS and Linux", () => {
     });
   });
 
+  const NO_SNAPSHOTS = [
+    "-c",
+    "features.shell_snapshot=false",
+    "-c",
+    "features.shell_snapshot_v2=false",
+  ];
+
   it("signs an app-server in with the host's API key in memory only, unless Codex has a saved login", async () => {
     const fake = fakeHost();
     const launcher = new CodexLauncher({
@@ -243,6 +250,7 @@ describe("on macOS and Linux", () => {
       `sqlite_home=${HOME}`,
       "-c",
       'cli_auth_credentials_store="ephemeral"',
+      ...NO_SNAPSHOTS,
       "app-server",
     ]);
     expect(JSON.stringify(fake.spawned)).not.toContain("sk-test");
@@ -252,6 +260,22 @@ describe("on macOS and Linux", () => {
     expect(fake.spawned.at(-1)?.options.args).toEqual([
       "-c",
       `sqlite_home=${HOME}`,
+      ...NO_SNAPSHOTS,
+      "app-server",
+    ]);
+  });
+
+  it("keeps a server's shell snapshots, and the keys in them, off disk even without a key", async () => {
+    const fake = fakeHost();
+    const launcher = new CodexLauncher({
+      ...fake.host,
+      apiKey: () => undefined,
+    });
+    await launcher.spawn("app-server");
+    expect(fake.spawned.at(-1)?.options.args).toEqual([
+      "-c",
+      `sqlite_home=${HOME}`,
+      ...NO_SNAPSHOTS,
       "app-server",
     ]);
   });

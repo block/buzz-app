@@ -382,15 +382,22 @@ export class CodexLauncher {
     const process = this.watch(
       await this.codex(
         home,
-        // In memory only: the key is never written to Codex's home.
-        apiKey
-          ? [
-              ...sqlite,
-              "-c",
-              'cli_auth_credentials_store="ephemeral"',
-              "app-server",
-            ]
-          : [...sqlite, "app-server"],
+        [
+          ...sqlite,
+          // In memory only: the key is never written to Codex's home.
+          ...(apiKey ? ["-c", 'cli_auth_credentials_store="ephemeral"'] : []),
+          // A server's shell snapshots would save its environment, provider
+          // keys included, to disk.
+          ...(this.host.apiKey
+            ? [
+                "-c",
+                "features.shell_snapshot=false",
+                "-c",
+                "features.shell_snapshot_v2=false",
+              ]
+            : []),
+          "app-server",
+        ],
         options,
       ),
     );

@@ -2,7 +2,7 @@ import { getEventHash } from "nostr-tools";
 import type { RelayReader } from "../relay/reader";
 import { retryRead } from "../relay/read-retry";
 import type { ReadTransport } from "../relay/transport";
-import { newer, type RelayEvent } from "../relay/events";
+import { newer, signedAsRequested, type RelayEvent } from "../relay/events";
 import {
   currentStateFilters,
   decidedFrom,
@@ -11,6 +11,7 @@ import {
 import { attestedOwner } from "../agents/owner-attestation";
 import { foldProfiles } from "../relay/profiles";
 import { PublishRejected } from "../relay/outbox";
+import { pendingReceipt } from "../relay/membership-authority";
 import { lifecycleChannelId } from "../relay/channel-lifecycle-protocol";
 import {
   authorizeMemberChange,
@@ -32,7 +33,9 @@ export type MemberAdministrationState = Readonly<{
   authority: MemberAuthority;
   operation?: Readonly<{
     change: MemberChange;
-    status: "pending" | "uncertain" | "confirmed" | "failed";
+    /** `requested`: the channel has a membership authority (NIP-MA), and the
+     * relay stored the change as a request for it to decide. */
+    status: "pending" | "uncertain" | "confirmed" | "requested" | "failed";
   }>;
   error?: string | undefined;
 }>;
@@ -325,11 +328,7 @@ export function createMemberAdministration({
           const signed = await writer.sign(structuredClone(template), signal);
           signal.throwIfAborted();
           if (
-            signed.pubkey !== viewer ||
-            signed.kind !== template.kind ||
-            signed.created_at !== template.created_at ||
-            signed.content !== template.content ||
-            JSON.stringify(signed.tags) !== JSON.stringify(template.tags) ||
+            !signedAsRequested(signed, template, viewer) ||
             getEventHash(signed) !== signed.id
           )
             throw new Error("Signer changed the member administration command");
@@ -342,7 +341,18 @@ export function createMemberAdministration({
             throw new DOMException("Member change cancelled", "AbortError");
           publicationStarted = true;
           publishing.add(id);
-          await writer.publish(signed, signal);
+          const receipt = await writer.publish(signed, signal);
+          if (pendingReceipt(receipt)) {
+            // Stored, not applied: there is nothing to read back.
+            if (current())
+              emit(id, {
+                ...previous,
+                status: "ready",
+                error: undefined,
+                operation: { change, status: "requested" },
+              });
+            return;
+          }
           // Acceptance is not proof; delayed side effects use explicit readback,
           // not a privileged outbox or an automatic retry loop.
           const result = await read(id, signal);
@@ -426,7 +436,8 @@ type MemberAdministration = ReturnType<
 /** A member change's outcome. `uncertain`: published, but readback could not
  * confirm it; it is not sent again. */
 export type MemberResult = Readonly<{
-  status: "confirmed" | "failed" | "uncertain";
+  /** `requested`: stored for the channel's membership authority to decide. */
+  status: "confirmed" | "failed" | "uncertain" | "requested";
   error?: string;
 }>;
 
@@ -465,7 +476,12 @@ export async function administerMember(
     operation.status === "pending"
   )
     return { status: "uncertain" };
-  return operation.status === "confirmed"
-    ? { status: "confirmed" }
-    : { status: operation.status, ...(error ? { error } : {}) };
+  if (operation.status === "confirmed") return { status: "confirmed" };
+  // Callers that need the change applied report this as their failure.
+  if (operation.status === "requested")
+    return {
+      status: "requested",
+      error: "Requested; the channel's membership authority decides.",
+    };
+  return { status: operation.status, ...(error ? { error } : {}) };
 }

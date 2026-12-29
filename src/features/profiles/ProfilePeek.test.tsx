@@ -556,8 +556,7 @@ it("updates the preview clock and offset with Appearance preferences", async () 
     expect(preview).not.toHaveAccessibleDescription(/AM|PM|ahead|Kiritimati/i);
     act(() => setClockPreference({ hourCycle: "h12", localTimeDetails: true }));
     expect(preview).toHaveAccessibleDescription(/(AM|PM).*ahead/i);
-    // The full profile names the zone; the preview keeps to the clock.
-    expect(preview).not.toHaveAccessibleDescription(/Kiritimati/i);
+    expect(preview).not.toHaveAccessibleDescription(/local time|Kiritimati/i);
   } finally {
     f.view.unmount();
     f.owner.dispose();

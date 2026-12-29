@@ -274,14 +274,6 @@ export function bindMessageNotifications(
               owned.quietAgentIncoming(message, !!attention.mentioned)
             )
               return false;
-            // Wait for parent lookup before fetching sender profiles for
-            // unconfirmed replies.
-            if (
-              !attention.mentioned &&
-              !attention.category &&
-              attention.pending
-            )
-              return "wait";
             if (category === "mention") {
               const current = localSoloAgentReply(
                 localActivity,
@@ -306,10 +298,26 @@ export function bindMessageNotifications(
                 ? false
                 : "wait";
             }
+            const unresolvedReply =
+              !attention.mentioned &&
+              !attention.category &&
+              !!attention.pending;
+            const whileViewing =
+              notifications.snapshot().preferences.notifyWhileViewing;
+            if (
+              (!attention.pending && attention.category !== category) ||
+              (!whileViewing && attention.viewing)
+            )
+              return false;
             // Other people's agents never alert; the viewer's own agents
-            // alert unless "Messages from your agents" is off.
-            const from = sender();
-            if (from === "wait") return "wait";
+            // alert unless "Messages from your agents" is off. Defer uncached
+            // profile reads while a reply's parent lookup is still unresolved.
+            const from =
+              unresolvedReply &&
+              !message.workflowOwnerId &&
+              !owned.profiles.snapshot().has(author())
+                ? "wait"
+                : sender();
             if (
               from === "other-agent" ||
               (from === "own-agent" &&
@@ -318,27 +326,23 @@ export function bindMessageNotifications(
                 ] === false)
             )
               return false;
+            if (from === "wait") return "wait";
             const sync = owned.unread.sync();
-            // Explicit mentions and confirmed followed-thread replies bypass
-            // channel mute — including p-tagged messages in DM channels, whose
-            // category is "direct". A pending reply already queued before mute
-            // confirmed waits for its parent lookup instead of being dropped.
-            // Unknown preferences must not briefly release ordinary alerts at
-            // startup; a display-only saved copy cannot cancel them.
+            // Explicit mentions and followed-thread replies bypass channel mute
+            // — including p-tagged messages in DM channels, whose category is
+            // "direct". Unresolved pending replies wait for their parent lookup
+            // before deciding mute. Unknown preferences must not briefly release
+            // ordinary alerts at startup; a display-only saved copy cannot
+            // cancel them.
             const bypassMute =
-              !!attention.mentioned || attention.category === "thread";
+              !!attention.mentioned ||
+              attention.category === "thread" ||
+              unresolvedReply;
             if (!bypassMute) {
               const muted = channelMuteState(owned, message.channelId);
               if (muted === "muted") return false;
               if (muted === "unknown") return "wait";
             }
-            const whileViewing =
-              notifications.snapshot().preferences.notifyWhileViewing;
-            if (
-              (!attention.pending && attention.category !== category) ||
-              (!whileViewing && attention.viewing)
-            )
-              return false;
             if (
               sync.status === "loading" ||
               sync.status === "error" ||

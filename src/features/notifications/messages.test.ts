@@ -1232,6 +1232,56 @@ it("keeps full 128-slot queue capacity for pending replies while mute preference
   expect(h.show.mock.calls[0]?.[0].body).toBe("reply 0");
 });
 
+it("keeps cached sender checks active while a reply's parent lookup is pending", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
+  const h = await setup();
+  const agent = keypair();
+  h.emit([agentProfile(agent, h.viewer, "Mine")]);
+  await flush();
+  const followedRoot = message(
+    h.viewer,
+    "room",
+    "old viewer root",
+    1_779_990_000,
+  );
+  const lookups: ((events: RelayEvent[]) => void)[] = [];
+  h.query.mockImplementation((filters) => {
+    if (filters.some((filter) => !!filter.ids?.length)) {
+      return new Promise<RelayEvent[]>((resolve) => {
+        lookups.push(resolve);
+      });
+    }
+    return Promise.resolve([]);
+  });
+  h.emit(
+    [
+      message(agent, "room", "pending agent reply", 1_780_000_000, [
+        ["e", followedRoot.id, "", "reply"],
+      ]),
+    ],
+    "live",
+  );
+  await vi.waitFor(() => expect(lookups.length).toBeGreaterThan(0));
+  // Toggling Messages from your agents off then back on cancels it permanently.
+  h.notifications.updatePreferences({
+    categories: {
+      ...h.notifications.snapshot().preferences.categories,
+      "own-agent-messages": false,
+    },
+  });
+  h.notifications.updatePreferences({
+    categories: {
+      ...h.notifications.snapshot().preferences.categories,
+      "own-agent-messages": true,
+    },
+  });
+  h.query.mockResolvedValue([followedRoot]);
+  for (const resolve of lookups.splice(0)) resolve([followedRoot]);
+  h.emit([h.make("fresh mention")], "live");
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+  expect(h.show.mock.calls[0]?.[0].body).toBe("fresh mention");
+});
+
 it("a confirmed mute cancels an alert waiting on permission, even after unmute", async () => {
   vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
   const h = await setup(Promise.resolve(), undefined, undefined, {

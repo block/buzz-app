@@ -341,7 +341,7 @@ export type ReadingHandle = Readonly<{
    * Resolves to false when the lease declined it and nothing was read: the
    * lease is no longer valid (a newer Mark as unread), the message is not
    * the live bottom, it is a broadcast reply, or its thread's root is not
-   * held. Undefined from older hosts. */
+   * verified. Undefined from older hosts. */
   catchUp(messageId: string, rootId?: string): Promise<boolean | undefined>;
   dispose(): void;
 }>;
@@ -990,6 +990,19 @@ export function createUnread({
       if (!next || !contentKind(next) || channelOf(next) !== channel) return;
       current = next;
     }
+  }
+  /** Verifies the root of its held replies once the relay confirms that it was
+   * deleted: no read returns it, so nothing could walk to it. */
+  function confirmDeletedRoot(channelId: string, rootId: string) {
+    indexEvidence();
+    const replies = (byChannel.get(channelId) ?? []).filter(
+      (entry) => !entry.rootId && entry.threadRootId === rootId,
+    );
+    if (!replies.length) return;
+    for (const { event } of replies) recordRoot(event, rootId);
+    indexed = false;
+    invalidateChannelFold(channelId);
+    publish(new Set([channelId]));
   }
   /** Records the verified root of every held reply while its root can still
    * be walked to: before the evidence window or the structural cache drops
@@ -4957,8 +4970,8 @@ export function createUnread({
             // The lease's first cutoff: a newer message waits for the next.
             return dmCovered(channelId, [id], dmReadCut).length > 0;
           }
-          // A deleted root this session never held leaves its replies' thread
-          // unverified: they are read by message instead.
+          // While its root is neither held nor confirmed deleted, a reply's
+          // thread is unverified: it is read by message instead.
           const reply = events.get(id);
           if (rootId && reply && !root(reply)) return false;
           const event = requireMessage(target, id);
@@ -5073,6 +5086,8 @@ export function createUnread({
             indexEvidence();
             const entry = byId.get(id);
             const state = reads.state();
+            const rootId = threadReference(event) ? root(event) : undefined;
+            const held = rootId ? structural(rootId) : undefined;
             if (
               (entry &&
                 !ownValue(state.overrides, targetKey(target)) &&
@@ -5081,7 +5096,9 @@ export function createUnread({
                 reads.state(),
                 targetKey(target),
                 channelId,
-                threadReference(event) ? root(event) : undefined,
+                // A reload can't find a deleted root, or the thread's mark by
+                // it, so its replies keep their own.
+                held && !deleted(held) ? rootId : undefined,
               ) ?? -1) >= event.created_at
             ) {
               // Shown: its own local reminder ends with no new read mark.
@@ -6904,6 +6921,7 @@ export function createUnread({
     repairs: () => repairs,
     rememberDeletions,
     deletionsOf,
+    confirmDeletedRoot,
     setRelayThreads,
     purge,
     /** `covered`: the membership route's replay was continuous, so read state

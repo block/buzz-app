@@ -5347,9 +5347,7 @@ export function createRelaySession(
           options?.reading && !options.localOnly && recovery && !storeCachedOnly
             ? () => threadRecovery()
             : undefined,
-        deletedRootEvidence: options?.deletedRoot
-          ? unread.deletionsOf
-          : undefined,
+        deletedRoots: options?.deletedRoot ? unread : undefined,
       });
       if (recheck) thread.invalidateDiscovery();
       threads.add(thread);

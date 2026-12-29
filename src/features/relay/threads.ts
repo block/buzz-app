@@ -198,7 +198,7 @@ export function createThreadView({
   dropped: openedDropped = false,
   now = Date.now,
   recover,
-  deletedRootEvidence,
+  deletedRoots,
   maxEvents = MAX_EVENTS,
 }: {
   channelId: string;
@@ -253,11 +253,15 @@ export function createThreadView({
    * retry, and older pages are read for a loaded reply's missing parent.
    * Called when `recovery()` may have changed. */
   recover?: (() => void) | undefined;
-  /** Set for a view that shows the replies left under a deleted root. Returns
-   * the deletions the session received for these rows, whether or not it knew
-   * the rows then. */
-  deletedRootEvidence?:
-    | ((rows: readonly RelayEvent[]) => readonly RelayEvent[])
+  /** Set for a view that shows the replies left under a deleted root. */
+  deletedRoots?:
+    | Readonly<{
+        /** The deletions the session received for these rows, whether or not
+         * it knew the rows then. */
+        deletionsOf(rows: readonly RelayEvent[]): readonly RelayEvent[];
+        /** The relay confirmed that this root was deleted. */
+        confirmDeletedRoot(channelId: string, rootId: string): void;
+      }>
     | undefined;
   maxEvents?: number | undefined;
 }) {
@@ -1306,8 +1310,17 @@ export function createThreadView({
       const ids = new Set(rows.map((event) => event.id));
       return visible([
         ...rows,
-        ...(deletedRootEvidence?.(rows) ?? []).filter(({ id }) => !ids.has(id)),
+        ...(deletedRoots?.deletionsOf(rows) ?? []).filter(
+          ({ id }) => !ids.has(id),
+        ),
       ]);
+    };
+    /** Admits a confirmed deleted root's page. Its replies must be held before
+     * their root can be verified. */
+    const admitDeleted = (id: string, page: readonly RelayEvent[]) => {
+      const accepted = acceptTarget(page);
+      deletedRoots?.confirmDeletedRoot(channelId, id);
+      return accepted;
     };
     /** The window of a root the ID lookup lacked, if that root was deleted and
      * replies to it remain. The relay signs bounds only for a root this channel
@@ -1317,7 +1330,7 @@ export function createThreadView({
       id: string,
       window?: Promise<readonly RelayEvent[]>,
     ) => {
-      if (subthreadId || !deletedRootEvidence) return undefined;
+      if (subthreadId || !deletedRoots) return undefined;
       const read =
         window ??
         targetReader.read([windowFilter(id)], {
@@ -1357,7 +1370,7 @@ export function createThreadView({
       };
       // Admission shares the deletion with other views, so decide first.
       if (!remains(page)) return undefined;
-      const accepted = acceptTarget(page);
+      const accepted = admitDeleted(id, page);
       return active() && remains(accepted) ? [...accepted, bound] : undefined;
     };
     // An exact view's first read reads the root its opening names while the
@@ -1586,7 +1599,7 @@ export function createThreadView({
           served === deletedWindow
             ? rows
             : rootDeleted
-              ? acceptTarget(withDeletions(rows))
+              ? admitDeleted(threadRoot, withDeletions(rows))
               : admit([...root, ...rows]);
         if (!active()) return;
         requireRoot(events);

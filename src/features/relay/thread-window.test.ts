@@ -1568,7 +1568,7 @@ it("recovers an older page that found the root deleted but could not confirm it"
     notify: () => {},
     now: () => time,
     recover: () => {},
-    deletedRootEvidence: () => [],
+    deletedRoots: { deletionsOf: () => [], confirmDeletedRoot() {} },
   });
   const { view } = thread;
   await view.refresh();

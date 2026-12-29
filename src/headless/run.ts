@@ -40,16 +40,38 @@ const STARTING = 4;
 /** How often a host with no agents looks for the first `pair`. */
 const PAIR_POLL_MS = 1000;
 
+/** How often a host waits again for a pair or remove to free the lock. */
+const LOCK_POLL_MS = 1000;
+
+/** Waits `ms`, or less if the host is told to stop; resolves whether it was. */
+async function waitOrStop(ms: number, stopping: Promise<void>) {
+  let waited: ReturnType<typeof setTimeout> | undefined;
+  const stopped = await Promise.race([
+    stopping.then(() => true),
+    new Promise<false>((done) => (waited = setTimeout(done, ms, false))),
+  ]);
+  clearTimeout(waited);
+  return stopped;
+}
+
 /** The agents to start, read under the host lock once any pair or remove
  * finishes, so it never reads a batch half moved in. */
-async function paired(store: AgentStore) {
+async function paired(store: AgentStore, stopping: Promise<void>) {
   let release: (() => Promise<void>) | undefined;
+  let stopped = false;
+  void stopping.then(() => (stopped = true));
   while (!release) {
     release = await store.lock().catch((error: unknown) => {
       if (error instanceof StoreLocked) return undefined;
       throw error;
     });
-    if (!release) await new Promise((done) => setTimeout(done, 1000));
+    if (release) break;
+    // A pair can hold the lock at its prompt for as long as it likes.
+    if (await waitOrStop(LOCK_POLL_MS, stopping)) return undefined;
+  }
+  if (stopped) {
+    await release();
+    return undefined;
   }
   return store
     .recover()
@@ -74,25 +96,18 @@ export async function run(root: string) {
     process.once("SIGTERM", resolve);
     process.once("SIGINT", resolve);
   });
-  let grants = await paired(store);
-  if (!grants.length) {
+  let grants = await paired(store, stopping);
+  if (grants && !grants.length) {
     // A new container: `pair` runs beside this, so stay up until it does.
     console.log("No agents on this host yet: run `pair`, and they start here");
-    while (!grants.length) {
-      let waited: ReturnType<typeof setTimeout> | undefined;
-      const stopped = await Promise.race([
-        stopping.then(() => true),
-        new Promise<false>(
-          (done) => (waited = setTimeout(done, PAIR_POLL_MS, false)),
-        ),
-      ]);
-      clearTimeout(waited);
-      if (stopped) return;
+    while (grants && !grants.length) {
+      if (await waitOrStop(PAIR_POLL_MS, stopping)) return;
       // Unlocked, so `pair` never finds the host busy; a hit reads again
       // under the lock.
-      if ((await store.list()).length) grants = await paired(store);
+      if ((await store.list()).length) grants = await paired(store, stopping);
     }
   }
+  if (!grants) return;
   let agents: HostedAgent[] = await Promise.all(
     grants.map(async (grant) => ({
       ...grant,
@@ -329,17 +344,26 @@ export async function run(root: string) {
   // A few agents connect at a time, and one that can't doesn't stop the others.
   const stops: (() => Promise<void>)[] = [];
   const queue = [...agents];
+  let ending = false;
   const starter = async () => {
     for (let agent = queue.shift(); agent; agent = queue.shift()) {
       const { name } = agent;
       await start(agent).then(
-        (stop) => void stops.push(stop),
+        // One still connecting when the host stopped stops as it connects.
+        (stop) => void (ending ? stop() : stops.push(stop)),
         (error) => console.error(`${name} could not connect: ${String(error)}`),
       );
     }
   };
-  await Promise.all(Array.from({ length: STARTING }, starter));
+  // A stop doesn't wait for agents still connecting, whose first config can
+  // take longer than a container's grace period.
+  await Promise.race([
+    Promise.all(Array.from({ length: STARTING }, starter)),
+    stopping,
+  ]);
   await stopping;
+  ending = true;
+  queue.length = 0;
   // Stopping the host interrupts its turns rather than ending them.
   agentRestartControls(service).stopping(resumes);
   await Promise.all(stops.map((stop) => stop()));

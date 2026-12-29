@@ -5,6 +5,8 @@ const hoisted = vi.hoisted(() => ({
   changed: undefined as (() => void) | undefined,
   refresh: vi.fn(async () => {}),
   locks: 0,
+  busy: false,
+  ready: Promise.resolve() as Promise<unknown>,
   list: vi.fn(async () => [
     {
       pubkey: "b".repeat(64),
@@ -18,17 +20,21 @@ vi.mock("node:fs/promises", async (original) => ({
   ...(await original<typeof import("node:fs/promises")>()),
   readFile: async () => "key",
 }));
-vi.mock("./agent-store", () => ({
-  StoreLocked: class extends Error {},
-  AgentStore: class {
-    lock = async () => {
-      hoisted.locks++;
-      return async () => {};
-    };
-    recover = async () => {};
-    list = hoisted.list;
-  },
-}));
+vi.mock("./agent-store", () => {
+  class StoreLocked extends Error {}
+  return {
+    StoreLocked,
+    AgentStore: class {
+      lock = async () => {
+        if (hoisted.busy) throw new StoreLocked();
+        hoisted.locks++;
+        return async () => {};
+      };
+      recover = async () => {};
+      list = hoisted.list;
+    },
+  };
+});
 vi.mock("./agent-control", () => ({ secretOf: () => "s" }));
 vi.mock("./agent-signer", () => ({ agentSigner: () => ({}) }));
 vi.mock("./archive-watch", () => ({ watchArchive: () => () => {} }));
@@ -44,7 +50,7 @@ vi.mock("./native", () => ({
 vi.mock("./config-reader", () => ({
   readConfig: (input: { changed: () => void }) => {
     hoisted.changed = input.changed;
-    return { ready: Promise.resolve(), binding: () => ({}), stop: () => {} };
+    return { ready: hoisted.ready, binding: () => ({}), stop: () => {} };
   },
 }));
 vi.mock("../features/agents/auto-resume", () => ({
@@ -140,4 +146,39 @@ it("test_sigterm_stops_a_host_waiting_for_its_first_pairing_at_once", async () =
   process.emit("SIGTERM");
   await running;
   expect(connect).not.toHaveBeenCalled();
+});
+
+it("test_sigterm_stops_a_host_waiting_for_a_pair_that_holds_the_lock", async () => {
+  const { run } = await import("./run");
+  process.env.BUZZ_RELAY_URL = "wss://relay.test";
+  hoisted.busy = true;
+  connect.mockClear();
+  const running = run("/nowhere");
+  await new Promise((done) => setTimeout(done, 50));
+  process.emit("SIGTERM");
+  await running;
+  hoisted.busy = false;
+  expect(connect).not.toHaveBeenCalled();
+});
+
+it("test_sigterm_stops_a_host_whose_agents_are_still_connecting", async () => {
+  const { run } = await import("./run");
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  process.env.BUZZ_RELAY_URL = "wss://relay.test";
+  hoisted.list.mockResolvedValue([
+    {
+      pubkey: "b".repeat(64),
+      name: "Pi",
+      tool: "pi",
+      auth: ["auth", "a".repeat(64), "", ""],
+    },
+  ]);
+  // Its first config never comes, as a slow relay's may not for 30s.
+  hoisted.ready = new Promise(() => {});
+  connect.mockClear();
+  const running = run("/nowhere");
+  await vi.waitFor(() => expect(connect).toHaveBeenCalledOnce());
+  process.emit("SIGTERM");
+  await running;
+  hoisted.ready = Promise.resolve();
 });

@@ -134,7 +134,9 @@ async function main([command, argument]: readonly string[]) {
     case "pair":
       return pair(argument);
     case "run":
-      return (await import("./run")).run(root);
+      await (await import("./run")).run(root);
+      // An agent still connecting when it stopped holds no work to finish.
+      return process.exit(0);
     case "status":
       return status();
     case "remove":

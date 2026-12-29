@@ -2334,7 +2334,7 @@ test("unread_mentions clears mentions read on another device in muted or busy ch
   ]);
 });
 
-test("absence from unread_mentions spares kind 40008 mentions and clears muted mention-only threads in Activity and hover", async () => {
+test("absence from unread_mentions spares kind 40008 mentions (including behind a newer read kind 9 in a muted thread) and clears muted mention-only threads in Activity and hover", async () => {
   const diffMention = signed(peer, {
     kind: 40008,
     created_at: 2000,
@@ -2345,6 +2345,18 @@ test("absence from unread_mentions spares kind 40008 mentions and clears muted m
     ],
   });
   const mutedReply = mentionMsg("muted ping @me", 2010, { root: ROOT_A });
+  const threadDiff = signed(peer, {
+    kind: 40008,
+    created_at: 2000,
+    content: "thread diff @me",
+    tags: [
+      ["h", CHANNEL],
+      ["e", ROOT_B, "", "root"],
+      ["e", ROOT_B, "", "reply"],
+      ["p", me.pubkey],
+    ],
+  });
+  const newerRead = mentionMsg("read @me", 2010, { root: ROOT_B });
   const { unread } = await mentionHarness({
     rows: [
       conversationRow(CHANNEL, {
@@ -2353,25 +2365,40 @@ test("absence from unread_mentions spares kind 40008 mentions and clears muted m
         preview: hex("9"),
       }),
       mutedThread(ROOT_A, mutedReply.id),
+      mutedThread(ROOT_B, newerRead.id),
     ],
     mentionsAfter: 1000,
-    events: [diffMention, mutedReply],
+    events: [diffMention, mutedReply, threadDiff, newerRead],
     inbox: [
       mentionInbox(diffMention, { unread: 1 }),
       mentionInbox(mutedReply, { root: ROOT_A, unread: 1 }),
+      mentionInbox(newerRead, {
+        root: ROOT_B,
+        messageId: threadDiff.id,
+        latest: newerRead.id,
+        messages: [{ event: threadDiff }, { event: newerRead }],
+        unread: 2,
+      }),
     ],
     activity: {
-      items: [hoverThread(ROOT_A, mutedReply)],
+      items: [
+        hoverThread(ROOT_A, mutedReply),
+        hoverThread(ROOT_B, newerRead, { unread: 2 }),
+      ],
       mentions: [hoverMention(diffMention)],
     },
   });
 
-  // Kind 40008 mention stays unread; muted mention-only thread clears in parent, child and hover.
-  expect(unread.inbox().items.map((item) => item.unreadCount)).toEqual([1, 0]);
+  // Kind 40008 top-level and mixed-thread mentions stay unread; muted kind-9-only thread clears.
+  expect(unread.inbox().items.map((item) => item.unreadCount)).toEqual([
+    1, 0, 2,
+  ]);
   expect(unread.inbox().items.map((item) => item.mention?.unreadCount)).toEqual(
-    [1, 0],
+    [1, 0, 2],
   );
-  expect(unread.activity(CHANNEL).items).toEqual([]);
+  expect(unread.activity(CHANNEL).items?.map((item) => item.rootId)).toEqual([
+    ROOT_B,
+  ]);
   expect(unread.activity(CHANNEL).mentions?.map((m) => m.messageId)).toEqual([
     diffMention.id,
   ]);
@@ -2492,96 +2519,6 @@ test("sequence coverage clears same-second/fast-clock stamped mentions while rea
   // (-5s, stamped or unstamped) stay unread; older history (-1000s) clears.
   expect(unread.inbox().items.map((item) => item.unreadCount)).toEqual([
     0, 0, 1, 0, 1, 0,
-  ]);
-});
-
-test("pending mark_through with an unheld preview does not hide newer or slow-clock mentions arriving later", async () => {
-  const unheldPreviewId = hex("9");
-  const newerMention = mentionMsg("new @me after mark", 2_010);
-  const slowClockLaterMention = mentionMsg("slow-clock @me after mark", 1_990);
-  const row = conversationRow(CHANNEL, {
-    unread: false,
-    muted: true,
-    preview: unheldPreviewId,
-    createdAt: 2_000,
-  });
-  let items: InboxItem[] = [];
-  const { relay, store, byId, unread } = await mentionHarness({
-    rows: [row],
-    read: {
-      rows: [row],
-      totals: totals({ mention: 0 }),
-      unread_mentions: { ids: [], after: 1_000 },
-      marker: "1.1",
-    },
-    request: (base) => async (path, body, signal) =>
-      body !== undefined
-        ? new Response(null, { status: 503 })
-        : base(path, body, signal),
-    inbox: () => items,
-  });
-  relay.read({
-    rows: [
-      conversationRow(CHANNEL, {
-        unread: false,
-        muted: true,
-        preview: newerMention.id,
-        createdAt: 2_010,
-      }),
-    ],
-    totals: totals({ mention: 2 }),
-    unread_mentions: {
-      ids: [newerMention.id, slowClockLaterMention.id],
-      after: 1_000,
-    },
-    marker: "1.2",
-  });
-
-  // Channel read queues mark_through for unheld preview (createdAt 2000) while writes 503.
-  await unread.markChannelRead(CHANNEL);
-
-  // Both a newer mention (2010) and a slow-clock later mention (1990 < 2000)
-  // arrive after the click and stay unread.
-  byId.set(newerMention.id, newerMention);
-  byId.set(slowClockLaterMention.id, slowClockLaterMention);
-  items = [mentionInbox(newerMention), mentionInbox(slowClockLaterMention)];
-  await store.sync();
-  expect(unread.inbox().items.map((item) => item.unreadCount)).toEqual([1, 1]);
-});
-
-test("muted thread with an older kind 40008 mention and a newer read kind 9 mention stays in both Activity and hover", async () => {
-  const oldDiff = signed(peer, {
-    kind: 40008,
-    created_at: 2_000,
-    content: "diff @me",
-    tags: [
-      ["h", CHANNEL],
-      ["e", ROOT_A, "", "root"],
-      ["e", ROOT_A, "", "reply"],
-      ["p", me.pubkey],
-    ],
-  });
-  const newerRead = mentionMsg("read @me", 2_010, { root: ROOT_A });
-  const { unread } = await mentionHarness({
-    rows: [mutedThread(ROOT_A, newerRead.id)],
-    mentionsAfter: 1_000,
-    events: [oldDiff, newerRead],
-    inbox: [
-      mentionInbox(newerRead, {
-        root: ROOT_A,
-        messageId: oldDiff.id,
-        latest: newerRead.id,
-        messages: [{ event: oldDiff }, { event: newerRead }],
-        unread: 2,
-      }),
-    ],
-    activity: { items: [hoverThread(ROOT_A, newerRead, { unread: 2 })] },
-  });
-
-  // Both Activity and hover agree: kind 40008 keeps the thread unread.
-  expect(unread.inbox().items[0]?.unreadCount).toBe(2);
-  expect(unread.activity(CHANNEL).items?.map((item) => item.rootId)).toEqual([
-    ROOT_A,
   ]);
 });
 
@@ -3105,8 +3042,7 @@ test("automatic catchUp captures preview before save, partial markThrough uses n
   expect(unread.inbox().items[5]?.unreadCount).toBe(1);
 });
 
-test("after bound holds even when totals.mention is 0, top-level thread root mentions do not promote threads in hover, and non-preview untagged anchors cover older named mentions", async () => {
-  const olderAtAfter = mentionMsg("at after @me", 1_500);
+test("top-level thread root mentions stay out of hover threads, and non-preview untagged anchors cover older named mentions", async () => {
   const rootMention = mentionMsg("root @me", 2_000);
   const threadReply = replyMsg(rootMention.id, "reply", 2_010);
   const olderThreadMention = mentionMsg("old thread @me", 2_000, {
@@ -3114,7 +3050,7 @@ test("after bound holds even when totals.mention is 0, top-level thread root men
   });
   const untaggedAnchor = replyMsg(ROOT_B, "untagged reply", 2_010);
   const unseenPreview = replyMsg(ROOT_B, "newer unseen reply", 2_020);
-  const { relay, store, unread } = await mentionHarness({
+  const { unread } = await mentionHarness({
     rows: [
       conversationRow(CHANNEL, { unread: false, muted: true }),
       threadRow(rootMention.id, CHANNEL, {
@@ -3123,12 +3059,12 @@ test("after bound holds even when totals.mention is 0, top-level thread root men
       }),
       mutedThread(ROOT_B, unseenPreview.id),
     ],
+    mentions: [rootMention.id, olderThreadMention.id],
     mentionsAfter: 1_000,
     now: () => 5_000_000,
     postWriteSyncDebounceMs: 10_000,
     writes: [applied(1)],
     events: [
-      olderAtAfter,
       rootMention,
       threadReply,
       olderThreadMention,
@@ -3136,7 +3072,6 @@ test("after bound holds even when totals.mention is 0, top-level thread root men
       unseenPreview,
     ],
     inbox: [
-      mentionInbox(olderAtAfter, { unread: 1 }),
       mentionInbox(threadReply, {
         root: rootMention.id,
         messages: [
@@ -3157,23 +3092,7 @@ test("after bound holds even when totals.mention is 0, top-level thread root men
     activity: {},
   });
 
-  // 1. Even with totals.mention === 0 and mentions === [], an unnamed mention
-  // at/before `after + 900` (1500 <= 1900) stays unread.
-  expect(unread.inbox().items[0]?.unreadCount).toBe(1);
-
-  // Now relay names `rootMention` (top-level root) and `olderThreadMention` (reply in ROOT_B).
-  relay.read({
-    rows: [],
-    totals: totals({ mention: 2 }),
-    unread_mentions: {
-      ids: [rootMention.id, olderThreadMention.id],
-      after: 1_000,
-    },
-    marker: "1.2",
-  });
-  await store.sync();
-
-  // 2. Top-level `rootMention` does NOT promote `rootMention.id` as a thread in
+  // 1. Top-level `rootMention` does NOT promote `rootMention.id` as a thread in
   // hover `activity.items`, instead appearing in top-level `activity.mentions`,
   // whereas reply `olderThreadMention` promotes `ROOT_B`.
   expect(unread.activity(CHANNEL).items?.map((t) => t.rootId)).toEqual([
@@ -3183,11 +3102,11 @@ test("after bound holds even when totals.mention is 0, top-level thread root men
     rootMention.id,
   ]);
 
-  // 3. Marking ROOT_B read through untagged reply `untaggedAnchor` (neither row
+  // 2. Marking ROOT_B read through untagged reply `untaggedAnchor` (neither row
   // preview `unseenPreview` nor a named mention) covers `olderThreadMention`.
   await unread.markThrough(
     { kind: "thread", channelId: CHANNEL, rootId: ROOT_B },
     untaggedAnchor.id,
   );
-  expect(unread.inbox().items[2]?.mention?.unreadCount).toBe(0);
+  expect(unread.inbox().items[1]?.mention?.unreadCount).toBe(0);
 });

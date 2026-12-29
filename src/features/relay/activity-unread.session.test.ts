@@ -5308,34 +5308,6 @@ it("marking a mention read in an opened channel clears Activity without relighti
   expect(badge()).toEqual({ unread: false, attention: 0 });
 });
 
-it("a replayed mention arriving after the last since read in a muted channel stays unread until a subsequent since covers it", async () => {
-  const peer = keypair();
-  const viewer = keypair();
-  const nowSec = Math.floor(Date.now() / 1_000);
-  const missed = message(peer, CHANNEL, "missed @viewer", nowSec + 3_600, [
-    ["p", viewer.pubkey],
-  ]);
-  const { h } = v1Session({
-    peer,
-    viewer,
-    rows: [conversationRow(CHANNEL, { unread: false, muted: true })],
-    totals: totals({ mention: 0 }),
-    mentions: [],
-    mentionsAfter: nowSec - 10_000,
-  });
-  await vi.waitFor(() =>
-    expect(
-      h.session.relayActivity?.snapshot().mentionsCoveredSeq,
-    ).toBeDefined(),
-  );
-  // Offline replay delivers `missed` after the last since read completed.
-  h.receive([missed], { phase: "replay", channelId: CHANNEL });
-  expect(unreadItems(h).map((i) => i.preview)).toEqual(["missed @viewer"]);
-  expect(
-    h.session.unread.activity(CHANNEL).mentions?.map((m) => m.messageId),
-  ).toEqual([missed.id]);
-});
-
 it("reading a replayed mention during an in-flight since does not bounce back when that since lands", async () => {
   const peer = keypair();
   const viewer = keypair();
@@ -5404,33 +5376,6 @@ it("reading a replayed mention during an in-flight since does not bounce back wh
     expect(h.session.relayActivity?.snapshot().mentions).toEqual([]),
   );
   expect(unreadItems(h)).toEqual([]);
-});
-
-it("a missed mention admitted by reconnect repair in a muted channel stays unread until the next since covers it", async () => {
-  const peer = keypair();
-  const viewer = keypair();
-  const nowSec = Math.floor(Date.now() / 1_000);
-  const missed = message(peer, CHANNEL, "repaired @viewer", nowSec - 5, [
-    ["p", viewer.pubkey],
-  ]);
-  const sample: RelayEvent[] = [];
-  const { h } = v1Session({
-    peer,
-    viewer,
-    rows: [conversationRow(CHANNEL, { unread: false, muted: true })],
-    totals: totals({ mention: 0 }),
-    mentions: [],
-    mentionsAfter: nowSec - 10_000,
-    aux: () => [...sample],
-  });
-  await h.session.unread.ensure();
-  await vi.waitFor(() =>
-    expect(h.session.relayActivity?.snapshot().status).toBe("ready"),
-  );
-  // Subsequent repair discovers `missed` after the earlier since read completed.
-  sample.push(missed);
-  await h.session.unread.refresh();
-  expect(unreadItems(h).map((i) => i.preview)).toEqual(["repaired @viewer"]);
 });
 
 it("unauthorized live deletions do not hide mentions, and deleting one seen mention preserves remaining badge count and unrelated read mentions", async () => {
@@ -5512,7 +5457,7 @@ it("unauthorized live deletions do not hide mentions, and deleting one seen ment
   expect(unreadItems(h)).toEqual([]);
 });
 
-it("a recent HTTP-only mention read on another device clears on the next settled since, while a slow-clock HTTP arrival stays unread until covered", async () => {
+it("a recent HTTP-only mention read on another device clears on the next settled since, while later HTTP repair and replay arrivals stay unread until covered", async () => {
   vi.useFakeTimers();
   const peer = keypair();
   const viewer = keypair();
@@ -5531,6 +5476,9 @@ it("a recent HTTP-only mention read on another device clears on the next settled
     nowSec - 5,
     [["p", viewer.pubkey]],
   );
+  const replayed = message(peer, CHANNEL, "replayed @viewer", nowSec + 3_600, [
+    ["p", viewer.pubkey],
+  ]);
   let phase: "listed" | "cleared" = "listed";
   const sample: RelayEvent[] = [recentHttp];
   const { h } = v1Session({
@@ -5586,13 +5534,20 @@ it("a recent HTTP-only mention read on another device clears on the next settled
   expect(h.session.relayActivity?.snapshot().mentions).toEqual([]);
   expect(unreadItems(h)).toEqual([]);
 
-  // A new mention signed 5 s before the read arrives via HTTP afterwards:
-  // stays unread until a subsequent settled since covers its sequence.
+  // Both a slow-clock HTTP repair arrival and a fast-clock replay arrival after
+  // the last settled since stay unread in Activity and hover until covered.
   sample.push(slowClockHttp);
   await h.session.unread.refresh();
-  expect(unreadItems(h).map((i) => i.messageId)).toEqual([slowClockHttp.id]);
+  h.receive([replayed], { phase: "replay", channelId: CHANNEL });
+  expect(unreadItems(h).map((i) => i.messageId)).toEqual([
+    replayed.id,
+    slowClockHttp.id,
+  ]);
+  expect(
+    h.session.unread.activity(CHANNEL).mentions?.map((m) => m.messageId),
+  ).toEqual([replayed.id, slowClockHttp.id]);
 
-  // Once the next settled since covers its sequence, it clears too.
+  // Once the next settled since covers their sequences, both clear.
   await triggerSince();
   expect(unreadItems(h)).toEqual([]);
 });

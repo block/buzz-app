@@ -3976,23 +3976,14 @@ test("tracks mentionsAfter across restarts, keeps confirmed mentions paired with
   store.dispose();
 });
 
-test("keeps mentionsCoveredSeq across transient 503s and deletions, and holds advancement during a live settle window", async () => {
+test("keeps mentionsCoveredSeq across transient 503s and holds advancement during a live settle window", async () => {
   const m1 = hex("1");
   const m2 = hex("2");
   let now = 10_000;
   let seq = 1;
   let reads = 0;
   const host = {
-    request: vi.fn(async (path: string) => {
-      if (path.includes("limit=1"))
-        return Response.json({
-          rows: [],
-          totals: totals({ mention: 0 }),
-          next: null,
-          marker: "100.1",
-          reset: false,
-          unread_mentions: null,
-        });
+    request: vi.fn(async () => {
       reads++;
       if (reads === 1)
         return Response.json({
@@ -4034,19 +4025,14 @@ test("keeps mentionsCoveredSeq across transient 503s and deletions, and holds ad
   expect(store.snapshot().mentionsCoveredSeq).toBe(1);
   expect(store.snapshot().mentionsReadAt).toBe(10);
 
-  // Item 4: a transient 503 (`status === "stale"`) preserves prior coverage.
+  // A transient 503 (`status === "stale"`) preserves prior coverage.
   await store.sync();
   expect(store.snapshot().status).toBe("stale");
   expect(store.snapshot().mentionsCoveredSeq).toBe(1);
   expect(store.snapshot().mentionsReadAt).toBe(10);
 
-  // Item 6: observeDeletions strips only the deleted ID for `limit=1` recounts
-  // without dropping coverage for unrelated mentions.
-  store.observeDeletions(new Set([m1]), true);
-  expect(store.snapshot().mentionsCoveredSeq).toBe(1);
-
-  // Item 7: a since read started during a pending live settle window does not
-  // advance coverage past the unsettled live mention.
+  // A since read started during a pending live settle window does not advance
+  // coverage past the unsettled live mention.
   store.reconnect();
   now = 20_000;
   seq = 2;

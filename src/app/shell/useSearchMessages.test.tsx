@@ -7,6 +7,7 @@ import {
   keypair,
   message,
   metadata,
+  ownedProfile,
   roster,
   scriptedTransport,
   signed,
@@ -274,6 +275,7 @@ it("marks hits that mention the viewer, as unread counts them", async () => {
 it("shows each hit's latest edit by someone who may edit it", async () => {
   const viewer = keypair();
   const author = keypair();
+  const bot = keypair();
   const relay = keypair();
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
   const friday = message(author, "crew", "deploy Friday", 1700000003);
@@ -284,6 +286,7 @@ it("shows each hit's latest edit by someone who may edit it", async () => {
     created_at: 1700000001,
     tags: [["h", "crew"]],
   });
+  const output = message(bot, "crew", "deploy token", 1700000000);
   const edit = (
     by: typeof author,
     target: { id: string },
@@ -306,6 +309,9 @@ it("shows each hit's latest edit by someone who may edit it", async () => {
     edit(author, friday, "deploy Sunday", 1700000010),
     edit(viewer, kept, "deploy hijacked", 1700000020),
     edit(author, agent, "deploy final", 1700000020),
+    // The bot's owner, known only from its profile, which isn't loaded yet.
+    edit(viewer, output, "deploy done", 1700000020),
+    eventDto(await ownedProfile(bot, viewer)),
   ];
   const owner = createRelaySession({
     ...wire.transport,
@@ -328,12 +334,13 @@ it("shows each hit's latest edit by someone who may edit it", async () => {
       useSearchMessages(owner.session, "deploy"),
     );
     await waitFor(() => expect(wire.pending).toHaveLength(1));
-    await act(async () => wire.next().respond([friday, kept, agent]));
+    await act(async () => wire.next().respond([friday, kept, agent, output]));
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.messages.map(({ text }) => text)).toEqual([
       "deploy Monday",
       "deploy kept",
       "deploy final",
+      "deploy done",
     ]);
   } finally {
     cleanup();

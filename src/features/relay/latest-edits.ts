@@ -1,5 +1,6 @@
-import type { EventData } from "./events";
-import { mayEdit } from "./fold";
+import { attestedOwner } from "../agents/owner-attestation";
+import { type EventData, hasEventProof } from "./events";
+import { mayEdit, messageAuthor } from "./fold";
 import { compareIds } from "./message-order";
 import type { ReadOptions } from "./reader";
 import type { RelaySession } from "./session";
@@ -18,19 +19,14 @@ export function withLatestEdit(
   session: Pick<RelaySession, "profiles" | "workflowAuthority">,
   event: EventData,
   edits: readonly EventData[],
+  agentOwner = session.profiles.owner,
 ): EventData {
   const channelId = event.tags.find(([name]) => name === "h")?.[1];
   const [edit] = edits
     .filter(
       (item) =>
         editTarget(item) === event.id &&
-        mayEdit(
-          item,
-          event,
-          channelId,
-          session.workflowAuthority,
-          session.profiles.owner,
-        ),
+        mayEdit(item, event, channelId, session.workflowAuthority, agentOwner),
     )
     .sort((a, b) => b.created_at - a.created_at || compareIds(a.id, b.id));
   if (!edit) return event;
@@ -45,6 +41,41 @@ export function withLatestEdit(
         ]
       : event.tags,
   };
+}
+
+/** The owners of agents whose messages among `events` someone else edited, for
+ * those `profiles.owner` doesn't know yet. It answers only after an agent's
+ * profile is read and its proof checked, and these edits can't wait: without
+ * the owner, text they took out would show. */
+async function readEditedOwners(
+  session: RelaySession,
+  events: readonly EventData[],
+  edits: readonly EventData[],
+  signal: AbortSignal | undefined,
+) {
+  const byId = new Map(events.map((event) => [event.id, event]));
+  const unknown = new Set<string>();
+  for (const edit of edits) {
+    const event = byId.get(editTarget(edit) ?? "");
+    if (!event || (event.kind !== 9 && event.kind !== 40002)) continue;
+    const author = messageAuthor(event, session.workflowAuthority);
+    if (
+      edit.pubkey !== event.pubkey &&
+      edit.pubkey !== author &&
+      !session.profiles.owner?.(author)
+    )
+      unknown.add(author);
+  }
+  const owners = new Map<string, string | undefined>();
+  if (!unknown.size) return owners;
+  await session.profiles.ensure([...unknown], "foreground");
+  for (const author of unknown) {
+    const profile = session.profiles.event?.(author);
+    if (profile && hasEventProof(profile))
+      owners.set(author, await attestedOwner(profile));
+  }
+  signal?.throwIfAborted();
+  return owners;
 }
 
 /** `events` with their latest edits applied. Search and history reads return
@@ -71,5 +102,13 @@ export async function readLatestEdits(
     if (left.length === ids.length) break;
     ids = left;
   }
-  return events.map((event) => withLatestEdit(session, event, edits));
+  const owners = await readEditedOwners(session, events, edits, options.signal);
+  return events.map((event) =>
+    withLatestEdit(
+      session,
+      event,
+      edits,
+      (author) => session.profiles.owner?.(author) ?? owners.get(author),
+    ),
+  );
 }

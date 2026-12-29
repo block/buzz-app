@@ -72,6 +72,11 @@ function authorOf(session: RelaySession, authorId: string) {
         authorId.slice(0, 10));
 }
 
+/** What an author's rows depend on: the name they are found by, and the owner
+ * whose edits of their messages count. */
+const authorLabel = (session: RelaySession, authorId: string) =>
+  `${session.profiles.owner?.(authorId) ?? ""}:${authorOf(session, authorId)}`;
+
 /** A message as the fuzzy index holds it, named by who wrote it and where,
  * so "maya deploy" finds Maya's message. */
 function docOf(session: RelaySession, message: SearchMessage): FinderDoc {
@@ -132,7 +137,7 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
   };
 
   function attach(session: RelaySession) {
-    /** The names rows were indexed with, by author and by channel. */
+    /** What rows were indexed with, by author and by channel. */
     const authors = new Map<string, string>();
     const places = new Map<string, string>();
     const skippedChannels = new Set<string>();
@@ -206,7 +211,7 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
         const message = rowOf(session, event);
         if (!message) continue;
         indexed.set(message.id, { event, channelId: message.channelId });
-        authors.set(message.authorId, authorOf(session, message.authorId));
+        authors.set(message.authorId, authorLabel(session, message.authorId));
         places.set(message.channelId, placeOf(session, message.channelId));
         added.push(docOf(session, message));
       }
@@ -263,8 +268,9 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
         },
       },
     );
-    // Names arriving relabel rows within a second, for author and place
-    // matches. Only rows whose author or place name changed are redone.
+    // Names and agents' owners arriving relabel rows within a second, for
+    // author and place matches and owners' edits. Only rows whose author or
+    // place label changed are redone.
     let pending: ReturnType<typeof setTimeout> | undefined;
     const relabel = () => {
       if (pending) return;
@@ -280,7 +286,7 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
           }
           return ids;
         };
-        const authorIds = renamed(authors, authorOf);
+        const authorIds = renamed(authors, authorLabel);
         const channelIds = renamed(places, placeOf);
         if (!authorIds.size && !channelIds.size) return;
         corpus.add(

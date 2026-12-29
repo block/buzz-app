@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { ReadError } from "../relay/errors";
-import type { ReadFilter, RelayEvent } from "../relay/events";
+import { eventDto, type ReadFilter, type RelayEvent } from "../relay/events";
 import type { LiveCallbacks } from "../relay/live";
 import type { RelayData, RelaySnapshot } from "../relay/service";
 import { createRelaySession } from "../relay/session";
@@ -8,6 +8,7 @@ import {
   keypair,
   message,
   metadata,
+  ownedProfile,
   roster,
   signed,
   unsigned,
@@ -248,13 +249,19 @@ test("matches and shows a message's latest edit, whichever arrives first", async
   const sunday = edit(author, first, "Sunday quartz", now - 10);
   const hijack = edit(viewer, first, "Hijacked quartz", now);
   const final = edit(author, second, "Final quartz", now - 5);
-  const { owner, found } = await fixture([
+  const bot = keypair();
+  const output = message(bot, "crew", "Token quartz", now - 40);
+  const redacted = edit(viewer, output, "Done quartz", now - 5);
+  const profile = eventDto(await ownedProfile(bot, viewer));
+  const { all, owner, found } = await fixture([
     first,
     second,
     monday,
     sunday,
     hijack,
     final,
+    output,
+    redacted,
   ]);
   const receive = async (...events: RelayEvent[]) => {
     await owner.session.read([
@@ -272,6 +279,14 @@ test("matches and shows a message's latest edit, whichever arrives first", async
   expect(found("friday")).toEqual([]);
   await receive(second, final);
   expect(found()).toEqual(["Final quartz", "Monday quartz"]);
+  // An owner's edit of their agent's message applies once the agent's profile
+  // names its owner, though that changes no name.
+  await receive(output, redacted);
+  expect(found("token")).toEqual(["Token quartz"]);
+  all.push(profile);
+  await receive(profile);
+  await vi.waitFor(() => expect(found("token")).toEqual([]));
+  expect(found("done")).toEqual(["Done quartz"]);
 });
 
 test("losing a channel removes its messages at once", async () => {

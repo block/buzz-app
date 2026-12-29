@@ -249,7 +249,7 @@ export function AddRemoteAgentsDialog({
       {state.phase === "added" && (
         <p role="status" className="text-body-sm">
           {listing === "done"
-            ? `Added ${state.agents.map((agent) => agent.name).join(", ")}. Restart buzz-agent-host run on your server to bring them online.`
+            ? `Added ${state.agents.map((agent) => agent.name).join(", ")}. They'll come online shortly if buzz-agent-host is running on your server.`
             : listing === "failed"
               ? "Your server has these agents, but they couldn’t be added to Buzz."
               : "Adding your agents…"}

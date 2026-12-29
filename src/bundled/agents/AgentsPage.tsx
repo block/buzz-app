@@ -1,4 +1,5 @@
 import { AISettingsIcon } from "../../features/agents/AISettings";
+import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import {
   splitChecked,
   useCheckedAtOpen,
@@ -373,10 +374,19 @@ export function AgentsPage({
   // Remove unlists a self-hosted agent before it finishes, so its panel and
   // that Remove's error stay while this page's Remove runs.
   const [removingSelfHosted, setRemovingSelfHosted] = useState<Agent>();
+  const notify = useToastNotification();
   const removeSelfHosted = async (agent: Agent) => {
     setRemovingSelfHosted(agent);
     try {
       return await agents.remove(agent.key);
+    } catch (error) {
+      // A step after deletion, such as clearing it as Bestie, failed: its
+      // panel closes, so the warning goes on the page, with nothing to retry.
+      if (
+        agents.snapshot().agents.some(({ pubkey }) => pubkey === agent.pubkey)
+      )
+        throw error;
+      notify(error instanceof Error ? error.message : String(error), "error");
     } finally {
       setRemovingSelfHosted(undefined);
     }

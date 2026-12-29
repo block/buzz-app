@@ -62,14 +62,18 @@ function decodeProfileKey(target: string) {
   }
 }
 
-const explicitProfileLinks = /nostr:npub1[023456789acdefghjklmnpqrstuvwxyz]+/g;
+// Only full-length links, the ones profileKey decodes.
+const explicitProfileLinks =
+  /nostr:npub1[023456789acdefghjklmnpqrstuvwxyz]{58}(?![023456789acdefghjklmnpqrstuvwxyz])/g;
 
-/** Profile lookup candidates only. Markdown decides which links render. */
-export function* explicitProfileIds(content: string) {
+/** Profile lookup candidates only. Markdown decides which links render.
+ * Stops at the `maxInvalid`th link that fails to decode. */
+export function* explicitProfileIds(content: string, maxInvalid = Infinity) {
   if (content.includes("nostr:npub1")) {
     for (const [target] of content.matchAll(explicitProfileLinks)) {
       const key = profileKey(target);
       if (key) yield key;
+      else if (--maxInvalid <= 0) return;
     }
   }
 }

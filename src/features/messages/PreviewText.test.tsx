@@ -621,13 +621,17 @@ it("leads a joined channel's name with the icon its conversation link shows", ()
   expect(view.querySelector("a, button")).toBeNull();
 });
 
-it("bounds profile lookups per preview and skips oversized bodies", () => {
+it("bounds profile links read per preview and skips oversized bodies", () => {
   const links = Array.from({ length: 100 }, (_, i) =>
     profileTarget(i.toString(16).padStart(64, "0")),
-  ).join(" ");
+  );
+  const invalid = links
+    .slice(0, 32)
+    .map((link) => link?.replace(/.$/, (end) => (end === "q" ? "p" : "q")));
   const bodies = [
     `${profileTarget(stranger)}`.padEnd(17_000),
-    links,
+    [...invalid, profileTarget(stranger)].join(" "),
+    links.join(" "),
     viewerLink,
   ];
   const read = withMentionedIds(

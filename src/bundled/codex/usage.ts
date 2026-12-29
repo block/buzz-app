@@ -56,6 +56,8 @@ type Read = Readonly<{
 }>;
 /** Per host and agent, by thread id; a plugin that reloads starts over. */
 const cache = new WeakMap<Spawn, Map<string, Map<string, Read>>>();
+/** An agent's threads kept without what its usage cache holds, not loaded yet. */
+const unrestored = new WeakSet<Map<string, Read>>();
 const reader = limited(READERS);
 /** Waited reads make room one at a time, each holding its turn until its server
  * exits: the next then takes the place it freed instead of stopping another
@@ -618,6 +620,7 @@ function rolloutReader(
         limit: READ_LIMIT,
         unread: () => UNREAD,
         readOn: readFrom,
+        signal,
       });
     } catch (error) {
       signal.throwIfAborted();
@@ -683,6 +686,14 @@ export async function readUsage(
     if (!waiting || error !== PROCESS_LIMIT) throw error;
     return roomTurn(() => withServer(withRoom, signal, listed));
   });
+  const stampOf = ({ thread, subagents }: (typeof queue)[number]) =>
+    JSON.stringify(
+      [thread, ...subagents].map(({ id, path, updatedAt }) => [
+        id,
+        path,
+        updatedAt,
+      ]),
+    );
   const rollout = rolloutReader(
     host,
     agent,
@@ -692,16 +703,33 @@ export async function readUsage(
   const agents = cache.get(spawn) ?? new Map<string, Map<string, Read>>();
   cache.set(spawn, agents);
   const prefix = `${agent.key}/`;
-  const earlier =
-    agents.get(agent.key) ??
-    new Map(
-      [
-        ...((await host.usage?.load<Read["session"]>(HARNESS, prefix)) ?? []),
-      ].map(([key, { stamp, value }]) => [
-        key.slice(prefix.length),
-        { stamp, session: value, cached: true as const },
-      ]),
-    );
+  let earlier = agents.get(agent.key);
+  // Set when the cache could not be read. This read then saves nothing, which
+  // could replace a richer saved session, and the next one loads again.
+  let missed = false;
+  if (!earlier || unrestored.has(earlier)) {
+    const saved = await host.usage
+      ?.load<Read["session"]>(HARNESS, prefix)
+      .catch(() => {
+        missed = true;
+        return undefined;
+      });
+    // What a read without the cache found was not saved. What the cache holds
+    // is taken over it, unless that was saved of an earlier state of the
+    // thread. Save what the cache does not replace.
+    const held = new Map<string, Read>();
+    for (const [key, { stamp, value }] of saved ?? []) {
+      const id = key.slice(prefix.length);
+      const read = earlier?.get(id);
+      if (!read || read.stamp === stamp)
+        held.set(id, { stamp, session: value, cached: true });
+    }
+    if (saved && !host.usage?.purged)
+      for (const [id, { stamp, session }] of earlier ?? [])
+        if (!held.has(id))
+          host.usage?.save(HARNESS, prefix + id, stamp, session);
+    earlier = new Map([...(earlier ?? []), ...held]);
+  }
   const missingPrompt = (session: SessionUsage | undefined) =>
     session?.observations.some(
       ({ tokens }) =>
@@ -716,9 +744,7 @@ export async function readUsage(
     for (let next = queue.shift(); next; next = queue.shift()) {
       signal.throwIfAborted();
       const threads = [next.thread, ...next.subagents];
-      const stamp = JSON.stringify(
-        threads.map(({ id, path, updatedAt }) => [id, path, updatedAt]),
-      );
+      const stamp = stampOf(next);
       let read = earlier.get(next.thread.id);
       const staleCached =
         read?.stamp === stamp && !!read.cached && missingPrompt(read.session);
@@ -765,7 +791,7 @@ export async function readUsage(
           ({ updatedAt }) => updatedAt * 1000 < startedAt - SETTLE_MS,
         )
       ) {
-        if (refreshed)
+        if (refreshed && !missed)
           host.usage?.save(
             HARNESS,
             prefix + next.thread.id,
@@ -781,6 +807,8 @@ export async function readUsage(
   await Promise.all(Array.from({ length: READERS }, worker));
   // Threads outside this read's range stay for a wider one.
   signal.throwIfAborted();
-  agents.set(agent.key, new Map([...earlier, ...reads]));
+  const kept = new Map([...earlier, ...reads]);
+  if (missed) unrestored.add(kept);
+  agents.set(agent.key, kept);
   return found.sort((a, b) => b.lastAt - a.lastAt);
 }

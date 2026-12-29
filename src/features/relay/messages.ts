@@ -10,7 +10,11 @@ import { attestedOwner } from "../agents/owner-attestation";
 import { hasEventProof } from "./events";
 import type { ProfileQueries } from "./profile-directory";
 import { attachmentMessage, type UploadedAttachment } from "./attachments";
-import { validReactionContent, type CustomEmoji } from "./emoji";
+import {
+  referencedEmoji,
+  validReactionContent,
+  type CustomEmoji,
+} from "./emoji";
 import type { EventTemplate } from "nostr-tools";
 import {
   INVOCATION_INTENT_TAG,
@@ -451,6 +455,9 @@ export function createMessages(
     row: ChannelMessage,
     authorName: string,
     note: string,
+    // Only a send resolves the note's custom emoji: the community catalog may
+    // still be loading, and the preview and copy checks must not wait on it.
+    resolveEmoji = false,
   ) => {
     const original = find(row.id);
     if (
@@ -536,6 +543,11 @@ export function createMessages(
       throw new Error(
         "This message contains an attachment that can’t be forwarded. Copy its link instead.",
       );
+    // The note's own custom emoji come first: a reader keeps the first tag
+    // for a shortcode, and the quote reads its emoji from the snapshot. Every
+    // shortcode in the note counts, so one it can't resolve stays text.
+    const noteEmoji = resolveEmoji ? emojiTags(note) : [];
+    const noteCodes = new Set(referencedEmoji(note));
     const event = {
       kind: 9,
       content: forwardBody(snapshot, note),
@@ -544,11 +556,10 @@ export function createMessages(
         forwardTag(snapshot),
         ...mentionTags(channelId, withDmAgents(channelId, [])),
         ...mediaTags,
-        ...(snapshot.emoji ?? []).map(({ shortcode, url }) => [
-          "emoji",
-          shortcode,
-          url,
-        ]),
+        ...noteEmoji,
+        ...(snapshot.emoji ?? [])
+          .filter(({ shortcode }) => !noteCodes.has(shortcode.toLowerCase()))
+          .map(({ shortcode, url }) => ["emoji", shortcode, url]),
         ...signedMessageTokenTags(),
       ],
     };
@@ -566,6 +577,7 @@ export function createMessages(
     attachments: readonly UploadedAttachment[],
     references: readonly string[],
     picks: MentionPicks,
+    threadTitle = false,
   ) => {
     if (!channelId) throw new Error("A channel is required");
     const message = attachmentMessage(content, attachments, relayOrigin);
@@ -574,6 +586,7 @@ export function createMessages(
       content: text(message.content),
       tags: [
         ["h", channelId],
+        ...(threadTitle ? [["thread-title", "1"]] : []),
         ...mentionTags(channelId, withDmAgents(channelId, mentions)),
         ...referenceTags(references),
         ...pickTags(channelId, mentions, picks),
@@ -697,6 +710,7 @@ export function createMessages(
       recovery?: OutboxRecovery,
       references: readonly string[] = [],
       picks: MentionPicks = {},
+      threadTitle?: boolean,
     ) {
       const out = writer(9, channelId);
       return out.send(
@@ -707,6 +721,7 @@ export function createMessages(
           attachments,
           references,
           picks,
+          threadTitle,
         ),
         ...(recovery ? [recovery] : []),
       );
@@ -719,6 +734,7 @@ export function createMessages(
       attachments: readonly UploadedAttachment[] = [],
       references: readonly string[] = [],
       picks: MentionPicks = {},
+      threadTitle?: boolean,
     ) {
       if (!canWrite(channelId))
         throw new Error("You don’t have write access to this conversation.");
@@ -729,6 +745,7 @@ export function createMessages(
         attachments,
         references,
         picks,
+        threadTitle,
       );
     },
     /** Forward only the reconciled row supplied by an authorized source reader. */
@@ -748,7 +765,7 @@ export function createMessages(
         picks?: MentionPicks;
       },
     ) {
-      const event = prepareForward(channelId, row, authorName, note);
+      const event = prepareForward(channelId, row, authorName, note, true);
       if (options) {
         const root = options.rootId;
         const parent = options.parentId ?? root;
@@ -792,7 +809,6 @@ export function createMessages(
           ...referenceTags(options.references ?? []),
           ...pickTags(channelId, options.mentions ?? [], options.picks ?? {}),
           ...(mediaTarget ? [[MEDIA_TARGET_TAG, mediaTarget]] : []),
-          ...emojiTags(note),
           ...caption.tags,
         ];
         if (byteSize(event) + 160 > OUTBOX_INPUT_MAX_BYTES)

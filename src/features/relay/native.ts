@@ -107,7 +107,7 @@ import {
   type ReadTransport,
   type Signer,
 } from "./transport";
-import { nativeSidebar } from "./native-sidebar";
+import { sidebarHost } from "./native-sidebar";
 import { liveReplayLag } from "./live";
 import { scheduledSendLimits as readScheduledSendLimits } from "./scheduled-sends-protocol";
 import { readApiFailure, type CommunityRefusal } from "./http-admission";
@@ -557,6 +557,12 @@ export async function connectNativeTransport(
   const soloMemberRoleUpdates =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("buzz-solo-member-role");
+  const groups =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes("buzz-groups");
+  const mentionableGroups =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes("buzz-mentionable-groups");
   const artifactSupport =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("nip-ar");
@@ -1079,7 +1085,18 @@ export async function connectNativeTransport(
       });
       return { repository, token };
     },
-    ...nativeSidebar(transport),
+    ...sidebarHost(transport, {
+      decode: (events) =>
+        invoke<Record<string, unknown>>("relay_decode_sidebar", { events }),
+      sign: async (coordinate, payload, createdAt) =>
+        eventDto(
+          await invoke<unknown>("relay_sign_sidebar", {
+            coordinate,
+            payload,
+            createdAt,
+          }),
+        ),
+    }),
     ...(scheduledSendLimits
       ? {
           scheduledSends: {
@@ -1281,6 +1298,8 @@ export async function connectNativeTransport(
       nativeAttachmentUpload(origin, file, signal, progress, usage),
     ...(channelIdentity ? { channelIdentity: true as const } : {}),
     ...(membershipAuthority ? { membershipAuthority: true as const } : {}),
+    ...(groups ? { groups: true as const } : {}),
+    ...(mentionableGroups ? { mentionableGroups: true as const } : {}),
     ...(searchSort ? { searchSort: true as const } : {}),
     ...(directMessageAgents ? { directMessageAgents: true as const } : {}),
     ...(searchFrom ? { searchFrom: true as const } : {}),

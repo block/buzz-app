@@ -55,6 +55,7 @@ import {
   PREVIEW_SOURCE_LIMIT,
 } from "../../features/markdown/plain-text";
 import { dmLabel } from "../inbox/dm-label";
+import { paneFocusTarget } from "../../app/focus-navigation";
 import { ConversationTab } from "./ConversationTab";
 import { TabSlot, useTabNodes } from "./TabHosts";
 import { createPortal, flushSync } from "react-dom";
@@ -71,6 +72,7 @@ import {
   panelTabId,
   threadLoaded,
   rootOfTab,
+  CONVERSATION_TAB,
   selectedTabId,
   tabPane,
   type ConversationTab as Tab,
@@ -320,6 +322,9 @@ export function useConversationTabs({
   );
   const splitTrigger = useRef<HTMLButtonElement>(null);
   const focusSplit = useRef(false);
+  // Closing the pane's tabs leaves no control to return to, so the main
+  // pane's message box takes focus, or its selected tab without one.
+  const focusMain = useRef(false);
   // An opener under a floating pane is inert until the close commits, so its
   // target resolves then. A pane that still covers it keeps focus instead.
   const focusUncovered =
@@ -332,9 +337,12 @@ export function useConversationTabs({
     const uncovered = resolve?.();
     if (resolve && !uncovered?.isConnected) focusSplit.current = true;
     const target = focusSplit.current
-      ? (splitTrigger.current ?? fallbackFocus?.current)
+      ? ((focusMain.current ? paneFocusTarget("main") : undefined) ??
+        splitTrigger.current ??
+        fallbackFocus?.current)
       : uncovered;
     focusSplit.current = false;
+    focusMain.current = false;
     const cover = target?.closest("[inert]");
     if (cover) focusDock(cover.parentElement);
     else target?.focus({ preventScroll: true });
@@ -398,14 +406,18 @@ export function useConversationTabs({
   }
   const selectOpening = useCallback(
     (next: Opening | undefined, pane?: TabPane) => {
-      if (next && (pane ? pane === "main" : inMain(next))) {
+      // Read now, not from the render: pages open tabs from effects that depend
+      // on this, and a tab changing panes must not run them again.
+      const main = (entry: Opening) =>
+        mainPane && entryPane(tabState.getMainEntries(), entry) === "main";
+      if (next && (pane ? pane === "main" : main(next))) {
         tabState.selectMain(panelTabId(next));
         return;
       }
       opening.current = next;
       tabState.select(next ? panelTabId(next) : "thread");
     },
-    [inMain, tabState.select, tabState.selectMain],
+    [mainPane, tabState.getMainEntries, tabState.select, tabState.selectMain],
   );
   const open = useCallback(
     (next: Opening | undefined, append = false, pane?: TabPane) => {
@@ -502,13 +514,16 @@ export function useConversationTabs({
       if (!panelActive(entry)) return false;
       const next = panels.resolve(target);
       if (!next) return false;
+      const candidate = { ...entry, panel: next, target };
       const existing = entryList.current.find(
-        (item) => item.panel === next && item.target === target,
+        (item) => panelTabId(item) === panelTabId(candidate),
       );
       // An open tab takes this panel's context, as a link's does in `open`.
-      const wanted = reopening(existing, { ...entry, panel: next, target });
+      const wanted = reopening(existing, candidate);
       const replacement =
-        existing && sameContext(existing, wanted) ? existing : wanted;
+        existing && existing.target === target && sameContext(existing, wanted)
+          ? existing
+          : wanted;
       if (historyPanel(replacement))
         panelHistory.current.onVisitPanel?.(replacement);
       entryList.current = entryList.current
@@ -544,12 +559,7 @@ export function useConversationTabs({
       panelHistory.current.onClosePanel?.(entry, remaining);
       return;
     }
-    // The conversation remains; the neighbouring main tab takes over.
-    const order = mainTabIds();
-    const index = order.indexOf(tabId(entry));
-    const rest = order.filter((id) => id !== tabId(entry));
-    if (tabState.mainSelected === tabId(entry))
-      tabState.selectMain(rest[Math.min(index, rest.length - 1)]);
+    afterMainClose(tabId(entry));
     panelHistory.current.onClosePanel?.(entry, remaining);
   };
   const drawerContext = useMemo(
@@ -719,15 +729,25 @@ export function useConversationTabs({
       panelHistory.current.onVisitPanel?.(opening.current);
     tabState.select(id);
   };
+  /** The tab a pane shows once `id`, its active one, closes: the last one
+   * viewed there, or its neighbour when none was. */
+  const tabAfterClosing = (id: string, order: readonly string[]) => {
+    const remaining = order.filter((tab) => tab !== id);
+    return (
+      tabState.lastViewed(remaining) ??
+      remaining[Math.min(order.indexOf(id), remaining.length - 1)]
+    );
+  };
+  const afterMainClose = (id: string) => {
+    if (id !== tabState.mainSelected) return;
+    const next = tabAfterClosing(id, [CONVERSATION_TAB, ...mainTabIds()]);
+    tabState.selectMain(next === CONVERSATION_TAB ? undefined : next);
+  };
   const afterClose = (id: string, trigger?: HTMLElement | null) => {
     if (id !== selectedTab) return;
-    const index = rootTabIds.indexOf(id);
-    const remaining = rootTabIds.filter((tab) => tab !== id);
-    selectPanelTab(
-      remaining[Math.min(index, remaining.length - 1)] ?? "",
-      false,
-    );
-    if (!remaining.length) {
+    const next = tabAfterClosing(id, rootTabIds);
+    selectPanelTab(next ?? "", false);
+    if (!next) {
       const resolve = () =>
         trigger?.isConnected ? trigger : fallbackFocus?.current;
       const target = resolve();
@@ -752,13 +772,8 @@ export function useConversationTabs({
       else onCloseThread?.(closing, !!wasActive, last);
     };
     if (closing && tabPane(closing) === "main") {
-      // The conversation remains; neighbours keep their order.
-      const order = mainTabIds();
-      const index = order.indexOf(id);
-      const remaining = order.filter((tabId) => tabId !== id);
-      if (tabState.mainSelected === id)
-        tabState.selectMain(remaining[Math.min(index, remaining.length - 1)]);
-      notify(!remaining.length);
+      afterMainClose(id);
+      notify(mainTabIds().every((tab) => tab === id));
       return;
     }
     afterClose(id);
@@ -1258,21 +1273,56 @@ export function useConversationTabs({
       )
     )
       return false;
+    entryList.current = entryList.current.filter(
+      (entry) => panelTabId(entry) === keep,
+    );
+    opening.current = entryList.current[0];
+    tabState.closeTabs(keep);
+    closedTabs(closing, closingEntries, keep);
+    return true;
+  };
+  const closePane = () => {
+    if (!currentVisit() || navigationSignal?.aborted) return;
+    focusSplit.current = true;
+    tabState.setPaneOpen(false);
+  };
+  // Closes the side pane's tabs, including hidden ones, and leaves tabs
+  // moved to the main pane open.
+  const closeSideTabs = () => {
+    const closing = tabState.tabs.filter((tab) => tabPane(tab) === "side");
+    const closingEntries = tabState.entries.filter((entry) => !inMain(entry));
+    if (
+      !currentVisit() ||
+      navigationSignal?.aborted ||
+      !(
+        closing.length ||
+        closingEntries.length ||
+        tabState.settings ||
+        tabState.thread
+      )
+    )
+      return false;
+    entryList.current = entryList.current.filter(inMain);
+    opening.current = undefined;
+    focusSplit.current = true;
+    focusMain.current = true;
+    tabState.closeSideTabs();
+    closedTabs(closing, closingEntries);
+    return true;
+  };
+  const closedTabs = (
+    closing: readonly Tab[],
+    closingEntries: readonly PanelOpening[],
+    keep?: string,
+  ) => {
+    if (onCloseTabs) return onCloseTabs(closing, closingEntries, keep);
     const addressed = closing.find(
       (tab) =>
         tab.kind === "thread" &&
         routed?.channelId === tab.channelId &&
         routed.messageId === tab.messageId,
     );
-    entryList.current = entryList.current.filter(
-      (entry) => panelTabId(entry) === keep,
-    );
-    opening.current = entryList.current[0];
-    tabState.closeTabs(keep);
-    if (onCloseTabs) onCloseTabs(closing, closingEntries, keep);
-    else if (addressed?.kind === "thread")
-      onCloseThread?.(addressed, false, true);
-    return true;
+    if (addressed?.kind === "thread") onCloseThread?.(addressed, false, true);
   };
 
   /** Whether a tab already shows `entry`'s target. */
@@ -1319,11 +1369,9 @@ export function useConversationTabs({
     selectOpening,
     selectPanelTab,
     afterClose,
-    closePane: () => {
-      if (!currentVisit()) return;
-      focusSplit.current = true;
-      tabState.setPaneOpen(false);
-    },
+    closePane,
+    /** The pane's close button: closes its tabs, or hides a pane without any. */
+    closeSidePane: () => closeSideTabs() || closePane(),
     closeTab,
     closeAllTabs: () => closeTabsExcept(),
     closeOtherTabs: (id: string) => closeTabsExcept(id),

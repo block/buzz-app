@@ -1,4 +1,5 @@
 import { promptSections } from "../../features/agents/activity-transcript";
+import { HOST_STOPPED_REPORT } from "../../features/agents/failure-words";
 import { openVoice } from "./voice";
 import { Context } from "@deepseek-ai/cordis";
 import { matchFilters } from "nostr-tools/filter";
@@ -16359,4 +16360,36 @@ it("runs a workflow turn on a session signed in as the agent itself", async () =
   await run;
   await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
   await f.complete();
+});
+
+it("says once in a thread that the stopping host dropped mentions it won't resume", async () => {
+  for (const stopped of [undefined, "warn"] as const) {
+    const f = fixture();
+    const other = "e".repeat(64);
+    try {
+      for (const [content, thread, hostStop] of [
+        ["@Codex first", root, stopped],
+        ["@Codex also", root, stopped],
+        ["@Codex elsewhere", other, "resume"],
+      ] as const)
+        await f.runtime.run({
+          ...f.delivery(content, thread),
+          hostStop: () => hostStop,
+        });
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+      await f.runtime.retire(pubkey);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const posted = f.publish.mock.calls.map(
+        ([event]) => event as { content: string; tags: string[][] },
+      );
+      // Not the thread it resumes in, nor when the host didn't stop.
+      expect(posted.map(({ content }) => content)).toEqual(
+        stopped ? [HOST_STOPPED_REPORT] : [],
+      );
+      if (stopped)
+        expect(posted[0]?.tags).toContainEqual(["e", root, "", "reply"]);
+    } finally {
+      f.runtime.dispose();
+    }
+  }
 });

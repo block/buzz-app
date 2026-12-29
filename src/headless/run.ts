@@ -316,7 +316,7 @@ export async function run(root: string) {
     process.once("SIGINT", resolve);
   });
   // Stopping the host interrupts its turns rather than ending them.
-  if (resumes) agentRestartControls(service).keepInterrupted();
+  agentRestartControls(service).stopping(resumes);
   await Promise.all(stops.map((stop) => stop()));
   await ctx.fiber.dispose();
 }

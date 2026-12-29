@@ -917,6 +917,8 @@ export type TurnPlace = Readonly<
   { channel: string } & ({ topLevel: true } | { root: string })
 >;
 
+/** What a stopping host does with a mention it cut off. */
+export type HostStop = "resume" | "warn";
 export type Delivery<Config = unknown> = Readonly<{
   trigger: Trigger;
   session?: AgentSessionAssociation;
@@ -990,10 +992,12 @@ export type Delivery<Config = unknown> = Readonly<{
    * harness lost its own connection); `{ ok: true, stopped: true }` says the
    * owner's Stop ended its turn. */
   workingUntil(done: PromiseLike<unknown>): void;
-  /** Whether the stopping host keeps this mention to resume at its next
-   * start, asked when the harness would report its turn failed: one that is
-   * kept resumes, so its failure isn't posted. */
-  keptToResume?(): boolean;
+  /** Asked when the harness would report this mention's turn failed, or as
+   * it is retired: whether the stopping host cut it off. "resume": it is kept
+   * to resume at the host's next start, so nothing is posted; "warn": it
+   * isn't, so the harness posts `HOST_STOPPED_REPORT` instead of its error.
+   * Undefined in any other case, such as the owner's Stop. */
+  hostStop?(): HostStop | undefined;
   /** Optional presentation evidence supplied by the harness, not inferred by the UI. */
   /** `origin` is "buzz" only for a call the harness knows is a Buzz tool. */
   step?(tool: string, target?: string, origin?: StepOrigin): void;

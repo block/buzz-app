@@ -59,7 +59,7 @@ vi.mock("../features/agents/service", () => ({
     types = () => [];
     headlessConfig = () => ({ home: () => "", store: {}, setTeams: () => {} });
   },
-  agentRestartControls: () => ({ keepInterrupted: () => {} }),
+  agentRestartControls: () => ({ stopping: () => {} }),
   connectAgent: () => () => {},
 }));
 for (const harness of ["goose", "codex", "claude-code", "pi"])

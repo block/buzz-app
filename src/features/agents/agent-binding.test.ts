@@ -12,6 +12,7 @@ import { setAutoResumes } from "./auto-resume";
 import { INTERRUPTED_PREFIX } from "./interrupted";
 import { MENTIONS, readCheckpoints, streamKey } from "./catch-up";
 import { agentRestartControls, connectAgent } from "./service";
+import type { Delivery, HostStop } from "./types";
 import { setup } from "./service-setup";
 import {
   bot,
@@ -1040,11 +1041,11 @@ type Ending =
  * reads its second before A arrives, and the replay comes before the
  * restarted listener registers, with C already in history. */
 let restarts = 0;
-/** What A's `keptToResume` said while its host still ran (`running`), once
+/** What A's `hostStop` said while its host still ran (`running`), once
  * its stopping host had disconnected it (`stopping`), and when a resumed A
  * was stopped again (`again`). */
 let keptAnswers: Partial<
-  Record<"running" | "stopping" | "again", boolean | undefined>
+  Record<"running" | "stopping" | "again", HostStop | undefined>
 > = {};
 async function restartedHost(
   ending: Ending,
@@ -1090,7 +1091,7 @@ async function restartedHost(
   };
   let finish: (result?: unknown) => void = () => {};
   keptAnswers = {};
-  let current: { keptToResume?(): boolean } | undefined;
+  let current: Pick<Delivery, "hostStop"> | undefined;
   const hold = (run: Awaited<ReturnType<typeof setup>>["run"]) =>
     run.mockImplementation((delivery) => {
       delivery.interruptible?.(async () => {});
@@ -1171,10 +1172,12 @@ async function restartedHost(
     await first.ctx.fiber.dispose();
   } else {
     // As the host does, it keeps them only with auto-resume on.
-    if (ending !== "forgotten" && (resumes || ending !== "failed in grace"))
-      agentRestartControls(first.service).keepInterrupted();
+    if (ending !== "forgotten")
+      agentRestartControls(first.service).stopping(
+        resumes || ending !== "failed in grace",
+      );
     // A failure now, before the host retires it, is a real one.
-    keptAnswers.running = current?.keptToResume?.();
+    keptAnswers.running = current?.hostStop?.();
     if (ending === "finished in grace") {
       // Its connection is gone before A finishes.
       disconnect();
@@ -1192,7 +1195,7 @@ async function restartedHost(
       // Its harness reports A failed in the grace, as Claude Code and goose
       // do, asking first whether the stopping host keeps it.
       disconnect();
-      keptAnswers.stopping = current?.keptToResume?.();
+      keptAnswers.stopping = current?.hostStop?.();
       finish({ ok: false, error: "The session was closed" });
       await settle();
     }
@@ -1208,10 +1211,10 @@ async function restartedHost(
     await vi.waitFor(() => expect(ids(second.run)).toContain("a"));
     second.mine.fake.emit({ events: [c] });
     await settle();
-    agentRestartControls(second.service).keepInterrupted();
+    agentRestartControls(second.service).stopping(true);
     // A, still running, is interrupted again.
     second.disconnect();
-    keptAnswers.again = current?.keptToResume?.();
+    keptAnswers.again = current?.hostStop?.();
     await settle();
     await second.ctx.fiber.dispose();
     last = await restart(restartPath, [a, b, c]);
@@ -1268,15 +1271,15 @@ it("resumes a host's running and waiting mentions after it stops, when kept", as
   expect(await restartedHost("kept")).toEqual(["a", "b", "c"]);
 });
 
-it("tells a harness a mention is kept to resume only when its stopping host keeps it", async () => {
+it("tells a harness whether its stopping host keeps a mention it cut off", async () => {
   expect(await restartedHost("failed in grace")).toEqual(["a", "b", "c"]);
-  expect(keptAnswers).toMatchObject({ running: false, stopping: true });
+  expect(keptAnswers).toMatchObject({ running: undefined, stopping: "resume" });
   // Auto-resume off: nothing is kept, so its failure posts.
   expect(await restartedHost("failed in grace", false)).toEqual(["c"]);
-  expect(keptAnswers.stopping).toBe(false);
+  expect(keptAnswers.stopping).toBe("warn");
   // Resumed once and stopped again, it isn't resumed a second time.
   await restartedHost("kept twice");
-  expect(keptAnswers.again).toBe(false);
+  expect(keptAnswers.again).toBe("warn");
 });
 
 it("forgets a host's stopped mentions unless it keeps them", async () => {

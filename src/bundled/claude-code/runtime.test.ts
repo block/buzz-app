@@ -1,4 +1,5 @@
 import { claudeConfigRead, claudeSnapshot } from "./inherited";
+import { HOST_STOPPED_REPORT } from "../../features/agents/failure-words";
 import type { SectionChoices } from "../../features/agent-harness/sections/choices";
 import { createHash } from "node:crypto";
 import { matchFilters } from "nostr-tools/filter";
@@ -7853,29 +7854,31 @@ it("runs a workflow turn on a session signed in as the agent itself", async () =
   expect(f.claudes().some((process) => process.prompts.length)).toBe(true);
 });
 
-it("posts no failure for a turn the stopping host keeps to resume, and posts it otherwise", async () => {
-  for (const kept of [true, false]) {
-    const mention = message("2", "@Claude look", {
+it("says a stopping host cut a turn off once where it replies, nothing when it resumes, and the failure otherwise", async () => {
+  const root = message("1", "a thread");
+  const mention = (id: string) =>
+    message(id, "@Claude look", {
       tags: [
         ["h", channel],
+        ["e", root.id, "", "reply"],
         ["p", self],
       ],
     });
-    const f = setup([mention], { hold: true });
-    await f.deliver(
-      { type: "mention", event: mention },
-      { keptToResume: () => kept },
-    );
+  for (const stopped of [undefined, "resume", "warn"] as const) {
+    const [first, second] = [mention("2"), mention("3")];
+    const f = setup([root, first, second], { hold: true });
+    for (const event of [first, second])
+      await f.deliver({ type: "mention", event }, { hostStop: () => stopped });
     await flush(10);
-    f.claudes()
-      .find((process) => process.prompts.length)
-      ?.exit(143);
-    await Promise.all(f.workingUntil.mock.calls.map(([done]) => done));
-    await flush(10);
-    expect(
-      f.published
-        .filter(({ kind }) => kind === 9)
-        .map(({ content }) => content),
-    ).toEqual(kept ? [] : [expect.stringContaining("I couldn't finish that")]);
+    for (const process of f.claudes())
+      if (process.prompts.length) process.exit(143);
+    await flush(20);
+    const posted = f.published
+      .filter(({ kind }) => kind === 9)
+      .map(({ content }) => content);
+    // Both mentions fail: one warning for the thread.
+    if (stopped === "warn") expect(posted).toEqual([HOST_STOPPED_REPORT]);
+    else if (stopped === "resume") expect(posted).toEqual([]);
+    else expect(posted[0]).toContain("I couldn't finish that: ");
   }
 });

@@ -21,6 +21,7 @@ import type {
   AgentHandle,
   RegisteredAgentType,
   SessionPlace,
+  HostStop,
   Trigger,
   TurnPlace,
   Agents,
@@ -1275,6 +1276,7 @@ export class AgentRunners {
   /** Set as a host that resumes interrupted turns stops: what its stop
    * cancels stays interrupted, to resume at the next start. */
   private keepingInterrupted = false;
+  private hostStopping = false;
   private pendingWakeClaims = 0;
   private readonly workingListeners = new Set<() => void>();
   constructor(private readonly host: RunnerHost) {
@@ -2237,6 +2239,12 @@ export class AgentRunners {
    * host stops, so they resume as after a crash. */
   keepInterrupted() {
     this.keepingInterrupted = true;
+  }
+  /** As the host stops: its agents leaving `running` now were cut off by
+   * it, and with `keep` their turns resume at its next start. */
+  stopping(keep: boolean) {
+    this.hostStopping = true;
+    if (keep) this.keepInterrupted();
   }
   /** Retires every runner, as when the host stops. */
   clear() {
@@ -6392,7 +6400,7 @@ export class AgentRunners {
         signal,
         ...(job.guardedWake ? { accepted: job.guardedWake.accepted } : {}),
         workingUntil: working.hold,
-        keptToResume: working.keptToResume,
+        hostStop: working.hostStop,
         ...(job.work
           ? {
               ignored: (refusal?: MentionRefusal) => job.work?.remove(refusal),
@@ -7159,18 +7167,26 @@ export class AgentRunners {
         return resumable ? this.unmark(runner.key, [resumable]) : undefined;
       },
       undelivered: () => undelivered,
-      /** The stopping host keeps it to resume at its next start: no longer
-       * running while kept, still saved, and not yet resumed once. Its
-       * runner outlives the shutdown grace, in which harnesses report. */
-      keptToResume: () =>
-        this.keepingInterrupted &&
-        !this.host.agent(runner.key) &&
-        !!resumable &&
-        !resumed &&
-        !ownerStopped &&
-        trigger.type === "mention" &&
-        this.turns[runner.key]?.[resumable] !== undefined &&
-        this.autoResumable(agent, trigger.event),
+      /** Whether the stopping host cut this mention off, asked once it left
+       * `running`: its runner outlives the shutdown grace, in which harnesses
+       * report. "resume" when it is kept to resume at the next start: still
+       * saved and not yet resumed once. */
+      hostStop: (): HostStop | undefined => {
+        if (
+          !this.hostStopping ||
+          this.host.agent(runner.key) ||
+          trigger.type !== "mention" ||
+          ownerStopped
+        )
+          return undefined;
+        return this.keepingInterrupted &&
+          resumable &&
+          !resumed &&
+          this.turns[runner.key]?.[resumable] !== undefined &&
+          this.autoResumable(agent, trigger.event)
+          ? "resume"
+          : "warn";
+      },
       /** Settles once the run and all it handed off have, or it is retired. */
       settled,
       hold(pending: PromiseLike<unknown>) {

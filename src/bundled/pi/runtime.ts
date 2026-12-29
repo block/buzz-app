@@ -60,7 +60,10 @@ import {
   workflowOf,
 } from "../../features/agents/owner-attestation";
 import { compactAt } from "../../features/agents/compact-at";
-import { failureTags } from "../../features/agents/failure-words";
+import {
+  failureTags,
+  HOST_STOPPED_REPORT,
+} from "../../features/agents/failure-words";
 import { type AgentKey, pubkeyOf } from "../../features/agents/membership";
 import {
   conversationFolder,
@@ -230,6 +233,8 @@ type Receipt = Pick<Delivery, "step" | "acknowledged" | "superseded"> & {
   published?: () => void;
   /** Its destination got a final reply in a run spanning destinations. */
   answered?: boolean;
+  /** Whether the stopping host cut its mention off (`Delivery.hostStop`). */
+  hostStop?: Delivery["hostStop"];
   /** Its prompt, built when Pi is ready to submit it: with the instructions
    * a new run takes, unless it `steers` the conversation's run. */
   prompt?: (
@@ -435,11 +440,26 @@ export class PiRuntime {
     const entry = this.agents.get(pubkey);
     if (entry) {
       entry.closed = true;
+      this.reportHostStop(entry);
     }
     this.agents.delete(pubkey);
     this.mcpSent.delete(pubkey);
     clearMcpFailures(pubkeyOf(pubkey));
     await this.pi.retire(pubkey);
+  }
+
+  /** Says, once where each would reply, that the stopping host dropped the
+   * mentions it won't resume and Pi had not answered. Posted before Pi
+   * closes, which a slow close cannot hold up. */
+  private reportHostStop(entry: Entry) {
+    const owed = new Map<string, Where>();
+    for (const { where, answered, hostStop } of entry.receipts.values())
+      if (where && !answered && hostStop?.() === "warn")
+        owed.set(`${where.channel}/${where.topLevel ? "" : where.root}`, where);
+    const { handle } = entry;
+    if (handle)
+      for (const where of owed.values())
+        void this.report(handle, where, "", HOST_STOPPED_REPORT);
   }
 
   /** Brings the runtime in line with this type's agents. A removed one's
@@ -786,6 +806,7 @@ export class PiRuntime {
       interruptible,
       gateway,
       gatewayFallback,
+      hostStop,
     } = delivery;
     // Unaddressed watches and timers come as standalone turns (`runOnce`).
     if (
@@ -995,6 +1016,7 @@ export class PiRuntime {
         scope: topLevel ? channel : root,
         where,
         solo,
+        ...(hostStop ? { hostStop } : {}),
         prompt: async (steers = false) => {
           // Read once Pi is ready to submit, past any wait: a new run takes
           // the section choices current now, for its instructions and its
@@ -2000,11 +2022,12 @@ export class PiRuntime {
     agent: AgentHandle,
     { channel, root, topLevel }: Where,
     error: string,
+    content = `⚠️ I couldn't finish that: ${error.slice(0, 500)}`,
   ) {
     return agent
       .publish({
         kind: 9,
-        content: `⚠️ I couldn't finish that: ${error.slice(0, 500)}`,
+        content,
         tags: [
           ...replyTags(channel, topLevel ? undefined : root),
           ["p", agent.owner],

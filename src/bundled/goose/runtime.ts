@@ -50,7 +50,10 @@ import {
   type TurnResult,
 } from "../../features/agents/service";
 import { compactAt } from "../../features/agents/compact-at";
-import { failureTags } from "../../features/agents/failure-words";
+import {
+  failureTags,
+  HOST_STOPPED_REPORT,
+} from "../../features/agents/failure-words";
 import { launchModel } from "../../features/agents/model-routes";
 import { workflowOf } from "../../features/agents/owner-attestation";
 import {
@@ -953,7 +956,7 @@ export class GooseRuntime {
       effort,
       route: chooseModel,
       synced,
-      keptToResume,
+      hostStop,
       workingUntil,
       current,
       wakeText,
@@ -1374,9 +1377,18 @@ export class GooseRuntime {
         if (result.undelivered) agent.restoreNotes?.(channel, notes, noteRoot);
         // Of the messages one turn answered, only one has its error. An
         // answer goose wrote without `send` stays in local activity.
-        // A turn the stopping host keeps resumes, so it hasn't failed.
-        if (result.error !== undefined && !keptToResume?.())
-          return this.report(agent, channel, event, result.error, topLevel);
+        if (result.error === undefined) return;
+        // A turn the stopping host cut off resumes, or says why it stopped.
+        const stopped = hostStop?.();
+        if (stopped === "resume") return;
+        return this.report(
+          agent,
+          channel,
+          event,
+          result.error,
+          topLevel,
+          stopped && HOST_STOPPED_REPORT,
+        );
       })
       .catch((error) => console.warn("goose turn failed", error))
       .finally(() => this.notify());
@@ -1974,15 +1986,12 @@ export class GooseRuntime {
     event: EventData,
     error: string,
     topLevel: boolean,
+    content = `⚠️ I couldn't finish that: ${this.explain(error.slice(0, 500))}`,
   ) {
-    return this.post(
-      agent,
-      channel,
-      event,
-      `⚠️ I couldn't finish that: ${this.explain(error.slice(0, 500))}`,
-      topLevel,
-      [["p", agent.owner], ...failureTags(error)],
-    );
+    return this.post(agent, channel, event, content, topLevel, [
+      ["p", agent.owner],
+      ...failureTags(error),
+    ]);
   }
 
   /** Replies as the agent in the event's thread, or at a Solo chat's top

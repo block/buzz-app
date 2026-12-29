@@ -1,3 +1,4 @@
+import { HOST_STOPPED_REPORT } from "../../features/agents/failure-words";
 import {
   RESUMED_PROMPT,
   TOP_LEVEL_MENTION_PROMPT,
@@ -6195,4 +6196,49 @@ it("runs a turn on a session signed in as the agent itself", async () => {
   ready.resolve();
   await turn.run;
   expect(f.host.requests("deliver")).toHaveLength(1);
+});
+
+it.each([undefined, "resume", "warn"] as const)(
+  "says once where it replies that a stopping host dropped a mention, before the host closes (%s)",
+  async (stopped) => {
+    const closing = deferred<unknown>();
+    const f = setup({ abort: () => ({}), close: () => closing.promise });
+    const turns = ["2", "3"].map((id) =>
+      f.deliver(
+        { type: "mention", event: reply(id, "@Pi look") },
+        { hostStop: () => stopped },
+      ),
+    );
+    for (const turn of turns) await turn.run;
+    const retired = f.runtime.retire(self);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(f.published.map(({ content }) => content)).toEqual(
+      stopped === "warn" ? [HOST_STOPPED_REPORT] : [],
+    );
+    closing.resolve({});
+    await retired;
+  },
+);
+
+it("says nothing for a mention already answered as the host stops", async () => {
+  const closing = deferred<unknown>();
+  const answered = deferred<unknown>();
+  const f = setup({
+    wait: () => answered.promise,
+    abort: () => ({}),
+    close: () => closing.promise,
+  });
+  const turn = f.deliver(
+    { type: "mention", event: reply("2", "@Pi look") },
+    { hostStop: () => "warn" },
+  );
+  await turn.run;
+  answered.resolve({ status: "done", answer: 5, text: "Done." });
+  await f.settled(turn);
+  const before = f.published.length;
+  const retired = f.runtime.retire(self);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(f.published.slice(before)).toEqual([]);
+  closing.resolve({});
+  await retired;
 });

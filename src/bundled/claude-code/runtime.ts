@@ -22,7 +22,10 @@ import {
 } from "../../features/agent-harness/session-scope";
 import { protectionTranscript } from "./protection-transcript";
 import { compactAt } from "../../features/agents/compact-at";
-import { failureTags } from "../../features/agents/failure-words";
+import {
+  failureTags,
+  HOST_STOPPED_REPORT,
+} from "../../features/agents/failure-words";
 import { launchModel, routeOf } from "../../features/agents/model-routes";
 import type { PRESET } from "../../features/agents/recommended";
 import { fileStore } from "../../features/agents/state";
@@ -397,6 +400,8 @@ let swept: Promise<void> | undefined;
 export class ClaudeRuntime {
   private disposed = false;
   private readonly confirmedRemote = new Set<AgentKey>();
+  /** Where a stopping host's warning was posted, once for each place. */
+  private readonly hostStopped = new Set<string>();
   private readonly remote = new Map<
     string,
     {
@@ -1544,7 +1549,7 @@ export class ClaudeRuntime {
       route: chooseModel,
       synced,
       team,
-      keptToResume,
+      hostStop,
       workingUntil,
       current,
       wakeText,
@@ -2032,9 +2037,25 @@ export class ClaudeRuntime {
     );
     this.notify();
     this.watch(done, async (error) => {
-      // A turn the stopping host keeps resumes, so it hasn't failed.
-      if (error && !keptToResume?.())
-        await this.report(agent, channel, event, error, topLevel, route);
+      if (!error) return;
+      // A turn the stopping host cut off resumes, or says why it stopped once
+      // where it would reply: Claude fails every mention its turn took in.
+      const stopped = hostStop?.();
+      if (stopped === "resume") return;
+      if (stopped === "warn") {
+        const where = `${agent.key}:${channel}:${topLevel ? "" : (route?.parent ?? threadReference(event)?.rootId ?? event.id)}`;
+        if (this.hostStopped.has(where)) return;
+        this.hostStopped.add(where);
+      }
+      await this.report(
+        agent,
+        channel,
+        event,
+        error,
+        topLevel,
+        route,
+        stopped && HOST_STOPPED_REPORT,
+      );
     });
     if (solo && named && settings.scope !== "community")
       void this.offerTitle(done, agent.key, key, settings.workspace, named);
@@ -2404,11 +2425,12 @@ export class ClaudeRuntime {
     error: string,
     topLevel: boolean,
     route?: InvocationSubthread,
+    content = `⚠️ I couldn't finish that: ${this.explain(error.slice(0, 500))}`,
   ) {
     return agent
       .publish({
         kind: 9,
-        content: `⚠️ I couldn't finish that: ${this.explain(error.slice(0, 500))}`,
+        content,
         tags: [
           ...(topLevel
             ? replyTags(channel)

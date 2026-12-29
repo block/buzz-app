@@ -1,4 +1,5 @@
 import { assignConversationFolder } from "../../features/agents/conversation-folders";
+import { HOST_STOPPED_REPORT } from "../../features/agents/failure-words";
 import { messageTokenTags } from "../../features/messages/message-tokens";
 import { memoryStorage } from "../../features/agents/test-fakes";
 import { workspaceCanvas } from "../../features/solo/workspace";
@@ -8235,20 +8236,25 @@ it.each(["thread"] as const)(
   },
 );
 
-it("posts no failure for a turn the stopping host keeps to resume, and posts it otherwise", async () => {
-  for (const kept of [true, false]) {
+it("says a stopping host cut a turn off, nothing when it resumes, and the failure otherwise", async () => {
+  for (const stopped of [undefined, "resume", "warn"] as const) {
     const f = setup({ hold: true, scope: "channel" });
     f.agent.query.mockResolvedValue([message("1", "threaded work")]);
     try {
       await f.deliver(message("1", "threaded work"), {
-        keptToResume: () => kept,
+        hostStop: () => stopped,
       });
       await vi.waitFor(() => expect(f.goose()?.turns).toHaveLength(1));
       await f.runtime.retire(f.agent.key);
-      await vi.waitFor(() =>
-        expect(f.published.map((post) => post.content)).toEqual(
-          kept ? [] : ["⚠️ I couldn't finish that: The session was closed"],
-        ),
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(f.published.map((post) => post.content)).toEqual(
+        stopped === "resume"
+          ? []
+          : [
+              stopped === "warn"
+                ? HOST_STOPPED_REPORT
+                : "⚠️ I couldn't finish that: The session was closed",
+            ],
       );
     } finally {
       f.runtime.dispose();

@@ -89,7 +89,10 @@ import { isRetryableRead } from "../../features/relay/read-retry";
 import { threadReference } from "../../features/relay/thread-reference";
 import type { ChannelLabel } from "../../features/channels/channel-icon";
 import { appClient, readFile } from "../../buzz-mcp/app-client";
-import { failureTags } from "../../features/agents/failure-words";
+import {
+  failureTags,
+  HOST_STOPPED_REPORT,
+} from "../../features/agents/failure-words";
 import {
   CommunityTools,
   replyTags,
@@ -248,6 +251,7 @@ type Request = {
   answered: (stopped?: boolean) => void;
   /** A failed final delivery stays pending until this request gets a reply. */
   finalDelivery?: Error | true;
+  hostStop?: Delivery["hostStop"];
   step?: (tool: string, target?: string, origin?: "buzz") => void;
   action?: Delivery["action"];
   acknowledged?: (input?: Readonly<{ steering?: true }>) => void;
@@ -1594,6 +1598,8 @@ export class CodexRuntime {
     this.envReads.delete(agent);
     const actions = [...(this.actions.get(agent) ?? [])];
     for (const action of actions) action.abort.abort();
+    const live = this.entries.get(agent);
+    if (live) this.reportHostStop(live);
     entry?.abort.abort();
     if (entry) this.stopped.set(agent, entry);
     this.entries.delete(agent);
@@ -3244,6 +3250,7 @@ export class CodexRuntime {
       ...(delivery.effort ? { effort: delivery.effort } : {}),
       ...(delivery.route ? { route: delivery.route } : {}),
       ...(delivery.synced ? { synced: delivery.synced } : {}),
+      ...(delivery.hostStop ? { hostStop: delivery.hostStop } : {}),
       activityScope: topLevel
         ? channelId
         : (route?.parent ??
@@ -4250,6 +4257,28 @@ export class CodexRuntime {
         ),
       ),
     );
+  }
+  /** Says, once where each would reply, that the stopping host dropped the
+   * mentions it won't resume: those running, unanswered, and those waiting.
+   * Posted as it retires them, while it can still publish. */
+  private reportHostStop(entry: Entry) {
+    const owed = new Map<string, Request>();
+    for (const { active, queued } of entry.lanes.values())
+      for (const request of [
+        ...(active && !active.finished && !active.stopped
+          ? active.requests.filter((taken) => taken.finalDelivery !== true)
+          : []),
+        ...queued.map((next) => next.request),
+      ])
+        if (request.hostStop?.() === "warn")
+          owed.set(
+            `${request.conversation.channelId}/${request.replyRoot ?? ""}`,
+            request,
+          );
+    for (const request of owed.values())
+      void this.publish(request, HOST_STOPPED_REPORT).catch((failure) =>
+        console.warn("Codex could not say the host stopped", failure),
+      );
   }
   private publish(request: Request, content: string) {
     if (request.unaddressed) return Promise.resolve();

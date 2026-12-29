@@ -397,7 +397,9 @@ function Details({ backup }: { backup: BackupDto }) {
                 restores; those repositories come back as broken as they were.
                 Restore runs offline. The relay's database schema must match the
                 backup's, so the safest choice is the Buzz version that made it
-                ({backup.buzzVersion}).
+                ({backup.buzzVersion}). If the relay uses a read replica, remove
+                READ_DATABASE_URL before you restore. Set it back only for a
+                caught-up replica of the restored database.
               </p>
               <p className="text-body-sm text-secondary">
                 On Compose, the command verifies the backup, asks before

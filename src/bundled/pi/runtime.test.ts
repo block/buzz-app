@@ -2553,27 +2553,44 @@ it.each([
 
 it("keeps a run a live request shares when a Pi child that stopped mid-run is back on buzz-agent-host", async () => {
   const again = reply("2", "@Pi again");
-  // A's run, which used its retry, and B's input, which steers it.
+  // A's run, whose retry is spent, which B's input steers; and one elsewhere
+  // that no live request needs.
   const stale = { submission: 41, conversation: 5, request: "d".repeat(64) };
-  const live = { submission: 42, conversation: 5, request: again.id };
-  // A run elsewhere that no live request needs still ends.
+  const live = { submission: 1, conversation: 5, request: again.id };
   const other = { submission: 43, conversation: 6, request: "e".repeat(64) };
-  const { host, desktop, deliver } = setup({
+  let hosts = 0;
+  const { host, desktop, deliver, settled } = setup({
+    deliver: () => ({ submission: 1, conversation: 5 }),
     unfinished: () => ({
-      submissions: [stale, live, other].map((one) => ({
-        ...one,
-        context: { channel, root: root.id },
-      })),
+      submissions:
+        hosts === 0
+          ? []
+          : [stale, live, other].map((one) => ({
+              ...one,
+              context: { channel, root: root.id },
+            })),
     }),
+    // The first child stops with B taken; the next one finishes it.
+    wait: (_params, process) => {
+      if (++hosts === 1) {
+        queueMicrotask(() => process.exit(1, "Killed\n"));
+        return new Promise(() => {});
+      }
+      return { status: "done", answer: 5, text: "Done." };
+    },
   });
   desktop.headless = true;
-  await deliver({ type: "mention", event: again }).run;
-  expect(host.requests("drop").map((item) => item.params)).toEqual([
+  const turn = deliver({ type: "mention", event: again });
+  await turn.run;
+  await expect(settled(turn)).resolves.toEqual({ ok: true });
+  expect(host.processes).toHaveLength(2);
+  const back = host.processes[1]?.requests ?? [];
+  expect(back.filter((r) => r.method === "drop").map((r) => r.params)).toEqual([
     { agent: self, submissions: [{ submission: 43, conversation: 6 }] },
   ]);
-  expect(host.requests("abort").map((item) => item.params)).toEqual([
-    { agent: self, conversation: 6 },
-  ]);
+  expect(back.filter((r) => r.method === "abort").map((r) => r.params)).toEqual(
+    [{ agent: self, conversation: 6 }],
+  );
 });
 
 it("reads a file a run an earlier app left names from its folder while Buzz reconnects", async () => {

@@ -384,8 +384,8 @@ function roomFollowOffset(element: HTMLElement, gap: number | undefined) {
 }
 
 /** Keeps a following reader at the end when layout below the list moves it.
- * Virtua reads a plain scroll as the reader's and unmounts the rows buffered
- * behind it until idle mounts them again; announced, it keeps them. */
+ * Virtua reads a plain scroll as the reader's and takes its direction, which
+ * decides which resized rows move the reading position; announced, it does not. */
 function followLayout(element: HTMLElement, top: number) {
   const before = element.scrollTop;
   element.scrollTop = top;
@@ -3497,12 +3497,25 @@ function Timeline({
           // size the slot like an average row until it mounts, so a page of
           // folded rows lands too tall and shrinks under the reader.
           emptyItem={(index) => {
-            const id = rows[index]?.id;
+            const row = rows[index];
+            if (
+              !row ||
+              row.id === newMessageBoundaryId ||
+              !(foldedActivity.has(row.id) || containedOwners.has(row.id))
+            )
+              return false;
+            const disclosure = disclosures.get(row.id);
+            if (!disclosure) return true;
+            // A closed gutter mark sits beside the message after it. Its own
+            // row has height only for what it shows above the mark: an open
+            // tray, the people who joined, the first line of a day.
+            const before = rows[index - 1];
             return (
-              !!id &&
-              (foldedActivity.has(id) || containedOwners.has(id)) &&
-              !disclosures.has(id) &&
-              id !== newMessageBoundaryId
+              "gutter" in disclosure &&
+              !disclosure.expanded &&
+              !disclosure.memberships.length &&
+              !!before &&
+              calendarDay(before.createdAt) === calendarDay(row.createdAt)
             );
           }}
           startAtBottom={

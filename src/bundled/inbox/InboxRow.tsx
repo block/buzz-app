@@ -10,6 +10,7 @@ import { channelText } from "../../features/channels/channel-icon";
 import type { ChannelSummary, Profile } from "../../features/relay/contracts";
 import {
   hasUnread,
+  rowPreviewMentions,
   senderKey,
   type InboxItem,
   type InboxSender,
@@ -474,7 +475,7 @@ function ReactionRow({
                 authorId: item.message.authorId,
                 content: item.message.content,
               }}
-              mentions={item.message}
+              mentions={rowPreviewMentions(item.message)}
               session={session}
             />
           </span>

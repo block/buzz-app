@@ -1799,7 +1799,6 @@ export function WorkflowLanding({
   onSelect,
   view,
   onViewFail,
-  besideViews = false,
 }: {
   /** Live identity names; offline diagnostic fixtures use public-key labels. */
   session?: RelaySession | undefined;
@@ -1819,8 +1818,6 @@ export function WorkflowLanding({
   /** A plugin's view to show in place of the cards. */
   view?: RegisteredWorkflowPageView | undefined;
   onViewFail?: (view: RegisteredWorkflowPageView) => void;
-  /** Whether the page shows its view switcher above this list. */
-  besideViews?: boolean;
   /** Absent when no channel can take a new workflow here. */
   onCreate?: (() => void) | undefined;
   onDelete: (definition: WorkflowDefinition) => void;
@@ -2289,8 +2286,7 @@ export function WorkflowLanding({
             </>
           ) : (
             <AnimatePresence
-              // Cards already on screen would stay offset when the switcher moves them.
-              key={`${purgeGeneration}/${sort}/${besideViews}`}
+              key={`${purgeGeneration}/${sort}`}
               custom={channelIds}
               initial={false}
               mode="popLayout"

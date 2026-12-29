@@ -8,14 +8,18 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { prefixSearchable, searchDebounce } from "../../shared/search-debounce";
+import { prefixSearchText, searchDebounce } from "../../shared/search-debounce";
 import { objectBody } from "../../features/relay/body";
+import { readLatestEdits } from "../../features/relay/latest-edits";
 import {
   sentFromThread,
   threadReference,
 } from "../../features/relay/thread-reference";
-import { imetaAttachmentUrls } from "../../features/relay/fold";
-import { projectMarkdownAttachments } from "../../features/relay/message-content";
+import { readForward } from "../../features/relay/forwarded-message";
+import {
+  imetaAttachmentUrls,
+  projectMessageBody,
+} from "../../features/relay/fold";
 import type { PreviewMentions } from "../../features/messages/PreviewText";
 import { readTeamMentions } from "../../features/relay/team-mentions";
 import type { RelaySession } from "../../features/relay/session";
@@ -69,11 +73,13 @@ export type SearchMessage = Readonly<{
  * search resolves hit channels only for these (see the relay session). */
 export const SEARCH_KINDS = [9, 40002, 40008];
 
-/** An indexed event's readable text. */
+/** A message event's readable text. */
 export function eventText(event: { kind: number; content: string }) {
   if (event.kind !== 40002) return event.content;
   const body = objectBody(event.content);
-  return typeof body?.content === "string" ? body.content : "Agent message";
+  // An edit of agent output can be plain text, as message rows read it.
+  if (!body) return event.content;
+  return typeof body.content === "string" ? body.content : "Agent message";
 }
 
 type IndexedEvent = {
@@ -81,16 +87,6 @@ type IndexedEvent = {
   content: string;
   tags: readonly (readonly string[])[];
 };
-
-/** An indexed event's body as its conversation binds it, with its images
- * and attachment links projected out the same way. */
-function eventBody(event: IndexedEvent) {
-  const content = eventText(event);
-  const urls = imetaAttachmentUrls(event);
-  return content.includes("![") || urls.size
-    ? projectMarkdownAttachments(content, urls)
-    : { content, seams: [] };
-}
 
 /** An indexed event's text as it reads, without Markdown syntax and with
  * spoilers hidden, for snippets and previews. It keeps the raw body, with
@@ -106,7 +102,7 @@ export function searchText(event: { kind: number; content: string }) {
  * the thread a channel copy came from. A patch shows as raw text, so it
  * binds no one. */
 export function eventMentions(event: IndexedEvent): PreviewMentions {
-  if (event.kind === 40008) return { content: eventText(event), mentions: [] };
+  if (event.kind === 40008) return { content: "", mentions: [] };
   const keys = (pick: (tag: readonly string[]) => boolean) => [
     ...new Set(
       event.tags.flatMap((tag) =>
@@ -118,10 +114,16 @@ export function eventMentions(event: IndexedEvent): PreviewMentions {
   const mentionReferences = keys(
     (tag) => tag.length === 2 && tag[0] === "mention",
   );
-  if (!mentions.length && !mentionReferences.length)
-    return { content: eventText(event), mentions };
-  const { content, seams } = eventBody(event);
   const copy = sentFromThread(event);
+  const forward = readForward(event);
+  if (!mentions.length && !mentionReferences.length && !copy && !forward)
+    return { content: eventText(event), mentions };
+  const { content, seams, quoteStart } = projectMessageBody(
+    event.kind,
+    eventText(event),
+    imetaAttachmentUrls(event),
+    forward,
+  );
   const teams = readTeamMentions(event.tags);
   return {
     content,
@@ -129,6 +131,7 @@ export function eventMentions(event: IndexedEvent): PreviewMentions {
     mentionReferences,
     ...(teams.length ? { teamMentions: teams } : {}),
     ...(seams.length ? { attachmentSeams: seams } : {}),
+    ...(quoteStart !== undefined ? { quoteStart } : {}),
     ...(copy ? { sentFromThread: copy } : {}),
   };
 }
@@ -170,8 +173,8 @@ export function searchMessageFromEvent(
   if (!channelId) return undefined;
   const channel = session.channels.get?.(channelId);
   if (!channel || channel.huddle) return undefined;
-  // Search returns original indexed events, not an auxiliary edit fold.
-  // Exact navigation owns current content/deletion checks when opened.
+  // Callers apply the message's latest edit first (latest-edits.ts). Exact
+  // navigation owns current content/deletion checks when opened.
   const text = searchText(event);
   const root = threadReference(event)?.rootId;
   const owner = workflowOwner(event, session.workflowAuthority);
@@ -214,12 +217,16 @@ async function readPage(
     });
   if (channelId && !session.channels.get?.(channelId))
     return { messages: [], more: false };
+  const options = { signal, priority: "foreground", fresh: true } as const;
   const { events, relayCount } = await session.readPage(
     [page > 1 ? { ...filter, page } : filter],
-    { signal, priority: "foreground", fresh: true },
+    options,
   );
   signal.throwIfAborted();
-  const messages = events.flatMap((event) => {
+  // The relay answers with original messages. Shown as they are, a hit would
+  // still show what an edit took out.
+  const current = await readLatestEdits(session, events, options);
+  const messages = current.flatMap((event) => {
     const message = searchMessageFromEvent(session, event);
     return message && (!channelId || message.channelId === channelId)
       ? [message]
@@ -245,6 +252,12 @@ function appendPage(
       )
     : merged;
 }
+
+/** The part of typed `text` a message search asks the relay for. A prefix
+ * search answers a short last word with no hits, so it is left out; quotes and
+ * exclusions are asked for whole. Empty when no word is long enough. */
+export const searchedText = (text: string) =>
+  searchTextSyntax(text).fullText ? text : prefixSearchText(text);
 
 /** Finite, ranked results belong to this open palette, not a retained event view. */
 export function useSearchMessages(
@@ -273,8 +286,16 @@ export function useSearchMessages(
     },
     [session],
   );
-  const parsed = useMemo(() => parseSearchOperators(query), [query]);
-  const syntax = useMemo(() => searchTextSyntax(parsed.text), [parsed.text]);
+  const typed = useMemo(() => parseSearchOperators(query), [query]);
+  const { fullText, positive } = searchTextSyntax(typed.text);
+  const text = searchedText(typed.text);
+  // What the relay is asked. A key that doesn't change it, such as a space or
+  // the first letters of a next word, keeps the results.
+  const { from, in: within, since, until } = typed;
+  const parsed = useMemo(
+    () => ({ text, from, in: within, since, until }),
+    [text, from, within, since, until],
+  );
   // Rerun the search only when the names change, not on every new map.
   const agentKey = JSON.stringify([...agentNames]);
   const agents = useMemo(
@@ -314,20 +335,17 @@ export function useSearchMessages(
       session.searchFrom &&
       parseAuthorKindFilter(unfinishedAuthor[2] ?? "")
     );
-  // A prefix search answers a short last word with no hits; a full-text
-  // search needs something to find, not only exclusions.
-  const textSearchable = syntax.fullText
-    ? syntax.positive
-    : prefixSearchable(parsed.text);
+  // A full-text search needs something to find, not only exclusions.
+  const textSearchable = fullText ? positive : !!text;
   const canSearch =
     !authorPrompt &&
     // A filter alone reads history; typed text is always a relay search.
     // `search_from` needs search text on the relay; without text, wait for
     // words rather than running an unfiltered history read.
-    (parsed.text ? textSearchable : hasFilters && !authorKind);
+    (typed.text ? textSearchable : hasFilters && !authorKind);
   const newest = sort === "newest" && session.searchSort;
   // Without text the relay reads its ordinary newest-first history.
-  const newestFirst = newest || !parsed.text;
+  const newestFirst = newest || !typed.text;
   const firstPages = newestFirst ? 1 : rankedPages;
   // Only evidence consulted by this resolution can invalidate its results.
   // Other views verify unrelated people without resetting these pages.
@@ -382,7 +400,8 @@ export function useSearchMessages(
   const owner = useMemo(
     () => ({
       session,
-      query,
+      parsed,
+      fullText,
       channelId,
       unresolvedChannel,
       attempt,
@@ -392,7 +411,8 @@ export function useSearchMessages(
     }),
     [
       session,
-      query,
+      parsed,
+      fullText,
       channelId,
       unresolvedChannel,
       attempt,
@@ -587,7 +607,7 @@ export function useSearchMessages(
           ...(parsed.text
             ? {
                 search: parsed.text,
-                search_mode: syntax.fullText
+                search_mode: fullText
                   ? ("fulltext" as const)
                   : ("prefix" as const),
                 ...(newest ? { search_sort: "newest" as const } : {}),
@@ -666,7 +686,7 @@ export function useSearchMessages(
     canSearch,
     session,
     parsed,
-    syntax,
+    fullText,
     channelId,
     unresolvedChannel,
     owner,
@@ -707,19 +727,20 @@ export function useSearchMessages(
         });
       });
   }, [owner, replace, session, channelId, newestFirst]);
-  const current = result?.owner === owner ? result : undefined;
+  // Typing a first short word after a filter asks nothing new, so the owner
+  // stays, but its history doesn't answer that text.
+  const current = canSearch && result?.owner === owner ? result : undefined;
   return {
     messages: (current?.messages ?? []).filter((message) =>
       ordinaryChannel(message.channelId),
     ),
     loading: canSearch && !unresolvedChannel && !current,
-    /** The last typed word is too short to search messages. */
-    tooShort:
-      !!parsed.text && !syntax.fullText && !prefixSearchable(parsed.text),
+    /** Every typed word is too short to search messages. */
+    tooShort: !!typed.text && !fullText && !text,
     /** The text only excludes words, so there is nothing to search for. */
-    onlyExclusions: !!parsed.text && syntax.fullText && !syntax.positive,
+    onlyExclusions: fullText && !positive,
     /** `from:people` / `from:agents` filters text search only; without text, nothing is read. */
-    needsText: !!authorKind && !parsed.text,
+    needsText: !!authorKind && !typed.text,
     error: current?.error,
     ambiguousAuthor: current?.ambiguousAuthor,
     namedAuthor: current?.namedAuthor,

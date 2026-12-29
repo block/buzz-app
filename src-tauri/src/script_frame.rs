@@ -187,7 +187,7 @@ pub(crate) fn navigation(
 }
 
 #[cfg(target_os = "macos")]
-mod macos {
+pub(crate) mod macos {
     use std::sync::OnceLock;
 
     use objc2::rc::Retained;
@@ -212,7 +212,7 @@ mod macos {
     /// offers the page's message handler to each frame, and Tauri tells callers
     /// apart only by a key it gives the top page. Nothing in the app
     /// sends one from a subframe. Returns whether the guard is in place.
-    pub(super) fn guard_messages() -> bool {
+    pub(crate) fn guard_messages() -> bool {
         if RECEIVE.get().is_some() {
             return true;
         }

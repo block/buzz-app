@@ -78,6 +78,8 @@ type State = {
   selected: string;
   /** Selected main-pane tab; undefined is the channel conversation. */
   mainSelected?: string | undefined;
+  /** Tabs left for another in either pane, latest first. Never saved. */
+  recent?: readonly string[] | undefined;
   /** Addressed thread visits, separate from the bounded layout snapshots. */
   routedVisits?:
     | Record<string, { channelId: string; messageId: string; rootId: string }>
@@ -105,6 +107,7 @@ type State = {
 // History belongs to the actions, which read it directly from the store.
 // Keep it out of the React snapshot so no caller can see stale visit data.
 function paneState({
+  recent: _recent,
   visit: _visit,
   visits: _visits,
   left: _left,
@@ -138,6 +141,36 @@ const remember = (state: State) => {
   for (const key of keys.slice(0, Math.max(0, keys.length - 50)))
     delete visits[key];
   return visits;
+};
+
+/** The main pane's own tab, which no selection names. */
+export const CONVERSATION_TAB = "conversation";
+/** Every tab `state` has open, in either pane. */
+const openTabIds = (state: State) => [
+  CONVERSATION_TAB,
+  ...(state.settings ? ["settings"] : []),
+  ...state.tabs.map((tab) => tab.id),
+  ...state.entries.map(panelTabId),
+];
+/** The side tab on screen. A cleared selection shows the first tab, but one
+ * naming a tab that just closed must not count that first tab as viewed. */
+const viewedSideTab = (state: State) =>
+  state.selected === "" || state.selected === "thread"
+    ? sideSelection(state)
+    : state.selected;
+/** `next`, remembering each tab whose selection it gives up. */
+const withRecent = (previous: State, next: State): State => {
+  if (next === previous) return next;
+  const left = [
+    ...(next.selected !== previous.selected ? [viewedSideTab(previous)] : []),
+    ...(next.mainSelected !== previous.mainSelected
+      ? [previous.mainSelected ?? CONVERSATION_TAB]
+      : []),
+  ];
+  // A closed tab's id returns when its thread reopens, so forget it here.
+  const open = new Set(openTabIds(next));
+  const recent = new Set([...left, ...(previous.recent ?? [])]);
+  return { ...next, recent: [...recent].filter((id) => open.has(id)) };
 };
 
 const empty: State = {
@@ -900,7 +933,7 @@ function createTabStore(scope?: string) {
     /** Changes one page's channel workspace. */
     update(key: string, change: (previous: State) => State) {
       const previous = channels[key] ?? empty;
-      const changed = change(previous);
+      const changed = withRecent(previous, change(previous));
       if (changed === previous) return;
       const current = currentScope();
       const durable = durableScope();
@@ -1722,6 +1755,12 @@ export function useChannelTabState(
     () => snapshot()[key]?.mainEntries,
     [key, snapshot],
   );
+  /** The one of `ids` viewed last before the current selection. */
+  const lastViewed = useCallback(
+    (ids: readonly string[]) =>
+      snapshot()[key]?.recent?.find((id) => ids.includes(id)),
+    [key, snapshot],
+  );
   const getSelection = useCallback(
     () => selectionOf(snapshot()[key] ?? empty),
     [key, snapshot],
@@ -1739,6 +1778,7 @@ export function useChannelTabState(
       getMainSelected,
       getMainEntries,
       getSelection,
+      lastViewed,
       threadVisits,
       detailVisits,
       setEntries,
@@ -1770,6 +1810,7 @@ export function useChannelTabState(
       getMainSelected,
       getMainEntries,
       getSelection,
+      lastViewed,
       threadVisits,
       detailVisits,
       setEntries,

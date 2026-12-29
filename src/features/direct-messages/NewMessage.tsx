@@ -415,10 +415,10 @@ export function NewMessage({
   // acknowledged, and a second pass would clear the draft that returned.
   const retired = useRef<string | undefined>(undefined);
   const retire = useCallback(
-    (id: string) => {
+    (id: string, files = true) => {
       if (retired.current === id) return;
       retired.current = id;
-      clearAttachmentDraft(session, `${scope}:${shownKey.current}`);
+      if (files) clearAttachmentDraft(session, `${scope}:${shownKey.current}`);
       retiring.current = undefined;
       draftEdited(undefined);
       setRecipients([]);
@@ -508,13 +508,20 @@ export function NewMessage({
             keyFor(owner) === saved.recipients &&
             // Only where no draft is kept: one emptied since is an edit.
             readView<unknown>(scope, own, null) === null &&
-            !keptFiles(keeping, own).snapshot().length &&
+            !keptFiles(keeping, own).snapshot().length
+          ) {
+            const uploads = imetaAttachments(saved.attachments);
             // Its draft first: files alone are kept as an empty draft, which
-            // would stand in for this one.
-            writeView(scope, own, newConversationDraft(saved.draft))
-          )
-            for (const upload of imetaAttachments(saved.attachments))
+            // would stand in for this one. Without its files it stays held:
+            // sent as shown, it would go out without them.
+            if (
+              !writeView(scope, own, newConversationDraft(saved.draft)) &&
+              uploads.length
+            )
+              throw new Error(DRAFT_NOT_KEPT);
+            for (const upload of uploads)
               keptFiles(keeping, own).addUploaded(upload);
+          }
           setRestoredDraft(
             failed
               ? mentionDraft(readView(scope, draftKeyFor(owner), unsaved))
@@ -693,6 +700,17 @@ export function NewMessage({
     setUploadFailed(false);
     const key = keyFor(recipients);
     let current: Pending | undefined = pending;
+    // A forward that only needs confirming was sent by a release that never
+    // read it, and that let another draft be written for its people since.
+    // That draft and its files are not this message's to clear.
+    const kept = mentionDraft(readView(scope, draftKeyFor(recipients), ""));
+    const theirs =
+      !!pending &&
+      !failed &&
+      "forward" in pending &&
+      !!pending.forward &&
+      (kept.text !== pending.draft.text ||
+        kept.forward?.id !== pending.draft.forward?.id);
     let preparingFiles = !!files;
     try {
       // Confirmation-only retries must retain the exact durable event.
@@ -883,8 +901,7 @@ export function NewMessage({
       // retains the operation for confirmation-only retry, even across unmount.
       clearView(
         scope,
-        draftKey,
-        `${draftKey}:files`,
+        ...(theirs ? [] : [draftKey, `${draftKey}:files`]),
         "direct-message:pending",
         "direct-message:recipients",
         NEW_MESSAGE_DRAFT_FOR,
@@ -894,7 +911,7 @@ export function NewMessage({
       setLegacy(undefined);
       // The page can stay mounted (Settings open), so never leave the sent
       // message as an editable draft that could be published again.
-      retire(current.id);
+      retire(current.id, !theirs);
       onStarted(current.channelId, current.id);
     } catch (reason) {
       if (!controller.signal.aborted && preparingFiles) setUploadFailed(true);

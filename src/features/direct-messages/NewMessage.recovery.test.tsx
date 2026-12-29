@@ -1339,6 +1339,50 @@ it("leaves a failed forward's draft empty once it was emptied", async () => {
   ).not.toBeInTheDocument();
 });
 
+it("keeps a draft written since for the people of a forward that only needs confirming", async () => {
+  const t = setup();
+  const sent = await failedForward(t, "unknown");
+  // A release that doesn't read this forward let a new draft be written.
+  const key = `direct-message:draft:${other.pubkey}`;
+  writeView(scope, key, { text: "Written since", recipients: [] });
+  t.mount(t.create());
+  await t.user.click(await screen.findByRole("button", { name: "Retry send" }));
+  await waitFor(() =>
+    expect(t.onStarted).toHaveBeenCalledWith(channel, sent.id),
+  );
+  expect(readView(scope, key, null)).toMatchObject({ text: "Written since" });
+});
+
+it("holds a failed forward whose added file can't be given back", async () => {
+  const t = setup();
+  await failedForward(t, "failed", true, [
+    [
+      "imeta",
+      `url ${photo.url}`,
+      `m ${photo.type}`,
+      `x ${photo.sha256}`,
+      `size ${photo.size}`,
+      `filename ${photo.name}`,
+    ],
+  ]);
+  const setItem = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+    this: Storage,
+    key,
+    value,
+  ) {
+    if (key.includes("direct-message:draft:"))
+      throw new DOMException("Quota exceeded", "QuotaExceededError");
+    setItem.call(this, key, value);
+  });
+  attachable(t);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Your draft couldn’t be kept",
+  );
+  expect(send()).toBeDisabled();
+  expect(t.records().some((item) => item.recovery)).toBe(true);
+});
+
 it("never sends a failed forward without the message it forwards", async () => {
   const t = setup();
   await failedForward(t, "failed", false);

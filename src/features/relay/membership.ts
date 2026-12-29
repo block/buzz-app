@@ -5,9 +5,9 @@ import type {
 } from "./contracts.ts";
 import { hasEventProof, type EventData } from "./events.ts";
 import { objectBody } from "./body.ts";
-import { ByteLru, PROFILE_CACHE_BASE } from "./budget.ts";
+import { PROFILE_CACHE_BASE } from "./budget.ts";
 import { MAX_MARKDOWN_LENGTH } from "./message-content.ts";
-import { decode } from "nostr-tools/nip19";
+import { explicitProfileIds } from "./profile-links.ts";
 
 /** Content rows retained by channel history/live windows, not the unread kind set. */
 export const CHANNEL_ROW_KINDS = [9, 40002, 40008, 40099, 48100, 48103];
@@ -63,28 +63,7 @@ export function membershipChange(
 }
 
 const PROFILE_LINKS_PER_ROW = 32;
-const EXPLICIT_PROFILE_LINK =
-  /nostr:npub1[023456789acdefghjklmnpqrstuvwxyz]{58}(?![023456789acdefghjklmnpqrstuvwxyz])/g;
-// Keep relay/ free of UI target imports (browser-host loads this module in Node).
-const decodedProfileLinks = new ByteLru<string | null>(
-  PROFILE_CACHE_BASE,
-  128 * 1024,
-);
-
-function decodeExplicitProfileKey(target: string): string | undefined {
-  const cached = decodedProfileLinks.get(target);
-  if (cached !== undefined) return cached ?? undefined;
-  let key: string | undefined;
-  try {
-    const decoded = decode(target.slice(6));
-    if (decoded.type === "npub" && /^[0-9a-f]{64}$/.test(decoded.data))
-      key = decoded.data;
-  } catch {
-    key = undefined;
-  }
-  decodedProfileLinks.set(target, key ?? null);
-  return key;
-}
+const linkedProfileIdsByRow = new WeakMap<ChannelMessage, readonly string[]>();
 
 function rowSignedProfileIds(row: ChannelMessage): readonly string[] {
   return row.membership
@@ -100,49 +79,42 @@ function rowSignedProfileIds(row: ChannelMessage): readonly string[] {
       ];
 }
 
-function rowLinkedProfileIds(
-  row: ChannelMessage,
-  existing: ReadonlySet<string>,
-  cap: number,
-): string[] {
+function rowLinkedProfileIds(row: ChannelMessage): readonly string[] {
+  let linked = linkedProfileIdsByRow.get(row);
+  if (linked) return linked;
   if (
-    cap <= 0 ||
     row.membership ||
     row.diff ||
     row.content.length > MAX_MARKDOWN_LENGTH ||
     !row.content.includes("nostr:npub1")
-  )
-    return [];
-  const added: string[] = [];
-  const seen = new Set(existing);
-  const tried = new Set<string>();
-  for (const [target] of row.content.matchAll(EXPLICIT_PROFILE_LINK)) {
-    if (tried.has(target)) continue;
-    tried.add(target);
-    const id = decodeExplicitProfileKey(target);
-    if (id && !seen.has(id)) {
+  ) {
+    linked = [];
+  } else {
+    const seen = new Set(rowSignedProfileIds(row));
+    const added: string[] = [];
+    for (const id of explicitProfileIds(row.content)) {
+      if (seen.has(id)) continue;
       seen.add(id);
       added.push(id);
-      if (added.length >= cap) break;
+      if (added.length >= PROFILE_LINKS_PER_ROW) break;
     }
-    if (tried.size >= PROFILE_LINKS_PER_ROW * 4) break;
+    linked = added;
   }
-  return added;
+  linkedProfileIdsByRow.set(row, linked);
+  return linked;
 }
 
 /** Shared profile demand includes system actors/subjects and bounded explicit
  * profile links without inventing mentions. */
 export function rowProfileIds(row: ChannelMessage): readonly string[] {
   const base = rowSignedProfileIds(row);
-  if (row.membership || row.diff || !row.content.includes("nostr:npub1"))
-    return base;
-  const linked = rowLinkedProfileIds(row, new Set(base), PROFILE_LINKS_PER_ROW);
+  const linked = rowLinkedProfileIds(row);
   return linked.length ? [...base, ...linked] : base;
 }
 
 /** Profile demand across `rows`, prioritizing authors and signed mentions ahead
- * of explicit profile links within `limit` so link-heavy rows cannot push a
- * conversation's profile read over the directory budget. */
+ * of explicit profile links within `limit` (newest rows first) so link-heavy
+ * rows cannot push a conversation's profile read over the directory budget. */
 export function rowsProfileIds(
   rows: readonly ChannelMessage[],
   limit = PROFILE_CACHE_BASE,
@@ -151,10 +123,13 @@ export function rowsProfileIds(
   const named = new Set<string>(extra);
   for (const row of rows)
     for (const id of rowSignedProfileIds(row)) named.add(id);
-  for (const row of rows) {
-    if (named.size >= limit) break;
-    const room = Math.min(PROFILE_LINKS_PER_ROW, limit - named.size);
-    for (const id of rowLinkedProfileIds(row, named, room)) named.add(id);
+  for (let i = rows.length - 1; i >= 0 && named.size < limit; i--) {
+    const row = rows[i];
+    if (!row) continue;
+    for (const id of rowLinkedProfileIds(row)) {
+      named.add(id);
+      if (named.size >= limit) break;
+    }
   }
   return [...named].slice(0, limit);
 }

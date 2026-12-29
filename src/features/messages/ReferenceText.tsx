@@ -54,23 +54,19 @@ export function useUnnamedProfiles(
   );
 }
 
-/** Resolves an explicit profile link's chip label without using the sender's
- * link text: returns the resolved name when known, `key.slice(0, 10)` once a
- * completed lookup confirms no name (`unnamed` or `nameIsFallback`), or
- * `undefined` while still loading or unrequested. */
-export function explicitProfileLabel(
+/** Whether an explicit profile link can render as a chip without using the
+ * sender's label: either a real name resolves for `key`, or a completed lookup
+ * confirmed `key` has no name (`unnamed` or `nameIsFallback`). */
+export function profileLinkChipReady(
   key: string,
   profiles: ReadonlyMap<string, Profile>,
   agents: AgentLibrary["identities"],
   resolveName: (pubkey: string, fallback: string) => string,
   unnamed: ReadonlySet<string>,
-): string | undefined {
+): boolean {
   const loaded = loadedProfileName(key, profiles, agents);
-  const resolved = resolveName(key, loaded ?? "");
-  if (resolved) return resolved;
-  return unnamed.has(key) || profiles.get(key)?.nameIsFallback
-    ? key.slice(0, 10)
-    : undefined;
+  if (resolveName(key, loaded ?? "")) return true;
+  return unnamed.has(key) || !!profiles.get(key)?.nameIsFallback;
 }
 /** Each directory snapshot's verified usernames, with how many people hold
  * each, built once per snapshot rather than once per chip. */
@@ -150,7 +146,6 @@ export function ProfileMention({
   reference = false,
   handles,
   media,
-  resolvedLabel,
 }: {
   text: string;
   target: string;
@@ -167,8 +162,6 @@ export function ProfileMention({
   onOpen?: ((target: string) => unknown) | undefined;
   /** Resolves remote avatars. Inline pictures need no media lookup. */
   media?: ((url: string, size: "small") => string | undefined) | undefined;
-  /** Pre-resolved label for an explicit profile link (`!signed`). */
-  resolvedLabel?: string | undefined;
 }) {
   const key = profileKey(target);
   const agent =
@@ -195,20 +188,18 @@ export function ProfileMention({
     !!key && !verified && profiles.get(key)?.verified?.username === handle;
   const label = !key
     ? shown
-    : !signed && resolvedLabel !== undefined
-      ? resolvedLabel
-      : asWritten
-        ? shown
-        : resolveName(
-            key,
-            !signed
-              ? (loadedProfileName(key, profiles, agents) ?? key.slice(0, 10))
-              : claimed
-                ? key.slice(0, 10)
-                : unchecked
-                  ? (profiles.get(key)?.name ?? shown)
-                  : shown,
-          );
+    : asWritten
+      ? shown
+      : resolveName(
+          key,
+          !signed
+            ? (loadedProfileName(key, profiles, agents) ?? key.slice(0, 10))
+            : claimed
+              ? key.slice(0, 10)
+              : unchecked
+                ? (profiles.get(key)?.name ?? shown)
+                : shown,
+        );
   const avatar = key
     ? avatarMedia(profiles.get(key)?.picture, media)
     : undefined;

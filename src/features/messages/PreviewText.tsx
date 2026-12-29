@@ -42,8 +42,8 @@ import {
 import {
   channelForLink,
   channelLinkLabel,
-  explicitProfileLabel,
   ProfileMention,
+  profileLinkChipReady,
   type ReferenceChannel,
   TeamMentionChip,
   useReferenceDirectory,
@@ -564,20 +564,18 @@ export function PreviewText({
         chip
       );
     }
-    const resolvedLabel =
-      targetKey && !part.signed
-        ? explicitProfileLabel(
-            targetKey,
-            directory.profiles,
-            directory.agents,
-            resolveName,
-            unnamed,
-          )
-        : undefined;
     if (
       !part.target ||
       (!targetKey && !channel) ||
-      (targetKey && !part.signed && resolvedLabel === undefined)
+      (targetKey &&
+        !part.signed &&
+        !profileLinkChipReady(
+          targetKey,
+          directory.profiles,
+          directory.agents,
+          resolveName,
+          unnamed,
+        ))
     )
       return (
         <MatchedLabel key={start} label={part.text} positions={positions} />
@@ -601,7 +599,6 @@ export function PreviewText({
         agents={directory.agents}
         viewer={session?.viewer}
         resolveName={resolveName}
-        resolvedLabel={resolvedLabel}
         signed={!!part.signed}
         reference={!part.quoted && namedWithoutNotifying(mentions, targetKey)}
         media={session?.media}

@@ -1674,8 +1674,7 @@ function InboxList({
                         channel,
                         unread &&
                           activity !== "mentions" &&
-                          (item.target.kind === "channel" ||
-                            !muted.has(item.channelId)) &&
+                          activityConversation(item, muted) === item &&
                           selectedId !== item.id,
                       )
                 )

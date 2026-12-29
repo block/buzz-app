@@ -251,7 +251,8 @@ export type LiveActivityMessage = Readonly<{
   relayed?: boolean;
   /** Whether the message tags the viewer with `p`. */
   mentionsViewer?: boolean;
-  /** Someone else's reply to a message of yours, or in a thread you follow. */
+  /** Someone else's reply to a message of yours, in a thread you follow or in
+   * a known DM. */
   listsThread?: boolean;
 }>;
 
@@ -2266,8 +2267,8 @@ export class ActivityStore {
   /** Applies a live message to its rows (the contract's rule), until the
    * next `since` read corrects them. Ask when your own post could
    * clear unread state or list a row. A reply for people to your
-   * message or in a thread you follow lists its thread, so if it is not
-   * listed, ask. Ask too when someone mentions you. */
+   * message, in a thread you follow or in a DM lists its thread, so if it is
+   * not listed, ask. Ask too when someone mentions you. */
   observe(message: LiveActivityMessage) {
     if (this.closed) return;
     const at = Math.floor(this.now() / 1000);
@@ -2332,8 +2333,12 @@ export class ActivityStore {
       this.emit();
     }
     if (message.agents) return;
+    const { rootId, channelId } = message;
+    // A listed DM counts before its channel details load.
     const missingThread =
-      message.listsThread && !this.list.rows.has(`thread:${message.rootId}`);
+      !!rootId &&
+      !this.list.rows.has(`thread:${rootId}`) &&
+      (message.listsThread || this.list.rows.has(`dm:${channelId}`));
     if (checkOwn || missingThread || mentions) this.scheduleCheck();
   }
 

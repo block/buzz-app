@@ -6,6 +6,7 @@ import {
   acceptPublish,
   acceptReadStatePublish,
   mediaUrl,
+  parseEvents,
 } from "./transport";
 import {
   ReadStateTimestampRejected,
@@ -23,8 +24,12 @@ import {
   keypair,
   nativeSignatureChecks,
   signed,
+  unsigned,
   verifyTestSignatures,
 } from "./testing";
+import { createRelayReader, RELAY_READ_TIMEOUT_MS } from "./reader";
+import { createEventVerifier } from "./events";
+import * as yielding from "./yield";
 import { formatItemTimestamp } from "../../shared/datetime";
 const key = keypair();
 afterEach(() => vi.unstubAllGlobals());
@@ -1263,3 +1268,75 @@ it("verifies and cancels broker snapshots with the session signature check", asy
   expect(heldSignal?.aborted).toBe(true);
   await expect(pending).rejects.toMatchObject({ name: "AbortError" });
 });
+it("accepts a large answer within the read deadline on a busy page", async () => {
+  const events = Array.from({ length: 1400 }, (_, index) =>
+    unsigned(key, { kind: 7, content: `${index}`, tags: [] }),
+  );
+  const transport = await connectSignedTransport(
+    hostSigner(
+      key,
+      async () => Response.json(events),
+      async (claims) => claims.map(() => true),
+    ),
+    "https://busy-page.test",
+    "relay",
+  );
+  const { reader, dispose } = createRelayReader(transport);
+  vi.useFakeTimers();
+  // Every turn the page gives back costs 100 ms of its other work.
+  const turn = vi
+    .spyOn(yielding, "yieldToHost")
+    .mockImplementation(
+      () => new Promise<void>((resolve) => setTimeout(resolve, 100)),
+    );
+  try {
+    const [found] = await Promise.all([
+      reader.read([{ kinds: [7], limit: 500 }]),
+      vi.advanceTimersByTimeAsync(RELAY_READ_TIMEOUT_MS),
+    ]);
+    expect(found).toHaveLength(events.length);
+  } finally {
+    turn.mockRestore();
+    vi.useRealTimers();
+    dispose();
+  }
+});
+
+it.each([0.5, 0.75])(
+  "gives the page a turn about every 8 ms of checking, at %s ms an event",
+  async (cost) => {
+    let clock = 0;
+    let sliceStarted = 0;
+    let longest = 0;
+    const endSlice = () => {
+      longest = Math.max(longest, clock - sliceStarted);
+      sliceStarted = clock;
+    };
+    const now = vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const turn = vi
+      .spyOn(yielding, "yieldToHost")
+      .mockImplementation(async () => endSlice());
+    const events = Array.from({ length: 600 }, (_, index) =>
+      unsigned(key, { kind: 7, content: `${index}`, tags: [] }),
+    );
+    const verify = createEventVerifier(async (claims) =>
+      claims.map(() => true),
+    );
+    try {
+      await parseEvents(events, {
+        ...verify,
+        prepare: (raw) => {
+          clock += cost;
+          return verify.prepare(raw);
+        },
+      });
+      endSlice();
+      // Often enough for typing, but not so often that a busy page stalls the read.
+      expect(longest).toBeLessThanOrEqual(12);
+      expect(turn.mock.calls.length).toBeLessThanOrEqual(clock / 8);
+    } finally {
+      turn.mockRestore();
+      now.mockRestore();
+    }
+  },
+);

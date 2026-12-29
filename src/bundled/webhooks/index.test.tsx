@@ -69,6 +69,16 @@ function renderer(
 
 afterEach(cleanup);
 
+function expectReadOnlyPreview(
+  input: Message,
+  rerender: ReturnType<typeof render>["rerender"],
+) {
+  const content = screen.getByRole("region").textContent;
+  rerender(<CardPreview messageData={input.messageData ?? ""} />);
+  expect(screen.getByRole("region").textContent).toBe(content);
+  expect(screen.queryByRole("link")).toBeNull();
+}
+
 it("renders an incident from an integration source's message-data", () => {
   const { matches, component: Card } = renderer();
   const input = message(incident());
@@ -84,9 +94,12 @@ it("renders an incident from an integration source's message-data", () => {
 });
 
 it("leaves message-data from a tagged profile without a verified owner to the host renderer", () => {
-  expect(
-    renderer("pagerduty-incident", [SOURCE], []).matches(message(incident())),
-  ).toBe(false);
+  const input = message(incident());
+  const owners = [SOURCE];
+  const { matches } = renderer("pagerduty-incident", [SOURCE], owners);
+  expect(matches(input)).toBe(true);
+  owners.length = 0;
+  expect(matches(input)).toBe(false);
 });
 
 it("leaves identical message-data from anyone else to the host renderer", () => {
@@ -115,7 +128,9 @@ it("renders optional spec fields and uses only HTTPS URLs without embedded crede
       },
     }),
   );
-  render(<Card message={input} canOpen={() => false} open={() => false} />);
+  const { rerender } = render(
+    <Card message={input} canOpen={() => false} open={() => false} />,
+  );
   expect(screen.getByText("Resolved")).toBeTruthy();
   expect(
     screen
@@ -126,6 +141,7 @@ it("renders optional spec fields and uses only HTTPS URLs without embedded crede
   expect(screen.getByText("high")).toBeTruthy();
   expect(screen.getByText("Datadog")).toBeTruthy();
   expect(screen.getAllByRole("link")).toHaveLength(1);
+  expectReadOnlyPreview(input, rerender);
 });
 
 it.each([
@@ -180,7 +196,9 @@ it("dispatches a Datadog alert to its own renderer and expands the description",
 
   expect(matches(input)).toBe(true);
   expect(renderer().matches(input)).toBe(false);
-  render(<Card message={input} canOpen={() => false} open={() => false} />);
+  const { rerender } = render(
+    <Card message={input} canOpen={() => false} open={() => false} />,
+  );
   expect(screen.getByRole("region", { name: "Datadog monitor" })).toBeTruthy();
   expect(screen.getByText("Warning")).toBeTruthy();
   expect(
@@ -196,6 +214,7 @@ it("dispatches a Datadog alert to its own renderer and expands the description",
   expect(screen.getByText(/Line 8/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Show less" }));
   expect(screen.queryByText(/Line 8/)).toBeNull();
+  expectReadOnlyPreview(input, rerender);
 });
 
 const layout = (payload: unknown, version = "1") =>

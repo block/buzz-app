@@ -145,7 +145,7 @@ type Preview = NonNullable<ActivityRow["preview"]>;
 /** A row's preview: null when it has none, undefined when malformed. */
 function parsePreview(raw: unknown): Preview | null | undefined {
   if (raw === null) return null;
-  if (!record(raw) || !whole(raw.created_at)) return;
+  if (!record(raw) || !whole(raw.created_at) || raw.created_at > MAX_AT) return;
   if (!matches(raw.id, HEX) || !matches(raw.pubkey, HEX)) return;
   return Object.freeze({
     id: raw.id,
@@ -329,7 +329,9 @@ function parseUnreadMentions(raw: unknown): ActivityPage["unreadMentions"] {
   if (raw === null) return null;
   const ids = record(raw) ? raw.ids : undefined;
   if (!Array.isArray(ids) || ids.length > ACTIVITY_PAGE_LIMIT) return;
-  return ids.every((id) => matches(id, HEX)) ? freezeArray(ids) : undefined;
+  return ids.every((id) => matches(id, HEX))
+    ? freezeArray([...new Set(ids)])
+    : undefined;
 }
 
 /** A relay page, or a saved list read back as one with `maxRows` its cap. */

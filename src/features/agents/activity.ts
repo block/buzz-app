@@ -4,7 +4,7 @@ import type {
   LocalWork,
 } from "./local-activity";
 import { sameRequestState } from "./request-activity";
-import { activityPromptThread } from "./activity-transcript";
+import { activityPromptThread, turnScope } from "./activity-transcript";
 import type { EventData } from "../relay/events";
 import { threadReference } from "../relay/thread-reference";
 import type { LiveSnapshot } from "../relay/live";
@@ -39,7 +39,8 @@ export type ActivityTurn = Readonly<{
   agent: string;
   turnId: string;
   sessionId?: string;
-  threadRootId?: string;
+  /** Null confirms channel scope. Omitted until the scope is known. */
+  threadRootId?: string | null;
   channelId: string | null;
   timestamp: number;
   state: "working" | "unknown" | "ended";
@@ -463,7 +464,9 @@ export function createAgentActivity(
         agent: turn.agent,
         turnId: turn.turnId,
         ...(turn.sessionId ? { sessionId: turn.sessionId } : {}),
-        ...(turn.threadRootId ? { threadRootId: turn.threadRootId } : {}),
+        ...(turn.threadRootId !== undefined
+          ? { threadRootId: turn.threadRootId }
+          : {}),
         ...(turn.ambiguous ? { ambiguous: true } : {}),
         ...(flat ? { flat: true } : {}),
         channelId: turn.channelId,
@@ -604,6 +607,26 @@ export function createAgentActivity(
       previous?.ended ||
       (previous && previous.timestamp > timestamp && !ends.has(item.kind))
     ) {
+      // A prompt can arrive after its heartbeat. Keep its scope without
+      // refreshing the turn or replacing an established thread.
+      if (
+        item.kind === "acp_write" &&
+        previous &&
+        !previous.ended &&
+        previous.channelId === item.channelId &&
+        !previous.threadRootId
+      ) {
+        const threadRootId = turnScope(
+          previous.threadRootId,
+          validRoot ?? activityPromptThread(payload),
+        );
+        if (
+          threadRootId !== undefined &&
+          threadRootId !== previous.threadRootId
+        )
+          turns.set(key, { ...previous, threadRootId });
+        return;
+      }
       // Membership is not progress: a late start or steer still names the
       // messages its turn ran for (and fills a missing validated root) without
       // reviving or refreshing it. A late second start makes the turn ambiguous,
@@ -636,6 +659,8 @@ export function createAgentActivity(
       item.kind === "acp_write" && !previous?.threadRootId
         ? activityPromptThread(payload)
         : undefined;
+    const threadRootId =
+      validRoot ?? turnScope(previous?.threadRootId, legacyRoot);
     const sessionId =
       item.kind === "session_resolved" && text(payload?.sessionId)
         ? payload.sessionId
@@ -653,13 +678,7 @@ export function createAgentActivity(
       (item.kind === "turn_started" && previous?.started)
         ? { ambiguous: true }
         : {}),
-      ...(validRoot
-        ? { threadRootId: validRoot }
-        : previous?.threadRootId
-          ? { threadRootId: previous.threadRootId }
-          : typeof legacyRoot === "string"
-            ? { threadRootId: legacyRoot }
-            : {}),
+      ...(threadRootId !== undefined ? { threadRootId } : {}),
       ...(text(sessionId)
         ? { sessionId }
         : previous?.sessionId

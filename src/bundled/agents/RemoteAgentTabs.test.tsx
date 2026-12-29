@@ -303,7 +303,7 @@ it("opens on Identity: harness, its settings, then instructions, in one Save", a
           configBase: { instructions: "head1", settings: "s1" },
         } as Agent
       }
-      type={{ title: "goose", ...goose } as never}
+      type={{ title: "goose", ...(goose as object) } as never}
     />,
   );
   expect(screen.getByText("Harness")).toBeTruthy();
@@ -330,7 +330,7 @@ it("locks only the fields whose config hasn't arrived", () => {
     <RemoteAgentTabs
       agents={agents([])}
       agent={agent}
-      type={{ title: "goose", ...goose } as never}
+      type={{ title: "goose", ...(goose as object) } as never}
     />,
   );
   expect((screen.getByLabelText("Model") as HTMLInputElement).disabled).toBe(

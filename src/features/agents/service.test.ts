@@ -39967,3 +39967,30 @@ it("derives RegisteredAgentType.agentEnv only from an issued pluginOwner grant",
   expect(byKey.get("example.plain/custom")?.agentEnv).toBeUndefined();
   expect(byKey.get("example.forged/custom")?.agentEnv).toBeUndefined();
 });
+
+it("test_a_headless_host_adopts_a_late_agents_saved_relay_attention_but_keeps_its_own_records", async () => {
+  const storage = memoryStorage() as AgentStore;
+  const record = (pubkey: string) =>
+    JSON.stringify({
+      pubkey,
+      attention: {},
+      config: {},
+      attentionStorage: "relay",
+    });
+  await storage.set(
+    `buzz.agent.v1:${bot}`,
+    JSON.stringify({ pubkey: bot, attention: {}, config: {} }),
+  );
+  const f = await setup({ storage });
+  const late = "e".repeat(64);
+  await storage.set(`buzz.agent.v1:${late}`, record(late));
+  await storage.set(`buzz.agent.v1:${bot}`, record(bot));
+  const held = internals(f.service).records[bot];
+  f.service.headlessConfig().adopt([late, bot]);
+  const records = internals(f.service).records as Record<
+    string,
+    { attentionStorage?: string }
+  >;
+  expect(records[late]?.attentionStorage).toBe("relay");
+  expect(records[bot]).toBe(held);
+});

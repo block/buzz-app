@@ -62,7 +62,7 @@ function waitOrStop(ms: number, signal: AbortSignal) {
 
 /** The agents to start, read under the host lock once any pair or remove
  * finishes, so it never reads a batch half moved in. */
-async function paired(store: AgentStore, signal: AbortSignal) {
+async function paired(store: AgentStore, root: string, signal: AbortSignal) {
   let release: (() => Promise<void>) | undefined;
   while (!release) {
     release = await store.lock().catch((error: unknown) => {
@@ -77,9 +77,20 @@ async function paired(store: AgentStore, signal: AbortSignal) {
     await release();
     return undefined;
   }
+  // Keys too, before the lock goes, so a `pair` can't change them meanwhile.
   return store
     .recover()
     .then(() => store.list())
+    .then((grants) =>
+      Promise.all(
+        grants.map(async (grant) => ({
+          ...grant,
+          key: (
+            await readFile(join(root, "agents", grant.pubkey, "key"), "utf8")
+          ).trim(),
+        })),
+      ),
+    )
     .finally(release);
 }
 
@@ -103,7 +114,7 @@ export async function run(root: string) {
   );
   process.once("SIGTERM", () => stop.abort());
   process.once("SIGINT", () => stop.abort());
-  let grants = await paired(store, signal);
+  let grants = await paired(store, root, signal);
   if (grants && !grants.length) {
     // A new container: `pair` runs beside this, so stay up until it does.
     console.log("No agents on this host yet: run `pair`, and they start here");
@@ -111,19 +122,15 @@ export async function run(root: string) {
       if (await waitOrStop(PAIR_POLL_MS, signal)) return;
       // Unlocked, so `pair` never finds the host busy; a hit reads again
       // under the lock.
-      if ((await store.list()).length) grants = await paired(store, signal);
+      if ((await store.list()).length)
+        grants = await paired(store, root, signal);
     }
   }
   if (!grants) return;
-  let agents: HostedAgent[] = await Promise.all(
-    grants.map(async (grant) => ({
-      ...grant,
-      key: (
-        await readFile(join(root, "agents", grant.pubkey, "key"), "utf8")
-      ).trim(),
-      relay,
-    })),
-  );
+  let agents: HostedAgent[] = grants.map((grant) => ({ ...grant, relay }));
+  /** Every agent this host has started or skipped, so a later check never
+   * starts one twice, even one that failed to connect. */
+  const seen = new Set(agents.map((agent) => agent.pubkey));
   const owner = agents[0]?.auth[1] ?? "";
   const ctx = new Context();
   ctx.provide("pluginStatus", {
@@ -167,15 +174,19 @@ export async function run(root: string) {
     throw error;
   });
   if (!info) return;
-  const { supported: onRelay, kept } = await attentionOnRelay(
-    state,
-    agents.map((agent) => agent.pubkey),
-    info,
-  );
-  for (const pubkey of kept)
-    console.log(
-      `${agents.find((agent) => agent.pubkey === pubkey)?.name}'s attention stays on this host: it has watches here, which its owner moves to the relay`,
+  const toRelay = async (added: readonly HostedAgent[]) => {
+    const { supported, kept } = await attentionOnRelay(
+      state,
+      added.map((agent) => agent.pubkey),
+      info,
     );
+    for (const pubkey of kept)
+      console.log(
+        `${added.find((agent) => agent.pubkey === pubkey)?.name}'s attention stays on this host: it has watches here, which its owner moves to the relay`,
+      );
+    return supported;
+  };
+  const onRelay = await toRelay(agents);
   if (!onRelay)
     console.log(
       "This relay doesn't support attention on the relay; agents keep theirs on this host, and attention already on the relay doesn't run",
@@ -368,7 +379,9 @@ export async function run(root: string) {
   const stops: (() => Promise<void>)[] = [];
   const queue = [...agents];
   let ending = false;
+  let connecting = 0;
   const starter = async () => {
+    connecting++;
     for (let agent = queue.shift(); agent; agent = queue.shift()) {
       const { name } = agent;
       await start(agent).then(
@@ -377,13 +390,48 @@ export async function run(root: string) {
         (error) => console.error(`${name} could not connect: ${String(error)}`),
       );
     }
+    connecting--;
   };
+  const startQueued = () => {
+    while (connecting < Math.min(STARTING, queue.length)) void starter();
+  };
+  startQueued();
+  /** Starts agents paired since the host started, beside the running ones. */
+  const addPaired = async () => {
+    // Unlocked, so `pair` never finds the host busy; a hit reads again
+    // under the lock.
+    if ((await store.list()).every((grant) => seen.has(grant.pubkey))) return;
+    const fresh = (await paired(store, root, signal))?.filter(
+      (grant) => !seen.has(grant.pubkey),
+    );
+    if (!fresh?.length || signal.aborted) return;
+    for (const grant of fresh) seen.add(grant.pubkey);
+    const added: HostedAgent[] = [];
+    for (const grant of fresh)
+      if (grant.auth[1] === owner) added.push({ ...grant, relay });
+      else
+        console.log(
+          `${grant.name} belongs to another owner: restart \`run\` to start it`,
+        );
+    if (!added.length) return;
+    await toRelay(added);
+    config.adopt(added.map((agent) => agent.pubkey));
+    // Appended, so the running agents and their turns carry on.
+    agents = [...agents, ...added];
+    await service.refresh();
+    if (signal.aborted) return;
+    queue.push(...added);
+    startQueued();
+  };
+  void (async () => {
+    // A slow start never holds up the next check.
+    while (!(await waitOrStop(PAIR_POLL_MS, signal)))
+      await addPaired().catch((error) =>
+        console.error(`Could not start newly paired agents: ${String(error)}`),
+      );
+  })();
   // A stop doesn't wait for agents still connecting, whose first config can
   // take longer than a container's grace period.
-  await Promise.race([
-    Promise.all(Array.from({ length: STARTING }, starter)),
-    stopping,
-  ]);
   await stopping;
   ending = true;
   queue.length = 0;

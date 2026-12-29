@@ -65,7 +65,7 @@ async function pair(link: string | undefined) {
       );
     if (!stored) throw new Error("No agents were added");
     console.log(
-      "Agents added. A running `buzz-agent-host run` with no agents starts them; otherwise restart it",
+      "Agents added. A running `buzz-agent-host run` starts them within a few seconds",
     );
   });
 }

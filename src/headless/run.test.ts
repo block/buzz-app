@@ -12,6 +12,8 @@ const hoisted = vi.hoisted(() => ({
   retire: vi.fn(async (_pubkey: string): Promise<boolean> => true),
   forget: vi.fn(async (_pubkey: string, _tool: string) => {}),
   disposed: [] as string[],
+  adopt: vi.fn((_pubkeys: readonly string[]) => {}),
+  refused: false,
   list: vi.fn(async () => [
     {
       pubkey: "b".repeat(64),
@@ -76,7 +78,12 @@ vi.mock("../features/agents/service", () => ({
   AgentsService: class {
     refresh = hoisted.refresh;
     types = () => [];
-    headlessConfig = () => ({ home: () => "", store: {}, setTeams: () => {} });
+    headlessConfig = () => ({
+      home: () => "",
+      store: {},
+      setTeams: () => {},
+      adopt: hoisted.adopt,
+    });
   },
   agentRestartControls: () => ({ stopping: () => {} }),
   connectAgent: () => () => {},
@@ -91,6 +98,7 @@ vi.mock("./agent-connection", () => ({
       : Promise.resolve({}),
   connectAgent: async () => {
     connect();
+    if (hoisted.refused) throw new Error("refused");
     return {
       session: { archives: {} },
       origin: "https://relay.test",
@@ -276,4 +284,72 @@ it("test_an_agent_whose_removal_mark_fails_still_stops_and_the_host_stays_up", a
   expect(hoisted.forget).not.toHaveBeenCalled();
   process.emit("SIGTERM");
   await running;
+});
+
+const late = {
+  pubkey: "f".repeat(64),
+  name: "Late",
+  tool: "buzz.pi/pi",
+  auth: ["auth", "a".repeat(64), "", ""],
+};
+
+/** A host running Lime, then Late paired beside it. */
+async function pairLate(beforeLate = () => {}) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { run } = await import("./run");
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  process.env.BUZZ_RELAY_URL = "wss://relay.test";
+  hoisted.list.mockResolvedValue([lime]);
+  hoisted.removed.clear();
+  hoisted.disposed.length = 0;
+  hoisted.adopt.mockClear();
+  connect.mockClear();
+  const running = run("/nowhere");
+  await vi.waitFor(() => expect(hoisted.removed.size).toBe(1));
+  beforeLate();
+  hoisted.list.mockResolvedValue([lime, late]);
+  await vi.advanceTimersByTimeAsync(1000);
+  return { running, error };
+}
+
+it("test_an_agent_paired_into_a_running_host_starts_beside_the_others", async () => {
+  const { running } = await pairLate();
+  vi.useRealTimers();
+  await vi.waitFor(() => expect(hoisted.removed.size).toBe(2));
+  expect(hoisted.adopt).toHaveBeenCalledWith([late.pubkey]);
+  // The running agent was never stopped for it.
+  expect(hoisted.disposed).toHaveLength(0);
+  process.emit("SIGTERM");
+  await running;
+});
+
+it("test_a_late_agent_that_cannot_connect_is_tried_once", async () => {
+  try {
+    const { running, error } = await pairLate(() => (hoisted.refused = true));
+    await vi.advanceTimersByTimeAsync(3000);
+    vi.useRealTimers();
+    await vi.waitFor(() =>
+      expect(error).toHaveBeenCalledWith(
+        "Late could not connect: Error: refused",
+      ),
+    );
+    // Lime's start and Late's one attempt, never another.
+    expect(connect).toHaveBeenCalledTimes(2);
+    process.emit("SIGTERM");
+    await running;
+  } finally {
+    hoisted.refused = false;
+  }
+});
+
+it("test_sigterm_stops_a_host_while_a_late_agent_connects", async () => {
+  const { running } = await pairLate(
+    () => (hoisted.ready = new Promise(() => {})),
+  );
+  vi.useRealTimers();
+  await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+  process.emit("SIGTERM");
+  await running;
+  hoisted.ready = Promise.resolve();
 });

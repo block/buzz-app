@@ -9586,6 +9586,16 @@ export class AgentsService extends Service implements Agents {
     return {
       store: this.configStore,
       home: (agent: Pick<Agent, "pubkey" | "relay">) => this.configHome(agent),
+      /** Takes up the saved records of agents paired since it started, as
+       * their attention's storage; never one it already holds. */
+      adopt: (pubkeys: readonly string[]) => {
+        const saved = readRecords(this.storage);
+        for (const pubkey of pubkeys) {
+          const record = saved[pubkey];
+          if (record && !this.records[pubkey])
+            this.records = { ...this.records, [pubkey]: record };
+        }
+      },
       setTeams: (
         owner: string,
         community: string,

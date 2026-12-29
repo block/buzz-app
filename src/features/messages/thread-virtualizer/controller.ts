@@ -140,6 +140,7 @@ export class ThreadScrollController {
   private publishFrame = 0;
   private inTask = false;
   private unreadSettling = false;
+  private tallPlacements = 0;
   private _positioned = false;
   private _landed = false;
 
@@ -514,6 +515,11 @@ export class ThreadScrollController {
    * navigation intent (e.g., when a reply-hold release remounts the composer).
    */
   repinBottom = (): void => {
+    // A waiting commit can show tall latest details from their start, which
+    // `tallLatest` reports only once, so re-pinning would lose that place.
+    const placements = this.tallPlacements;
+    this.flushPending(false);
+    if (this.tallPlacements !== placements) return;
     this.enterFollowing(false);
   };
 
@@ -848,6 +854,7 @@ export class ThreadScrollController {
     if (!row) return false;
     const box = row.getBoundingClientRect();
     if (box.height <= pane.clientHeight) return false;
+    this.tallPlacements++;
     this.mode = "reading";
     this.unreadSettling = false;
     this.flushShift();

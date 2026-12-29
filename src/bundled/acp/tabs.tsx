@@ -461,6 +461,13 @@ export function createTabs({
     };
     // The env control to focus once rows re-render, after Add or Remove.
     const env = useRef<HTMLFieldSetElement>(null);
+    // After a sign-in works its button goes with the result; Check stays.
+    const [focusCheck, setFocusCheck] = useState(false);
+    useEffect(() => {
+      if (!focusCheck) return;
+      document.querySelector<HTMLElement>("[data-check]")?.focus();
+      setFocusCheck(false);
+    }, [focusCheck]);
     const [focusing, setFocusing] = useState<string>();
     useEffect(() => {
       if (focusing === undefined) return;
@@ -538,10 +545,11 @@ export function createTabs({
             : {
                 launch: savedLaunch,
                 ready: false,
-                text:
+                text: `${
                   result.signIn.length > 0
                     ? "Sign in before this harness can run."
-                    : "This harness needs you to sign in, in its own terminal command.",
+                    : "This harness needs you to sign in, in its own terminal command."
+                } ${result.reason}`.trim(),
                 signIn: result.signIn,
               },
         );
@@ -565,7 +573,16 @@ export function createTabs({
       try {
         await signIn(saved, methodId, controller.signal);
         // Check again only for the launch and tab that signed in.
-        if (!controller.signal.aborted) void runCheck();
+        if (!controller.signal.aborted) {
+          const active = document.activeElement;
+          if (
+            !active ||
+            active === document.body ||
+            active.hasAttribute("data-sign-in")
+          )
+            setFocusCheck(true);
+          void runCheck();
+        }
       } catch (reason) {
         if (!controller.signal.aborted) setSignInError(message(reason));
       } finally {
@@ -867,6 +884,7 @@ export function createTabs({
                   busy ||
                   signingIn
                 }
+                data-check
                 onClick={runCheck}
               >
                 Check

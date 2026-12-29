@@ -312,7 +312,10 @@ it("shows Check pending on Check, and its failure apart from readiness", async (
 it("signs in with a method Check offers, cancels it, and checks again after one that works", async () => {
   const check = vi
     .fn<(_: Config) => Promise<string | SignInNeeded>>()
-    .mockResolvedValueOnce({ signIn: [{ id: "oauth", name: "Google" }] })
+    .mockResolvedValueOnce({
+      signIn: [{ id: "oauth", name: "Google" }],
+      reason: "Gemini API key is missing or not configured",
+    })
     .mockResolvedValue(READY);
   const signals: AbortSignal[] = [];
   let finish!: () => void;
@@ -329,7 +332,7 @@ it("signs in with a method Check offers, cancels it, and checks again after one 
   await waitFor(() => expect(button).toBeEnabled());
   await userEvent.click(button);
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Sign in before this harness can run.",
+    "Sign in before this harness can run. Gemini API key is missing or not configured",
   );
   const google = screen.getByRole("button", { name: "Sign in: Google" });
   // The status node is there, empty, before sign-in starts.
@@ -354,11 +357,14 @@ it("signs in with a method Check offers, cancels it, and checks again after one 
   finish();
   expect(await screen.findByText(READY)).toHaveAttribute("role", "status");
   expect(check).toHaveBeenCalledTimes(2);
+  // The method went with the result, so focus moved to Check.
+  expect(button).toHaveFocus();
 });
 
 it("returns focus from Cancel to a method an edit has disabled, which can't sign in again", async () => {
   const check = vi.fn(async (_: Config) => ({
     signIn: [{ id: "oauth", name: "Google" }],
+    reason: "",
   }));
   const signIn = vi.fn(
     (_: Config, _id: string, signal: AbortSignal) =>
@@ -386,6 +392,7 @@ it("returns focus from Cancel to a method an edit has disabled, which can't sign
 it("leaves focus where it moved while a cancel settles", async () => {
   const check = vi.fn(async (_: Config) => ({
     signIn: [{ id: "oauth", name: "Google" }],
+    reason: "",
   }));
   let settle!: () => void;
   const signIn = vi.fn(
@@ -417,6 +424,7 @@ it("ties Sign in to the launch Check offered it for", async () => {
   const initial = await approve(start);
   const check = vi.fn(async (_: Config) => ({
     signIn: [{ id: "oauth", name: "Google" }],
+    reason: "",
   }));
   const signIn = vi.fn(async () => {});
   const { outside } = mount(check, initial, 0, undefined, signIn);

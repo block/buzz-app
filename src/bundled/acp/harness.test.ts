@@ -244,6 +244,7 @@ describe("sign-in", () => {
     });
     expect(await check(fake.spawn, await confirmed(), probe)).toEqual({
       signIn: [methods[0]],
+      reason: "Authentication required",
     });
   });
 

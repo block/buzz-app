@@ -213,7 +213,11 @@ async function end(slot: Slot) {
 
 /** A Check's answer for a harness that wants its user signed in: the ways
  * it offered that need nothing typed. */
-export type SignInNeeded = Readonly<{ signIn: readonly AuthMethod[] }>;
+export type SignInNeeded = Readonly<{
+  signIn: readonly AuthMethod[];
+  /** What the harness said when it asked for sign-in. */
+  reason: string;
+}>;
 
 /** Starts the confirmed harness once, the way a run does but opening no
  * session, and says whether it can run: why it can't (its program is
@@ -251,6 +255,7 @@ export async function check(
       if (codeOf(error) === AUTH_REQUIRED)
         return {
           signIn: methods.filter((m) => (m.type ?? "agent") === "agent"),
+          reason: errorMessage(error),
         };
       console.warn("ACP harness didn't list its models", error);
     }

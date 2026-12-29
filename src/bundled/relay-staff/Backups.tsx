@@ -48,7 +48,7 @@ const CREATE = [
   {
     label: "Helm",
     command:
-      "helm upgrade <release> <chart> --reuse-values --set backup.create.run=<suffix>",
+      "helm upgrade <release> <chart> --reuse-values --set backup.create.run=<suffix> --wait --wait-for-jobs --timeout 6h10m",
   },
   {
     label: "Helm, then",
@@ -60,7 +60,7 @@ const restore = (id: string) => [
   { label: "Compose", command: `./run.sh restore ${id}` },
   {
     label: "Helm",
-    command: `helm upgrade <release> <chart> --reuse-values --set backup.restore.id=${id}`,
+    command: `helm upgrade <release> <chart> --reuse-values --set backup.restore.id=${id} --wait --wait-for-jobs --timeout 6h10m`,
   },
   {
     label: "Helm, then",
@@ -100,7 +100,7 @@ export function Backups() {
       <SettingsGroup>
         <PreferenceRow
           title="Create a backup"
-          subtitle="Stop every relay first. The backup is copied while nothing writes, then verified."
+          subtitle="The relay stops while the backup is copied, so nothing writes. On Helm, the first command returns once the backup Job finishes; run the second either way to start the relay."
         />
         <Commands commands={CREATE} />
       </SettingsGroup>
@@ -398,8 +398,10 @@ function Details({ backup }: { backup: BackupDto }) {
                 the backup, asks before deleting the bundled database, object
                 storage and Redis data, then restores and starts the relay. On
                 Helm, provide an empty database and bucket; the first upgrade
-                stops the relay and runs the restore, and the second, once the
-                restore Job succeeds, brings the relay back.
+                stops the relay and returns once the restore Job finishes. Run
+                the second only if the Job succeeded: it brings the relay back.
+                If the Job failed, leave the relay stopped, empty the database
+                and bucket, delete the Job and run the first command again.
               </p>
             </div>
             <Commands commands={restore(id)} />

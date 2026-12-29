@@ -13107,6 +13107,7 @@ it("shows a recent search's filters by name, and searches again with them as chi
 });
 
 it("keeps Enter off Ask until message search answers", async () => {
+  vi.useFakeTimers();
   const relay = keypair(),
     viewer = keypair(),
     agent = keypair();
@@ -13141,6 +13142,7 @@ it("keeps Enter off Ask until message search answers", async () => {
   } as typeof owner.session;
   const openAsk = vi.fn();
   try {
+    await owner.session.channels.ensureList();
     render(
       <SearchResults
         session={session}
@@ -13154,8 +13156,12 @@ it("keeps Enter off Ask until message search answers", async () => {
         sidebarScope={`wss://relay.example:${viewer.pubkey}`}
       />,
     );
-    await screen.findByRole("option", { name: /Aria/ });
-    await waitFor(() => expect(answer).toBeDefined());
+    // Long enough that only the message search is still pending.
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(screen.getByRole("option", { name: /Aria/ })).toHaveAttribute(
+      "aria-selected",
+      "false",
+    );
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
       key: "Enter",
     });
@@ -13434,6 +13440,12 @@ it.each([
     order: ["Chats", "Channels", "Docs"],
     opens: "chat",
   },
+  {
+    when: "Enter hasn't already opened the chat",
+    channel: "release notes",
+    order: ["Docs", "Chats", "Channels"],
+    opens: "chat before the plugin answers",
+  },
 ] as const)(
   "lets an exact plugin row that arrives late take Enter from a same-name chat only when $when",
   async ({ channel, order, opens }) => {
@@ -13520,6 +13532,14 @@ it.each([
       await screen.findByRole("group", { name: "Chats" });
       await screen.findByRole("group", { name: "Channels" });
       expect(groupNames().slice(0, 2)).toEqual(["Chats", "Channels"]);
+      if (opens === "chat before the plugin answers") {
+        await afterShift();
+        enter();
+        expect(openConversation.mock.calls.map(([id]) => id)).toEqual([
+          "release-chat",
+        ]);
+        return;
+      }
       await act(async () => answer({ items: [doc] }));
       await screen.findByRole("group", { name: "Docs" });
       // Only the plugin moves, and only past a lone exact chat; the host
@@ -14346,7 +14366,7 @@ it("drops a plugin row chosen while it refreshes once the Filters guide opens", 
   }
 });
 
-it("keeps a chosen plugin group in Peek past the Enter wait until its restarted search answers", async () => {
+it("keeps a chosen plugin group in Peek past the Ask wait until its restarted search answers", async () => {
   vi.useFakeTimers();
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const relay = keypair();
@@ -14429,7 +14449,7 @@ it("keeps a chosen plugin group in Peek past the Enter wait until its restarted 
       vi.advanceTimersByTimeAsync(start + 750 - Date.now()),
     );
     await act(async () => changed());
-    // Enter and Ask stop waiting at the deadline, but the group the user
+    // Ask stops waiting at the deadline, but the group the user
     // chose waits for the search still running.
     await act(async () =>
       vi.advanceTimersByTimeAsync(start + SUPPLEMENT_WAIT + 1 - Date.now()),

@@ -58,7 +58,8 @@ export function useSearchHighlight({
    * goes to the first. */
   wrap?: boolean;
   /** Rows arrive late, so Enter is ignored for `SHIFT_GUARD_MS` after the
-   * highlight changes row under the same text without the user moving it. */
+   * highlight changes row under the same text without the user moving it,
+   * and while it is held down. */
   guardShifts?: boolean;
   /** Rows only a move highlights, such as suggestions: the first highlight
    * goes to the first row after them. */
@@ -339,10 +340,10 @@ export function useSearchHighlight({
       if (event.key === "Enter" && index >= 0) {
         event.preventDefault();
         const shifted =
-          guardShifts &&
           selection.untouched &&
           performance.now() - shown.current.shiftedAt < SHIFT_GUARD_MS;
-        if (!shifted) choose(active);
+        // A held key was pressed for what showed then, not for this row.
+        if (!guardShifts || !(event.repeat || shifted)) choose(active);
         return true;
       }
       if (event.key === "Escape") onCancelPendingChoice?.();

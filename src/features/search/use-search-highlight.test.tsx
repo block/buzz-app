@@ -91,6 +91,25 @@ it("ignores Enter just after the highlighted row shifts, but not after typing or
   }
 });
 
+it("chooses nothing for an Enter held since before the results arrived", () => {
+  vi.useFakeTimers();
+  try {
+    const onChoose = vi.fn();
+    const props = { query: "de", onChoose, guardShifts: true };
+    const { rerender } = render(<Picker {...props} keys={[]} />);
+    const field = screen.getByRole("textbox");
+    fireEvent.keyDown(field, { key: "Enter" });
+    rerender(<Picker {...props} keys={["design"]} />);
+    vi.advanceTimersByTime(SHIFT_GUARD_MS);
+    fireEvent.keyDown(field, { key: "Enter", repeat: true });
+    expect(onChoose).not.toHaveBeenCalled();
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(onChoose).toHaveBeenCalledExactlyOnceWith("design");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("keeps the highlight on the first row as results land, until it is moved", () => {
   const onChoose = vi.fn();
   const props = { query: "lau", onChoose, followFirst: true };

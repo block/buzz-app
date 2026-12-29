@@ -2840,8 +2840,8 @@ export function SearchResults({
         : [[entry.key, `Searching ${entry.title}…`]];
     }),
   );
-  // Enter and Ask wait for a plugin's answer only for a bounded time, though
-  // its group keeps waiting for the answer itself.
+  // Ask waits for a plugin's answer only for a bounded time, though its
+  // group keeps waiting for the answer itself.
   const pluginPending = (supplements?.entries ?? NO_SUPPLEMENTS).some(
     (entry) => {
       if (!(entry.key in pluginsPending)) return false;

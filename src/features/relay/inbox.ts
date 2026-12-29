@@ -75,13 +75,19 @@ export const hasUnread = (item: InboxItem) =>
   item.unreadCount > 0 || item.manual;
 
 /** Whether a non-DM conversation breaks through a muted channel: a followed or
- * participated thread (not explicitly unfollowed) or a direct mention. Muted DMs
+ * participated thread (not explicitly unfollowed) or a direct mention. When a
+ * followed thread is read while its root still holds an unread mention, fall
+ * back to `item.mention` so the unread mention is not hidden. Muted DMs
  * (`target.kind === "channel"`) and Solo timelines (`thread: false`) stay quiet
  * here; Activity still lists muted DMs via `activityConversation`. */
 export function mutedConversation(item: InboxItem): InboxItem | undefined {
-  return item.target.kind !== "channel" && item.thread && !item.unfollowed
-    ? (item.muted ?? item)
-    : item.mention;
+  if (item.target.kind !== "channel" && item.thread && !item.unfollowed) {
+    const thread = item.muted ?? item;
+    return hasUnread(thread) || !item.mention || !hasUnread(item.mention)
+      ? thread
+      : item.mention;
+  }
+  return item.mention;
 }
 
 /** DM rows target their channel and stay visible in Activity. A muted non-DM

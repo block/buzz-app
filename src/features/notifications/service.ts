@@ -95,14 +95,20 @@ declare module "@deepseek-ai/cordis" {
 type Candidate = {
   category: string;
   target: OpenTarget;
+  scope: string;
   viewer: string;
   expires: number;
   cancelled: boolean;
   submitting: boolean;
+  speculative: boolean;
   valid(): boolean;
   eligible(): NotificationEligibility;
   text(): NotificationText;
 };
+const MAX_PENDING = 128;
+/** Separate per-community bound for unresolved replies in confirmed-muted
+ * channels so muted bursts never displace regular alerts from `MAX_PENDING`. */
+const MAX_SPECULATIVE_PENDING = 32;
 const categories = Object.freeze([
   { key: "mention", label: "Mentions" },
   { key: "direct", label: "Direct messages" },
@@ -655,6 +661,7 @@ export class NotificationsService extends Service implements Notifications {
       title: "Buzz",
       body: `New ${label.toLowerCase()}`,
     }),
+    options?: Readonly<{ speculative?: boolean }>,
   ) {
     const viewer = this.state.viewer;
     if (this.closed || !viewer || !valid()) return false;
@@ -682,6 +689,7 @@ export class NotificationsService extends Service implements Notifications {
     const item: Candidate = {
       category,
       target,
+      scope,
       viewer,
       valid,
       eligible,
@@ -689,12 +697,28 @@ export class NotificationsService extends Service implements Notifications {
       expires: now + FRESH_MS,
       cancelled: false,
       submitting: false,
+      speculative: !!options?.speculative,
     };
     // Visibility is rechecked after the UI commits; do not race the reading hook.
     if (!this.allowed(item)) return false;
-    if (this.pending.size >= 128) {
-      this.reportError(new Error("Too many pending notifications"));
-      return false;
+    if (item.speculative) {
+      const sameScope = [...this.pending].filter(
+        (entry) => entry.speculative && entry.scope === scope,
+      );
+      while (sameScope.length >= MAX_SPECULATIVE_PENDING) {
+        const oldest = sameScope.shift();
+        if (oldest) {
+          oldest.cancelled = true;
+          this.pending.delete(oldest);
+        }
+      }
+    } else {
+      let regular = 0;
+      for (const entry of this.pending) if (!entry.speculative) regular++;
+      if (regular >= MAX_PENDING) {
+        this.reportError(new Error("Too many pending notifications"));
+        return false;
+      }
     }
     this.seen.set(key, now + FRESH_MS);
     while (this.seen.size > 2048) {

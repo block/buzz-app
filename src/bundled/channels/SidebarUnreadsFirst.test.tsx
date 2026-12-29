@@ -97,4 +97,31 @@ it("keeps muted channels with followed threads or mentions in Unreads first and 
   expect([...result.current]).toEqual(["muted-thread"]);
   rerender({ open: "other" });
   expect([...result.current]).toEqual([]);
+
+  // Even when no raw item is unread (read thread, unread root mention), the
+  // muted channel still surfaces in Unreads first.
+  act(() =>
+    store.set([
+      {
+        channelId: "muted-thread",
+        target: { kind: "thread", channelId: "muted-thread", rootId: "r2" },
+        thread: true,
+        unreadCount: 0,
+        manual: false,
+        mention: {
+          channelId: "muted-thread",
+          target: {
+            kind: "message",
+            channelId: "muted-thread",
+            messageId: "r2",
+          },
+          thread: false,
+          mentioned: true,
+          unreadCount: 1,
+          manual: false,
+        } as InboxItem,
+      },
+    ]),
+  );
+  expect([...result.current]).toEqual(["muted-thread"]);
 });

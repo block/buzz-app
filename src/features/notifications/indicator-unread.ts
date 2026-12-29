@@ -31,6 +31,21 @@ function observeCommunityActivity(
     )
       return publish(0);
     const muted = new Set(relayMutes ?? preferences.data?.muted);
+    const allowed = gates ? new Map<string, boolean>() : undefined;
+    const allows = (channelId: string) => {
+      if (!gates || !allowed) return true;
+      let ok = allowed.get(channelId);
+      if (ok === undefined) {
+        ok = gates.allows({
+          version: 1,
+          kind: "conversation",
+          scope,
+          channelId,
+        });
+        allowed.set(channelId, ok);
+      }
+      return ok;
+    };
     publish(
       session.unread.rowInbox().items.filter((item) => {
         // DMs use the direct category even for signed mentions, so their
@@ -46,16 +61,7 @@ function observeCommunityActivity(
           const visible = activityConversation(item, muted);
           unread = !!visible && hasUnread(visible);
         }
-        return (
-          unread &&
-          (!gates ||
-            gates.allows({
-              version: 1,
-              kind: "conversation",
-              scope,
-              channelId: item.channelId,
-            }))
-        );
+        return unread && allows(item.channelId);
       }).length,
     );
   };

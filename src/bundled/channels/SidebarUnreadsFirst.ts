@@ -116,19 +116,21 @@ export function useWaitingChannels(
       return prev.set;
     }
     const raw = needsYouChannels(inbox);
+    const quiet = muted?.length ? new Set(muted) : undefined;
+    const next = new Set<string>();
+    for (const id of raw) if (!quiet?.has(id)) next.add(id);
+    if (quiet)
+      for (const id of quiet)
+        if (mutedNeedsYou(inbox, id).waiting) next.add(id);
     let waiting: Set<string> | ReadonlySet<string>;
     if (
-      !raw.size &&
+      !next.size &&
       !(open && held.current.open === open && held.current.held)
     ) {
       if (held.current.open !== open)
         held.current = { open, held: false, muted: false };
       waiting = EMPTY_SET;
     } else {
-      const quiet = muted?.length ? new Set(muted) : undefined;
-      const next = new Set<string>();
-      for (const id of raw)
-        if (!quiet?.has(id) || mutedNeedsYou(inbox, id).waiting) next.add(id);
       const openMuted = !!open && !!quiet?.has(open);
       if (held.current.open !== open)
         held.current = {

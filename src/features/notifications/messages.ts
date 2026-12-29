@@ -19,9 +19,6 @@ const labels = {
   direct: "Direct messages",
   thread: "Thread replies",
 };
-/** Bound speculative pending replies held outside the shared notification queue
- * while their parent lookup is in flight in a muted or not-yet-confirmed channel. */
-const MAX_PENDING_MUTED = 32;
 
 function channelMuteState(
   owned: RelaySession,
@@ -178,10 +175,6 @@ export function bindMessageNotifications(
       !closed &&
       bound.get(id) === entry &&
       communities.retained(scope)?.session === owned;
-    const pendingMuted = new Map<
-      string,
-      Parameters<IncomingListener>[0][number]
-    >();
     const receive: IncomingListener = (messages) => {
       for (const message of messages) {
         if (!valid()) return;
@@ -195,24 +188,11 @@ export function bindMessageNotifications(
         // Nor does an agent where a plugin made agents quiet, apart from a
         // mention of the viewer it still counts.
         if (owned.quietAgentIncoming(message, !!attention.mentioned)) continue;
-        // Hold unconfirmed pending replies outside the shared queue while the
-        // channel is muted or mutes are still loading; `subscribeSync` replays
-        // them once the parent lookup settles.
-        if (
+        const speculative =
           !attention.mentioned &&
           !attention.category &&
-          attention.pending &&
-          channelMuteState(owned, message.channelId) !== "unmuted"
-        ) {
-          if (!pendingMuted.has(message.messageId)) {
-            while (pendingMuted.size >= MAX_PENDING_MUTED) {
-              const oldest = pendingMuted.keys().next().value;
-              if (oldest) pendingMuted.delete(oldest);
-            }
-            pendingMuted.set(message.messageId, message);
-          }
-          continue;
-        }
+          !!attention.pending &&
+          channelMuteState(owned, message.channelId) === "muted";
         // A reply whose conversation lookup is pending may become thread
         // attention; admission waits until the lookup decides it.
         const category =
@@ -294,6 +274,14 @@ export function bindMessageNotifications(
               owned.quietAgentIncoming(message, !!attention.mentioned)
             )
               return false;
+            // Wait for parent lookup before fetching sender profiles for
+            // unconfirmed replies.
+            if (
+              !attention.mentioned &&
+              !attention.category &&
+              attention.pending
+            )
+              return "wait";
             if (category === "mention") {
               const current = localSoloAgentReply(
                 localActivity,
@@ -341,7 +329,7 @@ export function bindMessageNotifications(
               !!attention.mentioned || attention.category === "thread";
             if (!bypassMute) {
               const muted = channelMuteState(owned, message.channelId);
-              if (muted === "muted") return attention.pending ? "wait" : false;
+              if (muted === "muted") return false;
               if (muted === "unknown") return "wait";
             }
             const whileViewing =
@@ -395,19 +383,15 @@ export function bindMessageNotifications(
               owned.agentLibrary.snapshot().identities,
             );
           },
+          speculative ? { speculative: true } : undefined,
         );
       }
     };
     const stopIncoming = owned.subscribeIncoming(receive);
     // Only reconsider retained live candidates; readiness is not an event source.
-    const stopSync = owned.unread.subscribeSync(() => {
-      if (pendingMuted.size) {
-        const held = [...pendingMuted.values()];
-        pendingMuted.clear();
-        receive(held);
-      }
-      notifications.revalidate();
-    });
+    const stopSync = owned.unread.subscribeSync(() =>
+      notifications.revalidate(),
+    );
     const preferencesChanged = () => {
       notifications.revalidate();
       askAhead(owned);
@@ -443,7 +427,6 @@ export function bindMessageNotifications(
     };
     const stopAccess = owned.channels.subscribeList(accessChanged);
     entry.stop = () => {
-      pendingMuted.clear();
       stopIncoming();
       stopSync();
       stopSidebar();

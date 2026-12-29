@@ -344,6 +344,38 @@ it("keeps ordinary muted unread out of the Dock while counting explicit mentions
   expect(h.project).toHaveBeenLastCalledWith(false);
 });
 
+it("caches gate checks per channel while counting each unread followed thread in a muted channel", async () => {
+  vi.useFakeTimers();
+  cleanups.push(() => vi.useRealTimers());
+  const h = mutedSetup();
+  const activity = vi.fn();
+  const allows = vi.fn<IndicatorGates["allows"]>(() => true);
+  const gates: IndicatorGates = {
+    allows,
+    subscribe: () => () => {},
+  };
+  h.grant();
+  await h.session.sidebarPreferences.ensure();
+  await h.session.sidebarPreferences.setMute("room", true);
+  const root1 = message(h.viewer, "room", "thread one", 14);
+  const root2 = message(h.viewer, "room", "thread two", 15);
+  h.emit([
+    root1,
+    root2,
+    message(h.peer, "room", "reply one", 16, [["e", root1.id, "", "reply"]]),
+    message(h.peer, "room", "reply two", 17, [["e", root2.id, "", "reply"]]),
+  ]);
+  vi.runOnlyPendingTimers();
+  allows.mockClear();
+  h.bind(gates, activity);
+  expect(activity).toHaveBeenLastCalledWith(2);
+  // `observeCommunityUnread` (1) + `observeCommunityActivity` (1, cached across both threads)
+  const activityGateCalls = allows.mock.calls.filter(
+    ([target]) => target.kind === "conversation" && target.channelId === "room",
+  );
+  expect(activityGateCalls).toHaveLength(2);
+});
+
 it("keeps a restored muted DM out of the Dock unless it mentions you", async () => {
   vi.useFakeTimers();
   cleanups.push(() => vi.useRealTimers());

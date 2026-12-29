@@ -1138,6 +1138,100 @@ it.each(["startup", "mute-during-lookup"] as const)(
   },
 );
 
+it("permanently rejects a muted pending reply that arrives while alerts are off", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
+  const h = await setup(Promise.resolve(), undefined, undefined, {
+    decode: async () => ({
+      sections: [],
+      assignments: {},
+      starred: [],
+      muted: ["room"],
+    }),
+    write: async ({ muted }) => (muted ? ["room"] : []),
+  });
+  await h.owner.session.sidebarPreferences.ensure();
+  h.notifications.updatePreferences({ enabled: false });
+  const followedRoot = message(
+    h.viewer,
+    "room",
+    "old viewer root",
+    1_779_990_000,
+  );
+  const lookups: ((events: RelayEvent[]) => void)[] = [];
+  h.query.mockImplementation((filters) => {
+    if (filters.some((filter) => !!filter.ids?.length)) {
+      return new Promise<RelayEvent[]>((resolve) => {
+        lookups.push(resolve);
+      });
+    }
+    return Promise.resolve([]);
+  });
+  const reply = message(h.peer, "room", "while alerts off", 1_780_000_000, [
+    ["e", followedRoot.id, "", "reply"],
+  ]);
+  h.emit([reply], "live");
+  await vi.waitFor(() => expect(lookups.length).toBeGreaterThan(0));
+  // Re-enabling alerts before the lookup finishes must not resurrect it.
+  h.notifications.updatePreferences({ enabled: true });
+  h.query.mockResolvedValue([followedRoot]);
+  for (const resolve of lookups.splice(0)) resolve([followedRoot]);
+  h.emit([h.make("fresh mention")], "live");
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+  expect(h.show.mock.calls[0]?.[0].body).toBe("fresh mention");
+});
+
+it("keeps full 128-slot queue capacity for pending replies while mute preferences are loading", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
+  let releaseMutes!: () => void;
+  const mutesReady = new Promise<void>((resolve) => {
+    releaseMutes = resolve;
+  });
+  const h = await setup(Promise.resolve(), undefined, undefined, {
+    decode: async () => {
+      await mutesReady;
+      return {
+        sections: [],
+        assignments: {},
+        starred: [],
+        muted: [],
+      };
+    },
+  });
+  const followedRoot = message(
+    h.viewer,
+    "room",
+    "old viewer root",
+    1_779_990_000,
+  );
+  const lookups: ((events: RelayEvent[]) => void)[] = [];
+  h.query.mockImplementation((filters) => {
+    if (filters.some((filter) => !!filter.ids?.length)) {
+      return new Promise<RelayEvent[]>((resolve) => {
+        lookups.push(resolve);
+      });
+    }
+    return Promise.resolve([]);
+  });
+  const replies: RelayEvent[] = [];
+  for (let i = 0; i < 33; i++) {
+    replies.push(
+      message(h.peer, "room", `reply ${i}`, 1_780_000_000, [
+        ["e", followedRoot.id, "", "reply"],
+      ]),
+    );
+  }
+  h.emit(replies, "live");
+  await vi.waitFor(() => expect(lookups.length).toBeGreaterThan(0));
+  releaseMutes();
+  await vi.waitFor(() =>
+    expect(h.owner.session.sidebarPreferences.snapshot().status).toBe("ready"),
+  );
+  h.query.mockResolvedValue([followedRoot]);
+  for (const resolve of lookups.splice(0)) resolve([followedRoot]);
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(33));
+  expect(h.show.mock.calls[0]?.[0].body).toBe("reply 0");
+});
+
 it("a confirmed mute cancels an alert waiting on permission, even after unmute", async () => {
   vi.spyOn(Date, "now").mockReturnValue(1_780_000_000_000);
   const h = await setup(Promise.resolve(), undefined, undefined, {

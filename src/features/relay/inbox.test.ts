@@ -95,6 +95,18 @@ it("keeps followed threads and direct mentions through channel mute while quieti
     unreadCount: 2,
     muted: soloThreadRepliesOnly,
   });
+  const readThreadUnreadRootMention = item({
+    id: "read-thread:root",
+    channelId: "read-thread",
+    thread: true,
+    unreadCount: 0,
+    manual: false,
+    mention: {
+      ...mention,
+      channelId: "read-thread",
+      unreadCount: 1,
+    },
+  });
   const dm = item({
     id: "dm:dm",
     channelId: "dm",
@@ -109,6 +121,7 @@ it("keeps followed threads and direct mentions through channel mute while quieti
     "unfollowed-plain",
     "solo",
     "solo-thread",
+    "read-thread",
     "dm",
   ]);
   expect(mutedConversation(followedThread)).toBe(followedThread);
@@ -121,6 +134,9 @@ it("keeps followed threads and direct mentions through channel mute while quieti
   expect(mutedConversation(soloThreadWithOrdinaryRoot)).toBe(
     soloThreadRepliesOnly,
   );
+  expect(mutedConversation(readThreadUnreadRootMention)).toBe(
+    readThreadUnreadRootMention.mention,
+  );
   expect(mutedConversation(dm)).toBeUndefined();
 
   // Activity still lists muted DMs alongside muted channels' followed threads and mentions.
@@ -128,6 +144,9 @@ it("keeps followed threads and direct mentions through channel mute while quieti
   expect(activityConversation(followedThread, muted)).toBe(followedThread);
   expect(activityConversation(soloThreadWithOrdinaryRoot, muted)).toBe(
     soloThreadRepliesOnly,
+  );
+  expect(activityConversation(readThreadUnreadRootMention, muted)).toBe(
+    readThreadUnreadRootMention.mention,
   );
   expect(activityConversation(unfollowedWithMention, muted)).toBe(
     unfollowedWithMention.mention,
@@ -144,10 +163,11 @@ it("keeps followed threads and direct mentions through channel mute while quieti
       unfollowedPlain,
       soloTimeline,
       soloThreadWithOrdinaryRoot,
+      readThreadUnreadRootMention,
       dm,
     ],
   };
-  expect(activityCount(snapshot, muted)).toBe(5);
+  expect(activityCount(snapshot, muted)).toBe(6);
   expect(mutedNeedsYou(snapshot, "room")).toEqual({ waiting: true, count: 2 });
   expect(mutedNeedsYou(snapshot, "unknown")).toEqual({
     waiting: true,
@@ -158,6 +178,10 @@ it("keeps followed threads and direct mentions through channel mute while quieti
     count: 1,
   });
   expect(mutedNeedsYou(snapshot, "solo-thread")).toEqual({
+    waiting: true,
+    count: 1,
+  });
+  expect(mutedNeedsYou(snapshot, "read-thread")).toEqual({
     waiting: true,
     count: 1,
   });

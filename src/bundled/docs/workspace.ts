@@ -225,11 +225,9 @@ export function createDocsWorkspace(session: RelaySession) {
         return details.load(channel, caller);
       },
       async save(base, draft, caller, active) {
-        if (
-          draft.visibility !== "private" &&
-          !(draft.visibility === "public" && draft.joinRole === "guest")
-        )
-          throw new Error("Choose private or community view-only access.");
+        // An open doc states its admission; it never inherits one.
+        if (draft.visibility !== "private" && !draft.joinRole)
+          throw new Error("Choose view-only or edit access for the community.");
         await guard(base.channelId, caller);
         return details.save(base, draft, caller, active);
       },

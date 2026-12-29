@@ -10,6 +10,7 @@ import {
 import {
   DocConflict,
   MAX_DOC_BYTES,
+  canEditDoc,
   docKey,
   docTag,
   docTextBytes,
@@ -390,13 +391,17 @@ export function DocDocument({
         }
         signal.throwIfAborted();
         const current = await workspace.open(address, signal);
-        const roles = await workspace.authority(current.channel, signal);
+        const { authority, metadata } = await workspace.sharing(
+          current.channel,
+          signal,
+        );
         signal.throwIfAborted();
         setNeedsRefresh(false);
         setUnavailable(false);
         setCanEdit(
-          ["owner", "admin", "member", "bot"].includes(
-            roles.roles[workspace.session.viewer ?? ""] ?? "",
+          canEditDoc(
+            authority.roles[workspace.session.viewer ?? ""],
+            metadata,
           ) && current.editable,
         );
         const previous = latest.current;
@@ -443,15 +448,23 @@ export function DocDocument({
     return () => refreshRequest.current?.abort();
   }, [refresh]);
   useEffect(() => {
-    const roster = () =>
-      workspace.session.channels.get?.(address.channel)?.members?.join(":");
-    let prior = roster();
+    const read = () => {
+      const channel = workspace.session.channels.get?.(address.channel);
+      return {
+        roster: channel?.members?.join(":"),
+        access:
+          channel?.visibility && `${channel.visibility}:${channel.joinRole}`,
+      };
+    };
+    let prior = read();
     return workspace.session.channels.subscribeList(() => {
-      const next = roster();
-      if (next === prior) return;
-      const known = prior !== undefined;
+      const next = read();
+      // The first roster or access to arrive is not a change.
+      const changed =
+        (prior.roster !== undefined && next.roster !== prior.roster) ||
+        (prior.access !== undefined && next.access !== prior.access);
       prior = next;
-      if (known) void refresh();
+      if (changed) void refresh();
     });
   }, [workspace, address, refresh]);
   const deletedParent =

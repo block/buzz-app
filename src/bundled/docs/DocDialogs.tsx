@@ -169,7 +169,13 @@ export function DocSharing({
             channelId={channel}
             policy={{
               subject: "doc",
-              allowPublic: false,
+              participation: {
+                label: "Can edit",
+                description: "Anyone in the community can read and edit.",
+                summary: "New people can edit.",
+                consequence:
+                  "Everyone in this community can read this doc and all retained revisions, edit it, move it to Trash and restore earlier revisions.",
+              },
               visibilityDescription: (visibility) =>
                 visibility === "public"
                   ? "Everyone in this community can read this doc and all retained revisions."

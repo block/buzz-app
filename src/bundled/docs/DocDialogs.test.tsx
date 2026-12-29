@@ -185,7 +185,7 @@ it("uses the channel member picker while guarding a pending explicit invitation"
   );
 });
 
-it("confirms community reading of all retained revisions and offers only private or view-only access", async () => {
+it("confirms community reading, then community editing, of a doc and all its retained revisions", async () => {
   const fixture = await workspaceFixture();
   const { workspace } = fixture;
   const doc = fixture.seed("Plan", "Original");
@@ -202,9 +202,6 @@ it("confirms community reading of all retained revisions and offers only private
   });
   await waitFor(() => expect(control).toBeEnabled());
   await userEvent.click(control);
-  expect(
-    screen.queryByRole("option", { name: "Public" }),
-  ).not.toBeInTheDocument();
   await userEvent.click(
     await screen.findByRole("option", { name: "View only" }),
   );
@@ -233,4 +230,20 @@ it("confirms community reading of all retained revisions and offers only private
   );
   expect(fixture.channels.get(doc.channel)?.joinRole).toBe("guest");
   await waitFor(() => expect(control).toHaveTextContent("View only"));
+  await waitFor(() => expect(control).toBeEnabled());
+  await userEvent.click(control);
+  await userEvent.click(
+    await screen.findByRole("option", { name: "Can edit" }),
+  );
+  const editing = await screen.findByRole("alertdialog", {
+    name: "Change general access?",
+  });
+  expect(editing).toHaveTextContent(/all retained revisions, edit it/);
+  await userEvent.click(
+    within(editing).getByRole("button", { name: "Change access" }),
+  );
+  await waitFor(() =>
+    expect(fixture.channels.get(doc.channel)?.joinRole).toBe("member"),
+  );
+  await waitFor(() => expect(control).toHaveTextContent("Can edit"));
 });

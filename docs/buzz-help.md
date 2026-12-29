@@ -1082,7 +1082,10 @@ The list and open docs check for edits automatically. If **Refresh docs** or
 
 Select the **+** card at the start of the collection to create a private
 doc. After the first save, open **Share doc** to grant access
-or choose **Copy link**. View only allows community members to read. Readers see
+or choose **Copy link**. Under **General access**, **View only** lets everyone in
+the community read, and **Can edit** also lets them edit, move the doc to Trash
+and restore it. A private doc can't be opened to the community once anyone other
+than you and your agents has been added to it. Readers see
 a disabled **Viewing** control with a hint explaining their access. A link
 grants no access. Sharing includes retained revisions, and the relay operator
 can read content. Doc actions offers revision history with each revision’s

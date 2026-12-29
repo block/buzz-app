@@ -1080,7 +1080,7 @@ it("emits and reads view-mode links through doc_set and doc_get", async () => {
   ).rejects.toThrow(/mode must be "edit" or "view"/);
 });
 
-it("lists community view-only docs for nonmembers, retains editor access, and rejects reader-agent writes", async () => {
+it("lists community docs for nonmembers, who can write only once the community can edit", async () => {
   const f = await fixture();
   const doc = f.seed("Community plan", "Public history", false);
   const access = f.workspace.generalAccess(doc);
@@ -1108,14 +1108,28 @@ it("lists community view-only docs for nonmembers, retains editor access, and re
   });
   expect((await f.workspace.open(doc)).markdown).toBe("Owner still edits");
   const latest = await access.load(doc.channel);
-  await expect(
-    access.save(latest, {
-      ...latest,
-      visibility: "public",
-      joinRole: "member",
-    }),
-  ).rejects.toThrow(/view-only/);
-  await access.save(latest, { ...latest, visibility: "private" });
+  await access.save(latest, { ...latest, joinRole: "member" });
+  const listed = await readDocsPage(
+    (filters) => reader.query(filters),
+    reader.pubkey,
+    f.relay.pubkey,
+  );
+  const [open] = listed.docs;
+  if (!open) throw new Error("Community-editable doc is not listed");
+  await set.call(
+    reader,
+    {},
+    {
+      id: open.id,
+      channel: open.channel,
+      revision: open.revision,
+      title: open.title,
+      text: "Edited by a nonmember",
+    },
+  );
+  expect((await f.workspace.open(doc)).markdown).toBe("Edited by a nonmember");
+  const editable = await access.load(doc.channel);
+  await access.save(editable, { ...editable, visibility: "private" });
   expect(
     (
       await readDocsPage(

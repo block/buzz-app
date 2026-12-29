@@ -997,15 +997,16 @@ export function createUnread({
    * deleted: no read returns it, so nothing could walk to it. */
   function confirmDeletedRoot(channelId: string, rootId: string) {
     indexEvidence();
+    const verified = () => rootChannels.get(rootId) === channelId;
     // Replies that arrive later find a root already verified here.
-    if (deletedRoots.has(rootId) && rootChannels.get(rootId) === channelId)
-      return;
-    deletedRoots.add(rootId);
+    if (deletedRoots.has(rootId) && verified()) return;
     const replies = (byChannel.get(channelId) ?? []).filter(
       (entry) => !entry.rootId && entry.threadRootId === rootId,
     );
-    if (!replies.length) return;
     for (const { event } of replies) recordRoot(event, rootId);
+    // A preview of a channel that keeps no replies here leaves nothing behind.
+    if (verified()) deletedRoots.add(rootId);
+    if (!replies.length) return;
     indexed = false;
     invalidateChannelFold(channelId);
     publish(new Set([channelId]));

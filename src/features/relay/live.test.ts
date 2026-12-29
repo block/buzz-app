@@ -738,19 +738,30 @@ async function grant(
   ]);
   await vi.advanceTimersByTimeAsync(0);
 }
-it("keeps workspace preferences but drops encrypted read and follow filters after carryover", async () => {
-  vi.useFakeTimers();
-  const h = setup([]);
-  Object.assign(h.callbacks, { relayPrimary: () => true });
-  await h.first.auth();
-  await vi.advanceTimersByTimeAsync(750);
-  const own = h.first
-    .requests()
-    .flatMap(filtersOf)
-    .filter((f) => f.kinds.includes(30078));
-  expect(own).toEqual([expect.objectContaining({ "#d": expect.any(Array) })]);
-  h.owner.dispose();
-});
+it.each([true, false])(
+  "keeps preferences and only the necessary follow filters after carryover (follow sync: %s)",
+  async (followSync) => {
+    vi.useFakeTimers();
+    const h = setup([]);
+    Object.assign(h.callbacks, {
+      relayPrimary: () => true,
+      relayFollowsPrimary: () => followSync,
+    });
+    await h.first.auth();
+    await vi.advanceTimersByTimeAsync(750);
+    const own = h.first
+      .requests()
+      .flatMap(filtersOf)
+      .filter((f) => f.kinds.includes(30078));
+    expect(own).toEqual([
+      ...(followSync
+        ? []
+        : [expect.objectContaining({ "#t": ["thread-follows"] })]),
+      expect.objectContaining({ "#d": expect.any(Array) }),
+    ]);
+    h.owner.dispose();
+  },
+);
 
 it("uses independent explicit channel routes and self-p globals; equal interests do not restart", async () => {
   vi.useFakeTimers();

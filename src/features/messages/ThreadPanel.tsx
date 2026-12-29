@@ -2153,9 +2153,11 @@ function ThreadMessages({
     // A requested read time outlasts the read that opened the thread: unread
     // is judged as of that time.
     const since = unreadRequest?.readThrough;
-    const position = unreadRequest
+    const entry = unreadRequest
       ? unreadRequest.position
       : (boundary.position ?? threadUnread?.position);
+    // A read or muted row can still contain a locally marked reply.
+    const position = entry?.unread ? entry : undefined;
     const firstId =
       position &&
       firstActivityUnread(
@@ -2192,9 +2194,9 @@ function ThreadMessages({
     };
     const known =
       since !== undefined ||
-      (position
-        ? position.unread
-        : !!first || (threadUnread?.observedCount ?? 0) > 0);
+      !!position ||
+      !!first ||
+      (threadUnread?.observedCount ?? 0) > 0;
     // Resumed rows show at once; with unread known, the line waits for this
     // view's own rows.
     if (known && snapshot.resumed) return;

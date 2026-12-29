@@ -63,6 +63,7 @@ function setup(
   relayHost: {
     activityApi?: ActivityApiHost;
     readStateSnapshot?: () => Promise<RelayEvent[]>;
+    followSync?: boolean;
     query?: (filters: readonly ReadFilter[]) => Promise<RelayEvent[]>;
     /** A host that cannot sign or publish read state. */
     readOnlyReadState?: true;
@@ -72,9 +73,9 @@ function setup(
   journal?: ReadJournal,
 ) {
   vi.stubEnv("VITE_BUZZ_RELAY_V1_UNREAD", flag);
-  const { readOnlyReadState, ...host } = relayHost;
+  const { readOnlyReadState, followSync, ...host } = relayHost;
   const relayKey = keypair();
-  const relay = scriptedRelay();
+  const relay = scriptedRelay({ followSync });
   let receive: (
     events: readonly RelayEvent[],
     provenance?: LiveProvenance,
@@ -356,6 +357,7 @@ it.each([false, true])(
     });
     const h = setup(undefined, "on", keypair(), keypair(), {
       readStateSnapshot: () => snapshot,
+      followSync: true,
     });
     h.relay.write(applied(1));
     await h.session.unread.ensure();
@@ -408,7 +410,10 @@ it("retries a failed compatibility publication without repeating the activity in
   const readStateSnapshot = vi
     .fn(async () => [])
     .mockRejectedValueOnce(new Error("offline"));
-  const h = setup(undefined, "on", keypair(), keypair(), { readStateSnapshot });
+  const h = setup(undefined, "on", keypair(), keypair(), {
+    readStateSnapshot,
+    followSync: true,
+  });
   h.relay.write(applied(1));
   await h.session.unread.ensure();
   await h.session.unread.markChannelRead(CHANNEL);
@@ -419,6 +424,65 @@ it("retries a failed compatibility publication without repeating the activity in
   expect(h.relay.writes()).toHaveLength(1);
   expect(h.legacyWrites).toHaveLength(1);
   expect(h.session.unread.sync().error).toBeUndefined();
+});
+
+it("recovers, receives and publishes encrypted choices on an activity relay without follow sync", async () => {
+  vi.useFakeTimers();
+  const viewer = keypair();
+  const root = hex("b");
+  const key = `${CHANNEL}:${root}`;
+  const choice = (at: number, follow: boolean) =>
+    signThreadFollows(
+      {
+        slot: "1".repeat(32),
+        createdAt: at,
+        payload: {
+          v: 1,
+          client_id: "other-device",
+          threads: { [key]: { follow, at } },
+        },
+      },
+      viewer.secret,
+      at,
+    ) as RelayEvent;
+  let remote = choice(10, true);
+  const snapshots = vi.fn(async () => [remote]);
+  const channels: RelayEvent[] = [];
+  const h = setup(undefined, "on", keypair(), viewer, {
+    readStateSnapshot: snapshots,
+    query: async (filters) =>
+      filters.some((f) => f.kinds?.some((k) => k === 39000 || k === 39002))
+        ? channels
+        : [],
+  });
+  channels.push(
+    roster(h.relayKey, CHANNEL, [viewer.pubkey], 10),
+    metadata(h.relayKey, CHANNEL, CHANNEL, 10),
+  );
+  const following = () => h.session.unread.following(CHANNEL, root);
+  await h.session.unread.ensure();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(following()).toBe(true);
+  expect(snapshots).toHaveBeenCalledTimes(1);
+  remote = choice(11, false);
+  h.receive([remote]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(following()).toBe(false);
+  // The membership replay missed a follow while this client was away.
+  h.state({ status: "connected", routes: [] });
+  h.state({ status: "retrying", routes: [] });
+  remote = choice(12, true);
+  h.state({ status: "connected", routes: [] });
+  h.establish(undefined, { route: "membership", continuous: false });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(following()).toBe(true);
+  await h.session.unread.follow(CHANNEL, root, false);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(h.session.unread.sync().error).toBeUndefined();
+  expect(decodeThreadFollows(h.legacyWrites, viewer.secret)).toMatchObject([
+    { payload: { threads: { [key]: { follow: false } } } },
+  ]);
+  expect(h.relay.writes()).toEqual([]);
 });
 
 it("imports a relay follow without a snapshot and mirrors only the explicit unfollow", async () => {

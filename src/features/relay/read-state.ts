@@ -2197,8 +2197,11 @@ export function createReadState({
     /** Snapshot preflight for another own kind-30078 shape (thread follows):
      * throws unless the complete snapshot still fits with `events`. */
     admit,
-    /** A follow publication already fetched the complete capacity basis. */
-    observeSnapshot: basis,
+    /** After carryover, only the follow owner may still recover a snapshot.
+     * Use its size budget without ingesting the legacy read marks. */
+    observeSnapshot(events: readonly RelayEvent[]) {
+      if (relayPrimary()) basis(events);
+    },
     /** Keeps the capacity basis current for an accepted own event. */
     observeSize(event: RelayEvent) {
       noteSize(event);

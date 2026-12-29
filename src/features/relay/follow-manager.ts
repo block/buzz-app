@@ -541,7 +541,7 @@ export function createThreadFollowSync({
         priority,
         fresh: true,
       });
-      if (relayPrimary()) capacity?.observeSnapshot?.(events);
+      capacity?.observeSnapshot?.(events);
       await ingest(events, signal);
       ready = true;
       return true;

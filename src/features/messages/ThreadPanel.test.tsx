@@ -1792,8 +1792,16 @@ it("opens a read thread at its latest reply, and an explicit target at itself, w
 it("pages past a read frontier for a reply marked unread older than the loaded replies", () => {
   const h = messagesHarness(ordinaryNavigation());
   const { reply, unread, read } = unreadReplies(h);
-  // The store knows of one unread reply in the thread, which no loaded row is.
-  const known = { observedCount: 1 };
+  // The muted thread is read on the relay, but a device-local mark survives.
+  const known = {
+    observedCount: 1,
+    position: {
+      unread: false,
+      muted: true,
+      readThrough: "also read",
+      readAt: 4,
+    },
+  };
   Object.assign(h.session.unread, { snapshot: () => known });
   const marked = reply("marked unread", 1);
   unread.add(marked.id);

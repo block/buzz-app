@@ -2434,6 +2434,8 @@ export function createRelaySession(
   // IndexedDB. A cold cache must not start a second recovery protocol.
   const relayPrimary = () =>
     activityMode === "on" && !!relayActivity?.isCarried;
+  const relayFollowsPrimary = () =>
+    relayPrimary() && !!relayActivity?.supportsFollowSync;
   const readStorage =
     options.readStateStorage ??
     browserReadStateStorage(readScope, transport?.viewer ?? "");
@@ -2459,7 +2461,7 @@ export function createRelaySession(
     viewer: transport?.viewer ?? "",
     reader: requests.reader,
     host: transport?.readState,
-    relayPrimary,
+    relayPrimary: relayFollowsPrimary,
     storage: readStorage,
     lock: readLock,
     legacy: options.threadFollows ?? browserThreadFollows(readScope),
@@ -6599,6 +6601,10 @@ export function createRelaySession(
       sidebarPreferences.reconnect(continuous);
       scheduledSends?.reconnected();
       if (!relayPrimary()) repairUnread(continuous);
+      // On older activity relays a gap can still hide encrypted follows.
+      // The initial connection already has its own follow recovery.
+      else if (!relayFollowsPrimary() && !continuous && generation > 0)
+        void threadFollows.refresh();
       // The relay's list reads `since` on every reconnect: a resumed
       // stream's replay never reaches its rows.
       relayBinding?.reconnect();
@@ -6709,6 +6715,7 @@ export function createRelaySession(
   }
   traffic = transport?.subscribe?.({
     relayPrimary,
+    relayFollowsPrimary,
     observer: (frame, generation, stale) =>
       activity.receive(frame, generation, stale),
     control(event) {

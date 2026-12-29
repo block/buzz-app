@@ -48,7 +48,12 @@ const CREATE = [
   {
     label: "Helm",
     command:
-      "kubectl create job --from=cronjob/<release>-buzz-backup backup-<suffix>",
+      "helm upgrade <release> <chart> --reuse-values --set backup.create.run=<suffix>",
+  },
+  {
+    label: "Helm, then",
+    command:
+      "helm upgrade <release> <chart> --reuse-values --set backup.create.run=",
   },
 ];
 const restore = (id: string) => [

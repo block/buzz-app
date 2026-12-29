@@ -1,3 +1,5 @@
+import { mkdir } from "node:fs/promises";
+import { homedir } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { nip19 } from "nostr-tools";
 import { communityDestination } from "../features/communities/destination";
@@ -125,6 +127,8 @@ async function remove(argument: string | undefined) {
 }
 
 async function main([command, argument]: readonly string[]) {
+  // A volume mounted over the home folder hides the one the image made.
+  await mkdir(homedir(), { recursive: true, mode: 0o700 });
   switch (command) {
     case "pair":
       return pair(argument);

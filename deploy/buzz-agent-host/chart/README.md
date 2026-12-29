@@ -24,6 +24,10 @@ installs its own pinned copy of Pi's packages with npm, so the host needs
 npm registry access then. The image keeps them, and Pi's conversations,
 under `XDG_DATA_HOME` (`/data/share`).
 
+The image's home folder is `/data/home`, so the tools' sign-ins and
+conversations, such as `~/.claude` and `~/.codex`, survive a new pod too.
+Don't override `HOME` unless that folder is on a persistent volume.
+
 ## Credentials
 
 Put each tool's credentials in a Secret and name it in `envFromSecret`, for

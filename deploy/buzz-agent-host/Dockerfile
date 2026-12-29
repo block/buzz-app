@@ -29,6 +29,10 @@ RUN buzz-agent-command > /dev/null
 ENV BUZZ_AGENT_HOST_DATA=/data
 # Pi keeps its packages and conversations here, so they survive the pod.
 ENV XDG_DATA_HOME=/data/share
+# The tools' sign-ins and conversations (~/.claude, ~/.codex) and the agents'
+# default work folder (~/.buzz) live in the home folder, so it is on the
+# volume too; the host makes it at startup, since the volume hides the image's.
+ENV HOME=/data/home
 RUN mkdir -p /data && chown node:node /data
 VOLUME /data
 USER node

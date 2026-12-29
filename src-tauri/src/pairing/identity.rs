@@ -213,18 +213,20 @@ mod tests {
     async fn agent_payload_matches_the_remote_agent_schema() {
         let host = crate::identity::IdentityHost::fixture();
         let owner = host.viewer().await.unwrap();
-        let rows: Vec<AgentRow> = (0..10)
+        let mut rows: Vec<AgentRow> = (0..10)
             .map(|i| AgentRow {
                 name: format!("{}{i}", "n".repeat(62)),
                 tool: AGENT_TOOLS[i % AGENT_TOOLS.len()].into(),
             })
             .collect();
+        rows[0].tool = "buzz.pi/pi".into();
         let (payload, added, _) = agents(&host, owner.clone(), rows).await.unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&payload).unwrap();
         assert_eq!(parsed["app"], "xyz.block.buzz.remote-agents");
         assert_eq!(parsed["version"], 2);
         let entries = parsed["agents"].as_array().unwrap();
         assert_eq!(entries.len(), 10);
+        assert_eq!(entries[0]["tool"], "buzz.pi/pi");
         for (entry, added) in entries.iter().zip(&added) {
             let mut fields: Vec<_> = entry.as_object().unwrap().keys().cloned().collect();
             fields.sort();

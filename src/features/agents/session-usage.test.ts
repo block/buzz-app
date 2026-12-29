@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { SessionUsage } from "./service";
 import {
   purgeUsageCache,
@@ -16,6 +16,8 @@ const db = vi.hoisted(() => ({
   finish: () => {},
   fail: () => {},
   rows: [] as unknown[],
+  /** Set to make reads fail, as a transaction given up on does. */
+  unreadable: false,
 }));
 vi.mock("../relay/cache-idb", () => ({
   createCacheDatabase: () => ({
@@ -54,7 +56,10 @@ vi.mock("../relay/cache-idb", () => ({
           step();
         },
       );
-      if (!wrote) return Promise.resolve(found);
+      if (!wrote)
+        return db.unreadable
+          ? Promise.reject(new Error("Cache transaction aborted"))
+          : Promise.resolve(found);
       return new Promise<void>((resolve, reject) => {
         db.fail = () => reject(new Error("no room"));
         db.finish = () => {
@@ -157,19 +162,16 @@ it("drops a community's saves not yet written when it is purged, and deletes aft
   expect(next).not.toBe(cache);
   expect(next.purged).toBe(true);
   next.save("goose", "writing", "1", {}, () => written("writing"));
-  vi.runAllTimers();
-  await Promise.resolve();
+  await vi.runAllTimersAsync();
   const purged = purgeUsageCache(scope);
   // A read begun before the purge saves nothing after it.
   next.save("goose", "late", "1", {}, () => written("late"));
-  vi.runAllTimers();
-  await Promise.resolve();
+  await vi.runAllTimersAsync();
   expect(db.log).toEqual(["put writing"]);
   expect(written).not.toHaveBeenCalled();
   db.finish();
   await purged;
-  vi.runAllTimers();
-  await Promise.resolve();
+  await vi.runAllTimersAsync();
   expect(db.log).toEqual(["put writing", "written", "delete"]);
   expect(written.mock.calls).toEqual([["writing"]]);
   vi.useRealTimers();
@@ -190,6 +192,18 @@ it("tells only of a save that was written", async () => {
   db.finish();
   await vi.waitFor(() => expect(written).toHaveBeenCalledOnce());
   expect(refused).not.toHaveBeenCalled();
+});
+
+it("fails a load it cannot read, rather than finding nothing", async () => {
+  const cache = usageCache({
+    relay: "wss://stalled.example",
+    owner: "f".repeat(64),
+  });
+  db.unreadable = true;
+  onTestFinished(() => {
+    db.unreadable = false;
+  });
+  await expect(cache.load("goose", "")).rejects.toThrow("aborted");
 });
 
 it("loads only what is picked of each entry", async () => {

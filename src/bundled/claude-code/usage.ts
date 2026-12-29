@@ -542,7 +542,12 @@ export async function readUsage(
   const read = (path: string) => {
     let pending = current.digests.get(path);
     if (pending) return pending;
-    const held = savedDigest(current, project, path);
+    // A file its saved digest cannot be loaded for is read again. One that is
+    // gone has nothing else to read, so the read fails.
+    const held = savedDigest(current, project, path).catch((error) => {
+      if (current.listed?.has(path)) return undefined;
+      throw error;
+    });
     pending = held.then(
       (digest) =>
         digest ?? reader(() => readTranscript(native, project, path, stops)),

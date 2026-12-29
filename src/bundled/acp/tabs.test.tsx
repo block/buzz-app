@@ -90,6 +90,28 @@ function mount(
   };
 }
 
+it("explains a preset this build doesn't list only when the agent has no command here", () => {
+  const note = /harness this version of Buzz doesn't list/;
+  for (const [preset, shown] of [
+    ["from-a-newer-build", true],
+    ["cursor", false],
+    ["custom", false],
+  ] as const) {
+    mount(undefined, { ...start, preset, command: "" });
+    expect(screen.queryByText(note) !== null).toBe(shown);
+    cleanup();
+  }
+});
+
+it("shows a preset only a newer build lists as a custom command", () => {
+  mount(undefined, { ...start, preset: "from-a-newer-build" });
+  expect(screen.getByRole("combobox", { name: "Harness" })).toHaveTextContent(
+    "Custom command",
+  );
+  // Its command is set here, so there's nothing to explain.
+  expect(screen.queryByText(/doesn't list/)).toBeNull();
+});
+
 it("confirms the exact launch without showing env values other than PATH", async () => {
   const { saves, check } = mount();
   expect(screen.getByRole("button", { name: "Check" })).toBeDisabled();

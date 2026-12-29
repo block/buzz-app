@@ -1,4 +1,5 @@
 import {
+  PREVIEW_SOURCE_LIMIT,
   plainText,
   shortText,
   type PlainTextOptions,
@@ -60,7 +61,10 @@ export function messageNotificationText(
   const body = message.teams
     ? shortText(
         flattenWithTeamNames(
-          { ...message.teams, content: message.previewContent },
+          {
+            ...message.teams,
+            content: message.previewContent.slice(0, PREVIEW_SOURCE_LIMIT),
+          },
           profiles,
           agents,
           (content) => messagePreview(content, { limit: Infinity }),

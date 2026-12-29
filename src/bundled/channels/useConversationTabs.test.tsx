@@ -25,6 +25,7 @@ import type {
   RegisteredPanel,
 } from "../../features/panels/service";
 import { createAgentLibrary } from "../../features/agents/library";
+import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { clearViewScope } from "../../shared/view-state";
 import { setThreadPlacementPreference } from "../../features/messages/thread-preferences";
 import {
@@ -300,13 +301,14 @@ it("background opening preserves the panel shown after moving a side thread to m
   expect(h.result.current.workspace.selectedTab).toBe("info:info");
 });
 
-it("retained offline tabs can close and open threads without activating connected plugins", () => {
+it("retained offline tabs can close and open threads without activating connected plugins", async () => {
   const channels = [
     { id: "alpha", name: "Alpha" },
     { id: "beta", name: "Beta" },
   ];
   const session = {
     viewer: "viewer",
+    scope: crypto.randomUUID(),
     channels: {
       list: () => ({ channels }),
       window: () => ({
@@ -323,25 +325,28 @@ it("retained offline tabs can close and open threads without activating connecte
   } as unknown as Panels;
   const snapshot = { status: "connecting", session };
   const relay = { snapshot: () => snapshot } as unknown as RelayData;
-  const h = renderHook(() => {
-    const state = useChannelTabState(session, "alpha");
-    const workspace = useConversationTabs({
-      profiles: new Map(),
-      state,
-      relay,
-      session,
-      panels,
-      current: channels[0],
-      channels,
-      scope: "scope:viewer",
-      conversationIcon: () => null,
-      leadingIds: [],
-      continuingVisit: true,
-      isLive: () => false,
-      openLink: () => false,
-    });
-    return { state, workspace };
-  });
+  const h = renderHook(
+    () => {
+      const state = useChannelTabState(session, "alpha");
+      const workspace = useConversationTabs({
+        profiles: new Map(),
+        state,
+        relay,
+        session,
+        panels,
+        current: channels[0],
+        channels,
+        scope: "scope:viewer",
+        conversationIcon: () => null,
+        leadingIds: [],
+        continuingVisit: true,
+        isLive: () => false,
+        openLink: () => false,
+      });
+      return { state, workspace };
+    },
+    { wrapper: ToastProvider },
+  );
   const entry = { panel, channelId: "alpha", target: "activity" };
   act(() => h.result.current.workspace.open(entry));
   expect(h.result.current.workspace.items).toHaveLength(1);
@@ -355,13 +360,17 @@ it("retained offline tabs can close and open threads without activating connecte
   );
   expect(h.result.current.state.tabs).toHaveLength(1);
   act(() => h.result.current.state.openThreadTab("alpha", "reply", "hint"));
+  const item = () =>
+    h.result.current.workspace.items.find(
+      (tab) => tab.id === "thread:alpha:hint",
+    );
+  // A link's tab can't be renamed until its reader finds the root.
+  expect(item()).not.toHaveProperty("rename");
   act(() =>
     h.result.current.state.resolveThreadRoot("thread:alpha:hint", "root"),
   );
-  const label = () =>
-    h.result.current.workspace.items.find(
-      (tab) => tab.id === "thread:alpha:hint",
-    )?.label;
+  expect(item()).toHaveProperty("rename");
+  const label = () => item()?.label;
   expect(label()).toBe("#weekly was better");
   // A given name replaces the root's text until it is cleared.
   act(() => {
@@ -372,6 +381,24 @@ it("retained offline tabs can close and open threads without activating connecte
     channelTabs(session).rename("alpha", "root", "");
   });
   expect(label()).toBe("#weekly was better");
+  // A name storage refuses isn't shown, since it wouldn't come back.
+  const setItem = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(() => {
+      throw new Error("quota");
+    });
+  act(() => {
+    const tab = item();
+    if (tab && "rename" in tab) tab.rename?.("Plan");
+  });
+  setItem.mockRestore();
+  expect(label()).toBe("#weekly was better");
+  // The reader is told it wasn't saved.
+  expect(
+    await within(
+      screen.getByRole("region", { name: "App notifications" }),
+    ).findByRole("dialog"),
+  ).toBeVisible();
   const staleOpen = h.result.current.workspace.openConversationThread;
   const staleCloseAll = h.result.current.workspace.closeAllTabs;
   h.unmount();
@@ -1149,7 +1176,9 @@ it("a side panel's launcher reads unpressed while the closed pane hides it, and 
 
 it("Close other tabs on a main-pane tab keeps a launcher's side panel open beside it", () => {
   setThreadPlacementPreference("main");
-  onTestFinished(() => setThreadPlacementPreference("side"));
+  onTestFinished(() => {
+    setThreadPlacementPreference("side");
+  });
   const h = launcherHarness(true, "side");
   h.toggle("alpha");
   act(() => {
@@ -2131,6 +2160,9 @@ it.each([
     act(() => {
       state.openThreadTab("alpha", "first", "first", undefined, "main");
       state.openThreadTab("alpha", "second", "second", undefined, "side");
+      // Only a tab whose reader loaded its thread can be renamed: a link
+      // naming only a reply opens a tab just like Second.
+      state.resolveThreadRoot("thread:alpha:first", "first");
       workspace.open({ panel, channelId: "alpha", target: "profile" }, true);
       state.setSettings({ channelId: "alpha" });
       beta.openThreadTab("beta", "other", "other");
@@ -2142,7 +2174,7 @@ it.each([
     expect(
       (await screen.findAllByRole("menuitem")).map((item) => item.textContent),
     ).toEqual(
-      kept === "First" || kept === "Second"
+      kept === "First"
         ? ["Rename tab", "Close other tabs", "Close all tabs"]
         : ["Close other tabs", "Close all tabs"],
     );
@@ -3013,3 +3045,90 @@ it.each([
     );
   },
 );
+
+it("normal and route.edit=false links to one Doc share a single tab", () => {
+  const editUrl =
+    "buzz://plugin?id=buzz.docs&page=docs&route.view=doc&route.community=https%3A%2F%2Fdocs.example.test&route.channel=11111111-1111-4111-8111-111111111111&route.id=22222222-2222-4222-8222-222222222222";
+  const viewUrl = `${editUrl}&route.edit=false`;
+  const otherEditUrl =
+    "buzz://plugin?id=buzz.docs&page=docs&route.view=doc&route.community=https%3A%2F%2Fdocs.example.test&route.channel=11111111-1111-4111-8111-111111111111&route.id=33333333-3333-4333-8333-333333333333";
+  const docPanel: RegisteredPanel = {
+    key: "buzz.docs/doc",
+    pluginId: "buzz.docs",
+    id: "doc",
+    revision: "1",
+    title: "Docs",
+    keepOpen: true,
+    channelPlacement: "tab",
+    matches: (url) => url.startsWith("buzz://plugin?id=buzz.docs"),
+    component: () => null,
+  };
+  const available = [docPanel];
+  const session = {
+    viewer: "viewer",
+    channels: { window: () => ({ rows: [] }) },
+  } as unknown as RelaySession;
+  const panels = {
+    snapshot: () => available,
+    subscribe: () => () => {},
+    resolve: (url: string) => available.find((panel) => panel.matches(url)),
+  } as unknown as Panels;
+  const relay = {
+    snapshot: () => ({ status: "ready", session }),
+  } as unknown as RelayData;
+  const current = { id: "alpha", name: "Alpha" };
+  const h = renderHook(() => {
+    const state = useChannelTabState(session, "alpha");
+    const workspace = useConversationTabs({
+      profiles: new Map(),
+      state,
+      relay,
+      session,
+      panels,
+      current,
+      channels: [current],
+      scope: "scope:viewer",
+      conversationIcon: () => null,
+      leadingIds: [],
+      continuingVisit: true,
+      isLive: () => true,
+      openLink: () => false,
+    });
+    return { state, workspace };
+  });
+
+  act(() => {
+    h.result.current.workspace.openConversationLink("alpha", editUrl);
+  });
+  expect(h.result.current.state.entries.map((entry) => entry.target)).toEqual([
+    editUrl,
+  ]);
+  const initialId = h.result.current.workspace.items[0]?.id;
+
+  // Opening the route.edit=false link to the same Doc updates the single tab in place.
+  act(() => {
+    h.result.current.workspace.openConversationLink("alpha", viewUrl);
+  });
+  expect(h.result.current.state.entries.map((entry) => entry.target)).toEqual([
+    viewUrl,
+  ]);
+  expect(h.result.current.workspace.items[0]?.id).toBe(initialId);
+
+  // Opening a second Doc creates a second tab; navigating from it back to the
+  // first Doc's edit link merges into the first tab instead of duplicating it.
+  act(() => {
+    h.result.current.workspace.openConversationLink("alpha", otherEditUrl);
+  });
+  expect(h.result.current.state.entries).toHaveLength(2);
+  const secondItem = h.result.current.workspace.items.find(
+    (item) => item.id !== initialId,
+  );
+  if (!secondItem) throw new Error("expected second doc tab");
+  const { context } = (
+    secondItem.content as { props: { context: PanelContext } }
+  ).props;
+  act(() => expect(context.open(editUrl)).toBe(true));
+  expect(h.result.current.state.entries.map((entry) => entry.target)).toEqual([
+    editUrl,
+  ]);
+});

@@ -17,6 +17,7 @@ import {
 import type { InboxFeedSnapshot } from "../../features/relay/inbox-feed";
 import type { RelaySession } from "../../features/relay/session";
 import { workflowLabel } from "../../features/relay/workflow-attribution";
+import { useMessagePreviewText } from "../../features/conversation/MessagePreviewContent";
 import { messagePreview } from "../../features/notifications/content";
 import { ByteLru } from "../../features/relay/budget";
 import { avatarMedia } from "../../shared/avatar-source";
@@ -29,7 +30,11 @@ import { dmLabel } from "./dm-label";
 import styles from "./Inbox.module.css";
 import rowStyles from "../../features/messages/MessageListRow.module.css";
 import { MessageListRow } from "../../features/messages/MessageListRow";
-import { PreviewText } from "../../features/messages/PreviewText";
+import {
+  type PreviewMentions,
+  PreviewText,
+} from "../../features/messages/PreviewText";
+import type { MessagePreviewSource } from "../../features/conversation/contracts";
 
 type ResolveName = (
   key: string,
@@ -54,6 +59,32 @@ export const rowPreview = (content: string) => {
   }
   return text;
 };
+
+/** A row's message text, or a plugin's text for it. A plugin's text is plain:
+ * the message's mentions, teams and emoji don't belong to it. */
+export function RowPreviewText({
+  message,
+  mentions,
+  session,
+}: {
+  message: Omit<MessagePreviewSource, "scope">;
+  mentions: PreviewMentions;
+  session: RelaySession;
+}) {
+  const pluginText = useMessagePreviewText()({
+    ...message,
+    scope: session.scope,
+  });
+  if (pluginText !== undefined) return rowPreview(pluginText);
+  return (
+    <PreviewText
+      text={rowPreview(message.content)}
+      mentions={mentions}
+      session={session}
+      channelId={message.channelId}
+    />
+  );
+}
 
 export { hasUnread };
 
@@ -304,11 +335,15 @@ export const InboxRowButton = memo(function InboxRowButton({
           item.previewMessageId,
           ...item.messageIds,
         ]) ?? (
-          <PreviewText
-            text={rowPreview(item.preview)}
+          <RowPreviewText
+            message={{
+              messageId: item.previewMessageId ?? item.messageId,
+              channelId: item.channelId,
+              authorId: item.authorId,
+              content: item.preview,
+            }}
             mentions={item.previewMentions}
             session={session}
-            channelId={item.channelId}
           />
         )
       }
@@ -367,7 +402,6 @@ function ReactionRow({
         ? channelText(channel)
         : "Conversation";
   const reactions = groupReactions(item.events);
-  const preview = rowPreview(item.message.content);
   const emojiNames = reactions
     .map((reaction) =>
       reaction.emoji
@@ -433,11 +467,15 @@ function ReactionRow({
             id={previewId}
             className={`text-body text-subtle ${styles.reactionPreview}`}
           >
-            <PreviewText
-              text={preview}
+            <RowPreviewText
+              message={{
+                messageId: item.message.id,
+                channelId: item.message.channelId,
+                authorId: item.message.authorId,
+                content: item.message.content,
+              }}
               mentions={item.message}
               session={session}
-              channelId={item.message.channelId}
             />
           </span>
           <span className={`text-caption ${rowStyles.source}`}>

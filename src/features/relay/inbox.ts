@@ -60,7 +60,12 @@ export type InboxItem = Readonly<{
    * `markTimelineRead` over `messageIds`, and `readThrough` is empty. */
   timeline?: true;
   /** Explicit prefixes; a thread prefix never acknowledges its top-level root. */
-  readThrough: readonly Readonly<{ target: ReadTarget; messageId: string }>[];
+  readThrough: readonly Readonly<{
+    target: ReadTarget;
+    messageId: string;
+    /** The whole Activity item also reads its quiet reminder. Mentions does not. */
+    wholeItem?: true;
+  }>[];
 }>;
 /** Whether a conversation counts as unread in Activity. */
 export const hasUnread = (item: InboxItem) =>
@@ -93,7 +98,8 @@ export function activityCount(
  * Whether a conversation needs you, and how much: the one rule every unread
  * cue in the sidebar reads. Only Activity's unread counts: a DM, a mention of
  * you, or a reply in a thread you follow. Ordinary channel backlog never
- * does; it only makes a row bold.
+ * does; it only makes a row bold. Pass `rowInbox()`: opening a channel quiets
+ * its row, not Activity's items.
  */
 export type NeedsYou = Readonly<{ waiting: boolean; count: number }>;
 

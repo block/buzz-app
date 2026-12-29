@@ -132,9 +132,10 @@ if that desktop app is up and running.
   plugin page with its own conversation, only **X** does: Back leaves the page). **Move to
   side panel** on the sheet moves its content into a tab on the right. To open them as tabs
   instead, set **Settings → Appearance → Open threads in** to **Side pane** or
-  **Main pane**. A thread opened from the side pane, as from a link in a thread
-  or canvas there or from **Pinned messages**, opens as a tab in its channel's
-  side pane, not as a sheet, and a sheet already open stays. A link in a
+  **Main pane**. A thread opened from the side pane, as from a link in a thread,
+  canvas or pinned message there, opens as a tab in its channel's side pane, not
+  as a sheet, and a sheet already open stays; **Go to message** in the **Pinned**
+  tab follows **Open threads in**. A link in a
   conversation to a thread in another channel opens that thread over the
   conversation you are in. A page with a conversation of its own, such as one a
   plugin adds, shows its threads, and messages it opens, in a sheet over its own
@@ -147,7 +148,12 @@ if that desktop app is up and running.
   available. The side pane keeps its selection and whether it was shown or
   hidden. The main pane starts on the conversation unless you open a thread
   link. Closed tabs stay closed; inline sheets do not reopen. Calls and apps
-  always open as tabs on the right.
+  always open as tabs on the right. The **X** at the top right of the side pane
+  closes all of its tabs; tabs in the main pane stay open, and unsent drafts
+  are kept.
+  A thread tab you rename keeps that name on this device after you close
+  it, and takes it again when the thread reopens. A tab opened from a link
+  to a reply takes its name, and can be renamed, once its thread has loaded.
 - **Canvas**: a channel with Canvas content shows **View canvas** in its
   header. Use **Channel actions → View canvas** to start one. Choose **Editing**
   for formatting tools. In Editing, toggle **Markdown source** to edit the
@@ -194,7 +200,8 @@ if that desktop app is up and running.
     repositories folder, cache, **New Solo chats** lifetime), **Mobile app**
     (or **Pair mobile**) and **Leave or remove**. Mobile pairing is built into
     Settings and also available in **Personal space**.
-  - **Community admin**: **Membership** for owners and admins.
+  - **Community admin**: **Membership** for owners and admins: members,
+    roles and, on relays that support it, **Make maintainer**.
   - **Buzz**: **Identity**, **Security** (desktop only), **Appearance**,
     **Notifications**, **Shortcuts**, **Agent setup**, **Decisions API**,
     **Speech to text**, **External apps** and **Software updates**. In the
@@ -307,6 +314,9 @@ if that desktop app is up and running.
   written in it, your agent that started the thread. Replying to someone
   else's message mentions no one. Remove the mention to drop it, or turn
   this off with **Remember mentioned agents** in Settings.
+  In a channel with a membership manager, adding someone can come back as
+  **Requested**: the request was sent and the channel's membership manager
+  decides. Your message is still sent.
 - **Pasted tables.** A table of up to 1,000 cells copied on its own from a web
   page, spreadsheet or chat app pastes as a Markdown table, keeping bold,
   italics, code and links. Its header cells are bold. Larger tables, and Paste
@@ -340,13 +350,16 @@ if that desktop app is up and running.
   Use ↓ to return to the latest reply and follow new replies as they arrive.
   To find text across a long thread, use conversation search (⌘F or Ctrl+F).
   **Find on screen** and text selection cover only the part currently rendered.
-- **Thread replies.** Select **Also send to channel** beside Send when writing a
-  direct reply to show it in the channel as well as in the thread.
-- **Minimized messages.** In a channel or conversation **…**
-  menu, choose **Gutter marks** (the default) or **Compact rows** for
-  thread titles, verified agent relays and supported plugin cards, including
-  relays and cards in first-level thread replies. This choice is local to your
-  device and channel.
+- **Thread replies.** Select **Also send to channel** above the toolbar when
+  writing a direct reply to show it in the channel as well as in the thread.
+- **Minimize a message.** On your own top-level channel message, choose
+  **… → Minimize** to show it as a thread title for everyone. Choose
+  **… → Show in full** on the title to restore the message.
+- **Minimized messages.** In the **…** menu for a chat or channel, choose
+  how thread titles, verified agent relays and supported plugin cards appear,
+  including relays and cards in first-level thread replies. Solo chats default
+  to **Compact rows**. Other conversations default to **Gutter marks**.
+  Buzz remembers your choice for each conversation on this device.
   Click a thread title in a row or preview to open its thread. In Solo, a
   title without replies expands in place so you can see attachments and
   respond. Titles with replies still open their threads. Click a relay or
@@ -358,10 +371,11 @@ if that desktop app is up and running.
   in order with any membership notices. Press Escape to dismiss the preview
   or close the rows. Click the mark again to close the rows. Command- or
   Control-click a single-message mark to open that message directly.
-  Newly arriving messages briefly pop out beside their
-  mark (in full when short, or as a two-line preview when longer or with
-  attachments) before tucking back into the mark. Hover or focus the card or
-  mark to pause dismissal silently, click an item to open it, click the mark to
+  New messages briefly pop out beside their mark. This includes verified
+  agent relays that arrive while you're at the bottom of an open thread.
+  Short messages appear in full. Longer messages and those with attachments
+  show a two-line preview. Hover or focus the card or mark to pause dismissal
+  silently, click an item to open it, click the mark to
   show its rows inline, or press Escape to dismiss it. Previews appear while
   Buzz is visible, even when another window has focus. Arrivals settle straight
   into their mark when you scroll up, hide the conversation, or load history.
@@ -415,9 +429,17 @@ if that desktop app is up and running.
   a selected contact or the agents you tagged in your latest message. It may
   also leave recipients empty. Typing, clearing or choosing recipients keeps
   your choice; an agent-only chat still needs an agent before it can send.
-- **Schedule send.** Where the community supports it, the clock button beside
-  the formatting button posts the message later, even if your devices are off
-  then. It suggests in an hour, this time tomorrow or this time next week, or
+  The toolbar stays on one row where it can. When the message box is too
+  narrow for all of it, buttons move into **More tools** (**⋯**) one at a time from the right:
+  today's agent spend, the workspace, the model control, **Schedule send**,
+  issues and pull requests, voice notes, formatting, attaching files and, last,
+  emoji. They come back in reverse as it widens. Installed plugins' buttons
+  move there too, listed by name; picking one brings its button back while
+  you use it. If the toolbar still doesn't fit, it wraps, with Send at the end.
+  **Also send to channel** sits on its own line above the toolbar in threads.
+- **Schedule send.** Where the community supports it, the clock button after
+  the issues and pull requests button posts the message later, even if your
+  devices are off then. It suggests in an hour, this time tomorrow or this time next week, or
   **Pick date & time…** for any other. When a conversation has scheduled
   messages, a line above the message box shows how many and when the next
   sends; click it to see them over the message box, and click one to edit it.
@@ -475,12 +497,13 @@ if that desktop app is up and running.
   only). To have **New channel** start with Private on, turn on **Start new
   channels as private** in **Settings → Appearance**. The member avatars in the header manage members, access and roles.
   Archived channels are read-only, and owners and admins can unarchive them.
-- **Managed membership.** Some channels have a membership manager. It decides
-  who joins, leaves, changes role or is removed. There, **Join**, **Leave** or a
-  member change can come back as **Requested**: **Requested** means the request
-  was sent. The manager decides whether to apply the change. Membership stays
-  as it was until then. The receipt lasts while the channel stays open;
-  reopening it offers **Join** again.
+- **Managed membership.** Some channels have a membership manager, shown as
+  **Membership** in the channel's details. It decides who joins, leaves,
+  changes role or is removed. There, **Join**, **Leave** or a member change can
+  come back as **Requested**: **Requested** means the request was sent. The
+  manager decides whether to apply the change. Membership stays as it was until
+  then. The receipt lasts while the channel stays open; reopening it offers
+  **Join** again.
 - **Workspaces.** Drag conversations in, or use **Move to**: it lists
   Favorites, then your workspaces in sidebar order, with the current place
   filled, and **Remove from** sends a conversation back. A workspace can
@@ -502,7 +525,14 @@ if that desktop app is up and running.
   Each conversation shows its latest message and who sent its other unread
   messages. Right-click one to mark it read or unread, or to follow or
   unfollow its thread.
+  Opening a channel or DM clears its sidebar dot and its part of the Dock
+  badge on this device, and seeing its latest message marks it read
+  everywhere. Thread replies still unread after that stay unread here.
   **Mute** on a conversation silences everything but mentions.
+- **Mark as unread** on a message keeps it unread while you stay in the
+  conversation. When read state comes from the relay, its channel or thread
+  also shows unread on your other devices, until you read it again on any of
+  them.
 - **Message alerts.** Clicking a mention, DM, thread reply or Solo chat alert
   opens the message with the cursor in its composer, or in the thread's reply
   box for a thread reply. Alerts come from every community Buzz is connected
@@ -602,6 +632,16 @@ if that desktop app is up and running.
   carries it on reads **Resumed**. In a
   transcript's header, **Show all replies** opens every loaded prompt and reply,
   and **Fold replies** closes them.
+- In a local agent's **Settings → Shared channels**, turn on **Minimize my
+  mentions** to send top-level messages tagging that agent as thread titles
+  when Buzz has loaded another person's profile in that channel. Otherwise,
+  Buzz sends the full message without waiting for profiles to load.
+  Open the thread for the full text.
+  **Keep expanded for me** shows those messages in full in your timeline.
+  Older clients may show multiline messages in full. Both switches start
+  off and apply only on this device. Disabling the Agents
+  plugin pauses both settings until you enable it again. DMs, Solo chats,
+  Huddles and replies stay unchanged.
 - **Harness** in an agent's settings moves a local agent to another harness
   when you save. Saving stops whatever it is working on, in every community,
   and Buzz asks whether to resume the requests it stopped: **Resume** gives each
@@ -844,7 +884,8 @@ Each spoken line posts to the transcript after a second of quiet.
 Workflows are a plugin, off by default. A workflow belongs to a channel and
 runs on a message, reaction, schedule or webhook. It starts disabled, and only
 its author can edit, enable or run it. Your agents follow only workflows that
-you or your agents own.
+you or your agents own. Plugins can add other views of the Workflows page, and
+Buzz remembers which one you pick.
 
 ### Webhook workflows
 
@@ -868,8 +909,10 @@ Open **All plugins** and choose the **Explore plugins** gear beside **Your plugi
 Choose **Installed**, where you can turn plugins off, update them, or add a plugin
 from a Git repository or a local folder. This view shows plugins you added and
 bundled plugins you have on. When a repository or folder contains multiple plugins, you can select
-several (or choose **Select all**) to review and install them together. Agents can ask to install or enable a plugin, which
-you approve or decline.
+several (or choose **Select all**) to review and install them together.
+When an agent asks for a plugin change, choose **Review** or **Decline** in
+its message on the device that received the request. If a plugin replaces
+the channel or thread history, waiting requests appear above the composer.
 
 Without a marketplace, **All** lists every bundled plugin directly. Sort by
 category or alphabetically. When a publisher catalog is configured, **All** keeps category shortcuts at the top, followed
@@ -1011,8 +1054,11 @@ Restore saves a new revision.
 Conflicting edits preserve the draft until you reconcile the newer revision.
 
 Doc references open beside the conversation, with normal Back/Forward and tab
-close behavior. Choose **Open in Docs** from the tab’s context menu or Doc
-actions to see the same doc in the main Docs view. Tables display as grids in
+close behavior. A link with `route.edit=false` opens in Viewing mode by default
+(editors can switch back to **Editing** from the **Doc mode** menu, and agents
+can request a reading-mode link with `doc_set` `mode: "view"`). Choose **Open in
+Docs** from the tab’s context menu or Doc actions to see the same doc in the
+main Docs view in its current mode. Tables display as grids in
 Viewing and formatted Editing. HTTPS Markdown images display inline in Viewing.
 Markdown task lists show their checkbox state in both modes. Click a checkbox
 in formatted Editing to update the task.
@@ -1039,9 +1085,12 @@ pause or delete each item there. Every wake-up costs model tokens. Agents see
 how often each watch woke them in the last 7 days, and, while **Usage** is on,
 the cost of the turns it ran on its own.
 An agent watching a pull request hears about a failed check without waiting for
-the others to finish. Plugins can name checks that wait on a person, such as an
-approval gate. When only those are left, the agent hears whether CI passed and
-what it still waits on, and the pull request isn't called ready to merge yet.
+the others to finish, and once more when they have. Checks can finish before the
+rest are listed, so when they finished only moments ago the agent hears that CI
+is done a minute or two later. Plugins can name checks that
+wait on a person, such as an approval gate. When only those are left, the agent
+hears whether CI passed and what it still waits on, and the pull request isn't
+called ready to merge yet.
 Ask the agent to check `interest_show`, `watch_show` or `watch_list` for recent
 Attention activity on this device. The tools keep up to seven days of metadata
 about fires, turn handoffs, completions and removals, including who removed an
@@ -1077,6 +1126,8 @@ cost. It is an estimate, not your bill. While Usage is on, today's total shows
 beside Send and climbs as an agent works, settling when its turn ends; select it
 to see each agent's share, and **Open Usage** for sessions, models and dates.
 Hosted agents and agents on other devices are not counted. Only you see it.
+The page opens with the results it last showed while it reads again; totals
+marked **so far** are still being read.
 
 ## Saved
 
@@ -1137,7 +1188,8 @@ the decision; agents can read recent decisions with `smart_routing_log`.
 - **Settings → Security** and **Settings → External apps** list connections and
   revoke them.
 - **Webhooks** post another service's events, such as PagerDuty incidents,
-  into channels as cards. A card can carry action buttons, such as
+  into channels as cards. Choose a title marked ↗ to open the event at its
+  source. A card can carry action buttons, such as
   **Acknowledge** and **Resolve** on a PagerDuty incident, which run as you
   through the community's sign-in server. Where a community runs a webhook
   gateway, the **Webhooks** page lists them, and its **Create a webhook**
@@ -1147,6 +1199,11 @@ the decision; agents can read recent decisions with `smart_routing_log`.
   signing secret or delete it. The **Webhooks** button in a channel's header
   chooses which integrations post there and filters them. Both need Buzz
   desktop, and creating a webhook needs the community to have a sign-in server.
+  Where **Buildkite** is available, add the webhook URL in Buildkite, enable
+  HMAC signatures and select only `build.finished`. Save the webhook token
+  as the signing secret in Buzz. To finish later, reopen the webhook and
+  choose **Reset secret**. Subscribe a channel and complete a build to see
+  its status, pipeline, build number and branch.
 
 ## Troubleshooting
 
@@ -1275,8 +1332,9 @@ Keyring.
 ### Notifications aren't appearing (macOS)
 
 For the selected community, the Dock badge counts unread conversations in
-Activity: mentions, direct messages and replies in threads you follow. It
-hides the number while Buzz is offline. Muted conversations count only explicit
+Activity: mentions, direct messages and replies in threads you follow. Opening
+a channel or DM takes its conversations out of the count on this device until
+something new arrives. It hides the number while Buzz is offline. Muted conversations count only explicit
 mentions of you. When the count is zero, unread messages in unmuted
 conversations show a dot; turn that off with
 **Settings → Notifications → Show a dot for other unread messages**. An enabled
@@ -1307,7 +1365,9 @@ and a member of the huddle.
 
 Each Claude agent runs a separate process for each active conversation, and
 each process starts its own copies of the MCP servers you switched on for
-the agent. A conversation's process stops after 15 minutes idle. To lower the
+the agent. A conversation's process stops after 15 minutes idle, or sooner when many
+are running: starting another then stops the longest-idle one, if it has been
+idle for 5 minutes. To lower the
 cost, remove MCP servers your agents don't need.
 
 ### An agent can't find a command

@@ -2,7 +2,7 @@ import { getEventHash } from "nostr-tools";
 import type { RelayReader } from "../relay/reader";
 import { retryRead } from "../relay/read-retry";
 import type { ReadTransport } from "../relay/transport";
-import { newer, type RelayEvent } from "../relay/events";
+import { newer, signedAsRequested, type RelayEvent } from "../relay/events";
 import {
   currentStateFilters,
   decidedFrom,
@@ -328,11 +328,7 @@ export function createMemberAdministration({
           const signed = await writer.sign(structuredClone(template), signal);
           signal.throwIfAborted();
           if (
-            signed.pubkey !== viewer ||
-            signed.kind !== template.kind ||
-            signed.created_at !== template.created_at ||
-            signed.content !== template.content ||
-            JSON.stringify(signed.tags) !== JSON.stringify(template.tags) ||
+            !signedAsRequested(signed, template, viewer) ||
             getEventHash(signed) !== signed.id
           )
             throw new Error("Signer changed the member administration command");
@@ -480,7 +476,12 @@ export async function administerMember(
     operation.status === "pending"
   )
     return { status: "uncertain" };
-  return operation.status === "confirmed"
-    ? { status: "confirmed" }
-    : { status: operation.status, ...(error ? { error } : {}) };
+  if (operation.status === "confirmed") return { status: "confirmed" };
+  // Callers that need the change applied report this as their failure.
+  if (operation.status === "requested")
+    return {
+      status: "requested",
+      error: "Requested; the channel's membership authority decides.",
+    };
+  return { status: operation.status, ...(error ? { error } : {}) };
 }

@@ -565,6 +565,7 @@ it.each([
         snapshot: () => snapshot,
         activity: () => activity,
         inbox: () => inbox,
+        rowInbox: () => inbox,
       },
       sidebarPreferences: {
         ...base.sidebarPreferences,

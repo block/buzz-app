@@ -105,6 +105,7 @@ import {
 } from "react";
 import { useListedChannel } from "../relay/listed-channel";
 import type { RelaySession } from "../relay/session";
+import { useThreadUnread } from "./use-thread-unread";
 import type { UnreadCapability } from "../relay/unread";
 import type { MediaPlayback } from "./MediaAttachment";
 import { parseMediaTimeReply } from "./media-timecode";
@@ -256,7 +257,9 @@ export type MessageRowProps = {
   /** Pins this row in a virtualized list; returns the release. */
   keepMounted?: ((messageId: string) => () => void) | undefined;
   /** A details message in this row expanded or folded in place. */
-  onExpandDetails?: (() => void) | undefined;
+  onExpandDetails?:
+    | ((messageId: string, expanded: boolean) => void)
+    | undefined;
   /** A details message in this row drew itself expanded as the latest. */
   onAutoOpenDetails?: ((messageId: string) => void) | undefined;
   /** Where a list that unmounts rows keeps whether each details message is
@@ -3327,25 +3330,6 @@ function ThreadTitleRow(props: InternalMessageRowProps) {
   );
 }
 
-// Subscribe only for mounted thread buttons. Evidence and reading remain session-owned;
-// rendering a row must not initiate per-thread reads or acknowledge unseen replies.
-function useThreadUnread(
-  unread: UnreadCapability | undefined,
-  channelId: string,
-  rootId: string,
-) {
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      unread?.subscribe({ kind: "thread", channelId, rootId }, listener) ??
-      (() => {}),
-    [unread, channelId, rootId],
-  );
-  const get = useCallback(
-    () => unread?.snapshot({ kind: "thread", channelId, rootId }),
-    [unread, channelId, rootId],
-  );
-  return useSyncExternalStore(subscribe, get, get);
-}
 const noSubscribe = () => () => {};
 const none: readonly never[] = [];
 

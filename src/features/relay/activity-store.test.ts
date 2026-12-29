@@ -722,6 +722,27 @@ test("a reply for people that lists its thread asks the relay only while it is u
   expect(relay.reads()).toHaveLength(2);
 });
 
+test("a reply for people in an unlisted DM thread asks the relay for it", async () => {
+  const { relay, store } = loaded([
+    conversationRow(CHANNEL, { unread: false }),
+    conversationRow(DM, { kind: "dm", unread: false }),
+  ]);
+  relay.read({
+    rows: [threadRow(ROOT, DM, { unread: true })],
+    totals: totals({ thread: 1 }),
+    marker: "100.6",
+  });
+  await store.sync();
+  store.observe({ ...message, rootId: ROOT });
+  store.observe({ ...message, channelId: DM, rootId: ROOT, agents: true });
+  await Promise.resolve();
+  expect(relay.reads()).toHaveLength(1);
+  store.observe({ ...message, channelId: DM, rootId: ROOT });
+  await vi.waitFor(() =>
+    expect(row(store, `thread:${ROOT}`)?.unread).toBe(true),
+  );
+});
+
 test("a message sent here reads an unread row at once, then checks with the relay in case it was manually unread", async () => {
   const mine = {
     ...message,

@@ -34,7 +34,7 @@ test("generated author package exposes shared messages, captured-read Undo, host
       `
 import { createElement } from "react";
 import type { ChannelCreationErrorCode, ChannelCreationNames, Context, DocumentEditorProps, DocumentEditorHandle, DocumentEditorSelection, ChannelMembersDialogProps, ChannelGeneralAccessProps, GeneralAccessPolicy, MemberChange, Delivery, HarnessConversation, McpHandler, StandaloneTurn, TurnResult, DecisionResult, Host, HostRequestOnceOptions, AddedTool, AddedToolContext, AddedToolReply, BuzzClient, Media, HostByteUpload, HostByteRequest, HostByteResponse, HostBytePostRequest, HostBytePostResponse, HostSavedBytes, HostRetrieveFileRequest, HostRetrievedFile, WebhookGatewayError, PluginManifest, NamingPolicy, PageNavigation, PageReloadHandler, PagePreviewProps, PageSidebarProps, SidebarCardBodyProps, SidebarCardContribution, SidebarSectionContribution, SidebarSections, SidebarRowContribution, SidebarRowMenuGroup, SidebarRowMenuItem, SidebarRows, SoloNavigation, SoloRegionBinding, ReadMutationResult, UnreadCapability, Backdrops, PluginUi, OutgoingMessage, SendGate, ComposerDefault, ComposerRecipientSet, DetailsPolicy, DetailsPolicyContext, ConversationKind, Seen, Notices, NotificationDockBadge, DeviceSettings, SettingState } from "@buzz/author";
-import type { WorkflowPageViews } from "@buzz/author";
+import type { Browser, BrowserViewProps, WorkflowPageViews } from "@buzz/author";
 import type { NavigationToolbar, OutgoingTitlePolicy, MinimizationPolicy, MinimizedMessageContext, MinimizedMessagePresentation } from "@buzz/author";
 export const manifest: PluginManifest = {
   id: "example.plugin", name: "Example", apiVersion: 1,
@@ -55,8 +55,19 @@ const ExampleSidebar = ({ target, children }: PageSidebarProps) => {
 };
 const ExamplePreview = ({ close }: PagePreviewProps) =>
   createElement("button", { type: "button", onClick: close }, "Open");
-export const inject = ["agents", "decisions", "host", "identityNames", "notifications", "pages", "relay"];
+export const inject = ["agents", "browser", "decisions", "host", "identityNames", "notifications", "pages", "relay"];
 export function apply(ctx: Context) {
+  const browser: Browser = ctx.browser;
+  const supportsPark: true | undefined = browser.supportsPark;
+  const browserProps: BrowserViewProps = {
+    url: "https://example.org/report",
+    storage: "example-storage",
+    park: supportsPark === true ? false : undefined,
+  };
+  createElement(browser.View, browserProps);
+  // @ts-expect-error park must be a boolean or undefined.
+  const invalidBrowserProps: BrowserViewProps = { url: "https://example.org/", park: "never" };
+  void invalidBrowserProps;
   const settings: DeviceSettings | undefined = ctx.reflect.get("deviceSettings");
   const mode: SettingState | undefined = settings?.get("appearance.mode");
   void mode?.schema.type;

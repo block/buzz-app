@@ -4,6 +4,9 @@
 // files changed since, and files older than the read are not opened. A
 // changed file is read on from where its last read stopped while it has only
 // grown, as Claude Code appends to it.
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
+import { READ_LIMIT } from "../../buzz-mcp/app-client";
 import { promptSections } from "../../features/agents/activity-transcript";
 import type {
   SessionUsage,
@@ -17,10 +20,12 @@ import {
   withRevision,
 } from "../../features/agents/session-usage";
 import {
+  decode,
   readGrowing,
+  type Tail,
   type TranscriptTails,
+  VERIFIED_READ_LIMIT,
 } from "../../features/agents/transcript-tail";
-import { READ_LIMIT } from "../../buzz-mcp/app-client";
 import {
   keep,
   type Project,
@@ -274,32 +279,55 @@ function digest(file: string): Digest {
 }
 
 /** The digest of a file in `~/.claude/projects` too large for the app to read
- * whole, read a page at a time. A line larger than the app's read is not
+ * whole, read once a page at a time. A line larger than the app's read is not
  * decoded: it counts as unreadable, so a page and a line the app could read
- * are the most held at once. Like the app's read, it is not stopped: other
- * reads may be waiting on it. */
-async function digestPages(native: ClaudeNative, path: string) {
+ * are the most held at once. Up to `VERIFIED_READ_LIMIT`, streams SHA-256 of
+ * complete lines so later refreshes can continue incrementally. */
+async function digestPages(
+  native: ClaudeNative,
+  path: string,
+): Promise<Readonly<{ result: Digester; tail?: Tail<Digester> }>> {
   const digesting = digester();
+  const size = await native.size(path, "~/.claude/projects");
+  let hasher = size <= VERIFIED_READ_LIMIT ? sha256.create() : undefined;
+  // The end of the last complete line, and the hash of the file up to it.
+  let stop:
+    | { end: number; hasher: ReturnType<typeof sha256.create> }
+    | undefined;
   // A page ends partway through a line, which the next page finishes.
   let rest = new Uint8Array();
   // Within a line too large to read, dropped up to its end.
   let skipping = false;
   for (let page = 0; ; page++) {
+    const start = page * (PAGE_MIB << 20);
     let chunk = await native.readPage(
       path,
       "~/.claude/projects",
-      page * (PAGE_MIB << 20),
-      (page + 1) * (PAGE_MIB << 20),
+      start,
+      start + (PAGE_MIB << 20),
     );
     const last = chunk.length < PAGE_MIB << 20;
+    if (hasher) {
+      if (start + chunk.length > VERIFIED_READ_LIMIT) {
+        hasher = undefined;
+        stop = undefined;
+      } else {
+        const end = chunk.lastIndexOf(10) + 1;
+        hasher.update(chunk.subarray(0, end));
+        if (end) stop = { end: start + end, hasher: hasher.clone() };
+        hasher.update(chunk.subarray(end));
+      }
+    }
+    let offset = start - rest.length;
     if (skipping) {
       const end = chunk.indexOf(10);
       if (end < 0) {
-        if (last) return digesting.digest();
+        if (last) return { result: digesting };
         continue;
       }
       skipping = false;
       chunk = chunk.subarray(end + 1);
+      offset += end + 1;
     }
     const bytes = new Uint8Array(rest.length + chunk.length);
     bytes.set(rest);
@@ -310,17 +338,26 @@ async function digestPages(native: ClaudeNative, path: string) {
     const large = (first < 0 ? bytes.length : first) > READ_LIMIT;
     if (large) digesting.skip();
     if (large && first < 0) {
-      if (last) return digesting.digest();
+      if (last) return { result: digesting };
       skipping = true;
       rest = new Uint8Array();
       continue;
     }
-    const end = last ? bytes.length : bytes.lastIndexOf(10) + 1;
-    digesting.add(
-      new TextDecoder().decode(bytes.subarray(large ? first + 1 : 0, end)),
-    );
-    if (last) return digesting.digest();
+    const end = bytes.lastIndexOf(10) + 1;
+    const from = large ? first + 1 : 0;
+    digesting.add(decode(bytes.subarray(from, end), offset + from));
     rest = bytes.slice(end);
+    if (last)
+      return {
+        result: digesting.preview(decode(rest, offset + end)) ?? digesting,
+        ...(stop && {
+          tail: {
+            end: stop.end,
+            hash: bytesToHex(stop.hasher.digest()),
+            state: digesting,
+          },
+        }),
+      };
   }
 }
 
@@ -424,7 +461,8 @@ const revised = revisions<SessionUsage>();
 
 /** The digest of the transcript at `path` in `project`: read on from where
  * its last read stopped, kept in `stops`, when the file only grew since;
- * otherwise read whole. */
+ * otherwise read whole, or in one paged pass when larger than the whole-file
+ * limit, anchoring a verified checkpoint up to `VERIFIED_READ_LIMIT`. */
 async function readTranscript(
   native: ClaudeNative,
   project: string,
@@ -442,7 +480,12 @@ async function readTranscript(
           hash,
         ),
       readWhole: () => native.readFile(`~/.claude/projects/${project}/${path}`),
-      limit: READ_LIMIT,
+      readLarge: (error) => {
+        if (!/larger than 50 MB/.test(message(error))) throw error;
+        return digestPages(native, `./${project}/${path}`);
+      },
+      limit: VERIFIED_READ_LIMIT,
+      coldLimit: READ_LIMIT,
       unread: digester,
       readOn: (state, text, complete) => {
         if (!complete) return state.preview(text) ?? state;
@@ -452,9 +495,8 @@ async function readTranscript(
     });
     return read.digest();
   } catch (error) {
-    if (!/larger than 50 MB/.test(message(error))) return gone(error);
+    return gone(error);
   }
-  return digestPages(native, `./${project}/${path}`).catch(gone);
 }
 
 /** The agent's Buzz sessions in its workspace's Claude Code history, active
@@ -500,7 +542,12 @@ export async function readUsage(
   const read = (path: string) => {
     let pending = current.digests.get(path);
     if (pending) return pending;
-    const held = savedDigest(current, project, path);
+    // A file its saved digest cannot be loaded for is read again. One that is
+    // gone has nothing else to read, so the read fails.
+    const held = savedDigest(current, project, path).catch((error) => {
+      if (current.listed?.has(path)) return undefined;
+      throw error;
+    });
     pending = held.then(
       (digest) =>
         digest ?? reader(() => readTranscript(native, project, path, stops)),

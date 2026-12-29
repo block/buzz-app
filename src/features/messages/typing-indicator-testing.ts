@@ -8,7 +8,7 @@ export const agent = "a".repeat(64),
 export const root = "d".repeat(64),
   secondRoot = "e".repeat(64);
 export type Snapshot = ReturnType<RelaySession["agentActivity"]["snapshot"]>;
-export function fixture() {
+export function fixture(unloaded?: string) {
   const listeners = new Set<() => void>();
   let typing: readonly TypingEntry[] = [];
   let activity: Snapshot = {
@@ -24,7 +24,7 @@ export function fixture() {
       listeners.delete(listener);
     };
   };
-  let profiles: ReadonlyMap<string, object> = new Map([
+  let profiles = new Map<string, object>([
     [agent, { name: "Agent" }],
     [human, { name: "Human" }],
     [
@@ -33,6 +33,7 @@ export function fixture() {
     ],
     [other, { name: "Other" }],
   ]);
+  if (unloaded) profiles.delete(unloaded);
   const library = { identities: [{ pubkey: agent }, { pubkey: other }] };
   const rows = [
     { id: root, content: "First task" },

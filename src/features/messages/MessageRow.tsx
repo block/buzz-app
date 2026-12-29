@@ -106,7 +106,7 @@ import type { UnreadCapability } from "../relay/unread";
 import type { MediaPlayback } from "./MediaAttachment";
 import { parseMediaTimeReply } from "./media-timecode";
 import {
-  profileKey,
+  explicitProfileIds,
   profileTarget,
   profileActivityViewTarget,
   openProfileTranscript,
@@ -252,7 +252,9 @@ export type MessageRowProps = {
   /** Pins this row in a virtualized list; returns the release. */
   keepMounted?: ((messageId: string) => () => void) | undefined;
   /** A details message in this row expanded or folded in place. */
-  onExpandDetails?: (() => void) | undefined;
+  onExpandDetails?:
+    | ((messageId: string, expanded: boolean) => void)
+    | undefined;
   /** A details message in this row drew itself expanded as the latest. */
   onAutoOpenDetails?: ((messageId: string) => void) | undefined;
   /** Where a list that unmounts rows keeps whether each details message is
@@ -1313,6 +1315,8 @@ function MessageRowContent({
             }}
             media={media}
             onOpenLink={openLink}
+            canOpenLink={canOpenLink}
+            extensions={extensions}
           />
         )}
         <ForwardedMessage
@@ -1352,6 +1356,7 @@ function MessageRowContent({
             }}
             media={media}
             onOpenLink={openLink}
+            extensions={extensions}
             canOpenLink={canOpenLink}
           />
         </ForwardedMessage>
@@ -2431,7 +2436,6 @@ export const MessageRow = memo(function AudienceMessageRow(
   );
 }, sameRowProps);
 
-const explicitProfileLinks = /nostr:npub1[023456789acdefghjklmnpqrstuvwxyz]+/g;
 const rowStaticProfileIds = new WeakMap<ChannelMessage, readonly string[]>();
 
 /** Every profile key a message row can render from its own immutable payload:
@@ -2444,11 +2448,7 @@ function staticProfileIds(row: ChannelMessage): readonly string[] {
       unique.add(label.id);
     }
     for (const text of [row.content, row.forward?.snapshot.content]) {
-      if (!text?.includes("nostr:npub1")) continue;
-      for (const match of text.matchAll(explicitProfileLinks)) {
-        const key = profileKey(match[0]);
-        if (key) unique.add(key);
-      }
+      if (text) for (const key of explicitProfileIds(text)) unique.add(key);
     }
     ids = [...unique];
     rowStaticProfileIds.set(row, ids);

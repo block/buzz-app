@@ -6,9 +6,7 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
 import { Context } from "@deepseek-ai/cordis";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BuzzClient } from "../../buzz-mcp/client";
-import { appClient } from "../../buzz-mcp/app-client";
-import { callTool } from "../../buzz-mcp/tools";
+import type { CommunityTools } from "../../features/agent-harness/community-tools";
 import { createAgentMemories } from "../../features/agents/memory";
 import {
   promptMessage,
@@ -69,7 +67,14 @@ import {
   TOP_LEVEL_MENTION_PROMPT,
   TOP_LEVEL_PROMPT,
 } from "../../buzz-mcp/prompt";
-import { ClaudeRuntime, config, DEFAULT_CONFIG, modelName } from "./runtime";
+import {
+  ClaudeRuntime,
+  config,
+  DEFAULT_CONFIG,
+  modelName,
+  SOFT_IDLE_MS,
+  SOFT_LIMIT,
+} from "./runtime";
 import { formatClaudeTurnError } from "./turn-errors";
 import type { AddedTool } from "../../buzz-mcp/session-tools";
 import {
@@ -667,6 +672,165 @@ it("stops reclaiming idle conversations when the pending turn is interrupted", a
     f.runtime.dispose();
     vi.useRealTimers();
   }
+});
+
+/** A setup with `count` conversations to start, and its running processes. */
+const conversations = (
+  count: number,
+  options?: Parameters<typeof setup>[1],
+) => {
+  const threads = Array.from({ length: count }, (_, index) =>
+    threadMention(`n${index}`, 110 + index),
+  );
+  const f = setup(threads.flat(), options);
+  /** Mentions the agent `key` in conversation `index`. */
+  const mention = (index: number, key = self) =>
+    f.deliver(
+      { type: "mention", event: threads[index]?.[1] as RelayEvent },
+      { agent: { ...f.agent, key } as unknown as Delivery["agent"] },
+    );
+  /** Time passes without any timer firing. */
+  let elapsed = 0;
+  const now = Date.now.bind(Date);
+  vi.spyOn(Date, "now").mockImplementation(() => now() + elapsed);
+  const age = (ms = SOFT_IDLE_MS) => {
+    elapsed += ms;
+  };
+  const fill = async (to: number) => {
+    for (let index = 0; index < to; index++) await mention(index);
+    await flush(10);
+    age();
+  };
+  const stopped = () =>
+    f.claudes().flatMap((process, index) => (process.killed ? [index] : []));
+  return { ...f, mention, fill, age, stopped };
+};
+
+it("stops the longest-idle conversation of any agent only at the soft limit", async () => {
+  const f = conversations(SOFT_LIMIT + 1);
+  await f.mention(0, `${self}@other.example`);
+  for (let index = 1; index < SOFT_LIMIT; index++) await f.mention(index);
+  await flush(10);
+  f.age();
+  expect(f.stopped()).toEqual([]);
+  await f.mention(SOFT_LIMIT);
+  await flush(10);
+  expect(f.stopped()).toEqual([0]);
+});
+
+it("starts a conversation at the soft limit when every other one is working", async () => {
+  const f = conversations(SOFT_LIMIT + 1, { hold: true });
+  for (let index = 0; index <= SOFT_LIMIT; index++) void f.mention(index);
+  await flush(50);
+  expect(f.stopped()).toEqual([]);
+  expect(f.claudes().flatMap((process) => process.prompts)).toHaveLength(
+    SOFT_LIMIT + 1,
+  );
+});
+
+it("counts conversations still starting, and stops one for each past the soft limit", async () => {
+  const f = conversations(SOFT_LIMIT + 2);
+  await f.fill(SOFT_LIMIT - 2);
+  await Promise.all(
+    [-2, -1, 0, 1].map((offset) => f.mention(SOFT_LIMIT + offset)),
+  );
+  await flush(10);
+  expect(f.stopped()).toEqual([0, 1]);
+});
+
+it("keeps every conversation used within the idle minimum, then stops one past it", async () => {
+  const f = conversations(SOFT_LIMIT + 2);
+  await f.mention(0);
+  await flush(10);
+  f.age(60_000);
+  for (let index = 1; index <= SOFT_LIMIT; index++) await f.mention(index);
+  await flush(10);
+  expect(f.stopped()).toEqual([]);
+  // Only the first has now been idle that long.
+  f.age(SOFT_IDLE_MS - 60_000);
+  await f.mention(SOFT_LIMIT + 1);
+  await flush(10);
+  expect(f.stopped()).toEqual([0]);
+});
+
+it("starts the new conversation without waiting for the stopped one to exit", async () => {
+  const f = conversations(SOFT_LIMIT + 1);
+  await f.fill(SOFT_LIMIT);
+  const [idle] = f.claudes();
+  if (idle) idle.exitOnKill = false;
+  await f.mention(SOFT_LIMIT);
+  await flush(10);
+  expect(idle?.killed).toBe(true);
+  expect(f.claudes().flatMap((process) => process.prompts)).toHaveLength(
+    SOFT_LIMIT + 1,
+  );
+  idle?.exit(null);
+});
+
+it("waits for the early stop when the host is full, and stops no other", async () => {
+  const f = conversations(SOFT_LIMIT + 1, { claudeLimit: SOFT_LIMIT });
+  await f.fill(SOFT_LIMIT);
+  const [idle] = f.claudes();
+  if (idle) idle.exitOnKill = false;
+  await f.mention(SOFT_LIMIT);
+  await flush(10);
+  idle?.exit(null);
+  await flush(10);
+  expect(f.stopped()).toEqual([0]);
+  expect(f.claudes().flatMap((process) => process.prompts)).toHaveLength(
+    SOFT_LIMIT + 1,
+  );
+});
+
+it("starts the conversation and keeps its count when the stop fails", async () => {
+  const f = conversations(SOFT_LIMIT + 2);
+  await f.fill(SOFT_LIMIT);
+  vi.spyOn(AgentSessions.prototype, "idlest").mockReturnValueOnce({
+    used: 0,
+    stop: () => Promise.reject(new Error("stuck")),
+  });
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  await f.mention(SOFT_LIMIT);
+  await flush(10);
+  expect(f.claudes().flatMap((process) => process.prompts)).toHaveLength(
+    SOFT_LIMIT + 1,
+  );
+  // Two exits leave room for exactly one more without a stop.
+  f.claudes()[1]?.exit(null);
+  f.claudes()[2]?.exit(null);
+  await flush(10);
+  await f.mention(SOFT_LIMIT + 1);
+  await flush(10);
+  // Only the two the test ended: the new one stopped none.
+  expect(f.stopped()).toEqual([1, 2]);
+});
+
+it("resumes a conversation it stopped at the soft limit", async () => {
+  const f = conversations(SOFT_LIMIT + 1);
+  await f.fill(SOFT_LIMIT);
+  await f.mention(SOFT_LIMIT);
+  await flush(10);
+  expect(f.stopped()).toEqual([0]);
+  const args = () => f.claudes().at(-1)?.options.args ?? [];
+  const first = f.claudes()[0]?.options.args ?? [];
+  await f.mention(0);
+  await flush(10);
+  expect(args()[args().indexOf("--resume") + 1]).toBe(
+    first[first.indexOf("--session-id") + 1],
+  );
+});
+
+it("starts no spare at the soft limit after stopping it to make room", async () => {
+  const f = conversations(SOFT_LIMIT);
+  await f.fill(SOFT_LIMIT - 1);
+  f.runtime.sync([{ ...f.agent, config: DEFAULT_CONFIG } as unknown as Agent]);
+  await flush(10);
+  const spare = f.claudes().length - 1;
+  await f.mention(SOFT_LIMIT - 1);
+  await flush(10);
+  expect(f.stopped()).toEqual([spare]);
+  // The stopped spare's replacement is the conversation's process alone.
+  expect(f.claudes()).toHaveLength(SOFT_LIMIT + 1);
 });
 
 /** Holds the next spawn, as the host prepares it, until refused. */
@@ -2734,12 +2898,9 @@ it("stops a stalled startup notes read when its budget runs out, so another agen
     await vi.advanceTimersByTimeAsync(0);
     const read = (
       f.runtime as unknown as {
-        memories(
-          pubkey: string,
-          slug?: string,
-        ): ReturnType<BuzzClient["memories"]>;
+        community: CommunityTools;
       }
-    ).memories(other, "core");
+    ).community.memories(other, "core");
     // The start gives up on its notes at two seconds, and both reads stop.
     await vi.advanceTimersByTimeAsync(2_000);
     expect(stopped).toHaveLength(2);
@@ -4575,105 +4736,6 @@ it("finishes a Solo turn under its policy when the chat is converted mid-turn, a
     ],
   ]);
   runtime.dispose();
-});
-
-it("gives a tool the partial listing a slow native read answers", async () => {
-  vi.useFakeTimers();
-  // AbortSignal.timeout runs on real time; put it on the fake clock.
-  vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-    const controller = new AbortController();
-    setTimeout(
-      () => controller.abort(new DOMException("", "TimeoutError")),
-      ms,
-    );
-    return controller.signal;
-  });
-  try {
-    // A native read that pages until its deadline and answers partial at 9.5
-    // seconds, behind the session's real serialized memory reads.
-    const agentMemories = createAgentMemories(
-      () =>
-        new Promise((done) =>
-          setTimeout(
-            () =>
-              done({
-                entries: [
-                  {
-                    slug: "mem/a",
-                    body: "a",
-                    eventId: "e".repeat(64),
-                    createdAt: 1,
-                  },
-                ],
-                partial: true,
-              }),
-            9_500,
-          ),
-        ),
-      alice,
-      () => true,
-    ).capability;
-    const relay = {
-      snapshot: () => ({ status: "ready", session: { agentMemories } }),
-    } as unknown as RelayData;
-    const runtime = new ClaudeRuntime(
-      {} as Host,
-      (key) => ownerReads(relay, pubkeyOf(key)),
-      async () => null,
-    ) as unknown as {
-      memories(
-        pubkey: string,
-        slug?: string,
-      ): ReturnType<BuzzClient["memories"]>;
-    };
-    const client = {
-      memories: (slug?: string) => runtime.memories(self, slug),
-    } as unknown as BuzzClient;
-    const reply = callTool(client, {}, "mem_get", {});
-    await vi.advanceTimersByTimeAsync(9_500);
-    await expect(reply).resolves.toMatch(
-      /^mem\/a .*\nThis list is incomplete: some memory could not be read\.$/,
-    );
-  } finally {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  }
-});
-
-it("dates a recreated memory entry after the tombstone the native read reports", async () => {
-  // The in-app path end to end: the host's listing, the session's memory
-  // reads, the runtime's shared reads and the app client, into mem_set.
-  const agentMemories = createAgentMemories(
-    async () => ({
-      entries: [],
-      deleted: [{ slug: "mem/gone", createdAt: 4_000_000_001 }],
-      partial: false,
-    }),
-    alice,
-    () => true,
-  ).capability;
-  const relay = {
-    snapshot: () => ({ status: "ready", session: { agentMemories } }),
-  } as unknown as RelayData;
-  const runtime = new ClaudeRuntime(
-    {} as Host,
-    (key) => ownerReads(relay, pubkeyOf(key)),
-    async () => null,
-  ) as unknown as {
-    memories(pubkey: string, slug?: string): ReturnType<BuzzClient["memories"]>;
-  };
-  const remember = vi.fn<AgentHandle["remember"]>();
-  const client = appClient(
-    { pubkey: self, remember } as unknown as AgentHandle,
-    {
-      read: vi.fn(),
-      memories: (slug) => runtime.memories(self, slug),
-    },
-  );
-  await expect(
-    callTool(client, {}, "mem_set", { slug: "gone", text: "back" }),
-  ).resolves.toMatch(/^saved; version /);
-  expect(remember).toHaveBeenCalledWith("mem/gone", "back", 4_000_000_001);
 });
 
 it("method calls: a session launch makes no call on the relay session (launch-boundary.test.ts runs the real service path)", async () => {

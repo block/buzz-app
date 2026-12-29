@@ -78,7 +78,7 @@ function textEdge(row: HTMLElement, last: boolean) {
 }
 
 type Gap = { before: number; after: number; left: number; right: number };
-type NextEdges = Record<
+type RowEdges = Record<
   "left" | "right",
   { face?: number | undefined; paint?: number | undefined }
 >;
@@ -241,7 +241,8 @@ function clearObstacles(
   node: HTMLElement,
   before: HTMLElement | undefined,
   after: HTMLElement | undefined,
-  nextEdges: NextEdges,
+  previousEdges: RowEdges,
+  nextEdges: RowEdges,
   y: number,
   runHeight: number,
   total: number,
@@ -274,14 +275,18 @@ function clearObstacles(
     const down = Math.max(...boxes.map((box) => box.bottom)) - center;
     // Edges above are relative to the run's top, which stays put; edges below
     // are relative to its bottom, which moves with its padding.
+    if (before) {
+      const edge = paintedEdge(before, band, true);
+      previousEdges[side].paint = edge === undefined ? undefined : edge - y;
+    }
     const aboveEdges = [
-      before && paintedEdge(before, band, true),
+      previousEdges[side].paint,
       ...dividers
         .filter((box) => box.right > band.left && box.left < band.right)
-        .map((box) => box.bottom),
-      line && line.top < y ? line.bottom : undefined,
+        .map((box) => box.bottom - y),
+      line && line.top < y ? line.bottom - y : undefined,
     ].filter((edge): edge is number => edge !== undefined);
-    const above = aboveEdges.length ? Math.max(...aboveEdges) - y : undefined;
+    const above = aboveEdges.length ? Math.max(...aboveEdges) : undefined;
     if (expanded) {
       // The tray separates the mark from the row below. Its top edge
       // still needs room for the mark above the first title.
@@ -811,7 +816,11 @@ export function GutterMarkRun({
     // Scrolling up can unmount the next row while its mark is still visible.
     // Dropping its clearance would bring that row back, over and over. Keep
     // its edges relative to the run's bottom until it returns or its ID changes.
-    const nextEdges: NextEdges = { left: {}, right: {} };
+    const nextEdges: RowEdges = { left: {}, right: {} };
+    // The previous row unmounts the same way at the top of the mounted range,
+    // where the run's height moves the reader. Keep its edges, relative to the
+    // run's top, as well.
+    const previousEdges: RowEdges = { left: {}, right: {} };
     let measured: (number | string | undefined)[] | undefined;
     const update = () => {
       if (expanded && !hasNotice) return true;
@@ -823,6 +832,17 @@ export function GutterMarkRun({
         after = watch(after, next);
         observeMutations();
       }
+      // A newly mounted message may still occupy its estimated slot. Wait
+      // for Virtua to move the mark below it before measuring clearance.
+      const previousItem = before?.closest("li");
+      const item = node.closest("li");
+      if (
+        item &&
+        previousItem?.nextElementSibling === item &&
+        previousItem.getBoundingClientRect().bottom >
+          item.getBoundingClientRect().top + 1
+      )
+        return false;
       const {
         top: y,
         height: runHeight,
@@ -899,7 +919,8 @@ export function GutterMarkRun({
             : undefined;
         };
         if (after) nextEdges[side].face = faceEdge(after, false);
-        const p = faceEdge(before, true);
+        if (before) previousEdges[side].face = faceEdge(before, true);
+        const p = previousEdges[side].face;
         const n = nextEdges[side].face;
         const nearP = p !== undefined && -p < 14;
         const nearN = n !== undefined && n < 14;
@@ -919,6 +940,7 @@ export function GutterMarkRun({
         node,
         before,
         after,
+        previousEdges,
         nextEdges,
         y,
         runHeight,

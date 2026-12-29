@@ -5470,6 +5470,28 @@ export function createChannelStore(
   async function findGroups(
     settings?: ChannelReadOptions & { ids?: readonly string[] },
   ): Promise<readonly ChannelSummary[]> {
+    const generation = epoch;
+    try {
+      return await readGroups(settings);
+    } catch (error) {
+      // Losing access to any channel cancels every read under way. One such
+      // change restarts this one, as readDirectory does; further changes and
+      // network failures keep the caller's retry.
+      if (
+        !disposed &&
+        !settings?.signal?.aborted &&
+        isAbort(error) &&
+        generation !== epoch &&
+        revokedEpoch === epoch
+      )
+        return readGroups(settings);
+      throw error;
+    }
+  }
+  /** One attempt at `findGroups`; an access change meanwhile cancels it. */
+  async function readGroups(
+    settings?: ChannelReadOptions & { ids?: readonly string[] },
+  ): Promise<readonly ChannelSummary[]> {
     if (disposed || !transport || !discovery || options.cachedOnly)
       throw new Error("Relay is unavailable");
     const { ids: only, ...read } = settings ?? {};

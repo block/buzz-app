@@ -31,6 +31,7 @@ import {
 import type { ChannelSummary } from "../../features/relay/contracts";
 import {
   type ChannelDetails,
+  type ChannelDetailsDraft,
   validGroupHandle,
 } from "../../features/relay/channel-details-protocol";
 import { useHeaderChannel } from "../../features/relay/listed-channel";
@@ -1134,6 +1135,7 @@ function GroupDetail({
           id={id}
           current={title}
           onClose={() => setConfirming(undefined)}
+          onMentions={() => setConfirming({ kind: "mentions" })}
         />
       )}
       {confirming?.kind === "mentions" && (
@@ -1141,6 +1143,7 @@ function GroupDetail({
           session={session}
           id={id}
           onClose={() => setConfirming(undefined)}
+          onRename={() => setConfirming({ kind: "rename" })}
         />
       )}
     </section>
@@ -1201,17 +1204,25 @@ function ConfirmDialog({
   );
 }
 
+/** Whether an edit of a group's details came from Mention settings: only that
+ * form sends either value, including to turn mentions off. */
+const mentionEdit = (draft: ChannelDetailsDraft) =>
+  draft.handle !== undefined || draft.mentionable !== undefined;
+
 /** Renames a group through its details, keeping everything else as read. */
 function RenameDialog({
   session,
   id,
   current,
   onClose,
+  onMentions,
 }: {
   session: RelaySession;
   id: string;
   current: string;
   onClose(): void;
+  /** Opens Mention settings, to check a change made there. */
+  onMentions(): void;
 }) {
   const details = session.channelDetails;
   // A rename that published but wasn't read back blocks every later save
@@ -1220,6 +1231,9 @@ function RenameDialog({
     details.snapshot(id),
   );
   const unconfirmed = attempt?.status === "unconfirmed";
+  // Any unconfirmed change blocks a rename, but only the form that made it
+  // can say what it was and check it.
+  const elsewhere = unconfirmed && mentionEdit(attempt.draft);
   const [name, setName] = useState(attempt?.draft.name ?? current);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -1237,6 +1251,7 @@ function RenameDialog({
     }
   };
   const save = async () => {
+    if (elsewhere) return onMentions();
     if (unconfirmed) return check();
     if (pending || !next) return;
     if (next === current) return onClose();
@@ -1279,7 +1294,11 @@ function RenameDialog({
             disabled={!unconfirmed && !next}
             onClick={() => void save()}
           >
-            {unconfirmed ? "Check rename" : "Save"}
+            {elsewhere
+              ? "Open Mention settings"
+              : unconfirmed
+                ? "Check rename"
+                : "Save"}
           </Button>
         </>
       }
@@ -1292,8 +1311,9 @@ function RenameDialog({
       >
         {unconfirmed && (
           <p role="status" className="text-body-sm text-subtle">
-            The rename may have been saved. Check it before trying again.
-            Checking never sends it again.
+            {elsewhere
+              ? "A change to this group's mention settings may have been saved. Check it there before renaming the group."
+              : "The rename may have been saved. Check it before trying again. Checking never sends it again."}
           </p>
         )}
         <Field label="Name" error={error || undefined}>
@@ -1315,16 +1335,21 @@ function MentionsDialog({
   session,
   id,
   onClose,
+  onRename,
 }: {
   session: RelaySession;
   id: string;
   onClose(): void;
+  /** Opens Rename group, to check a rename made there. */
+  onRename(): void;
 }) {
   const details = session.channelDetails;
   const attempt = useSyncExternalStore(details.subscribe, () =>
     details.snapshot(id),
   );
   const unconfirmed = attempt?.status === "unconfirmed";
+  // As in RenameDialog: a rename is checked where it was made.
+  const elsewhere = unconfirmed && !mentionEdit(attempt.draft);
   const [base, setBase] = useState<ChannelDetails>();
   const [handle, setHandle] = useState("");
   const [mentionable, setMentionable] = useState(false);
@@ -1393,6 +1418,7 @@ function MentionsDialog({
     }
   };
   const save = async () => {
+    if (elsewhere) return onRename();
     if (unconfirmed) return check();
     if (pending || !base || !next || handleError) return;
     if (next === base.handle && mentionable === !!base.mentionable)
@@ -1466,7 +1492,11 @@ function MentionsDialog({
             disabled={!unconfirmed && (!base || !next || !!handleError)}
             onClick={() => void save()}
           >
-            {unconfirmed ? "Check change" : "Save"}
+            {elsewhere
+              ? "Open Rename group"
+              : unconfirmed
+                ? "Check change"
+                : "Save"}
           </Button>
         </>
       }
@@ -1493,8 +1523,9 @@ function MentionsDialog({
         >
           {unconfirmed && (
             <p role="status" className="text-body-sm text-subtle">
-              The change may have been saved. Check it before trying again.
-              Checking never sends it again.
+              {elsewhere
+                ? "A rename of this group may have been saved. Check it there before changing mention settings."
+                : "The change may have been saved. Check it before trying again. Checking never sends it again."}
             </p>
           )}
           {error && (

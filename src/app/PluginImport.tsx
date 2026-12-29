@@ -259,6 +259,9 @@ export function PluginImport({
     setReference(initialGit.reference);
     setOpen(true);
   }, [initialGit, requestSignal]);
+  // Each visit to a link reads its repository only once the user asks.
+  const linkVisit = requestSignal ?? initialGit;
+  const [reviewedLink, setReviewedLink] = useState<typeof linkVisit>();
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [discarding, setDiscarding] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
@@ -276,6 +279,8 @@ export function PluginImport({
   const [abandonable, setAbandonable] = useState(false);
   const mounted = useRef(true);
   const [bound, setBound] = useState<GitPluginInstallRequest>();
+  const awaitingLinkReview =
+    !!initialGit && !bound && reviewedLink !== linkVisit;
   const catalogById = useMemo(
     () => new Map(catalog.plugins.map((item) => [item.manifest.id, item])),
     [catalog.plugins],
@@ -661,22 +666,6 @@ export function PluginImport({
       if (current.active) startRequestedReview();
     });
   }, [reviewRequested, busy]);
-
-  const linkedRequest = useRef<AbortSignal | GitPluginSource>(undefined);
-  const startLinkedGit = useEffectEvent(() => {
-    if (!initialGit || requestSignal?.aborted || !imports || busy) return;
-    const request = requestSignal ?? initialGit;
-    if (linkedRequest.current === request) return;
-    linkedRequest.current = request;
-    void loadGit(initialGit.repository, initialGit.reference, true);
-  });
-  useEffect(() => {
-    if (!initialGit || requestSignal?.aborted || !imports || busy) return;
-    const current = lifetime.current;
-    queueMicrotask(() => {
-      if (current.active) startLinkedGit();
-    });
-  }, [initialGit, requestSignal, imports, busy]);
 
   // A request retired by its requester while Find or an install is in flight is
   // released once that settles; until then it can't be confirmed. Release is
@@ -1636,7 +1625,9 @@ export function PluginImport({
                   className={styles.git}
                   onSubmit={(event) => {
                     event.preventDefault();
-                    if (repository.trim()) void loadGit(repository, reference);
+                    if (!repository.trim()) return;
+                    if (awaitingLinkReview) setReviewedLink(linkVisit);
+                    void loadGit(repository, reference, awaitingLinkReview);
                   }}
                 >
                   <SettingsGroup layout="form">
@@ -1688,7 +1679,13 @@ export function PluginImport({
                         onChange={(event) => setFolder(event.target.value)}
                       />
                     </Field>
-                    {(bound || linkConstrained) && (
+                    {awaitingLinkReview && (
+                      <p className="m-0 break-all text-caption text-muted">
+                        Repository:{" "}
+                        <code className={styles.sourcePath}>{repository}</code>
+                      </p>
+                    )}
+                    {(bound || linkConstrained || awaitingLinkReview) && (
                       <p className="m-0 break-all text-caption text-muted">
                         {bound
                           ? `Opened from ${requester(bound.origin)}. `
@@ -1701,7 +1698,9 @@ export function PluginImport({
                           : ""}
                         {bound
                           ? "Review the source, then choose Find to read it. Nothing is installed until you confirm."
-                          : "Nothing is installed until you confirm."}
+                          : awaitingLinkReview
+                            ? "Nothing is downloaded until you choose Review plugin."
+                            : "Nothing is installed until you confirm."}
                       </p>
                     )}
                     <p className="m-0 text-caption text-muted">
@@ -1714,10 +1713,13 @@ export function PluginImport({
                       <Button
                         type="submit"
                         size="sm"
-                        aria-label="Find plugins"
+                        variant={awaitingLinkReview ? "prominent" : "subtle"}
+                        aria-label={
+                          awaitingLinkReview ? undefined : "Find plugins"
+                        }
                         disabled={blocked || !repository.trim()}
                       >
-                        Find
+                        {awaitingLinkReview ? "Review plugin" : "Find"}
                       </Button>
                     </div>
                   </SettingsGroup>

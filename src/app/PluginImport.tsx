@@ -539,22 +539,25 @@ export function PluginImport({
   }, [imports]);
 
   const updating = !!existing;
-  // Every new Git install shows where its code comes from; an update shows its source below.
-  const checkoutSummary =
-    reviewing &&
-    !error &&
-    !showUnchanged &&
-    preview &&
-    ((productDialog && singleReviewTarget) ||
-      (preview.commit && !updating && installTargets.length > 0))
-      ? {
-          id: singleReviewTarget?.manifest.id,
-          source: preview.source,
-          release: preview.commit
-            ? { label: "Commit", value: preview.commit }
-            : undefined,
-        }
-      : undefined;
+  const checkoutSummary = (() => {
+    if (!reviewing || error || showUnchanged || !preview) return;
+    if (
+      preview.commit &&
+      !updating &&
+      installTargets.length > 0 &&
+      !productDialog
+    )
+      return { repository: preview.source, commit: preview.commit };
+    if (productDialog && singleReviewTarget)
+      return {
+        id: singleReviewTarget.manifest.id,
+        source: preview.source,
+        release: preview.commit
+          ? { label: "Commit", value: preview.commit }
+          : undefined,
+      };
+  })();
+  const gitReview = checkoutSummary && "repository" in checkoutSummary;
   const installedSource = existing?.updateSource;
   const conflict =
     requested &&
@@ -1386,13 +1389,13 @@ export function PluginImport({
                 : "Load built plugins containing manifest.json and plugin.js. Buzz doesn’t build source code or run install scripts.",
         )}
         size={
-          productDialog
+          productDialog || gitReview
             ? "medium"
             : error || (reviewing && (updating || batchAllExisting))
               ? "compact"
               : "wide"
         }
-        footerGap={reviewing && updating ? "compact" : "default"}
+        footerGap={gitReview || (reviewing && updating) ? "compact" : "default"}
         leadingActions={
           !error &&
           !showUnchanged &&

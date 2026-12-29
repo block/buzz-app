@@ -1,3 +1,7 @@
+import {
+  GitBranchIcon,
+  GitCommitIcon,
+} from "../shared/design-system/icons/index";
 import { useState } from "react";
 import { Button } from "../shared/design-system/ui/Button";
 import { Tooltip } from "../shared/design-system/ui/Tooltip";
@@ -40,8 +44,9 @@ function CheckoutValue({ value, label }: { value: string; label: string }) {
 
 export function checkoutDescription(
   summary:
+    | { repository: string; commit: string }
     | {
-        id: string | undefined;
+        id: string;
         source: string;
         release?: { label: string; value: string } | undefined;
       }
@@ -49,15 +54,34 @@ export function checkoutDescription(
   description?: string,
 ) {
   if (!summary) return description;
+  if ("repository" in summary) {
+    const { repository, commit } = summary;
+    return (
+      <span className="grid min-w-0 gap-3">
+        {description}
+        <span className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-[var(--radius-row)] bg-surface-inset px-3 py-2 text-body-sm">
+          <span className="flex min-w-0 flex-1 items-center gap-2 text-secondary">
+            <GitBranchIcon size={18} aria-hidden="true" />
+            <CheckoutValue
+              value={repository}
+              label={repository.replace(/^https:\/\//, "")}
+            />
+          </span>
+          <span className="flex items-center gap-1 text-metadata">
+            <GitCommitIcon size={16} aria-hidden="true" />
+            <CheckoutValue value={commit} label={commit.slice(0, 8)} />
+          </span>
+        </span>
+      </span>
+    );
+  }
   const { id, source, release } = summary;
   return (
     <span className="grid min-w-0 gap-2">
       <span className="flex flex-wrap items-center gap-x-4 gap-y-1 text-caption text-metadata wrap-anywhere">
-        {id && (
-          <span>
-            Plugin ID <code className="text-secondary">{id}</code>
-          </span>
-        )}
+        <span>
+          Plugin ID <code className="text-secondary">{id}</code>
+        </span>
         <span>
           Source{" "}
           <CheckoutValue

@@ -4524,7 +4524,10 @@ it("installs a pinned link as a new plugin when only another plugin ID is instal
   expect(
     screen.getByRole("button", { name: "https://example.com/plugins.git" }),
   ).toBeVisible();
-  expect(screen.getByRole("button", { name: pinned })).toBeVisible();
+  expect(screen.getByRole("button", { name: pinned })).toHaveTextContent(
+    pinned.slice(0, 8),
+  );
+  expect(screen.getByText("example.com/plugins.git")).toBeVisible();
   const toggle = screen.getByRole("switch", { name: "Enable plugin" });
   expect(toggle).not.toBeChecked();
   fireEvent.click(toggle);

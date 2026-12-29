@@ -442,13 +442,15 @@ export function createTabs({
       setRefocus(undefined);
     }, [refocus]);
     const savedLaunch = launchOf(saved);
+    // A sign-in also ends when the confirmation of its launch changes.
+    const signingKey = `${savedLaunch}\n${saved.approval}`;
     const checked = lastCheck?.launch === savedLaunch ? lastCheck : undefined;
     useEffect(
       () => () => {
-        if (signing.current?.launch === savedLaunch)
+        if (signing.current?.launch === signingKey)
           signing.current.controller.abort(new Error("Sign-in was cancelled"));
       },
-      [savedLaunch],
+      [signingKey],
     );
     // An edited field's problems wait until the owner leaves it or saves.
     const [left, setLeft] = useState<ReadonlySet<Part>>(new Set());
@@ -548,7 +550,7 @@ export function createTabs({
                 text: `${
                   result.signIn.length > 0
                     ? "Sign in before this harness can run."
-                    : "This harness needs you to sign in, in its own terminal command."
+                    : "This harness couldn't open a session. You may need to sign in with its own command."
                 } ${result.reason}`.trim(),
                 signIn: result.signIn,
               },
@@ -565,8 +567,9 @@ export function createTabs({
     };
     const runSignIn = async (methodId: string) => {
       const controller = new AbortController();
-      const run = { launch: savedLaunch, controller };
+      const run = { launch: signingKey, controller };
       signing.current = run;
+      setFocusCheck(false);
       setSigningWith(methodId);
       setSignInError("");
       setSignInStatus("Waiting for you to finish signing in…");

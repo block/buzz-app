@@ -361,6 +361,38 @@ it("signs in with a method Check offers, cancels it, and checks again after one 
   expect(button).toHaveFocus();
 });
 
+it("cancels a sign-in when the saved launch or its confirmation changes", async () => {
+  for (const change of [
+    (c: Config) => ({ ...c, args: [...c.args, "--other"] }),
+    (c: Config) => ({ ...c, approval: "" }),
+  ]) {
+    const check = vi.fn(async (_: Config) => ({
+      signIn: [{ id: "oauth", name: "Google" }],
+      reason: "",
+    }));
+    const signals: AbortSignal[] = [];
+    const signIn = vi.fn(
+      (_: Config, _id: string, signal: AbortSignal) =>
+        new Promise<void>((resolve) => {
+          signals.push(signal);
+          signal.addEventListener("abort", () => resolve());
+        }),
+    );
+    const saved = await approve(start);
+    const { outside } = mount(check, saved, 0, undefined, signIn);
+    const button = screen.getByRole("button", { name: "Check" });
+    await waitFor(() => expect(button).toBeEnabled());
+    await userEvent.click(button);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Sign in: Google" }),
+    );
+    outside(change(saved));
+    await waitFor(() => expect(signals[0]?.aborted).toBe(true));
+    expect(check).toHaveBeenCalledTimes(1);
+    cleanup();
+  }
+});
+
 it("tabs from the pressed sign-in method straight to Cancel", async () => {
   const check = vi.fn(async (_: Config) => ({
     signIn: [

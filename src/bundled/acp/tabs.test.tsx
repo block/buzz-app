@@ -361,6 +361,34 @@ it("signs in with a method Check offers, cancels it, and checks again after one 
   expect(button).toHaveFocus();
 });
 
+it("moves focus to Check when a sign-in succeeds while Cancel has focus", async () => {
+  const check = vi
+    .fn<(_: Config) => Promise<string | SignInNeeded>>()
+    .mockResolvedValueOnce({
+      signIn: [{ id: "oauth", name: "Google" }],
+      reason: "",
+    })
+    .mockResolvedValue(READY);
+  let finish!: () => void;
+  const signIn = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  mount(check, await approve(start), 0, undefined, signIn);
+  const button = screen.getByRole("button", { name: "Check" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Sign in: Google" }),
+  );
+  screen.getByRole("button", { name: "Cancel" }).focus();
+  finish();
+  expect(await screen.findByText(READY)).toHaveAttribute("role", "status");
+  expect(button).toHaveFocus();
+});
+
 it("returns focus from Cancel to a method an edit has disabled, which can't sign in again", async () => {
   const check = vi.fn(async (_: Config) => ({
     signIn: [{ id: "oauth", name: "Google" }],

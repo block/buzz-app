@@ -462,10 +462,11 @@ export function createTabs({
     // The env control to focus once rows re-render, after Add or Remove.
     const env = useRef<HTMLFieldSetElement>(null);
     // After a sign-in works its button goes with the result; Check stays.
+    const checkButton = useRef<HTMLButtonElement>(null);
     const [focusCheck, setFocusCheck] = useState(false);
     useEffect(() => {
       if (!focusCheck) return;
-      document.querySelector<HTMLElement>("[data-check]")?.focus();
+      checkButton.current?.focus();
       setFocusCheck(false);
     }, [focusCheck]);
     const [focusing, setFocusing] = useState<string>();
@@ -578,7 +579,7 @@ export function createTabs({
           if (
             !active ||
             active === document.body ||
-            active.hasAttribute("data-sign-in")
+            signInRow.current?.contains(active)
           )
             setFocusCheck(true);
           void runCheck();
@@ -884,7 +885,7 @@ export function createTabs({
                   busy ||
                   signingIn
                 }
-                data-check
+                ref={checkButton}
                 onClick={runCheck}
               >
                 Check

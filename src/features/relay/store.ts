@@ -1911,7 +1911,12 @@ export function createChannelStore(
       const { events, notices, page } = await readPage(
         channelId,
         null,
-        { signal: controller.signal, priority },
+        {
+          signal: controller.signal,
+          priority,
+          // Cancelling a slow answer only makes the relay start it again.
+          deadlineMs: LARGE_READ_DEADLINE_MS,
+        },
         true,
       );
       if (

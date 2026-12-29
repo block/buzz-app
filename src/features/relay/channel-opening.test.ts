@@ -95,6 +95,26 @@ it("a failed post-stream cold head leaves loading and exposes a retryable window
   }
 });
 
+it("a channel opens from a slow first page without asking for it again", async () => {
+  vi.useFakeTimers();
+  const h = setup({ prepared: true });
+  try {
+    h.owner.session.channels.ensure("z");
+    const head = h.wire.next();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(h.wire.pending).toHaveLength(0);
+    const row = message(h.viewer, "z", "slow head", 1700000001);
+    head.respond([row, h.empty("z")]);
+    await vi.advanceTimersByTimeAsync(0);
+    const window = h.owner.session.channels.window("z");
+    expect(window.status).toBe("ready");
+    expect(window.rows.map((row) => row.id)).toEqual([row.id]);
+  } finally {
+    h.owner.dispose();
+    vi.useRealTimers();
+  }
+});
+
 it("quota refusal settles queued cold windows without another request and ensure respects cooldown", async () => {
   const h = setup();
   try {

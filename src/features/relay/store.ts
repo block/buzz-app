@@ -52,6 +52,7 @@ import {
   hasTag,
   newer,
   tag,
+  type ReadFilter,
   type RelayEvent,
 } from "./events";
 import { USER_STATUS_KIND } from "./user-status-policy";
@@ -70,6 +71,7 @@ import {
   parseWindow,
   WINDOW_KINDS,
   WINDOW_PAGE_SIZE,
+  readWindow,
   windowFilter,
   type WindowCursor,
 } from "./window";
@@ -1605,7 +1607,8 @@ export function createChannelStore(
           // rows' thread summaries came with them.
           events = await retryRead(
             (signal) =>
-              source.read(
+              readWindow(
+                source,
                 [windowFilter(channelId, cursor, chunk, true, false)],
                 { signal },
               ),
@@ -1867,11 +1870,13 @@ export function createChannelStore(
   ) {
     if (!transport) throw new Error("Relay is unavailable");
     const source = transport;
-    const filters = [windowFilter(channelId, cursor, limit, full, true)];
+    const filters: [ReadFilter, ...ReadFilter[]] = [
+      windowFilter(channelId, cursor, limit, full, true),
+    ];
     if (withNotices && !cursor)
       filters.push(noticeFilter(channelId, source.relayAuthor, null));
     const read = (signal?: AbortSignal) =>
-      source.read(filters, {
+      readWindow(source, filters, {
         ...settings,
         ...(signal ? { signal } : {}),
       });
@@ -2220,9 +2225,11 @@ export function createChannelStore(
       const source = transport;
       const events = await retryRead(
         (attempt) =>
-          source.read([windowFilter(channelId, cursor, SEEK_PAGE, full)], {
-            signal: attempt,
-          }),
+          readWindow(
+            source,
+            [windowFilter(channelId, cursor, SEEK_PAGE, full)],
+            { signal: attempt },
+          ),
         signal,
       );
       return parseWindow(channelId, cursor, source.relayAuthor, events);

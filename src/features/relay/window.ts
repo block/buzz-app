@@ -1,6 +1,8 @@
 import { CHANNEL_ROW_KINDS } from "./membership";
 import { isObject, objectBody } from "./body";
+import { RelayReadTooLarge } from "./errors";
 import { hasTag, type ReadFilter, type RelayEvent } from "./events";
+import type { ReadOptions, RelayReader } from "./reader";
 
 export type WindowCursor = Readonly<{ createdAt: number; eventId: string }>;
 export type WindowPage = Readonly<{
@@ -36,6 +38,54 @@ export function windowFilter(
     ...(summaries ? { include_summaries: true } : {}),
     ...(cursor ? { until: cursor.createdAt, before_id: cursor.eventId } : {}),
   };
+}
+/** Edits per read in `readWindow`'s fallback: few enough that the largest
+ * messages the relay stores still fit one response. */
+const EDIT_PAGE = 10;
+
+/** Read a window page. An aux closure holds every edit of every row, each with
+ * the whole message again, so one often-edited message can put the page past
+ * the response budget. Then read the rows bare, and only their newest edits:
+ * the fold shows no other. The relay already leaves out deleted edits. */
+export async function readWindow(
+  source: Pick<RelayReader, "read">,
+  filters: readonly [ReadFilter, ...ReadFilter[]],
+  options: ReadOptions,
+): Promise<readonly RelayEvent[]> {
+  const [{ include_aux: aux, ...bare }, ...rest] = filters;
+  try {
+    return await source.read(filters, options);
+  } catch (error) {
+    if (!aux || !(error instanceof RelayReadTooLarge)) throw error;
+  }
+  const events = [...(await source.read([bare, ...rest], options))];
+  let ids = events
+    .filter((event) => WINDOW_KINDS.includes(event.kind))
+    .map((event) => event.id);
+  if (!ids.length) return events;
+  // By `#e` alone: a deletion need not carry the channel's `h` tag.
+  events.push(
+    ...(await source.read(
+      [{ kinds: [5, 7, 9005], "#e": ids, limit: 500 }],
+      options,
+    )),
+  );
+  while (ids.length) {
+    const edits = await source.read(
+      [{ kinds: [40003], "#h": bare["#h"] ?? [], "#e": ids, limit: EDIT_PAGE }],
+      options,
+    );
+    events.push(...edits);
+    if (edits.length < EDIT_PAGE) break;
+    // A full page is the newest edits, so a row in it has its latest one. Ask
+    // again for the rows it crowded out.
+    const left = ids.filter(
+      (id) => !edits.some((edit) => hasTag(edit, "e", id)),
+    );
+    if (left.length === ids.length) break;
+    ids = left;
+  }
+  return events;
 }
 /** The relay's membership notices in a channel, newest first, below `cursor`
  * by the same composite keyset the window pages use. */

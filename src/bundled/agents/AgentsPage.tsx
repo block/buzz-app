@@ -372,7 +372,16 @@ export function AgentsPage({
     types.find((type) => type.key === agent.type);
   const find = (pubkey: string | undefined) =>
     snapshot.agents.find((agent) => agent.pubkey === pubkey);
-  const selected = find(selectedKey);
+  // Remove unlists a self-hosted agent before it finishes, so its panel and
+  // that Remove's error stay until Remove succeeds or the panel closes.
+  const heldSelfHosted = useRef<Agent>(undefined);
+  const listed = find(selectedKey);
+  if (listed?.selfHosted) heldSelfHosted.current = listed;
+  const selected =
+    listed ??
+    (heldSelfHosted.current?.pubkey === selectedKey
+      ? heldSelfHosted.current
+      : undefined);
   // The open panel's unsaved edits, asked about before it is replaced or closed.
   const [unsaved, reportUnsaved] = useAgentSaveReports();
   const [leaving, setLeaving] = useState<{

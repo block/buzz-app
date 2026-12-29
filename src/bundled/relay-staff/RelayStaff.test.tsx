@@ -2392,6 +2392,7 @@ it("opening Settings sends one probe and shows each role its entries before any 
     "Communities",
     "Staff",
     "Backfills",
+    "Backups",
   ]);
   expect(sent("probe")).toHaveLength(1);
   for (const card of cards(operator, (node) => node))
@@ -4072,4 +4073,146 @@ it("Send again keeps focus and the last result while its resend is in flight", a
   expect(screen.getByRole("button", { name: "Discard" })).toBeDisabled();
   await resend.release(controlAnswer(first as StaffRequest, "applied"));
   expect(await screen.findByText("Pause notes.v1: done.")).toBeInTheDocument();
+});
+
+const backupRow = (patch: Record<string, unknown> = {}) => ({
+  id: "20261229T224500Z",
+  createdAt: "2026-12-29T22:45:00Z",
+  buzzVersion: "1.2.3",
+  postgresVersion: "17.2",
+  sizeBytes: 2048,
+  objectCount: 12,
+  location: "20261229T224500Z",
+  verify: { state: "never" },
+  ...patch,
+});
+const verifyAnswer = (request: StaffRequest, state: string) => {
+  const { id, requestId } = request as Extract<
+    StaffRequest,
+    { route: "verifyBackup" }
+  >;
+  return ok({
+    id,
+    requestId,
+    outcome: "started",
+    replayed: false,
+    backup: backupRow({ verify: { state, requestId } }),
+  });
+};
+
+async function openBackups() {
+  routes.probe = () => probe({ role: "operator", canStaff: true });
+  mount();
+  fireEvent.click(await screen.findByRole("tab", { name: "Backups" }));
+}
+
+it("Backups is for operators and shows each backup with the create commands", async () => {
+  mount();
+  await screen.findByRole("tab", { name: "Reports" });
+  expect(
+    screen.queryByRole("tab", { name: "Backups" }),
+  ).not.toBeInTheDocument();
+  cleanup();
+  routes.listBackups = () => ok({ backups: [backupRow()] });
+  await openBackups();
+  expect(await screen.findByText("not verified")).toBeInTheDocument();
+  expect(screen.getByText("2.0 KB")).toBeInTheDocument();
+  expect(screen.getByText("17.2")).toBeInTheDocument();
+  expect(screen.getByLabelText("Compose command")).toHaveValue(
+    "./run.sh backup",
+  );
+});
+
+it("Backups explains a relay without a backup folder instead of an empty list", async () => {
+  routes.listBackups = () =>
+    fail({
+      status: 409,
+      code: "backups_not_configured",
+      message: "backups are not configured",
+    });
+  await openBackups();
+  expect(await screen.findByText(/Set BUZZ_BACKUP_DIR/)).toBeInTheDocument();
+  expect(screen.queryByText(/No backups yet/)).not.toBeInTheDocument();
+});
+
+it("a running verify is held until a refresh shows its result", async () => {
+  let state = "never";
+  let requestId: string | undefined;
+  routes.listBackups = () =>
+    ok({ backups: [backupRow({ verify: { state, requestId } })] });
+  routes.verifyBackup = (request) => {
+    state = "running";
+    requestId = (request as Extract<StaffRequest, { route: "verifyBackup" }>)
+      .requestId;
+    return verifyAnswer(request, "running");
+  };
+  await openBackups();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Verify 20261229T224500Z" }),
+  );
+  expect(
+    await screen.findByText(/Verify 20261229T224500Z: running/),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Send again" })).toBeEnabled();
+  const [verify] = sent("verifyBackup");
+  expect(verify).toMatchObject({ id: "20261229T224500Z" });
+  expect(
+    (verify as Extract<StaffRequest, { route: "verifyBackup" }>).requestId,
+  ).toMatch(/^[0-9a-f-]{36}$/);
+  state = "passed";
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  expect(await screen.findByText("verified")).toBeInTheDocument();
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Send again" }),
+    ).not.toBeInTheDocument(),
+  );
+});
+
+it("an unconfirmed verify is sent again with the same request id", async () => {
+  routes.listBackups = () => ok({ backups: [backupRow()] });
+  let first = true;
+  routes.verifyBackup = (request) => {
+    if (!first) return verifyAnswer(request, "passed");
+    first = false;
+    return fail({ category: "ambiguous", status: 502, message: "" });
+  };
+  await openBackups();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Verify 20261229T224500Z" }),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Send again" }));
+  expect(
+    await screen.findByText("Verify 20261229T224500Z: verified."),
+  ).toBeInTheDocument();
+  const [a, b] = sent("verifyBackup");
+  expect(a).toEqual(b);
+});
+
+it("a backup's details show its manifest, findings and restore commands", async () => {
+  routes.listBackups = () =>
+    ok({ backups: [backupRow({ verify: { state: "failed" } })] });
+  routes.getBackup = () =>
+    ok({
+      ...backupRow({ verify: { state: "failed" } }),
+      manifest: { buzzVersion: "1.2.3", keepSeparately: ["BUZZ_RELAY_KEY"] },
+      verify: {
+        state: "failed",
+        findings: [{ kind: "pointer", detail: "repo a has no pointer" }],
+        truncated: true,
+      },
+    });
+  await openBackups();
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Details for 20261229T224500Z",
+    }),
+  );
+  expect(await screen.findByText("BUZZ_RELAY_KEY")).toBeInTheDocument();
+  expect(screen.getByText("repo a has no pointer")).toBeInTheDocument();
+  expect(screen.getByText(/only the first 1 findings/)).toBeInTheDocument();
+  expect(screen.getAllByLabelText("Compose command")[1]).toHaveValue(
+    "./run.sh restore 20261229T224500Z",
+  );
+  expect(screen.getByText(/must run Buzz 1.2.3/)).toBeInTheDocument();
 });

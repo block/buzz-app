@@ -1,0 +1,428 @@
+import { useEffect, useRef, useState } from "react";
+import { Badge } from "../../shared/design-system/ui/Badge";
+import { Button } from "../../shared/design-system/ui/Button";
+import { Input } from "../../shared/design-system/ui/Input";
+import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
+import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
+import { WarningCircleIcon } from "../../shared/design-system/icons";
+import { CopyLabel, useCopyFeedback } from "../../shared/CopyFeedback";
+import { writeClipboardText } from "../../shared/clipboard";
+import type {
+  BackupDto,
+  BackupVerifyDto,
+  BackupVerifyState,
+  StaffFailure,
+  StaffOutcome,
+  StaffRequest,
+} from "../../features/relay-staff/contract";
+import { describe, useRead, useSession, useWrite } from "./session";
+import { Fact, Loaded, Row, time } from "./ui";
+
+type Verify = Extract<StaffRequest, { route: "verifyBackup" }>;
+type VerifyWrite = ReturnType<typeof useWrite<Verify>>;
+
+const TONES: Record<
+  BackupVerifyState,
+  "neutral" | "success" | "warning" | "danger"
+> = {
+  never: "warning",
+  running: "neutral",
+  passed: "success",
+  failed: "danger",
+};
+const STATES: Record<BackupVerifyState, string> = {
+  never: "not verified",
+  running: "verifying",
+  passed: "verified",
+  failed: "verify failed",
+};
+/** The relay's refusals when it has no backup folder to read. */
+const NOT_AVAILABLE: Record<string, string> = {
+  backups_not_configured:
+    "This relay doesn't read backups. Set BUZZ_BACKUP_DIR on the relay, with the backup folder mounted read-only, to list them here.",
+  backup_storage_unavailable:
+    "The relay can't read its backup folder. Check that the volume is mounted.",
+};
+const CREATE = [
+  { label: "Compose", command: "./run.sh backup" },
+  {
+    label: "Helm",
+    command:
+      "kubectl create job --from=cronjob/<release>-buzz-backup backup-<suffix>",
+  },
+];
+const restore = (id: string) => [
+  { label: "Compose", command: `./run.sh restore ${id}` },
+  {
+    label: "Helm",
+    command: `helm upgrade <release> <chart> --reuse-values --set backup.restore.id=${id}`,
+  },
+  {
+    label: "Helm, then",
+    command:
+      "helm upgrade <release> <chart> --reuse-values --set backup.restore.id=",
+  },
+];
+
+const bytes = (n: number) => {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = n;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${unit === 0 ? value : value.toFixed(1)} ${units[unit]}`;
+};
+
+/**
+ * The backups `buzz-admin backup create` wrote to the relay's backup folder,
+ * with verify through the relay. Create and restore run offline with the
+ * relay stopped, so this screen only shows their commands. A verify carries a
+ * fresh request ID; an unconfirmed or still-running one is held, and Send
+ * again repeats it with the same ID.
+ */
+export function Backups() {
+  const { context } = useSession();
+  // Remounting the first page drops the older pages it opened.
+  const [generation, setGeneration] = useState(0);
+  const refresh = () => setGeneration((n) => n + 1);
+  const write = useWrite<Verify>("backups", refresh);
+  return (
+    <div className="flex flex-col gap-4">
+      <LastVerify write={write} />
+      <SettingsGroup>
+        <PreferenceRow
+          title="Create a backup"
+          subtitle="Stop every relay first. The backup is copied while nothing writes, then verified."
+        />
+        <Commands commands={CREATE} />
+      </SettingsGroup>
+      <div className="flex items-center gap-2">
+        <p className="flex-1 text-body-sm text-secondary">
+          Newest first. Verify reads the backup without changing it.
+        </p>
+        <Button size="sm" variant="ghost" onClick={refresh}>
+          Refresh
+        </Button>
+      </div>
+      <Page key={`${context.origin}:${generation}`} write={write} />
+    </div>
+  );
+}
+
+/** One page of backups, then a button that opens the next one. */
+function Page({ write, cursor }: { write: VerifyWrite; cursor?: string }) {
+  const { context } = useSession();
+  const [list, reload] = useRead(
+    cursor ? { route: "listBackups", cursor } : { route: "listBackups" },
+    [context, cursor],
+  );
+  const [older, setOlder] = useState(false);
+  const refused = list.state === "failed" && notAvailable(list.failure);
+  if (refused)
+    return (
+      <p className="text-body-sm text-secondary" role="status">
+        {refused}
+      </p>
+    );
+  return (
+    <Loaded
+      read={list}
+      onRetry={reload}
+      unsupportedText="This relay doesn't support backups yet."
+    >
+      {({ backups, cursor: next }) => (
+        <div className="flex flex-col gap-4">
+          {backups.length === 0 && !cursor ? (
+            <p className="text-body-sm text-secondary">
+              No backups yet. Create one with the commands above.
+            </p>
+          ) : (
+            <ul className="flex flex-col gap-4">
+              {backups.map((backup) => (
+                <Backup key={backup.id} backup={backup} write={write} />
+              ))}
+            </ul>
+          )}
+          {next &&
+            (older ? (
+              <Page write={write} cursor={next} />
+            ) : (
+              <Button size="sm" onClick={() => setOlder(true)}>
+                Show older
+              </Button>
+            ))}
+        </div>
+      )}
+    </Loaded>
+  );
+}
+
+function notAvailable(failure: StaffFailure) {
+  return failure.code ? NOT_AVAILABLE[failure.code] : undefined;
+}
+
+/**
+ * The last verify's answer. One the relay did not confirm, or one still
+ * running, stays held with Send again and Discard.
+ */
+function LastVerify({ write }: { write: VerifyWrite }) {
+  const { held, busy, frozen } = write;
+  const last = useRef<{ outcome: StaffOutcome<unknown>; sent: Verify }>(null);
+  // Keep showing the last answer while Send again is in flight, so focus
+  // stays on it.
+  useEffect(() => {
+    if (!busy && held?.outcome && held.sent)
+      last.current = { outcome: held.outcome, sent: held.sent };
+  }, [busy, held]);
+  const resending = busy && last.current?.sent.requestId === frozen?.requestId;
+  const shown = busy ? (resending ? last.current : null) : held;
+  const outcome = shown?.outcome;
+  const sent = shown?.sent;
+  if (!outcome || !sent) return null;
+  const recovery = frozen && (
+    <>
+      <Button size="sm" loading={busy} onClick={() => write.run()}>
+        Send again
+      </Button>
+      <Button size="sm" variant="ghost" disabled={busy} onClick={write.discard}>
+        Discard
+      </Button>
+    </>
+  );
+  if (outcome.ok) {
+    const { backup, replayed } = outcome.value as BackupVerifyDto;
+    const state = backup?.verify.state;
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-body-sm" role="status">
+          Verify {sent.id}:{" "}
+          {state === "running"
+            ? "running. Refresh to see the result"
+            : state
+              ? STATES[state]
+              : "accepted"}
+          {replayed ? ". This repeats an earlier answer." : "."}
+        </p>
+        {recovery}
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <p
+        className="flex items-center gap-1.5 text-body-sm text-danger"
+        role="alert"
+      >
+        <WarningCircleIcon /> Verify {sent.id}: {describe(outcome.failure)}
+      </p>
+      {recovery}
+    </div>
+  );
+}
+
+function Backup({
+  backup: b,
+  write,
+}: {
+  backup: BackupDto;
+  write: VerifyWrite;
+}) {
+  const [open, setOpen] = useState(false);
+  const { frozen, busy, release, held } = write;
+  const mine = frozen?.id === b.id;
+  // A refresh that shows the accepted verify finished ends the held one.
+  const finished =
+    mine &&
+    !busy &&
+    held?.outcome?.ok === true &&
+    b.verify.requestId === frozen.requestId &&
+    b.verify.state !== "running";
+  useEffect(() => {
+    if (finished && frozen) release(frozen.requestId);
+  }, [finished, frozen, release]);
+  const verifying = busy && mine;
+  return (
+    <li>
+      <SettingsGroup>
+        <PreferenceRow
+          title={
+            <span className="flex flex-wrap items-center gap-2">
+              <span className="font-mono">{b.id}</span>
+              <Badge tone={TONES[b.verify.state]}>
+                {STATES[b.verify.state]}
+              </Badge>
+            </span>
+          }
+          subtitle={`Created ${time(b.createdAt)}`}
+          trailing={
+            <span className="flex items-center gap-1">
+              <Button
+                size="sm"
+                variant="subtle"
+                aria-label={`Verify ${b.id}`}
+                disabled={
+                  ((busy || frozen !== null) && !verifying) ||
+                  b.verify.state === "running"
+                }
+                loading={verifying}
+                onClick={() =>
+                  write.run({
+                    route: "verifyBackup",
+                    id: b.id,
+                    requestId: crypto.randomUUID(),
+                  })
+                }
+              >
+                Verify
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-expanded={open}
+                aria-label={`Details for ${b.id}`}
+                onClick={() => setOpen(!open)}
+              >
+                {open ? "Hide details" : "Details"}
+              </Button>
+            </span>
+          }
+        />
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-4 py-3">
+          <Fact label="Size">{bytes(b.sizeBytes)}</Fact>
+          <Fact label="Files">{b.objectCount.toLocaleString()}</Fact>
+          <Fact label="Buzz">{b.buzzVersion}</Fact>
+          <Fact label="PostgreSQL">{b.postgresVersion}</Fact>
+          <Fact label="Location" mono>
+            {b.location}
+          </Fact>
+          {b.verify.finishedAt && (
+            <Fact label="Last verified">{time(b.verify.finishedAt)}</Fact>
+          )}
+        </div>
+        {b.verify.error && (
+          <PreferenceRow
+            tone="danger"
+            title="Verify error"
+            subtitle={b.verify.error}
+          />
+        )}
+        {open && <Details backup={b} />}
+      </SettingsGroup>
+    </li>
+  );
+}
+
+/** The manifest, the last verify's findings, and how to restore. */
+function Details({ backup }: { backup: BackupDto }) {
+  const { context } = useSession();
+  const [detail, reload] = useRead({ route: "getBackup", id: backup.id }, [
+    context,
+    backup.id,
+    backup.verify.finishedAt,
+  ]);
+  return (
+    <div className="flex flex-col gap-4 py-3">
+      <Loaded read={detail} onRetry={reload}>
+        {({ manifest, verify }) => (
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1">
+              <p className="text-body-sm font-medium">Manifest</p>
+              {Object.entries(manifest).map(([key, value]) =>
+                Array.isArray(value) ? null : (
+                  <Row key={key} label={key} mono>
+                    {String(value)}
+                  </Row>
+                ),
+              )}
+            </div>
+            {Array.isArray(manifest.keepSeparately) &&
+              manifest.keepSeparately.length > 0 && (
+                <div className="flex flex-col gap-1">
+                  <p className="text-body-sm font-medium">
+                    Not in the backup: keep these separately
+                  </p>
+                  {manifest.keepSeparately.map((name) => (
+                    <Row key={name} label="Secret" mono>
+                      {name}
+                    </Row>
+                  ))}
+                </div>
+              )}
+            {verify.findings.length > 0 && (
+              <div className="flex flex-col gap-1">
+                <p className="text-body-sm font-medium">Verify findings</p>
+                <ul className="flex flex-col gap-1">
+                  {verify.findings.map((finding, index) => (
+                    // Findings have no ID; the relay's order is stable.
+                    // biome-ignore lint/suspicious/noArrayIndexKey: see above
+                    <li key={index}>
+                      <Row label={finding.kind}>{finding.detail}</Row>
+                    </li>
+                  ))}
+                </ul>
+                {verify.truncated && (
+                  <p className="text-caption text-secondary">
+                    The relay shows only the first {verify.findings.length}{" "}
+                    findings.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </Loaded>
+      <div className="flex flex-col gap-1">
+        <p className="text-body-sm font-medium">Restore this backup</p>
+        <p className="text-body-sm text-secondary">
+          Restore runs offline. First verify this backup again, stop every relay
+          (the Helm upgrade below does this), and provide an empty database and
+          an empty bucket. The relay must run Buzz {backup.buzzVersion}, the
+          version that made the backup. On Helm, run the second command once the
+          restore Job succeeds: it brings the relay back.
+        </p>
+      </div>
+      <Commands commands={restore(backup.id)} />
+    </div>
+  );
+}
+
+function Commands({
+  commands,
+}: {
+  commands: { label: string; command: string }[];
+}) {
+  return (
+    <div className="flex flex-col gap-2 py-3">
+      {commands.map(({ label, command }) => (
+        <Command key={label} label={label} command={command} />
+      ))}
+    </div>
+  );
+}
+
+function Command({ label, command }: { label: string; command: string }) {
+  const { copied, failed, copy, status } = useCopyFeedback({
+    reportsRefusal: true,
+  });
+  return (
+    <div className="flex items-center gap-2">
+      <span className="w-20 shrink-0 text-caption text-secondary">{label}</span>
+      <Input
+        aria-label={`${label} command`}
+        value={command}
+        readOnly
+        onFocus={(event) => event.currentTarget.select()}
+      />
+      <Button
+        variant="subtle"
+        aria-label={`Copy ${label} command`}
+        onClick={() => void copy(() => writeClipboardText(command))}
+      >
+        <CopyLabel label="Copy" copied={copied} failed={failed} />
+      </Button>
+      {status}
+    </div>
+  );
+}

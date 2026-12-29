@@ -346,6 +346,85 @@ struct Backfills {
     backfills: Vec<Backfill>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum VerifyState {
+    Never,
+    Running,
+    Passed,
+    Failed,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Verify {
+    state: VerifyState,
+    request_id: Option<uuid::Uuid>,
+    started_at: Option<String>,
+    finished_at: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Backup {
+    id: String,
+    created_at: String,
+    buzz_version: String,
+    postgres_version: String,
+    size_bytes: u64,
+    object_count: u64,
+    location: String,
+    verify: Verify,
+}
+
+#[derive(Deserialize)]
+struct Backups {
+    backups: Vec<Backup>,
+    cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Finding {
+    kind: String,
+    detail: String,
+}
+
+#[derive(Deserialize)]
+struct Findings {
+    findings: Vec<Finding>,
+    truncated: bool,
+}
+
+/// Flat string and number values, plus `keepSeparately`: the secrets the
+/// backup leaves out.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ManifestValue {
+    Text(String),
+    Number(serde_json::Number),
+    List(Vec<String>),
+}
+
+/// A backup with its manifest; its `verify` also carries the findings.
+#[derive(Deserialize)]
+struct BackupDetail {
+    #[serde(flatten)]
+    backup: Backup,
+    manifest: std::collections::BTreeMap<String, ManifestValue>,
+}
+
+/// A verify answer must echo the request that was sent.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VerifyEcho {
+    id: String,
+    request_id: uuid::Uuid,
+    outcome: String,
+    replayed: bool,
+    backup: Option<Backup>,
+}
+
 /// The fields every control answer carries, refusals included. They must
 /// echo the request that was sent.
 #[derive(Deserialize)]
@@ -426,6 +505,14 @@ pub(super) fn valid(request: &StaffRequest, status: u16, body: Option<&Value>) -
         R::ControlBackfill { action, .. } => {
             status == 200 && control(request, v).is_some_and(|c| settled(*action, &c.outcome))
         }
+        R::ListBackups { .. } => is::<Backups>(v),
+        R::GetBackup { id } => {
+            BackupDetail::deserialize(v).is_ok_and(|d| d.backup.id == *id)
+                && v.get("verify").is_some_and(is::<Findings>)
+        }
+        R::VerifyBackup { id, request_id } => VerifyEcho::deserialize(v).is_ok_and(|e| {
+            e.id == *id && uuid::Uuid::parse_str(request_id).ok() == Some(e.request_id)
+        }),
     }
 }
 

@@ -224,6 +224,46 @@ export type BackfillDto = {
   gatesReadiness: boolean;
 };
 
+export type BackupVerifyState = "never" | "running" | "passed" | "failed";
+
+/** A backup `buzz-admin backup create` made, from its folder's manifest. */
+export type BackupDto = {
+  /** The UTC timestamp `YYYYMMDDTHHMMSSZ` that names its folder. */
+  id: string;
+  createdAt: string;
+  buzzVersion: string;
+  postgresVersion: string;
+  sizeBytes: number;
+  objectCount: number;
+  /** Relative to the relay's backup folder. */
+  location: string;
+  verify: {
+    state: BackupVerifyState;
+    requestId?: string | null;
+    startedAt?: string | null;
+    finishedAt?: string | null;
+    error?: string | null;
+  };
+};
+
+export type BackupDetailDto = BackupDto & {
+  /** Flat values, plus `keepSeparately`: the secrets the backup leaves out. */
+  manifest: Record<string, string | number | string[]>;
+  verify: BackupDto["verify"] & {
+    /** At most 100, sanitized by the relay. */
+    findings: { kind: string; detail: string }[];
+    truncated: boolean;
+  };
+};
+
+export type BackupVerifyDto = {
+  id: string;
+  requestId: string;
+  outcome: string;
+  replayed: boolean;
+  backup?: BackupDto | null;
+};
+
 /**
  * A settled control. Refusals (`conflict`, `missing`, `reused`) arrive as a
  * `rejected` failure with codes `backfill_conflict`, `backfill_not_found` and
@@ -336,7 +376,10 @@ export type StaffRequest =
       id: string;
       action: BackfillAction;
       requestId: string;
-    };
+    }
+  | { route: "listBackups"; cursor?: string }
+  | { route: "getBackup"; id: string }
+  | { route: "verifyBackup"; id: string; requestId: string };
 
 export type StaffResults = {
   probe: ProbeDto;
@@ -360,6 +403,9 @@ export type StaffResults = {
   getEvent: EventPreviewDto;
   listBackfills: { backfills: BackfillDto[] };
   controlBackfill: BackfillControlDto;
+  listBackups: { backups: BackupDto[]; cursor?: string | null };
+  getBackup: BackupDetailDto;
+  verifyBackup: BackupVerifyDto;
 };
 
 /**
@@ -441,8 +487,9 @@ const VALIDATION_RUNNING = "another validation of this backfill is running";
 
 /**
  * Also unresolved, so retried with the same request: a `pending` direct
- * action, and a backfill validation answered `current_state` while it may
- * still be running, which the relay does not settle.
+ * action, a backfill validation answered `current_state` while it may
+ * still be running, which the relay does not settle, and a backup verify
+ * still running.
  */
 export function unresolved(outcome: StaffOutcome<unknown>) {
   if (!outcome.ok) return ambiguous(outcome.failure);
@@ -451,9 +498,11 @@ export function unresolved(outcome: StaffOutcome<unknown>) {
     action?: unknown;
     outcome?: unknown;
     detail?: unknown;
+    backup?: { verify?: { state?: unknown } } | null;
   } | null;
   return (
     value?.state === "pending" ||
+    value?.backup?.verify?.state === "running" ||
     (value?.action === "validate" &&
       value.outcome === "current_state" &&
       value.detail === VALIDATION_RUNNING)

@@ -56,11 +56,13 @@ function reveal(row: Element, target: Element) {
 function revealNewest(row: HTMLElement | null) {
   if (!row) return;
   const items = () =>
-    [...row.children].flatMap((item) =>
-      item.querySelector("[data-rail-item]")
-        ? [...item.querySelectorAll("[data-rail-item]")]
-        : [item],
-    );
+    [...row.children].flatMap((item) => {
+      // The rail's own cards, not what a plugin's card draws inside itself.
+      const cards = item.querySelectorAll(
+        ':scope > [role="group"] > [data-rail-item]',
+      );
+      return cards.length ? [...cards] : [item];
+    });
   const seen = new WeakSet(items());
   const observer = new MutationObserver(() => {
     const fresh = items().filter(

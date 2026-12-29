@@ -197,7 +197,7 @@ it("labels the synced settings and their choices in plain words", () => {
       type={type}
     />,
   );
-  fireEvent.click(screen.getByRole("tab", { name: "Model" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Identity" }));
   expect((screen.getByLabelText("Model") as HTMLInputElement).placeholder).toBe(
     "Server default",
   );
@@ -252,7 +252,7 @@ it("suggests the server's models and says what they are", async () => {
       type={goose}
     />,
   );
-  fireEvent.click(screen.getByRole("tab", { name: "Model" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Identity" }));
   await screen.findByText(/models its server last reported/);
   expect(screen.queryByText(/checks/)).toBeNull();
   const model = screen.getByLabelText("Model") as HTMLInputElement;
@@ -270,7 +270,7 @@ it("without a list, keeps the fields typed with no suggestions", () => {
       type={goose}
     />,
   );
-  fireEvent.click(screen.getByRole("tab", { name: "Model" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Identity" }));
   expect((screen.getByLabelText("Model") as HTMLInputElement).list).toBeNull();
   expect(screen.getByText(/server's default/)).toBeTruthy();
 });
@@ -289,4 +289,67 @@ it("narrows models to the provider and efforts to the model", () => {
   });
   expect(suggestions(listed, { model: "m2" }).effort).toEqual([]);
   expect(suggestions(undefined, {})).toEqual({});
+});
+
+it("opens on Identity: harness, its settings, then instructions, in one Save", async () => {
+  const service = agents([]);
+  render(
+    <RemoteAgentTabs
+      agents={service}
+      agent={
+        {
+          ...agent,
+          config: { instructions: "old", model: "m1" },
+          configBase: { instructions: "head1", settings: "s1" },
+        } as Agent
+      }
+      type={{ title: "goose", ...goose } as never}
+    />,
+  );
+  expect(screen.getByText("Harness")).toBeTruthy();
+  expect(screen.getByText("goose")).toBeTruthy();
+  expect(screen.getAllByText("Thinking").length).toBeGreaterThan(0);
+  expect(screen.queryByRole("tab", { name: "Model" })).toBeNull();
+  fireEvent.change(screen.getByLabelText("Model"), {
+    target: { value: "m2" },
+  });
+  fireEvent.change(screen.getByLabelText("Instructions"), {
+    target: { value: "new" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() =>
+    expect(service.save).toHaveBeenCalledWith(agent.key, {
+      config: { instructions: "new", model: "m2" },
+      base: { instructions: "head1", settings: "s1" },
+    }),
+  );
+});
+
+it("locks only the fields whose config hasn't arrived", () => {
+  render(
+    <RemoteAgentTabs
+      agents={agents([])}
+      agent={agent}
+      type={{ title: "goose", ...goose } as never}
+    />,
+  );
+  expect((screen.getByLabelText("Model") as HTMLInputElement).disabled).toBe(
+    true,
+  );
+  expect(
+    (screen.getByLabelText("Instructions") as HTMLTextAreaElement).disabled,
+  ).toBe(false);
+});
+
+it("shows Pi only its harness and instructions", () => {
+  render(
+    <RemoteAgentTabs
+      agents={agents([])}
+      agent={agent}
+      type={{ title: "Pi" } as never}
+    />,
+  );
+  expect(screen.getByText("Pi")).toBeTruthy();
+  expect(screen.queryByLabelText("Model")).toBeNull();
+  expect(screen.getByLabelText("Instructions")).toBeTruthy();
 });

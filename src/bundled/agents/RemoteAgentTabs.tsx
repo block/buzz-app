@@ -11,7 +11,9 @@ import type {
 import { Button } from "../../shared/design-system/ui/Button";
 import { Input } from "../../shared/design-system/ui/Input";
 import { Select } from "../../shared/design-system/ui/Select";
-import { Textarea } from "../../shared/design-system/ui/Textarea";
+import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
+import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
+import { AgentInstructions } from "../../features/agents/AgentInstructions";
 
 /** A self-hosted agent's sections for the shared agent tabs: its synced
  * config (NIP-AR), what its server reads. Controls for this device
@@ -41,29 +43,20 @@ export function selfHostedSections({
   );
   const sections: AgentSection[] = [
     {
-      value: "agent:instructions",
-      label: "Instructions",
+      value: "agent:identity",
+      label: "Identity",
       render: () => (
         <>
           {problem}
-          <Instructions agents={agents} agent={agent} />
+          <Identity
+            agents={agents}
+            agent={agent}
+            type={type}
+            schema={schema ?? {}}
+          />
         </>
       ),
     },
-    ...(schema
-      ? [
-          {
-            value: "agent:synced-settings" as const,
-            label: "Model",
-            render: () => (
-              <>
-                {problem}
-                <Settings agents={agents} agent={agent} schema={schema} />
-              </>
-            ),
-          },
-        ]
-      : []),
     {
       value: "agent:teams",
       label: "Teams",
@@ -91,7 +84,7 @@ export function selfHostedSections({
 /** People's names for the synced fields and their choices. */
 const FIELD_LABELS: Record<string, string> = {
   model: "Model",
-  effort: "Thinking effort",
+  effort: "Thinking",
   provider: "Provider",
   voice: "Voice",
   scope: "Session scope",
@@ -110,12 +103,7 @@ const fieldOf = (agent: Agent, name: string) => {
 /** A form over the agent's synced config: while clean it shows the config
  * as it arrives; the first edit pins the heads it was made over, and Save
  * revises those, so a stale edit conflicts instead of overwriting. */
-function useDraft<T>(
-  agents: Pick<Agents, "save">,
-  agent: Agent,
-  side: keyof ConfigBase,
-  synced: T,
-) {
+function useDraft<T>(agents: Pick<Agents, "save">, agent: Agent, synced: T) {
   const [draft, setDraft] = useState<{
     value: T;
     base: ConfigBase | undefined;
@@ -139,15 +127,17 @@ function useDraft<T>(
       setSaving(false);
     }
   };
+  // Nothing to revise on a side until its config has arrived here.
+  const missing = (side: keyof ConfigBase) =>
+    !agent.configProblem && agent.configBase?.[side] === undefined;
   return {
     value: draft ? draft.value : synced,
     dirty: !!draft,
-    // Nothing to revise until its config has arrived here.
     // Locked while saving too: a confirmation clears the draft, so an edit
     // typed meanwhile would be lost.
-    locked:
-      saving || !!agent.configProblem || agent.configBase?.[side] === undefined,
-    waiting: !agent.configProblem && agent.configBase?.[side] === undefined,
+    locked: (side: keyof ConfigBase) =>
+      saving || !!agent.configProblem || missing(side),
+    missing,
     edit,
     save,
     saving,
@@ -163,123 +153,104 @@ function Waiting() {
   );
 }
 
-function Instructions({
+/** One form over the agent's synced config, laid out as a local agent's
+ * Identity tab: its harness, the synced settings, then instructions. While
+ * clean it shows the config as it arrives; the first edit pins the heads it
+ * was made over, and Save revises those, so a stale edit conflicts instead of
+ * overwriting. */
+function Identity({
   agents,
   agent,
-}: {
-  agents: Pick<Agents, "save">;
-  agent: Agent;
-}) {
-  const form = useDraft(
-    agents,
-    agent,
-    "instructions",
-    fieldOf(agent, "instructions"),
-  );
-  return (
-    <form
-      className="flex flex-col gap-3"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void form.save({
-          ...(agent.config as object),
-          instructions: form.value,
-        });
-      }}
-    >
-      <Textarea
-        aria-label="Instructions"
-        value={form.value}
-        rows={10}
-        disabled={form.locked}
-        onChange={(event) => form.edit(event.target.value)}
-      />
-      {form.waiting && <Waiting />}
-      <SaveRow
-        saving={form.saving}
-        error={form.error}
-        disabled={form.locked || !form.dirty}
-      />
-    </form>
-  );
-}
-
-function Settings({
-  agents,
-  agent,
+  type,
   schema,
 }: {
   agents: Pick<Agents, "save" | "agentModels">;
   agent: Agent;
+  type: RegisteredAgentType | undefined;
   schema: NonNullable<RegisteredAgentType["syncedSettings"]>["schema"];
 }) {
-  const listed = useAgentModels(agents, agent);
-  const listId = useId();
+  const names = Object.keys(schema);
   const form = useDraft(
     agents,
     agent,
-    "settings",
     Object.fromEntries(
-      Object.keys(schema).map((name) => [name, fieldOf(agent, name)]),
+      [...names, "instructions"].map((name) => [name, fieldOf(agent, name)]),
     ),
   );
+  const listed = useAgentModels(agents, agent);
+  const listId = useId();
   const values = form.value;
+  const settingsLocked = form.locked("settings");
+  const set = (name: string, value: string) =>
+    form.edit({ ...values, [name]: value });
   return (
     <form
       className="flex flex-col gap-3"
       onSubmit={(event) => {
         event.preventDefault();
         // An empty field leaves the setting to the server's default.
-        const set = Object.fromEntries(
-          Object.entries(values).map(([name, value]) => [
-            name,
-            value || undefined,
-          ]),
+        const settings = Object.fromEntries(
+          names.map((name) => [name, values[name] || undefined]),
         );
-        void form.save({ ...(agent.config as object), ...set });
+        void form.save({
+          ...(agent.config as object),
+          ...settings,
+          instructions: values.instructions ?? "",
+        });
       }}
     >
-      <p className="m-0 text-body-sm text-secondary">
-        {listed
-          ? "Suggestions are the models its server last reported. If one doesn't work, the agent says so in its reply to the next mention."
-          : "Leave a field empty to use the server's default."}
-      </p>
-      {Object.entries(schema).map(([name, rule]) => (
-        <div key={name} className="flex flex-col gap-1 text-label-sm">
-          {FIELD_LABELS[name] ?? name}
-          {rule === "string" ? (
-            <Input
-              aria-label={FIELD_LABELS[name] ?? name}
-              placeholder="Server default"
-              list={`${listId}-${name}`}
-              value={values[name] ?? ""}
-              disabled={form.locked}
-              onChange={(event) =>
-                form.edit({ ...values, [name]: event.target.value })
-              }
-            />
-          ) : (
-            <Select
-              label={FIELD_LABELS[name] ?? name}
-              variant="compact"
-              value={values[name] ?? ""}
-              groups={[
-                {
-                  label: FIELD_LABELS[name] ?? name,
-                  options: rule.map((value) => ({
-                    value,
-                    label: CHOICE_LABELS[value] ?? value,
-                  })),
-                },
-              ]}
-              disabled={form.locked}
-              onValueChange={(value: string) =>
-                form.edit({ ...values, [name]: value })
-              }
-            />
-          )}
-        </div>
-      ))}
+      <SettingsGroup>
+        <PreferenceRow
+          title="Harness"
+          trailing={
+            <span className="text-body-sm text-secondary">
+              {type?.title ?? agent.type}
+            </span>
+          }
+        />
+        {Object.entries(schema).map(([name, rule]) => (
+          <PreferenceRow
+            key={name}
+            title={FIELD_LABELS[name] ?? name}
+            trailing={
+              rule === "string" ? (
+                <Input
+                  aria-label={FIELD_LABELS[name] ?? name}
+                  placeholder="Server default"
+                  list={`${listId}-${name}`}
+                  value={values[name] ?? ""}
+                  disabled={settingsLocked}
+                  onChange={(event) => set(name, event.target.value)}
+                />
+              ) : (
+                <Select
+                  label={FIELD_LABELS[name] ?? name}
+                  variant="compact"
+                  value={values[name] ?? ""}
+                  groups={[
+                    {
+                      label: FIELD_LABELS[name] ?? name,
+                      options: rule.map((value) => ({
+                        value,
+                        label: CHOICE_LABELS[value] ?? value,
+                      })),
+                    },
+                  ]}
+                  disabled={settingsLocked}
+                  onValueChange={(value: string) => set(name, value)}
+                />
+              )
+            }
+          />
+        ))}
+      </SettingsGroup>
+      {names.length > 0 && (
+        <p className="m-0 text-body-sm text-secondary">
+          {listed
+            ? "Suggestions are the models its server last reported. If one doesn't work, the agent says so in its reply to the next mention."
+            : "Leave a field empty to use the server's default."}
+        </p>
+      )}
       {Object.entries(suggestions(listed, values)).map(([name, options]) => (
         <datalist key={name} id={`${listId}-${name}`}>
           {options.map(([value, label]) => (
@@ -289,11 +260,17 @@ function Settings({
           ))}
         </datalist>
       ))}
-      {form.waiting && <Waiting />}
+      <AgentInstructions
+        value={values.instructions ?? ""}
+        disabled={form.locked("instructions")}
+        onChange={(instructions) => set("instructions", instructions)}
+      />
+      {(form.missing("instructions") ||
+        (names.length > 0 && form.missing("settings"))) && <Waiting />}
       <SaveRow
         saving={form.saving}
         error={form.error}
-        disabled={form.locked || !form.dirty}
+        disabled={form.saving || !!agent.configProblem || !form.dirty}
       />
     </form>
   );

@@ -1302,35 +1302,41 @@ it("accepts a large answer within the read deadline on a busy page", async () =>
   }
 });
 
-it("still gives the page a turn every few ms of checking", async () => {
-  let clock = 0;
-  let sliceStarted = 0;
-  let longest = 0;
-  const endSlice = () => {
-    longest = Math.max(longest, clock - sliceStarted);
-    sliceStarted = clock;
-  };
-  const now = vi.spyOn(performance, "now").mockImplementation(() => clock);
-  const turn = vi
-    .spyOn(yielding, "yieldToHost")
-    .mockImplementation(async () => endSlice());
-  const events = Array.from({ length: 600 }, (_, index) =>
-    unsigned(key, { kind: 7, content: `${index}`, tags: [] }),
-  );
-  const verify = createEventVerifier(async (claims) => claims.map(() => true));
-  try {
-    await parseEvents(events, {
-      ...verify,
-      // Half a millisecond of work for each event.
-      prepare: (raw) => {
-        clock += 0.5;
-        return verify.prepare(raw);
-      },
-    });
-    endSlice();
-    expect(longest).toBeLessThanOrEqual(12);
-  } finally {
-    turn.mockRestore();
-    now.mockRestore();
-  }
-});
+it.each([0.5, 0.75])(
+  "gives the page a turn about every 8 ms of checking, at %s ms an event",
+  async (cost) => {
+    let clock = 0;
+    let sliceStarted = 0;
+    let longest = 0;
+    const endSlice = () => {
+      longest = Math.max(longest, clock - sliceStarted);
+      sliceStarted = clock;
+    };
+    const now = vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const turn = vi
+      .spyOn(yielding, "yieldToHost")
+      .mockImplementation(async () => endSlice());
+    const events = Array.from({ length: 600 }, (_, index) =>
+      unsigned(key, { kind: 7, content: `${index}`, tags: [] }),
+    );
+    const verify = createEventVerifier(async (claims) =>
+      claims.map(() => true),
+    );
+    try {
+      await parseEvents(events, {
+        ...verify,
+        prepare: (raw) => {
+          clock += cost;
+          return verify.prepare(raw);
+        },
+      });
+      endSlice();
+      // Often enough for typing, but not so often that a busy page stalls the read.
+      expect(longest).toBeLessThanOrEqual(12);
+      expect(turn.mock.calls.length).toBeLessThanOrEqual(clock / 8);
+    } finally {
+      turn.mockRestore();
+      now.mockRestore();
+    }
+  },
+);

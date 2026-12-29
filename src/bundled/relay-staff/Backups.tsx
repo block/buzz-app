@@ -115,7 +115,8 @@ export function Backups() {
 /**
  * Ends a held verify once a fresh read of its backup, on whatever page it is,
  * shows the run is over: that run finished, even if the relay's reply to the
- * start was lost, or a newer run replaced a start the relay acknowledged.
+ * start was lost, or a newer run replaced a start the relay acknowledged,
+ * even if a later Send again failed.
  * Releasing drops the held answer, so a newer run's result is never shown as
  * this one's.
  */
@@ -133,7 +134,9 @@ function useSettle(write: VerifyWrite, generation: number) {
     verify !== null &&
     (verify.requestId === watched.requestId
       ? verify.state !== "running"
-      : held?.outcome?.ok === true);
+      : // Only a run that is present and different replaced one the relay
+        // answered; a failed Send again since then does not undo that.
+        typeof verify.requestId === "string" && held?.answered === true);
   useEffect(() => {
     if (over && watched) release(watched.requestId);
   }, [over, watched, release]);

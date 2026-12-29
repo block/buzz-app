@@ -4216,11 +4216,15 @@ it("a lost verify reply settles once a read shows that run finished", async () =
   expect(sent("verifyBackup")).toHaveLength(1);
 });
 
-it("a started verify a newer run replaced is released without its result", async () => {
+it("a started verify a newer run replaced is released, even after a failed resend", async () => {
   let verify: Record<string, unknown> = { state: "never" };
   routes.listBackups = () => ok({ backups: [backupRow({ verify })] });
   routes.getBackup = () => backupDetail(verify);
+  let first = true;
   routes.verifyBackup = (request) => {
+    if (!first)
+      return fail({ category: "ambiguous", status: 502, message: "" });
+    first = false;
     verify = { state: "running", requestId: requestIdOf(request) };
     return verifyAnswer(request);
   };
@@ -4229,11 +4233,21 @@ it("a started verify a newer run replaced is released without its result", async
     await screen.findByRole("button", { name: "Verify 20261229T224500Z" }),
   );
   await screen.findByText(/Verify 20261229T224500Z: started/);
+  // A run with no request ID proves nothing about ours: still held.
+  verify = { state: "failed" };
+  fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+  await screen.findByText(/did not confirm/);
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(sent("getBackup").length).toBeGreaterThan(1));
+  expect(screen.getByRole("button", { name: "Send again" })).toBeEnabled();
   verify = { state: "failed", requestId: crypto.randomUUID() };
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   await waitFor(() =>
-    expect(screen.queryByText(/: started/)).not.toBeInTheDocument(),
+    expect(
+      screen.queryByRole("button", { name: "Send again" }),
+    ).not.toBeInTheDocument(),
   );
+  expect(screen.queryByText(/did not confirm/)).not.toBeInTheDocument();
   expect(
     screen.getByRole("button", { name: "Verify 20261229T224500Z" }),
   ).toBeEnabled();

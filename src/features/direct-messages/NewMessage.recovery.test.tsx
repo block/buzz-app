@@ -55,6 +55,7 @@ import { attachmentDraft } from "../messages/attachment-draft";
 import { UPLOAD_FAILURES, UploadError } from "../relay/attachments";
 import { NewMessage } from "./NewMessage";
 import { FORWARD_TAG } from "../relay/forwarded-message";
+import { forwardClipboard } from "../messages/forward-clipboard";
 import type { PageNavigation } from "../navigation/service";
 import { OutboxStatus } from "../../bundled/channels/OutboxStatus";
 import { useHiddenDms } from "../../bundled/channels/useHiddenDms";
@@ -1073,20 +1074,15 @@ it("retries an unchanged failed DM saved with legacy chat attachments", async ()
   expect(t.publish.mock.calls[0]?.[0]).toEqual(event);
 });
 
-/** Leaves a failed forward to Avery of a message in another channel, saved
- * as `delivery`. Its copy of the source is older than the one served now,
- * unless `served` is false: then the relay no longer has the source. */
-async function failedForward(
-  t: ReturnType<typeof setup>,
-  delivery: "failed" | "unknown" = "failed",
-  served = true,
-) {
+const media = [
+  "imeta",
+  "url https://relay.example/media/a.png",
+  `x ${"a".repeat(64)}`,
+];
+/** A message with media in another channel, which the relay serves unless
+ * `served` is false. */
+function forwardable(t: ReturnType<typeof setup>, served = true) {
   groupHistory(t);
-  const media = [
-    "imeta",
-    "url https://relay.example/media/a.png",
-    `x ${"a".repeat(64)}`,
-  ];
   // Only an event the session verified can be forwarded.
   const source = eventDto(
     message(another, group, "Look at this", 1_700_000_000, [media]),
@@ -1104,6 +1100,17 @@ async function failedForward(
       (await history?.(filters)) ??
       [],
   );
+  return source;
+}
+/** Leaves a failed forward to Avery of a message in another channel, saved
+ * as `delivery`. Its copy of the source is older than the one served now,
+ * unless `served` is false: then the relay no longer has the source. */
+async function failedForward(
+  t: ReturnType<typeof setup>,
+  delivery: "failed" | "unknown" = "failed",
+  served = true,
+) {
+  const source = forwardable(t, served);
   const event = message(viewer, channel, "Look at an older copy", Date.now(), [
     media,
     [FORWARD_TAG, "1", JSON.stringify({ content: "An older copy" })],
@@ -1137,6 +1144,54 @@ async function failedForward(
 }
 const forwardOf = (event: { tags: string[][] } | undefined) =>
   event?.tags.find(([name]) => name === FORWARD_TAG)?.[2];
+
+it("starts a DM with a pasted forward and a note as its first message", async () => {
+  const t = setup();
+  const source = forwardable(t);
+  t.publish.mockRejectedValueOnce(new PublishRejected("Not sent"));
+  t.mount(t.create());
+  await t.user.click(await screen.findByRole("option", { name: "Avery" }));
+  await t.user.type(screen.getByRole("textbox"), "See this");
+  const payload = forwardClipboard(
+    {
+      version: 1,
+      origin: "https://relay.example",
+      channelId: group,
+      id: source.id,
+    },
+    "Look at this",
+  );
+  fireEvent.paste(screen.getByRole("textbox"), {
+    clipboardData: {
+      getData: (type: string) =>
+        type === "text/html" ? payload.html : payload.text,
+      items: [],
+    },
+  });
+  // The DM doesn't exist yet, so the notice names its people, not a channel.
+  expect(
+    (await screen.findAllByText(/^The recipients will be able to read/))[0],
+  ).toBeVisible();
+  await waitFor(() => expect(send()).toBeEnabled());
+  await t.user.click(send());
+  await screen.findByRole("alert");
+  const [sent] = t.publish.mock.calls[0] ?? [];
+  expect(sent?.tags).toContainEqual(["h", channel]);
+  expect(sent?.content).toMatch(/^See this\n\n/);
+  expect(JSON.parse(forwardOf(sent) ?? "{}")).toMatchObject({
+    id: source.id,
+    channelId: group,
+    content: "Look at this",
+  });
+  // Releases that can't send a forward first read `forward` and the plain
+  // recovery key: neither may hold this failed send.
+  const recovery = t.records().find((item) => item.recovery)?.recovery;
+  expect(recovery?.key).toBe("direct-message:new-forward");
+  const kept = JSON.parse(recovery?.value ?? "{}");
+  expect(kept.draft).toMatchObject({ firstForward: { id: source.id } });
+  expect(kept.draft).not.toHaveProperty("forward");
+  expect(kept.files).toBe(0);
+});
 
 it("sends the copy shown, not the failed one, when a forward's source changed since", async () => {
   const t = setup();

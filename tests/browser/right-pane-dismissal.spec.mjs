@@ -564,6 +564,60 @@ test("closing the selected thread returns to its surviving neighbour and Back le
   await expect(tabs).toHaveCount(1);
 });
 
+for (const others of [0, 1]) {
+  test(`closing a main-pane thread keeps the side pane opened beside it, with ${others} other main threads`, async ({
+    page,
+    app,
+  }) => {
+    await page.addInitScript(() =>
+      localStorage.setItem("buzz-thread-placement.v1", "main"),
+    );
+    const { roots } = await start(page, app);
+    const main = page.locator("[data-main-workspace]");
+    const threads = main.locator('[role="tab"][data-tab-value^="thread:"]');
+    const conversation = main.locator(
+      '[role="tab"][data-tab-value="conversation"]',
+    );
+    for (let index = 0; index <= others; index++) {
+      if (index) await conversation.click();
+      await activate(
+        page
+          .locator(
+            `[data-channel-timeline="alpha"] [data-message-id="${roots[index].id}"]`,
+          )
+          .getByRole("button", { name: /^View thread:/ }),
+      );
+      await expect(threads).toHaveCount(index + 1);
+    }
+    await openChannelDetails(page);
+    const settings = page.getByRole("tab", {
+      name: "Channel settings",
+      exact: true,
+    });
+    await expect(settings).toBeVisible();
+    const closing = await page.evaluate(
+      () => window.fixtureNavigation.snapshot().entry.id,
+    );
+    await threads
+      .last()
+      .locator("xpath=..")
+      .getByRole("button", { name: /^Close / })
+      .click();
+    await expect(threads).toHaveCount(others);
+    // The history return lands after the close.
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.fixtureNavigation.snapshot().entry.id),
+      )
+      .not.toBe(closing);
+    await expect(
+      main.getByRole("textbox", { name: "Message #Alpha", exact: true }),
+    ).toBeVisible();
+    await expect(settings).toBeVisible();
+    await expect(settings).toHaveAttribute("aria-selected", "true");
+  });
+}
+
 async function openGitHub(page, app) {
   await page.route(
     "https://api.github.com/repos/sample/project/pulls/*",

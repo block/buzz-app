@@ -2475,6 +2475,8 @@ export function createRelaySession(
           relayUnread: {
             in: (channelId) => relayUnread?.in(channelId) ?? [],
             has: (messageId) => relayUnread?.has(messageId) ?? true,
+            marked: (channelId, rootId) =>
+              relayUnread?.marked(channelId, rootId) ?? false,
           },
         }
       : {}),

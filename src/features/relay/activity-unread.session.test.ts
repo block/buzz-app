@@ -4337,7 +4337,9 @@ it("opening a channel quiets its row and the Dock for a thread not loaded here, 
       conversationRow(CHANNEL, { preview: hex("a") }),
       threadRow(root, CHANNEL, { preview }),
     ],
-    totals: totals({ channel: 1, thread: 1 }),
+    // The thread's newest reply mentions you; its message isn't held here.
+    totals: totals({ channel: 1, thread: 1, mention: 1 }),
+    mentions: [preview],
   });
   const h = setup(memoryStorage(list(hex("b")), CARRIED_FLAGS));
   const badge = dock(h);
@@ -4398,6 +4400,39 @@ it("opening a channel quiets its row and the Dock for a thread not loaded here, 
   await vi.waitFor(() =>
     expect(replyBadge()).toEqual({ unread: true, attention: 1 }),
   );
+  expect(rowShown(replied)).toBe(true);
+});
+
+it("a Solo reply delivered after a visit lights the row though its clock runs behind", async () => {
+  const viewer = keypair();
+  const peer = keypair();
+  const first = message(peer, CHANNEL, "First", 100);
+  const late = message(peer, CHANNEL, "Late", 99);
+  const relay = scriptedRelay();
+  const list = (preview: string, marker: string) => ({
+    rows: [conversationRow(CHANNEL, { kind: "solo", preview })],
+    totals: totals({ solo: 1 }),
+    marker,
+  });
+  relay.read(list(first.id, "100.6"));
+  const h = setup(memoryStorage(undefined, CARRIED_FLAGS), "1", peer, viewer, {
+    activityApi: relay.host,
+  });
+  h.receive([
+    metadata(h.relayKey, CHANNEL, CHANNEL, 11, [
+      ["t", "stream"],
+      ["t", "buzz.solo"],
+    ]),
+    first,
+  ]);
+  const badge = dock(h);
+  await vi.waitFor(() => expect(badge()?.attention).toBe(1));
+  await h.session.unread.enterChannel(CHANNEL);
+  h.session.unread.leaveChannel(CHANNEL);
+  expect(rowShown(h)).toBe(false);
+  expect(badge()?.attention).toBe(0);
+  h.receive([late]);
+  expect(needsYou(h.session.unread.rowInbox(), CHANNEL).count).toBe(1);
 });
 
 it("opening a channel quiets a mention in its row and the Dock, and leaves it unread in Activity until marked unread", async () => {
@@ -4459,6 +4494,31 @@ it("a channel marked unread on another device stays unread in its row after it w
   await whole.session.unread.enterChannel(CHANNEL);
   whole.session.unread.leaveChannel(CHANNEL);
   expect(rowShown(whole)).toBe(true);
+  // A mention marked there brings back its dot, not only the bold name.
+  const viewer = keypair();
+  const peer = keypair();
+  const mention = message(peer, CHANNEL, "Look", 100, [["p", viewer.pubkey]]);
+  const marked = setup(
+    memoryStorage(
+      {
+        ...saved(true),
+        rows: [
+          {
+            ...conversationRow(CHANNEL, { preview: mention.id }),
+            unread_from: mention.id,
+          },
+        ],
+      },
+      CARRIED_FLAGS,
+    ),
+    "1",
+    peer,
+    viewer,
+  );
+  marked.receive([mention]);
+  await marked.session.unread.enterChannel(CHANNEL);
+  marked.session.unread.leaveChannel(CHANNEL);
+  expect(needsYou(marked.session.unread.rowInbox(), CHANNEL).count).toBe(1);
 });
 
 it("a reply that arrives while Buzz is in the background lights a seen row again, with relay unread off", async () => {

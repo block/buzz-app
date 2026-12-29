@@ -155,8 +155,9 @@ export type UnreadSnapshot = Readonly<{
 }>;
 /** What channel rows have seen, for evidence only the relay's list holds. */
 export type SeenRows = Readonly<{
-  /** Whether the row has seen this message, held here or not. A mark as unread
-   * on it, its thread (`rootId`) or its channel shows it again. */
+  /** Whether the row has seen this message, held here or not. Never goes by
+   * its time: one delivered after the visit can carry an older one. A mark as
+   * unread on it, its thread (`rootId`) or its channel shows it again. */
   has(channelId: string, messageId: string, rootId?: string): boolean;
   /** Changes whenever `has` may answer differently. */
   revision(): number;
@@ -169,6 +170,8 @@ export type RelayUnreadMessages = Readonly<{
   /** Whether the relay may list `messageId` unread: also true before its list
    * has loaded. */
   has(messageId: string): boolean;
+  /** Whether the relay has the channel, or its thread, marked unread. */
+  marked(channelId: string, rootId: string): boolean;
 }>;
 /** Whether a channel's sidebar row shows unread. Opening a channel quiets
  * its row (`row`); a muted channel still shows its mentions and messages
@@ -1678,8 +1681,8 @@ export function createUnread({
       : -1;
   }
   /** Ending a visit saves what the row saw, so it stays quiet after a reload:
-   * the channel's cut, synced, and a receipt for each unread attention
-   * message, kept on this device. Only marks the saved state lacks are
+   * the channel's cut, synced, and a receipt for each unread message Activity
+   * or the relay lists, kept on this device. Only marks the saved state lacks are
    * written, so revisiting a quiet channel writes nothing. */
   function seeChannel(channelId: string, save = true) {
     let snapshot = seenRows.get(channelId);
@@ -1692,18 +1695,25 @@ export function createUnread({
       const saved = state.frontiers[seenKey(channelId)] ?? -1;
       const marks: Record<string, number> = {};
       const ids = new Set<string>();
+      const listed = new Set(
+        inbox().items.flatMap((item) =>
+          item.channelId === channelId ? item.messageIds : [],
+        ),
+      );
       let through = -1,
         ordinary = false;
       for (const entry of rows) {
         const { id, created_at } = entry.event;
         through = Math.max(through, created_at);
         if (!isUnread(entry, state, dm)) continue;
-        if (!priority(entry, dm)) ordinary ||= created_at > saved;
-        else {
-          ids.add(id);
-          if (state.frontiers[receiptKey(id)] === undefined)
-            marks[receiptKey(id)] = created_at;
-        }
+        ids.add(id);
+        const attention = priority(entry, dm);
+        if (!attention) ordinary ||= created_at > saved;
+        if (
+          (attention || listed.has(id)) &&
+          state.frontiers[receiptKey(id)] === undefined
+        )
+          marks[receiptKey(id)] = created_at;
       }
       if (ordinary) marks[seenKey(channelId)] = through;
       for (const { id, createdAt } of relayUnread?.in(channelId) ?? []) {
@@ -1743,10 +1753,15 @@ export function createUnread({
     for (const listener of [...seenListeners]) notify(listener);
   }
   function hasSeen(channelId: string, messageId: string, rootId?: string) {
+    indexEvidence();
+    const entry = byId.get(messageId);
+    if (entry && entry.channelId !== channelId) return false;
+    const root = rootId ?? entry?.rootId ?? messageId;
     const state = reads.state();
     if (
+      relayUnread?.marked(channelId, root) ||
       reads.localUnread(`msg:${messageId}`) ||
-      (rootId && reads.localUnread(`thread:${rootId}`)) ||
+      reads.localUnread(`thread:${root}`) ||
       reads.localUnread(channelId) ||
       overrideActive(
         ownValue(state.overrides, channelId),
@@ -1755,16 +1770,10 @@ export function createUnread({
     )
       return false;
     const row = seenRows.get(channelId);
-    if (
-      row?.through === Number.POSITIVE_INFINITY ||
-      row?.ids.has(messageId) ||
-      state.frontiers[receiptKey(messageId)] !== undefined
-    )
-      return true;
-    indexEvidence();
-    const entry = byId.get(messageId);
     return (
-      !!entry && entry.event.created_at <= rowCut(entry, state, isDm(channelId))
+      row?.through === Number.POSITIVE_INFINITY ||
+      !!row?.ids.has(messageId) ||
+      state.frontiers[receiptKey(messageId)] !== undefined
     );
   }
   /** `item` with only the messages its channel's row has not seen. */

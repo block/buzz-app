@@ -152,10 +152,9 @@ export function indexRows(rows: ReadonlyMap<string, ActivityRow>): RowIndex {
 const markedOnRelay = (row: ActivityRow) =>
   !!row.unreadFrom || (!!row.preview && row.readThrough === row.preview.id);
 
-/** Whether `row`'s channel has seen all it has unread. */
+/** Whether `row`'s channel has seen its newest message. */
 export const rowSeen = (row: ActivityRow, seen: SeenRows) =>
   !!row.preview &&
-  !markedOnRelay(row) &&
   seen.has(
     row.channelId,
     row.preview.id,
@@ -176,9 +175,17 @@ export function relayUnreadMessages(
       const { rows, mentions } = store.snapshot();
       const { conversation, threads } = indexRows(rows);
       const own = conversation.get(channelId);
+      // A message held here says which channel it is in.
+      const elsewhere = (id: string) => {
+        const found = event(id);
+        return !!found && channelOf(found) !== channelId;
+      };
       return [
         ...[...(own ? [own] : []), ...(threads.get(channelId) ?? [])].flatMap(
-          (row) => (row.unread && row.preview ? [row.preview] : []),
+          (row) =>
+            row.unread && row.preview && !elsewhere(row.preview.id)
+              ? [row.preview]
+              : [],
         ),
         ...(mentions ?? []).flatMap((id) => {
           const found = event(id);
@@ -198,6 +205,12 @@ export function relayUnreadMessages(
         cached = { state, ids };
       }
       return cached.ids.has(messageId);
+    },
+    marked(channelId, rootId) {
+      const { conversation, thread } = indexRows(store.snapshot().rows);
+      return [conversation.get(channelId), thread.get(rootId)].some(
+        (row) => !!row?.unread && markedOnRelay(row),
+      );
     },
   };
 }
@@ -1158,9 +1171,14 @@ function rowViews(
       if (!rows.loaded()) return snapshot;
       if (target.kind === "channel") {
         const row = rows.row(target);
-        return row
-          ? channelView(target.channelId, snapshot, row, rowSeen(row, seen))
-          : snapshot;
+        if (!row) return snapshot;
+        // A new reply in a thread not loaded here has no Activity item yet.
+        const unseen = (thread: ActivityRow) =>
+          rowUnread(thread) && !quiet(thread);
+        const quieted =
+          rowSeen(row, seen) &&
+          !rows.index().threads.get(target.channelId)?.some(unseen);
+        return channelView(target.channelId, snapshot, row, quieted);
       }
       if (target.kind === "thread") {
         const row = rows.row(target);

@@ -240,8 +240,17 @@ export function observeCommunityUnread(
       relayCount.revision !== revision ||
       relayCount.seen !== seen
     ) {
-      const scopes = (mentions ?? []).map((id) =>
-        session.relayActivity?.messageScope(id),
+      // A mention not held here is placed by the row it is the newest in.
+      const newest = new Map<string, ActivityTarget>();
+      if (mentions?.length)
+        for (const { kind, id, channelId, preview } of state.rows.values())
+          if (preview)
+            newest.set(
+              preview.id,
+              kind === "thread" ? { channelId, rootId: id } : { channelId },
+            );
+      const scopes = (mentions ?? []).map(
+        (id) => activity.messageScope(id) ?? newest.get(id),
       );
       const inHidden = scopes.filter(
         (scope) => scope && hidden.has(scope.channelId),

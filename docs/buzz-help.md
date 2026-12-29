@@ -526,8 +526,8 @@ if that desktop app is up and running.
   messages. Right-click one to mark it read or unread, or to follow or
   unfollow its thread.
   Opening a channel or DM clears its sidebar dot and its part of the Dock
-  badge, and seeing its latest message marks it read. Thread replies still
-  unread after that stay unread here.
+  badge on this device, and seeing its latest message marks it read
+  everywhere. Thread replies still unread after that stay unread here.
   **Mute** on a conversation silences everything but mentions.
 - **Mark as unread** on a message keeps it unread while you stay in the
   conversation. When read state comes from the relay, its channel or thread
@@ -1330,8 +1330,8 @@ Keyring.
 
 For the selected community, the Dock badge counts unread conversations in
 Activity: mentions, direct messages and replies in threads you follow. Opening
-a channel or DM takes its conversations out of the count until something new
-arrives. It hides the number while Buzz is offline. Muted conversations count only explicit
+a channel or DM takes its conversations out of the count on this device until
+something new arrives. It hides the number while Buzz is offline. Muted conversations count only explicit
 mentions of you. When the count is zero, unread messages in unmuted
 conversations show a dot; turn that off with
 **Settings → Notifications → Show a dot for other unread messages**. An enabled

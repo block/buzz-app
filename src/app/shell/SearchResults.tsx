@@ -3393,6 +3393,8 @@ export function SearchResults({
             ? messageGroup.label
             : undefined
         }
+        // Suggestions don't depend on messages, so they never wait.
+        leadPending={messagesLeadPending && resultsShown && !typedFilter?.lead}
         onCancelPendingChoice={() => {
           heldPick.current = undefined;
         }}
@@ -3423,17 +3425,11 @@ export function SearchResults({
         }
         // While a plugin still answers, an exact chat that leads alone may
         // yet give way to an exact plugin row, so an untouched Enter waits
-        // for the plugin, as any first result does for messages that are to
-        // lead. Suggestions don't depend on messages, so they never wait. A
-        // row the user highlighted opens at once.
+        // for the plugin. A row the user highlighted opens at once.
         holdFirst={
-          asking || guideOpen
-            ? undefined
-            : messagesLeadPending && resultsShown && !typedFilter?.lead
-              ? () => true
-              : pluginPending && exactChats
-                ? (key) => key === exactChats.destinations[0]?.key
-                : undefined
+          !asking && !guideOpen && pluginPending && exactChats
+            ? (key) => key === exactChats.destinations[0]?.key
+            : undefined
         }
         isAction={isSearchAction}
         // The guide's rows add filters; Tab doesn't complete into them.

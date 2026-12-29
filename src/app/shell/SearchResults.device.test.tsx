@@ -307,7 +307,7 @@ it.each([
     shown: ["Messages"],
   },
 ])(
-  "leads with the newest messages, and Enter waits for them, from $from",
+  "leads with the newest messages, and Enter opens one only once shown, from $from",
   async ({ before, shown = ["Messages", "Channels"] }) => {
     const { answer, known, newest, openConversation, dispose } =
       await chooseMostRecent(before);
@@ -317,6 +317,8 @@ it.each([
       expect(openConversation).not.toHaveBeenCalled();
       await answer([newest, known]);
       expect(groups()).toEqual(shown);
+      expect(openConversation).not.toHaveBeenCalled();
+      press("Enter");
       expect(openConversation).toHaveBeenCalledExactlyOnceWith(
         "crew",
         newest.id,
@@ -338,27 +340,38 @@ it("keeps the newest messages first when the highlight moves before they arrive"
   }
 });
 
-it.each([
-  { from: "Top results", before: () => {} },
-  { from: "Messages shown whole", before: () => openGroup(/^Messages/) },
-])(
-  "drops an Enter waiting for the newest messages when none are found, from $from",
-  async ({ before }) => {
-    const { answer, openConversation, dispose } =
-      await chooseMostRecent(before);
-    try {
-      press("Enter");
-      await answer([]);
-      expect(groups()).toEqual(["Channels"]);
-      expect(
-        screen.getByRole("button", { name: /^Channels.*Best match/ }),
-      ).toBeVisible();
-      expect(openConversation).not.toHaveBeenCalled();
-    } finally {
-      dispose();
-    }
-  },
-);
+it("highlights the newest message once it arrives after the pointer came and went", async () => {
+  const { answer, known, newest, dispose } = await chooseMostRecent();
+  try {
+    const row = screen.getAllByRole("option")[0] as HTMLElement;
+    fireEvent.pointerMove(row, { clientX: 1, clientY: 1 });
+    fireEvent.pointerMove(row, { clientX: 2, clientY: 2 });
+    expect(row).toHaveAttribute("aria-selected", "true");
+    fireEvent.pointerLeave(screen.getByRole("listbox"));
+    expect(row).toHaveAttribute("aria-selected", "false");
+    await answer([newest, known]);
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent(
+      "rollback runbook",
+    );
+  } finally {
+    dispose();
+  }
+});
+
+it("ignores Enter while the newest messages load, even when none are found", async () => {
+  const { answer, openConversation, dispose } = await chooseMostRecent();
+  try {
+    press("Enter");
+    await answer([]);
+    expect(groups()).toEqual(["Channels"]);
+    expect(
+      screen.getByRole("button", { name: /^Channels.*Best match/ }),
+    ).toBeVisible();
+    expect(openConversation).not.toHaveBeenCalled();
+  } finally {
+    dispose();
+  }
+});
 
 it("keeps a failed search's Enter and moved highlight off other results, and leads again on retry", async () => {
   const { answer, wire, known, newest, openConversation, dispose } =

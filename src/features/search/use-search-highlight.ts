@@ -16,9 +16,9 @@ import {
  * highlighted row leaves, the highlight returns to the first row rather than
  * reviving the old one. Enter before any row arrives, while results are
  * pending, chooses the first row once they are not, unless an edit, moving
- * the highlight, a choice, Escape, closing, a change of `within` or the end
- * of `lead` comes first. A change of `within` also leaves the highlight
- * unmoved. Enter on an action row waits the same way while no result row has arrived, unless
+ * the highlight, a choice, Escape, closing or a change of `within` comes
+ * first. A change of `within` also leaves the highlight unmoved. Enter on
+ * an action row waits the same way while no result row has arrived, unless
  * the user highlighted that row. With `holdFirst`, Enter waits the same way
  * even on a result row, unless the user highlighted it. The hook draws
  * nothing; rows keep their own markup. */
@@ -38,7 +38,6 @@ export function useSearchHighlight({
   initial,
   followFirst = false,
   within,
-  lead,
 }: {
   query: string;
   /** Row keys, in display order. */
@@ -82,10 +81,6 @@ export function useSearchHighlight({
    * Changing it keeps the text but not a waiting Enter, a move or a cleared
    * highlight, which were meant for the rows before. */
   within?: string | undefined;
-  /** What was asked to come first, while it does or still may. Once it
-   * won't, a waiting Enter is dropped rather than spent on another row; a
-   * highlight already moved stays. */
-  lead?: string | undefined;
 }) {
   const id = useId();
   const [selection, setSelection] = useState(() => ({
@@ -109,7 +104,9 @@ export function useSearchHighlight({
     selection.query === query &&
     (selection.cleared || keys.includes(selection.key));
   const first = keys.find((key) => !passOver?.(key)) ?? "";
-  const fallback = highlightEmpty || query.trim() ? first : "";
+  // Whether the first row is highlighted unasked, now or once it arrives.
+  const highlightsFirst = highlightEmpty || !!query.trim();
+  const fallback = highlightsFirst ? first : "";
   if (!valid && (selection.query !== query || selection.key !== fallback))
     setSelection({
       query,
@@ -141,11 +138,6 @@ export function useSearchHighlight({
       moves: 0,
       untouched: true,
     }));
-  }
-  const [awaitedLead, setAwaitedLead] = useState(lead);
-  if (awaitedLead !== lead) {
-    setAwaitedLead(lead);
-    if (awaitedLead) setAwaiting(undefined);
   }
   if (awaiting !== undefined && awaiting !== query) setAwaiting(undefined);
   const choose = (key: string | undefined) => {
@@ -273,7 +265,9 @@ export function useSearchHighlight({
           : fallback;
         if (key !== active) onCancelPendingChoice?.();
         setSelection((previous) =>
-          previous.pointer ? { ...previous, key, cleared: !key } : previous,
+          previous.pointer
+            ? { ...previous, key, cleared: !key && !highlightsFirst }
+            : previous,
         );
         // Focus returns with the highlight, so Enter still chooses it.
         if (key) follow(key);
@@ -322,11 +316,7 @@ export function useSearchHighlight({
             pointer: true,
             untouched: false,
             // The row highlighted before the pointer took over, to return to.
-            resting: previous.pointer
-              ? previous.resting
-              : previous.cleared
-                ? ""
-                : previous.key,
+            resting: previous.pointer ? previous.resting : active,
             cleared: false,
           }));
           // While a row has focus, Enter activates that row, so focus must

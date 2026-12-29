@@ -261,6 +261,7 @@ export function SearchChoices({
   groups: originalGroups,
   sort,
   lead,
+  leadPending = false,
   query,
   onQueryChange,
   chips,
@@ -297,6 +298,9 @@ export function SearchChoices({
   /** The group that order puts first, by `label`, while it has rows or may
    * still get them. */
   lead?: string | undefined;
+  /** The rows of `lead` are still to come, so nothing is highlighted, and
+   * Enter does nothing, until they have or the person moves to a row. */
+  leadPending?: boolean;
   children?: ReactNode;
   /** Kept below the results, outside their scrollport, so it stays in view
    * however long the list: a limit on what is searched and its recovery. */
@@ -545,14 +549,13 @@ export function SearchChoices({
       destinations.find((row) => row.key === key)?.run();
     },
     open,
-    pending: pending || (!!landing && !!peek?.busy),
+    pending: !leadPending && (pending || (!!landing && !!peek?.busy)),
     holdFirst: scoped ? undefined : holdFirst,
     isAction,
-    passOver: (key) => passed.has(key),
+    passOver: (key) => leadPending || passed.has(key),
     highlightEmpty,
     followFirst: !!peek?.ranked,
     within: JSON.stringify([scope?.id, sort]),
-    lead,
     // A kept place keeps its row: Enter never chooses a row scrolled away.
     ...(place?.key && keys.includes(place.key)
       ? { initial: place.key }

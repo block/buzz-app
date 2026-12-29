@@ -563,6 +563,9 @@ export async function connectNativeTransport(
   const mentionableGroups =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("buzz-mentionable-groups");
+  const communityModeration =
+    Array.isArray(info.supported_extensions) &&
+    info.supported_extensions.includes("buzz-community-moderation");
   const artifactSupport =
     Array.isArray(info.supported_extensions) &&
     info.supported_extensions.includes("nip-ar");
@@ -651,6 +654,7 @@ export async function connectNativeTransport(
   return {
     ...transport,
     stableMedia: true,
+    ...(communityModeration ? { communityModeration: true as const } : {}),
     observeRefusal,
     ...(activityApi
       ? {

@@ -200,6 +200,7 @@ export interface ReadTransport {
   readonly readAgentLibrary?: AgentLibraryReader;
   /** Host-only decoder of the viewer's signed sidebar preference coordinates. */
   readonly decodeSidebarPreferences?: SidebarDecoder;
+  readonly communityModeration?: true;
   readonly workspaceMigration?: true;
   readonly writeSidebarSort?: SidebarSortMutator;
   readonly writeSidebarFilter?: SidebarFilterMutator;
@@ -746,6 +747,7 @@ export async function connectBrokerTransport(
     groups?: boolean;
     mentionableGroups?: boolean;
     soloMemberRoleUpdates?: boolean;
+    communityModeration?: boolean;
     searchSort?: boolean;
     directMessageAgents?: boolean;
     searchFrom?: boolean;
@@ -1225,6 +1227,9 @@ export async function connectBrokerTransport(
     ...(session.groups === true ? { groups: true as const } : {}),
     ...(session.mentionableGroups === true
       ? { mentionableGroups: true as const }
+      : {}),
+    ...(session.communityModeration === true
+      ? { communityModeration: true as const }
       : {}),
     ...(session.searchSort === true ? { searchSort: true as const } : {}),
     ...(session.directMessageAgents === true

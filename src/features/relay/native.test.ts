@@ -256,6 +256,30 @@ it("reads back expired delivery with strong consistency without re-signing or pu
   ).toBe(false);
 });
 it.each([
+  [["buzz-community-maintainers"], undefined, undefined],
+  [
+    ["buzz-community-maintainers", "buzz-community-moderation"],
+    true,
+    undefined,
+  ],
+  [
+    ["buzz-groups", "buzz-mentionable-groups", "buzz-community-moderation"],
+    true,
+    true,
+  ],
+])(
+  "reads community moderation from the native relay document: %o",
+  async (supported_extensions, moderation, groups) => {
+    discovery = { supported_extensions };
+    const transport = await connectNativeTransport(community);
+    expect([
+      transport.communityModeration,
+      transport.groups,
+      transport.mentionableGroups,
+    ]).toEqual([moderation, groups, groups]);
+  },
+);
+it.each([
   [undefined, undefined],
   [["nip-cl"], undefined],
   ["buzz-solo-member-role", undefined],

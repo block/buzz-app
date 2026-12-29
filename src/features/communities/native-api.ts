@@ -14,6 +14,7 @@ import {
   inviteListPath,
   inviteRequest,
   memberCommand,
+  moderationCommand,
   revokeRequest,
 } from "./admin-protocol";
 import { readRelayLibrary } from "../agents/relay-library";
@@ -245,11 +246,15 @@ export async function nativeCommunityRequest(
       throw new RefusalError("Profile publication was not confirmed");
     return result;
   }
-  if (route === "member") {
+  const command =
+    route === "member"
+      ? memberCommand
+      : route === "moderation"
+        ? moderationCommand
+        : undefined;
+  if (command) {
     // The relay decides each change; only its allowed refusals come back verbatim.
-    const event = await nativeRelaySigner(community).signEvent(
-      memberCommand(body),
-    );
+    const event = await nativeRelaySigner(community).signEvent(command(body));
     const result = await readResponse(
       await nativeRelayRequest(community, "/events", event, signal),
       adminReason,

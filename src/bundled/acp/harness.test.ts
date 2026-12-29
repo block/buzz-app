@@ -248,6 +248,33 @@ describe("sign-in", () => {
     });
   });
 
+  it("waits for a harness cancelled while it starts to exit", async () => {
+    const fake = fakeHarness({ holdExit: true });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let asked = false;
+    const spawn: typeof fake.spawn = (id, options) => {
+      asked = true;
+      return held.then(() => fake.spawn(id, options));
+    };
+    const controller = new AbortController();
+    let settled = false;
+    const signing = signIn(spawn, await confirmed(), "oauth", controller.signal)
+      .catch(() => undefined)
+      .finally(() => (settled = true));
+    await vi.waitFor(() => expect(asked).toBe(true));
+    controller.abort(new Error("Sign-in was cancelled"));
+    await flush(20);
+    expect(settled).toBe(false);
+    release();
+    await vi.waitFor(() => expect(fake.harnesses[0]?.killed).toBe(true));
+    await flush(20);
+    expect(settled).toBe(false);
+    fake.harnesses[0]?.exit();
+    await signing;
+    expect(settled).toBe(true);
+  });
+
   it("stays ready when listing models fails for another reason", async () => {
     const fake = fakeHarness({
       authMethods: methods,

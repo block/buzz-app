@@ -271,7 +271,27 @@ export async function signIn(
   methodId: string,
   signal: AbortSignal,
 ) {
-  const acp = await start(spawn, stored, { readOnly: true, signal });
+  let spawned: ReturnType<Spawn> | undefined;
+  const acp = await start(
+    (id, options) => (spawned = spawn(id, options)),
+    stored,
+    { readOnly: true, signal },
+  ).catch(async (error: unknown) => {
+    // Cancelled while it started, even before the host had it: `start`
+    // kills it, and a retry waits until it has gone.
+    if (signal.aborted && spawned) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        spawned.then((p) => p.exited),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, CHECK_STOP_MS);
+        }),
+      ])
+        .catch(() => undefined)
+        .finally(() => clearTimeout(timer));
+    }
+    throw error;
+  });
   try {
     await acp.authenticate(methodId, signal);
   } finally {

@@ -785,6 +785,9 @@ if that desktop app is up and running.
   the goose extensions switched on for it change, since goose keeps a session's servers as it
   started them. A change to only a goose extension's working folder doesn't
   start a new session.
+- A goose agent also opens a new session after Buzz or its server restarts,
+  and is shown the thread again: it keeps the conversation's messages, but not
+  its earlier tool calls and their results.
 - Each harness reads its own variable names: Codex uses its own sign-in, not
   `OPENAI_API_KEY`, and a credential under a different name can still outrank
   the one an agent's list sets.

@@ -1,5 +1,6 @@
 import { useState, useSyncExternalStore } from "react";
-import { AgentConfigHistoryRow } from "../../features/agents/AgentConfigHistoryRow";
+import { useAgentSaveState } from "../../features/agents/AgentSaveButton";
+import type { AgentSection } from "../../features/agents/tabs";
 import type { ConfigBase } from "../../features/agents/community-config";
 import type {
   Agent,
@@ -9,19 +10,12 @@ import type {
 import { Button } from "../../shared/design-system/ui/Button";
 import { Input } from "../../shared/design-system/ui/Input";
 import { Select } from "../../shared/design-system/ui/Select";
-import { Tabs } from "../../shared/design-system/ui/Tabs";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
 
-type Tab =
-  | "instructions"
-  | "settings"
-  | "history"
-  | "teams"
-  | `added:${string}`;
-
-/** A self-hosted agent's synced config (NIP-AR): what its server reads.
- * Controls for this device (workspace, protection, activity) don't apply. */
-export function RemoteAgentTabs({
+/** A self-hosted agent's sections for the shared agent tabs: its synced
+ * config (NIP-AR), what its server reads. Controls for this device
+ * (workspace, protection, activity) don't apply. */
+export function selfHostedSections({
   agents,
   agent,
   type,
@@ -32,55 +26,75 @@ export function RemoteAgentTabs({
   >;
   agent: Agent;
   type: RegisteredAgentType | undefined;
-}) {
+}): AgentSection[] {
   const schema = type?.syncedSettings?.schema;
-  const items: { value: Tab; label: string }[] = [
-    { value: "instructions", label: "Instructions" },
-    ...(schema ? [{ value: "settings" as const, label: "Settings" }] : []),
-    { value: "history", label: "History" },
-    { value: "teams", label: "Teams" },
+  const problem = agent.configProblem && (
+    <p role="alert" className="m-0 text-body-sm text-danger">
+      {agent.configProblem}
+    </p>
+  );
+  const sections: AgentSection[] = [
+    {
+      value: "agent:instructions",
+      label: "Instructions",
+      render: () => (
+        <>
+          {problem}
+          <Instructions agents={agents} agent={agent} />
+        </>
+      ),
+    },
+    ...(schema
+      ? [
+          {
+            value: "agent:synced-settings" as const,
+            label: "Model",
+            render: () => (
+              <>
+                {problem}
+                <Settings agents={agents} agent={agent} schema={schema} />
+              </>
+            ),
+          },
+        ]
+      : []),
+    {
+      value: "agent:teams",
+      label: "Teams",
+      render: () => <Teams agents={agents} agent={agent} />,
+    },
   ];
   // Plugin tabs that take a self-hosted agent, such as Attention.
-  const added = agents.addedTabs().filter(({ key, when }) => {
+  for (const { key, title, when, component: Component } of agents.addedTabs()) {
+    let shown = false;
     try {
-      return when?.(agent) ?? false;
+      shown = when?.(agent) ?? false;
     } catch (error) {
       console.error(`Agent tab ${key} could not decide whether to show`, error);
-      return false;
     }
-  });
-  for (const { key, title } of added)
-    items.push({ value: `added:${key}`, label: title });
-  const [tab, setTab] = useState<Tab>("instructions");
-  return (
-    <div className="flex flex-col gap-4">
-      <Tabs
-        variant="panel"
-        label={`${agent.name} tabs`}
-        value={tab}
-        onValueChange={setTab}
-        items={items}
-      />
-      {agent.configProblem && (
-        <p role="alert" className="m-0 text-body-sm text-danger">
-          {agent.configProblem}
-        </p>
-      )}
-      {tab === "instructions" && <Instructions agents={agents} agent={agent} />}
-      {tab === "settings" && schema && (
-        <Settings agents={agents} agent={agent} schema={schema} />
-      )}
-      {tab === "history" && (
-        <AgentConfigHistoryRow agents={agents} pubkey={agent.pubkey} />
-      )}
-      {tab === "teams" && <Teams agents={agents} agent={agent} />}
-      {added.map(
-        ({ key, component: Component }) =>
-          tab === `added:${key}` && <Component key={key} agent={agent} />,
-      )}
-    </div>
-  );
+    if (shown)
+      sections.push({
+        value: `agent:added:${key}`,
+        label: title,
+        render: () => <Component agent={agent} />,
+      });
+  }
+  return sections;
 }
+
+/** People's names for the synced fields and their choices. */
+const FIELD_LABELS: Record<string, string> = {
+  model: "Model",
+  effort: "Thinking effort",
+  provider: "Provider",
+  voice: "Voice",
+  scope: "Session scope",
+};
+const CHOICE_LABELS: Record<string, string> = {
+  thread: "Each thread",
+  channel: "Whole channel",
+  community: "Whole community",
+};
 
 const fieldOf = (agent: Agent, name: string) => {
   const value = (agent.config as Record<string, unknown> | undefined)?.[name];
@@ -102,6 +116,8 @@ function useDraft<T>(
   }>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  // The shared tabs ask before switching away from an unsaved edit.
+  useAgentSaveState(!!draft, saving);
   const edit = (value: T) =>
     setDraft({ value, base: draft ? draft.base : agent.configBase });
   const save = async (config: object) => {
@@ -212,12 +228,17 @@ function Settings({
         void form.save({ ...(agent.config as object), ...set });
       }}
     >
+      <p className="m-0 text-body-sm text-secondary">
+        Its server reads these when it starts the agent. Leave a field empty to
+        use the server's default.
+      </p>
       {Object.entries(schema).map(([name, rule]) => (
         <div key={name} className="flex flex-col gap-1 text-label-sm">
-          {name}
+          {FIELD_LABELS[name] ?? name}
           {rule === "string" ? (
             <Input
-              aria-label={name}
+              aria-label={FIELD_LABELS[name] ?? name}
+              placeholder="Server default"
               value={values[name] ?? ""}
               disabled={form.locked}
               onChange={(event) =>
@@ -226,13 +247,16 @@ function Settings({
             />
           ) : (
             <Select
-              label={name}
+              label={FIELD_LABELS[name] ?? name}
               variant="compact"
               value={values[name] ?? ""}
               groups={[
                 {
-                  label: name,
-                  options: rule.map((value) => ({ value, label: value })),
+                  label: FIELD_LABELS[name] ?? name,
+                  options: rule.map((value) => ({
+                    value,
+                    label: CHOICE_LABELS[value] ?? value,
+                  })),
                 },
               ]}
               disabled={form.locked}

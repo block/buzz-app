@@ -80,6 +80,7 @@ import { AgentPortrait, useAgentPortraitSource } from "./AgentCard";
 import { AgentIdentityDialog } from "./AgentIdentityDialog";
 import { useNamePrompt, useShake } from "./useNamePrompt";
 import { AgentTabs } from "./AgentTabs";
+import { selfHostedSections } from "./RemoteAgentTabs";
 import type { HistoryPresentation } from "../../features/agents/history-presentation";
 import { AgentConfigHistoryRow } from "../../features/agents/AgentConfigHistoryRow";
 import { useAgentSettingsHost } from "./AgentSettingsHost";
@@ -116,7 +117,10 @@ export function AgentDetails({
   communities,
   openSettings,
   historyPresentation,
+  removeSelfHosted,
 }: {
+  /** Removes a self-hosted agent for this page, so its panel outlives the row. */
+  removeSelfHosted?: (() => ReturnType<Agents["remove"]>) | undefined;
   historyPresentation?: HistoryPresentation | undefined;
   agents: Agents;
   agent: Agent;
@@ -146,7 +150,9 @@ export function AgentDetails({
   communities?: CommunityReader | undefined;
   openSettings?: ((section: string) => void) | undefined;
 }) {
-  const ProfileActions = type?.ProfileActions ?? Fragment;
+  const selfHosted = !!agent.selfHosted;
+  // A self-hosted agent's server runs it: this device's actions don't apply.
+  const ProfileActions = (!selfHosted && type?.ProfileActions) || Fragment;
   const { pack, src: backdrop } = useAgentPortraitSource(agent, agent.relay);
   // An animated picture plays once behind the portrait as well as in it, when
   // the header first shows, not under a covering pane, and again when the
@@ -438,7 +444,7 @@ export function AgentDetails({
             <div className={hero.actions}>
               {!editingName && messageAction(backdrop ? "glass" : "subtle")}
               <ProfileActions
-                {...(type?.ProfileActions
+                {...(ProfileActions !== Fragment
                   ? { onUnavailable: closeIdentityEditors }
                   : {})}
               >
@@ -528,7 +534,7 @@ export function AgentDetails({
             className={styles.work}
             aria-label={`${agent.name} settings`}
           >
-            {!type && (
+            {!type && !selfHosted && (
               <p className="m-0 mb-4 text-body-sm text-secondary">
                 Enable the plugin that provides this agent's type in{" "}
                 <SettingsSectionLink section="plugins" open={openSettings}>
@@ -552,6 +558,11 @@ export function AgentDetails({
               openLink={openLink}
               canOpenLink={canOpenLink}
               settingsHost={settings.settingsHost}
+              sections={
+                selfHosted
+                  ? selfHostedSections({ agents, agent, type })
+                  : undefined
+              }
               onDiscard={settings.discard}
               memories={memories}
               memoryLinks={memoryLinks}
@@ -600,7 +611,13 @@ export function AgentDetails({
                     {agent.place === "here" && (
                       <AgentSyncRow agents={agents} agent={agent} />
                     )}
-                    {agent.place === "here" && (
+                    {selfHosted && (
+                      <PreferenceRow
+                        title="Runs on your server"
+                        subtitle="buzz-agent-host runs it and holds its key."
+                      />
+                    )}
+                    {(agent.place === "here" || selfHosted) && (
                       <AgentConfigHistoryRow
                         agents={agents}
                         pubkey={agent.pubkey}
@@ -646,7 +663,7 @@ export function AgentDetails({
                       />
                     )}
                     <PreferenceRow
-                      title="Delete agent"
+                      title={selfHosted ? "Remove from Buzz" : "Delete agent"}
                       subtitle={
                         agent.deleting &&
                         !inSeveral(agents, agent) &&
@@ -657,14 +674,19 @@ export function AgentDetails({
                           agents={agents}
                           agent={agent}
                           onRemoved={onRemoved}
+                          {...(removeSelfHosted && {
+                            remove: removeSelfHosted,
+                          })}
                           trigger={(open) => (
                             <Button
                               size="compact"
                               variant="destructive"
-                              aria-label="Delete agent"
+                              aria-label={
+                                selfHosted ? "Remove from Buzz" : "Delete agent"
+                              }
                               onClick={open}
                             >
-                              Delete
+                              {selfHosted ? "Remove" : "Delete"}
                             </Button>
                           )}
                         />
@@ -718,7 +740,9 @@ export function AgentDetails({
         <div ref={setPanelFooter} className={styles.panelFooter}>
           <AnimatePresence mode="wait">
             {panelNotice ??
-              (type?.PanelFooter && <type.PanelFooter key="notice" />)}
+              (!selfHosted && type?.PanelFooter && (
+                <type.PanelFooter key="notice" />
+              ))}
           </AnimatePresence>
         </div>
       </div>

@@ -21,7 +21,7 @@ import type {
   MemoryLinks,
 } from "../../features/agents/MemoryPanel";
 import type { CommunityReader } from "../../features/communities/service";
-import { agentSections } from "../../features/agents/tabs";
+import { type AgentSection, agentSections } from "../../features/agents/tabs";
 import { DiscardChanges } from "../../shared/design-system/ui/DiscardChanges";
 import { Tabs } from "../../shared/design-system/ui/Tabs";
 import {
@@ -52,10 +52,15 @@ export function AgentTabs(props: {
   openLink?: ((target: string) => boolean) | undefined;
   canOpenLink?: ((target: string) => boolean) | undefined;
   onDiscard?: () => void;
+  /** Replaces the type's sections, as for an agent that runs elsewhere; the
+   * Settings tab still follows them. */
+  sections?: readonly AgentSection[] | undefined;
 }) {
-  const split = props.type?.tabs?.some(
-    (section) => section.role === "settings" && section.splitSettings,
-  );
+  const split =
+    !props.sections &&
+    props.type?.tabs?.some(
+      (section) => section.role === "settings" && section.splitSettings,
+    );
   const historyPanel = useRef<HTMLDivElement>(null);
   const [focusHistory, setFocusHistory] = useState(false);
   const [draft, reportDraft] = useAgentSaveReports();
@@ -72,11 +77,13 @@ export function AgentTabs(props: {
     (section) => section.value === "agent:settings",
   );
   const sections = [
-    ...(identity ? [{ ...identity, label: "Identity" }] : []),
-    ...supplied.filter((section) => section.value.startsWith("agent:type:")),
-    ...supplied.filter((section) => section.value === "agent:memory"),
-    ...supplied.filter((section) => section.value === "agent:activity"),
-    ...supplied.filter((section) => section.value.startsWith("agent:added:")),
+    ...(props.sections ?? [
+      ...(identity ? [{ ...identity, label: "Identity" }] : []),
+      ...supplied.filter((section) => section.value.startsWith("agent:type:")),
+      ...supplied.filter((section) => section.value === "agent:memory"),
+      ...supplied.filter((section) => section.value === "agent:activity"),
+      ...supplied.filter((section) => section.value.startsWith("agent:added:")),
+    ]),
     {
       value: "agent:management",
       label: "Settings",

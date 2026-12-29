@@ -3464,6 +3464,7 @@ it("closes a self-hosted agent's panel when its row goes with no Remove pending"
   await user.click(
     within(screen.getByRole("grid", { name: "Agents" })).getByText("Scout"),
   );
+  await user.click(screen.getByRole("tab", { name: "Settings" }));
   expect(
     screen.getByRole("button", { name: "Remove from Buzz" }),
   ).toBeInTheDocument();
@@ -3491,6 +3492,7 @@ it("keeps a self-hosted agent's Remove error and Retry while Remove unlists it",
   await user.click(
     within(screen.getByRole("grid", { name: "Agents" })).getByText("Scout"),
   );
+  await user.click(screen.getByRole("tab", { name: "Settings" }));
   await user.click(screen.getByRole("button", { name: "Remove from Buzz" }));
   const dialog = await screen.findByRole("dialog", {
     name: "Remove Scout from Buzz?",

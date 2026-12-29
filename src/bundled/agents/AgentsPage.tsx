@@ -34,7 +34,6 @@ import type {
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import { PaneShownScope } from "../../features/panels/pane-shown";
 import { AgentMessageButton } from "./AgentMessageButton";
-import { AgentIdentityDialog } from "./AgentIdentityDialog";
 import { ProviderDialog } from "./ProviderDialog";
 // Agents, teams, and marketplace, with creation and import from their menus.
 import {
@@ -67,7 +66,6 @@ import { useAgentOrder } from "./agent-order";
 import { AgentCreateDialog, TypeIcon } from "./AgentCreateDialog";
 import { pairingAvailable } from "../../features/pairing/client";
 import { AddRemoteAgentsDialog } from "./AddRemoteAgentsDialog";
-import { RemoteAgentTabs } from "./RemoteAgentTabs";
 import { usePlayOnOpen } from "../../features/profiles/use-pointed-play";
 import { NewAgentTile } from "./NewAgentTile";
 import type { ChannelChoice } from "../../features/agents/attention";
@@ -847,7 +845,8 @@ export function AgentsPage({
     [navigator, connection.viewer, connection.origin],
   );
   const panel = selected ? (
-    selected.unfinished || selected.place === "elsewhere" ? (
+    selected.unfinished ||
+    (selected.place === "elsewhere" && !selected.selfHosted) ? (
       <AgentPeek
         key={selected.pubkey}
         agents={agents}
@@ -856,7 +855,6 @@ export function AgentsPage({
         channels={channels}
         onClose={closePanel}
         onRemoved={() => removed(selected.pubkey)}
-        removeSelfHosted={() => removeSelfHosted(selected)}
         openSettings={openSettings}
         notice={notice(selected.pubkey)}
       />
@@ -917,6 +915,9 @@ export function AgentsPage({
             : undefined
         }
         onRemoved={() => removed(selected.pubkey)}
+        {...(selected.selfHosted && {
+          removeSelfHosted: () => removeSelfHosted(selected),
+        })}
         openLink={openOwned}
         canOpenLink={canOpenOwned}
         notice={
@@ -1818,7 +1819,6 @@ function AgentPeek({
   channels,
   onClose,
   onRemoved,
-  removeSelfHosted,
   openSettings,
   notice,
 }: {
@@ -1828,7 +1828,6 @@ function AgentPeek({
   channels: readonly ChannelChoice[];
   onClose(): void;
   onRemoved(): void;
-  removeSelfHosted(): ReturnType<Agents["remove"]>;
   openSettings: ((section: string) => void) | undefined;
   /** Status text under the identity, such as an archive notice. */
   notice?: ReactNode;
@@ -1854,22 +1853,7 @@ function AgentPeek({
         onClose={onClose}
       />
       {notice}
-      {agent.selfHosted ? (
-        <>
-          <p className="m-0 text-body-sm text-secondary">
-            It runs on your own server with buzz-agent-host, which holds its
-            key.
-          </p>
-          <SelfHostedIdentity agents={agents} agent={agent} />
-          <RemoteAgentTabs agents={agents} agent={agent} type={type} />
-          <AgentDelete
-            agents={agents}
-            agent={agent}
-            onRemoved={onRemoved}
-            remove={removeSelfHosted}
-          />
-        </>
-      ) : agent.place === "elsewhere" ? (
+      {agent.place === "elsewhere" ? (
         <p className="m-0 text-body-sm text-secondary">
           {type && !type.remote ? (
             <>
@@ -1918,79 +1902,6 @@ function AgentPeek({
         </>
       )}
     </div>
-  );
-}
-
-/** A self-hosted agent's name and avatar, saved to its listing, which its
- * server mirrors into its profile. */
-export function SelfHostedIdentity({
-  agents,
-  agent,
-}: {
-  agents: Agents;
-  agent: Agent;
-}) {
-  // Follows its name until edited here.
-  const [draft, setName] = useState<string>();
-  const name = draft ?? agent.name;
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const [avatar, setAvatar] = useState(false);
-  const avatarButton = useRef<HTMLButtonElement>(null);
-  const rename = async () => {
-    if (saving || name.trim() === agent.name) return;
-    setSaving(true);
-    setError("");
-    try {
-      await agents.save(agent.key, { name });
-      setName(undefined);
-    } catch (reason) {
-      setError(message(reason));
-    }
-    setSaving(false);
-  };
-  return (
-    <>
-      <form
-        className="flex flex-col gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void rename();
-        }}
-      >
-        <div className="flex items-center gap-2">
-          <Input
-            aria-label="Name"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-          />
-          <Button
-            type="submit"
-            loading={saving}
-            disabled={saving || name.trim() === agent.name}
-          >
-            Rename
-          </Button>
-          <Button ref={avatarButton} onClick={() => setAvatar(true)}>
-            Change avatar
-          </Button>
-        </div>
-        {error && (
-          <p role="alert" className="m-0 text-body-sm text-danger">
-            {error}
-          </p>
-        )}
-      </form>
-      {/* Outside the form: a submit inside its portal would bubble to it. */}
-      {avatar && (
-        <AgentIdentityDialog
-          agent={agent}
-          agents={agents}
-          finalFocus={avatarButton}
-          onClose={() => setAvatar(false)}
-        />
-      )}
-    </>
   );
 }
 

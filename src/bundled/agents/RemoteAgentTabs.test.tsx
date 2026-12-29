@@ -2,9 +2,33 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Agent, Agents } from "../../features/agents/types";
-import { RemoteAgentTabs } from "./RemoteAgentTabs";
+import { useState } from "react";
+import { selfHostedSections } from "./RemoteAgentTabs";
 
 afterEach(cleanup);
+
+/** The sections as the shared agent tabs show them: one panel at a time. */
+function RemoteAgentTabs(props: Parameters<typeof selfHostedSections>[0]) {
+  const sections = selfHostedSections(props);
+  const [tab, setTab] = useState(sections[0]?.value);
+  return (
+    <>
+      <div role="tablist">
+        {sections.map(({ value, label }) => (
+          <button
+            key={value}
+            type="button"
+            role="tab"
+            onClick={() => setTab(value)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {sections.find(({ value }) => value === tab)?.render()}
+    </>
+  );
+}
 
 const agent = {
   key: "b".repeat(64),
@@ -158,4 +182,25 @@ it("waits, locked, until its config arrives", () => {
     (screen.getByLabelText("Instructions") as HTMLTextAreaElement).disabled,
   ).toBe(true);
   expect(screen.getByText(/Waiting for its config/)).toBeTruthy();
+});
+
+it("labels the synced settings and their choices in plain words", () => {
+  const type = {
+    syncedSettings: {
+      schema: { model: "string", scope: ["thread", "channel"] },
+    },
+  } as never;
+  render(
+    <RemoteAgentTabs
+      agents={agents([])}
+      agent={{ ...agent, configBase: { settings: "s1" } } as Agent}
+      type={type}
+    />,
+  );
+  fireEvent.click(screen.getByRole("tab", { name: "Model" }));
+  expect((screen.getByLabelText("Model") as HTMLInputElement).placeholder).toBe(
+    "Server default",
+  );
+  expect(screen.getAllByText("Session scope").length).toBeGreaterThan(0);
+  expect(screen.queryByText("scope")).toBeNull();
 });

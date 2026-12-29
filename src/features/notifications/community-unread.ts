@@ -150,6 +150,14 @@ function totalsUnseen(
   };
 }
 
+/** The relay's list while it decides unread: loaded, in `on` mode, after
+ * carryover. */
+function decidingList({ relayActivity }: RelaySession) {
+  if (relayActivity?.mode !== "on" || relayActivity.carried === false) return;
+  const state = relayActivity.snapshot();
+  return LOADED.has(state.status) ? state : undefined;
+}
+
 /** What the relay's totals publish while its list has loaded, or `undefined`
  * to leave it to the NIP-RS count. A stale list an observer waits on
  * (`known`) publishes unknown instead of a count that may be old. `count`
@@ -159,10 +167,8 @@ function relayPublication(
   known: boolean,
   count: (state: ActivityState) => CommunityUnread | undefined,
 ): { value: CommunityUnread | undefined } | undefined {
-  if (session.relayActivity?.mode !== "on") return;
-  if (session.relayActivity.carried === false) return;
-  const state = session.relayActivity.snapshot();
-  const counted = count(state);
+  const state = decidingList(session);
+  const counted = state && count(state);
   return (
     counted && {
       value: known && state.status === "stale" ? undefined : counted,
@@ -304,6 +310,13 @@ export function observeCommunityUnread(
     }
     return relayCount.value;
   };
+  /** Whether the sidebar leaves the row out. Known hidden DMs are not saved,
+   * so until they load, a DM unread in the list but not in its total is one. */
+  const rowHidden = (id: string) => {
+    if (hidden.has(id)) return true;
+    const list = decidingList(session);
+    return list?.totals?.dm === 0 && !!list.rows.get(`dm:${id}`)?.unread;
+  };
   const recount = (watch: Watch) => {
     const snapshot = session.unread.snapshot(watch.target);
     const stale = known && snapshot.freshness === "stale";
@@ -311,7 +324,7 @@ export function observeCommunityUnread(
     const isMuted = muted.has(watch.id);
     const unread =
       counted &&
-      !(sidebarRows && (isMuted || hidden.has(watch.id))) &&
+      !(sidebarRows && (isMuted || rowHidden(watch.id))) &&
       rowUnread(snapshot, dms.has(watch.id), isMuted);
     const attention = counted
       ? rowAttention(
@@ -343,9 +356,9 @@ export function observeCommunityUnread(
   const unavailable = (status: string) =>
     (status !== "ready" && status !== "unsupported") ||
     (known && session.live.snapshot().status !== "connected");
-  /** Confirmed mutes, from where the sidebar's rows read them. */
+  /** Confirmed mutes. The sidebar's rows follow the relay's once it decides. */
   const confirmedMutes = () =>
-    session.relayActivity?.muted() ??
+    (sidebarRows ? session.relayActivity?.muted() : undefined) ??
     session.sidebarPreferences.snapshot().data?.muted;
   const emit = () => {
     if (known && (staleCount || !observedCount)) return publish(undefined);

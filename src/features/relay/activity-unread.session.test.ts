@@ -4027,6 +4027,7 @@ function hiddenDmSession(initialHidden: readonly string[]) {
   let previewAuthor = peer.pubkey;
   let previewAt = 1796742805;
   let visibilityAt = 100;
+  let visibilityFails = false;
   let relayKey!: ReturnType<typeof keypair>;
   let nextReadGate: Promise<void> | undefined;
   const reads: string[] = [];
@@ -4075,7 +4076,8 @@ function hiddenDmSession(initialHidden: readonly string[]) {
       },
     },
     query: async (filters) => {
-      if (filters.some((f) => f.kinds?.includes(DM_VISIBILITY_KIND)))
+      if (filters.some((f) => f.kinds?.includes(DM_VISIBILITY_KIND))) {
+        if (visibilityFails) throw new Error("Visibility unavailable");
         return [
           signed(relayKey, {
             kind: DM_VISIBILITY_KIND,
@@ -4088,6 +4090,7 @@ function hiddenDmSession(initialHidden: readonly string[]) {
             content: "",
           }),
         ];
+      }
       return [];
     },
   });
@@ -4102,6 +4105,9 @@ function hiddenDmSession(initialHidden: readonly string[]) {
     writes,
     setHidden(next: readonly string[]) {
       hidden = next;
+    },
+    failVisibility(fails: boolean) {
+      visibilityFails = fails;
     },
     setMentions(count: number) {
       mentionTotal = count;
@@ -4164,6 +4170,18 @@ it("a new message resurfacing a hidden unread DM triggers a since read that rest
   expect(h.session.relayActivity?.snapshot().status).toBe("ready");
   const readsBefore = h.reads.length;
 
+  // The Dock leaves the hidden DM out before its visibility loads, and when
+  // that fails.
+  await h.session.unread.enterChannel(CHANNEL);
+  const dot = dock(h);
+  expect(h.session.channelLifecycle.snapshot().status).toBe("idle");
+  expect(dot()).toBe(false);
+  h.failVisibility(true);
+  await h.session.channelLifecycle.refreshVisibility();
+  expect(h.session.channelLifecycle.snapshot().status).toBe("error");
+  expect(dot()).toBe(false);
+  h.failVisibility(false);
+
   // The first ready visibility snapshot with an already-hidden DM sets the
   // baseline without starting an extra list read.
   await h.session.channelLifecycle.refreshVisibility();
@@ -4192,6 +4210,7 @@ it("a new message resurfacing a hidden unread DM triggers a since read that rest
     unread: true,
     preview: { id: incoming.id },
   });
+  expect(dot()).toBe(true);
 });
 
 it("folds hidden-DM visibility changes during interruption and reconnect wait into the jittered catch-up", async () => {

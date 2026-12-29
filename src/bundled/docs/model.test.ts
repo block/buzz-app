@@ -21,7 +21,13 @@ import {
   saveDoc,
 } from "./model";
 import { createDocsWorkspace, readDocsPage } from "./workspace";
-import { docTools } from "./tools";
+import { docShareTool, docTools } from "./tools";
+import {
+  createToolOperation,
+  nativeToolClient,
+} from "../../features/agents/tool-operation";
+import { callSessionTool } from "../../buzz-mcp/session-tools";
+import type { BuzzClient } from "../../buzz-mcp/client";
 import { docsFixture } from "./testing";
 import {
   buzzLinkTarget,
@@ -1196,6 +1202,117 @@ it("keeps a nonmember read-only on a community doc only admins can add people to
   expect(canEditDoc(undefined, metadata())).toBe(true);
   expect(canEditDoc(undefined, metadata(["restricted"]))).toBe(false);
   expect(canEditDoc("member", metadata(["restricted"]))).toBe(true);
+});
+
+describe("doc_share", () => {
+  async function sharing() {
+    const f = await fixture();
+    const provider = createToolOperation("example.docs/share", (client) => ({
+      viewer: client.owner ?? "",
+      community: f.origin,
+      check: () => {},
+      release: () => {},
+    }));
+    const tool = docShareTool(() => f.workspace, provider);
+    return {
+      ...f,
+      share(
+        args: Record<string, unknown>,
+        client: BuzzClient = f.client(),
+        check = () => {},
+      ) {
+        nativeToolClient(client, {
+          signal: new AbortController().signal,
+          check,
+        });
+        return callSessionTool(
+          client,
+          { channel: crypto.randomUUID() },
+          "doc_share",
+          args,
+          [tool],
+        ).then((reply) => JSON.parse(reply as string));
+      },
+    };
+  }
+  it("shares an owner's doc its agent can't read, signed by the owner, without revealing the doc", async () => {
+    const f = await sharing();
+    const doc = f.seed("Secret plan", "Secret body", false);
+    const { id, channel } = doc;
+    const before = await f.share({ url: docUrl(doc, f.origin) });
+    expect(before).toMatchObject({
+      general: "private",
+      members: [{ pubkey: f.viewer.pubkey, access: "owner" }],
+    });
+    expect(JSON.stringify(before)).not.toContain("Secret");
+    expect(f.accepted).toEqual([]);
+    const after = await f.share({
+      id,
+      channel,
+      general: "edit",
+      members: [
+        { pubkey: f.sam.pubkey, access: "read" },
+        { pubkey: f.carl.pubkey, access: "edit" },
+      ],
+    });
+    expect(after.general).toBe("edit");
+    expect(after.members).toEqual(
+      expect.arrayContaining([
+        { pubkey: f.sam.pubkey, access: "read" },
+        { pubkey: f.carl.pubkey, access: "edit" },
+      ]),
+    );
+    expect(new Set(f.accepted.map((event) => event.pubkey))).toEqual(
+      new Set([f.viewer.pubkey]),
+    );
+    expect(f.channels.get(channel)?.visibility).toBe("public");
+    const narrowed = await f.share({
+      id,
+      channel,
+      general: "private",
+      members: [{ pubkey: f.sam.pubkey, access: "remove" }],
+    });
+    expect(narrowed.general).toBe("private");
+    expect(f.channels.get(channel)?.roles).not.toHaveProperty(f.sam.pubkey);
+  });
+  it.each([
+    ["an agent the owner doesn't own", "caller", /unavailable/],
+    ["a doc the owner only administers", "admin", /only docs their owner owns/],
+    ["a call that ended while access was read", "ended", /ended/],
+    ["another owner's access", "owner", /can’t change/],
+  ] as const)("changes nothing for %s", async (_name, refusal, message) => {
+    const f = await sharing();
+    const { id, channel } = f.seed("Plan", "Work", false);
+    const storage = f.channels.get(channel);
+    if (!storage) throw new Error("Missing doc storage");
+    if (refusal === "admin")
+      storage.roles = {
+        [f.sam.pubkey]: "owner",
+        [f.viewer.pubkey]: "admin",
+      };
+    if (refusal === "owner") storage.roles[f.sam.pubkey] = "owner";
+    const client = f.client(refusal === "caller" ? f.sam : f.carl);
+    const stop = vi.fn();
+    const call = f.share(
+      {
+        id,
+        channel,
+        general: "edit",
+        members: [{ pubkey: f.sam.pubkey, access: "read" }],
+      },
+      client,
+      () => {
+        // The owner's reads have started, so the call was admitted.
+        if (refusal === "ended" && f.queries.length) {
+          stop();
+          throw new Error("The agent's call has ended");
+        }
+      },
+    );
+    await expect(call).rejects.toThrow(message);
+    if (refusal === "ended") expect(stop).toHaveBeenCalled();
+    expect(f.accepted).toEqual([]);
+  });
 });
 
 it("imports a document from a UTF-8 path and returns a safe message reference", async () => {

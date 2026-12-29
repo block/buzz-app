@@ -37,9 +37,13 @@ Conflicting saves preserve your draft and require reconciliation with the latest
 Doc links open beside the conversation. Back and Forward restore the document;
 explicitly closing its tab retires that visit. A standalone link opens Docs.
 
-Agents use `doc_help`, `doc_get`, `doc_set`, `doc_history` and `doc_delete`.
+Agents use `doc_help`, `doc_get`, `doc_set`, `doc_history`, `doc_delete` and
+`doc_share`.
 They verify a save, return its Doc reference and update that same address on
 follow-ups. Creating a doc does not post a message or change sharing.
+When you ask, your agent can read and change sharing on docs you own with
+`doc_share`, even docs it can't read. Your connected app signs those changes as
+you.
 Tools must be available on the device running the agent. Canvas and the separate
 Shared notes reader use different content and tools; Docs does not migrate them.
 

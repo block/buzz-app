@@ -60,6 +60,7 @@ it("owns only channel-backed doc routes, tools and panels while preserving separ
       "doc_set",
       "doc_history",
       "doc_delete",
+      "doc_share",
     ]);
     const background = await docsFixture();
     try {

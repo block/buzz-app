@@ -606,7 +606,9 @@ it.each([
     fireEvent.click(choice);
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     if (commit) {
-      expect(screen.getByText("Example")).toBeVisible();
+      expect(screen.getByText("Repo owner")).toHaveTextContent(
+        "Repo owner example",
+      );
       expect(screen.getByText("example.plugin")).toBeVisible();
       expect(screen.getByRole("button", { name: source })).toBeVisible();
       expect(screen.getByRole("button", { name: commit })).toBeVisible();
@@ -4531,6 +4533,7 @@ it("installs a pinned link as a new plugin when only another plugin ID is instal
     pinned.slice(0, 8),
   );
   expect(screen.getByText("example.com/plugins.git")).toBeVisible();
+  expect(screen.queryByText("Repo owner")).toBeNull();
   const toggle = screen.getByRole("switch", { name: "Enable plugin" });
   expect(toggle).not.toBeChecked();
   fireEvent.click(toggle);

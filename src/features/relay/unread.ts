@@ -275,6 +275,9 @@ export type ThreadActivityItem = Readonly<{
   /** How many unread replies this device marked unread (device-only), so a
    * mark alone changes the item. */
   marked?: number;
+  /** Supplied from relay row state while local NIP-RS already has the thread
+   * read, so local-only reply sums (`useUnreadThreadOnly`) exclude it. */
+  relayOnly?: true;
 }>;
 export type MentionActivityItem = Readonly<{
   channelId: string;
@@ -780,6 +783,9 @@ export function createUnread({
   const activitySnapshots = new Map<string, ThreadActivitySnapshot>();
   const activityDirty = new Set<string>();
   const shadowDirtyListeners = new Set<
+    (channelIds?: ReadonlySet<string>) => void
+  >();
+  const channelChangeListeners = new Set<
     (channelIds?: ReadonlySet<string>) => void
   >();
   const inboxListeners = new Set<() => void>();
@@ -3255,6 +3261,12 @@ export function createUnread({
     for (const channelId of changedActivity)
       for (const listener of activityListeners.get(channelId) ?? [])
         notify(listener);
+    if (!readsOnly && channelChangeListeners.size) {
+      if (channelIds === undefined || channelIds.size > 0) {
+        for (const listener of channelChangeListeners)
+          notify(() => listener(channelIds));
+      }
+    }
     if (shadowDirtyListeners.size) {
       const shadowChannels =
         channelIds === undefined && readsOnly
@@ -6685,6 +6697,54 @@ export function createUnread({
         previewMessageId: entry.event.id,
         previewMentions: row ? rowPreviewMentions(row) : noMentions,
         createdAt: entry.event.created_at,
+      });
+    },
+    /** Per-channel fold revision, bumped on admitted messages, edits, and
+     * deletions in `channelId`. */
+    channelRevision: (channelId: string) => channelGeneration(channelId),
+    /** Notifies whenever retained evidence changes in `channelIds` (or any
+     * channel when omitted), including edits to older DM thread replies. */
+    subscribeChannelChanges(
+      listener: (channelIds?: ReadonlySet<string>) => void,
+    ) {
+      channelChangeListeners.add(listener);
+      return () => {
+        channelChangeListeners.delete(listener);
+      };
+    },
+    /** Newest non-quiet, non-self retained reply in a DM thread, for when the
+     * relay row's preview is the viewer's own message without `unread_from`. */
+    dmThreadReply(
+      channelId: string,
+      rootId: string,
+    ): InboxMessageProjection | undefined {
+      if (closed || !allowed(channelId)) return;
+      indexEvidence();
+      let latest: Evidence | undefined;
+      for (const entry of byChannel.get(channelId) ?? []) {
+        if (
+          entry.rootId !== rootId ||
+          !entry.parentId ||
+          entry.quiet ||
+          selfAuthored(entry)
+        )
+          continue;
+        if (!latest || order(entry.event, latest.event) > 0) latest = entry;
+      }
+      if (!latest) return;
+      const sender = inboxSender(latest.event);
+      const row = folded(channelId).find((item) => item.id === latest.event.id);
+      return Object.freeze({
+        rootId,
+        reply: true as const,
+        authorId: sender.authorId,
+        workflowOwnerId: sender.workflowOwnerId,
+        preview: row
+          ? previewText(row)
+          : previewBody(latest.event.content, messageAudience(latest.event)),
+        previewMessageId: latest.event.id,
+        previewMentions: row ? rowPreviewMentions(row) : noMentions,
+        createdAt: latest.event.created_at,
       });
     },
     /** How a retained message was classified for quiet-agent conversations:

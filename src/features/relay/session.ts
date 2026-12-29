@@ -2560,6 +2560,17 @@ export function createRelaySession(
         event: unread.event,
         projection: unread.messageProjection,
         seen: unread.seen,
+        dmThreadReply: unread.dmThreadReply,
+        subscribeInboxProjection: unread.capability.subscribeInbox,
+        channelRevision: unread.channelRevision,
+        subscribeChannelChanges: unread.subscribeChannelChanges,
+        isDm: (channelId) =>
+          channels.queries
+            .list()
+            .channels.some(
+              (channel) =>
+                channel.id === channelId && channel.channelType === "dm",
+            ),
         ...(quietAgents && {
           quietAgents: {
             suppress({ kind, channelId, rootId, preview }) {

@@ -899,3 +899,44 @@ it("rechecks plugin participation policy after consent was staged", async () => 
   await user.click(confirm);
   expect(h.save).not.toHaveBeenCalled();
 });
+
+it("uses plugin participation wording for open access and confirmation", async () => {
+  const h = harness();
+  h.load.mockResolvedValue({
+    ...base,
+    visibility: "public",
+    joinRole: "guest",
+  });
+  const user = userEvent.setup();
+  render(
+    <ChannelGeneralAccess
+      capability={h.capability}
+      channelId="alpha"
+      policy={{
+        ...recordPolicy,
+        allowPublic: true,
+        participation: {
+          label: "Can edit",
+          description: "Anyone in the community can edit.",
+          summary: "New people can edit.",
+          consequence: "Everyone in the community can edit this record.",
+        },
+      }}
+    />,
+  );
+  await select(user, "General access", "Can edit");
+  const dialog = await screen.findByRole("alertdialog", {
+    name: "Change general access?",
+  });
+  expect(dialog).toHaveTextContent(
+    "Everyone in the community can edit this record. People already in the record keep their access.",
+  );
+  await user.click(screen.getByRole("button", { name: "Change access" }));
+  await waitFor(() =>
+    expect(h.save).toHaveBeenCalledWith(
+      expect.objectContaining({ visibility: "public", joinRole: "guest" }),
+      expect.objectContaining({ visibility: "public", joinRole: "member" }),
+      expect.any(AbortSignal),
+    ),
+  );
+});

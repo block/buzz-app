@@ -1,5 +1,7 @@
 import { readFile } from "node:fs/promises";
-import { test, expect } from "./fixture.mjs";
+import { expect } from "./fixture.mjs";
+import { diskTest as test } from "./disk-profile.mjs";
+import { activate, open } from "./timeline.mjs";
 import {
   closeSettings,
   openSettings,
@@ -21,6 +23,7 @@ async function nativeUpdater(
     checkResults,
     installErrors = [],
     restartErrors = [],
+    onRestart,
     holdChecks = false,
     channels = null,
   },
@@ -34,6 +37,7 @@ async function nativeUpdater(
   const granted = capability.permissions.map((permission) =>
     typeof permission === "string" ? permission : permission.identifier,
   );
+  if (onRestart) await page.exposeFunction("fixtureUpdateRestart", onRestart);
   await page.addInitScript(
     ({
       granted,
@@ -128,8 +132,16 @@ async function nativeUpdater(
             return new Promise((resolve) => {
               window.finishDownload = () => resolve(++nextResource);
             });
-          if (command === "update_restart" && restartErrors.length)
-            throw new Error(restartErrors.shift());
+          if (command === "update_restart") {
+            if (restartErrors.length) throw new Error(restartErrors.shift());
+            if (window.fixtureUpdateRestart) {
+              await window.fixtureUpdateRestart(
+                window.updaterCalls.map(({ command }) => command),
+              );
+              // The harness closes the process without resuming this renderer.
+              return new Promise(() => {});
+            }
+          }
           if (command === "plugin:updater|install" && installErrors.length)
             throw new Error(installErrors.shift());
         },
@@ -218,7 +230,7 @@ test("the channel picker retires the old update action and restores its saved ch
 test("a manual check on Stable waits for a compatible older release before offering installation", async ({
   page,
   app,
-}, info) => {
+}) => {
   await nativeUpdater(page, {
     checkResults: [
       null,
@@ -241,11 +253,6 @@ test("a manual check on Stable waits for a compatible older release before offer
     "version 0.8.0 will keep your Attention history",
   );
   await expect(button(page, "Install older version")).toHaveCount(0);
-  await page
-    .getByRole("region", { name: "Software updates", exact: true })
-    .screenshot({
-      path: info.outputPath("older-stable-withheld.png"),
-    });
   await button(page, "Check again").click();
   await expect(status).toHaveText("Downloading update…");
   await page.evaluate(() => window.finishDownload());
@@ -504,4 +511,80 @@ test("the top-bar update action fits narrow windows and confirms a replacement f
       "plugin:updater|install",
       "update_restart",
     ]);
+});
+
+test.describe("with a disposable disk profile", () => {
+  test.use({
+    productionBroker: true,
+    readState: true,
+    threadUnread: true,
+    historyCounts: { alpha: 8, beta: 1 },
+    savedCommunities: ["primary"],
+  });
+
+  test("the last tab close survives the mocked update restart", async ({
+    app,
+    disk,
+  }) => {
+    const page = await disk.open();
+    const restart = Promise.withResolvers();
+    await nativeUpdater(page, {
+      checkResults: [true],
+      onRestart: restart.resolve,
+    });
+    await open(page, app);
+    const tabs = (page) =>
+      page.getByRole("tablist", { name: "Panel tabs" }).getByRole("tab");
+    const viewer = (page) =>
+      page.getByRole("complementary", { name: "Thread", exact: true });
+    for (const root of app.histories
+      .get("primary/alpha")
+      .filter((row) => row.content.startsWith("Thread root"))) {
+      await activate(
+        page
+          .locator(
+            `[data-channel-timeline="alpha"] [data-message-id="${root.id}"]`,
+          )
+          .getByRole("button", { name: /^View thread:/ }),
+      );
+      await expect(
+        viewer(page).getByText(root.content, { exact: true }),
+      ).toBeVisible();
+    }
+    await expect(tabs(page)).toHaveText(["Thread root 0", "Thread root 1"]);
+    await expect(tabs(page).last()).toHaveAttribute("aria-selected", "true");
+    await expect
+      .poll(() => page.evaluate(() => typeof window.finishDownload))
+      .toBe("function");
+    await page.evaluate(() => window.finishDownload());
+    const update = button(page, READY);
+    await expect(update).toBeEnabled();
+
+    // Close a different tab after the update is ready. Don't inspect or copy
+    // view storage, or wait for persistence before accepting the update.
+    await tabs(page)
+      .first()
+      .locator("xpath=..")
+      .getByRole("button", { name: /^Close / })
+      .click();
+    const [calls] = await Promise.all([restart.promise, update.click()]);
+    expect(calls.slice(-2)).toEqual([
+      "plugin:updater|install",
+      "update_restart",
+    ]);
+
+    // The restart IPC, not a reload or manual close, hands off to the fixture.
+    // Opening closes the prior browser process and reuses only its disk profile.
+    const reopened = await disk.open();
+    await nativeUpdater(reopened, { checkResults: [null] });
+    await reopened.goto(app.origin);
+    await expect(tabs(reopened)).toHaveText(["Thread root 1"]);
+    await expect(tabs(reopened).first()).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(
+      viewer(reopened).getByText("Thread root 1", { exact: true }),
+    ).toBeVisible();
+  });
 });

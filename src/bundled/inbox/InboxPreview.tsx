@@ -1,26 +1,10 @@
 import { reactionRows } from "./reaction-rows";
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { Navigation } from "../../features/navigation/controller";
 import type { NavigationScope } from "../../features/navigation/targets";
 import type { PagePreviewProps } from "../../features/pages/service";
 import { useIdentityNames } from "../../features/identity-names/react";
-import { selectProfiles } from "../../features/relay/profile-selection";
-import {
-  useChannelRoster,
-  useProfileGeneration,
-  useRelayConnection,
-} from "../../features/relay/react";
+import { useRelayConnection } from "../../features/relay/react";
 import { communityRefusalTitle } from "../../features/federated-identity/CommunitySignIn";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
@@ -45,9 +29,11 @@ import {
   rowProfileIds,
 } from "./InboxRow";
 import { withMentionedIds } from "../../features/messages/PreviewText";
-import { activityConversation, useActivityMutes } from "./useActivityMutes";
+import { activityConversation } from "./useActivityMutes";
+import { useActivityProfiles, useInboxActivity } from "./useInboxActivity";
+import { ActivityLoadStatus, useRetryFocus } from "./ActivityLoadStatus";
 import { inboxTarget } from "./route";
-import type { InboxItem } from "../../features/relay/inbox";
+import { rowPreviewMentions, type InboxItem } from "../../features/relay/inbox";
 import listRowStyles from "../../features/messages/MessageListRow.module.css";
 import styles from "./InboxPreview.module.css";
 
@@ -118,30 +104,22 @@ function InboxPreviewCard({
   scope: NavigationScope;
   navigator: Navigation;
 }) {
-  const list = useChannelRoster(session.channels);
-  const muted = useActivityMutes(session);
-  // This page shows activity from every conversation: hear it at once.
-  useEffect(() => session.foreground?.(), [session]);
-  const inbox = useSyncExternalStore(
-    session.unread.subscribeInbox,
-    session.unread.inbox,
-    session.unread.inbox,
-  );
-  const feed = useSyncExternalStore(
-    session.inboxFeed.subscribe,
-    session.inboxFeed.snapshot,
-    session.inboxFeed.snapshot,
-  );
-  const reactions = useSyncExternalStore(
-    session.inboxFeed.reactions.subscribe,
-    session.inboxFeed.reactions.snapshot,
-    session.inboxFeed.reactions.snapshot,
-  );
-  const sync = useSyncExternalStore(
-    session.unread.subscribeSync,
-    session.unread.sync,
-    session.unread.sync,
-  );
+  const {
+    channelById,
+    list,
+    muted,
+    inbox,
+    feed,
+    reactions,
+    unmutedReactions,
+    sync,
+    loading,
+    failure,
+    retrying,
+    stale,
+    idle,
+    refresh,
+  } = useInboxActivity(session);
   const viewScope = session.scope;
   const [unreadOnly, setUnreadOnlyState] = useState(
     () => readView<unknown>(viewScope, unreadOnlyKey, false) === true,
@@ -150,27 +128,6 @@ function InboxPreviewCard({
     setUnreadOnlyState(value);
     writeView(viewScope, unreadOnlyKey, value);
   };
-  const [refreshAfterRoster, setRefreshAfterRoster] = useState(false);
-  useEffect(() => {
-    // As on the page, a completed discovery revision can retire a feed attempt.
-    void list.asOf;
-    if (list.status !== "ready") return;
-    // Retry after a roster failure also refreshes activity that failed meanwhile.
-    if (refreshAfterRoster) {
-      setRefreshAfterRoster(false);
-      void Promise.all([
-        session.unread.refresh(),
-        session.inboxFeed.refresh(),
-        session.inboxFeed.reactions.refresh(),
-      ]);
-    } else {
-      void session.unread.ensure();
-      void session.inboxFeed.ensure();
-      void session.inboxFeed.reactions.ensure();
-    }
-  }, [session, list.status, list.asOf, refreshAfterRoster]);
-  const channelOf = (channelId: string) =>
-    list.channels.find((channel) => channel.id === channelId);
   const recent = inbox.items
     .map((item) => activityConversation(item, muted))
     .filter((item) => item !== undefined)
@@ -181,16 +138,7 @@ function InboxPreviewCard({
       kind: "conversation" as const,
       item,
     })),
-    ...(!unreadOnly
-      ? reactionRows(
-          reactions.items.filter(
-            (item) =>
-              !muted.has(item.channelId) ||
-              channelOf(item.channelId)?.channelType === "dm",
-          ),
-        )
-      : []
-    ).map((item) => ({
+    ...(!unreadOnly ? reactionRows(unmutedReactions) : []).map((item) => ({
       kind: "reaction" as const,
       item,
     })),
@@ -201,67 +149,41 @@ function InboxPreviewCard({
         a.item.id.localeCompare(b.item.id),
     )
     .slice(0, maxRows);
-  const profileKey = withMentionedIds(
-    rows.flatMap((row) => [
-      ...(row.kind === "reaction"
-        ? row.item.events.map((event) => event.pubkey)
-        : [row.item.authorId]),
-      ...rowProfileIds(
-        row.kind === "reaction" ? {} : row.item,
-        channelOf(row.item.channelId),
+  const profiles = useActivityProfiles(
+    session,
+    list,
+    withMentionedIds(
+      rows.flatMap((row) => [
+        ...(row.kind === "reaction"
+          ? row.item.events.map((event) => event.pubkey)
+          : [row.item.authorId]),
+        ...rowProfileIds(
+          row.kind === "reaction" ? {} : row.item,
+          channelById.get(row.item.channelId),
+        ),
+      ]),
+      rows.map((row) =>
+        row.kind === "reaction"
+          ? rowPreviewMentions(row.item.message)
+          : row.item.previewMentions,
       ),
-    ]),
-    rows.map((row) =>
-      row.kind === "reaction" ? row.item.message : row.item.previewMentions,
     ),
-  )
-    .sort()
-    .join(":");
-  const profileIds = useMemo(
-    () => (profileKey ? profileKey.split(":") : []),
-    [profileKey],
-  );
-  const selection = useMemo(
-    () => selectProfiles(session.profiles, profileIds),
-    [session, profileIds],
-  );
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
   );
   const name = useIdentityNames(session.names);
-  const profileGeneration = useProfileGeneration(session.profiles);
-  useEffect(() => {
-    void profileGeneration;
-    if (profileIds.length && list.status === "ready")
-      void session.profiles.ensure(profileIds, "background").catch(() => {});
-  }, [session, profileIds, list.status, profileGeneration]);
-
-  const loading =
-    list.status === "idle" ||
-    list.status === "loading" ||
-    inbox.status === "loading" ||
-    feed.status === "loading" ||
-    reactions.status === "loading";
   // As on the page, an empty result is only shown once activity was checked.
   const checked =
     inbox.status === "ready" ||
     feed.status === "ready" ||
     reactions.status === "ready";
-  const failure =
-    list.error ?? inbox.error ?? feed.error ?? reactions.error ?? sync.error;
-  const retry = async () => {
-    if (list.status !== "ready") {
-      setRefreshAfterRoster(true);
-      session.channels.ensureList();
-    } else
-      await Promise.all([
-        session.unread.refresh(),
-        session.inboxFeed.refresh(),
-        session.inboxFeed.reactions.refresh(),
-      ]);
-    await session.unread.retrySync();
+  const [pending, setPending] = useState(false);
+  const retry = async (retrySync: boolean) => {
+    setPending(true);
+    try {
+      await refresh();
+      if (retrySync) await session.unread.retrySync();
+    } finally {
+      setPending(false);
+    }
   };
   const unreadOnlyControl = useRef<HTMLElement>(null);
   const notify = useToastNotification();
@@ -314,21 +236,10 @@ function InboxPreviewCard({
       (row ?? unreadOnlyControl.current)?.focus({ preventScroll: true });
     });
   };
-  const retryFocus = useRef(false);
-  const retryButton = useCallback((button: HTMLButtonElement | null) => {
-    if (!button) return;
-    // Capture ownership before removal, not after focus has fallen to body.
-    return () => {
-      retryFocus.current = document.activeElement === button;
-    };
-  }, []);
-  useLayoutEffect(() => {
-    if (!retryFocus.current) return;
-    retryFocus.current = false;
-    // A recovered Retry hands its focus to the card, as on the page.
-    if (failure || document.activeElement !== document.body) return;
-    unreadOnlyControl.current?.focus({ preventScroll: true });
-  }, [failure]);
+  // A recovered Retry or Refresh hands its focus to the card, as on the page.
+  const retryButton = useRetryFocus(failure, () =>
+    unreadOnlyControl.current?.focus({ preventScroll: true }),
+  );
   // Each conversation counts once, under its most specific kind, as the
   // page's filters with Unread only would list it. A Solo chat's own row has
   // no kind, so the total leads.
@@ -336,9 +247,9 @@ function InboxPreviewCard({
   let mentions = 0;
   let threads = 0;
   for (const item of unread) {
-    if (channelOf(item.channelId)?.channelType === "dm") dms++;
+    if (channelById.get(item.channelId)?.channelType === "dm") dms++;
     else if (item.mentioned && hasUnread(item.mention ?? item)) mentions++;
-    else if (item.thread) threads++;
+    else if (item.thread && !item.unfollowed) threads++;
   }
   const kinds = [
     mentions && `${mentions} ${mentions === 1 ? "mention" : "mentions"}`,
@@ -349,7 +260,7 @@ function InboxPreviewCard({
     ? "Checking recent activity…"
     : unread.length
       ? [`${unread.length} unread`, ...kinds].join(" · ")
-      : checked
+      : checked && !failure && !retrying
         ? "Nothing unread"
         : undefined;
   const open = (row: (typeof rows)[number]) => {
@@ -383,15 +294,19 @@ function InboxPreviewCard({
       unreadOnly={unreadOnly}
       onUnreadOnlyChange={setUnreadOnly}
       unreadOnlyRef={unreadOnlyControl}
+      status={
+        <ActivityLoadStatus
+          failure={failure}
+          loading={loading}
+          stale={stale}
+          idle={idle}
+          pending={pending}
+          buttonRef={retryButton}
+          onRetry={() => void retry(true)}
+          onRefresh={() => void retry(false)}
+        />
+      }
     >
-      {failure && (
-        <div className={styles.notice} role="alert">
-          <p className="text-body">{failure}</p>
-          <Button ref={retryButton} size="sm" onClick={() => void retry()}>
-            Retry activity
-          </Button>
-        </div>
-      )}
       {rows.length ? (
         <ul ref={listRef} className={styles.list} aria-label="Recent activity">
           {rows.map((row) => {
@@ -400,7 +315,7 @@ function InboxPreviewCard({
               row.kind === "conversation"
                 ? rowIdentity(
                     row.item,
-                    channelOf(item.channelId),
+                    channelById.get(item.channelId),
                     profiles,
                     name,
                   )
@@ -417,7 +332,7 @@ function InboxPreviewCard({
                     session={session}
                     profiles={profiles}
                     name={name}
-                    channel={channelOf(item.channelId)}
+                    channel={channelById.get(item.channelId)}
                     time={shortRelativeTimestamp(item.createdAt)}
                     onClick={() => open(row)}
                   />
@@ -465,7 +380,7 @@ function InboxPreviewCard({
             </span>
           </div>
         ))
-      ) : failure || !checked ? null : (
+      ) : failure || retrying || !checked ? null : (
         <div className={styles.empty} role="status">
           {unreadOnly ? (
             <EmptyState
@@ -509,6 +424,7 @@ function Card({
   unreadOnly,
   onUnreadOnlyChange,
   unreadOnlyRef,
+  status,
   children,
 }: PagePreviewProps & {
   navigator: Navigation;
@@ -516,6 +432,7 @@ function Card({
   unreadOnly?: boolean;
   onUnreadOnlyChange?: (value: boolean) => void;
   unreadOnlyRef?: RefObject<HTMLElement | null>;
+  status?: ReactNode;
   children: ReactNode;
 }) {
   const switchId = useId();
@@ -531,6 +448,7 @@ function Card({
             {summary ?? " "}
           </p>
         </div>
+        {status}
         <div className={styles.toggle}>
           <Switch
             ref={unreadOnlyRef}

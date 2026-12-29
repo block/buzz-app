@@ -10,10 +10,18 @@ import {
 } from "react";
 import { prefixSearchable, searchDebounce } from "../../shared/search-debounce";
 import { objectBody } from "../../features/relay/body";
-import { threadReference } from "../../features/relay/thread-reference";
-import { imetaAttachmentUrls } from "../../features/relay/fold";
-import { projectMarkdownAttachments } from "../../features/relay/message-content";
+import { readLatestEdits } from "../../features/relay/latest-edits";
+import {
+  sentFromThread,
+  threadReference,
+} from "../../features/relay/thread-reference";
+import { readForward } from "../../features/relay/forwarded-message";
+import {
+  imetaAttachmentUrls,
+  projectMessageBody,
+} from "../../features/relay/fold";
 import type { PreviewMentions } from "../../features/messages/PreviewText";
+import { readTeamMentions } from "../../features/relay/team-mentions";
 import type { RelaySession } from "../../features/relay/session";
 import type { EventData, ReadFilter } from "../../features/relay/events";
 import { ReadError } from "../../features/relay/errors";
@@ -100,11 +108,13 @@ export type SearchMessage = Readonly<{
  * search resolves hit channels only for these (see the relay session). */
 export const SEARCH_KINDS = [9, 40002, 40008];
 
-/** An indexed event's readable text. */
+/** A message event's readable text. */
 export function eventText(event: { kind: number; content: string }) {
   if (event.kind !== 40002) return event.content;
   const body = objectBody(event.content);
-  return typeof body?.content === "string" ? body.content : "Agent message";
+  // An edit of agent output can be plain text, as message rows read it.
+  if (!body) return event.content;
+  return typeof body.content === "string" ? body.content : "Agent message";
 }
 
 type IndexedEvent = {
@@ -113,21 +123,18 @@ type IndexedEvent = {
   tags: readonly (readonly string[])[];
 };
 
-/** An indexed event's body as its conversation binds it, with its images
- * and attachment links projected out the same way. */
-function eventBody(event: IndexedEvent) {
-  const content = eventText(event);
-  const urls = imetaAttachmentUrls(event);
-  return content.includes("![") || urls.size
-    ? projectMarkdownAttachments(content, urls)
-    : { content, seams: [] };
-}
-
 /** Whether `has:link` matches an indexed event: a link in its body as the
  * conversation renders it, with attachments projected out whether or not it
  * mentions anyone. A patch renders as a diff, not links. */
 export function eventHasLink(event: IndexedEvent) {
-  return event.kind !== 40008 && messageHasLink(eventBody(event).content);
+  if (event.kind === 40008) return false;
+  const { content } = projectMessageBody(
+    event.kind,
+    eventText(event),
+    imetaAttachmentUrls(event),
+    readForward(event),
+  );
+  return messageHasLink(content);
 }
 
 /** An indexed event's text as it reads, without Markdown syntax and with
@@ -140,10 +147,11 @@ export function searchText(event: { kind: number; content: string }) {
 }
 
 /** An indexed event's body and signed mentions, read from its tags as a
- * message reads them: `p` recipients and two-field `mention` references. A
- * patch shows as raw text, so it binds no one. */
+ * message reads them: `p` recipients, two-field `mention` references, teams and
+ * the thread a channel copy came from. A patch shows as raw text, so it
+ * binds no one. */
 export function eventMentions(event: IndexedEvent): PreviewMentions {
-  if (event.kind === 40008) return { content: eventText(event), mentions: [] };
+  if (event.kind === 40008) return { content: "", mentions: [] };
   const keys = (pick: (tag: readonly string[]) => boolean) => [
     ...new Set(
       event.tags.flatMap((tag) =>
@@ -155,14 +163,25 @@ export function eventMentions(event: IndexedEvent): PreviewMentions {
   const mentionReferences = keys(
     (tag) => tag.length === 2 && tag[0] === "mention",
   );
-  if (!mentions.length && !mentionReferences.length)
+  const copy = sentFromThread(event);
+  const forward = readForward(event);
+  if (!mentions.length && !mentionReferences.length && !copy && !forward)
     return { content: eventText(event), mentions };
-  const { content, seams } = eventBody(event);
+  const { content, seams, quoteStart } = projectMessageBody(
+    event.kind,
+    eventText(event),
+    imetaAttachmentUrls(event),
+    forward,
+  );
+  const teams = readTeamMentions(event.tags);
   return {
     content,
     mentions,
     mentionReferences,
+    ...(teams.length ? { teamMentions: teams } : {}),
     ...(seams.length ? { attachmentSeams: seams } : {}),
+    ...(quoteStart !== undefined ? { quoteStart } : {}),
+    ...(copy ? { sentFromThread: copy } : {}),
   };
 }
 type Result = {
@@ -178,6 +197,20 @@ type Result = {
   moreError?: string;
 };
 
+/** Returns the single non-empty channel tag on a searchable message kind. */
+export function searchChannelId(
+  event: Pick<EventData, "kind" | "tags">,
+): string | undefined {
+  if (!SEARCH_KINDS.includes(event.kind)) return undefined;
+  let channelId: string | undefined;
+  for (const [name, value] of event.tags) {
+    if (name !== "h") continue;
+    if (channelId !== undefined || !value) return undefined;
+    channelId = value;
+  }
+  return channelId;
+}
+
 /** Converts a message event into a search row (`SearchMessage`): one of
  * `SEARCH_KINDS` in exactly one known, non-huddle channel, else undefined.
  * Relay hits and the device index share it. */
@@ -185,19 +218,12 @@ export function searchMessageFromEvent(
   session: RelaySession,
   event: EventData,
 ): SearchMessage | undefined {
-  const destinations = event.tags.filter(([name]) => name === "h");
-  const channelId = destinations[0]?.[1];
-  const channel = channelId && session.channels.get?.(channelId);
-  if (
-    !SEARCH_KINDS.includes(event.kind) ||
-    destinations.length !== 1 ||
-    !channelId ||
-    !channel ||
-    channel.huddle
-  )
-    return undefined;
-  // Search returns original indexed events, not an auxiliary edit fold.
-  // Exact navigation owns current content/deletion checks when opened.
+  const channelId = searchChannelId(event);
+  if (!channelId) return undefined;
+  const channel = session.channels.get?.(channelId);
+  if (!channel || channel.huddle) return undefined;
+  // Callers apply the message's latest edit first (latest-edits.ts). Exact
+  // navigation owns current content/deletion checks when opened.
   const text = searchText(event);
   const root = threadReference(event)?.rootId;
   const owner = workflowOwner(event, session.workflowAuthority);
@@ -244,6 +270,7 @@ async function readPage(
     });
   if (channelId && !session.channels.get?.(channelId))
     return { messages: [], more: false, nextPage: page + 1 };
+  const options = { signal, priority: "foreground", fresh: true } as const;
   const messages: SearchMessage[] = [];
   // Offsets shift while a read spans pages, so a hit can come back twice.
   const seen = new Set<string>();
@@ -255,10 +282,13 @@ async function readPage(
   for (let scanned = 1; ; scanned++) {
     const { events, relayCount } = await session.readPage(
       [at > 1 ? { ...filter, limit, page: at } : { ...filter, limit }],
-      { signal, priority: "foreground", fresh: true },
+      options,
     );
     signal.throwIfAborted();
-    for (const event of events) {
+    // The relay answers with original messages. Shown as they are, a hit
+    // would still show what an edit took out, and filters would judge it.
+    const current = await readLatestEdits(session, events, options);
+    for (const event of current) {
       const message = searchMessageFromEvent(session, event);
       if (
         message &&

@@ -54,8 +54,7 @@ export type OutgoingEvent = Readonly<{
   /** Sent with a caller hold. Once restored, only a retry that passes a new
    * hold can publish it. */
   held?: true;
-  /** Sent with `sendWaiting`: its checks before publication wait for the
-   * relay, on every attempt. */
+  /** The send's checks before publication wait for the relay on each attempt. */
   waits?: true;
   /** Local turn authorization, saved with the send for retry. */
   missingFolderFallback?: MissingFolderFallback;
@@ -66,8 +65,9 @@ export type OutgoingEvent = Readonly<{
   refused?: true | undefined;
 }>;
 type OutboxInput = Pick<EventTemplate, "kind" | "content" | "tags"> & {
-  /** NIP-AP: created_at of the newest observed head this event replaces. On
-   * an edit (40003): the newest observed edit of its target it must follow. */
+  /** NIP-AP, and an agent's record (30177): created_at of the newest observed
+   * head this event replaces. On an edit (40003): the newest observed edit of
+   * its target it must follow. */
   supersedes?: number;
 };
 type Replacement = {
@@ -128,6 +128,22 @@ export interface Outbox {
     recovery?: OutboxRecovery,
     active?: () => boolean,
   ): string;
+  /** `sendHeld` with a receipt for this event's initial local journal write.
+   * `persisted` resolves when the write commits and rejects if the save
+   * fails. It does not wait for signing, the hold, a delivery slot, or the
+   * relay. Publication and retry follow `sendHeld`. Older hosts omit this. */
+  sendHeldWithReceipt?(
+    input: OutboxInput,
+    hold: (id: string) => Promise<void>,
+    recovery?: OutboxRecovery,
+    active?: () => boolean,
+  ): Readonly<{ id: string; persisted: Promise<void> }>;
+  /** Local admission and per-attempt hold as in `sendHeldWithReceipt`.
+   * Within the event's validity window, the hold and publication checks
+   * follow `sendWaiting`: no delivery slot or publish deadline until ready,
+   * and dismissal can end the wait. A rejected hold fails the attempt.
+   * After reload, retry still requires a new hold. */
+  sendHeldWaitingWithReceipt?: NonNullable<Outbox["sendHeldWithReceipt"]>;
   /** `send`, but while the relay cannot answer the checks that precede
    * publication, such as the read that confirms the people a message
    * addresses are still members, the event stays `sending` and the checks
@@ -399,7 +415,7 @@ export function createOutbox(
     notifyListener?: (listener: () => void) => void;
     /** Read-only pre-dispatch work under the attempt deadline. The returned
      * synchronous check runs with no await between it and publisher entry.
-     * `waits` is true for a `sendWaiting` event, which repeats this work and
+     * `waits` is true for a waiting send, which repeats this work and
      * the check whenever either throws `PublishDeferred`. */
     preparePublish?: (
       event: RelayEvent,
@@ -484,7 +500,7 @@ export function createOutbox(
     controller?: AbortController;
     /** Waiting on `holdPublish`, or for a slot after it, without using one. */
     held?: true;
-    /** A `sendWaiting` attempt that has not reached the publisher. It has no
+    /** A waiting send that has not reached the publisher. It has no
      * deadline, and a dismissal ends it. */
     waiting?: true;
   };
@@ -1062,8 +1078,7 @@ export function createOutbox(
       if (closed || signal.aborted || !find(id)) return;
       const callerHold = sendHolds.get(id);
       if (callerHold) {
-        // Spends this attempt's deadline, and ends before `holdPublish` can
-        // hand a starting chat's message to local agents.
+        // Finish the caller's hold before a starting chat can hear the send.
         attempt.held = true;
         pumpDeliveries();
         await Promise.race([callerHold(id), aborted]);
@@ -1362,7 +1377,7 @@ export function createOutbox(
           "Edits are arriving too quickly or your clock changed. Wait a moment and try again.",
         );
     }
-    if (catalog) {
+    if (catalog || input.kind === 30177) {
       // NIP-AP: max(now, head + 1) over the observed relay head and this
       // device's retained writes, so a replacement can never lose or tie.
       if (supersedes !== undefined)
@@ -1377,7 +1392,7 @@ export function createOutbox(
           createdAt = Math.max(createdAt, event.created_at + 1);
       if (createdAt > Math.floor(ms / 1000) + 60)
         throw new Error(
-          "Sharing is changing too quickly or your clock changed. Wait a moment and try again.",
+          `${catalog ? "Sharing" : "The agent list"} is changing too quickly or your clock changed. Wait a moment and try again.`,
         );
     }
     // NIP-AR allows only envelope and verified auth tags on a delete.
@@ -1498,6 +1513,18 @@ export function createOutbox(
       await run();
     });
   }
+  const sendHeldWithReceipt = (
+    input: OutboxInput,
+    hold: (id: string) => Promise<void>,
+    recovery?: OutboxRecovery,
+    active?: () => boolean,
+  ) => enqueue(input, recovery, active, { hold });
+  const sendHeldWaitingWithReceipt: typeof sendHeldWithReceipt = (
+    input,
+    hold,
+    recovery,
+    active,
+  ) => enqueue(input, recovery, active, { hold, waits: true });
   const unsaved = () =>
     savesPending > 0 || ((saveFailed || !!storageError) && snapshot.length > 0);
   const outbox: Outbox = Object.freeze({
@@ -1739,12 +1766,10 @@ export function createOutbox(
       recovery?: OutboxRecovery,
       active?: () => boolean,
     ) => enqueue(input, recovery, active).id,
-    sendHeld: (
-      input: OutboxInput,
-      hold: (id: string) => Promise<void>,
-      recovery?: OutboxRecovery,
-      active?: () => boolean,
-    ) => enqueue(input, recovery, active, { hold }).id,
+    sendHeld: (...args: Parameters<typeof sendHeldWithReceipt>) =>
+      sendHeldWithReceipt(...args).id,
+    sendHeldWithReceipt,
+    sendHeldWaitingWithReceipt,
     sendWaiting: (
       input: OutboxInput,
       recovery?: OutboxRecovery,

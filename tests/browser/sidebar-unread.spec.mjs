@@ -241,6 +241,35 @@ test("channel establishment preserves an in-flight unread batch and its sidebar 
   }
 });
 
+test("a channel whose history never loads stays unread after a visit", async ({
+  page,
+  app,
+}) => {
+  // Only opening the channel may quiet its row, never reading its messages.
+  await holdReadingFocus(page);
+  await open(page, app);
+  const beta = row(page, "beta");
+  const unread = beta.locator("[data-channel-unread]");
+  await expect(unread).toHaveAttribute("aria-label", /observed unread/);
+  // A stalled connection: Beta's history reads never answer.
+  await page.route("**/query", async (route) => {
+    const filters = route.request().postDataJSON() ?? [];
+    if (filters.some((filter) => filter["#h"]?.join() === "beta"))
+      return new Promise(() => {});
+    await route.fallback();
+  });
+  await beta.click();
+  await expect(beta).toHaveAttribute("aria-current", "page");
+  await expect(unread).toHaveCount(1);
+  await row(page, "alpha").click();
+  await expect(row(page, "alpha")).toHaveAttribute("aria-current", "page");
+  await expect(unread).toHaveAttribute("aria-label", /observed unread/);
+  // Once its history loads, opening it quiets the row.
+  await page.unroute("**/query");
+  await beta.click();
+  await expect(unread).toHaveCount(0);
+});
+
 test("edge controls follow scroll and reveal the nearest unread without selection or reads; focus retains existing preparation", async ({
   page,
   app,
@@ -674,7 +703,7 @@ test("session changes discard the previous sidebar targets and manual unread alo
   await page.addInitScript(() => {
     AbortSignal.timeout = () => new AbortController().signal;
   });
-  await page.route("**/api/relay/secondary/sidebar-preferences", (route) => {
+  await page.route("**/api/relay/secondary/sidebar-decode", (route) => {
     const pending = held.then(() => route.continue());
     pendingRoutes.push(pending);
     return pending;
@@ -718,7 +747,7 @@ test("session changes discard the previous sidebar targets and manual unread alo
     // Completing delayed preferences must not replace the user's newer viewport.
     const refreshed = page.waitForResponse(
       (response) =>
-        response.url().endsWith("/api/relay/secondary/sidebar-preferences") &&
+        response.url().endsWith("/api/relay/secondary/sidebar-decode") &&
         response.ok(),
     );
     release();
@@ -741,7 +770,7 @@ test("session changes discard the previous sidebar targets and manual unread alo
   } finally {
     release();
     await Promise.all(pendingRoutes);
-    await page.unroute("**/api/relay/secondary/sidebar-preferences");
+    await page.unroute("**/api/relay/secondary/sidebar-decode");
   }
 });
 

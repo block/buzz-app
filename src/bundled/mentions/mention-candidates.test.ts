@@ -198,8 +198,12 @@ it("shows the verified name each row is not, and matches every verified name", (
       [
         key(4),
         {
-          name: preference === "full-name" ? "Cy Test" : "cy",
-          verified: { displayName: "cy", username: "cy", fullName: "Cy Test" },
+          name: preference === "full-name" ? "Cy Test" : "Cyan",
+          verified: {
+            displayName: "Cyan",
+            username: "cy",
+            fullName: "Cy Test",
+          },
         },
       ],
     ]);
@@ -236,7 +240,8 @@ it("shows the verified name each row is not, and matches every verified name", (
     });
     expect(byFullName.get(key(4))).toMatchObject({
       otherName: "@cy",
-      aliases: expect.arrayContaining(["Cy Test", "cy"]),
+      // The display name still finds them under a full-name label.
+      aliases: expect.arrayContaining(["Cy Test", "cy", "Cyan"]),
     });
   } finally {
     setNamePreference("username");
@@ -369,6 +374,9 @@ it("matches kind:0's own handle only when no verified profile overrides it", () 
   );
   expect(found.get(key(2))?.aliases).toContain("jdoe");
   expect(found.get(key(4))?.aliases).not.toContain("squat");
+  // Only a verified username can lead (README section 4 rule 3).
+  expect(found.get(key(2))).not.toHaveProperty("username");
+  expect(found.get(key(4))?.username).toBe("cy");
 });
 
 it("holds an agent from another community for every name its row has without the directory", () => {

@@ -302,7 +302,7 @@ export function useFloatingActionBar(
     const scroller = messageActionScroller(row);
     let header: HTMLElement | null = null;
     const threadRoot =
-      row.parentElement?.matches("[data-thread-rows] > [data-message-id]") ??
+      row.parentElement?.matches("[data-thread-root] > [data-message-id]") ??
       false;
     const workspaceSelector = "[data-main-workspace], [data-panel-workspace]";
     const workspace = row.closest(workspaceSelector);
@@ -503,12 +503,12 @@ export function useFloatingActionBar(
         ? rowBounds.top + overlap
         : whole.top + aboveOverlap;
       const abovePaintedTop = aboveTop - height;
-      // Thread roots nest below the sticky header. A Compact byline can scroll
-      // away while its payload stays visible, so its actions need the same boundary.
-      const nested =
-        threadRoot &&
-        !!viewport &&
-        abovePaintedTop < clipTop + height + overlap;
+      // The thread history leaves headroom above the root, so its bar sits above
+      // the message like any other. Only once that placement would clip under
+      // the pane header does the root's bar nest inside it. A Compact byline can
+      // scroll away while its payload stays visible, so its actions need the same
+      // boundary.
+      const nested = threadRoot && !!viewport && abovePaintedTop < clipTop;
       const headerClipped = !!headerBounds && abovePaintedTop < clipTop;
       const compactClipped = compact && !!viewport && abovePaintedTop < clipTop;
       if (headerClipped && whole.bottom - clipTop < height) {
@@ -661,11 +661,15 @@ export function useFloatingActionBar(
       const canScrollY =
         (dy < 0 && scroller.scrollTop > 0) ||
         (dy > 0 && scroller.scrollTop < maxTop - 0.5);
-      const maxLeft = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
-      const canScrollX =
-        maxLeft > 1 &&
-        ((dx < 0 && scroller.scrollLeft > 0) ||
-          (dx > 0 && scroller.scrollLeft < maxLeft - 0.5));
+      const range = scroller.scrollWidth - scroller.clientWidth;
+      let canScrollX = false;
+      if (dx !== 0 && range > 1) {
+        // RTL scrollLeft runs from zero to -range. Normalize only the edge
+        // check because scrollBy takes the original physical wheel delta.
+        const sign = getComputedStyle(scroller).direction === "rtl" ? -1 : 1;
+        const offset = sign * scroller.scrollLeft;
+        canScrollX = sign * dx < 0 ? offset > 0 : offset < range - 0.5;
+      }
       if (!canScrollY && !canScrollX) return;
       event.preventDefault();
       scroller.scrollBy({

@@ -29,7 +29,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { selectProfiles } from "../../features/relay/profile-selection";
+import { useProfiles } from "../../features/relay/react";
 import type { Profile } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import type {
@@ -45,7 +45,8 @@ import { AgentActivityRow } from "../../features/agents/AgentActivityRow";
 import { workingAgentDetails } from "./working-agents";
 import { isSteppingConversation } from "./conversation-rows";
 import { avatarMedia } from "../../shared/avatar-source";
-import { incompletePreview } from "../inbox/InboxRow";
+import { incompletePreview, RowPreviewText } from "../inbox/InboxRow";
+import { withMentionedIds } from "../../features/messages/PreviewText";
 import { shortRelativeTimestamp } from "../../shared/relative-timestamp";
 
 const workingDuration = (startedAt: number, now: number) => {
@@ -56,6 +57,7 @@ const workingDuration = (startedAt: number, now: number) => {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m ${seconds % 60}s`;
 };
 const noSubscribe = () => () => {};
+const noMentions = { content: "", mentions: [] };
 
 function ActivityRow({
   item,
@@ -76,17 +78,10 @@ function ActivityRow({
   onOpen(): void;
   read(): Promise<unknown>;
 }) {
-  const selection = useMemo(
-    () =>
-      selectProfiles(session.profiles, [item.workflowOwnerId ?? item.authorId]),
-    [session.profiles, item.authorId, item.workflowOwnerId],
-  );
-  const profiles = useSyncExternalStore(
-    selection.subscribe,
-    selection.snapshot,
-    selection.snapshot,
-  );
   const displayId = item.workflowOwnerId ?? item.authorId;
+  const profiles = useProfiles(session.profiles, [displayId], {
+    ensure: false,
+  });
   const profile = profiles.get(displayId);
   const resolveName = useChannelIdentityNames(session, item.channelId);
   const resolved = resolveName(
@@ -99,7 +94,8 @@ function ActivityRow({
     session.inboxFeed.snapshot,
     session.inboxFeed.snapshot,
   );
-  const preview = incompletePreview(feed, [previewId]) ?? item.preview;
+  const incomplete = incompletePreview(feed, [previewId]);
+  const descriptionId = useId();
   const isAgent =
     agents.includes(item.authorId) ||
     !!profile?.isAgent ||
@@ -128,7 +124,9 @@ function ActivityRow({
       >
         <NavigationItem
           type="button"
-          aria-label={`Open unread ${noun} from ${name}: ${preview}`}
+          aria-label={`Open unread ${noun} from ${name}`}
+          // The preview as shown, so its mention chips read by their names.
+          aria-describedby={descriptionId}
           onClick={onOpen}
           icon={
             item.workflowOwnerId ? (
@@ -155,7 +153,23 @@ function ActivityRow({
                   {shortRelativeTimestamp(item.createdAt)}
                 </span>
               </span>
-              <span className={styles.activityItemPreview}>{preview}</span>
+              <span id={descriptionId} className={styles.activityItemPreview}>
+                {incomplete ?? (
+                  <RowPreviewText
+                    message={{
+                      messageId:
+                        "messageId" in item
+                          ? item.messageId
+                          : item.latestMessageId,
+                      channelId: item.channelId,
+                      authorId: item.authorId,
+                      content: item.preview,
+                    }}
+                    mentions={item.previewMentions ?? noMentions}
+                    session={session}
+                  />
+                )}
+              </span>
             </span>
           }
           trailing={
@@ -190,6 +204,8 @@ type ChannelActivityPopoverProps = {
   session: RelaySession;
   channelId: string;
   channelName: string;
+  /** Scope hover activity to one thread instead of the whole channel. */
+  threadRootId?: string | undefined;
   trigger: ReactElement;
   agents?: readonly string[] | undefined;
   agentProfiles?: ReadonlyMap<string, Profile> | undefined;
@@ -240,26 +256,6 @@ type ActivityPopoverHost = {
 const ActivityPopoverHostContext = createContext<
   ActivityPopoverHost | undefined
 >(undefined);
-
-function ensureActivityProfiles(
-  session: RelaySession,
-  items: readonly ThreadActivityItem[],
-  mentions: readonly MentionActivityItem[],
-) {
-  if (!items.length && !mentions.length) return;
-  void session.profiles
-    .ensure(
-      [
-        ...new Set(
-          [...mentions, ...items].map(
-            ({ authorId, workflowOwnerId }) => workflowOwnerId ?? authorId,
-          ),
-        ),
-      ],
-      "background",
-    )
-    .catch(() => {});
-}
 
 /**
  * Hosts a single Base UI PopoverRoot for every ChannelActivityPopover inside
@@ -456,8 +452,6 @@ function SharedActivityPopover({ host }: { host: ActivityPopoverHost }) {
         setOpen(next);
         if (next) {
           handoff.current = false;
-          if (entry)
-            ensureActivityProfiles(entry.session, entry.items, entry.mentions);
           // Only manually focus on press→press switches; hover→press enables
           // FloatingFocusManager so Base UI's native initialFocus handles it.
           if (
@@ -542,6 +536,7 @@ function HostedChannelActivityPopover({
   session,
   channelId,
   channelName,
+  threadRootId,
   trigger,
   agents,
   agentProfiles,
@@ -565,8 +560,18 @@ function HostedChannelActivityPopover({
     [session, channelId],
   );
   const snapshot = useSyncExternalStore(subscribe, get, get);
-  const items = snapshot.items ?? [];
-  const mentions = snapshot.mentions ?? [];
+  const items = useMemo(() => {
+    const all = snapshot.items ?? [];
+    return threadRootId
+      ? all.filter((item) => item.rootId === threadRootId)
+      : all;
+  }, [snapshot.items, threadRootId]);
+  const mentions = useMemo(() => {
+    const all = snapshot.mentions ?? [];
+    return threadRootId
+      ? all.filter((mention) => mention.messageId === threadRootId)
+      : all;
+  }, [snapshot.mentions, threadRootId]);
   const activeAgents = agents ?? [];
   const unread = items.length + mentions.length;
   const hasActivity = unread > 0 || activeAgents.length > 0;
@@ -719,6 +724,27 @@ const ActivityPopupBody = memo(function ActivityPopupBody({
     label?: string;
   } | null)[];
   const keyLabels = publicKeyLabels(activeAgents);
+  // While open, read the people its rows name: authors and the identities
+  // their previews bind, also for rows that arrive or fold while it is open.
+  const rows = [...mentions, ...items];
+  const profileIds = rows.length
+    ? JSON.stringify(
+        withMentionedIds(
+          rows.map(
+            ({ authorId, workflowOwnerId }) => workflowOwnerId ?? authorId,
+          ),
+          rows.flatMap(({ previewMentions }) =>
+            previewMentions ? [previewMentions] : [],
+          ),
+        ),
+      )
+    : "";
+  useEffect(() => {
+    if (!profileIds) return;
+    void session.profiles
+      .ensure(JSON.parse(profileIds) as string[], "background")
+      .catch(() => {});
+  }, [session, profileIds]);
   return (
     <div className={activityStyles.activityList}>
       {stale && <p className={styles.activityStale}>May be out of date</p>}
@@ -806,14 +832,17 @@ const ActivityPopupBody = memo(function ActivityPopupBody({
                 onOpenThread(item);
               }}
               read={() =>
-                session.unread.markThrough(
+                session.unread.markReadThrough([
                   {
-                    kind: "thread",
-                    channelId: item.channelId,
-                    rootId: item.rootId,
+                    target: {
+                      kind: "thread",
+                      channelId: item.channelId,
+                      rootId: item.rootId,
+                    },
+                    messageId: item.latestMessageId,
+                    wholeItem: true,
                   },
-                  item.latestMessageId,
-                )
+                ])
               }
             />
           ))}

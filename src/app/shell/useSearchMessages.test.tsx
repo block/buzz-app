@@ -7,6 +7,7 @@ import {
   keypair,
   message,
   metadata,
+  ownedProfile,
   roster,
   scriptedTransport,
   signed,
@@ -315,6 +316,82 @@ it("marks hits that mention the viewer, as unread counts them", async () => {
   }
 });
 
+it("shows each hit's latest edit by someone who may edit it", async () => {
+  const viewer = keypair();
+  const author = keypair();
+  const bot = keypair();
+  const relay = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const friday = message(author, "crew", "deploy Friday", 1700000003);
+  const kept = message(author, "crew", "deploy kept", 1700000002);
+  const agent = signed(author, {
+    kind: 40002,
+    content: JSON.stringify({ content: "deploy draft" }),
+    created_at: 1700000001,
+    tags: [["h", "crew"]],
+  });
+  const output = message(bot, "crew", "deploy token", 1700000000);
+  const edit = (
+    by: typeof author,
+    target: { id: string },
+    content: string,
+    created_at: number,
+  ) =>
+    signed(by, {
+      kind: 40003,
+      content,
+      created_at,
+      tags: [
+        ["h", "crew"],
+        ["e", target.id],
+      ],
+    });
+  const stored = [
+    metadata(relay, "crew", "crew"),
+    roster(relay, "crew", [viewer.pubkey, author.pubkey]),
+    edit(author, friday, "deploy Monday", 1700000020),
+    edit(author, friday, "deploy Sunday", 1700000010),
+    edit(viewer, kept, "deploy hijacked", 1700000020),
+    edit(author, agent, "deploy final", 1700000020),
+    // The bot's owner, known only from its profile, which isn't loaded yet.
+    edit(viewer, output, "deploy done", 1700000020),
+    eventDto(await ownedProfile(bot, viewer)),
+  ];
+  const owner = createRelaySession({
+    ...wire.transport,
+    query(filters, signal) {
+      if (filters.some((filter) => filter.kinds?.includes(9)))
+        return wire.transport.query(filters, signal);
+      return Promise.resolve(
+        stored.filter((event) =>
+          filters.some((filter) => filter.kinds?.includes(event.kind)),
+        ),
+      );
+    },
+  });
+  try {
+    owner.session.channels.ensureList();
+    await waitFor(() =>
+      expect(owner.session.channels.get?.("crew")).toBeDefined(),
+    );
+    const { result } = renderHook(() =>
+      useSearchMessages(owner.session, "deploy"),
+    );
+    await waitFor(() => expect(wire.pending).toHaveLength(1));
+    await act(async () => wire.next().respond([friday, kept, agent, output]));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.messages.map(({ text }) => text)).toEqual([
+      "deploy Monday",
+      "deploy kept",
+      "deploy final",
+      "deploy done",
+    ]);
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
 it("shows one page when the wider first read exceeds the read budget", async () => {
   const viewer = keypair();
   const relay = keypair();
@@ -504,6 +581,72 @@ it("reads on past hits a constraint drops, until a page is filled", async () => 
       "deploy https://example.com",
     ]);
     expect(result.current.hasMore).toBe(false);
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});
+
+it("judges has:link by a hit's latest edit", async () => {
+  const viewer = keypair();
+  const relay = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const added = message(viewer, "crew", "deploy notes", 1700000002);
+  const removed = message(
+    viewer,
+    "crew",
+    "deploy https://example.com",
+    1700000001,
+  );
+  const edit = (target: { id: string }, content: string) =>
+    signed(viewer, {
+      kind: 40003,
+      content,
+      created_at: 1700000010,
+      tags: [
+        ["h", "crew"],
+        ["e", target.id],
+      ],
+    });
+  const stored = [
+    metadata(relay, "crew", "crew"),
+    roster(relay, "crew", [viewer.pubkey]),
+    edit(added, "deploy https://example.com/notes"),
+    edit(removed, "deploy, link taken out"),
+  ];
+  const owner = createRelaySession({
+    ...wire.transport,
+    query(filters, signal) {
+      if (filters.some((filter) => filter.kinds?.includes(9)))
+        return wire.transport.query(filters, signal);
+      return Promise.resolve(
+        stored.filter((event) =>
+          filters.some((filter) => filter.kinds?.includes(event.kind)),
+        ),
+      );
+    },
+  });
+  try {
+    owner.session.channels.ensureList();
+    await waitFor(() =>
+      expect(owner.session.channels.get?.("crew")).toBeDefined(),
+    );
+    const { result } = renderHook(() =>
+      useSearchMessages(
+        owner.session,
+        "in:crew deploy",
+        undefined,
+        "crew",
+        undefined,
+        "relevance",
+        1,
+        { ...noConstraints, link: true },
+      ),
+    );
+    await waitFor(() => expect(wire.pending).toHaveLength(1));
+    await act(async () => wire.next().respond([added, removed]));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.messages.map(({ id }) => id)).toEqual([added.id]);
   } finally {
     cleanup();
     owner.dispose();

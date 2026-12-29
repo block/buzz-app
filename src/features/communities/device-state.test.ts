@@ -12,6 +12,8 @@ import { repositoriesKey } from "./repositories";
 const relay = vi.hoisted(() => ({
   calls: [] as unknown[][],
   fail: new Map<string, Error>(),
+  /** What the usage purge waits for. */
+  hold: undefined as Promise<void> | undefined,
 }));
 const record = (...call: unknown[]) => {
   relay.calls.push(call);
@@ -46,7 +48,7 @@ vi.mock("../agents/session-usage", () => ({
   purgeUsageCache: (scope: string) =>
     typeof indexedDB === "undefined"
       ? Promise.resolve()
-      : record("usage", scope),
+      : record("usage", scope).then(() => relay.hold),
 }));
 
 vi.mock("../messages/solo-model-picks-storage", () => ({
@@ -80,6 +82,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   relay.calls.splice(0);
   relay.fail.clear();
+  relay.hold = undefined;
 });
 
 it("forgets every store partitioned to the left community and viewer, and nothing else", async () => {
@@ -180,6 +183,25 @@ it("purges the relay's heads, read state and outbox for the exact partition, in 
   ]);
 });
 
+it("purges the rest without waiting for the usage purge", async () => {
+  vi.stubGlobal("indexedDB", {});
+  let release = () => {};
+  relay.hold = new Promise((resolve) => {
+    release = resolve;
+  });
+  const purged = vi.fn();
+  void purgeCommunityDeviceState(origin, viewer).then(purged);
+  await vi.waitFor(() =>
+    expect(relay.calls).toContainEqual([
+      "model choices",
+      `${origin}:${viewer}`,
+    ]),
+  );
+  expect(purged).not.toHaveBeenCalled();
+  release();
+  await vi.waitFor(() => expect(purged).toHaveBeenCalledWith([]));
+});
+
 it("skips the head cache without IndexedDB and still purges the other relay stores", async () => {
   expect(await purgeCommunityDeviceState(origin, viewer)).toEqual([]);
   expect(relay.calls).toEqual([
@@ -235,9 +257,11 @@ it("reports each failed relay store by name, closes heads and still clears the o
   ]);
 });
 
-it("leave purges retained tab visit addresses before same-window rejoin and rejects late writes", async () => {
+it("leave purges saved tabs and their visits before same-window rejoin and rejects late writes", async () => {
   const left = `https://${crypto.randomUUID()}.example`;
   const scope = `${left}:${viewer}`;
+  const root = "1".repeat(64);
+  const late = "2".repeat(64);
   const mount = (scope: string, account = viewer) =>
     renderHook(() =>
       useChannelTabState({ scope, viewer: account } as RelaySession, "alpha"),
@@ -253,40 +277,42 @@ it("leave purges retained tab visit addresses before same-window rejoin and reje
       });
       hook.result.current.enterVisit("thread:thread", {
         channelId: "alpha",
-        messageId: "reply",
-        rootId: "verified",
+        messageId: root,
+        rootId: root,
       });
     });
   expect(await purgeCommunityDeviceState(left, viewer)).toEqual([]);
-  act(() =>
+  act(() => {
     old.result.current.enterVisit("late:detail", undefined, true, {
       channelId: "alpha",
       target: "nostr:profile",
-    }),
-  );
+    });
+    old.result.current.openThreadTab("alpha", late, late);
+  });
   const rejoined = mount(scope);
+  expect(rejoined.result.current.tabs).toEqual([]);
   expect(
     rejoined.result.current.detailVisits("alpha", "nostr:profile"),
   ).toEqual([]);
-  expect(rejoined.result.current.threadVisits("alpha", "verified")).toEqual([]);
+  expect(rejoined.result.current.threadVisits("alpha", root)).toEqual([]);
   act(() => rejoined.result.current.select("new-selection"));
   // A further successor must not rediscover metadata in the purged old store.
   const successor = mount(scope);
+  expect(successor.result.current.tabs).toEqual([]);
   expect(
     successor.result.current.detailVisits("alpha", "nostr:profile"),
   ).toEqual([]);
-  expect(successor.result.current.threadVisits("alpha", "verified")).toEqual(
-    [],
-  );
+  expect(successor.result.current.threadVisits("alpha", root)).toEqual([]);
   for (const [partition, account] of [
     [`${left}:${other}`, other],
     [`${kept}:${viewer}`, viewer],
   ] as const) {
     const retained = mount(partition, account);
+    expect(retained.result.current.tabs).toMatchObject([{ messageId: root }]);
     expect(
       retained.result.current.detailVisits("alpha", "nostr:profile"),
     ).toEqual(["profile"]);
-    expect(retained.result.current.threadVisits("alpha", "verified")).toEqual([
+    expect(retained.result.current.threadVisits("alpha", root)).toEqual([
       "thread",
     ]);
   }

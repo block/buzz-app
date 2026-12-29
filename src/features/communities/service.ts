@@ -20,7 +20,14 @@ import {
   RelayPolicyError,
 } from "./destination";
 import { purgeCommunityDeviceState, type PurgeFailure } from "./device-state";
-import { fetchCommunityPresentation } from "./community-icon";
+import {
+  fetchCommunityPresentation,
+  forgetPublicRelayInfo,
+} from "./community-icon";
+import type {
+  ShadowBadgeGates,
+  ShadowReportRegistry,
+} from "../relay/activity-shadow";
 import type { QuietAgentRegistry } from "../relay/quiet-agents";
 import {
   emptySync,
@@ -106,6 +113,8 @@ export function createCommunities(
   verifyStored?: ReadTransport["verifyStored"],
   askAgain?: (relay: string) => Promise<void>,
   quietAgents?: QuietAgentRegistry,
+  shadowReports?: ShadowReportRegistry,
+  badgeGates?: ShadowBadgeGates,
 ) {
   const connect = live
     ? (id: string, signal: AbortSignal) =>
@@ -241,6 +250,8 @@ export function createCommunities(
         verifyStored,
         askAgain,
         quietAgents,
+        shadowReports,
+        badgeGates,
       );
       sessions.set(id, session);
       sessionScopes.set(id, scope);
@@ -593,6 +604,7 @@ export function createCommunities(
         id: communityDestination(membership.id).id,
       };
       presentations.delete(membership.id);
+      forgetPublicRelayInfo(membership.id);
       membershipVersions.set(
         membership.id,
         (membershipVersions.get(membership.id) ?? 0) + 1,
@@ -654,6 +666,7 @@ export function createCommunities(
       );
       // Fence metadata responses for the old membership, including remove/rejoin.
       presentations.delete(id);
+      forgetPublicRelayInfo(id);
       membershipVersions.set(id, (membershipVersions.get(id) ?? 0) + 1);
       refreshPresentation();
       closed.delete(id);

@@ -37,6 +37,7 @@ import {
   type ReactNode,
 } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { agentAvatars } from "../../features/agents/avatar-packs";
 import type {
   Agent,
   AgentCreateProps,
@@ -432,6 +433,7 @@ function setup(
     interruptible: () => false,
     hostedInstructions: () => undefined,
     hostedAttention: () => undefined,
+    callHostedTool: () => Promise.reject(new Error("unused")),
     interrupt: vi.fn(async () => false),
     assignConversationFolder: vi.fn(async () => "/folder"),
     conversationFolder: () => undefined,
@@ -3239,6 +3241,49 @@ it("offers an open new team hosted agents once its community is known to sync te
   expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Crew");
 });
 
+it("lists a team's members missing from the owner's agents, so each can be removed", async () => {
+  const user = userEvent.setup();
+  const ada = agent("Ada", 1);
+  const bo: Agent = { ...agent("Bo", 2), place: "elsewhere" };
+  const deleted = "3".repeat(64);
+  // Taken out of this community, and still in another.
+  const left = "4".repeat(64);
+  const team = {
+    id: "crew",
+    name: "Crew",
+    instructions: "",
+    members: [ada.pubkey, bo.pubkey, deleted, left],
+    revision: "1",
+  };
+  const { agents, change } = setup([ada, bo], { teams: [team] });
+  agents.memberships.mockImplementation((pubkey) =>
+    pubkey === left
+      ? [{ key: left, origin: "https://other.example", connected: true }]
+      : [],
+  );
+  await user.click(screen.getByRole("tab", { name: "Your teams" }));
+  await user.click(screen.getByRole("button", { name: "Crew" }));
+  expect(screen.getByRole("checkbox", { name: "Bo" })).toBeChecked();
+  expect(
+    screen.queryByText(/in your other communities/),
+  ).not.toBeInTheDocument();
+  const gone = screen.getAllByRole("checkbox", { name: /^npub/ });
+  expect(gone).toHaveLength(2);
+  // Not said to be missing until the agent records are read.
+  act(() => change({ syncsTeams: true }));
+  expect(screen.queryByText("Not in your agents list")).not.toBeInTheDocument();
+  act(() => change({ agentsRead: true }));
+  for (const member of gone) {
+    expect(member).toBeChecked();
+    expect(member).toHaveAccessibleDescription("Not in your agents list");
+    await user.click(member);
+  }
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(agents.saveTeam).toHaveBeenLastCalledWith(
+    expect.objectContaining({ opened: team, members: [ada.pubkey, bo.pubkey] }),
+  );
+});
+
 it("closes the team editor when leaving Your teams", async () => {
   const user = userEvent.setup();
   const { agents } = setup([agent("Ada", 1)]);
@@ -4841,6 +4886,45 @@ it("shows the archive notice for your agent that runs on another device", async 
   } finally {
     view.unmount();
     archive.dispose();
+  }
+});
+
+it("plays an agent's animated picture once when its preview opens, and again when pointed at", () => {
+  const load = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  const pause = vi
+    .spyOn(HTMLMediaElement.prototype, "pause")
+    .mockImplementation(() => {});
+  vi.useFakeTimers();
+  try {
+    setup([
+      {
+        ...agent("Ada", 1),
+        place: "elsewhere",
+        picture: agentAvatars[0]?.url ?? "",
+      },
+    ]);
+    const grid = screen.getByRole("grid", { name: "Agents" });
+    fireEvent.click(within(grid).getByText("Ada"));
+    const preview = screen.getByRole("region", { name: "Agent profile" });
+    const opening = preview.querySelector("video");
+    const portrait = opening?.closest("span");
+    if (!opening || !portrait) throw new Error("Missing opening play");
+    Object.defineProperty(opening, "duration", { value: 10 });
+    fireEvent.playing(opening);
+    // Pointing at it meanwhile, then leaving, changes nothing.
+    fireEvent.pointerEnter(portrait);
+    fireEvent.pointerLeave(portrait);
+    act(() => vi.advanceTimersByTime(4_999));
+    expect(preview.querySelectorAll("video")).toHaveLength(1);
+    expect(opening).toHaveAttribute("data-phase", "playing");
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(preview.querySelector("video")).toBeNull();
+    fireEvent.pointerEnter(portrait);
+    expect(preview.querySelectorAll("video")).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+    load.mockRestore();
+    pause.mockRestore();
   }
 });
 
@@ -7141,6 +7225,78 @@ describe("team editor visits", () => {
     expect(screen.queryByRole("form", { name: "Edit Crew" })).toBeNull();
     show(at(visit, "team"));
     expect(screen.getByRole("form", { name: "Edit Crew" })).toBeInTheDocument();
+  });
+
+  it("opens on Your teams when routed to the tab", () => {
+    setup([agent("Ada", 1)], {
+      teams: [crew("r1", "Hi.")],
+      page: at(
+        { ...page, route: { version: 1, params: { tab: "teams" } } },
+        "teams",
+      ),
+    });
+    expect(screen.getByRole("tab", { name: "Your teams" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByRole("list", { name: "Teams" })).toBeInTheDocument();
+  });
+
+  it("opens an agent on its Memory tab when routed there", () => {
+    const ada = agent("Ada", 1);
+    setup([ada], {
+      page: at(
+        {
+          ...page,
+          route: { version: 1, params: { agent: ada.pubkey, tab: "memory" } },
+        },
+        "memory",
+      ),
+    });
+    expect(screen.getByRole("tab", { name: "Memory" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  });
+
+  it("asks before an agent's visit discards another agent's unsaved settings", async () => {
+    const user = userEvent.setup();
+    const ada = agent("Ada", 1);
+    const bo = agent("Bo", 2);
+    const memory = {
+      ...page,
+      route: { version: 1, params: { agent: ada.pubkey, tab: "memory" } },
+    } as const;
+    const view = setup([ada, bo], {
+      dirtySettings: true,
+      page: at(memory, "memory"),
+    });
+    const show = (where: ReturnType<typeof at>) =>
+      view.rerender(
+        <AgentsPage agents={view.agents} relay={view.relay} {...where} />,
+      );
+    await user.click(
+      within(screen.getByRole("grid", { name: "Agents" })).getByText("Bo"),
+    );
+    await user.click(screen.getByRole("tab", { name: "Identity" }));
+    await user.type(screen.getByRole("textbox", { name: "Reply" }), "!");
+    // Back to Ada's Memory tab asks; Keep editing stays on Bo's edit.
+    show(at(memory, "memory-back"));
+    await user.click(
+      within(
+        await screen.findByRole("alertdialog", { name: "Discard changes?" }),
+      ).getByRole("button", { name: "Keep editing" }),
+    );
+    expect(screen.getByRole("textbox", { name: "Reply" })).toHaveValue(
+      "Bo says hi!",
+    );
+    show(at(memory, "memory-again"));
+    await user.click(
+      within(
+        await screen.findByRole("alertdialog", { name: "Discard changes?" }),
+      ).getByRole("button", { name: "Discard changes" }),
+    );
+    expect(screen.getByRole("heading", { name: "Ada" })).toBeInTheDocument();
   });
 
   it("ends the team's visit when its editor closes", async () => {

@@ -395,9 +395,10 @@ function Details({ backup }: { backup: BackupDto }) {
               <p className="text-body-sm text-secondary">
                 If verify failed only on git repositories, the backup still
                 restores; those repositories come back as broken as they were.
-                Restore runs offline, on the same Buzz version that made the
-                backup ({backup.buzzVersion}). On Compose, the command verifies
-                the backup, asks before deleting the bundled database, object
+                Restore runs offline. The relay's database schema must match the
+                backup's, so the safest choice is the Buzz version that made it
+                ({backup.buzzVersion}). On Compose, the command verifies the
+                backup, asks before deleting the bundled database, object
                 storage and Redis data, then restores and starts the relay. On
                 Helm, provide an empty database and bucket; the first upgrade
                 stops the relay and returns once the restore Job finishes. Run

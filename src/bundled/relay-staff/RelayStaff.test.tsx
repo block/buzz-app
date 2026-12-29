@@ -4279,6 +4279,6 @@ it("a backup's details show its manifest, findings and restore commands", async 
     "./run.sh restore 20261229T224500Z",
   );
   expect(
-    screen.getByText(/same Buzz version that made the\s+backup \(1.2.3\)/),
+    screen.getByText(/Buzz version that\s+made it \(1.2.3\)/),
   ).toBeInTheDocument();
 });

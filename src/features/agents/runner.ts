@@ -6976,6 +6976,26 @@ export class AgentRunners {
     });
     runner.working++;
     this.noteWorking();
+    /** Whether the stopping host cut this mention off, asked once it left
+     * `running`: its runner outlives the shutdown grace, in which harnesses
+     * report. "resume" when it is kept to resume at the next start: still
+     * saved and not yet resumed once. */
+    const hostStop = (): HostStop | undefined => {
+      if (
+        !this.hostStopping ||
+        this.host.agent(runner.key) ||
+        trigger.type !== "mention" ||
+        ownerStopped
+      )
+        return undefined;
+      return this.keepingInterrupted &&
+        resumable &&
+        !resumed &&
+        this.turns[runner.key]?.[resumable] !== undefined &&
+        this.autoResumable(agent, trigger.event)
+        ? "resume"
+        : "warn";
+    };
     const stop = (switched = false) => {
       if (holds < 0) return;
       holds = -1;
@@ -6993,6 +7013,9 @@ export class AgentRunners {
         !ownerStopped;
       if (switched && mentionId)
         this.leave(runner.key, mentionId, entry(!!job.nativePlacement));
+      // A mention the host said to send again never runs again on its own.
+      else if (resumable && hostStop() === "warn")
+        this.unmark(runner.key, [resumable]);
       else if (resumable && signedOut && !outcome.ok) {
         this.keepSignedOut(runner.key, resumable);
         if (givenAgain) this.noteFailedAgain(runner.key, resumable);
@@ -7163,26 +7186,7 @@ export class AgentRunners {
         return resumable ? this.unmark(runner.key, [resumable]) : undefined;
       },
       undelivered: () => undelivered,
-      /** Whether the stopping host cut this mention off, asked once it left
-       * `running`: its runner outlives the shutdown grace, in which harnesses
-       * report. "resume" when it is kept to resume at the next start: still
-       * saved and not yet resumed once. */
-      hostStop: (): HostStop | undefined => {
-        if (
-          !this.hostStopping ||
-          this.host.agent(runner.key) ||
-          trigger.type !== "mention" ||
-          ownerStopped
-        )
-          return undefined;
-        return this.keepingInterrupted &&
-          resumable &&
-          !resumed &&
-          this.turns[runner.key]?.[resumable] !== undefined &&
-          this.autoResumable(agent, trigger.event)
-          ? "resume"
-          : "warn";
-      },
+      hostStop,
       /** Settles once the run and all it handed off have, or it is retired. */
       settled,
       hold(pending: PromiseLike<unknown>) {

@@ -1032,6 +1032,7 @@ type Ending =
   | "cut off in grace"
   | "failed in grace"
   | "stopped in grace"
+  | "crashed"
   | "stopped, crashed";
 
 /** A host resuming without asking, on a state file, runs A while B waits,
@@ -1156,7 +1157,12 @@ async function restartedHost(
   await settle();
   expect(ids(first.run)).toEqual(["a"]);
   let restartPath = path;
-  if (ending === "stopped, crashed") {
+  if (ending === "crashed") {
+    // The file as a crash leaves it, with A and B saved.
+    restartPath = `${path}.crashed`;
+    await copyFile(path, restartPath);
+    await first.ctx.fiber.dispose();
+  } else if (ending === "stopped, crashed") {
     const [work] = first.activity.reader.work();
     if (work) await first.activity.reader.interrupt?.(work);
     // The file as the crash leaves it, the moment Stop answered.
@@ -1288,6 +1294,10 @@ it("tells a harness whether its stopping host keeps a mention it cut off", async
   // Auto-resume off: nothing is kept, so its failure posts.
   expect(await restartedHost("failed in grace", false)).toEqual(["c"]);
   expect(keptAnswers.stopping).toBe("warn");
+  // Nor once auto-resume is on again: the host said to send them again.
+  expect(await restartedHost("failed in grace", false, true)).toEqual(["c"]);
+  // A crash said nothing, so they resume once it is on.
+  expect(await restartedHost("crashed", false, true)).toEqual(["a", "b", "c"]);
   // Resumed once and stopped again, it isn't resumed a second time.
   await restartedHost("kept twice");
   expect(keptAnswers.again).toBe("warn");

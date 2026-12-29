@@ -463,7 +463,17 @@ export function NewMessage({
     (id: string, files = true) => {
       if (retired.current === id) return;
       retired.current = id;
-      if (files) clearAttachmentDraft(session, `${scope}:${shownKey.current}`);
+      if (files) {
+        const key = shownKey.current;
+        clearAttachmentDraft(session, `${scope}:${key}`);
+        // Its files, seen without its cleared draft, were kept as an empty
+        // one; left behind, that would stand in for a message still waiting.
+        if (
+          !written({ session, scope, channel: draftChannel }, key) &&
+          readView<unknown>(scope, key, null) !== null
+        )
+          clearView(scope, key);
+      }
       retiring.current = undefined;
       draftEdited(undefined);
       setRecipients([]);
@@ -472,7 +482,7 @@ export function NewMessage({
       setRestoredDraft(undefined);
       setDraftRevision((revision) => revision + 1);
     },
-    [session, scope, draftEdited],
+    [session, scope, draftChannel, draftEdited],
   );
   useLayoutEffect(() => {
     const confirmed = pending && session.directMessages.delivery(pending.id);

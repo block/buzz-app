@@ -1265,6 +1265,90 @@ it("keeps a failed forward while a first send another release left beside it goe
   ).toEqual([failed.id]);
 });
 
+it("restores a waiting forward after the send beside it, with a file, is confirmed across a reopen", async () => {
+  const t = setup();
+  const failed = await failedForward(t);
+  const plain = message(viewer, channel, "From the other release", Date.now(), [
+    [
+      "imeta",
+      `url ${photo.url}`,
+      `m ${photo.type}`,
+      `x ${photo.sha256}`,
+      `size ${photo.size}`,
+      `filename ${photo.name}`,
+    ],
+  ]);
+  await t.storage.save([
+    ...t.records(),
+    {
+      event: plain,
+      signed: plain,
+      delivery: "unknown",
+      error: "Not sent",
+      recovery: {
+        key: "direct-message:new",
+        value: JSON.stringify({
+          people: [{ pubkey: other.pubkey, name: "Avery" }],
+          draft: { text: "From the other release", recipients: [] },
+          files: 1,
+        }),
+      },
+    },
+  ]);
+  const key = `direct-message:draft:${other.pubkey}`;
+  const save = t.storage.save;
+  let release: () => void = () => {};
+  let held = false;
+  t.storage.save = async (records) => {
+    if (
+      !held &&
+      !records.some((item) => item.event.id === plain.id && item.recovery)
+    ) {
+      held = true;
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    }
+    await save(records);
+  };
+  const f = attachable(t);
+  await screen.findByRole("button", { name: "Retry send" });
+  // The file the plain send added, still held for its people.
+  attachmentDraft(
+    f.owner.session,
+    `${scope}:${key}`,
+    channel,
+    true,
+  ).addUploaded(photo);
+  await t.user.click(screen.getByRole("button", { name: "Retry send" }));
+  await waitFor(() => expect(held).toBe(true));
+  f.view.unmount();
+  const again = t.mount(f.owner);
+  await screen.findByRole("button", { name: "Remove Avery" });
+  release();
+  await waitFor(() =>
+    expect(
+      t
+        .records()
+        .filter((item) => item.recovery)
+        .map((item) => item.event.id),
+    ).toEqual([failed.id]),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Remove Avery" }),
+    ).not.toBeInTheDocument(),
+  );
+  again.unmount();
+  // The next open shows the forward that waited, not an empty draft.
+  t.mount(f.owner);
+  await waitFor(() =>
+    expect(readView(scope, key, null)).toMatchObject({
+      firstForward: { version: 1 },
+    }),
+  );
+});
+
 it("keeps both failed sends when a forward added to one can't be queued", async () => {
   const t = setup();
   const { failed, plain } = await besideForward(t);

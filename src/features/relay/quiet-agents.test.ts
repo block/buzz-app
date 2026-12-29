@@ -33,6 +33,7 @@ import {
   applied,
 } from "./activity-relay-fixture";
 import { SOLO_LABEL } from "../solo/labels";
+import { observeCommunityUnread } from "../notifications/community-unread";
 
 const ORIGIN = "https://relay.example.com";
 const owners: ReturnType<typeof createRelaySession>[] = [];
@@ -647,9 +648,27 @@ it("a quiet post cannot bring back a read thread or Solo chat in Activity", asyn
       seenThreads.push(h.unread.activity("room").items?.length ?? 0),
     ),
   );
+  let dot: boolean | undefined;
+  onTestFinished(
+    observeCommunityUnread(
+      h.session,
+      h.viewer.pubkey,
+      ORIGIN,
+      (state) => {
+        dot = state?.unread;
+      },
+      {
+        allows: (target) =>
+          target.kind === "conversation" && target.channelId === "room",
+        subscribe: () => () => {},
+      },
+      { sidebarRows: true },
+    ),
+  );
   expect(unread()).toEqual([]);
   expect(h.unread.activity("room").items).toEqual([]);
   list.set([]);
+  expect(dot).toBe(true);
   expect(seen.at(-1)).toBe(2);
   expect(seenThreads.at(-1)).toBe(1);
   expect(h.unread.activity("room").items).toMatchObject([{ rootId: root.id }]);
@@ -658,6 +677,7 @@ it("a quiet post cannot bring back a read thread or Solo chat in Activity", asyn
     // Until the broadcast loads, its preview ID cannot identify the thread.
     { channelId: "solo", rootId: chat.id },
   ]);
+  expect(dot).toBe(false);
   expect(seen.at(-1)).toBe(0);
   expect(seenThreads.at(-1)).toBe(0);
   expect(h.unread.activity("room").items).toEqual([]);

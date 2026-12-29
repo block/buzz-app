@@ -4213,6 +4213,52 @@ it("a new message resurfacing a hidden unread DM triggers a since read that rest
   expect(dot()).toBe(true);
 });
 
+it("keeps the Dock dot off for a hidden DM's thread and mentions before its visibility loads", async () => {
+  const session = (thread: number) => {
+    const peer = keypair();
+    const viewer = keypair();
+    const mention = ["p", viewer.pubkey];
+    const root = message(viewer, DM_UUID, "root", 11);
+    const reply = message(peer, DM_UUID, "reply", 12, [
+      ["e", root.id, "", "reply"],
+      mention,
+    ]);
+    const top = message(peer, DM_UUID, "top", 13, [mention]);
+    const list = {
+      ...saved(false),
+      rows: [
+        conversationRow(DM_UUID, {
+          kind: "dm",
+          unread: false,
+          preview: top.id,
+        }),
+        threadRow(root.id, DM_UUID, { preview: reply.id }),
+      ],
+      totals: totals({ thread }),
+      mentions: [reply.id, top.id],
+    };
+    const h = setup(memoryStorage(list, CARRIED_FLAGS), "1", peer, viewer, {
+      query: () => Promise.reject(new Error("Unavailable")),
+    });
+    h.receive([
+      roster(h.relayKey, DM_UUID, [viewer.pubkey, peer.pubkey], 10),
+      metadata(h.relayKey, DM_UUID, "dm", 10, [["t", "dm"]]),
+    ]);
+    h.receive([root, reply, top]);
+    expect(needsYou(h.session.unread.rowInbox(), DM_UUID).waiting).toBe(true);
+    return h;
+  };
+  // The relay counts a visible DM's thread, and leaves a hidden one's out.
+  expect(dock(session(1))()).toBe(true);
+  const h = session(0);
+  const dot = dock(h);
+  expect(h.session.channelLifecycle.snapshot().status).toBe("idle");
+  expect(dot()).toBe(false);
+  await h.session.channelLifecycle.refreshVisibility();
+  expect(h.session.channelLifecycle.snapshot().status).toBe("error");
+  expect(dot()).toBe(false);
+});
+
 it("folds hidden-DM visibility changes during interruption and reconnect wait into the jittered catch-up", async () => {
   vi.useFakeTimers();
   const win = new EventTarget();

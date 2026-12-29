@@ -9,7 +9,7 @@ import { rowAttention, rowUnread } from "../relay/unread";
 import type { ReadTarget } from "../relay/read-state-model";
 import type { OpenTarget } from "../navigation/targets";
 import type { ActivityState } from "../relay/activity-store";
-import { previewMentions } from "../relay/activity-unread";
+import { indexRows, previewMentions } from "../relay/activity-unread";
 import type {
   ActivityRow,
   ActivityTarget,
@@ -312,11 +312,18 @@ export function observeCommunityUnread(
     return relayCount.value;
   };
   /** Whether the sidebar leaves the row out. Known hidden DMs are not saved,
-   * so until they load, a DM unread in the list but not in its total is one. */
+   * so until they load, a DM is one when it or its thread is unread in the
+   * list but not in the total. */
   const rowHidden = (id: string) => {
     if (hidden.has(id)) return true;
     const list = decidingList(session);
-    return list?.totals?.dm === 0 && !!list.rows.get(`dm:${id}`)?.unread;
+    if (!dms.has(id) || !list?.totals) return false;
+    const { conversation, threads } = indexRows(list.rows);
+    return (
+      (list.totals.dm === 0 && !!conversation.get(id)?.unread) ||
+      (list.totals.thread === 0 &&
+        !!threads.get(id)?.some((row) => row.unread && !row.muted))
+    );
   };
   const recount = (watch: Watch) => {
     const snapshot = session.unread.snapshot(watch.target);

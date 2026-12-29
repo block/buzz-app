@@ -159,13 +159,13 @@ const viewedSideTab = (state: State) =>
     : state.selected;
 /** `next`, remembering each tab whose selection it gives up. */
 const withRecent = (previous: State, next: State): State => {
+  if (next === previous) return next;
   const left = [
     ...(next.selected !== previous.selected ? [viewedSideTab(previous)] : []),
     ...(next.mainSelected !== previous.mainSelected
       ? [previous.mainSelected ?? CONVERSATION_TAB]
       : []),
   ];
-  if (!left.length) return next;
   // A closed tab's id returns when its thread reopens, so forget it here.
   const open = new Set(openTabIds(next));
   const recent = new Set([...left, ...(previous.recent ?? [])]);

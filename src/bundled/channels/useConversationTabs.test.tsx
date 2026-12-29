@@ -336,8 +336,8 @@ it("closing a tab skips one that closed and reopened behind it", () => {
   const { state, openThread, close, shown } = renderThreadTabs("side");
   openThread("a");
   openThread("b");
-  act(() => state().select("thread:alpha:a"));
   openThread("c");
+  act(() => state().select("thread:alpha:a"));
   close("thread:alpha:c");
   act(() =>
     state().enterVisit("visit:thread", {

@@ -542,8 +542,9 @@ export function NewMessage({
             // draft alone would stand in for the forward then.
             if (
               uploads.length &&
+              // As many as the draft holds: the same file is held once.
               readView<unknown[]>(scope, `${own}:files`, []).length !==
-                uploads.length
+                keptFiles(keeping, own).snapshot().length
             ) {
               clearAttachmentDraft(session, `${scope}:${own}`);
               clearView(scope, own, `${own}:files`);

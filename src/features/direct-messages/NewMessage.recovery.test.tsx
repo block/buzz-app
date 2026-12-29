@@ -1439,6 +1439,25 @@ it("leaves a failed forward to be restored again when its files can't be saved",
   ).toBeNull();
 });
 
+it("gives back once a file a failed forward added twice", async () => {
+  const t = setup();
+  const twice = [
+    "imeta",
+    `url ${photo.url}`,
+    `m ${photo.type}`,
+    `x ${photo.sha256}`,
+    `size ${photo.size}`,
+    `filename ${photo.name}`,
+  ];
+  await failedForward(t, "failed", true, [twice, twice]);
+  attachable(t);
+  expect(
+    await screen.findByRole("button", { name: "Remove photo.png" }),
+  ).toBeVisible();
+  await waitFor(() => expect(send()).toBeEnabled());
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
 it("never sends a failed forward without the message it forwards", async () => {
   const t = setup();
   await failedForward(t, "failed", false);

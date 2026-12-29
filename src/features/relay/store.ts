@@ -3,6 +3,7 @@ import { reactionTarget } from "./reaction-target";
 import {
   channelRowKind,
   rowProfileIds,
+  rowsProfileIds,
   messagePreview,
   viewerMember,
 } from "./membership";
@@ -1342,7 +1343,7 @@ export function createChannelStore(
     liveDelivered = false,
   ) {
     try {
-      const ids = rows.flatMap(rowProfileIds);
+      const ids = rowsProfileIds(rows, directory.queries.limit?.());
       relayDebug("profiles warm", ids.length, "ids");
       await directory.queries.ensure(ids, "background", {
         withStatuses: true,

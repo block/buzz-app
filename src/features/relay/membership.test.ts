@@ -21,9 +21,11 @@ import {
   diffPreview,
   hasMember,
   rowProfileIds,
+  rowsProfileIds,
   rowsProfileKey,
   viewerMember,
 } from "./membership";
+import { profileTarget } from "../profiles/target";
 
 const relay = keypair(),
   viewer = keypair(),
@@ -875,6 +877,31 @@ it("keys the loaded rows by their profile demand, again after a row is replaced 
   expect(rowsProfileKey([replaced, second])).not.toBe(
     rowsProfileKey([first, second]),
   );
+});
+
+it("includes bounded explicit profile links in rowProfileIds and keeps authors ahead of links under limit", () => {
+  const keys = Array.from({ length: 40 }, (_, i) =>
+    (i + 10).toString(16).padStart(64, "0"),
+  );
+  const links = keys.map((k) => `[@U](${profileTarget(k)})`).join(" ");
+  const [linked] = foldMessages("a", relay.pubkey, [
+    message(viewer, "a", links, 10),
+  ]);
+  const [other] = foldMessages("a", relay.pubkey, [
+    message(brain, "a", "plain", 11),
+  ]);
+  assert.exists(linked);
+  assert.exists(other);
+  expect(rowProfileIds(linked)).toEqual([viewer.pubkey, ...keys.slice(0, 32)]);
+  expect(
+    rowProfileIds({
+      ...linked,
+      diff: { filePath: "a.md", truncated: false },
+    }),
+  ).toEqual([viewer.pubkey]);
+  const capped = rowsProfileIds([linked, other], 5);
+  expect(capped).toHaveLength(5);
+  expect(capped.slice(0, 2)).toEqual([viewer.pubkey, brain.pubkey]);
 });
 
 it("finds roster members in frozen and still-changing arrays alike", () => {

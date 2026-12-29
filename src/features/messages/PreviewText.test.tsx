@@ -287,6 +287,29 @@ it("keeps unloaded profile links plain and falls back to the key once unnamed", 
     for (const fn of listeners) fn();
   });
   expect(chips(container)).toEqual(["Bob"]);
+  // Character-reference destinations still resolve through session.names.
+  const encoded = (profileTarget(stranger) ?? "").replace(
+    "nostr:npub1",
+    "&#110;ostr&#58;&#110;pub1",
+  );
+  const encodedBody = `[@Alice](${encoded}) buzz://channel/room`;
+  const disambiguated = {
+    ...liveSession,
+    names: {
+      ...liveSession.names,
+      resolve: (id: string, fallback: string) =>
+        id === stranger ? "Mallory’s Bob" : fallback,
+    },
+  } as unknown as RelaySession;
+  const encodedView = render(
+    <PreviewText
+      text={plainText(encodedBody)}
+      mentions={{ content: encodedBody, mentions: [], edited: true }}
+      session={disambiguated}
+      channelId="channel"
+    />,
+  ).container;
+  expect(chips(encodedView)).toEqual(["Mallory’s Bob"]);
 });
 
 it("keeps the viewer highlight on a thread copy without recipient tags", () => {

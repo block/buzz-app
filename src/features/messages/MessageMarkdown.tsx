@@ -26,8 +26,8 @@ import {
   channelForLink,
   channelLinkLabel,
   emptyReferenceDirectory,
+  explicitProfileLabel,
   ProfileMention,
-  profileLinkChipReady,
   TeamMentionChip,
   useUnnamedProfiles,
 } from "./ReferenceText";
@@ -78,6 +78,7 @@ import {
 import styles from "./Messages.module.css";
 import {
   checkedHandle,
+  mayHaveIdentityLink,
   namedWithoutNotifying,
   profileMentionNames,
   renderedProfileMentionParts,
@@ -679,7 +680,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
     [prepared.content, sourceRow],
   );
   const profiles = participantProfiles ?? directory.profiles;
-  const unnamed = useUnnamedProfiles(session, /nostr|npub1/i.test(row.content));
+  const unnamed = useUnnamedProfiles(session, mayHaveIdentityLink(row.content));
   const protectionKey = inlineProtectionKey(
     sourceRow,
     profiles,
@@ -799,7 +800,12 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
     };
     // Explicit profile links are identity locators, not signed notification intent.
     // Reuse the same control and availability gate as bound prose mentions.
-    const renderProfile = (text: unknown, target: unknown, signed = false) => {
+    const renderProfile = (
+      text: unknown,
+      target: unknown,
+      signed = false,
+      resolvedLabel?: string,
+    ) => {
       if (typeof text !== "string" || typeof target !== "string")
         return undefined;
       const clickable = interactive && !!canOpenLink?.(target);
@@ -813,6 +819,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
           agents={directory.agents}
           viewer={session?.viewer}
           resolveName={resolveName}
+          resolvedLabel={resolvedLabel}
           onOpen={clickable ? onOpenLink : undefined}
           signed={signed}
           handles={frozenHandles}
@@ -850,20 +857,20 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
             : safeLinkUrl(target));
         const targetKey = href ? profileKey(href) : undefined;
         if (href && targetKey) {
-          if (
-            !profileLinkChipReady(
-              targetKey,
-              profiles,
-              directory.agents,
-              resolveName,
-              unnamed,
-            )
-          )
-            return <span>{children}</span>;
+          const resolvedLabel = explicitProfileLabel(
+            targetKey,
+            profiles,
+            directory.agents,
+            resolveName,
+            unnamed,
+          );
+          if (resolvedLabel === undefined) return <span>{children}</span>;
           const label = labelText(children);
           return renderProfile(
             label.startsWith("@") ? label : `@${label}`,
             href,
+            false,
+            resolvedLabel,
           );
         }
         // Folding a linked thumbnail can leave an empty link in the prose.

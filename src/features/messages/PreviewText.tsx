@@ -35,14 +35,15 @@ import type { AgentLibrary } from "../agents/library";
 import {
   checkedHandle,
   checkedNames,
+  mayHaveIdentityLink,
   namedWithoutNotifying,
   profileMentionNames,
 } from "./profile-mentions";
 import {
   channelForLink,
   channelLinkLabel,
+  explicitProfileLabel,
   ProfileMention,
-  profileLinkChipReady,
   type ReferenceChannel,
   TeamMentionChip,
   useReferenceDirectory,
@@ -427,7 +428,7 @@ export function PreviewText({
     hasBuzzLink ? undefined : emptyReferenceScope,
   );
   const mayHaveProfileLink =
-    hasProfileLink || (mayBind && /nostr|npub1/i.test(content));
+    hasProfileLink || (mayBind && mayHaveIdentityLink(content));
   const resolveName = useChannelIdentityNames(
     hasMentions || mayHaveProfileLink ? session : undefined,
     channelId,
@@ -563,18 +564,20 @@ export function PreviewText({
         chip
       );
     }
+    const resolvedLabel =
+      targetKey && !part.signed
+        ? explicitProfileLabel(
+            targetKey,
+            directory.profiles,
+            directory.agents,
+            resolveName,
+            unnamed,
+          )
+        : undefined;
     if (
       !part.target ||
       (!targetKey && !channel) ||
-      (targetKey &&
-        !part.signed &&
-        !profileLinkChipReady(
-          targetKey,
-          directory.profiles,
-          directory.agents,
-          resolveName,
-          unnamed,
-        ))
+      (targetKey && !part.signed && resolvedLabel === undefined)
     )
       return (
         <MatchedLabel key={start} label={part.text} positions={positions} />
@@ -598,6 +601,7 @@ export function PreviewText({
         agents={directory.agents}
         viewer={session?.viewer}
         resolveName={resolveName}
+        resolvedLabel={resolvedLabel}
         signed={!!part.signed}
         reference={!part.quoted && namedWithoutNotifying(mentions, targetKey)}
         media={session?.media}

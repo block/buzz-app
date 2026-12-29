@@ -2000,6 +2000,10 @@ it("keeps unloaded profile links plain in conversations and falls back to the ke
     view.getByRole("button", { name: `View ${unknown.slice(0, 10)} profile` }),
   ).toHaveTextContent(unknown.slice(0, 10));
   expect(view.container).not.toHaveTextContent("Alice");
+  act(() => {
+    unnamed = new Set();
+    for (const fn of listeners) fn();
+  });
   view.rerender(
     renderWith(
       new Map([

@@ -5,6 +5,9 @@ import type {
 } from "./contracts.ts";
 import { hasEventProof, type EventData } from "./events.ts";
 import { objectBody } from "./body.ts";
+import { ByteLru, PROFILE_CACHE_BASE } from "./budget.ts";
+import { MAX_MARKDOWN_LENGTH } from "./message-content.ts";
+import { decode } from "nostr-tools/nip19";
 
 /** Content rows retained by channel history/live windows, not the unread kind set. */
 export const CHANNEL_ROW_KINDS = [9, 40002, 40008, 40099, 48100, 48103];
@@ -59,8 +62,31 @@ export function membershipChange(
     });
 }
 
-/** Shared profile demand includes system actors/subjects without inventing mentions. */
-export function rowProfileIds(row: ChannelMessage): readonly string[] {
+const PROFILE_LINKS_PER_ROW = 32;
+const EXPLICIT_PROFILE_LINK =
+  /nostr:npub1[023456789acdefghjklmnpqrstuvwxyz]{58}(?![023456789acdefghjklmnpqrstuvwxyz])/g;
+// Keep relay/ free of UI target imports (browser-host loads this module in Node).
+const decodedProfileLinks = new ByteLru<string | null>(
+  PROFILE_CACHE_BASE,
+  128 * 1024,
+);
+
+function decodeExplicitProfileKey(target: string): string | undefined {
+  const cached = decodedProfileLinks.get(target);
+  if (cached !== undefined) return cached ?? undefined;
+  let key: string | undefined;
+  try {
+    const decoded = decode(target.slice(6));
+    if (decoded.type === "npub" && /^[0-9a-f]{64}$/.test(decoded.data))
+      key = decoded.data;
+  } catch {
+    key = undefined;
+  }
+  decodedProfileLinks.set(target, key ?? null);
+  return key;
+}
+
+function rowSignedProfileIds(row: ChannelMessage): readonly string[] {
   return row.membership
     ? [row.membership.actor, row.membership.target]
     : [
@@ -72,6 +98,65 @@ export function rowProfileIds(row: ChannelMessage): readonly string[] {
         ...(row.mentionReferences ?? []),
         ...row.participants,
       ];
+}
+
+function rowLinkedProfileIds(
+  row: ChannelMessage,
+  existing: ReadonlySet<string>,
+  cap: number,
+): string[] {
+  if (
+    cap <= 0 ||
+    row.membership ||
+    row.diff ||
+    row.content.length > MAX_MARKDOWN_LENGTH ||
+    !row.content.includes("nostr:npub1")
+  )
+    return [];
+  const added: string[] = [];
+  const seen = new Set(existing);
+  const tried = new Set<string>();
+  for (const [target] of row.content.matchAll(EXPLICIT_PROFILE_LINK)) {
+    if (tried.has(target)) continue;
+    tried.add(target);
+    const id = decodeExplicitProfileKey(target);
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      added.push(id);
+      if (added.length >= cap) break;
+    }
+    if (tried.size >= PROFILE_LINKS_PER_ROW * 4) break;
+  }
+  return added;
+}
+
+/** Shared profile demand includes system actors/subjects and bounded explicit
+ * profile links without inventing mentions. */
+export function rowProfileIds(row: ChannelMessage): readonly string[] {
+  const base = rowSignedProfileIds(row);
+  if (row.membership || row.diff || !row.content.includes("nostr:npub1"))
+    return base;
+  const linked = rowLinkedProfileIds(row, new Set(base), PROFILE_LINKS_PER_ROW);
+  return linked.length ? [...base, ...linked] : base;
+}
+
+/** Profile demand across `rows`, prioritizing authors and signed mentions ahead
+ * of explicit profile links within `limit` so link-heavy rows cannot push a
+ * conversation's profile read over the directory budget. */
+export function rowsProfileIds(
+  rows: readonly ChannelMessage[],
+  limit = PROFILE_CACHE_BASE,
+  extra: readonly string[] = [],
+): string[] {
+  const named = new Set<string>(extra);
+  for (const row of rows)
+    for (const id of rowSignedProfileIds(row)) named.add(id);
+  for (const row of rows) {
+    if (named.size >= limit) break;
+    const room = Math.min(PROFILE_LINKS_PER_ROW, limit - named.size);
+    for (const id of rowLinkedProfileIds(row, named, room)) named.add(id);
+  }
+  return [...named].slice(0, limit);
 }
 
 const profileIdsByRow = new WeakMap<ChannelMessage, readonly string[]>();

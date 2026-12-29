@@ -259,9 +259,6 @@ export function PluginImport({
     setReference(initialGit.reference);
     setOpen(true);
   }, [initialGit, requestSignal]);
-  // Each visit to a link reads its repository only once the user asks.
-  const linkVisit = requestSignal ?? initialGit;
-  const [reviewedLink, setReviewedLink] = useState<typeof linkVisit>();
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [discarding, setDiscarding] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
@@ -279,8 +276,8 @@ export function PluginImport({
   const [abandonable, setAbandonable] = useState(false);
   const mounted = useRef(true);
   const [bound, setBound] = useState<GitPluginInstallRequest>();
-  const awaitingLinkReview =
-    !!initialGit && !bound && reviewedLink !== linkVisit;
+  // A link's repository is read only once the user asks.
+  const linked = !!initialGit && !bound;
   const catalogById = useMemo(
     () => new Map(catalog.plugins.map((item) => [item.manifest.id, item])),
     [catalog.plugins],
@@ -546,18 +543,6 @@ export function PluginImport({
   const updating = !!existing;
   const reviewPreview =
     reviewing && !error && !showUnchanged ? preview : undefined;
-  const gitReview =
-    reviewPreview?.commit &&
-    !updating &&
-    installTargets.length > 0 &&
-    !productDialog
-      ? {
-          repository: reviewPreview.source,
-          reference,
-          commit: reviewPreview.commit,
-          pluginIds: installTargets.map(({ manifest }) => manifest.id),
-        }
-      : undefined;
   const checkoutSummary =
     productDialog && reviewPreview && singleReviewTarget
       ? {
@@ -606,6 +591,17 @@ export function PluginImport({
     pinned && preview && preview.commit?.toLowerCase() !== pinned
       ? "This repository is not at the commit that was requested. Nothing was installed."
       : null;
+  const gitReview =
+    reviewPreview?.commit &&
+    !updating &&
+    installTargets.length > 0 &&
+    !productDialog
+      ? {
+          repository: reviewPreview.source,
+          reference,
+          commit: reviewPreview.commit,
+        }
+      : undefined;
   const candidateDriftError = (
     reviewedCandidate = candidate,
   ): string | null => {
@@ -1643,8 +1639,7 @@ export function PluginImport({
                   onSubmit={(event) => {
                     event.preventDefault();
                     if (!repository.trim()) return;
-                    if (awaitingLinkReview) setReviewedLink(linkVisit);
-                    void loadGit(repository, reference, awaitingLinkReview);
+                    void loadGit(repository, reference, linked);
                   }}
                 >
                   <SettingsGroup layout="form">
@@ -1696,13 +1691,13 @@ export function PluginImport({
                         onChange={(event) => setFolder(event.target.value)}
                       />
                     </Field>
-                    {awaitingLinkReview && (
+                    {linked && (
                       <p className="m-0 wrap-anywhere text-caption text-muted">
                         Repository:{" "}
                         <code className={styles.sourcePath}>{repository}</code>
                       </p>
                     )}
-                    {(bound || linkConstrained || awaitingLinkReview) && (
+                    {(bound || linkConstrained || linked) && (
                       <p className="m-0 wrap-anywhere text-caption text-muted">
                         {bound
                           ? `Opened from ${requester(bound.origin)}. `
@@ -1715,7 +1710,7 @@ export function PluginImport({
                           : ""}
                         {bound
                           ? "Review the source, then choose Find to read it. Nothing is installed until you confirm."
-                          : awaitingLinkReview
+                          : linked
                             ? "Nothing is downloaded until you choose Review plugin."
                             : "Nothing is installed until you confirm."}
                       </p>
@@ -1730,13 +1725,12 @@ export function PluginImport({
                       <Button
                         type="submit"
                         size="sm"
-                        variant={awaitingLinkReview ? "prominent" : "subtle"}
-                        aria-label={
-                          awaitingLinkReview ? undefined : "Find plugins"
-                        }
+                        variant={linked ? "prominent" : "subtle"}
+                        aria-label={linked ? undefined : "Find plugins"}
+                        loading={linked && loading}
                         disabled={blocked || !repository.trim()}
                       >
-                        {awaitingLinkReview ? "Review plugin" : "Find"}
+                        {linked ? "Review plugin" : "Find"}
                       </Button>
                     </div>
                   </SettingsGroup>
@@ -1960,6 +1954,7 @@ export function PluginImport({
                 )}
                 {reviewing &&
                   !productDialog &&
+                  !gitReview &&
                   (requested || pinned) &&
                   preview.commit && (
                     <p className="m-0 break-all text-caption text-muted">

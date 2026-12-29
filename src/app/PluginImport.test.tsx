@@ -610,11 +610,9 @@ it.each([
     fireEvent.click(choice);
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     if (commit) {
-      expect(screen.getByText("Repo owner")).toBeVisible();
-      expect(screen.getByText("example")).toBeVisible();
-      expect(screen.getByText("example.plugin")).toBeVisible();
+      const origin = screen.getByRole("region", { name: "Source" });
+      expect(origin).toHaveTextContent(source.replace("https://", ""));
       expect(screen.queryByRole("link", { name: /on GitHub$/ })).toBeNull();
-      expect(screen.getByRole("button", { name: source })).toBeVisible();
       expect(screen.getByRole("button", { name: commit })).toBeVisible();
     } else {
       expect(screen.queryByText("Example", { exact: true })).toBeNull();
@@ -826,7 +824,9 @@ it("selects multiple plugins with checkboxes and Select all, reviews access toge
     `https://github.com/example/buzz-plugins/tree/${preview.commit}`,
   );
   expect(code).toHaveAttribute("target", "_blank");
-  expect(screen.getByRole("button", { name: preview.source })).toBeVisible();
+  expect(screen.getByRole("region", { name: "Source" })).toHaveTextContent(
+    "example/buzz-plugins on GitHub",
+  );
   expect(screen.getByRole("region", { name: "Computer access" })).toBeVisible();
   expect(
     within(screen.getByRole("region", { name: "Plugin One" })).getByRole(
@@ -3404,7 +3404,7 @@ it.each(["Escape", "Close"])(
   },
 );
 
-it("keeps a manual acquisition protected after returning from a linked preview", async () => {
+it("returns from a linked preview to the link, not to a manual search", async () => {
   let finish!: (preview: ImportPreview) => void;
   const gate = new Promise<ImportPreview>((resolve) => {
     finish = resolve;
@@ -3436,14 +3436,13 @@ it("keeps a manual acquisition protected after returning from a linked preview",
     await userEvent.click(within(review).getByRole("button", { name: "Back" }));
     const dialog = screen.getByRole("dialog", { name: "Add a plugin" });
     await userEvent.click(
-      within(dialog).getByRole("button", { name: "Find plugins" }),
+      within(dialog).getByRole("button", { name: "Review plugin" }),
     );
     await waitFor(() => expect(git).toHaveBeenCalledTimes(2));
     expect(
-      within(dialog).getByRole("button", { name: "Close" }),
-    ).toBeDisabled();
-    fireEvent.keyDown(dialog, { key: "Escape" });
-    expect(dialog).toBeVisible();
+      within(dialog).getByRole("button", { name: "Review plugin" }),
+    ).toHaveAttribute("aria-busy", "true");
+    expect(within(dialog).getByRole("button", { name: "Close" })).toBeEnabled();
   } finally {
     await act(async () => finish(preview));
   }
@@ -3568,7 +3567,7 @@ it("prefills a requested source, reads nothing until Find, and installs only aft
     { commit: pinned },
   );
   expect(screen.getByRole("dialog")).toHaveTextContent(
-    "Commit 0123456789ab (matches the requested commit, verified on v1)",
+    "Branch or tag: v1Commit 01234567",
   );
   expect(installImport).not.toHaveBeenCalled();
   expect(settled).not.toHaveBeenCalled();
@@ -3677,7 +3676,7 @@ it("selects the requested folder directly and refuses a repository without it", 
   const view = render(found.element);
   fireEvent.click(await screen.findByRole("button", { name: "Find plugins" }));
   await screen.findByRole("dialog", { name: /^Review .+ access$/ });
-  expect(screen.getByRole("dialog")).toHaveTextContent("Commit 0123456789ab");
+  expect(screen.getByRole("dialog")).toHaveTextContent("Commit 01234567");
   fireEvent.click(screen.getByRole("button", { name: "Install plugin" }));
   await waitFor(() =>
     expect(found.installImport).toHaveBeenCalledWith(
@@ -4046,9 +4045,6 @@ it("accepts the requested commit however native cases it", async () => {
   render(element);
   fireEvent.click(await screen.findByRole("button", { name: "Find plugins" }));
   await screen.findByRole("dialog", { name: /^Review .+ access$/ });
-  expect(screen.getByRole("dialog")).toHaveTextContent(
-    "matches the requested commit",
-  );
   fireEvent.click(screen.getByRole("button", { name: "Install plugin" }));
   await waitFor(() => expect(installImport).toHaveBeenCalled());
 });
@@ -4195,7 +4191,7 @@ it("pins a linked source to its commit and installs the linked folder", async ()
     { commit: pinned, path: "plugins/b" },
   );
   expect(screen.getByRole("dialog")).toHaveTextContent(
-    "Commit 0123456789ab (matches the requested commit, verified on v1)",
+    "Branch or tag: v1Commit 01234567",
   );
   expect(installImport).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Install plugin" }));
@@ -4237,7 +4233,7 @@ it("refuses a linked repository that lacks the linked folder", async () => {
   expect(installImport).not.toHaveBeenCalled();
 });
 
-it("locks a pinned link's source and keeps the pin when Find is retried", async () => {
+it("locks a pinned link's source and keeps the pin when the review is retried", async () => {
   const { git, element } = linkedHarness(requestedPreview(pinned), {
     commit: pinned,
     path: ".",
@@ -4255,7 +4251,9 @@ it("locks a pinned link's source and keeps the pin when Find is retried", async 
   expect(dialog).toHaveTextContent(
     "Opened from a link. Pinned to commit 0123456789ab on v1. Nothing is installed unless that commit is verified to be on it.",
   );
-  fireEvent.click(within(dialog).getByRole("button", { name: "Find plugins" }));
+  fireEvent.click(
+    within(dialog).getByRole("button", { name: "Review plugin" }),
+  );
   await waitFor(() => expect(git).toHaveBeenCalledTimes(2));
   expect(git).toHaveBeenLastCalledWith(
     "https://example.com/plugins.git",
@@ -4572,14 +4570,13 @@ it("installs a pinned link as a new plugin when only another plugin ID is instal
   await reviewLink();
   await screen.findByRole("dialog", { name: /^Review .+ access$/ });
   expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
-  expect(
-    screen.getByRole("button", { name: "https://example.com/plugins.git" }),
-  ).toBeVisible();
   expect(screen.getByRole("button", { name: pinned })).toHaveTextContent(
     pinned.slice(0, 8),
   );
-  expect(screen.getByText("example.com/plugins.git")).toBeVisible();
-  expect(screen.queryByText("Repo owner")).toBeNull();
+  expect(screen.getByRole("region", { name: "Source" })).toHaveTextContent(
+    "example.com/plugins.git",
+  );
+  expect(screen.queryByText(/someone else’s fork/)).toBeNull();
   expect(screen.queryByRole("link", { name: /on GitHub$/ })).toBeNull();
   const toggle = screen.getByRole("switch", { name: "Enable plugin" });
   expect(toggle).not.toBeChecked();
@@ -4593,7 +4590,7 @@ it("installs a pinned link as a new plugin when only another plugin ID is instal
 });
 
 it.each(["refs/pull/42/head", "pull/42/head", " refs/pull/42/head", pinned])(
-  "says code linked by %j may be from a fork instead of naming the repository's owner",
+  "warns that code linked by %j may be from a fork",
   async (reference) => {
     const { element } = linkedHarness(
       {
@@ -4606,7 +4603,6 @@ it.each(["refs/pull/42/head", "pull/42/head", " refs/pull/42/head", pinned])(
     await reviewLink();
     await screen.findByRole("dialog", { name: /^Review .+ access$/ });
     expect(screen.getByText(/someone else’s fork/)).toBeVisible();
-    expect(screen.queryByText("Repo owner")).toBeNull();
   },
 );
 

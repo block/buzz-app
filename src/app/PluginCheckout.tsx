@@ -1,4 +1,9 @@
-import { ArrowUpRightIcon } from "../shared/design-system/icons/index";
+import {
+  ArrowUpRightIcon,
+  GitBranchIcon,
+  GithubLogoIcon,
+  WarningCircleIcon,
+} from "../shared/design-system/icons/index";
 import { useState } from "react";
 import { Button } from "../shared/design-system/ui/Button";
 import { Tooltip } from "../shared/design-system/ui/Tooltip";
@@ -43,12 +48,10 @@ export function GitInstallDetails({
   repository,
   reference,
   commit,
-  pluginIds,
 }: {
   repository: string;
   reference: string;
   commit: string;
-  pluginIds: readonly string[];
 }) {
   const github = /^https:\/\/github\.com\/([a-z0-9-]+)\/([\w.-]+)\/?$/i.exec(
     repository,
@@ -69,68 +72,74 @@ export function GitInstallDetails({
     /^[a-f0-9]{40}$/i.test(commit)
       ? `https://github.com/${owner}/${repo}/tree/${commit}`
       : undefined;
+  const SourceIcon = github ? GithubLogoIcon : GitBranchIcon;
   return (
-    <dl className="m-0 mb-4 grid grid-cols-1 gap-x-6 gap-y-3 rounded-[var(--radius-row)] bg-surface-inset p-4 text-body-sm wrap-anywhere sm:grid-cols-2">
-      <div className="min-w-0">
-        <dt className="text-caption text-metadata">Repository</dt>
-        <dd className="m-0">
-          <CheckoutValue
-            value={repository}
-            label={repository.replace(/^https:\/\//, "")}
-          />
-        </dd>
-      </div>
-      {ref && (
-        <div>
-          <dt className="text-caption text-metadata">
-            {pullRequest
-              ? "Pull request"
-              : maybeFork
-                ? "No branch or tag"
-                : "Branch or tag"}
-          </dt>
-          <dd className="m-0">
-            {pullRequest && `#${pullRequest}. `}
-            {maybeFork ? "This code may come from someone else’s fork." : ref}
-          </dd>
-        </div>
-      )}
-      {owner && !maybeFork && (
-        <div>
-          <dt className="text-caption text-metadata">Repo owner</dt>
-          <dd className="m-0">{owner}</dd>
-        </div>
-      )}
-      <div>
-        <dt className="text-caption text-metadata">
-          {pluginIds.length === 1 ? "Plugin ID" : "Plugin IDs"}
-        </dt>
-        <dd className="m-0">
-          <code>{pluginIds.join(", ")}</code>
-        </dd>
-      </div>
-      <div>
-        <dt className="text-caption text-metadata">Commit</dt>
-        <dd className="m-0">
-          {codeUrl ? (
-            <Tooltip content={commit}>
-              <a
-                href={codeUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label={`View commit ${commit} on GitHub`}
-                className="inline-flex items-center gap-1 underline underline-offset-2"
-              >
-                {commit.slice(0, 8)}
-                <ArrowUpRightIcon size={16} aria-hidden="true" />
-              </a>
-            </Tooltip>
-          ) : (
-            <CheckoutValue value={commit} label={commit.slice(0, 8)} />
+    <section
+      aria-label="Source"
+      className="grid gap-4 p-2 text-body-sm wrap-anywhere"
+    >
+      <div className="flex items-start gap-3">
+        <SourceIcon
+          size={20}
+          className="shrink-0 text-muted"
+          aria-hidden="true"
+        />
+        <div className="min-w-0">
+          <div className="font-medium">
+            {codeUrl
+              ? `From ${owner}/${repo} on GitHub`
+              : `From ${repository.replace(/^https:\/\//, "")}`}
+          </div>
+          {(pullRequest || !maybeFork) && (
+            <div className="text-muted">
+              {pullRequest
+                ? `Pull request #${pullRequest}`
+                : ref
+                  ? `Branch or tag: ${ref}`
+                  : "Default branch"}
+            </div>
           )}
-        </dd>
+          <div className="text-muted">
+            {codeUrl ? (
+              <Tooltip content={commit}>
+                <a
+                  href={codeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={`View commit ${commit} on GitHub`}
+                  className="inline-flex items-center gap-1 underline underline-offset-2"
+                >
+                  View commit {commit.slice(0, 8)}
+                  <ArrowUpRightIcon size={16} aria-hidden="true" />
+                </a>
+              </Tooltip>
+            ) : (
+              <>
+                Commit{" "}
+                <CheckoutValue value={commit} label={commit.slice(0, 8)} />
+              </>
+            )}
+          </div>
+        </div>
       </div>
-    </dl>
+      {maybeFork && (
+        <div className="flex items-start gap-3">
+          <WarningCircleIcon
+            size={20}
+            className="shrink-0 text-warning"
+            aria-hidden="true"
+          />
+          <div className="min-w-0">
+            <div className="font-medium">
+              This code may come from someone else’s fork
+            </div>
+            <div className="text-muted">
+              The repository’s owner may not have written or reviewed it.
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 

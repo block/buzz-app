@@ -148,9 +148,13 @@ export function indexRows(rows: ReadonlyMap<string, ActivityRow>): RowIndex {
 }
 
 /** Marked unread again after it was read: the row is not seen until read. A
- * row the NIP-RS carryover flagged was never read on the relay. */
+ * muted row never says it is unread, only where it was marked from. A row the
+ * NIP-RS carryover flagged was never read on the relay. */
 const markedOnRelay = (row: ActivityRow) =>
-  !!row.unreadFrom || (!!row.preview && row.readThrough === row.preview.id);
+  !!row.unreadFrom ||
+  (row.unread &&
+    !!row.preview &&
+    (row.readThrough === row.preview.id || row.readPreview === row.preview.id));
 
 /** Whether `row`'s channel has seen its newest message. */
 export const rowSeen = (row: ActivityRow, seen: SeenRows) =>
@@ -161,8 +165,33 @@ export const rowSeen = (row: ActivityRow, seen: SeenRows) =>
     row.kind === "thread" ? row.id : undefined,
   );
 
-/** The unread messages the relay's list names: each unread row's newest one,
- * and the mentions held here, whose channel is known. */
+/** Where the relay's list places its unread mentions this device may not hold:
+ * in the row each is the newest message of. A muted row never says it is
+ * unread. One that is also sent to the channel belongs to its thread; one that
+ * rows of two channels name is in neither. */
+export function previewMentions({
+  rows,
+  mentions,
+}: ActivityState): ReadonlyMap<string, ActivityTarget> {
+  const unread = new Set(mentions);
+  const places = new Map<string, ActivityTarget>();
+  const unclear = new Set<string>();
+  if (unread.size)
+    for (const row of rows.values()) {
+      const id = row.preview?.id;
+      if (!id || !unread.has(id) || !(row.unread || row.muted)) continue;
+      const place = places.get(id);
+      if (place && place.channelId !== row.channelId) unclear.add(id);
+      if (row.kind === "thread")
+        places.set(id, { channelId: row.channelId, rootId: row.id });
+      else if (!place) places.set(id, { channelId: row.channelId });
+    }
+  for (const id of unclear) places.delete(id);
+  return places;
+}
+
+/** The unread messages the relay's list names in a channel: each unread row's
+ * newest one, and the mentions whose channel is known. */
 export function relayUnreadMessages(
   store: ActivityStore,
   event: EventLookup,
@@ -172,8 +201,10 @@ export function relayUnreadMessages(
     status === "ready" || status === "stale";
   return {
     in(channelId) {
-      const { rows, mentions } = store.snapshot();
+      const state = store.snapshot();
+      const { rows, mentions } = state;
       const { conversation, threads } = indexRows(rows);
+      const placed = previewMentions(state);
       const own = conversation.get(channelId);
       // A message held here says which channel it is in.
       const elsewhere = (id: string) => {
@@ -183,7 +214,9 @@ export function relayUnreadMessages(
       return [
         ...[...(own ? [own] : []), ...(threads.get(channelId) ?? [])].flatMap(
           (row) =>
-            row.unread && row.preview && !elsewhere(row.preview.id)
+            row.preview &&
+            (row.unread || placed.has(row.preview.id)) &&
+            !elsewhere(row.preview.id)
               ? [row.preview]
               : [],
         ),
@@ -209,9 +242,10 @@ export function relayUnreadMessages(
     marked(channelId, rootId) {
       const { conversation, thread } = indexRows(store.snapshot().rows);
       return [conversation.get(channelId), thread.get(rootId)].some(
-        (row) => !!row?.unread && markedOnRelay(row),
+        (row) => !!row && markedOnRelay(row),
       );
     },
+    rows: () => store.snapshot().rows,
   };
 }
 
@@ -1200,7 +1234,7 @@ function rowViews(
     subscribe(target: ReadTarget, listener: () => void) {
       const stop = both(base.subscribe(target, listener), listener);
       if (target.kind !== "channel") return stop;
-      const stopSeen = seen.subscribe(listener);
+      const stopSeen = seen.subscribe(listener, target.channelId);
       return () => {
         stop();
         stopSeen();

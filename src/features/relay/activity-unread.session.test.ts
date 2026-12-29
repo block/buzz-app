@@ -3228,22 +3228,31 @@ it("a tag makes later untagged replies count once the relay's list is read, exce
 });
 
 /** A connected session whose relay lists the read-state signal, after its
- * reconnect read. `random` fixes every random wait. */
-async function signalled(random?: number) {
+ * reconnect read. `random` fixes every random wait. Each read answers with
+ * what `page` holds then. */
+async function signalled(
+  random?: number,
+  page: { rows: object[]; totals: object | null } = { rows: [], totals: null },
+) {
   vi.useFakeTimers();
   if (random !== undefined) {
     const spy = vi.spyOn(Math, "random").mockReturnValue(random);
     onTestFinished(() => spy.mockRestore());
   }
+  const stored: RelayEvent[] = [];
   const relay = scriptedRelay({ readStateSignal: true });
   for (let at = 0; at < 20; at++)
-    relay.read({ rows: [], totals: null, marker: `100.${at + 6}` });
+    relay.read({ toJSON: () => ({ ...page, marker: `100.${at + 6}` }) });
   const h = setup(
     memoryStorage(saved(true), CARRIED_FLAGS),
     "1",
     keypair(),
     keypair(),
-    { activityApi: relay.host },
+    { activityApi: relay.host, query: async () => stored },
+  );
+  stored.push(
+    roster(h.relayKey, CHANNEL, [h.viewer.pubkey], 10),
+    metadata(h.relayKey, CHANNEL, CHANNEL, 10),
   );
   const connect = async () => {
     h.state({ status: "connected", routes: [] });
@@ -4494,6 +4503,16 @@ it("a channel marked unread on another device stays unread in its row after it w
   await whole.session.unread.enterChannel(CHANNEL);
   whole.session.unread.leaveChannel(CHANNEL);
   expect(rowShown(whole)).toBe(true);
+  // Its newest message was since deleted: the one before it is the preview.
+  const deleted = setup(
+    memoryStorage(
+      list({ read_through: { id: hex("e"), at: 1796742806 } }),
+      CARRIED_FLAGS,
+    ),
+  );
+  await deleted.session.unread.enterChannel(CHANNEL);
+  deleted.session.unread.leaveChannel(CHANNEL);
+  expect(rowShown(deleted)).toBe(true);
   // A mention marked there brings back its dot, not only the bold name.
   const viewer = keypair();
   const peer = keypair();
@@ -4519,6 +4538,56 @@ it("a channel marked unread on another device stays unread in its row after it w
   await marked.session.unread.enterChannel(CHANNEL);
   marked.session.unread.leaveChannel(CHANNEL);
   expect(needsYou(marked.session.unread.rowInbox(), CHANNEL).count).toBe(1);
+});
+
+it("a mark from another device that arrives after the visit brings back a mention's dot", async () => {
+  const page = { rows: [] as object[], totals: null };
+  const h = await signalled(undefined, page);
+  const mention = message(h.peer, CHANNEL, "Look", 100, [
+    ["p", h.viewer.pubkey],
+  ]);
+  h.receive([mention]);
+  await h.session.unread.enterChannel(CHANNEL);
+  h.session.unread.leaveChannel(CHANNEL);
+  await vi.advanceTimersByTimeAsync(2_000);
+  const waiting = () => needsYou(h.session.unread.rowInbox(), CHANNEL).count;
+  expect(waiting()).toBe(0);
+  page.rows = [
+    {
+      ...conversationRow(CHANNEL, { preview: mention.id }),
+      unread_from: mention.id,
+    },
+  ];
+  h.signal("elsewhere");
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(waiting()).toBe(1);
+});
+
+it("opening a muted channel quiets a mention not loaded here, also after leaving", async () => {
+  const h = setup(
+    memoryStorage(
+      {
+        v: 2,
+        marker: "100.5",
+        rows: [
+          conversationRow(CHANNEL, {
+            preview: hex("b"),
+            unread: false,
+            muted: true,
+          }),
+        ],
+        totals: totals({ mention: 1 }),
+        mentions: [hex("b")],
+      },
+      CARRIED_FLAGS,
+    ),
+  );
+  const badge = dock(h);
+  expect(badge()?.attention).toBe(1);
+  await h.session.unread.enterChannel(CHANNEL);
+  expect(badge()?.attention).toBe(0);
+  h.session.unread.leaveChannel(CHANNEL);
+  expect(badge()?.attention).toBe(0);
 });
 
 it("a reply that arrives while Buzz is in the background lights a seen row again, with relay unread off", async () => {

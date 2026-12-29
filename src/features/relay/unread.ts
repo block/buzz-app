@@ -161,7 +161,8 @@ export type SeenRows = Readonly<{
   has(channelId: string, messageId: string, rootId?: string): boolean;
   /** Changes whenever `has` may answer differently. */
   revision(): number;
-  subscribe(listener: () => void): () => void;
+  /** With `channelId`, only that channel's changes. */
+  subscribe(listener: () => void, channelId?: string): () => void;
 }>;
 /** The messages the relay's list has unread, so a row can save having seen
  * ones this device never loaded. */
@@ -172,6 +173,8 @@ export type RelayUnreadMessages = Readonly<{
   has(messageId: string): boolean;
   /** Whether the relay has the channel, or its thread, marked unread. */
   marked(channelId: string, rootId: string): boolean;
+  /** A new value whenever `marked` may answer differently. */
+  rows(): unknown;
 }>;
 /** Whether a channel's sidebar row shows unread. Opening a channel quiets
  * its row (`row`); a muted channel still shows its mentions and messages
@@ -777,10 +780,18 @@ export function createUnread({
     (channelIds?: ReadonlySet<string>) => void
   >();
   const inboxListeners = new Set<() => void>();
-  const seenListeners = new Set<() => void>();
+  const seenListeners = new Set<{
+    channelId: string | undefined;
+    listener: () => void;
+  }>();
   let seenRevision = 0;
   let rowInboxCache:
-    | { inbox: InboxSnapshot; revision: number; value: InboxSnapshot }
+    | {
+        inbox: InboxSnapshot;
+        revision: number;
+        relayRows: unknown;
+        value: InboxSnapshot;
+      }
     | undefined;
   let inboxSnapshot: InboxSnapshot | undefined;
   let inboxDirty = true;
@@ -1746,11 +1757,17 @@ export function createUnread({
       )
       .catch(() => undefined);
   }
+  function notifySeen(channelIds?: ReadonlySet<string>) {
+    for (const { channelId, listener } of [...seenListeners])
+      if (!channelIds || !channelId || channelIds.has(channelId))
+        notify(listener);
+  }
   /** A row's seen state changed; Activity's items did not. */
   function publishSeen(channelId: string) {
+    const channelIds = new Set([channelId]);
     seenRevision++;
-    publish(new Set([channelId]), true);
-    for (const listener of [...seenListeners]) notify(listener);
+    publish(channelIds, true, false, false);
+    notifySeen(channelIds);
   }
   function hasSeen(channelId: string, messageId: string, rootId?: string) {
     indexEvidence();
@@ -1802,13 +1819,16 @@ export function createUnread({
   }
   function rowInbox(): InboxSnapshot {
     const current = inbox();
+    const relayRows = relayUnread?.rows();
     if (
       rowInboxCache?.inbox !== current ||
-      rowInboxCache.revision !== seenRevision
+      rowInboxCache.revision !== seenRevision ||
+      rowInboxCache.relayRows !== relayRows
     )
       rowInboxCache = {
         inbox: current,
         revision: seenRevision,
+        relayRows,
         value: Object.freeze({
           ...current,
           items: freezeArray(current.items.map(rowItem)),
@@ -3158,25 +3178,29 @@ export function createUnread({
    * `deferInbox` coalesces the Inbox projection of live evidence into one
    * recompute per window; every other publish settles it synchronously. The
    * Inbox rebuilds only the channels named, or all without names, except for
-   * `readsOnly`, which leaves its channels to the read-state diff.
+   * `readsOnly`, which leaves its channels to the read-state diff. Without
+   * `inboxChanged` the Inbox is left as it is.
    */
   function publish(
     channelIds?: ReadonlySet<string>,
     deferInbox = false,
     readsOnly = false,
+    inboxChanged = true,
   ) {
     if (closed) return;
     if (!deferInbox) seenRevision++;
-    inboxDirty = true;
-    // A read-state change names the Inbox channels it touches itself.
-    if (!channelIds && !readsOnly) inboxStale = true;
-    else if (channelIds && inboxStale !== true)
-      for (const id of channelIds) inboxStale.add(id);
+    if (inboxChanged) {
+      inboxDirty = true;
+      // A read-state change names the Inbox channels it touches itself.
+      if (!channelIds && !readsOnly) inboxStale = true;
+      else if (channelIds && inboxStale !== true)
+        for (const id of channelIds) inboxStale.add(id);
+    }
     const defer = deferInbox && inboxListeners.size > 0;
     // A pending window compares against what listeners last saw: a direct
     // inbox() read since then may already hold the newer snapshot.
     const previousInbox = inboxTimer ? inboxBase : inboxSnapshot;
-    if (defer && !inboxTimer) {
+    if (defer && inboxChanged && !inboxTimer) {
       inboxBase = inboxSnapshot;
       inboxTimer = setTimeout(flushInbox, INBOX_COALESCE_MS);
     } else if (!defer) clearInboxTimer();
@@ -3211,8 +3235,7 @@ export function createUnread({
     // Replace/invalidate ALL affected projections before any reentrant callback.
     if (nextInbox && nextInbox !== previousInbox)
       for (const listener of inboxListeners) notify(listener);
-    if (!deferInbox)
-      for (const listener of [...seenListeners]) notify(listener);
+    if (!deferInbox) notifySeen(channelIds);
     for (const key of changed)
       for (const listener of listeners.get(key) ?? []) notify(listener);
     for (const channelId of changedActivity)
@@ -4606,9 +4629,9 @@ export function createUnread({
   const seen: SeenRows = Object.freeze<SeenRows>({
     has: hasSeen,
     revision: () => seenRevision,
-    subscribe(listener) {
+    subscribe(listener, channelId) {
       // Its own entry, so one callback can subscribe more than once.
-      const entry = () => listener();
+      const entry = { channelId, listener };
       seenListeners.add(entry);
       return () => seenListeners.delete(entry);
     },
@@ -5255,11 +5278,12 @@ export function createUnread({
     leaveChannel(channelId) {
       openChannels.delete(channelId);
       visits.set(channelId, (visits.get(channelId) ?? 0) + 1);
+      const prior = seenRows.get(channelId);
       if (!closed && allowed(channelId)) {
         indexEvidence();
         seeChannel(channelId);
       } else seenRows.delete(channelId);
-      publishSeen(channelId);
+      if (seenRows.get(channelId) !== prior) publishSeen(channelId);
     },
     setChannelActive(channelId, active) {
       if (closed || !allowed(channelId) || !openChannels.has(channelId)) return;
@@ -5293,7 +5317,9 @@ export function createUnread({
               ? { through: prior.through, ids: prior.ids }
               : { through: -1, ids: new Set() },
         );
-        publishSeen(channelId);
+        // A background entry after a finished visit changes nothing.
+        if (active || prior?.through === Number.POSITIVE_INFINITY)
+          publishSeen(channelId);
       }
       return serialize(channelId, async () => {
         await reads.ready;

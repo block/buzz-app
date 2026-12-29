@@ -969,6 +969,73 @@ it("a gate keeps hidden DMs and their threads out of relay badges", () => {
   expect(published()).toEqual({ unread: true, attention: 2 });
 });
 
+it("a seen DM that may be hidden elsewhere does not take an unseen one out of the badge", () => {
+  const fake = fakeSession();
+  for (const id of ["away", "here"]) fake.channelType(id, "dm");
+  const row = (id: string) =>
+    [`dm:${id}`, { kind: "dm", id, channelId: id, unread: true }] as const;
+  const state = {
+    ...relayState(relayTotals({ dm: 1 })),
+    rows: new Map([row("away"), row("here")] as [string, ActivityRow][]),
+  };
+  const seen = new Set(["away"]);
+  let revision = 0;
+  Object.assign(fake.session, {
+    relayActivity: {
+      mode: "on",
+      ...unseen,
+      rowSeen: ({ channelId }: ActivityRow) => seen.has(channelId),
+      seenRevision: () => revision,
+      snapshot: () => state,
+      subscribe: signal().subscribe,
+    },
+  });
+  const published = observe(fake, () => true);
+  expect(published()).toEqual({ unread: true, attention: 1 });
+  seen.add("here");
+  revision++;
+  fake.set("here", {});
+  expect(published()).toEqual({ unread: false, attention: 0 });
+});
+
+it("a mention not held here is placed by an unread row, its thread first, and not when two channels name it", () => {
+  const fake = fakeSession();
+  for (const id of ["a", "b"]) fake.channelType(id, "stream");
+  const changes = signal();
+  const row = (kind: string, id: string, channelId: string, unread = true) =>
+    [
+      `${kind}:${id}`,
+      { kind, id, channelId, unread, preview: { id: "tag" } },
+    ] as unknown as [string, ActivityRow];
+  const list = (...rows: [string, ActivityRow][]): ActivityState => ({
+    ...relayState(relayTotals({ thread: 1, mention: 1 })),
+    rows: new Map(rows),
+    mentions: ["tag"],
+  });
+  // Also sent to the channel: the thread row counts it.
+  let state = list(row("thread", "root", "b"), row("channel", "b", "b"));
+  Object.assign(fake.session, {
+    relayActivity: {
+      mode: "on",
+      ...unseen,
+      // Channel `a` is open.
+      messageSeen: ({ channelId }: ActivityTarget) => channelId === "a",
+      messageScope: () => undefined,
+      eventsRevision: () => 0,
+      snapshot: () => state,
+      subscribe: changes.subscribe,
+    },
+  });
+  const published = observe(fake, () => true);
+  expect(published()?.attention).toBe(1);
+  state = list(row("thread", "root", "b"), row("channel", "a", "a", false));
+  changes.emit();
+  expect(published()?.attention).toBe(1);
+  state = list(row("channel", "b", "b"), row("channel", "a", "a"));
+  changes.emit();
+  expect(published()?.attention).toBe(2);
+});
+
 it("a session in shadow mode keeps publishing the NIP-RS badge", () => {
   const fake = fakeSession();
   const changes = signal();

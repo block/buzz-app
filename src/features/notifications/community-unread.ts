@@ -8,6 +8,7 @@ import { rowAttention, rowUnread } from "../relay/unread";
 import type { ReadTarget } from "../relay/read-state-model";
 import type { OpenTarget } from "../navigation/targets";
 import type { ActivityState } from "../relay/activity-store";
+import { previewMentions } from "../relay/activity-unread";
 import type {
   ActivityRow,
   ActivityTarget,
@@ -114,7 +115,9 @@ function totalsWithin(
   return totals;
 }
 
-/** `totals` without the unread rows the sidebar has seen. */
+/** `totals` without the unread rows the sidebar has seen. More rows than a
+ * total counts means some are DMs hidden elsewhere, not known here yet: a seen
+ * one may be one of those, so every unseen row still counts, up to the total. */
 function totalsUnseen(
   rows: ActivityState["rows"],
   channelIds: ReadonlyMap<string, unknown>,
@@ -122,17 +125,29 @@ function totalsUnseen(
   totals: ActivityTotals,
   seen: RowSeen,
 ): ActivityTotals {
-  const left = { ...totals };
+  const listed = { channel: 0, dm: 0, solo: 0, thread: 0 };
+  const unseen = { ...listed };
   for (const row of rows.values())
     if (
       row.unread &&
       channelIds.has(row.channelId) &&
-      !hidden.has(row.channelId) &&
-      left[row.kind] > 0 &&
-      seen(row)
-    )
-      left[row.kind]--;
-  return left;
+      !hidden.has(row.channelId)
+    ) {
+      listed[row.kind]++;
+      if (!seen(row)) unseen[row.kind]++;
+    }
+  const left = (kind: keyof typeof listed) =>
+    Math.min(
+      totals[kind],
+      unseen[kind] + Math.max(0, totals[kind] - listed[kind]),
+    );
+  return {
+    ...totals,
+    channel: left("channel"),
+    dm: left("dm"),
+    solo: left("solo"),
+    thread: left("thread"),
+  };
 }
 
 /** What the relay's totals publish while its list has loaded, or `undefined`
@@ -240,17 +255,9 @@ export function observeCommunityUnread(
       relayCount.revision !== revision ||
       relayCount.seen !== seen
     ) {
-      // A mention not held here is placed by the row it is the newest in.
-      const newest = new Map<string, ActivityTarget>();
-      if (mentions?.length)
-        for (const { kind, id, channelId, preview } of state.rows.values())
-          if (preview)
-            newest.set(
-              preview.id,
-              kind === "thread" ? { channelId, rootId: id } : { channelId },
-            );
+      const placed = previewMentions(state);
       const scopes = (mentions ?? []).map(
-        (id) => activity.messageScope(id) ?? newest.get(id),
+        (id) => activity.messageScope(id) ?? placed.get(id),
       );
       const inHidden = scopes.filter(
         (scope) => scope && hidden.has(scope.channelId),

@@ -42,6 +42,17 @@ export type GeneralAccessPolicy = {
   subject: string;
   /** False removes Public participation while retaining community View only. */
   allowPublic?: boolean;
+  /** Words for community participation, in place of the host's "Public" ones.
+   * They change no access. */
+  participation?: Readonly<{
+    label: string;
+    description: string;
+    /** What people who aren't members yet can do, as a sentence. */
+    summary: string;
+    /** What choosing it allows, for the confirmation. Shown instead of
+     * `visibilityDescription`, even when the resource was already public. */
+    consequence: string;
+  }>;
   visibilityDescription(visibility: "private" | "public"): string;
 };
 
@@ -102,7 +113,7 @@ export function ChannelGeneralAccess({
               {channel.viewerRole === "guest" || channel.joinRole === "guest"
                 ? "Viewing only. Ask an owner or admin to participate."
                 : channel.joinRole === "member"
-                  ? `New people can participate. People already in the ${policy?.subject ?? "channel"} keep their access.`
+                  ? `${policy?.participation?.summary ?? "New people can participate."} People already in the ${policy?.subject ?? "channel"} keep their access.`
                   : "New people’s access could not be confirmed."}
             </p>
           </div>
@@ -211,6 +222,10 @@ function ChannelGeneralAccessEditor({
     choice?.visibility !== "public" ||
     choice.joinRole === "guest";
   const access = shown ? generalAccessValue(shown) : "";
+  const participation =
+    choice && generalAccessValue(choice) === "public"
+      ? policy?.participation
+      : undefined;
   const Icon =
     access === "public"
       ? GlobeIcon
@@ -323,7 +338,8 @@ function ChannelGeneralAccessEditor({
               </p>
               <p className="text-caption text-subtle">
                 {access === "public"
-                  ? "New people can participate."
+                  ? (policy?.participation?.summary ??
+                    "New people can participate.")
                   : access === "view-only"
                     ? "New people can only view."
                     : access === "private"
@@ -352,6 +368,10 @@ function ChannelGeneralAccessEditor({
                   options: [
                     {
                       ...generalAccessOptions.public,
+                      ...(policy?.participation && {
+                        label: policy.participation.label,
+                        description: policy.participation.description,
+                      }),
                       leading: <GlobeIcon size={20} />,
                     },
                     {
@@ -383,13 +403,15 @@ function ChannelGeneralAccessEditor({
             description={[
               solo && choice.visibility === "public"
                 ? SOLO_ACCESS_DISCLOSURE
-                : choice.visibility !== base.visibility
-                  ? policy
-                    ? policy.visibilityDescription(choice.visibility)
-                    : solo
-                      ? "Only chat members will have access."
-                      : privacyConsequence(choice.visibility)
-                  : "",
+                : participation
+                  ? participation.consequence
+                  : choice.visibility !== base.visibility
+                    ? policy
+                      ? policy.visibilityDescription(choice.visibility)
+                      : solo
+                        ? "Only chat members will have access."
+                        : privacyConsequence(choice.visibility)
+                    : "",
               (solo || policy) && choice.visibility === "private"
                 ? soloRetainedAccessWarning(
                     base,
@@ -411,7 +433,7 @@ function ChannelGeneralAccessEditor({
                 ? "It’s a starter channel, so new members will be added to it again if it’s made public. To stop that, turn off Starter channel for new members in Settings first."
                 : "",
               !solo && choice.visibility === "public"
-                ? `New people will ${choice.joinRole === "guest" ? "only be able to view" : "be able to participate"}. People already in the ${place} keep their access.`
+                ? `${participation ? "" : `New people will ${choice.joinRole === "guest" ? "only be able to view" : "be able to participate"}. `}People already in the ${place} keep their access.`
                 : "",
             ]
               .filter(Boolean)

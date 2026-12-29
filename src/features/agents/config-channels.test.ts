@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
 import type { EventTemplate } from "nostr-tools";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemberAdministration } from "../channel-members/administration";
 import { PublishRejected } from "../relay/outbox";
 import type { ChannelSummary } from "../relay/contracts";
@@ -257,9 +257,13 @@ describe("config channel membership and lifecycle", () => {
       mine = "owner",
       theirs = "bot" as string | null,
       profiles = [profile()],
+      onRead = undefined as
+        | ((read: number, land: () => void) => Promise<void> | void)
+        | undefined,
     } = {},
   ) {
     let botRole: string | undefined = theirs ?? undefined;
+    let reads = 0;
     const elevated = mine === "owner" || mine === "admin";
     const roster = () => [
       signed(relay, {
@@ -283,7 +287,15 @@ describe("config channel membership and lifecycle", () => {
       }),
     ];
     const admin = createMemberAdministration({
-      reader: { read: async () => roster() } as never,
+      reader: {
+        read: async () => {
+          // `land`: another device's add of the agent takes effect.
+          await onRead?.(++reads, () => {
+            botRole = "bot";
+          });
+          return roster();
+        },
+      } as never,
       writer: {
         sign: async (template: EventTemplate) => signed(me, template),
         publish: async (event: RelayEvent) => {
@@ -363,10 +375,92 @@ describe("config channel membership and lifecycle", () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
-  it("reports uncertain when readback still lacks the added agent", async () => {
-    const channels = members(() => "ignored", { theirs: null });
-    expect(await channels.addMember(id, bot)).toMatchObject({
-      status: "uncertain",
+  describe("when another device adds the agent too", () => {
+    const counting = () => {
+      const published: RelayEvent[] = [];
+      const publish = (event: RelayEvent) => {
+        published.push(event);
+        return "ignored" as const;
+      };
+      return { published, publish };
+    };
+    async function settle<T>(work: Promise<T>) {
+      for (let ms = 0; ms < 15_000; ms += 100)
+        await vi.advanceTimersByTimeAsync(100);
+      return work;
+    }
+    beforeEach(() =>
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }),
+    );
+    afterEach(() => vi.useRealTimers());
+
+    it("confirms an uncertain add once a later read shows the agent, sending one add", async () => {
+      const { published, publish } = counting();
+      const channels = members(publish, {
+        theirs: null,
+        onRead: (read, land) => {
+          if (read === 5) land();
+        },
+      });
+      expect(await settle(channels.addMember(id, bot))).toEqual({
+        status: "confirmed",
+      });
+      expect(published).toHaveLength(1);
+    });
+
+    it("confirms a refused add when the other device's add landed before the send", async () => {
+      const { published, publish } = counting();
+      const channels = members(publish, {
+        theirs: null,
+        onRead: (read, land) => {
+          if (read === 2) land();
+        },
+      });
+      expect(await settle(channels.addMember(id, bot))).toEqual({
+        status: "confirmed",
+      });
+      expect(published).toHaveLength(0);
+    });
+
+    it("keeps the original result when no fresh read shows the agent", async () => {
+      const { published, publish } = counting();
+      const channels = members(publish, { theirs: null });
+      expect(await settle(channels.addMember(id, bot))).toMatchObject({
+        status: "uncertain",
+      });
+      expect(published).toHaveLength(1);
+    });
+
+    it("keeps the refusal when the recheck's read fails over an old roster showing the agent", async () => {
+      const { publish } = counting();
+      const channels = members(publish, {
+        theirs: null,
+        onRead: (read, land) => {
+          if (read === 2) land();
+          if (read === 3) throw new Error("read failed");
+        },
+      });
+      expect(await settle(channels.addMember(id, bot))).toMatchObject({
+        status: "failed",
+        error: expect.stringMatching(/Membership or permissions changed/),
+      });
+    });
+
+    it("stops the recheck when setup is cancelled during a read", async () => {
+      const { publish } = counting();
+      const controller = new AbortController();
+      const channels = members(publish, {
+        theirs: null,
+        onRead: (read, land) => {
+          if (read < 5) return;
+          controller.abort();
+          land();
+          return new Promise(() => {});
+        },
+      });
+      expect(
+        await settle(channels.addMember(id, bot, controller.signal)),
+      ).toMatchObject({ status: "uncertain" });
     });
   });
 

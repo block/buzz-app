@@ -23036,9 +23036,11 @@ it("keeps newer live listings when a reconnect read returns older ones", async (
   const liveRenamed = hosted("live-3", 300, "Sky Live");
   const staleRead = hosted("stale-2", 200, "Sky Stale");
   const farStale = hosted("far-1", 100, "Far Stale", sibling);
-  const { service, plugin, session, recover, emit } = await setup({
-    listed: [initial],
-  });
+  const { service, plugin, session, recover, emit, deleteRecord } = await setup(
+    {
+      listed: [initial],
+    },
+  );
   plugin.agents.register(cloud().type);
   await vi.waitFor(() => expect(service.find(hostedKey)?.name).toBe("Sky"));
 
@@ -23050,6 +23052,8 @@ it("keeps newer live listings when a reconnect read returns older ones", async (
   await vi.waitFor(() => expect(reads).toHaveLength(1));
   emit({ events: [liveRenamed] });
   expect(service.find(hostedKey)?.name).toBe("Sky Live");
+  // A deletion older than the listed re-add doesn't let the stale read hide it.
+  deleteRecord(sibling, 200);
 
   // Reconnect read settles with an older snapshot; newer live heads win.
   reads.at(-1)?.([staleRead, farStale]);

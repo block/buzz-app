@@ -3210,6 +3210,65 @@ it("reports a global route continuous only when it resumed from a cursor and its
   }
 });
 
+it("keeps the profiles route continuous when an agent-record deletion replays", async () => {
+  vi.useFakeTimers({ now: 1_700_000_000_000 });
+  const h = setup([], undefined, undefined);
+  const globals = () =>
+    h.callbacks.established.mock.calls.flatMap(([channels, global]) =>
+      channels === undefined ? [global] : [],
+    );
+  const deletion = (tags: string[][]) =>
+    signed(h.key, {
+      kind: 5,
+      content: "",
+      tags,
+      created_at: Math.floor(Date.now() / 1000),
+    });
+  // Resumes from the last connection's cursor and replays one event.
+  const replay = async (socket: number, event: ReturnType<typeof signed>) => {
+    h.callbacks.established.mockClear();
+    h.sockets[socket - 1]?.close();
+    await vi.advanceTimersByTimeAsync(500);
+    const next = h.sockets[socket];
+    assert.exists(next);
+    await next.auth();
+    await vi.advanceTimersByTimeAsync(750);
+    const profiles = next.requests().find(isProfiles);
+    assert.exists(profiles);
+    for (const request of next.requests())
+      if (request !== profiles) await next.receive(["EOSE", request[1]]);
+    await next.receive(["EVENT", profiles[1], event]);
+    await next.receive(["EOSE", profiles[1]]);
+    return globals().find((global) => global.route === "profiles");
+  };
+  try {
+    age();
+    await establish(h.first);
+    // Agents applies it, so it owes no repair read.
+    await expect(
+      replay(
+        1,
+        deletion([
+          ["a", `30177:${h.key.pubkey}:${"b".repeat(64)}`],
+          ["k", "30177"],
+        ]),
+      ),
+    ).resolves.toEqual({ route: "profiles", continuous: true });
+    // Any other deletion still does.
+    await expect(
+      replay(
+        2,
+        deletion([
+          ["e", "f".repeat(64)],
+          ["k", "9"],
+        ]),
+      ),
+    ).resolves.toEqual({ route: "profiles", continuous: false });
+  } finally {
+    h.owner.dispose();
+  }
+});
+
 it("asks the membership route for the viewer's reminder deletions, and stays continuous when one replays", async () => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
   const h = setup([], undefined, undefined);

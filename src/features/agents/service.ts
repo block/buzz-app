@@ -8681,15 +8681,16 @@ export class AgentsService extends Service implements Agents {
       const edits = this.edits.get(origin);
       const merged = new Map<string, Listing>();
       for (const row of listingsOf(events, viewer)) {
-        if (deletedListing(binding, row)) continue;
-        // The read can be older than what is already listed.
+        // The read can be older than what is already listed, and either can
+        // be older than a deletion heard since.
         const listed = this.rowOf(origin, row.pubkey);
         const older = listed && !supersedesListing(listed, row);
-        merged.set(row.pubkey, older ? listed : row);
+        const newest = older ? listed : row;
+        if (!deletedListing(binding, newest)) merged.set(row.pubkey, newest);
       }
       for (const [pubkey, edit] of edits ?? []) {
-        if (edit === null || deletedListing(binding, edit))
-          merged.delete(pubkey);
+        if (edit === null) merged.delete(pubkey);
+        else if (deletedListing(binding, edit)) continue;
         else if (supersedesListing(merged.get(pubkey), edit))
           merged.set(pubkey, edit);
       }

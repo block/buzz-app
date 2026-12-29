@@ -15,7 +15,8 @@ function unreadStore() {
   return {
     unread: {
       inbox: () => inbox,
-      subscribeInbox(listener: () => void) {
+      rowInbox: () => inbox,
+      subscribeRowInbox(listener: () => void) {
         listeners.add(listener);
         return () => listeners.delete(listener);
       },

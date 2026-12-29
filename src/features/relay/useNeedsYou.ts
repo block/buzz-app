@@ -81,11 +81,11 @@ export function useNeedsYou(
     [channelId, threadRootId, validThread],
   );
   const getChannelNeeds = useCallback(
-    () => needsYou(session.unread.inbox(), channelId),
+    () => needsYou(session.unread.rowInbox(), channelId),
     [session, channelId],
   );
   const channelNeeds = useSyncExternalStore(
-    threadRootId ? noSubscribe : session.unread.subscribeInbox,
+    threadRootId ? noSubscribe : session.unread.subscribeRowInbox,
     threadRootId ? alwaysNothing : getChannelNeeds,
     threadRootId ? alwaysNothing : getChannelNeeds,
   );

@@ -579,6 +579,78 @@ function itemUnreadOnRelay(
   );
 }
 
+/** Re-anchor an Inbox item's representative message, navigation scope
+ * (`rootId`/`rootUnknown`/`threadOnly`) and preview to a non-empty ordered
+ * subset of messages (oldest-to-newest). */
+function retargetItem(
+  item: InboxItem,
+  selected: readonly Readonly<{ id: string }>[],
+  projection: MessageProjectionLookup | undefined,
+  fields: {
+    unreadCount: number;
+    manual?: boolean;
+    mention: InboxItem | undefined;
+    muted: InboxItem | undefined;
+  },
+): InboxItem {
+  const representative = selected[0] as Readonly<{ id: string }>;
+  const shown = selected[selected.length - 1] as Readonly<{ id: string }>;
+  const { moreUnread: _, ...rest } = item;
+  const rep = projection?.(item.channelId, representative.id);
+  const extra = {
+    unreadCount: fields.unreadCount,
+    ...(fields.manual !== undefined ? { manual: fields.manual } : {}),
+    mention: fields.mention,
+    ...(fields.muted !== undefined ? { muted: fields.muted } : {}),
+  };
+  if (!rep)
+    return Object.freeze({
+      ...rest,
+      messageId: representative.id,
+      ...extra,
+    });
+  const {
+    rootId: _rootId,
+    rootUnknown: _rootUnknown,
+    threadOnly: _threadOnly,
+    ...baseRest
+  } = rest;
+  const repRoot =
+    item.target.kind === "thread" ? item.target.rootId : rep.rootId;
+  const dm = item.target.kind === "channel";
+  const threadOnly =
+    dm &&
+    !!repRoot &&
+    selected.every(
+      ({ id }) => projection?.(item.channelId, id)?.rootId === repRoot,
+    );
+  const shownProjection =
+    shown.id === item.previewMessageId
+      ? undefined
+      : projection?.(item.channelId, shown.id);
+  return Object.freeze({
+    ...baseRest,
+    ...(shownProjection
+      ? {
+          authorId: shownProjection.authorId,
+          workflowOwnerId: shownProjection.workflowOwnerId,
+          preview: shownProjection.preview,
+          previewMessageId: shownProjection.previewMessageId,
+          previewMentions: shownProjection.previewMentions,
+          createdAt: shownProjection.createdAt,
+        }
+      : {}),
+    messageId: representative.id,
+    ...(repRoot
+      ? { rootId: repRoot }
+      : rep.reply
+        ? { rootUnknown: true as const }
+        : {}),
+    ...(threadOnly ? { threadOnly: true as const } : {}),
+    ...extra,
+  });
+}
+
 /** An item, and its muted and mention projections, shown unread once the relay
  * lists its row or one of its mentions as unread, as when another device
  * flagged it: local evidence alone has it read. */
@@ -586,15 +658,17 @@ function relayUnread(
   ctx: RelayContext,
   item: InboxItem,
   quiet: (row: ActivityRow) => boolean,
+  projection?: MessageProjectionLookup,
   unread: (row: ActivityRow) => boolean = unreadOnRelay,
   seen?: SeenRows,
   mentionsOnly = false,
 ): InboxItem {
   const mention =
-    item.mention && relayUnread(ctx, item.mention, quiet, unread, seen, true);
+    item.mention &&
+    relayUnread(ctx, item.mention, quiet, projection, unread, seen, true);
   const muted =
     item.muted &&
-    relayUnread(ctx, item.muted, quiet, unread, seen, mentionsOnly);
+    relayUnread(ctx, item.muted, quiet, projection, unread, seen, mentionsOnly);
   const fallbackRootId =
     item.target.kind === "thread" ? item.target.rootId : item.rootId;
   const unreadMentions = ctx.mentions
@@ -625,14 +699,24 @@ function relayUnread(
           mention,
           ...(muted !== undefined ? { muted } : {}),
         });
-  const representativeId = !rowUnread
-    ? (unreadMentions[0]?.id ??
-      (mention && hasUnread(mention) ? mention.messageId : undefined))
-    : undefined;
+  const unreadCount = Math.max(1, unreadMentions.length);
+  if (!rowUnread) {
+    const selected =
+      unreadMentions.length > 0
+        ? unreadMentions
+        : mention && hasUnread(mention)
+          ? [{ id: mention.messageId }]
+          : undefined;
+    if (selected)
+      return retargetItem(item, selected, projection, {
+        unreadCount,
+        mention,
+        muted,
+      });
+  }
   return Object.freeze({
     ...item,
-    ...(representativeId ? { messageId: representativeId } : {}),
-    unreadCount: Math.max(1, unreadMentions.length),
+    unreadCount,
     mention,
     ...(muted !== undefined ? { muted } : {}),
   });
@@ -665,63 +749,13 @@ function relayRead(
   const { moreUnread: _, ...rest } = item;
   // Messages marked unread on this device stay unread: the mark is device-only.
   const marked = item.messages.filter(({ id }) => isMarked(item.channelId, id));
-  if (marked.length) {
-    const representative = marked[0] as (typeof marked)[number];
-    const shown = marked[marked.length - 1] as (typeof marked)[number];
-    const rep = projection?.(item.channelId, representative.id);
-    if (!rep)
-      return Object.freeze({
-        ...rest,
-        messageId: representative.id,
-        unreadCount: marked.length,
-        manual: true,
-        mention,
-        ...(muted !== undefined ? { muted } : {}),
-      });
-    const {
-      rootId: _rootId,
-      rootUnknown: _rootUnknown,
-      threadOnly: _threadOnly,
-      ...baseRest
-    } = rest;
-    const repRoot =
-      item.target.kind === "thread" ? item.target.rootId : rep.rootId;
-    const dm = item.target.kind === "channel";
-    const threadOnly =
-      dm &&
-      !!repRoot &&
-      marked.every(
-        ({ id }) => projection?.(item.channelId, id)?.rootId === repRoot,
-      );
-    const shownProjection =
-      shown.id === item.previewMessageId
-        ? undefined
-        : projection?.(item.channelId, shown.id);
-    return Object.freeze({
-      ...baseRest,
-      ...(shownProjection
-        ? {
-            authorId: shownProjection.authorId,
-            workflowOwnerId: shownProjection.workflowOwnerId,
-            preview: shownProjection.preview,
-            previewMessageId: shownProjection.previewMessageId,
-            previewMentions: shownProjection.previewMentions,
-            createdAt: shownProjection.createdAt,
-          }
-        : {}),
-      messageId: representative.id,
-      ...(repRoot
-        ? { rootId: repRoot }
-        : rep.reply
-          ? { rootUnknown: true as const }
-          : {}),
-      ...(threadOnly ? { threadOnly: true as const } : {}),
+  if (marked.length)
+    return retargetItem(item, marked, projection, {
       unreadCount: marked.length,
       manual: true,
       mention,
-      ...(muted !== undefined ? { muted } : {}),
+      muted,
     });
-  }
   return Object.freeze({
     ...rest,
     unreadCount: 0,
@@ -1689,7 +1723,12 @@ function rowViews(
       return Object.freeze({
         ...inbox,
         items: inbox.items.map((item) =>
-          relayUnread(ctx, relayRead(ctx, item, isMarked, projection), quiet),
+          relayUnread(
+            ctx,
+            relayRead(ctx, item, isMarked, projection),
+            quiet,
+            projection,
+          ),
         ),
       });
     },
@@ -1712,6 +1751,7 @@ function rowViews(
             ctx,
             relayRead(ctx, item, isMarked, projection),
             quiet,
+            projection,
             rowUnread,
             seen,
           ),

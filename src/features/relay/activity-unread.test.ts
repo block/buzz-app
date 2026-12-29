@@ -2752,30 +2752,64 @@ test("multi-anchor timeline read keeps all covered mentions clear while any anch
   expect(unread.inbox().items[1]?.mention?.unreadCount).toBe(1);
 });
 
-test("promoting a mention projection retargets messageId to the oldest unread mention instead of a newer read mention", async () => {
+test("promoting a mention projection retargets messageId, navigation scope, and preview to the unread mention instead of a newer read mention", async () => {
   const olderMention = mentionMsg("older @me", 2_000, { root: ROOT_A });
   const newerMention = mentionMsg("newer @me", 2_010, { root: ROOT_A });
-  const events = new Map([
-    [olderMention.id, olderMention],
-    [newerMention.id, newerMention],
+  const dmOlder = mentionMsg("dm older @me", 2_000, {
+    channel: DM,
+    root: ROOT_A,
+  });
+  const dmNewer = mentionMsg("dm newer @me", 2_010, {
+    channel: DM,
+    root: ROOT_B,
+  });
+  const dmCore = {
+    ...inboxItem(DM),
+    messageId: dmNewer.id,
+    latestMessageId: dmNewer.id,
+    messageIds: [dmOlder.id, dmNewer.id],
+    messages: [
+      { id: dmOlder.id, createdAt: 2_000, mentioned: true },
+      { id: dmNewer.id, createdAt: 2_010, mentioned: true },
+    ],
+    rootId: ROOT_B,
+    threadOnly: true as const,
+    mentioned: true,
+    createdAt: 2_010,
+    unreadCount: 0,
+    manual: false,
+  } as InboxItem;
+  const byEvent = new Map<string, { event: RelayEvent; rootId: string }>([
+    [olderMention.id, { event: olderMention, rootId: ROOT_A }],
+    [newerMention.id, { event: newerMention, rootId: ROOT_A }],
+    [dmOlder.id, { event: dmOlder, rootId: ROOT_A }],
+    [dmNewer.id, { event: dmNewer, rootId: ROOT_B }],
   ]);
-  const { unread } = await mentionHarness({
-    rows: [mutedThread(ROOT_A, newerMention.id)],
-    mentions: [olderMention.id],
+  const { relay, store, unread } = await mentionHarness({
+    rows: [
+      mutedThread(ROOT_A, newerMention.id),
+      conversationRow(DM, {
+        kind: "dm",
+        unread: false,
+        muted: true,
+        preview: dmNewer.id,
+      }),
+    ],
+    mentions: [olderMention.id, dmOlder.id],
     mentionsAfter: 1_000,
-    events: [olderMention, newerMention],
+    events: [olderMention, newerMention, dmOlder, dmNewer],
     projection: (_channelId, id) => {
-      const found = events.get(id);
-      if (!found) return;
+      const entry = byEvent.get(id);
+      if (!entry) return;
       return {
-        rootId: ROOT_A,
+        rootId: entry.rootId,
         reply: true,
-        authorId: found.pubkey,
+        authorId: entry.event.pubkey,
         workflowOwnerId: undefined,
-        preview: found.content,
-        previewMessageId: found.id,
-        previewMentions: { content: found.content, mentions: [] },
-        createdAt: found.created_at,
+        preview: entry.event.content,
+        previewMessageId: entry.event.id,
+        previewMentions: { content: entry.event.content, mentions: [] },
+        createdAt: entry.event.created_at,
       };
     },
     inbox: [
@@ -2783,15 +2817,37 @@ test("promoting a mention projection retargets messageId to the oldest unread me
         root: ROOT_A,
         messages: [{ event: olderMention }, { event: newerMention }],
       }),
+      { ...dmCore, mention: dmCore },
     ],
     activity: {},
   });
 
-  const [item] = unread.inbox().items;
+  const [item, dmItem] = unread.inbox().items;
   expect(item?.unreadCount).toBe(1);
   expect(item?.messageId).toBe(olderMention.id);
   expect(item?.mention?.unreadCount).toBe(1);
   expect(item?.mention?.messageId).toBe(olderMention.id);
+  // Promoted muted DM retargets messageId, rootId, threadOnly, and preview to dmOlder's thread.
+  expect(dmItem?.unreadCount).toBe(1);
+  expect(dmItem?.messageId).toBe(dmOlder.id);
+  expect(dmItem?.rootId).toBe(ROOT_A);
+  expect(dmItem?.threadOnly).toBe(true);
+  expect(dmItem?.preview).toBe("dm older @me");
+  expect(dmItem?.mention?.rootId).toBe(ROOT_A);
+  expect(dmItem?.mention?.threadOnly).toBe(true);
+  // Naming mentions from both DM threads strips stale threadOnly so clicking opens the DM.
+  relay.read({
+    rows: [],
+    totals: totals({ mention: 3 }),
+    unread_mentions: {
+      ids: [olderMention.id, dmOlder.id, dmNewer.id],
+      after: 1_000,
+    },
+    marker: "1.2",
+  });
+  await store.sync();
+  expect(unread.inbox().items[1]?.threadOnly).toBeUndefined();
+  expect(unread.inbox().items[1]?.rootId).toBe(ROOT_A);
   // Promoted hover thread mention also retargets messageId and preview to olderMention.
   const [hover] = unread.activity(CHANNEL).items ?? [];
   expect(hover?.mention?.messageId).toBe(olderMention.id);

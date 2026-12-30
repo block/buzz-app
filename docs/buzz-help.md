@@ -737,6 +737,18 @@ if that desktop app is up and running.
   unfinished setup's provider isn't installed, Delete shows the provider's
   error and offers **Remove from Buzz anyway**. That takes the agent out of
   Buzz only, so its provider may still hold it.
+- **Settings → Agent setup → Move agents** moves local agents to another
+  computer signed in with the same account and Nostr identity key. On the old
+  computer, choose **Send agents…** to pause the selected idle local agents
+  and upload an encrypted transfer sealed to your Nostr identity key (kept for
+  7 days; the server cannot read it). On the new computer, open **Settings →
+  Agent setup → Move agents** (or **Receive on this device** on an agent shown
+  as running on another device) and choose **Receive…** to install missing
+  agents or repair missing keys without overwriting agents already working
+  there, then reload Buzz. After testing each agent on the new computer, you
+  can remove the paused local copy on the old computer without deleting or
+  archiving it in its communities. Workspaces, provider sign-ins, and
+  environment secrets stay on each computer.
 - **Settings → Agent setup → Environment variables**, below **Harness
   defaults**, is one list every local bundled agent (except custom ACP agents)
   and every approved external agent plugin with `agentEnv` on this device starts

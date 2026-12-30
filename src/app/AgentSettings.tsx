@@ -7,6 +7,7 @@ import {
 } from "../features/conversation/ContributionBoundary";
 import { AgentDefaults } from "../bundled/agents/AgentDefaults";
 import { AgentEnvironment } from "../bundled/agents/AgentEnvironment";
+import { AgentTransferSection } from "../features/agents/AgentTransferSection";
 import { BaseInstructions } from "../features/agents/BaseInstructions";
 import { AutoResumePreference } from "../features/agents/AutoResumePreference";
 import { Header, InlineHeader } from "../shared/design-system/ui/Header";
@@ -104,6 +105,7 @@ export function AgentSettings({
       {/* Mounted while the section is hidden, so a save that settles after
           leaving it keeps its error and value. */}
       {agents && <AgentEnvironment />}
+      {agents && <AgentTransferSection agents={agents} active={active} />}
       <div className="mt-section-gap">
         <InlineHeader title="Agent behavior" />
         <SettingsGroup>

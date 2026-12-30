@@ -1801,22 +1801,38 @@ function AgentPeek({
       />
       {notice}
       {agent.place === "elsewhere" ? (
-        <p className="m-0 text-body-sm text-secondary">
-          {type && !type.remote ? (
-            <>
-              Its key is on another of your devices, which runs it. Open Agents
-              there to change or delete it.
-            </>
-          ) : (
-            <>
-              This agent’s harness is unavailable in this client. Check{" "}
-              <SettingsSectionLink section="plugins" open={openSettings}>
-                Manage plugins
-              </SettingsSectionLink>{" "}
-              or use a build with this harness configured.
-            </>
+        <div className="flex flex-col items-start gap-2">
+          <p className="m-0 text-body-sm text-secondary">
+            {type && !type.remote ? (
+              <>
+                Its key is on another of your devices, which runs it. Open
+                Agents there to change or delete it, or move it here from{" "}
+                <SettingsSectionLink section="agents" open={openSettings}>
+                  Agent setup
+                </SettingsSectionLink>
+                .
+              </>
+            ) : (
+              <>
+                This agent’s harness is unavailable in this client. Check{" "}
+                <SettingsSectionLink section="plugins" open={openSettings}>
+                  Manage plugins
+                </SettingsSectionLink>{" "}
+                or use a build with this harness configured.
+              </>
+            )}
+          </p>
+          {type && !type.remote && openSettings && (
+            <Button
+              type="button"
+              variant="subtle"
+              size="sm"
+              onClick={() => openSettings("agents")}
+            >
+              Receive on this device
+            </Button>
           )}
-        </p>
+        </div>
       ) : (
         <>
           <p className="m-0 text-body-sm text-secondary">

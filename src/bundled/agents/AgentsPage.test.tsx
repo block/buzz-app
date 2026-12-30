@@ -3768,6 +3768,7 @@ it("shows an agent on another device read-only, and offers only Finish setup and
   };
   const failure = new Error("Setup was refused");
   const recover = vi.fn();
+  const open = vi.fn(async () => {});
   const { agents } = setup([far, sky], {
     setupErrorAction: ({ error }) =>
       error === failure ? (
@@ -3775,6 +3776,13 @@ it("shows an agent on another device read-only, and offers only Finish setup and
           Manage credentials
         </button>
       ) : null,
+    page: {
+      navigator: {
+        open,
+        snapshot: () => ({ entry: { id: "entry-1" } }),
+        subscribe: () => () => {},
+      } as unknown as Navigation,
+    },
   });
   vi.mocked(agents.finish).mockRejectedValueOnce(failure);
   const grid = screen.getByRole("grid", { name: "Agents" });
@@ -3783,6 +3791,14 @@ it("shows an agent on another device read-only, and offers only Finish setup and
 
   await user.click(within(grid).getByText("Far"));
   expect(screen.getByText(/another of your devices/)).toBeInTheDocument();
+  await user.click(
+    screen.getByRole("button", { name: "Receive on this device" }),
+  );
+  expect(open).toHaveBeenCalledWith({
+    version: 1,
+    kind: "settings",
+    section: "agents",
+  });
   expect(
     screen.queryByRole("button", { name: "Open" }),
   ).not.toBeInTheDocument();

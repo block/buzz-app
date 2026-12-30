@@ -1,4 +1,5 @@
 import { createAgentWorkspaces } from "./agent-workspaces";
+import type { AgentTransferControls, TransferableAgent } from "./transfer";
 import { connectExternalAgent } from "./external-bridge";
 import { MODEL_FIELDS, resolveModelRoute, routable } from "./model-routing";
 import { hasMember } from "../relay/membership";
@@ -867,6 +868,7 @@ let restartMarkOf: (service: AgentsService) => {
   save: () => Promise<void>;
   clear: () => Promise<void>;
 };
+let transferControlsOf: (service: AgentsService) => AgentTransferControls;
 /** Restart admission belongs to the host. Cordis exposes service methods
  * to plugins, including methods omitted from the plugin's TypeScript type. */
 export function agentRestartControls(service: AgentsService) {
@@ -878,6 +880,17 @@ export function agentRestartControls(service: AgentsService) {
     /** For a restart a person chose, which holds no agent and so never waits. */
     restartMark: restartMarkOf(service),
   };
+}
+/** Host-only local-agent transfer controls. Omitted from `Agents` so plugins
+ * cannot pause, snapshot, or move agents through Cordis. */
+export function agentTransferControls(
+  service: Agents | undefined,
+): AgentTransferControls | undefined {
+  if (!service) return undefined;
+  const self =
+    (Reflect.get(service, symbols.original) as object | undefined) ?? service;
+  if (!(self instanceof AgentsService)) return undefined;
+  return transferControlsOf(self);
 }
 
 export class AgentsService extends Service implements Agents {
@@ -891,6 +904,109 @@ export class AgentsService extends Service implements Agents {
         await service.mentionListeners.prepareRestart();
       },
       clear: () => service.mentionListeners.cancelRestart(),
+    });
+    transferControlsOf = (service) => ({
+      owner: () => service.communities.snapshot().viewer || undefined,
+      localAgents: () => {
+        const viewer = service.communities.snapshot().viewer;
+        if (!viewer) return [];
+        const runners = runnersOf(service);
+        const remoteTypes = new Set(
+          service
+            .types()
+            .filter((kind) => kind.remote)
+            .map((kind) => kind.key),
+        );
+        const inCall = service.inVoiceCall();
+        const grouped = new Map<
+          string,
+          {
+            pubkey: string;
+            name: string;
+            type: string;
+            relays: Set<string>;
+            busy: boolean;
+            hasHome: boolean;
+          }
+        >();
+        for (const identity of service.identities) {
+          if (
+            identity.deleted ||
+            identity.deleting ||
+            identity.joining ||
+            identity.owner !== viewer ||
+            remoteTypes.has(identity.type)
+          ) {
+            continue;
+          }
+          const memberBusy =
+            inCall ||
+            service.retyping.has(identity.pubkey) ||
+            runners.answering(identity.key) ||
+            runners.transitioning(identity.key);
+          const isHome = !identity.home;
+          const existing = grouped.get(identity.pubkey);
+          if (existing) {
+            existing.relays.add(identity.relay);
+            existing.busy = existing.busy || memberBusy;
+            if (isHome && !existing.hasHome) {
+              existing.name = identity.name || existing.name;
+              existing.type = identity.type || existing.type;
+              existing.hasHome = true;
+            }
+          } else {
+            grouped.set(identity.pubkey, {
+              pubkey: identity.pubkey,
+              name: identity.name,
+              type: identity.type,
+              relays: new Set([identity.relay]),
+              busy: memberBusy,
+              hasHome: isHome,
+            });
+          }
+        }
+        const list: TransferableAgent[] = [];
+        for (const entry of grouped.values()) {
+          list.push(
+            Object.freeze({
+              pubkey: entry.pubkey,
+              name: entry.name,
+              type: entry.type,
+              relays: freezeArray([...entry.relays].sort()),
+              busy: entry.busy,
+            }),
+          );
+        }
+        list.sort(
+          (a, b) =>
+            a.name.localeCompare(b.name) || a.pubkey.localeCompare(b.pubkey),
+        );
+        return freezeArray(list);
+      },
+      anyBusy: () =>
+        runnersOf(service).hasPendingWork() || service.inVoiceCall(),
+      holdForTransfer: async () => {
+        const release = await service.#holdForRestart();
+        if (!release) return null;
+        try {
+          await service.storage.scan("");
+        } catch (error) {
+          await release();
+          throw error;
+        }
+        return release;
+      },
+      refresh: () => service.refresh(),
+      subscribe: (listener) => {
+        const stopAgents = service.subscribe(listener);
+        const stopWorking = service.subscribeWorking(listener);
+        const stopCommunities = service.communities.subscribe(listener);
+        return () => {
+          stopAgents();
+          stopWorking();
+          stopCommunities();
+        };
+      },
     });
   }
   private readonly sessionAdmissions;

@@ -1332,8 +1332,9 @@ export function useChannelTabState(
         /** Open its tab behind the selection the person has since chosen. */
         behind?: boolean | undefined;
       },
-      /** A new visit keeps the current selection instead of the conversation. */
-      keep = false,
+      /** A new visit keeps the current selection instead of the conversation;
+       * "always" keeps it even over the one the visit was left with. */
+      keep: boolean | "always" = false,
       detail?: { channelId: string; target: string },
       host?: { channelId: string; messageId: string; rootId: string },
     ) =>
@@ -1385,8 +1386,14 @@ export function useChannelTabState(
               false,
               !!detail && thread.pane === "main",
             )
-          : saved
-            ? { ...next, ...saved }
+          : saved && keep !== "always"
+            ? {
+                ...next,
+                ...saved,
+                // An empty side pane is already hidden; changing its preferred
+                // open flag would re-render the workspace for no visible change.
+                paneOpen: sideEmpty(next) ? next.paneOpen : saved.paneOpen,
+              }
             : keep || host
               ? next
               : { ...next, mainSelected: undefined };

@@ -209,6 +209,11 @@ if that desktop app is up and running.
   pages. A visible plugin page may handle the reload in place. Change the key
   in **Settings → Shortcuts → Reload Buzz**. **Reload Buzz and restart agents**
   is a separate command.
+- **A window that stops responding (Mac).** If Buzz's window stops answering
+  for about five minutes, Buzz reloads it, or restarts itself if the window is
+  hidden. This ends a huddle you are in, and a restart also restarts running
+  agents. Buzz waits while the window is loading, a dialog is open or Web
+  Inspector is turned on; if it stays stuck then, quit and reopen Buzz.
 - **Settings** (⌘,, or **Buzz → Settings…** in the Mac app; Ctrl+, elsewhere)
   groups:
   - **Community**: **Profile**, **Local settings** (community address,
@@ -576,8 +581,14 @@ if that desktop app is up and running.
   sends the query to your default agent as a new chat. Search also finds
   messages this device already received from any letters you remember
   (`dplyrlbk` finds "deploy rollback"), as you type, before the community's
-  results arrive. Sorting a conversation's results by **Most recent** shows
-  only the community's results, newest first.
+  results arrive. While you search for words, **Sort messages** (the arrows in
+  the search field) switches between **Most relevant** and **Most recent**.
+  **Most recent** puts messages above other results and shows only the
+  community's messages, newest first, until you close search. The arrows are
+  missing where the community's relay doesn't support sorting.
+  Within five minutes of opening a result, search reopens as you left it: the
+  same text, group, results and highlighted result. New messages show once you
+  change the search. Press Escape, or type over the text, to start fresh.
   People search ignores word order: `okafor in` finds "Ines Okafor". `@`
   mentions still match from the start of a name.
 - **Voice Jump.** With the Voice Jump plugin on (it's off by default), ⇧⌘J
@@ -662,6 +673,9 @@ if that desktop app is up and running.
   carries it on reads **Resumed**. In a
   transcript's header, **Show all replies** opens every loaded prompt and reply,
   and **Fold replies** closes them.
+  A local agent's transcript opens in its own tab, from its working status or
+  the **Activity** tab, and stays open until you close it. **Move to side panel**
+  shows it beside the thread or channel you opened it from.
 - In a local agent's **Settings → Shared channels**, turn on **Minimize my
   mentions** to send top-level messages tagging that agent as thread titles
   when Buzz has loaded another person's profile in that channel. Otherwise,
@@ -1227,29 +1241,84 @@ the decision; agents can read recent decisions with `smart_routing_log`.
 ## Connecting other tools
 
 - **The `buzz` CLI** comes with the desktop app. `buzz auth desktop pair` asks
-  you to **Allow** it, and then it can read and post as you.
+  you to **Allow** it, and then it can read as you, sign you in for actions such
+  as git pushes and invites, and send your agents control messages, such as
+  stopping a turn. It can post as you, set your status, archive conversations or
+  start workflows and jobs only if you check **Can post as you** in that
+  approval, which starts unchecked; to post otherwise, use an agent identity.
+  **Settings → Security** shows which tools can post. Tools paired before this
+  option existed can still post.
 - **External apps** connect from the app's side: you approve them in Buzz, for
   one community and agent, and they get that agent's full access. Approve only
   setups you started.
 - **Settings → Security** and **Settings → External apps** list connections and
   revoke them.
-- **Webhooks** post another service's events, such as PagerDuty incidents,
+- **Integrations** post another service's events, such as PagerDuty incidents,
   into channels as cards. Choose a title marked ↗ to open the event at its
   source. A card can carry action buttons, such as
   **Acknowledge** and **Resolve** on a PagerDuty incident, which run as you
-  through the community's sign-in server. Where a community runs a webhook
-  gateway, the **Webhooks** page lists them, and its **Create a webhook**
-  keyboard shortcut creates one and shows its URL. In **Advanced formatting**,
-  preview a **Message data expression** with a sample payload before creating
-  the webhook. Open a webhook you own to edit its expressions, reset its
-  signing secret or delete it. The **Webhooks** button in a channel's header
-  chooses which integrations post there and filters them. Both need Buzz
-  desktop, and creating a webhook needs the community to have a sign-in server.
-  Where **Buildkite** is available, add the webhook URL in Buildkite, enable
-  HMAC signatures and select only `build.finished`. Save the webhook token
-  as the signing secret in Buzz. To finish later, reopen the webhook and
-  choose **Reset secret**. Subscribe a channel and complete a build to see
-  its status, pipeline, build number and branch.
+  through the community’s sign-in server. Setup needs Buzz desktop and a
+  community with a webhook gateway.
+
+### Get updates in a channel
+
+Open **Integrations** in the channel header to see what each integration posts.
+Channel managers can choose **Add integration** and search by name or owner.
+Check the owner and sender key. Buzz opens the matching filters when it knows
+the service. If it guessed from the name, use **Change service** to correct it.
+
+For Buildkite, enter pipeline names or links. Press Enter after each or paste
+several separated by commas or new lines. **Branch** and **When** apply to all
+of them. The default is failed builds on any branch. **All events** skips the
+filters. **Advanced** lets you write a custom rule.
+
+Check the summary, then choose **Add to channel**. This adds the sender as a
+member. Choose **Edit** on its row to adjust the filters and **Save changes**.
+**Remove** stops new posts and removes the sender. Existing messages stay. If
+an integration was deleted, its row says so and only offers **Remove**.
+
+### Connect a service
+
+Check **Integrations** for an existing connection. **New integration** or
+the **Create an integration** shortcut starts setup. You need access to the
+service’s webhook settings. You own the integration and manage its settings,
+secret and deletion.
+
+Channels subscribe and filter events by default. Limit sensitive events at
+the service because channel managers can choose all events. If each request
+specifies the destination, enable caller routing under **Advanced** before
+creation. Routing is permanent. For Custom webhooks, send `channel_id` or,
+where the gateway supports name lookup, `channel_name`.
+
+For Buildkite, paste the webhook URL into your organization’s settings,
+enable HMAC signatures and select only `build.finished`. Save its token in Buzz.
+To resume setup on this device, select the integration in **Mine**. Buzz
+remembers the step until delivery is verified, you choose **View integration**
+or you delete the integration. Reenter any unsaved token after a reload.
+
+Reopen an integration to edit expressions, choose
+**Reset secret** or delete it.
+
+### Verify delivery
+
+With channel subscriptions, choose **Create test channel** in **Verify** or
+later on the integration’s page, such as after changing its secret. A temporary private channel receives
+all events from this sender. Trigger an event at the service and watch for
+its post there. For Buildkite, finish a build. If the button is unavailable,
+add the integration to a private channel yourself. If the provider chooses
+the destination, send the event to a private channel the sender has joined.
+
+Keep Buzz open. If Buzz restarts, it checks for unfinished tests on this
+device when you reconnect to the same account and community. Events can still
+arrive in the test channel while Buzz is closed. If the channel has expired,
+create another one.
+
+After the first post, Buzz shows it, removes the
+sender and subscription, and deletes the test channel. You can also choose
+**End test and delete channel** while waiting. Use **Retry cleanup** if a
+step fails. The integration stays active. To stop deliveries to every channel,
+disable the webhook at the service and confirm **Delete integration** in
+Buzz.
 
 ## Troubleshooting
 

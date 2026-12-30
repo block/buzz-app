@@ -24,14 +24,6 @@ export const URGENCIES: readonly (readonly [
   ["low", "Low"],
 ];
 
-export const FILTER_MODES: readonly (readonly [
-  "pagerduty" | "custom",
-  string,
-])[] = [
-  ["pagerduty", "PagerDuty fields"],
-  ["custom", "Custom expression"],
-];
-
 export const ANY_PAGERDUTY: PagerDutyFilter = {
   events: "",
   services: [],
@@ -116,28 +108,3 @@ export const names = (text: string) => [
       .filter(Boolean),
   ),
 ];
-
-export function summarizePagerDutyFilter(source: string) {
-  const filter = parsePagerDutyFilter(source);
-  if (!filter) return undefined;
-  const parts = [
-    filter.events
-      ? filter.events
-          .split(",")
-          .map((type) => type.replace("incident.", ""))
-          .join(", ")
-      : "all events",
-    ...(filter.urgency ? [`${filter.urgency} urgency`] : []),
-    ...(filter.services.length
-      ? [
-          `${filter.services.length} ${filter.services.length === 1 ? "service" : "services"}`,
-        ]
-      : []),
-    ...(filter.teams.length
-      ? [
-          `${filter.teams.length} ${filter.teams.length === 1 ? "team" : "teams"}`,
-        ]
-      : []),
-  ];
-  return parts.join(" · ");
-}

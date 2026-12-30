@@ -75,6 +75,19 @@ key, in the same communities.
 | `tests/browser/` | Whole-app Playwright journeys |
 | `docs/` | Design notes and reference |
 
+## Before you start
+
+Check current `main` and search open issues and pull requests for related work.
+Link what you find in your PR. Before starting a significant visual or
+behavioral change to the core app, describe the problem and proposed change in
+the [Buzz community](README.md#3-join-a-community) or a
+[GitHub issue](https://github.com/block/buzz-app/issues) for maintainer feedback.
+
+If related work lands while your PR is open, check whether your change is
+still needed. Resolve merge conflicts against current `main` and rerun the
+checks that cover the affected behavior. Maintainers may close a PR that
+overlaps with work underway and link the remaining work.
+
 ## Make a change
 
 - Keep each PR to one change, and open it as a draft.
@@ -83,6 +96,12 @@ key, in the same communities.
 - If a new feature fits the [plugin API](docs/plugin-authoring-guide.md),
   build it as a plugin in [buzz-plugins](https://github.com/block/buzz-plugins)
   first. Adding a plugin to this repository needs a core maintainer's agreement.
+- If the plugin API is missing a capability, propose the smallest reusable
+  host change in its own PR and name another plugin that could use it. Discuss
+  changes to shared contracts with a core maintainer early. In the PR, link to
+  a public decision when one exists. If the discussion was private, describe
+  the proposed API and explain why it is needed in your own words. See
+  [Designing plugin APIs](docs/plugin-api-design.md).
 - This repository is public, and every feature must work for any community.
   Don't commit anything specific to one company, such as internal hosts, links
   or org names. Put that in a private plugin. For citations, see the
@@ -103,6 +122,18 @@ write tests for implementation details or for how the UI looks.
   type-check and run the unit tests related to what you changed.
 - **CI** runs everything on every PR, so you don't need to run the full suite
   yourself.
+
+## PR approvals for external contributors
+
+If GitHub Actions says a workflow from your fork is awaiting approval, ask a
+maintainer on the PR to approve the run.
+See the [GitHub Actions guide](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks).
+
+If `github-security/external-pr-head-approved` is pending or failed, ask an
+organization member with write access to the repository to approve your latest
+commit. This check can block merging even when CI passes. Each new commit
+needs fresh approval. See
+[Block's contributor guide](https://github.com/block/.github/blob/main/CONTRIBUTING.md#approval-of-the-latest-commit).
 
 ## Get it reviewed
 

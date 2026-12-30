@@ -170,6 +170,28 @@ describe("channel store", () => {
     expect(queries.list().channels[0]?.autoJoin).toBe(true);
     store.dispose();
   });
+  it("tells list subscribers when a public channel the viewer hasn't joined turns private", () => {
+    const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+    let live!: LiveCallbacks;
+    const owner = createRelaySession({
+      ...wire.transport,
+      subscribe(callbacks) {
+        live = callbacks;
+        return { update() {}, retry() {}, dispose() {} };
+      },
+    });
+    const queries = owner.session.channels;
+    live.receive([metadata(relay, "open", "Open", 1, [["public"]])]);
+    expect(queries.get?.("open")).toBeDefined();
+    expect(queries.list().channels).toEqual([]);
+    const before = queries.accessLosses?.() ?? 0;
+    const seen: unknown[] = [];
+    queries.subscribeList(() => seen.push(queries.accessLosses?.()));
+    live.receive([metadata(relay, "open", "Open", 2, [["private"]])]);
+    expect(queries.get?.("open")).toBeUndefined();
+    expect(seen.at(-1)).toBeGreaterThan(before);
+    owner.dispose();
+  });
   it("preserves summary identity on preview refreshes and detects same-length DM roster changes", () => {
     const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
     let live!: LiveCallbacks;
@@ -360,6 +382,113 @@ describe("channel store", () => {
     expect(queries.window("c").loadingOlder).toBe(false);
     queries.loadOlder("c");
     expect(older()).toBeDefined();
+  });
+  it("shows a channel whose edit history exceeds the read budget with each message's latest text", async () => {
+    const edit = (target: RelayEvent, content: string, at: number) =>
+      signed(alice, {
+        kind: 40003,
+        content,
+        created_at: at,
+        tags: [
+          ["h", "c"],
+          ["e", target.id],
+        ],
+      });
+    // Two status posts, rewritten in place until their edits pass 8 MiB each.
+    const status = (at: number) => {
+      const post = message(alice, "c", "first status", at);
+      const edits = Array.from({ length: 140 }, (_, n) =>
+        edit(post, `status ${n} ${"x".repeat(64_000)}`, 1_000 + n),
+      );
+      return { post, edits };
+    };
+    const [older, newer] = [status(10), status(20)];
+    const plain = message(alice, "c", "typo", 30);
+    // An old relay write kept this deletion but not its effect on the edit. It
+    // is the newest edit, so the status posts' edits crowd out the valid one.
+    const withdrawn = edit(plain, "withdrawn", 1_140);
+    const aux = [
+      ...older.edits,
+      ...newer.edits,
+      edit(plain, "fixed", 40),
+      withdrawn,
+      signed(alice, {
+        kind: 5,
+        content: "",
+        created_at: 1_141,
+        tags: [["e", withdrawn.id]],
+      }),
+      signed(viewer, {
+        kind: 7,
+        content: "+",
+        created_at: 41,
+        tags: [
+          ["h", "c"],
+          ["e", plain.id],
+        ],
+      }),
+    ];
+    const about = (event: RelayEvent, ids: readonly string[]) =>
+      event.tags.some(([name, id]) => name === "e" && ids.includes(id ?? ""));
+    const scripted = scriptedTransport(viewer.pubkey, relay.pubkey);
+    let live!: LiveCallbacks;
+    const store = createRelaySession({
+      ...scripted.transport,
+      subscribe(callbacks) {
+        live = callbacks;
+        return { update() {}, retry() {}, dispose() {} };
+      },
+      async query(filters) {
+        return filters.flatMap((filter) => {
+          if (filter.top_level) {
+            const rows = filter.until ? [older.post] : [plain, newer.post];
+            const ids = rows.map((row) => row.id);
+            const cursor = filter.until
+              ? `${filter.until}:${filter.before_id}`
+              : "head";
+            return [
+              ...rows,
+              ...(filter.include_aux ? aux.filter((e) => about(e, ids)) : []),
+              bounds(relay, "c", cursor, {
+                has_more: !filter.until,
+                next_cursor: filter.until
+                  ? null
+                  : { created_at: 20, id: newer.post.id },
+              }),
+            ];
+          }
+          return aux
+            .filter(
+              (event) =>
+                filter.kinds?.includes(event.kind) &&
+                about(event, filter["#e"] ?? []) &&
+                (filter.until === undefined ||
+                  event.created_at < filter.until ||
+                  (event.created_at === filter.until &&
+                    event.id > (filter.before_id ?? ""))),
+            )
+            .sort(
+              (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
+            )
+            .slice(0, filter.limit);
+        });
+      },
+    });
+    const queries = store.session.channels;
+    live.receive([roster(relay, "c", [viewer.pubkey])]);
+    queries.ensure("c");
+    const texts = () =>
+      queries.window("c").rows.map((row) => row.content.slice(0, 10));
+    await vi.waitFor(() => expect(texts()).toEqual(["status 139", "fixed"]));
+    expect(queries.window("c")).toMatchObject({
+      status: "ready",
+      error: undefined,
+    });
+    expect(queries.window("c").rows[1]?.reactions).toHaveLength(1);
+    queries.loadOlder("c");
+    await vi.waitFor(() =>
+      expect(texts()).toEqual(["status 139", "status 139", "fixed"]),
+    );
   });
   describe("an older page's aux closure", () => {
     const newer = message(alice, "c", "newer", 20);

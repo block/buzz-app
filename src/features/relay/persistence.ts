@@ -5,6 +5,10 @@ import {
   createChannelRosterPersistence,
   type LegacyRoster,
 } from "./channel-roster-persistence";
+import {
+  createPublicDirectoryPersistence,
+  type PublicDirectoryPersistence,
+} from "./public-directory-persistence";
 import type { SidebarPreferences } from "./sidebar-preferences";
 /** Device-local resume data, never proof of current access or permission to write. */
 export type SavedStartup = LegacyRoster & {
@@ -38,6 +42,10 @@ export interface HeadPersistence {
   roster?: Pick<
     ReturnType<typeof createChannelRosterPersistence>,
     "author" | "read" | "write" | "forgetBaseline"
+  >;
+  publicDirectory?: Pick<
+    PublicDirectoryPersistence,
+    "read" | "write" | "remove" | "clear"
   >;
   /** Signed kind 0 and verified-profile (30382) events mirrored from the profile directory. */
   readProfiles?(): Promise<unknown[]>;
@@ -300,12 +308,14 @@ export function createHeadPersistence(
         STARTUP,
       ),
   });
+  const publicDirectory = createPublicDirectoryPersistence(scope);
   return {
     get startupCacheGeneration() {
       return startupCacheGeneration;
     },
     readStartup,
     roster,
+    publicDirectory,
     writeStartup: (patch) =>
       writeStartupTransaction((store, done, then) =>
         then(store.get(scope), (row) => {
@@ -457,6 +467,10 @@ export function createHeadPersistence(
       }),
     clear: async () => {
       startupCacheGeneration++;
+      // Fence public directory reads and writes synchronously before any await
+      // so a search started mid-clear cannot hydrate or re-persist stale data.
+      const clearDirectory = publicDirectory.clear();
+      void clearDirectory.catch(() => {});
       const clearStartup = () =>
         roster.clear(() =>
           transact(
@@ -491,14 +505,18 @@ export function createHeadPersistence(
         await clearing;
       } finally {
         if (pendingStartupClear === settled) pendingStartupClear = undefined;
-        await transact("readwrite", (store, done, then) =>
-          // Include metadata left by a point delete on an older build.
-          then(store.getAll(), (rows: ScopedRow[]) => {
-            for (const row of rows)
-              if (row.scope === scope) store.delete(row.key);
-            done(undefined);
-          }),
-        );
+        try {
+          await transact("readwrite", (store, done, then) =>
+            // Include metadata left by a point delete on an older build.
+            then(store.getAll(), (rows: ScopedRow[]) => {
+              for (const row of rows)
+                if (row.scope === scope) store.delete(row.key);
+              done(undefined);
+            }),
+          );
+        } finally {
+          await clearDirectory;
+        }
       }
     },
     usage: async () => {
@@ -527,10 +545,16 @@ export function createHeadPersistence(
             ),
         ),
       );
-      return startup + heads + (await roster.usage());
+      return (
+        startup +
+        heads +
+        (await roster.usage()) +
+        (await publicDirectory.usage())
+      );
     },
     close() {
       roster.close();
+      publicDirectory.close();
       database.close();
     },
   };

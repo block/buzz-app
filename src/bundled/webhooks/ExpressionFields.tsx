@@ -45,9 +45,13 @@ export function ExpressionFields({
         <CodeField
           label="Channel expression"
           description={
-            callerSelects
-              ? "Required. Resolves each delivery to a channel ID."
-              : "Used when the provider selects the destination channel."
+            callerSelects &&
+            provider === "internal" &&
+            expressions.channel.trim() === "payload.channel_id"
+              ? "Keep this expression to use channel_name when channel_id is absent."
+              : callerSelects
+                ? "Required. Resolves each delivery to a channel ID."
+                : "Used when the provider selects the destination channel."
           }
           {...field("channel")}
         />

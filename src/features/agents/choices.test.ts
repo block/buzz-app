@@ -737,3 +737,66 @@ it("keeps loaded rows visible during refresh while marking complete false and pe
     library.dispose();
   }
 });
+
+it("archive refresh preserves identities and selectable across unchanged stable lists and drops newly archived agents", async () => {
+  const archived = Object.freeze(["b".repeat(64)]);
+  let archiveSnapshot: IdentityArchiveSnapshot = Object.freeze({
+    status: "ready",
+    archived,
+    readAt: 1,
+  });
+  const archiveListeners = new Set<() => void>();
+  const publishArchive = (next: IdentityArchiveSnapshot) => {
+    archiveSnapshot = next;
+    for (const listener of archiveListeners) listener();
+  };
+  const archives = {
+    snapshot: () => archiveSnapshot,
+    subscribe(listener: () => void) {
+      archiveListeners.add(listener);
+      return () => void archiveListeners.delete(listener);
+    },
+    state: () => "not-archived" as const,
+    ensure: async () => {},
+    refresh: async () => {},
+  };
+  const lifetime = new AbortController();
+  const library = createAgentLibrary(async () => ({
+    definitions: [],
+    identities: [{ pubkey: agent.pubkey, name: agent.name }],
+  }));
+  const choices = createAgentChoices({
+    scope,
+    library: library.queries,
+    archives,
+    signal: lifetime.signal,
+  });
+  try {
+    await choices.refresh();
+    const before = choices.snapshot();
+    expect(before.selectable.map((row) => row.pubkey)).toEqual([agent.pubkey]);
+
+    publishArchive(Object.freeze({ status: "loading", archived, readAt: 1 }));
+    const loading = choices.snapshot();
+    expect(loading.identities).toBe(before.identities);
+    expect(loading.selectable).toBe(before.selectable);
+    expect(loading.templates).toBe(before.templates);
+
+    publishArchive(Object.freeze({ status: "ready", archived, readAt: 2 }));
+    expect(choices.snapshot().identities).toBe(before.identities);
+    expect(choices.snapshot().selectable).toBe(before.selectable);
+
+    publishArchive(
+      Object.freeze({
+        status: "ready",
+        archived: Object.freeze([...archived, agent.pubkey]),
+        readAt: 3,
+      }),
+    );
+    expect(choices.snapshot().identities).toBe(before.identities);
+    expect(choices.snapshot().selectable).toEqual([]);
+  } finally {
+    lifetime.abort();
+    library.dispose();
+  }
+});

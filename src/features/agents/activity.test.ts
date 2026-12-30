@@ -1134,3 +1134,23 @@ it("picks a request's local run in snapshot order, among many runs", () => {
   expect(requestWork(snapshot, "a", "message-900")).toEqual([]);
   expect(requestWork(snapshot, "c", ids)).toEqual([]);
 });
+
+it("receiveBatch folds multiple observer frames in one subscriber notification and trims excess", () => {
+  const f = fixture();
+  let notifications = 0;
+  const unsub = f.activity.queries.subscribe(() => {
+    notifications++;
+  });
+  const batch = Array.from({ length: ACTIVITY_RECORD_LIMIT + 15 }, (_, i) => ({
+    frame: f.make(f.item("turn_liveness", "one", { seq: i + 1 })),
+  }));
+  f.activity.receiveBatch(batch, f.generation());
+  expect(notifications).toBe(1);
+  const snap = f.snapshot();
+  expect(snap.records).toHaveLength(ACTIVITY_RECORD_LIMIT);
+  expect(snap.trimmed).toBe(15);
+  expect(snap.records[0]?.id).toBe(batch[15]?.frame.id);
+  unsub();
+  f.release();
+  f.activity.dispose();
+});

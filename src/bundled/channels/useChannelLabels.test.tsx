@@ -6,14 +6,18 @@ import { useChannelList } from "../../features/relay/react";
 import { bindNames } from "../../features/identity-names/service";
 import { createRelaySession } from "../../features/relay/session";
 import type { ChannelSummary } from "../../features/relay/contracts";
+import type { RelayEvent } from "../../features/relay/events";
+import { SOLO_LABEL } from "../../features/solo/labels";
 import {
   flush,
   keypair,
   message,
+  metadata,
   profile,
   roster,
   scriptedTransport,
   signed,
+  unsignedProfiles,
 } from "../../features/relay/testing";
 
 // The probe renders no host elements, so this inert container is sufficient.
@@ -198,6 +202,87 @@ it.each([
     }
   },
 );
+
+it("loads and keeps the people in unopened private Solo chats, after DM partners", async () => {
+  const [relay, viewer, alice, sam] = [
+    keypair(),
+    keypair(),
+    keypair(),
+    keypair(),
+  ];
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  let incoming!: (events: readonly RelayEvent[]) => void;
+  const owner = createRelaySession({
+    ...wire.transport,
+    subscribe(callbacks) {
+      incoming = callbacks.receive;
+      return { update() {}, retry() {}, dispose() {} };
+    },
+  });
+  function Probe() {
+    const list = useChannelList(owner.session.channels);
+    useChannelLabels(list.channels, owner.session.profiles);
+    return null;
+  }
+  const root = createRoot(container());
+  // Enough members to fill every slot, sorting ahead of any real key.
+  const crowd = Array.from({ length: 1100 }, (_, index) =>
+    index.toString(16).padStart(64, "0"),
+  );
+  const solo = (id: string, members: string[], created_at?: number) => [
+    roster(relay, id, [viewer.pubkey, ...members], created_at),
+    metadata(relay, id, id, created_at, [
+      ["t", "stream"],
+      ["t", SOLO_LABEL],
+      ["private"],
+    ]),
+  ];
+  const requested = () =>
+    wire.pending
+      .flatMap((read) => read.filters)
+      .filter((filter) => filter.kinds?.includes(0))
+      .flatMap((filter) => filter.authors ?? []);
+  const named = () => owner.session.profiles.snapshot();
+  const dm = [
+    roster(relay, "dm", [viewer.pubkey, alice.pubkey]),
+    metadata(relay, "dm", "", undefined, [["t", "dm"], ["hidden"]]),
+  ];
+  try {
+    await act(async () => root.render(createElement(Probe)));
+    await act(async () => {
+      wire.next().respond([...dm, ...solo("shared", crowd)]);
+      await flush();
+    });
+    expect(requested().length).toBeLessThanOrEqual(1024);
+    expect(requested()).toContain(alice.pubkey);
+    await act(async () => {
+      while (wire.pending.length)
+        wire.next().respond([profile(alice, { name: "Alice" })]);
+      await flush();
+      incoming(unsignedProfiles(1100));
+      await flush();
+    });
+    expect(named().get(alice.pubkey)?.name).toBe("Alice");
+    await act(async () => {
+      owner.session.channels.refreshList?.();
+      wire
+        .next()
+        .respond([...dm, ...solo("shared", [sam.pubkey], 1_700_000_001)]);
+      await flush();
+    });
+    expect(requested()).toContain(sam.pubkey);
+    await act(async () => {
+      wire.next().respond([profile(sam, { name: "Sam" })]);
+      await flush();
+      incoming(unsignedProfiles(1100, "Q"));
+      await flush();
+    });
+    expect(named().get(sam.pubkey)?.name).toBe("Sam");
+  } finally {
+    await act(async () => root.unmount());
+    owner.dispose();
+  }
+});
 
 it("resolves DM participants once per label pass through one scope per channel", async () => {
   const dm: ChannelSummary = {

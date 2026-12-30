@@ -2992,4 +2992,29 @@ it("withholds newly unlisted channels from provisional results, keeps other #nam
   await flush();
   expect(h.channels.openDirectory?.().map(({ id }) => id)).toEqual(["kept"]);
   expect(state.disk?.channels.map(({ id }) => id)).toEqual(["kept"]);
+
+  // Preview `kept`, then a later refresh fails after an exact lookup unlists
+  // it: rollback does not restore `kept` in `#name` links or `matchPublic`.
+  const s4 = h.channels.searchPublic?.("alpha-kept");
+  (await h.next(39000)).respond([kept]);
+  expect(await s4).toMatchObject({ channels: [{ id: "kept" }] });
+  expect(h.channels.matchPublic?.("alpha-kept")).toHaveLength(1);
+
+  clock += 30_000;
+  const failing = h.channels
+    .searchPublic?.("alpha-kept", { progress: () => {} })
+    .catch((error: unknown) => error);
+  const failedDelta = await h.next(39000);
+  (await h.next(39000)).respond([
+    metadata(relay, "kept", "alpha-kept", clock / 1000, [
+      ["public"],
+      ["unlisted"],
+      ["t", "stream"],
+    ]),
+  ]);
+  await flush();
+  failedDelta.fail(new Error("offline"));
+  expect(await failing).toEqual(new Error("offline"));
+  expect(h.channels.openDirectory?.()).toEqual([]);
+  expect(h.channels.matchPublic?.("alpha-kept")).toEqual([]);
 });

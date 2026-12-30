@@ -4766,6 +4766,8 @@ export function createChannelStore(
         open?: ReturnType<NonNullable<ChannelQueries["openDirectory"]>>;
         /** A first read's open channels so far, for browsing only. */
         pages?: ReturnType<NonNullable<ChannelQueries["openDirectory"]>>;
+        /** Exact removals observed during this refresh, preserved if it fails. */
+        removed?: Set<string>;
       }
     | undefined;
   function candidateFromEvent(
@@ -5077,6 +5079,13 @@ export function createChannelStore(
           // Name references in mounted rows read the directory through the
           // list subscription; the list itself is unchanged.
           entry.open = openDirectoryChannels(openList);
+          if (recentPublic?.generation === epoch) {
+            const openIds = new Set(openList.map(({ id }) => id));
+            recentPublic = {
+              generation: epoch,
+              ids: recentPublic.ids.filter((id) => openIds.has(id)),
+            };
+          }
           if (
             !partial &&
             !disposed &&
@@ -5105,6 +5114,12 @@ export function createChannelStore(
         () => {
           controllers.delete(controller);
           if (publicDirectory === entry) {
+            if (prior && entry.removed?.size) {
+              prior.candidates = prior.candidates.filter(
+                (candidate) => !entry.removed?.has(candidate.id),
+              );
+              prior.open = openDirectoryChannels(prior.candidates);
+            }
             const openChanged = entry.open !== prior?.open;
             publicDirectory = prior;
             if (openChanged) notifyList();
@@ -5453,10 +5468,13 @@ export function createChannelStore(
           }
           // Persist removals immediately so deleted, private or unlisted
           // channels stay off disk even if the follow-up reconcile aborts.
-          if (removedIds.length)
+          if (removedIds.length) {
+            entry.removed ??= new Set();
+            for (const id of removedIds) entry.removed.add(id);
             void persistence?.publicDirectory
               ?.remove(removedIds, now())
               .catch(() => {});
+          }
           if (final && entry.incremental) {
             entry.reconcile = true;
             // Only the answer that found stale candidates needs to restart.
@@ -5876,7 +5894,9 @@ export function createChannelStore(
     if (!needle || disposed || recentPublic?.generation !== epoch) return [];
     return recentPublic.ids
       .flatMap((id) => {
-        const channel = previewable(id);
+        const current = discovery?.metadataVersion(id);
+        const channel =
+          current && isListedOpen(current) ? previewable(id) : undefined;
         const rank =
           channel && publicRank(channel.name, needle, settings?.exact);
         return channel && rank !== undefined ? [{ channel, rank }] : [];

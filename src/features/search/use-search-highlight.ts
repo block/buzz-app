@@ -306,11 +306,7 @@ export function useSearchHighlight({
             pointer: true,
             untouched: false,
             // The row highlighted before the pointer took over, to return to.
-            resting: previous.pointer
-              ? previous.resting
-              : previous.cleared
-                ? ""
-                : previous.key,
+            resting: previous.pointer ? previous.resting : active,
             cleared: false,
           }));
           // While a row has focus, Enter activates that row, so focus must

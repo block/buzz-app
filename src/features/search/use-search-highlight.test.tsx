@@ -135,6 +135,14 @@ it("keeps the highlight on the first row as results land, until it is moved", ()
   rerender(<Picker {...props} keys={["message", "chat"]} />);
   fireEvent.keyDown(field, { key: "Enter" });
   expect(onChoose).toHaveBeenLastCalledWith("message");
+  // Passing the pointer over the chat returns to what led, not to the chat.
+  onChoose.mockClear();
+  const chat = screen.getByRole("button", { name: "chat" });
+  fireEvent.pointerMove(chat, { clientX: 5, clientY: 5 });
+  fireEvent.pointerMove(chat, { clientX: 6, clientY: 5 });
+  fireEvent.pointerLeave(screen.getByTestId("rows"));
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(onChoose).toHaveBeenLastCalledWith("message");
   // Once moved, the highlight keeps its row wherever that row goes.
   fireEvent.keyDown(field, { key: "ArrowDown" });
   rerender(<Picker {...props} keys={["channel", "message", "chat"]} />);

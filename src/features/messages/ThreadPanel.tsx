@@ -449,9 +449,10 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
     revealRequest: number | undefined;
     // Settles with its selection, so a retarget's line is decided for it.
     unreadRequest: ThreadPanelProps["unreadRequest"];
+    /** Where a thread moved here was read, until another opening of it. */
     reading?: ThreadReading | undefined;
-    /** Moved here, and the route of that move has yet to arrive. */
-    awaitsRoute?: boolean | undefined;
+    /** The opening that move navigated to, once its route arrives. */
+    movedBy?: string | undefined;
     revision: number;
   };
   const current = useRef<Opening | undefined>(undefined);
@@ -555,14 +556,27 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
           revealRequest,
           unreadRequest,
           reading: continues.reading,
-          awaitsRoute: continues.reading?.routed,
           revision: 0,
+        };
+      // The first route a move waits for is its own; any later one ends it.
+      const shown = current.current;
+      const arriving = shown?.reading?.routed && !shown.movedBy;
+      if (
+        shown?.reading &&
+        navigation &&
+        navigation.openingId !== shown.movedBy
+      )
+        current.current = {
+          ...shown,
+          ...(arriving
+            ? { movedBy: navigation.openingId }
+            : { reading: undefined }),
         };
       const prior = current.current;
       // The click paints the panel first; mounting the moved rows follows it,
       // and so does the move's route, which would otherwise mount them at once.
       const show = (next: Opening | undefined) =>
-        moved || prior?.awaitsRoute
+        moved || arriving
           ? startTransition(() => setOpening(next))
           : setOpening(next);
       if (moved) show(prior);
@@ -571,7 +585,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
         // The same route re-renders here when its view resolves the root;
         // that is still the shown selection, not a new one to retarget.
         // So is the route of the move that brought the thread here.
-        (!navigation || navigation === prior.navigation || prior.awaitsRoute) &&
+        (!navigation || navigation === prior.navigation || arriving) &&
         prior.messageId === messageId &&
         prior.revealRequest === revealRequest &&
         !retrying.current
@@ -581,7 +595,6 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
           navigation,
           revealSelected,
           unreadRequest,
-          awaitsRoute: prior.awaitsRoute && !navigation,
         };
         current.current = next;
         show(next);
@@ -1176,16 +1189,9 @@ function ThreadMessages({
   );
   // Back/Forward to a visit with a recorded place returns there instead of
   // replaying its opening, unless that place can no longer be shown.
-  const [lostPlace, setLostPlace] = useState<AbortSignal>();
-  // A thread moved here reads on where it was, until another opening of it.
-  // The route of its new address is that same move.
-  const [continuing, setContinuing] = useState(reading);
-  const [movedBy, setMovedBy] = useState<string>();
-  if (continuing && navigation && navigation.openingId !== movedBy) {
-    if (continuing.routed && movedBy === undefined)
-      setMovedBy(navigation.openingId);
-    else setContinuing(undefined);
-  }
+  const [lostPlace, setLostPlace] = useState<object>();
+  // A thread moved here reads on where it was instead.
+  const continuing = lostPlace === reading ? undefined : reading;
   const returning =
     !continuing &&
     !!navigation?.traversal &&
@@ -2844,10 +2850,8 @@ function ThreadMessages({
         }
         if (!restoredId) {
           revealed.current = undefined;
-          if (continuing) {
-            setContinuing(undefined);
-            setBoundary({ opening: boundary.opening });
-          } else setLostPlace(navigation?.signal);
+          setLostPlace(restoreVisit);
+          if (continuing) setBoundary({ opening: boundary.opening });
           return;
         }
         restoredVisit.current = restoreVisit;
